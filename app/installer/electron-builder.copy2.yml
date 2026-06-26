@@ -1,0 +1,61 @@
+appId: com.laojiu.gongzibaozhang2
+productName: 老九工资报账系统2
+directories:
+  output: release
+files:
+  - dist/**
+  - dist-electron/**
+  - package.json
+extraResources:
+  - from: ../docs/data
+    to: docs/data
+    filter:
+      - worksheets-retained.json
+  - from: installer/resources
+    to: .
+    filter:
+      - lookup-seeds.json
+      - license_public_key.pem
+  - from: installer/assets/app-icon.ico
+    to: app-icon.ico
+  - from: public/templates
+    to: templates
+    filter:
+      - "*"
+  - from: native
+    to: native
+    filter:
+      - laojiu-automation-helper.exe
+  - from: src/main/reimbursement/db/migrations
+    to: migrations/reimbursement
+    filter:
+      - "*.sql"
+  - from: reimbursement/resources
+    to: reimbursement/resources
+    filter:
+      - "**/*"
+  - from: reimbursement/server
+    to: reimbursement/server
+    filter:
+      - "**/*"
+  - from: reimbursement/miniprogram
+    to: reimbursement/miniprogram
+    filter:
+      - "**/*"
+asarUnpack:
+  - node_modules/better-sqlite3/**
+win:
+  icon: installer/assets/app-icon.ico
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  perMachine: true
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 老九工资报账系统2
+  artifactName: 老九工资报账系统2安装包-${version}.${ext}
+  installerIcon: installer/assets/app-icon.ico
+  uninstallerIcon: installer/assets/app-icon.ico
+  include: installer/installer.copy2.nsh

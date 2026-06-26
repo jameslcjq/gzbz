@@ -1,0 +1,55 @@
+<view class="page">
+  <view class="section">
+    <view class="title">发票详情</view>
+    <view class="subtitle">{{unitName}}</view>
+  </view>
+
+  <view wx:if="{{loading && !item}}" class="panel empty">加载中</view>
+
+  <block wx:if="{{item}}">
+    <view class="panel summary">
+      <view class="summary-main">
+        <view class="seller">{{item.seller_name || '未返回销方'}}</view>
+        <view class="meta">票号：{{item.invoice_no || '-'}}</view>
+      </view>
+      <view class="amount">{{displayAmount}}</view>
+    </view>
+
+    <view class="panel section">
+      <view class="section-title">
+        <text>处理状态</text>
+        <text class="status">{{statusLabel}}</text>
+      </view>
+      <view class="meta">查验：{{verifyText}}</view>
+      <view wx:if="{{item.duplicate_reason}}" class="meta warning">疑似重复：{{item.duplicate_reason}}</view>
+    </view>
+
+    <view class="panel section">
+      <view class="section-title">
+        <text>附件</text>
+        <button class="mini-button" loading="{{uploading}}" bindtap="addPhotos">拍照上传</button>
+      </view>
+      <view wx:if="{{uploading && uploadText}}" class="upload-status">{{uploadText}}</view>
+      <view wx:if="{{!attachments.length}}" class="empty-inline">暂无附件</view>
+      <view wx:for="{{attachments}}" wx:key="id" class="attachment-row">
+        <view>
+          <view class="attachment-name">{{item.file_name || '附件'}}</view>
+          <view class="meta">{{item.mime_type || '文件'}} · {{item.file_size || 0}} 字节</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="panel section">
+      <view class="section-title">发票字段</view>
+      <view wx:for="{{fields}}" wx:key="label" class="field-row">
+        <text class="field-label">{{item.label}}</text>
+        <text class="field-value">{{item.value}}</text>
+      </view>
+    </view>
+
+    <view class="panel section">
+      <view class="section-title">二维码原文</view>
+      <view class="qr-raw">{{item.qr_raw || '-'}}</view>
+    </view>
+  </block>
+</view>

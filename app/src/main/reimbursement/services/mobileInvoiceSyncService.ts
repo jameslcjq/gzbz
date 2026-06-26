@@ -1,0 +1,637 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { getDb, runInTransaction } from '../db/client'
+import { repos } from '../repositories'
+import { getInvoiceArchiveDir } from '../paths'
+import { getSetting } from './settingsService'
+
+const DEFAULT_SERVER_URL = 'https://jyj.yunbg.vip'
+const DEFAULT_DESKTOP_TOKEN = 'dev-desktop-token'
+const DEFAULT_TENANT_ID = 'unt_demo'
+
+type MobileSyncConfig = {
+  serverUrl: string
+  desktopToken: string
+  tenantId: string
+}
+
+type ImportOptions = {
+  captureId: string
+  payeeType?: 'vendor' | 'advance'
+  advancePayeeName?: string
+  payeeBank?: string
+  payeeAccount?: string
+}
+
+type DownloadedAttachment = {
+  id: string
+  fileName: string
+  mimeType: string
+  fileSize: number
+  localPath?: string
+  error?: string
+}
+
+function cleanBaseUrl(value: string): string {
+  return String(value || '').trim().replace(/\/+$/, '')
+}
+
+function getConfig(): MobileSyncConfig {
+  return {
+    serverUrl: cleanBaseUrl(getSetting('mobile.sync.serverUrl') || process.env.FPGL_SYNC_SERVER_URL || DEFAULT_SERVER_URL),
+    desktopToken: getSetting('mobile.sync.desktopToken') || process.env.FPGL_DESKTOP_SYNC_TOKEN || DEFAULT_DESKTOP_TOKEN,
+    tenantId: getSetting('mobile.sync.tenantId') || process.env.FPGL_DESKTOP_TENANT_ID || DEFAULT_TENANT_ID,
+  }
+}
+
+function parseJson(text: any): any {
+  if (!text) return null
+  if (typeof text === 'object') return text
+  try { return JSON.parse(String(text)) } catch { return null }
+}
+
+function num(value: any): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined
+  const n = Number(String(value).replace(/[,\s]/g, ''))
+  return Number.isFinite(n) ? n : undefined
+}
+
+function text(value: any, fallback = ''): string {
+  return value === undefined || value === null ? fallback : String(value).trim()
+}
+
+function safeNameSeg(value: any, maxLen = 30): string {
+  const raw = text(value)
+  if (!raw) return ''
+  return raw.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/\s+/g, '_').slice(0, maxLen)
+}
+
+function ensureDir(dir: string) {
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+}
+
+function uniquePath(dir: string, fileName: string): string {
+  ensureDir(dir)
+  const ext = path.extname(fileName)
+  const stem = fileName.slice(0, fileName.length - ext.length)
+  let candidate = path.join(dir, fileName)
+  let index = 2
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(dir, `${stem}_v${index}${ext}`)
+    index += 1
+  }
+  return candidate
+}
+
+function attachmentExt(attachment: any): string {
+  const ext = path.extname(text(attachment?.file_name)).toLowerCase()
+  if (ext) return ext
+  const mime = text(attachment?.mime_type).toLowerCase()
+  if (mime.includes('jpeg') || mime.includes('jpg')) return '.jpg'
+  if (mime.includes('png')) return '.png'
+  if (mime.includes('webp')) return '.webp'
+  if (mime.includes('bmp')) return '.bmp'
+  if (mime.includes('pdf')) return '.pdf'
+  return '.bin'
+}
+
+function mimeFromExt(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase()
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
+  if (ext === '.png') return 'image/png'
+  if (ext === '.webp') return 'image/webp'
+  if (ext === '.bmp') return 'image/bmp'
+  if (ext === '.pdf') return 'application/pdf'
+  if (ext === '.ofd') return 'application/octet-stream'
+  return 'application/octet-stream'
+}
+
+function attachmentListFromCapture(capture: any): any[] {
+  const parsed = parseJson(capture?.attachments_json)
+  return Array.isArray(parsed) ? parsed : []
+}
+
+function findDeepValue(source: any, keys: string[]): any {
+  if (!source || typeof source !== 'object') return null
+  const queue = [source]
+  const lowered = new Set(keys.map((key) => key.toLowerCase()))
+  while (queue.length) {
+    const current = queue.shift()
+    if (!current || typeof current !== 'object') continue
+    for (const [key, value] of Object.entries(current)) {
+      if (lowered.has(key.toLowerCase()) && value !== undefined && value !== null && value !== '') return value
+      if (value && typeof value === 'object') queue.push(value)
+    }
+  }
+  return null
+}
+
+function splitBankAccount(combined?: string): { bank: string; account: string } {
+  const raw = text(combined)
+  if (!raw) return { bank: '', account: '' }
+  const match = raw.match(/^(.+?)\s+(\d[\d\s]*\d)\s*$/)
+  if (!match) return { bank: raw, account: '' }
+  return { bank: match[1].trim(), account: match[2].replace(/\s+/g, '') }
+}
+
+function itemListToRemark(verifyResult: any, fallback = ''): string {
+  const items = findDeepValue(verifyResult, ['itemList'])
+  if (!Array.isArray(items) || !items.length) return fallback
+  return items
+    .map((item) => [
+      item.name,
+      item.spec,
+      item.unit,
+      item.amount,
+      item.priceAmt != null ? `金额${item.priceAmt}` : '',
+      item.taxAmt != null ? `税额${item.taxAmt}` : '',
+    ].filter(Boolean).join(' '))
+    .filter(Boolean)
+    .join('\n') || fallback
+}
+
+function exactBankAccount(payeeName: string): { payee_bank?: string; payee_account?: string } | null {
+  if (!payeeName) return null
+  const row = getDb().prepare('SELECT payee_bank, payee_account FROM bank_account WHERE payee_name = ? LIMIT 1').get(payeeName) as any
+  return row || null
+}
+
+function upsertBankAccount(payeeName: string, bank?: string, account?: string) {
+  if (!payeeName || !account) return
+  const db = getDb()
+  const existing = db.prepare('SELECT id, payee_bank, payee_account FROM bank_account WHERE payee_name = ? LIMIT 1').get(payeeName) as any
+  if (existing) {
+    db.prepare('UPDATE bank_account SET payee_bank = ?, payee_account = ? WHERE id = ?')
+      .run(bank || existing.payee_bank || '', account || existing.payee_account || '', existing.id)
+    return
+  }
+  db.prepare(`
+    INSERT INTO bank_account (payee_name, payee_bank, payee_account, created_at, source)
+    VALUES (?, ?, ?, datetime('now', 'localtime'), 'mobile_sync')
+  `).run(payeeName, bank || '', account || '')
+}
+
+function findExistingInvoiceId(capture: any): number | null {
+  const invoiceNo = text(capture.invoice_no)
+  if (!invoiceNo) return null
+  const invoiceCode = text(capture.invoice_code)
+  const row = invoiceCode
+    ? getDb().prepare(`
+      SELECT id FROM invoice
+      WHERE invoice_no = ? AND COALESCE(invoice_code, '') = ?
+      LIMIT 1
+    `).get(invoiceNo, invoiceCode) as any
+    : getDb().prepare(`
+      SELECT id FROM invoice
+      WHERE invoice_no = ?
+      LIMIT 1
+    `).get(invoiceNo) as any
+  return row?.id ? Number(row.id) : null
+}
+
+function markMobileCaptureImported(captureId: string, invoiceId: number) {
+  getDb().prepare(`
+    UPDATE mobile_invoice_captures
+    SET sync_state = 'imported', local_invoice_id = ?, imported_at = datetime('now', 'localtime')
+    WHERE id = ?
+  `).run(invoiceId, captureId)
+}
+
+function rowToPending(row: any) {
+  const verifyResult = parseJson(row.verify_result_json)
+  const sellerBank = splitBankAccount(findDeepValue(verifyResult, ['salerBank', 'sellerBankAccount', 'sellerBank']))
+  const attachments = attachmentListFromCapture(row)
+  return {
+    ...row,
+    verify_result: verifyResult,
+    raw: parseJson(row.raw_json),
+    attachments,
+    attachment_count: attachments.length,
+    display_amount: row.total_amount ?? row.amount_without_tax ?? null,
+    seller_bank: sellerBank.bank,
+    seller_account: sellerBank.account,
+  }
+}
+
+export function listPendingMobileCaptures() {
+  const rows = getDb().prepare(`
+    SELECT * FROM mobile_invoice_captures
+    WHERE sync_state = 'pending'
+    ORDER BY datetime(created_at) DESC, datetime(synced_at) DESC
+  `).all() as any[]
+  return rows.map(rowToPending)
+}
+
+function upsertMobileCapture(item: any) {
+  const now = new Date().toISOString()
+  getDb().prepare(`
+    INSERT INTO mobile_invoice_captures (
+      id, tenant_id, status, qr_raw, invoice_type, invoice_code, invoice_no, issue_date,
+      check_code, total_amount, amount_without_tax, tax_amount, seller_name, seller_tax_no,
+      buyer_name, buyer_tax_no, remark, verify_status, verify_provider, verify_message,
+      verify_result_json, raw_json, attachments_json, reimburser_name, version, sync_state, synced_at, created_at, updated_at
+    ) VALUES (
+      @id, @tenant_id, @status, @qr_raw, @invoice_type, @invoice_code, @invoice_no, @issue_date,
+      @check_code, @total_amount, @amount_without_tax, @tax_amount, @seller_name, @seller_tax_no,
+      @buyer_name, @buyer_tax_no, @remark, @verify_status, @verify_provider, @verify_message,
+      @verify_result_json, @raw_json, @attachments_json, @reimburser_name, @version, 'pending', @synced_at, @created_at, @updated_at
+    )
+    ON CONFLICT(id) DO UPDATE SET
+      status = excluded.status,
+      qr_raw = excluded.qr_raw,
+      invoice_type = excluded.invoice_type,
+      invoice_code = excluded.invoice_code,
+      invoice_no = excluded.invoice_no,
+      issue_date = excluded.issue_date,
+      check_code = excluded.check_code,
+      total_amount = excluded.total_amount,
+      amount_without_tax = excluded.amount_without_tax,
+      tax_amount = excluded.tax_amount,
+      seller_name = excluded.seller_name,
+      seller_tax_no = excluded.seller_tax_no,
+      buyer_name = excluded.buyer_name,
+      buyer_tax_no = excluded.buyer_tax_no,
+      remark = excluded.remark,
+      verify_status = excluded.verify_status,
+      verify_provider = excluded.verify_provider,
+      verify_message = excluded.verify_message,
+      verify_result_json = excluded.verify_result_json,
+      raw_json = excluded.raw_json,
+      attachments_json = excluded.attachments_json,
+      reimburser_name = excluded.reimburser_name,
+      version = excluded.version,
+      sync_state = CASE
+        WHEN mobile_invoice_captures.sync_state IN ('imported', 'ignored', 'ack_failed')
+          THEN mobile_invoice_captures.sync_state
+        ELSE 'pending'
+      END,
+      synced_at = excluded.synced_at,
+      updated_at = excluded.updated_at
+  `).run({
+    id: item.id,
+    tenant_id: item.tenant_id,
+    status: item.status,
+    qr_raw: item.qr_raw,
+    invoice_type: item.invoice_type,
+    invoice_code: item.invoice_code,
+    invoice_no: item.invoice_no,
+    issue_date: item.issue_date,
+    check_code: item.check_code,
+    total_amount: num(item.total_amount),
+    amount_without_tax: num(item.amount_without_tax),
+    tax_amount: num(item.tax_amount),
+    seller_name: item.seller_name,
+    seller_tax_no: item.seller_tax_no,
+    buyer_name: item.buyer_name,
+    buyer_tax_no: item.buyer_tax_no,
+    remark: item.remark,
+    verify_status: item.verify_status,
+    verify_provider: item.verify_provider,
+    verify_message: item.verify_message,
+    verify_result_json: JSON.stringify(item.verify_result || null),
+    raw_json: JSON.stringify(item),
+    attachments_json: JSON.stringify(Array.isArray(item.attachments) ? item.attachments : []),
+    reimburser_name: text(item.reimburser_name || item.advance_payee_name || item.paid_by),
+    version: Number(item.version || 1),
+    synced_at: now,
+    created_at: item.created_at || now,
+    updated_at: item.updated_at || now,
+  })
+}
+
+type ImportResult = {
+  invoiceId: number
+  ackError: string
+}
+
+type AutoImportFailure = {
+  captureId: string
+  invoiceNo: string
+  sellerName: string
+  error: string
+}
+
+export async function pullMobileCaptures() {
+  const config = getConfig()
+  if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
+  const url = new URL('/api/fpgl/desktop/invoice-captures/pull', config.serverUrl)
+  url.searchParams.set('status', 'pending')
+  url.searchParams.set('limit', '200')
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${config.desktopToken}`,
+      'x-tenant-id': config.tenantId,
+    },
+  })
+  const body: any = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body.message || body.error || `手机同步失败：${res.status}`)
+  const items = Array.isArray(body.items) ? body.items : []
+  runInTransaction(() => {
+    for (const item of items) upsertMobileCapture(item)
+  })
+  const imported = await autoImportPendingMobileCaptures()
+  return {
+    pulled: items.length,
+    imported: imported.imported,
+    ackWarnings: imported.ackWarnings,
+    failed: imported.failed.length,
+    failures: imported.failed,
+    items: listPendingMobileCaptures()
+  }
+}
+
+export async function uploadMobileCaptureAttachment(captureId: string, filePath: string) {
+  const safeCaptureId = text(captureId)
+  if (!safeCaptureId) throw new Error('缺少扫码记录ID')
+  const sourcePath = path.resolve(filePath)
+  if (!fs.existsSync(sourcePath)) throw new Error('附件文件不存在')
+
+  const config = getConfig()
+  const form = new FormData()
+  const fileBuffer = fs.readFileSync(sourcePath)
+  form.set('file', new Blob([fileBuffer], { type: mimeFromExt(sourcePath) }), path.basename(sourcePath))
+  const url = new URL(`/api/fpgl/desktop/invoice-captures/${encodeURIComponent(safeCaptureId)}/attachments`, config.serverUrl)
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.desktopToken}`,
+      'x-tenant-id': config.tenantId,
+    },
+    body: form,
+  })
+  const body: any = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body.message || body.error || `附件上传失败：${res.status}`)
+
+  if (body.capture) {
+    upsertMobileCapture(body.capture)
+  } else if (Array.isArray(body.attachments)) {
+    getDb().prepare(`
+      UPDATE mobile_invoice_captures
+      SET attachments_json = ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(JSON.stringify(body.attachments), safeCaptureId)
+  }
+  return { attachments: body.attachments || [], items: listPendingMobileCaptures() }
+}
+
+async function downloadCaptureAttachments(capture: any): Promise<DownloadedAttachment[]> {
+  const attachments = attachmentListFromCapture(capture)
+  if (!attachments.length) return []
+  const config = getConfig()
+  const ym = new Date().toISOString().slice(0, 7)
+  const dir = path.join(getInvoiceArchiveDir(), 'mobile', ym)
+  const downloaded: DownloadedAttachment[] = []
+
+  for (let index = 0; index < attachments.length; index += 1) {
+    const attachment = attachments[index]
+    const info: DownloadedAttachment = {
+      id: text(attachment.id),
+      fileName: text(attachment.file_name, `手机附件${index + 1}`),
+      mimeType: text(attachment.mime_type),
+      fileSize: num(attachment.file_size) || 0,
+    }
+    try {
+      if (!info.id) throw new Error('缺少附件ID')
+      const url = new URL(
+        `/api/fpgl/desktop/invoice-captures/${encodeURIComponent(capture.id)}/attachments/${encodeURIComponent(info.id)}`,
+        config.serverUrl
+      )
+      const res = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${config.desktopToken}`,
+          'x-tenant-id': config.tenantId,
+        },
+      })
+      if (!res.ok) {
+        const body: any = await res.json().catch(() => ({}))
+        throw new Error(body.message || body.error || `附件下载失败：${res.status}`)
+      }
+      const buffer = Buffer.from(await res.arrayBuffer())
+      const ext = attachmentExt(attachment)
+      const businessName = [
+        safeNameSeg(capture.issue_date, 10),
+        safeNameSeg(capture.invoice_no, 24),
+        safeNameSeg(capture.seller_name, 20),
+        `手机附件${index + 1}`,
+      ].filter(Boolean).join('_')
+      const fileName = `${businessName || `${capture.id}_${info.id}`}${ext}`
+      const target = uniquePath(dir, fileName)
+      fs.writeFileSync(target, buffer)
+      info.localPath = target
+      info.fileSize = buffer.length
+    } catch (error: any) {
+      info.error = error?.message || String(error)
+    }
+    downloaded.push(info)
+  }
+
+  return downloaded
+}
+
+async function ackRemoteImport(capture: any, invoiceId: number, options: ImportOptions) {
+  const config = getConfig()
+  const reimburserName = text(options.advancePayeeName) || text(capture.reimburser_name)
+  const payeeType = (options.payeeType || (reimburserName ? 'advance' : 'vendor')) === 'advance' && reimburserName
+    ? 'advance'
+    : 'vendor'
+  const url = new URL(`/api/fpgl/desktop/invoice-captures/${encodeURIComponent(capture.id)}/ack`, config.serverUrl)
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.desktopToken}`,
+      'content-type': 'application/json',
+      'x-tenant-id': config.tenantId,
+    },
+    body: JSON.stringify({
+      version: Number(capture.version || 1),
+      status: 'imported',
+      desktop_invoice_id: String(invoiceId),
+      desktop_result: {
+        imported_by: 'desktop_mobile_sync',
+        payee_type: payeeType,
+        payee_name: payeeType === 'advance' ? reimburserName : capture.seller_name,
+      },
+    }),
+  })
+  if (!res.ok) {
+    const body: any = await res.json().catch(() => ({}))
+    throw new Error(body.message || body.error || `云端回写失败：${res.status}`)
+  }
+}
+
+function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttachments: DownloadedAttachment[]) {
+  const verifyResult = parseJson(capture.verify_result_json)
+  const raw = parseJson(capture.raw_json)
+  const sellerName = text(capture.seller_name)
+  const totalAmount = num(capture.total_amount)
+  const amountWithoutTax = num(capture.amount_without_tax)
+  const taxAmount = num(capture.tax_amount)
+  const sellerBank = splitBankAccount(findDeepValue(verifyResult, ['salerBank', 'sellerBankAccount', 'sellerBank']))
+  const advancePayeeName = text(options.advancePayeeName) || text(capture.reimburser_name)
+  const requestedPayeeType = options.payeeType || (advancePayeeName ? 'advance' : 'vendor')
+  const payeeType = requestedPayeeType === 'advance' && !advancePayeeName ? 'vendor' : requestedPayeeType
+  let payeeName = sellerName
+  let payeeBank = sellerBank.bank
+  let payeeAccount = sellerBank.account
+  let reimburserName = ''
+  const notes: string[] = []
+
+  if (requestedPayeeType === 'advance' && !advancePayeeName) {
+    notes.push('[代付款] 未填写代付款，按对公收款人入库。')
+  }
+
+  if (payeeType === 'advance') {
+    reimburserName = advancePayeeName
+    payeeName = reimburserName
+    const stored = exactBankAccount(payeeName)
+    payeeBank = text(options.payeeBank) || stored?.payee_bank || ''
+    payeeAccount = text(options.payeeAccount) || stored?.payee_account || ''
+    notes.push(`[代付款] 发票销方"${sellerName || '未知'}"，实际收款人"${payeeName}"。`)
+  } else {
+    const stored = exactBankAccount(payeeName)
+    payeeBank = sellerBank.bank || stored?.payee_bank || ''
+    payeeAccount = sellerBank.account || stored?.payee_account || ''
+  }
+
+  if (payeeName && (!payeeBank || !payeeAccount)) {
+    notes.push(`[银行账号缺失] 收款人"${payeeName}"缺少开户行或账号。`)
+  }
+  const savedAttachments = downloadedAttachments.filter((item) => item.localPath)
+  const failedAttachments = downloadedAttachments.filter((item) => item.error)
+  if (savedAttachments.length > 1) {
+    notes.push(`[手机附件] 已同步 ${savedAttachments.length} 个附件，第一张作为发票主文件。`)
+  }
+  for (const item of failedAttachments) {
+    notes.push(`[附件同步失败] ${item.fileName}: ${item.error}`)
+  }
+
+  return {
+    invoice_code: text(capture.invoice_code),
+    invoice_no: text(capture.invoice_no),
+    invoice_date: text(capture.issue_date),
+    check_code: text(capture.check_code),
+    amount: amountWithoutTax,
+    tax_amount: taxAmount,
+    total_amount: totalAmount,
+    seller_name: sellerName,
+    seller_tax_no: text(capture.seller_tax_no),
+    buyer_name: text(capture.buyer_name),
+    buyer_tax_no: text(capture.buyer_tax_no),
+    invoice_type: text(capture.invoice_type, '普通发票'),
+    status: '待报销',
+    remark: itemListToRemark(verifyResult, text(capture.remark)),
+    file_path: savedAttachments[0]?.localPath || '',
+    payee_type: payeeType,
+    reimburser_name: reimburserName,
+    payee_name: payeeName,
+    pay_amount: totalAmount ?? amountWithoutTax,
+    payee_bank: payeeBank,
+    payee_account: payeeAccount,
+    qr_raw: text(capture.qr_raw),
+    ocr_raw: JSON.stringify({
+      source: 'mobile_sync',
+      synced_at: new Date().toISOString(),
+      remote_capture: raw,
+      verify_result: verifyResult,
+      mobile_attachments: downloadedAttachments,
+    }),
+    verify_status: capture.verify_status === 'verified' ? 'auto' : 'pending',
+    verify_source: JSON.stringify([{ source: 'mobile_sync', provider: capture.verify_provider, status: capture.verify_status }]),
+    amount_source: 'platform',
+    amount_kind: 'with_tax',
+    import_status: capture.verify_status === 'verified' ? 'PLATFORM_VERIFIED' : 'NEED_PLATFORM_VERIFY',
+    notes: notes.join('\n'),
+  }
+}
+
+async function importMobileCaptureRow(capture: any, options: ImportOptions): Promise<ImportResult> {
+  const existingInvoiceId = findExistingInvoiceId(capture)
+  if (existingInvoiceId) {
+    markMobileCaptureImported(capture.id, existingInvoiceId)
+    let ackError = ''
+    try {
+      await ackRemoteImport(capture, existingInvoiceId, options)
+    } catch (error: any) {
+      getDb().prepare(`
+        UPDATE mobile_invoice_captures
+        SET sync_state = 'ack_failed'
+        WHERE id = ?
+      `).run(capture.id)
+      ackError = error.message || String(error)
+    }
+    return { invoiceId: existingInvoiceId, ackError }
+  }
+
+  const downloadedAttachments = await downloadCaptureAttachments(capture)
+  const data = buildInvoiceData(capture, options, downloadedAttachments)
+  const invoiceId = runInTransaction(() => {
+    const id = Number((repos as any).invoice.insert(data))
+    markMobileCaptureImported(capture.id, id)
+    upsertBankAccount(data.payee_name, data.payee_bank, data.payee_account)
+    return id
+  })
+
+  let ackError = ''
+  try {
+    await ackRemoteImport(capture, invoiceId, options)
+  } catch (error: any) {
+    getDb().prepare(`
+      UPDATE mobile_invoice_captures
+      SET sync_state = 'ack_failed'
+      WHERE id = ?
+    `).run(capture.id)
+    ackError = error.message || String(error)
+  }
+  return { invoiceId, ackError }
+}
+
+async function autoImportPendingMobileCaptures() {
+  const captures = getDb().prepare(`
+    SELECT * FROM mobile_invoice_captures
+    WHERE sync_state = 'pending'
+    ORDER BY datetime(created_at) ASC, datetime(synced_at) ASC
+  `).all() as any[]
+  const failed: AutoImportFailure[] = []
+  let imported = 0
+  let ackWarnings = 0
+
+  for (const capture of captures) {
+    try {
+      const result = await importMobileCaptureRow(capture, {
+        captureId: capture.id,
+        payeeType: text(capture.reimburser_name) ? 'advance' : 'vendor',
+        advancePayeeName: text(capture.reimburser_name),
+      })
+      imported += 1
+      if (result.ackError) ackWarnings += 1
+    } catch (error: any) {
+      failed.push({
+        captureId: text(capture.id),
+        invoiceNo: text(capture.invoice_no),
+        sellerName: text(capture.seller_name),
+        error: error?.message || String(error)
+      })
+    }
+  }
+
+  return { imported, ackWarnings, failed }
+}
+
+export async function importMobileCapture(options: ImportOptions) {
+  const capture = getDb().prepare(`
+    SELECT * FROM mobile_invoice_captures WHERE id = ? AND sync_state = 'pending'
+  `).get(options.captureId) as any
+  if (!capture) throw new Error('待入库记录不存在或已处理')
+
+  const result = await importMobileCaptureRow(capture, options)
+  return { ...result, items: listPendingMobileCaptures() }
+}
+
+export function ignoreMobileCapture(captureId: string) {
+  getDb().prepare(`
+    UPDATE mobile_invoice_captures
+    SET sync_state = 'ignored', updated_at = datetime('now', 'localtime')
+    WHERE id = ?
+  `).run(captureId)
+  return { items: listPendingMobileCaptures() }
+}

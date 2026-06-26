@@ -1,0 +1,229 @@
+import { getDb, runInTransaction } from '../db/client'
+import { findSoftDuplicate, normalizeBlanksForInsert } from '../services/invoiceDedup'
+
+const columnCache = new Map<string, Set<string>>()
+
+function quoteIdent(identifier: string): string {
+  return `"${identifier.replace(/"/g, '""')}"`
+}
+
+function getTableColumns(tableName: string): Set<string> {
+  const cached = columnCache.get(tableName)
+  if (cached) return cached
+  const rows = getDb().prepare(`PRAGMA table_info(${quoteIdent(tableName)})`).all() as Array<{ name: string }>
+  const columns = new Set(rows.map((row) => row.name))
+  columnCache.set(tableName, columns)
+  return columns
+}
+
+function getWritableKeys(tableName: string, data: Record<string, any>): string[] {
+  const columns = getTableColumns(tableName)
+  const invalid = Object.keys(data).filter((key) => key !== 'id' && !columns.has(key))
+  if (invalid.length) {
+    throw new Error(`字段不属于 ${tableName}: ${invalid.join(', ')}`)
+  }
+  return Object.keys(data).filter((key) => key !== 'id' && columns.has(key))
+}
+
+export function createRepo<T>(tableName: string) {
+  const tableSql = quoteIdent(tableName)
+  return {
+    findAll() {
+      return getDb().prepare(`SELECT * FROM ${tableSql} ORDER BY id DESC`).all()
+    },
+    findById(id: number) {
+      return getDb().prepare(`SELECT * FROM ${tableSql} WHERE id = ?`).get(id)
+    },
+    insert(data: Partial<T>) {
+      const keys = getWritableKeys(tableName, data as Record<string, any>)
+      if (keys.length === 0) throw new Error('没有可写入字段')
+      const cols = keys.map(quoteIdent).join(', ')
+      const placeholders = keys.map(() => '?').join(', ')
+      const values = keys.map(k => (data as any)[k])
+      
+      const stmt = getDb().prepare(`INSERT INTO ${tableSql} (${cols}) VALUES (${placeholders})`)
+      const info = stmt.run(...values)
+      return info.lastInsertRowid
+    },
+    update(id: number, data: Partial<T>) {
+      const keys = getWritableKeys(tableName, data as Record<string, any>)
+      if (keys.length === 0) return
+      const setClause = keys.map(k => `${quoteIdent(k)} = ?`).join(', ')
+      const values = keys.map(k => (data as any)[k])
+      
+      getDb().prepare(`UPDATE ${tableSql} SET ${setClause} WHERE id = ?`).run(...values, id)
+    },
+    delete(id: number) {
+      getDb().prepare(`DELETE FROM ${tableSql} WHERE id = ?`).run(id)
+    }
+  }
+}
+
+function createInvoiceRepo() {
+  const base = createRepo('invoice')
+  return {
+    ...base,
+    // 重写 insert：1) 空值规范化，让 UNIQUE 行为正确；2) 软挡查重，疑似重复打 dup_warning_id 标记。
+    insert(data: any) {
+      const normalized = normalizeBlanksForInsert(data)
+      if (!normalized.dup_warning_id) {
+        const hit = findSoftDuplicate({
+          sellerName: normalized.seller_name,
+          invoiceDate: normalized.invoice_date,
+          totalAmount: typeof normalized.total_amount === 'number'
+            ? normalized.total_amount
+            : Number(normalized.total_amount),
+        })
+        if (hit) normalized.dup_warning_id = hit.id
+      }
+      return base.insert(normalized)
+    },
+    // 编辑后字段变化也可能产生新的疑似重复，刷新一下。
+    update(id: number, data: any) {
+      const normalized = normalizeBlanksForInsert(data)
+      // 只有当编辑动到了三要素之一才重新查
+      const keysTouched = ['seller_name', 'invoice_date', 'total_amount'].some((k) => k in normalized)
+      if (keysTouched && !('dup_warning_id' in normalized)) {
+        const current = getDb().prepare(
+          'SELECT seller_name, invoice_date, total_amount FROM invoice WHERE id = ?'
+        ).get(id) as any
+        const merged = { ...current, ...normalized }
+        const hit = findSoftDuplicate({
+          sellerName: merged.seller_name,
+          invoiceDate: merged.invoice_date,
+          totalAmount: typeof merged.total_amount === 'number'
+            ? merged.total_amount
+            : Number(merged.total_amount),
+          excludeId: id,
+        })
+        normalized.dup_warning_id = hit ? hit.id : null
+      }
+      return base.update(id, normalized)
+    },
+    search(conditions: Record<string, any>) {
+      const clauses: string[] = []
+      const values: any[] = []
+
+      if (conditions.keyword) {
+        clauses.push('(invoice_no LIKE ? OR seller_name LIKE ? OR payee_name LIKE ? OR remark LIKE ?)')
+        const kw = `%${conditions.keyword}%`
+        values.push(kw, kw, kw, kw)
+      }
+      if (conditions.status) {
+        clauses.push('status = ?')
+        values.push(conditions.status)
+      }
+      if (conditions.startDate) {
+        clauses.push('invoice_date >= ?')
+        values.push(conditions.startDate)
+      }
+      if (conditions.endDate) {
+        clauses.push('invoice_date <= ?')
+        values.push(conditions.endDate)
+      }
+
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
+      return getDb().prepare(`SELECT * FROM invoice ${where} ORDER BY id DESC`).all(...values)
+    }
+  }
+}
+
+function createIntegratedDirectPaymentEntryRepo() {
+  return {
+    ...createRepo('integrated_direct_payment_entry'),
+    findAll() {
+      return getDb().prepare(`
+        SELECT * FROM integrated_direct_payment_entry
+        ORDER BY CASE sync_status WHEN 'active' THEN 0 ELSE 1 END, last_synced_at DESC, id DESC
+      `).all()
+    },
+    search(conditions: Record<string, any>) {
+      const clauses: string[] = []
+      const values: any[] = []
+      if (conditions.syncStatus) {
+        clauses.push('sync_status = ?')
+        values.push(conditions.syncStatus)
+      }
+      if (conditions.keyword) {
+        const kw = `%${conditions.keyword}%`
+        clauses.push(`(
+          indicator_doc_no LIKE ? OR project_name LIKE ? OR budget_unit_name LIKE ? OR
+          fund_nature LIKE ? OR functional_subject LIKE ? OR dept_economic_subject LIKE ? OR
+          gov_economic_subject LIKE ? OR indicator_description LIKE ?
+        )`)
+        values.push(kw, kw, kw, kw, kw, kw, kw, kw)
+      }
+      const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+      return getDb().prepare(`
+        SELECT * FROM integrated_direct_payment_entry
+        ${where}
+        ORDER BY CASE sync_status WHEN 'active' THEN 0 ELSE 1 END, last_synced_at DESC, id DESC
+      `).all(...values)
+    },
+  }
+}
+
+function createIntegratedDirectPaymentNoticeRepo() {
+  return {
+    ...createRepo('integrated_direct_payment_notice'),
+    findAll() {
+      return getDb().prepare(`
+        SELECT * FROM integrated_direct_payment_notice
+        ORDER BY CASE sync_status WHEN 'active' THEN 0 ELSE 1 END, voucher_date DESC, last_synced_at DESC, id DESC
+      `).all()
+    },
+    search(conditions: Record<string, any>) {
+      const clauses: string[] = []
+      const values: any[] = []
+      if (conditions.syncStatus) {
+        clauses.push('sync_status = ?')
+        values.push(conditions.syncStatus)
+      }
+      if (conditions.keyword) {
+        const kw = `%${conditions.keyword}%`
+        clauses.push(`(
+          notice_no LIKE ? OR payment_voucher_no LIKE ? OR summary LIKE ? OR budget_unit_name LIKE ? OR
+          budget_project LIKE ? OR payee_account LIKE ? OR payee_bank LIKE ? OR payee_name LIKE ? OR purpose LIKE ?
+        )`)
+        values.push(kw, kw, kw, kw, kw, kw, kw, kw, kw)
+      }
+      const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+      return getDb().prepare(`
+        SELECT * FROM integrated_direct_payment_notice
+        ${where}
+        ORDER BY CASE sync_status WHEN 'active' THEN 0 ELSE 1 END, voucher_date DESC, last_synced_at DESC, id DESC
+      `).all(...values)
+    },
+  }
+}
+
+export const repos = {
+  paymentVoucher: createRepo('payment_voucher'),
+  voucherDetail: createRepo('voucher_detail'),
+  comparison: createRepo('comparison'),
+  invoice: createInvoiceRepo(),
+  integration: createRepo('integration'),
+  balance: createRepo('balance'),
+  bankAccount: {
+    ...createRepo('bank_account'),
+    findAll() {
+      return getDb().prepare('SELECT * FROM bank_account ORDER BY payee_name').all()
+    },
+    search(conditions: Record<string, any>) {
+      if (conditions.keyword) {
+        const kw = `%${conditions.keyword}%`
+        return getDb().prepare('SELECT * FROM bank_account WHERE payee_name LIKE ? ORDER BY payee_name LIMIT 20').all(kw)
+      }
+      return getDb().prepare('SELECT * FROM bank_account ORDER BY payee_name LIMIT 50').all()
+    },
+  },
+  accountSubject: {
+    ...createRepo('account_subject'),
+    findAll() {
+      return getDb().prepare('SELECT * FROM account_subject ORDER BY is_common DESC, sort_order, name').all()
+    },
+  },
+  integratedDirectPaymentEntry: createIntegratedDirectPaymentEntryRepo(),
+  integratedDirectPaymentNotice: createIntegratedDirectPaymentNoticeRepo(),
+  schoolRef: createRepo('school_ref')
+}

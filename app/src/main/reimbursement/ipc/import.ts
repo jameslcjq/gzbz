@@ -1,0 +1,231 @@
+import { ipcMain } from 'electron'
+import ExcelJS from 'exceljs'
+import path from 'node:path'
+import { getDb, runInTransaction } from '../db/client'
+import { integrationService } from '../services/balanceService'
+import { assertUnderAnyRoot, getImportReadableRoots } from '../security/paths'
+import { excelCellToValue } from '../../services/excelIo'
+
+const IMPORT_TABLE_COLUMNS: Record<string, Set<string>> = {
+  payment_voucher: new Set([
+    'seq_no', 'budget_unit', 'voucher_no', 'fund_source', 'func_subject', 'dept_eco_class',
+    'gov_eco_class', 'project_name', 'pay_amount', 'pay_date', 'settle_date', 'pay_method',
+    'settle_method', 'voucher_status', 'payee_name', 'payee_account', 'payee_bank', 'summary',
+    'is_gov_procurement', 'created_date', 'operator', 'indicator_no', 'indicator_summary',
+    'fund_nature', 'year_month', 'budget_unit_short',
+  ]),
+  voucher_detail: new Set([
+    'budget_unit', 'voucher_type', 'voucher_no', 'subject_code', 'subject_name', 'debit',
+    'credit', 'summary', 'attachment_count', 'voucher_month',
+  ]),
+  invoice: new Set([
+    'invoice_code', 'invoice_no', 'invoice_date', 'check_code', 'amount', 'tax_amount',
+    'total_amount', 'total_amount_cn', 'seller_name', 'seller_tax_no', 'buyer_name',
+    'buyer_tax_no', 'invoice_type', 'status', 'remark', 'file_path', 'payee_name',
+    'pay_amount', 'payee_account', 'payee_bank', 'subject_id', 'archived', 'created_at',
+    'budget_project', 'gov_eco_class', 'dept_eco_class', 'indicator_source', 'school',
+    'school_short', 'school_code', 'budget_unit', 'reimbursement_date',
+    'reimbursement_subject', 'summary', 'qr_raw', 'verify_status', 'verify_source',
+    'mismatch_fields', 'confidence', 'total_amount_cn', 'drawer', 'batch_no', 'file_hash',
+    'dup_warning_id', 'notes', 'ocr_raw', 'ocr_level', 'amount_source', 'amount_kind',
+    'payee_match_status', 'import_status',
+  ]),
+  integration: new Set([
+    'pay_amount', 'summary', 'budget_unit', 'budget_project', 'gov_eco_class',
+    'dept_eco_class', 'payee_name', 'payee_account', 'payee_bank', 'indicator_source',
+    'balance_id', 'archived', 'created_at',
+  ]),
+  balance: new Set([
+    'unit_name', 'dept_eco_class', 'indicator_source', 'plan_available',
+    'reimbursed_this_time', 'remaining', 'is_public_fund',
+  ]),
+  bank_account: new Set(['payee_name', 'payee_account', 'payee_bank', 'created_at', 'source']),
+  account_subject: new Set([
+    'name', 'sort_order', 'budget_project', 'gov_eco_class', 'dept_eco_class',
+    'indicator_source', 'default_summary', 'is_common',
+  ]),
+  school_ref: new Set(['unit_code', 'unit_name', 'budget_unit', 'school_short', 'school_code', 'stage']),
+}
+
+const ALL_IMPORT_COLUMNS = new Set(
+  Object.values(IMPORT_TABLE_COLUMNS).flatMap((columns) => Array.from(columns))
+)
+
+function assertExcelPath(filePath: string): string {
+  const ext = path.extname(String(filePath || '')).toLowerCase()
+  if (!['.xlsx'].includes(ext)) throw new Error('仅支持导入 .xlsx 文件')
+  return assertUnderAnyRoot(filePath, getImportReadableRoots(), '导入文件')
+}
+
+function getAllowedColumns(tableName: string): Set<string> {
+  const columns = IMPORT_TABLE_COLUMNS[tableName]
+  if (!columns) throw new Error(`不支持导入到数据表：${tableName}`)
+  return columns
+}
+
+function quoteIdent(identifier: string): string {
+  return `"${identifier.replace(/"/g, '""')}"`
+}
+
+// 从任意分隔符的日期里抽 year_month（YYYYMM）。兼容 2026-05-30 / 2026/5/30 / 20260530 / Date。
+function toYearMonth(value: any): string {
+  const s = String(excelCellToValue(value) ?? '').trim()
+  const m = s.match(/(\d{4})\D*(\d{1,2})/)
+  return m ? m[1] + m[2].padStart(2, '0') : ''
+}
+
+function toIntegerFlag(value: any): number {
+  const s = String(excelCellToValue(value) ?? '').trim().toLowerCase()
+  if (!s) return 0
+  if (['1', 'true', 'yes', 'y', '是', '常用'].includes(s)) return 1
+  if (['0', 'false', 'no', 'n', '否', '不常用'].includes(s)) return 0
+  return Number(value) ? 1 : 0
+}
+
+function sanitizeMapping(tableName: string, mapping: Record<string, string>): Record<string, string> {
+  const allowed = getAllowedColumns(tableName)
+  const sanitized: Record<string, string> = {}
+  for (const [header, field] of Object.entries(mapping || {})) {
+    if (!field) continue
+    if (!allowed.has(field)) throw new Error(`字段不允许导入：${field}`)
+    sanitized[header] = field
+  }
+  if (!Object.keys(sanitized).length) throw new Error('请至少映射一个允许导入的字段')
+  return sanitized
+}
+
+function sanitizePreviewMapping(mapping: Record<string, string>): Record<string, string> {
+  const sanitized: Record<string, string> = {}
+  for (const [header, field] of Object.entries(mapping || {})) {
+    if (!field) continue
+    if (!ALL_IMPORT_COLUMNS.has(field)) throw new Error(`字段不允许导入：${field}`)
+    sanitized[header] = field
+  }
+  return sanitized
+}
+
+export function setupImportIpc() {
+  ipcMain.handle('import:readHeaders', async (event, filePath: string) => {
+    try {
+      const safePath = assertExcelPath(filePath)
+      const workbook = new ExcelJS.Workbook()
+      await workbook.xlsx.readFile(safePath)
+      const sheet = workbook.worksheets[0] // take first sheet
+      if (!sheet) throw new Error('No worksheets found')
+
+      const row1 = sheet.getRow(1)
+      const headers = row1.values as any[]
+      // exceljs row values are 1-indexed array
+      return { success: true, headers: headers.slice(1).map(h => String(h)) }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  ipcMain.handle('import:preview', async (event, filePath: string, mapping: Record<string, string>) => {
+    try {
+      const safePath = assertExcelPath(filePath)
+      const safeMapping = sanitizePreviewMapping(mapping)
+      const workbook = new ExcelJS.Workbook()
+      await workbook.xlsx.readFile(safePath)
+      const sheet = workbook.worksheets[0]
+      
+      const headers = sheet.getRow(1).values as any[]
+      const headerNames = headers.slice(1).map(h => String(h))
+      
+      const rows = []
+      for (let i = 2; i <= Math.min(11, sheet.rowCount); i++) {
+        const rowValues = sheet.getRow(i).values as any[]
+        const rowObj: any = {}
+        headerNames.forEach((h, idx) => {
+          const dbField = safeMapping[h]
+          if (dbField) {
+            rowObj[dbField] = excelCellToValue(rowValues[idx + 1])
+          }
+        })
+        rows.push(rowObj)
+      }
+      return { success: true, rows }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  ipcMain.handle('import:execute', async (event, { filePath, tableName, mapping, duplicateStrategy }) => {
+    try {
+      const safePath = assertExcelPath(filePath)
+      const safeMapping = sanitizeMapping(tableName, mapping)
+      const workbook = new ExcelJS.Workbook()
+      await workbook.xlsx.readFile(safePath)
+      const sheet = workbook.worksheets[0]
+      
+      const headers = sheet.getRow(1).values as any[]
+      const headerNames = headers.slice(1).map(h => String(h))
+
+      const db = getDb()
+      
+      let insertedCount = 0
+      
+      runInTransaction(() => {
+        for (let i = 2; i <= sheet.rowCount; i++) {
+          const rowValues = sheet.getRow(i).values as any[]
+          // skip empty rows
+          if (!rowValues || rowValues.length === 0) continue;
+
+          const rowObj: any = {}
+          let hasData = false
+          headerNames.forEach((h, idx) => {
+            const dbField = safeMapping[h]
+            if (dbField && rowValues[idx + 1] !== undefined) {
+              rowObj[dbField] = excelCellToValue(rowValues[idx + 1])
+              hasData = true
+            }
+          })
+
+          if (!hasData) continue;
+
+          if (tableName === 'payment_voucher') {
+            const ym = toYearMonth(rowObj['settle_date'])
+            if (ym) rowObj['year_month'] = ym
+            const budget = rowObj['budget_unit']
+            if (budget != null && budget !== '') {
+              const b = String(budget)
+              rowObj['budget_unit_short'] = b.length > 6 ? b.slice(6) : b
+            }
+          } else if (tableName === 'account_subject' && 'is_common' in rowObj) {
+            rowObj['is_common'] = toIntegerFlag(rowObj['is_common'])
+          } else if (tableName === 'integration') {
+            integrationService.beforeInsert(rowObj)
+          }
+
+          const keys = Object.keys(rowObj)
+          const cols = keys.map(quoteIdent).join(', ')
+          const placeholders = keys.map(() => '?').join(', ')
+          const values = keys.map(k => rowObj[k])
+
+          // For simplicity, handle duplicate strategy by try-catch or INSERT OR IGNORE
+          const tableSql = quoteIdent(tableName)
+          let sql = `INSERT INTO ${tableSql} (${cols}) VALUES (${placeholders})`
+          if (duplicateStrategy === 'skip') {
+             sql = `INSERT OR IGNORE INTO ${tableSql} (${cols}) VALUES (${placeholders})`
+          } else if (duplicateStrategy === 'overwrite') {
+             sql = `INSERT OR REPLACE INTO ${tableSql} (${cols}) VALUES (${placeholders})`
+          }
+          
+          try {
+             db.prepare(sql).run(...values)
+             insertedCount++
+          } catch (e) {
+             if (duplicateStrategy !== 'skip') {
+               throw e;
+             }
+          }
+        }
+      })
+
+      return { success: true, insertedCount }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+}

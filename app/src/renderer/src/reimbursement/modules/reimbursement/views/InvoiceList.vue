@@ -1,0 +1,3242 @@
+<template>
+  <div class="invoice-page">
+    <!-- 顶部工具栏 -->
+    <div class="watch-bar">
+      <div class="watch-info">
+        <el-button size="small" type="success" @click="showAddDialog">新增发票</el-button>
+      </div>
+      <div class="watch-actions">
+        <el-input v-model="searchForm.keyword" placeholder="发票号/销方/收款人" clearable style="width: 200px" size="small" @keyup.enter="handleSearch" />
+        <el-button size="small" type="primary" @click="handleSearch">搜索</el-button>
+        <el-button size="small" @click="fetchData">刷新</el-button>
+        <el-badge :value="mobilePendingItems.length" :hidden="mobilePendingItems.length === 0" type="danger">
+          <el-button size="small" :loading="mobileSyncLoading" @click="syncMobileInvoices(false)">同步扫码发票</el-button>
+        </el-badge>
+        <el-button size="small" @click="resetSearch">重置</el-button>
+      </div>
+    </div>
+
+    <!-- 待入库队列 -->
+    <div v-if="pendingQueueCount > 0" class="pending-section">
+      <div class="pending-header">
+        <div class="pending-header-left">
+          <el-checkbox
+            v-if="pendingFiles.length > 0"
+            :model-value="pendingAllSelected"
+            :indeterminate="pendingSomeSelected"
+            @change="togglePendingSelectAll"
+          >全选</el-checkbox>
+          <span>待入库 ({{ pendingQueueCount }})</span>
+          <span class="pending-stat">
+            已识别: {{ pendingFiles.filter(f => f.parsedData).length }}
+            | 未识别: {{ pendingFiles.filter(f => !f.parsedData).length }}
+            <template v-if="mobilePendingItems.length > 0"> | 扫码异常: {{ mobilePendingItems.length }}</template>
+          </span>
+        </div>
+        <div class="pending-header-actions">
+          <el-button size="small" :loading="mobileSyncLoading" @click="syncMobileInvoices(false)">同步扫码发票</el-button>
+          <el-button v-if="pendingSelected.size > 0" size="small" type="danger" @click="batchDeletePending">删除已选 ({{ pendingSelected.size }})</el-button>
+        </div>
+      </div>
+      <div v-if="procProgress.total > 0" class="ocr-progress">
+        <span class="ocr-progress-label">
+          后台识别中 {{ procProgress.done }}/{{ procProgress.total }}
+          <span v-if="procProgress.currentName" class="ocr-progress-hint">（当前：{{ procProgress.currentName }}）</span>
+        </span>
+        <el-progress
+          :percentage="procProgress.total > 0 ? Math.round(procProgress.done * 100 / procProgress.total) : 0"
+          :stroke-width="6"
+          :show-text="false"
+        />
+      </div>
+      <div class="pending-list">
+        <div v-for="file in pendingFiles" :key="file.path" class="pending-item">
+          <el-checkbox :model-value="pendingSelected.has(file.path)" size="small" @change="(val: unknown) => togglePendingSelect(file.path, Boolean(val))" />
+          <el-icon><Document /></el-icon>
+          <span class="pending-name">{{ file.name }}</span>
+          <el-tag v-if="file.missing" type="info" size="small" effect="plain">源文件已删除</el-tag>
+          <el-tooltip v-if="file.parse_detail" :content="file.parse_detail" placement="top" raw-content>
+            <el-tag :type="file.parse_type || 'warning'" size="small" effect="plain">
+              {{ file.parse_reason || '待手工处理' }}
+            </el-tag>
+          </el-tooltip>
+          <el-tag v-else-if="file.parse_reason" :type="file.parse_type || 'warning'" size="small" effect="plain">
+            {{ file.parse_reason }}
+          </el-tag>
+          <span class="pending-size">{{ formatSize(file.size) }}</span>
+          <el-button size="small" type="primary" link :disabled="file.missing" @click="processFile(file)">处理</el-button>
+          <el-button size="small" type="warning" link @click="showParseDetail(file)">详情</el-button>
+          <el-button size="small" type="info" link :disabled="file.missing" @click="previewFile(file.path)">预览</el-button>
+          <el-button size="small" type="danger" link @click="deletePendingFile(file)">删除</el-button>
+        </div>
+
+        <MobileCaptureQueue
+          :items="mobilePendingItems"
+          :importing-id="mobileImportingId"
+          :uploading-id="mobileUploadingId"
+          @import="importMobileItem"
+          @ignore="ignoreMobileItem"
+          @payee-change="handleMobilePayeeChange"
+          @upload-attachment="uploadMobileAttachment"
+        />
+      </div>
+    </div>
+
+    <el-dialog v-model="parseDetailVisible" :title="parseDetailTitle" width="1000px" class="parse-detail-dialog">
+      <!-- 加载中 -->
+      <div v-if="parseDetailLoading" class="parse-detail-loading">
+        <el-icon class="is-loading"><Loading /></el-icon>
+        <span>正在识别中... (QR / PDF / OFD)</span>
+      </div>
+
+      <!-- 识别步骤状态 -->
+      <div v-else-if="ocrStepsView.steps.length" class="ocr-steps-section">
+        <div class="ocr-steps-header">
+          <span><b>识别链路</b></span>
+          <el-tag v-if="ocrStepsView.classification?.ocrLevel" size="small">
+            最终层级: {{ ocrStepsView.classification.ocrLevel }}
+          </el-tag>
+          <el-tag v-if="ocrStepsView.classification?.importStatus" size="small" type="info">
+            状态: {{ ocrStepsView.classification.importStatus }}
+          </el-tag>
+          <el-tag v-if="ocrStepsView.classification?.amountSource" size="small" :type="amountSourceTagType(ocrStepsView.classification.amountSource)">
+            金额来源: {{ amountSourceLabel(ocrStepsView.classification.amountSource) }}
+          </el-tag>
+          <el-tag v-if="ocrStepsView.classification?.payeeMatchStatus" size="small" type="warning">
+            收款人匹配: {{ ocrStepsView.classification.payeeMatchStatus }}
+          </el-tag>
+        </div>
+        <div class="ocr-steps-flow">
+          <div v-for="step in ocrStepsView.steps" :key="step.step" class="ocr-step-card" :class="`step-${step.status}`">
+            <div class="step-name">{{ stepLabel(step.step) }}</div>
+            <div class="step-status">{{ statusLabel(step.status) }}</div>
+            <div v-if="step.engine" class="step-meta">引擎: {{ step.engine }}</div>
+            <div v-if="step.confidence != null" class="step-meta">置信度: {{ (step.confidence * 100).toFixed(0) }}%</div>
+            <div v-if="step.timeMs" class="step-meta">耗时: {{ step.timeMs }}ms</div>
+            <div v-if="step.reason" class="step-reason">{{ step.reason }}</div>
+            <div v-if="step.errors?.length" class="step-errors">{{ step.errors.join('；') }}</div>
+          </div>
+        </div>
+
+        <!-- 字段级对比表 -->
+        <div class="ocr-fields-compare">
+          <div class="compare-header"><b>各源字段对比</b></div>
+          <el-table :data="ocrStepsView.compareRows" size="small" border stripe max-height="400">
+            <el-table-column prop="label" label="字段" width="120" fixed />
+            <el-table-column prop="qr" label="QR码" min-width="120">
+              <template #default="{ row }">
+                <span :class="row.classes?.qr">{{ row.qr || '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="localOcr" label="本地OCR" min-width="140">
+              <template #default="{ row }">
+                <span :class="row.classes?.localOcr">{{ row.localOcr || '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="baiduOcr" label="百度OCR" min-width="140">
+              <template #default="{ row }">
+                <span :class="row.classes?.baiduOcr">{{ row.baiduOcr || '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="pdfOfd" label="PDF/OFD" min-width="120">
+              <template #default="{ row }">
+                <span :class="row.classes?.pdfOfd">{{ row.pdfOfd || '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="final" label="最终采用" min-width="140">
+              <template #default="{ row }">
+                <span class="final-value">{{ row.final || '—' }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </div>
+
+      <!-- 旧的纯文本详情（兼容） -->
+      <div v-else class="parse-detail" v-html="parseDetailContent || '暂无识别详情'" />
+    </el-dialog>
+
+    <!-- 疑似重复详情确认对话框 -->
+    <el-dialog v-model="dupDialogVisible" title="疑似重复发票 - 请确认" width="560px" class="dup-dialog">
+      <div class="dup-detail-info">
+        <p><b>当前发票：</b>{{ dupInfo.current?.seller_name || '未知销方' }} | {{ dupInfo.current?.invoice_date || '未知日期' }} | ¥{{ Number(dupInfo.current?.total_amount || 0).toFixed(2) }}</p>
+        <p><b>疑似重复记录 #{{ dupInfo.existingId }}：</b>{{ dupInfo.amountLevel || '' }}</p>
+        <p style="color: #e6a23c;">该发票的销方、开票日期、价税合计与已有记录完全一致，可能是重复报销。</p>
+        <p>请确认：</p>
+        <ul style="padding-left: 20px; line-height: 2;">
+          <li>确认不是重复 → 点击<b>"确认入库"</b></li>
+          <li>确认是重复 → 点击<b>"取消"</b>，然后手动删除</li>
+        </ul>
+      </div>
+      <template #footer>
+        <el-button @click="dupDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="confirmDupWarning">确认入库</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 批量操作栏 -->
+    <div v-if="selectedRows.length > 0" class="batch-bar">
+      <span>已选 {{ selectedRows.length }} 张，合计 ¥{{ selectedTotal }}</span>
+      <el-button type="primary" size="small" :loading="reimbursePreparing" @click="handleBatchReimburse">执行报账</el-button>
+      <el-popconfirm title="确定删除所选发票？文件将移入回收站" @confirm="handleBatchDelete">
+        <template #reference>
+          <el-button type="danger" size="small">批量删除</el-button>
+        </template>
+      </el-popconfirm>
+    </div>
+
+    <el-dialog
+      v-model="reimburseDialogVisible"
+      title="执行报账"
+      width="1120px"
+      class="reimburse-dialog"
+      :close-on-click-modal="false"
+    >
+      <div v-if="!reimbursePackage" class="reimburse-package">
+        <div class="reimburse-summary">
+          <span>本次选择 {{ reimburseDraftRows.length }} 张</span>
+          <b>合计 {{ formatCurrency(reimburseDraftTotal) }}</b>
+          <span>报账日期</span>
+          <el-date-picker
+            v-model="reimburseDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            size="small"
+            style="width: 150px"
+          />
+        </div>
+        <el-alert
+          type="info"
+          :closable="false"
+          show-icon
+          title="可在这里补选记账科目；生成材料后再确认入库，不会重新OCR识别。"
+        />
+        <el-table :data="reimburseDraftRows" size="small" border max-height="480">
+          <el-table-column label="序号" type="index" width="60" />
+          <el-table-column prop="payeeName" label="收款人" min-width="180" show-overflow-tooltip />
+          <el-table-column label="记账科目" min-width="220">
+            <template #default="{ row }">
+              <div class="draft-subject-cell">
+                <el-select
+                  v-model="row.reimbursementSubject"
+                  filterable
+                  placeholder="选择记账科目"
+                  class="draft-subject-select"
+                  @change="handleDraftSubjectChange(row, $event)"
+                >
+                  <el-option
+                    v-for="s in draftSubjectOptions(row)"
+                    :key="s.id"
+                    :label="s.name"
+                    :value="s.name"
+                  />
+                  <el-option
+                    v-if="hasMoreSubjects"
+                    :key="`more-${row.id}`"
+                    :label="draftMoreSubjectLabel(row)"
+                    :value="MORE_SUBJECT_VALUE"
+                    class="subject-more-option"
+                  >
+                    <span>{{ draftMoreSubjectLabel(row) }}</span>
+                  </el-option>
+                </el-select>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="摘要" min-width="210">
+            <template #default="{ row }">
+              <el-input v-model="row.summary" placeholder="默认取科目摘要" />
+            </template>
+          </el-table-column>
+          <el-table-column label="部门经济分类" min-width="150">
+            <template #default="{ row }">
+              <span>{{ row.deptEcoClass || '待科目带出' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="金额" width="120" align="right">
+            <template #default="{ row }">{{ formatCurrency(row.amount) }}</template>
+          </el-table-column>
+          <el-table-column label="收款账号" min-width="210" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span v-if="row.payeeBank && row.payeeAccount">{{ row.payeeBank }} / {{ row.payeeAccount }}</span>
+              <el-tag v-else type="warning" size="small">缺银行信息</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="70" fixed="right" align="center">
+            <template #default="{ row }">
+              <el-button link type="danger" size="small" @click.stop="removeReimburseDraftRow(row)">移除</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+      <div v-else class="reimburse-package">
+        <div class="reimburse-summary reimburse-no-print">
+          <el-tag type="primary">批次 {{ reimbursePackage.batchNo }}</el-tag>
+          <span>{{ reimbursePackage.date }}</span>
+          <span>{{ reimbursePackage.count }} 张</span>
+          <b>{{ formatCurrency(reimbursePackage.totalAmount) }}</b>
+          <span class="reimburse-printer-label">报表打印机</span>
+          <el-select
+            v-model="reimbursementPrintSettings.reportPrinterName"
+            size="small"
+            filterable
+            clearable
+            placeholder="报表打印机"
+            class="reimburse-printer-select"
+            @change="saveReimbursementPrinter('report')"
+          >
+            <el-option
+              v-for="printer in printers"
+              :key="printer.name"
+              :label="printerLabel(printer)"
+              :value="printer.name"
+            />
+          </el-select>
+          <span class="reimburse-printer-label">票据打印机</span>
+          <el-select
+            v-model="reimbursementPrintSettings.voucherPrinterName"
+            size="small"
+            filterable
+            clearable
+            placeholder="票据打印机"
+            class="reimburse-printer-select"
+            @change="saveReimbursementPrinter('voucher')"
+          >
+            <el-option
+              v-for="printer in printers"
+              :key="printer.name"
+              :label="printerLabel(printer)"
+              :value="printer.name"
+            />
+          </el-select>
+          <el-button size="small" @click="printCurrentReimbursementTab">打印当前表（{{ currentPrintPrinterLabel }}）</el-button>
+          <el-button size="small" type="success" @click="openGeneratedFile(reimbursePackage.importPath)">打开导入用表</el-button>
+        </div>
+
+        <el-tabs v-model="reimburseActiveTab" class="reimburse-tabs">
+          <el-tab-pane label="报账明细" name="detail">
+            <div class="reimburse-print-root">
+              <section class="print-sheet">
+                <h2>{{ reimbursePackage.unitName }}{{ reimbursePrintMonth }}月份报账明细表</h2>
+                <table class="print-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 70px">序号</th>
+                      <th>收款人</th>
+                      <th style="width: 180px">记账科目</th>
+                      <th style="width: 130px">金额</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td colspan="3"><b>合计</b></td>
+                      <td class="money"><b>{{ formatCurrency(reimbursePackage.totalAmount) }}</b></td>
+                    </tr>
+                    <tr v-for="row in reimbursePackage.detailRows" :key="row.id">
+                      <td>{{ row.seq }}</td>
+                      <td>{{ row.payeeName }}</td>
+                      <td>{{ row.reimbursementSubject }}</td>
+                      <td class="money">{{ formatCurrency(row.amount) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </section>
+            </div>
+          </el-tab-pane>
+
+          <el-tab-pane label="报销凭证" name="voucher">
+            <div class="reimburse-print-root voucher-print-root">
+              <section class="print-sheet voucher-print-sheet">
+                <div
+                  class="voucher-template-sheet"
+                  :style="{ backgroundImage: `url(${voucherTemplateBackgroundUrl})` }"
+                >
+                  <span
+                    v-for="item in reimbursementVoucherTemplateItems"
+                    :key="item.id"
+                    class="voucher-template-field"
+                    :class="{ 'voucher-template-field-multiline': item.multiline }"
+                    :style="voucherTemplateItemStyle(item)"
+                  >
+                    {{ formatVoucherTemplateItem(item) }}
+                  </span>
+                </div>
+              </section>
+            </div>
+          </el-tab-pane>
+
+          <el-tab-pane label="导入用" name="import">
+            <div class="reimburse-print-root">
+              <section class="print-sheet">
+                <h2>导入用电子表格</h2>
+                <table class="print-table import-print-table">
+                  <thead>
+                    <tr>
+                      <th v-for="header in reimbursePackage.importHeaders" :key="header">{{ header }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(row, rowIndex) in reimbursePackage.importRows" :key="rowIndex">
+                      <td v-for="header in reimbursePackage.importHeaders" :key="header">
+                        {{ formatImportCell(row, header) }}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </section>
+            </div>
+          </el-tab-pane>
+        </el-tabs>
+      </div>
+      <template #footer>
+        <el-button @click="reimburseDialogVisible = false">取消</el-button>
+        <el-button v-if="!reimbursePackage" type="primary" :loading="reimbursePreparing" @click="generateReimbursementPackage">
+          生成报账表
+        </el-button>
+        <el-button v-if="reimbursePackage" @click="printCurrentReimbursementTab">打印当前表（{{ currentPrintPrinterLabel }}）</el-button>
+        <el-button v-if="reimbursePackage" type="success" @click="openGeneratedFile(reimbursePackage?.importPath)">打开导入表</el-button>
+        <el-button v-if="reimbursePackage" type="primary" :loading="reimburseSubmitting" @click="confirmBatchReimburse">
+          确认已生成并入库
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 发票列表 -->
+    <el-table ref="tableRef" :data="tableData" border style="width: 100%" :height="tableHeight" :row-class-name="rowClassName" @row-dblclick="handleRowEdit" @selection-change="handleSelectionChange" size="small">
+      <el-table-column type="selection" width="40" />
+      <el-table-column prop="payee_name" label="实际收款人" min-width="140" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span :class="{ 'payee-is-unit-warn': isPayeeIsUnit(row), 'missing-account-warn': isMissingAccount(row) }">
+            {{ displayActualPayee(row) }}
+            <el-tooltip v-if="isPayeeIsUnit(row)" content="收款人名称与本单位名称一致，请核实！" placement="top">
+              <span class="payee-unit-icon">⚠️</span>
+            </el-tooltip>
+          </span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="seller_name" label="原收款人/销方" min-width="160" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span :class="{ 'advance-original-payee': row.payee_type === 'advance' }">{{ row.seller_name || '-' }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="收款类型" width="100" align="center">
+        <template #default="{ row }">
+          <div class="payee-type-cell">
+            <el-tag size="small" :type="row.payee_type === 'advance' ? 'warning' : 'info'">
+              {{ row.payee_type === 'advance' ? '个人垫付' : '对公' }}
+            </el-tag>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="标记" width="56" align="center">
+        <template #default="{ row }">
+          <el-tooltip v-if="row.dup_warning_id" :content="dupWarningText(row)" placement="top">
+            <span :class="dupWarningClass(row)" style="cursor:pointer" @click="showDupDetail(row)">⚠</span>
+          </el-tooltip>
+        </template>
+      </el-table-column>
+      <el-table-column prop="payee_bank" label="实际收款人开户行" min-width="180" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span :class="{ 'field-mismatch-warn': isBankMismatch(row) }">{{ row.payee_bank || (isMissingAccount(row) ? '— 无 —' : '') }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="payee_account" label="实际收款人账号" min-width="160" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span :class="{ 'field-mismatch-warn': isBankMismatch(row), 'missing-account-warn': isMissingAccount(row) }">{{ row.payee_account || (isMissingAccount(row) ? '— 缺账号 —' : '') }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="reimbursement_subject" label="记账科目" min-width="120" show-overflow-tooltip />
+      <el-table-column prop="pay_amount" label="支付金额" width="120" align="right">
+        <template #default="{ row }">
+          <span :class="{ 'amount-need-check': isAmountNeedCheck(row) }">
+            {{ row.pay_amount != null ? `¥${Number(row.pay_amount).toFixed(2)}` : '' }}
+          </span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="summary" label="摘要" min-width="160" show-overflow-tooltip />
+      <el-table-column prop="remark" label="发票内容" min-width="160" show-overflow-tooltip />
+      <el-table-column prop="notes" label="备注" min-width="150" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span :class="{ 'field-mismatch-warn': isBankMismatch(row) }">{{ row.notes }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="280" fixed="right">
+        <template #default="{ row }">
+          <div class="row-actions">
+            <el-button link type="primary" size="small" @click="handleRowEdit(row)">编辑</el-button>
+            <el-button link type="success" size="small" @click="attachInvoiceFile(row)">{{ row.file_path ? '重传图片' : '补传图片' }}</el-button>
+            <el-button link type="info" size="small" @click="showInvoiceOcrDetail(row)">识别详情</el-button>
+            <el-button link type="danger" size="small" @click="handleDelete(row)">删除</el-button>
+          </div>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <!-- 新增/编辑对话框 -->
+    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑发票' : '新增发票'" :width="dialogWidth" :close-on-click-modal="false" class="invoice-dialog">
+      <template #header="{ titleId, titleClass }">
+        <div class="dialog-header">
+          <span :id="titleId" :class="titleClass">{{ editingId ? '编辑发票' : '新增发票' }}</span>
+          <el-button link type="primary" size="small" @click="togglePreview">
+            <el-icon><Document /></el-icon>&nbsp;{{ showPreview ? '隐藏预览' : '显示预览' }}
+          </el-button>
+          <el-button v-if="currentFilePath" link size="small" @click="openExternalPreview">外部打开</el-button>
+        </div>
+      </template>
+      <div class="dialog-body" :class="{ 'with-preview': showPreview && currentFilePath }">
+      <div v-if="showPreview && currentFilePath" class="preview-pane">
+        <div v-if="previewKind === 'image'" class="preview-rotate-bar">
+          <el-button size="small" circle @click="rotateImage(-90)" title="逆时针旋转90°">↺</el-button>
+          <el-button size="small" circle @click="rotateImage(90)" title="顺时针旋转90°">↻</el-button>
+          <el-button size="small" @click="rotateImage(0, true)" title="复位">复位</el-button>
+          <span class="rotate-angle">{{ imageRotation }}°</span>
+        </div>
+        <iframe v-if="previewKind === 'pdf'" :src="previewUrl" class="preview-frame" />
+        <div v-else-if="previewKind === 'image'" class="preview-image-wrap">
+          <img :src="previewUrl" class="preview-image" :style="{ transform: `rotate(${imageRotation}deg)` }" />
+        </div>
+        <div v-else class="preview-fallback">
+          <el-empty :description="`${previewKind === 'ofd' ? 'OFD' : '该类型'} 文件暂不支持内置预览`">
+            <el-button type="primary" @click="openExternalPreview">用系统默认程序打开</el-button>
+          </el-empty>
+        </div>
+      </div>
+      <el-form :model="form" label-width="100px" class="invoice-form" size="small">
+        <el-alert v-if="parseMismatchRows.length" title="解析结果存在冲突，请核对红框字段" type="warning" :closable="false" show-icon class="mismatch-alert">
+          <div class="mismatch-list">
+            <div v-for="item in parseMismatchRows" :key="item.field">
+              <b>{{ item.label }}</b>：{{ item.values }}
+            </div>
+          </div>
+        </el-alert>
+
+        <!-- 核心字段：录入时只需要这些 -->
+        <el-form-item label="收款类型">
+          <el-radio-group v-model="form.payee_type" size="small" @change="handlePayeeTypeChange">
+            <el-radio-button value="vendor">对公收款</el-radio-button>
+            <el-radio-button value="advance">个人垫付</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="form.payee_type === 'advance'" label="垫付人">
+          <el-autocomplete
+            v-model="form.reimburser_name"
+            :fetch-suggestions="queryBankAccounts"
+            value-key="payee_name"
+            placeholder="实际垫付人/代付款"
+            style="width: 100%"
+            @select="handleReimburserSelect"
+            @blur="handleReimburserBlur"
+          />
+        </el-form-item>
+        <el-form-item v-if="form.payee_type === 'advance'" label="原收款人/销方">
+          <el-input v-model="form.seller_name" placeholder="发票销方/原对公收款人" />
+        </el-form-item>
+        <el-form-item v-else label="收款人">
+          <el-autocomplete
+            v-model="form.payee_name"
+            :fetch-suggestions="queryBankAccounts"
+            value-key="payee_name"
+            placeholder="输入收款人名称"
+            style="width: 100%"
+            @select="handlePayeeSelect"
+            @blur="handlePayeeBlur"
+          />
+        </el-form-item>
+        <el-form-item :label="form.payee_type === 'advance' ? '垫付人开户行' : '收款人开户行'">
+          <el-input v-model="form.payee_bank" placeholder="开户行" />
+        </el-form-item>
+        <el-form-item :label="form.payee_type === 'advance' ? '垫付人账号' : '收款人账号'">
+          <el-input v-model="form.payee_account" placeholder="银行账号" />
+        </el-form-item>
+        <el-form-item label="记账科目">
+          <el-select
+            v-model="form.reimbursement_subject"
+            filterable
+            placeholder="选择科目"
+            style="width: 100%"
+            @change="handleSubjectChange"
+          >
+            <el-option v-for="s in formSubjectOptions" :key="s.id" :label="s.name" :value="s.name" />
+            <el-option
+              v-if="hasMoreSubjects"
+              key="form-more-subjects"
+              :label="formMoreSubjectLabel"
+              :value="MORE_SUBJECT_VALUE"
+              class="subject-more-option"
+            >
+              <span>{{ formMoreSubjectLabel }}</span>
+            </el-option>
+          </el-select>
+        </el-form-item>
+        <el-form-item label="支付金额" :class="{ 'conflict-field': /\[金额需核对\]/.test(form.notes || '') }">
+          <el-input-number v-model="form.pay_amount" :precision="2" :controls="false" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="摘要">
+          <el-input v-model="form.summary" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="form.notes" type="textarea" :rows="2" placeholder="人工备注、银行账号核对提醒等" />
+        </el-form-item>
+        <el-form-item label="发票内容">
+          <el-input v-model="form.remark" type="textarea" :rows="2" placeholder="OCR识别到的发票明细行" />
+        </el-form-item>
+        <el-form-item v-if="form.ocr_raw" label="OCR原始字段">
+          <el-input v-model="form.ocr_raw" type="textarea" :rows="8" readonly style="font-family: monospace; font-size: 12px;" />
+        </el-form-item>
+
+        <!-- 完整发票信息（默认折叠） -->
+        <el-divider content-position="left">
+          <el-link :underline="false" @click="showFullForm = !showFullForm">
+            完整发票信息 {{ showFullForm ? '▲' : '▼' }}
+          </el-link>
+        </el-divider>
+        <template v-if="showFullForm">
+          <el-row :gutter="16">
+            <el-col :span="8">
+              <el-form-item label="发票号码" :class="{ 'conflict-field': isFieldConflict('invoice_no') }">
+                <el-input v-model="form.invoice_no" placeholder="必填" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="发票代码" :class="{ 'conflict-field': isFieldConflict('invoice_code') }">
+                <el-input v-model="form.invoice_code" placeholder="全电票可空" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="开票日期" :class="{ 'conflict-field': isFieldConflict('invoice_date') }">
+                <el-date-picker v-model="form.invoice_date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="16">
+            <el-col :span="8">
+              <el-form-item label="价税合计" :class="{ 'conflict-field': isFieldConflict('total_amount') }">
+                <el-input-number v-model="form.total_amount" :precision="2" :controls="false" style="width: 100%" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="不含税额" :class="{ 'conflict-field': isFieldConflict('amount') }">
+                <el-input-number v-model="form.amount" :precision="2" :controls="false" style="width: 100%" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="税额" :class="{ 'conflict-field': isFieldConflict('tax_amount') }">
+                <el-input-number v-model="form.tax_amount" :precision="2" :controls="false" style="width: 100%" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="16">
+            <el-col :span="8">
+              <el-form-item label="校验码" :class="{ 'conflict-field': isFieldConflict('check_code') }">
+                <el-input v-model="form.check_code" placeholder="后6位" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="发票类型" :class="{ 'conflict-field': isFieldConflict('invoice_type') }">
+                <el-select v-model="form.invoice_type" style="width: 100%">
+                  <el-option label="普通发票" value="普通发票" />
+                  <el-option label="专用发票" value="专用发票" />
+                  <el-option label="全电发票" value="全电发票" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="大写金额">
+                <el-input v-model="form.total_amount_cn" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="16">
+            <el-col :span="12">
+              <el-form-item label="购方名称" :class="{ 'conflict-field': isFieldConflict('buyer_name') }">
+                <el-input v-model="form.buyer_name" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="购方税号" :class="{ 'conflict-field': isFieldConflict('buyer_tax_no') }">
+                <el-input v-model="form.buyer_tax_no" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="16">
+            <el-col :span="12">
+              <el-form-item label="销方名称" :class="{ 'conflict-field': isFieldConflict('seller_name') }">
+                <el-input v-model="form.seller_name" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="销方税号" :class="{ 'conflict-field': isFieldConflict('seller_tax_no') }">
+                <el-input v-model="form.seller_tax_no" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="16">
+            <el-col :span="12">
+              <el-form-item label="开票人">
+                <el-input v-model="form.drawer" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="16">
+            <el-col :span="8">
+              <el-form-item label="预算项目">
+                <el-input v-model="form.budget_project" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="政府经济分类">
+                <el-input v-model="form.gov_eco_class" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="部门经济分类">
+                <el-input v-model="form.dept_eco_class" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row :gutter="16">
+            <el-col :span="8">
+              <el-form-item label="指标来源">
+                <el-input v-model="form.indicator_source" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="预算单位">
+                <el-input v-model="form.budget_unit" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="学校">
+                <el-input v-model="form.school" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </template>
+      </el-form>
+      </div>
+      <template #footer>
+        <el-button @click="handleCancel">取消</el-button>
+        <el-button type="primary" @click="handleSave">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, reactive, onMounted, onUnmounted, computed, nextTick } from 'vue'
+import type { CSSProperties } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Document, Loading } from '@element-plus/icons-vue'
+import type { Invoice } from '../../../../shared/types/reimbursement'
+import type { PrinterSummary, PrintRequest } from '../../../../shared/types/ipc'
+import voucherTemplateBackgroundUrl from '../../../assets/reimbursement-voucher.background.jpg'
+import MobileCaptureQueue from '../components/MobileCaptureQueue.vue'
+import { usePendingFileList } from '../composables/usePendingFileList'
+import {
+  applyParsedInvoiceDefaults,
+  buildInvoiceMismatchRows,
+  invoiceFieldLabel,
+  mapParserFieldName as sharedMapParserFieldName,
+  mapParserFieldsToInvoice as sharedMapParserFieldsToInvoice,
+} from '~/invoiceRules'
+
+const {
+  pendingFiles,
+  pendingSelected,
+  pendingAllSelected,
+  pendingSomeSelected,
+  setPendingFiles,
+  prependPendingFile,
+  removePendingFile,
+  updatePendingFile,
+  togglePendingSelect,
+  togglePendingSelectAll,
+} = usePendingFileList()
+
+const tableData = ref<Invoice[]>([])
+const mobilePendingItems = ref<any[]>([])
+const mobileSyncLoading = ref(false)
+const mobileImportingId = ref('')
+const mobileUploadingId = ref('')
+const dialogVisible = ref(false)
+const editingId = ref<number | null>(null)
+const watching = ref(false)
+const watchDir = ref('')
+const procProgress = reactive({ queued: 0, inflight: 0, done: 0, total: 0, currentName: '' })
+const parseMismatchRows = ref<Array<{ field: string; label: string; values: string }>>([])
+const conflictFieldNames = ref<string[]>([])
+const parseDetailVisible = ref(false)
+const parseDetailTitle = ref('')
+const parseDetailContent = ref('')
+const ocrStepsRaw = ref<any>(null)  // 当前展示的发票/文件的 ocr_raw 解析结果
+
+const FIELD_LABEL_MAP: Record<string, string> = {
+  invoiceNo: '发票号码',
+  invoiceCode: '发票代码',
+  issueDate: '开票日期',
+  checkCode: '校验码',
+  sellerName: '销售方',
+  sellerTaxNo: '销售方税号',
+  buyerName: '购买方',
+  buyerTaxNo: '购买方税号',
+  totalAmount: '价税合计',
+  amountWithoutTax: '不含税金额',
+  taxAmount: '税额',
+  totalAmountCn: '价税合计(大写)',
+  drawer: '开票人',
+  invoiceType: '发票类型',
+}
+
+function stepLabel(s: string): string {
+  return ({ qr: 'QR码', local_ocr: '本地OCR', baidu_ocr: '百度云OCR', platform_verify: '平台验证', pdf: 'PDF解析', ofd: 'OFD解析' } as any)[s] || s
+}
+
+function statusLabel(s: string): string {
+  return ({ success: '✓ 成功', partial: '⚠ 部分识别', fail: '✗ 失败', not_called: '— 未调用', quota_exhausted: '⊘ 配额不足' } as any)[s] || s
+}
+
+function amountSourceLabel(s: string): string {
+  return ({
+    qr: 'QR码确认',
+    ocr_local: '本地OCR',
+    ocr_baidu: '百度OCR',
+    ocr_cross: '双OCR交叉确认 ✓',
+    platform: '平台验证',
+    manual: '人工确认',
+  } as any)[s] || s
+}
+
+function amountSourceTagType(s: string): 'primary' | 'success' | 'warning' | 'info' | 'danger' {
+  return s === 'ocr_cross' || s === 'qr' ? 'success' : (s === 'manual' ? 'warning' : 'info')
+}
+
+function valuesEqualForDisplay(a: any, b: any): boolean {
+  if (a == null || a === '' || b == null || b === '') return false
+  const na = Number(String(a).replace(/[¥￥,\s]/g, ''))
+  const nb = Number(String(b).replace(/[¥￥,\s]/g, ''))
+  if (Number.isFinite(na) && Number.isFinite(nb)) return Math.abs(na - nb) <= 0.01
+  return String(a).trim() === String(b).trim()
+}
+
+const ocrStepsView = computed(() => {
+  const raw = ocrStepsRaw.value
+  if (!raw || !Array.isArray(raw.steps)) return { steps: [], compareRows: [], classification: null }
+
+  const steps = raw.steps
+  const merged = raw.merged || {}
+  const classification = raw.classification || null
+
+  // 各源字段
+  const qrStep = steps.find((s: any) => s.step === 'qr')
+  const localOcrStep = steps.find((s: any) => s.step === 'local_ocr')
+  const baiduOcrStep = steps.find((s: any) => s.step === 'baidu_ocr')
+  const pdfStep = steps.find((s: any) => s.step === 'pdf')
+  const ofdStep = steps.find((s: any) => s.step === 'ofd')
+
+  const allKeys = new Set<string>()
+  for (const s of steps) {
+    if (s.fields) for (const k of Object.keys(s.fields)) allKeys.add(k)
+  }
+  for (const k of Object.keys(merged)) allKeys.add(k)
+
+  // 排序：常用字段在前
+  const orderedKeys = Array.from(allKeys).filter(k => FIELD_LABEL_MAP[k])
+    .sort((a, b) => Object.keys(FIELD_LABEL_MAP).indexOf(a) - Object.keys(FIELD_LABEL_MAP).indexOf(b))
+  const otherKeys = Array.from(allKeys).filter(k => !FIELD_LABEL_MAP[k] && k !== 'items')
+
+  const compareRows = [...orderedKeys, ...otherKeys].map(key => {
+    const qr = qrStep?.fields?.[key]
+    const localOcr = localOcrStep?.fields?.[key]
+    const baiduOcr = baiduOcrStep?.fields?.[key]
+    const pdfOfd = pdfStep?.fields?.[key] || ofdStep?.fields?.[key]
+    const final = merged[key]
+
+    const formatV = (v: any) => {
+      if (v == null || v === '') return ''
+      if (Array.isArray(v)) return `[${v.length}项]`
+      if (typeof v === 'object') return JSON.stringify(v).slice(0, 50)
+      return String(v)
+    }
+
+    // 比较，标红冲突值
+    const values = [qr, localOcr, baiduOcr, pdfOfd].filter(v => v != null && v !== '')
+    const allSame = values.length <= 1 || values.every(v => String(v) === String(values[0]))
+    const classes: Record<string, string> = {}
+    if (!allSame) {
+      if (qr != null && qr !== '' && String(qr) !== String(final)) classes.qr = 'value-diff'
+      if (localOcr != null && localOcr !== '' && String(localOcr) !== String(final)) classes.localOcr = 'value-diff'
+      if (baiduOcr != null && baiduOcr !== '' && String(baiduOcr) !== String(final)) classes.baiduOcr = 'value-diff'
+      if (pdfOfd != null && pdfOfd !== '' && String(pdfOfd) !== String(final)) classes.pdfOfd = 'value-diff'
+    }
+    if (
+      classification?.amountSource === 'ocr_cross' &&
+      ['totalAmount', 'amountWithoutTax'].includes(key) &&
+      valuesEqualForDisplay(localOcr, baiduOcr)
+    ) {
+      classes.localOcr = 'value-cross-match'
+      classes.baiduOcr = 'value-cross-match'
+    }
+
+    return {
+      label: FIELD_LABEL_MAP[key] || key,
+      qr: formatV(qr),
+      localOcr: formatV(localOcr),
+      baiduOcr: formatV(baiduOcr),
+      pdfOfd: formatV(pdfOfd),
+      final: formatV(final),
+      classes,
+    }
+  }).filter(row => row.qr || row.localOcr || row.baiduOcr || row.pdfOfd || row.final)
+
+  return { steps, compareRows, classification }
+})
+// 记录"对话框对应的待处理文件原路径"。保存成功才归档+删除原文件，取消时不留孤儿。
+const pendingSourcePath = ref<string | null>(null)
+
+const searchForm = reactive({ keyword: '' })
+const showFullForm = ref(false)
+const showPreview = ref(true)
+
+const currentFilePath = computed(() => pendingSourcePath.value || form.file_path || '')
+
+const previewKind = computed<'pdf' | 'image' | 'ofd' | 'unknown'>(() => {
+  const p = currentFilePath.value.toLowerCase()
+  if (p.endsWith('.pdf')) return 'pdf'
+  if (/\.(jpe?g|png|bmp|webp|tiff?|gif)$/.test(p)) return 'image'
+  if (p.endsWith('.ofd')) return 'ofd'
+  return 'unknown'
+})
+
+const previewUrl = computed(() => {
+  if (!currentFilePath.value) return ''
+  const url = 'safe-file://local/file?p=' + encodeURIComponent(currentFilePath.value)
+  return previewKind.value === 'pdf' ? `${url}#pagemode=none&navpanes=0&zoom=100` : url
+})
+
+const dialogWidth = computed(() => (showPreview.value && currentFilePath.value ? '1300px' : '760px'))
+
+function togglePreview() { showPreview.value = !showPreview.value }
+
+// 图片旋转
+const imageRotation = ref(0)
+function rotateImage(deg: number, reset = false) {
+  if (reset) { imageRotation.value = 0; return }
+  imageRotation.value = (imageRotation.value + deg + 360) % 360
+}
+
+async function openExternalPreview() {
+  if (currentFilePath.value) await window.api.invoice.openFile(currentFilePath.value)
+}
+type ReimburseDraftRow = {
+  id: number
+  invoiceNo: string
+  payeeName: string
+  reimbursementSubject: string
+  summary: string
+  deptEcoClass: string
+  amount: number
+  payeeBank: string
+  payeeAccount: string
+  showMoreSubjects?: boolean
+  lastReimbursementSubject?: string
+}
+
+type VoucherTemplateItem = {
+  id: string
+  field: string
+  format: string
+  left: number
+  top: number
+  width: number
+  height: number
+  fontSize: number
+  alignment?: 0 | 1 | 2
+  multiline?: boolean
+}
+
+const VOUCHER_TEMPLATE_DPI = 96
+const reimbursementVoucherTemplateItems: VoucherTemplateItem[] = [
+  { id: 'actual-accounting', field: '实际付款金额', format: '会计专用', left: 490, top: 317.22046, width: 100, height: 16, fontSize: 11 },
+  { id: 'actual-upper', field: '实际付款金额', format: '大写金额', left: 250, top: 317.22046, width: 230, height: 16, fontSize: 11 },
+  { id: 'payment-order-accounting', field: '支付令', format: '会计专用', left: 490, top: 351.22046, width: 100, height: 16, fontSize: 11 },
+  { id: 'payment-order-upper', field: '支付令', format: '大写金额', left: 250, top: 351.22046, width: 230, height: 16, fontSize: 11 },
+  { id: 'subjects', field: '科目', format: '无', left: 603, top: 246.22047, width: 200, height: 225, fontSize: 11, multiline: true },
+  { id: 'unpaid-upper', field: '未付款金额', format: '大写金额', left: 250, top: 287.22046, width: 230, height: 16, fontSize: 11 },
+  { id: 'unpaid-accounting', field: '未付款金额', format: '会计专用', left: 490, top: 287.22046, width: 100, height: 16, fontSize: 11 },
+  { id: 'reimburse-upper', field: '报销金额', format: '大写金额', left: 250, top: 192.22047, width: 230, height: 16, fontSize: 11 },
+  { id: 'reimburse-accounting', field: '报销金额', format: '会计专用', left: 490, top: 192.22047, width: 100, height: 16, fontSize: 11 },
+  { id: 'month', field: '报账单位', format: '当前月', left: 482, top: 133.22047, width: 35, height: 16, fontSize: 11 },
+  { id: 'day', field: '报账单位', format: '当前日', left: 530, top: 133.22047, width: 35, height: 16, fontSize: 11 },
+  { id: 'year', field: '报账单位', format: '当前年', left: 415, top: 133.22047, width: 35, height: 16, fontSize: 11 },
+  { id: 'unit', field: '报账单位', format: '无', left: 160, top: 133.22047, width: 140, height: 16, fontSize: 11 },
+]
+
+const selectedRows = ref<Invoice[]>([])
+const tableRef = ref()
+const reimburseDialogVisible = ref(false)
+const reimbursePreparing = ref(false)
+const reimburseSubmitting = ref(false)
+const reimbursePackage = ref<any | null>(null)
+const reimburseDraftRows = ref<ReimburseDraftRow[]>([])
+const reimburseDate = ref('')
+const reimburseActiveTab = ref<'detail' | 'voucher' | 'import'>('detail')
+const printers = ref<PrinterSummary[]>([])
+const printSettingsLoaded = ref(false)
+const reimbursementPrintSettings = reactive({
+  reportPrinterName: '',
+  voucherPrinterName: '',
+})
+const REIMBURSE_REPORT_PRINTER_KEY = 'reimbursement.print.reportPrinterName'
+const REIMBURSE_VOUCHER_PRINTER_KEY = 'reimbursement.print.voucherPrinterName'
+const COMMON_SUBJECT_LIMIT = 8
+const MORE_SUBJECT_VALUE = '__more_subjects__'
+
+const selectedTotal = computed(() =>
+  selectedRows.value.reduce((sum, r) => sum + (r.pay_amount ?? r.total_amount ?? 0), 0).toFixed(2)
+)
+
+const reimburseDraftTotal = computed(() =>
+  reimburseDraftRows.value.reduce((sum, r) => sum + Number(r.amount || 0), 0)
+)
+
+const configuredCommonSubjectList = computed(() =>
+  subjectList.value.filter((item: any) => Number(item.is_common || 0) === 1)
+)
+const commonSubjectList = computed(() =>
+  configuredCommonSubjectList.value.length
+    ? configuredCommonSubjectList.value
+    : subjectList.value.slice(0, COMMON_SUBJECT_LIMIT)
+)
+const hasMoreSubjects = computed(() => subjectList.value.length > commonSubjectList.value.length)
+const moreSubjectCount = computed(() => Math.max(0, subjectList.value.length - commonSubjectList.value.length))
+
+function subjectOptionsForSelection(selectedName: string, showMore: boolean) {
+  if (showMore || !hasMoreSubjects.value) return subjectList.value
+  const normalizedSelected = String(selectedName || '').trim()
+  const base = commonSubjectList.value
+  if (!normalizedSelected || base.some((item: any) => item.name === normalizedSelected)) return base
+  const selected = subjectList.value.find((item: any) => item.name === normalizedSelected)
+  return selected ? [...base, selected] : base
+}
+
+const reimbursePrintMonth = computed(() => {
+  const date = String(reimbursePackage.value?.date || '')
+  const month = date.slice(5, 7).replace(/^0/, '')
+  return month ? `${month}` : ''
+})
+
+const currentPrintPrinterLabel = computed(() => (
+  reimburseActiveTab.value === 'voucher' ? '票据打印机' : '报表打印机'
+))
+
+const reimbursementVoucherData = computed<Record<string, string>>(() => {
+  const total = Number(reimbursePackage.value?.totalAmount || 0)
+  const actualAmount = Math.max(0, total)
+  const subjectSummary = buildExpenseSubjectSummary(reimbursePackage.value?.voucherRows || [], total)
+  return {
+    '项目': '报账',
+    '报账单位': String(reimbursePackage.value?.unitName || ''),
+    '报销金额': formatGridAmount(total),
+    '未付款金额': '',
+    '实际付款金额': formatGridAmount(actualAmount),
+    '支付令': formatGridAmount(actualAmount),
+    '科目': subjectSummary,
+  }
+})
+
+function pxToTemplateMm(px: number) {
+  return px / VOUCHER_TEMPLATE_DPI * 25.4
+}
+
+function voucherTemplateItemStyle(item: VoucherTemplateItem) {
+  const textAlign: CSSProperties['textAlign'] = item.alignment === 1 ? 'center' : item.alignment === 2 ? 'right' : 'left'
+  return {
+    left: `${pxToTemplateMm(item.left)}mm`,
+    top: `${pxToTemplateMm(item.top)}mm`,
+    width: `${pxToTemplateMm(item.width)}mm`,
+    height: `${pxToTemplateMm(item.height)}mm`,
+    fontSize: `${item.fontSize}pt`,
+    textAlign,
+  } satisfies CSSProperties
+}
+
+function formatVoucherTemplateItem(item: VoucherTemplateItem) {
+  if (item.format === '当前年' || item.format === '当前月' || item.format === '当前日') {
+    const parts = getDateParts(String(reimbursePackage.value?.date || ''))
+    if (item.format === '当前年') return parts.year
+    if (item.format === '当前月') return parts.month
+    return parts.day
+  }
+  const value = reimbursementVoucherData.value[item.field] || ''
+  return convertVoucherValueByFormat(value, item.format)
+}
+
+function getDateParts(dateText: string) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(dateText) ? new Date(`${dateText}T00:00:00`) : new Date()
+  return {
+    year: String(d.getFullYear()),
+    month: String(d.getMonth() + 1),
+    day: String(d.getDate()),
+  }
+}
+
+function buildExpenseSubjectSummary(rows: any[], total: number) {
+  const lines = rows
+    .filter(row => row?.reimbursementSubject && Number(row?.amount || 0) > 0)
+    .map(row => `${row.reimbursementSubject} ${formatGridAmount(row.amount)}`)
+  if (lines.length) lines.push(`汇总 ${formatGridAmount(total)}`)
+  return lines.join('\n')
+}
+
+function formatGridAmount(value: any) {
+  const n = Number(value || 0)
+  if (!Number.isFinite(n) || n === 0) return ''
+  return Number.isInteger(n) ? n.toFixed(0) : n.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
+}
+
+function convertVoucherValueByFormat(value: string, format: string) {
+  if (!value || !format || format === '无') return value
+  if (format === '大写金额' || format === '支票大写金额' || format === '24' || format === '1') {
+    return toUpperMoney(value)
+  }
+  if (format === '会计专用' || format === '货币数字' || format === '4') {
+    return toAccountingMoney(value)
+  }
+  return value
+}
+
+const UPPER_DIGITS = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖']
+
+function toAccountingMoney(value: string) {
+  const n = Number(String(value).replace(/[¥￥,\s]/g, ''))
+  if (!Number.isFinite(n)) return value
+  return `¥${n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+function toUpperMoney(value: string) {
+  const n = Number(String(value).replace(/[¥￥,\s]/g, ''))
+  if (!Number.isFinite(n)) return value
+  if (n === 0) return '零元整'
+  const negative = n < 0
+  const amount = Math.abs(Math.round(n * 100) / 100)
+  const intPart = Math.floor(amount)
+  const cents = Math.round((amount - intPart) * 100)
+  const jiao = Math.floor(cents / 10)
+  const fen = cents % 10
+  let text = negative ? '负' : ''
+  if (intPart > 0) text += `${convertUpperInteger(intPart)}元`
+  if (jiao > 0) {
+    text += `${UPPER_DIGITS[jiao]}角`
+  } else if (intPart > 0 && fen > 0) {
+    text += '零'
+  }
+  text += fen > 0 ? `${UPPER_DIGITS[fen]}分` : '整'
+  return text
+}
+
+function convertUpperInteger(value: number) {
+  const yi = Math.floor(value / 100000000)
+  const wan = Math.floor((value % 100000000) / 10000)
+  const rest = value % 10000
+  let text = ''
+  if (yi > 0) {
+    text += `${convertUpperFour(yi)}亿`
+    if (wan === 0 && rest > 0) text += '零'
+    else if (wan > 0 && wan < 1000) text += '零'
+  }
+  if (wan > 0) {
+    text += `${convertUpperFour(wan)}万`
+    if (rest > 0 && rest < 1000) text += '零'
+  }
+  if (rest > 0) text += convertUpperFour(rest)
+  return text || '零'
+}
+
+function convertUpperFour(value: number) {
+  const qian = Math.floor(value / 1000)
+  const bai = Math.floor((value % 1000) / 100)
+  const shi = Math.floor((value % 100) / 10)
+  const ge = value % 10
+  let text = ''
+  if (qian > 0) text += `${UPPER_DIGITS[qian]}仟`
+  if (bai > 0) text += `${UPPER_DIGITS[bai]}佰`
+  else if (qian > 0 && (shi > 0 || ge > 0)) text += '零'
+  if (shi > 0) text += `${UPPER_DIGITS[shi]}拾`
+  else if ((qian > 0 || bai > 0) && ge > 0 && !text.endsWith('零')) text += '零'
+  if (ge > 0) text += UPPER_DIGITS[ge]
+  return text
+}
+
+function printerLabel(printer: PrinterSummary) {
+  const displayName = printer.displayName && printer.displayName !== printer.name
+    ? `${printer.displayName} (${printer.name})`
+    : printer.name
+  return printer.isDefault ? `${displayName} [默认]` : displayName
+}
+
+async function loadReimbursementPrintOptions(force = false) {
+  if (printSettingsLoaded.value && !force) return
+  const [printerRes, settingsRes] = await Promise.all([
+    window.api.print.listPrinters(),
+    window.api.settings.getBatch([REIMBURSE_REPORT_PRINTER_KEY, REIMBURSE_VOUCHER_PRINTER_KEY]),
+  ])
+  if (printerRes.success) {
+    printers.value = printerRes.data || []
+  }
+  if (settingsRes.success) {
+    reimbursementPrintSettings.reportPrinterName = settingsRes.data?.[REIMBURSE_REPORT_PRINTER_KEY] || ''
+    reimbursementPrintSettings.voucherPrinterName = settingsRes.data?.[REIMBURSE_VOUCHER_PRINTER_KEY] || ''
+  }
+  const defaultPrinter = printers.value.find(printer => printer.isDefault)
+  if (!reimbursementPrintSettings.reportPrinterName && defaultPrinter) {
+    reimbursementPrintSettings.reportPrinterName = defaultPrinter.name
+  }
+  if (!reimbursementPrintSettings.voucherPrinterName && defaultPrinter) {
+    reimbursementPrintSettings.voucherPrinterName = defaultPrinter.name
+  }
+  printSettingsLoaded.value = true
+}
+
+async function saveReimbursementPrinter(kind: 'report' | 'voucher') {
+  const key = kind === 'voucher' ? REIMBURSE_VOUCHER_PRINTER_KEY : REIMBURSE_REPORT_PRINTER_KEY
+  const value = kind === 'voucher'
+    ? reimbursementPrintSettings.voucherPrinterName
+    : reimbursementPrintSettings.reportPrinterName
+  const res = await window.api.settings.set(key, value || '')
+  if (!res.success) ElMessage.error('保存打印机设置失败: ' + res.error)
+}
+
+function buildCurrentPrintRequest(): PrintRequest {
+  if (reimburseActiveTab.value === 'voucher') {
+    return {
+      printerName: reimbursementPrintSettings.voucherPrinterName,
+      scaleFactor: 100,
+      pageSize: { width: 230000, height: 132000 },
+    }
+  }
+  return {
+    printerName: reimbursementPrintSettings.reportPrinterName,
+    scaleFactor: 100,
+  }
+}
+
+function installVoucherPrintPageStyle() {
+  const style = document.createElement('style')
+  style.id = 'reimbursement-voucher-print-page'
+  style.textContent = `
+@media print {
+  @page {
+    size: 230mm 132mm;
+    margin: 0;
+  }
+}`
+  document.head.appendChild(style)
+  return () => style.remove()
+}
+
+function handleSelectionChange(rows: Invoice[]) {
+  selectedRows.value = rows
+}
+
+async function handleBatchReimburse() {
+  if (selectedRows.value.length === 0) return
+  if (selectedRows.value.length > 100) {
+    ElMessage.warning('单次报账最多100行，请拆分批次')
+    return
+  }
+  reimburseDate.value = new Date().toISOString().slice(0, 10)
+  reimbursePackage.value = null
+  reimburseDraftRows.value = selectedRows.value
+    .filter(row => row.id)
+    .map(row => ({
+      id: row.id!,
+      invoiceNo: row.invoice_no || '',
+      payeeName: row.payee_name || row.seller_name || '',
+      reimbursementSubject: row.reimbursement_subject || '',
+      summary: row.summary || '',
+      deptEcoClass: row.dept_eco_class || '',
+      amount: Number(row.pay_amount ?? row.total_amount ?? 0),
+      payeeBank: row.payee_bank || '',
+      payeeAccount: row.payee_account || '',
+      showMoreSubjects: false,
+      lastReimbursementSubject: row.reimbursement_subject || '',
+    }))
+  reimburseDraftRows.value.forEach(row => {
+    if (row.reimbursementSubject) handleDraftSubjectChange(row)
+  })
+  reimburseDialogVisible.value = true
+  void loadReimbursementPrintOptions()
+}
+
+function handleDraftSubjectChange(row: ReimburseDraftRow, value?: string) {
+  if (value === MORE_SUBJECT_VALUE) {
+    row.showMoreSubjects = !row.showMoreSubjects
+    row.reimbursementSubject = row.lastReimbursementSubject || ''
+    return
+  }
+  const previousSubject = row.lastReimbursementSubject || ''
+  const nextSubject = row.reimbursementSubject || ''
+  if (row.reimbursementSubject) row.showMoreSubjects = false
+  const subject = subjectList.value.find((s: any) => s.name === row.reimbursementSubject)
+  if (!subject) return
+  row.deptEcoClass = subject.dept_eco_class || ''
+  if (shouldReplaceDraftSummary(row.summary, previousSubject, nextSubject)) {
+    row.summary = subjectSummaryForName(nextSubject)
+  }
+  row.lastReimbursementSubject = nextSubject
+}
+
+function subjectSummaryForName(subjectName: string) {
+  const subject = subjectList.value.find((s: any) => s.name === subjectName)
+  return subject?.default_summary || defaultSubjectSummary(subjectName)
+}
+
+function shouldReplaceDraftSummary(currentSummary: string, previousSubject: string, nextSubject: string) {
+  const current = String(currentSummary || '').trim()
+  if (!current) return true
+  if (!previousSubject || previousSubject === nextSubject) return false
+  const previousDefault = subjectSummaryForName(previousSubject)
+  return current === previousDefault || current === defaultSubjectSummary(previousSubject)
+}
+
+function draftSubjectOptions(row: ReimburseDraftRow) {
+  return subjectOptionsForSelection(row.reimbursementSubject || '', Boolean(row.showMoreSubjects))
+}
+
+function draftMoreSubjectLabel(row: ReimburseDraftRow) {
+  return row.showMoreSubjects ? '收起常用科目' : `更多科目（${moreSubjectCount.value}）`
+}
+
+function removeReimburseDraftRow(row: ReimburseDraftRow) {
+  const id = Number(row.id)
+  reimburseDraftRows.value = reimburseDraftRows.value.filter(item => Number(item.id) !== id)
+  selectedRows.value = selectedRows.value.filter(item => Number(item.id) !== id)
+  const original = tableData.value.find(item => Number(item.id) === id)
+  if (original) tableRef.value?.toggleRowSelection?.(original, false)
+  if (reimburseDraftRows.value.length === 0) {
+    reimburseDialogVisible.value = false
+    ElMessage.info('本次报账已没有发票')
+  } else {
+    ElMessage.success('已移出本次报账')
+  }
+}
+
+function buildReimbursementOverrides() {
+  const overrides: Record<string, any> = {}
+  for (const row of reimburseDraftRows.value) {
+    const subject = subjectList.value.find((s: any) => s.name === row.reimbursementSubject)
+    overrides[String(row.id)] = {
+      reimbursementSubject: row.reimbursementSubject || '',
+      summary: row.summary || subject?.default_summary || defaultSubjectSummary(row.reimbursementSubject),
+      deptEcoClass: row.deptEcoClass || subject?.dept_eco_class || '',
+    }
+  }
+  return overrides
+}
+
+function toPlainJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value ?? null))
+}
+
+async function generateReimbursementPackage() {
+  if (!reimburseDraftRows.value.length) return
+  if (!reimburseDate.value) {
+    ElMessage.warning('请选择报账日期')
+    return
+  }
+  const missingSubject = reimburseDraftRows.value.find(row => !row.reimbursementSubject)
+  if (missingSubject) {
+    ElMessage.warning(`请先选择记账科目：${missingSubject.payeeName || missingSubject.invoiceNo || missingSubject.id}`)
+    return
+  }
+  const ids = reimburseDraftRows.value.map(row => row.id)
+    const overrides = buildReimbursementOverrides()
+    reimbursePreparing.value = true
+  try {
+    const res = await window.api.reimbursement.prepareBatchPackage(ids, reimburseDate.value, overrides)
+    if (!res.success) { ElMessage.error('生成报账表失败: ' + res.error); return }
+    reimbursePackage.value = { ...res.data, invoiceIds: ids, overrides }
+    reimburseActiveTab.value = 'detail'
+    void loadReimbursementPrintOptions()
+  } finally {
+    reimbursePreparing.value = false
+  }
+}
+
+function formatCurrency(value: any) {
+  const n = Number(value || 0)
+  return `¥${Number.isFinite(n) ? n.toFixed(2) : '0.00'}`
+}
+
+function formatImportCell(row: Record<string, any>, header: string) {
+  const value = row?.[header]
+  if (header.includes('金额') || header.includes('实际付款')) {
+    const n = Number(value || 0)
+    return Number.isFinite(n) ? n.toFixed(2) : '0.00'
+  }
+  return value ?? ''
+}
+
+async function printCurrentReimbursementTab() {
+  if (!reimbursePackage.value) return
+  await loadReimbursementPrintOptions()
+  const request = buildCurrentPrintRequest()
+  if (!request.printerName) {
+    ElMessage.warning(`请先选择${currentPrintPrinterLabel.value}`)
+    return
+  }
+  let removeVoucherStyle: (() => void) | undefined
+  if (reimburseActiveTab.value === 'voucher') {
+    removeVoucherStyle = installVoucherPrintPageStyle()
+  }
+  try {
+    await nextTick()
+    const res = await window.api.print.currentView(request)
+    if (!res.success) {
+      ElMessage.error('打印失败: ' + res.error)
+      return
+    }
+    ElMessage.success('已发送到打印机')
+  } finally {
+    removeVoucherStyle?.()
+  }
+}
+
+async function openGeneratedFile(filePath?: string) {
+  if (!filePath) return
+  const res = await window.api.export.openFile(filePath)
+  if (!res.success) ElMessage.error('打开文件失败: ' + res.error)
+}
+
+async function confirmBatchReimburse() {
+  if (!reimbursePackage.value) return
+  reimburseSubmitting.value = true
+  try {
+    const pkg = reimbursePackage.value
+    const invoiceIds = Array.isArray(pkg.invoiceIds) ? pkg.invoiceIds.map((id: any) => Number(id)).filter(Number.isFinite) : []
+    const overrides = toPlainJson(pkg.overrides || buildReimbursementOverrides())
+    const res = await window.api.reimbursement.confirmBatch(
+      invoiceIds,
+      String(pkg.date || ''),
+      String(pkg.batchNo || ''),
+      overrides,
+      toPlainJson({ importPath: pkg.importPath || '' }),
+    )
+    if (!res.success) { ElMessage.error('报账入库失败: ' + res.error); return }
+    ElMessage.success(`批次 ${res.data?.batchNo} 已入库，${res.data?.count} 张发票已报销`)
+    reimburseDialogVisible.value = false
+    reimbursePackage.value = null
+    reimburseDraftRows.value = []
+    selectedRows.value = []
+    tableRef.value?.clearSelection?.()
+    await fetchData()
+  } catch (error: any) {
+    ElMessage.error('报账入库失败: ' + (error?.message || String(error || '未知错误')))
+  } finally {
+    reimburseSubmitting.value = false
+  }
+}
+
+const tableHeight = computed(() => {
+  return pendingQueueCount.value > 0
+    ? 'calc(100vh - 320px)'
+    : 'calc(100vh - 150px)'
+})
+
+const pendingQueueCount = computed(() => pendingFiles.value.length + mobilePendingItems.value.length)
+
+const emptyForm = (): Invoice => ({
+  invoice_code: '', invoice_no: '', invoice_date: '', check_code: '',
+  amount: undefined, tax_amount: undefined, total_amount: undefined, total_amount_cn: '',
+  seller_name: '', seller_tax_no: '', buyer_name: '', buyer_tax_no: '',
+  invoice_type: '普通发票', status: '待报销', remark: '', file_path: '',
+  payee_name: '', payee_type: 'vendor', reimburser_name: '', pay_amount: undefined, payee_account: '', payee_bank: '',
+  budget_project: '', gov_eco_class: '', dept_eco_class: '', indicator_source: '',
+  school: '', school_short: '', school_code: '', budget_unit: '',
+  reimbursement_date: '', reimbursement_subject: '', summary: '', notes: '', qr_raw: '',
+  ocr_raw: '',
+  drawer: '',
+  verify_status: 'pending', verify_source: '', mismatch_fields: '', confidence: undefined,
+})
+
+const form = reactive<Invoice>(emptyForm())
+const subjectList = ref<any[]>([])
+const formShowMoreSubjects = ref(false)
+const lastFormReimbursementSubject = ref('')
+const formSubjectOptions = computed(() =>
+  subjectOptionsForSelection(form.reimbursement_subject || '', formShowMoreSubjects.value)
+)
+const formMoreSubjectLabel = computed(() =>
+  formShowMoreSubjects.value ? '收起常用科目' : `更多科目（${moreSubjectCount.value}）`
+)
+
+async function loadSubjects() {
+  const res = await window.api.crud.findAll('accountSubject')
+  if (res.success) subjectList.value = res.data
+}
+
+function handleSubjectChange(subjectName: string) {
+  if (subjectName === MORE_SUBJECT_VALUE) {
+    formShowMoreSubjects.value = !formShowMoreSubjects.value
+    form.reimbursement_subject = lastFormReimbursementSubject.value || ''
+    return
+  }
+  lastFormReimbursementSubject.value = subjectName || ''
+  if (subjectName) formShowMoreSubjects.value = false
+  const subject = subjectList.value.find((s: any) => s.name === subjectName)
+  if (subject) {
+    form.dept_eco_class = subject.dept_eco_class || ''
+    if (!form.summary) form.summary = subject.default_summary || defaultSubjectSummary(subjectName)
+  }
+}
+
+function defaultSubjectSummary(subjectName: string) {
+  const name = String(subjectName || '').trim()
+  return name ? `支付${name}` : ''
+}
+
+async function queryBankAccounts(queryString: string, cb: (results: any[]) => void) {
+  if (!queryString) { cb([]); return }
+  const res = await window.api.crud.search('bankAccount', { keyword: queryString })
+  cb(res.success ? res.data : [])
+}
+
+function normalizePayeeName(value: string | undefined | null) {
+  return String(value || '').trim()
+}
+
+async function lookupBankAccount(payeeName: string) {
+  const name = normalizePayeeName(payeeName)
+  if (!name) return null
+  const res = await window.api.crud.search('bankAccount', { keyword: name })
+  if (!res.success) return null
+  const rows = res.data || []
+  const exact = rows.find((row: any) => normalizePayeeName(row.payee_name) === name)
+  return exact || (rows.length === 1 ? rows[0] : null)
+}
+
+function applyBankAccountToForm(item: any) {
+  if (!item) return
+  form.payee_bank = item.payee_bank || ''
+  form.payee_account = item.payee_account || ''
+}
+
+function handlePayeeSelect(item: any) {
+  form.payee_name = item.payee_name || form.payee_name
+  applyBankAccountToForm(item)
+  if (form.payee_type === 'advance' && !form.reimburser_name) {
+    form.reimburser_name = item.payee_name || ''
+  }
+}
+
+async function handlePayeeBlur() {
+  if (!form.payee_name || form.payee_account) return
+  applyBankAccountToForm(await lookupBankAccount(form.payee_name))
+}
+
+async function handlePayeeTypeChange(value: string | number | boolean | undefined) {
+  if (value === 'advance') {
+    if (!form.reimburser_name && form.payee_name && form.payee_name !== form.seller_name) {
+      form.reimburser_name = form.payee_name
+    }
+    if (form.reimburser_name) {
+      form.payee_name = form.reimburser_name
+      applyBankAccountToForm(await lookupBankAccount(form.reimburser_name))
+    } else {
+      form.payee_bank = ''
+      form.payee_account = ''
+    }
+    return
+  }
+  form.reimburser_name = ''
+  if (!form.payee_name && form.seller_name) form.payee_name = form.seller_name
+  applyBankAccountToForm(await lookupBankAccount(form.payee_name || form.seller_name || ''))
+}
+
+function handleReimburserSelect(item: any) {
+  form.reimburser_name = item.payee_name || form.reimburser_name
+  form.payee_name = form.reimburser_name
+  applyBankAccountToForm(item)
+}
+
+async function handleReimburserBlur() {
+  if (form.payee_type !== 'advance') return
+  const reimburserName = String(form.reimburser_name || '').trim()
+  if (!reimburserName) return
+  form.reimburser_name = reimburserName
+  form.payee_name = reimburserName
+  applyBankAccountToForm(await lookupBankAccount(reimburserName))
+}
+
+function statusTagType(status: string) {
+  if (status === '已报销') return 'success'
+  if (status === '作废') return 'danger'
+  return 'warning'
+}
+
+function verifyStatusText(status?: string) {
+  if (status === 'auto') return '自动'
+  if (status === 'conflict') return '冲突'
+  if (status === 'manual') return '人工'
+  return '待核'
+}
+
+function verifyStatusTagType(status?: string) {
+  if (status === 'auto') return 'success'
+  if (status === 'conflict') return 'danger'
+  if (status === 'manual') return 'warning'
+  return 'info'
+}
+
+function isMissingAccount(row: Invoice): boolean {
+  return Boolean(row.payee_name) && !row.payee_account
+}
+
+function isPayeeIsUnit(row: Invoice): boolean {
+  if (!unitName.value || !row.payee_name) return false
+  return row.payee_name.trim() === unitName.value.trim()
+}
+
+function rowClassName({ row }: { row: Invoice }): string {
+  const classes: string[] = []
+  if (isMissingAccount(row)) classes.push('row-missing-account')
+  if (isPayeeIsUnit(row)) classes.push('row-payee-is-unit')
+  return classes.join(' ')
+}
+
+function isAmountNeedCheck(row: Invoice): boolean {
+  return /\[金额需核对\]/.test(row.notes || '')
+}
+
+function isBankMismatch(row: Invoice): boolean {
+  // 1. 备注中已有 [银行账号需核对] 标记
+  if (/\[银行账号需核对\]/.test(row.notes || '')) return true
+  // 2. 实时比对：发票有账号 且 与银行账号库中记录不一致
+  if (row.payee_name && row.payee_account) {
+    const stored = bankAccountMap.value.get(row.payee_name.trim())
+    if (stored && stored.account && stored.account !== row.payee_account.trim()) return true
+  }
+  return false
+}
+
+function isFieldConflict(field: string) {
+  return conflictFieldNames.value.includes(field)
+}
+
+function clearParseConflictState() {
+  parseMismatchRows.value = []
+  conflictFieldNames.value = []
+}
+
+function formatSize(bytes: number) {
+  if (bytes < 1024) return bytes + 'B'
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + 'KB'
+  return (bytes / 1024 / 1024).toFixed(1) + 'MB'
+}
+
+// 单位名称（系统设置）+ 银行账号缓存
+const unitName = ref('')
+const bankAccountMap = ref<Map<string, { bank: string; account: string }>>(new Map())
+
+async function loadBankAccountMap() {
+  const res = await window.api.crud.findAll('bankAccount')
+  if (res.success) {
+    const map = new Map<string, { bank: string; account: string }>()
+    for (const r of res.data) {
+      if (r.payee_name) map.set(r.payee_name.trim(), { bank: r.payee_bank || '', account: r.payee_account || '' })
+    }
+    bankAccountMap.value = map
+  }
+}
+
+function displayActualPayee(row: Invoice) {
+  return row.payee_type === 'advance'
+    ? (row.reimburser_name || row.payee_name || '-')
+    : (row.payee_name || row.seller_name || '-')
+}
+
+function storedBankAccount(payeeName: string) {
+  const name = normalizePayeeName(payeeName)
+  return name ? bankAccountMap.value.get(name) : null
+}
+
+function applyBankAccountToMobileItem(item: any, payeeName: string) {
+  const stored = storedBankAccount(payeeName)
+  if (!stored) return
+  item.payeeBank = stored.bank || ''
+  item.payeeAccount = stored.account || ''
+}
+
+function handleMobilePayeeChange(item: any) {
+  const payeeType = item.payeeType === 'advance' ? 'advance' : 'vendor'
+  const payeeName = payeeType === 'advance'
+    ? normalizePayeeName(item.advancePayeeName || item.reimburser_name)
+    : normalizePayeeName(item.seller_name)
+  if (!payeeName) return
+  if (payeeType === 'advance') item.advancePayeeName = payeeName
+  applyBankAccountToMobileItem(item, payeeName)
+}
+
+function enrichMobileItems(items: any[]) {
+  const previous = new Map(mobilePendingItems.value.map((item) => [item.id, item]))
+  return (items || []).map((item) => {
+    const prev = previous.get(item.id) || {}
+    const sellerName = String(item.seller_name || '').trim()
+    const knownVendor = sellerName ? bankAccountMap.value.has(sellerName) : false
+    const payeeType = prev.payeeType || (item.reimburser_name ? 'advance' : knownVendor ? 'vendor' : 'advance')
+    const advancePayeeName = prev.advancePayeeName || item.reimburser_name || ''
+    const payeeLookupName = payeeType === 'advance' ? advancePayeeName : sellerName
+    const storedPayee = payeeLookupName ? bankAccountMap.value.get(payeeLookupName) : null
+    return {
+      ...item,
+      payeeType,
+      advancePayeeName,
+      payeeBank: prev.payeeBank || storedPayee?.bank || '',
+      payeeAccount: prev.payeeAccount || storedPayee?.account || '',
+    }
+  })
+}
+
+async function loadMobilePending() {
+  const res = await window.api.mobileSync.listPending()
+  if (res.success) {
+    mobilePendingItems.value = enrichMobileItems(res.data || [])
+  }
+}
+
+async function syncMobileInvoices(silent = false) {
+  mobileSyncLoading.value = true
+  try {
+    const res = await window.api.mobileSync.pull()
+    if (!res.success) {
+      if (!silent) ElMessage.error('手机发票同步失败: ' + res.error)
+      return
+    }
+    mobilePendingItems.value = enrichMobileItems(res.data?.items || [])
+    if ((res.data?.imported || 0) > 0) await fetchData()
+    if (!silent) {
+      const parts = [
+        `拉取 ${res.data?.pulled || 0} 条`,
+        `入库 ${res.data?.imported || 0} 条`,
+      ]
+      if (res.data?.failed) parts.push(`失败 ${res.data.failed} 条`)
+      if (res.data?.ackWarnings) parts.push(`云端回写异常 ${res.data.ackWarnings} 条`)
+      ElMessage[res.data?.failed ? 'warning' : 'success'](`扫码发票同步完成，${parts.join('，')}`)
+    }
+  } finally {
+    mobileSyncLoading.value = false
+  }
+}
+
+async function importMobileItem(item: any) {
+  mobileImportingId.value = item.id
+  try {
+    const payeeType = item.payeeType === 'advance' ? 'advance' : 'vendor'
+    const advancePayeeName = payeeType === 'advance' ? String(item.advancePayeeName || '').trim() : ''
+    if (payeeType === 'advance' && !advancePayeeName) {
+      ElMessage.warning('个人垫付需要填写垫付人，或切换为对公收款')
+      return
+    }
+    const res = await window.api.mobileSync.importCapture({
+      captureId: item.id,
+      payeeType,
+      advancePayeeName,
+      payeeBank: item.payeeBank,
+      payeeAccount: item.payeeAccount,
+    })
+    if (!res.success) {
+      ElMessage.error('写入失败: ' + res.error)
+      return
+    }
+    mobilePendingItems.value = enrichMobileItems(res.data?.items || [])
+    await fetchData()
+    if (res.data?.ackError) {
+      ElMessage.warning(`已写入发票登记 #${res.data.invoiceId}，但云端回写失败：${res.data.ackError}`)
+    } else {
+      ElMessage.success(`已写入发票登记 #${res.data?.invoiceId}`)
+    }
+    await loadBankAccountMap()
+  } finally {
+    mobileImportingId.value = ''
+  }
+}
+
+async function ignoreMobileItem(item: any) {
+  const res = await window.api.mobileSync.ignoreCapture(item.id)
+  if (!res.success) {
+    ElMessage.error('忽略失败: ' + res.error)
+    return
+  }
+  mobilePendingItems.value = enrichMobileItems(res.data?.items || [])
+}
+
+async function uploadMobileAttachment(item: any) {
+  mobileUploadingId.value = item.id
+  try {
+    const res = await window.api.mobileSync.uploadAttachment(item.id)
+    if (!res.success) {
+      ElMessage.error('补传失败: ' + res.error)
+      return
+    }
+    if (!res.data?.canceled) {
+      mobilePendingItems.value = enrichMobileItems(res.data?.items || [])
+      ElMessage.success('附件已上传，入库时会一并归档')
+    }
+  } finally {
+    mobileUploadingId.value = ''
+  }
+}
+
+async function fetchData() {
+  await Promise.all([loadBankAccountMap(), fetchUnitName()])
+  const res = await window.api.crud.search('invoice', { status: '待报销' })
+  if (res.success) tableData.value = res.data
+  await loadMobilePending()
+}
+
+async function fetchUnitName() {
+  const res = await window.api.settings.get('unit_name')
+  if (res.success && res.data) unitName.value = res.data
+}
+
+async function handleSearch() {
+  const conditions: Record<string, any> = { status: '待报销' }
+  if (searchForm.keyword) conditions.keyword = searchForm.keyword
+  const res = await window.api.crud.search('invoice', conditions)
+  if (res.success) tableData.value = res.data
+}
+
+function resetSearch() {
+  searchForm.keyword = ''
+  fetchData()
+}
+
+function showAddDialog() {
+  clearParseConflictState()
+  pendingSourcePath.value = null
+  editingId.value = null
+  Object.assign(form, emptyForm())
+  formShowMoreSubjects.value = false
+  lastFormReimbursementSubject.value = ''
+  dialogVisible.value = true
+}
+
+function handleRowEdit(row: Invoice) {
+  clearParseConflictState()
+  pendingSourcePath.value = null
+  editingId.value = row.id!
+  Object.assign(form, { ...emptyForm(), ...row })
+  formShowMoreSubjects.value = false
+  lastFormReimbursementSubject.value = form.reimbursement_subject || ''
+  dialogVisible.value = true
+}
+
+function handleCancel() {
+  pendingSourcePath.value = null
+  clearParseConflictState()
+  imageRotation.value = 0
+  dialogVisible.value = false
+}
+
+async function handleSave() {
+  const data = { ...form }
+  data.payee_type = data.payee_type === 'advance' ? 'advance' : 'vendor'
+  if (data.payee_type === 'advance') {
+    const currentPayeeName = normalizePayeeName(data.payee_name)
+    const sellerName = normalizePayeeName(data.seller_name)
+    const reimburserName = normalizePayeeName(
+      data.reimburser_name || (currentPayeeName && currentPayeeName !== sellerName ? currentPayeeName : '')
+    )
+    if (!reimburserName) {
+      ElMessage.warning('个人垫付需要填写垫付人')
+      return
+    }
+    data.reimburser_name = reimburserName
+    data.payee_name = reimburserName
+  } else {
+    data.reimburser_name = ''
+  }
+  if (data.verify_status === 'conflict') data.verify_status = 'manual'
+  delete data.id
+
+  // 来自待处理队列的发票，保存前才真正归档（之前为了取消能撤回，一直没动原文件）。
+  const sourcePath = pendingSourcePath.value
+  if (sourcePath && !data.file_path) {
+    // 把 OCR 后才知道的 QR/票号一并传过去，让 archiveFile 在归档阶段跑完整的硬挡。
+    const ctx = { qrRaw: data.qr_raw, invoiceNo: data.invoice_no, invoiceCode: data.invoice_code }
+    const archiveRes: any = await window.api.invoice.archiveFile(sourcePath, ctx)
+    if (!archiveRes.success) {
+      if (archiveRes.duplicate && archiveRes.existing) {
+        const ex = archiveRes.existing
+        const layerLabel = { qr_raw: '二维码', file_hash: '文件指纹', invoice_no: '发票号码' }[archiveRes.layer as string] || '重复'
+        ElMessage.warning(`已存在重复发票（按${layerLabel}匹配 → 记录 #${ex.id}，票号 ${ex.invoice_no || '空'}），已在导入目录内标记为 duplicate`)
+        // 把源文件追加 duplicate 标记方便人工核查，并从队列移除
+        await window.api.invoice.quarantineFromWatch(sourcePath)
+        removePendingFile(sourcePath)
+        pendingSourcePath.value = null
+        dialogVisible.value = false
+        return
+      }
+      ElMessage.error('归档失败: ' + (archiveRes.error || '')); return
+    }
+    data.file_path = archiveRes.data
+    if (archiveRes.hash) data.file_hash = archiveRes.hash
+  }
+
+  let insertedId: number | null = null
+  if (editingId.value) {
+    const res = await window.api.crud.update('invoice', editingId.value, data)
+    if (!res.success) { ElMessage.error('更新失败: ' + res.error); return }
+    ElMessage.success('更新成功')
+  } else {
+    const res = await window.api.crud.insert('invoice', data)
+    if (!res.success) {
+      if (res.error?.includes('UNIQUE')) ElMessage.error('该发票号码已存在')
+      else ElMessage.error('新增失败: ' + res.error)
+      // 入库失败但已经归档，回滚归档文件，避免孤儿。
+      if (sourcePath && data.file_path) await window.api.invoice.deleteFile(data.file_path)
+      return
+    }
+    insertedId = Number(res.data) || null
+    ElMessage.success('新增成功')
+  }
+
+  // 归档文件用 {日期}_{票号}_{销方}.ext 重命名，方便用户在文件夹里识别。
+  if (data.file_path) {
+    const renameRes: any = await window.api.invoice.renameArchive({
+      filePath: data.file_path,
+      invoiceDate: data.invoice_date,
+      invoiceNo: data.invoice_no,
+      sellerName: data.seller_name,
+    })
+    if (renameRes?.success && renameRes.renamed && renameRes.data !== data.file_path) {
+      const targetId = editingId.value || insertedId
+      if (targetId) {
+        await window.api.crud.update('invoice', targetId, { file_path: renameRes.data })
+      }
+    }
+  }
+
+  // 入库成功才把原文件从监控目录移除。
+  if (sourcePath) {
+    await window.api.invoice.removeFromWatch(sourcePath)
+    removePendingFile(sourcePath)
+    pendingSourcePath.value = null
+  }
+  // 保存银行账号到 bank_account 表
+  if (data.payee_name && (data.payee_bank || data.payee_account)) {
+    const baRes = await window.api.crud.search('bankAccount', { keyword: data.payee_name })
+    const existing = baRes.success ? baRes.data?.find((r: any) => r.payee_name === data.payee_name) : null
+    if (existing) {
+      // 更新已有记录
+      await window.api.crud.update('bankAccount', existing.id, {
+        payee_bank: data.payee_bank || existing.payee_bank,
+        payee_account: data.payee_account || existing.payee_account,
+      })
+    } else {
+      // 新增记录
+      await window.api.crud.insert('bankAccount', {
+        payee_name: data.payee_name,
+        payee_bank: data.payee_bank || '',
+        payee_account: data.payee_account || '',
+      })
+    }
+    // 清除备注中的银行账号提醒标记
+    const cleanNotes = data.notes ? data.notes.replace(/\[银行账号[^\]]*\]\s*/g, '').trim() : ''
+    const targetId = editingId.value || insertedId
+    if (targetId && cleanNotes !== (data.notes || '')) {
+      await window.api.crud.update('invoice', targetId, { notes: cleanNotes })
+    }
+    await loadBankAccountMap()
+  }
+
+  dialogVisible.value = false
+  fetchData()
+}
+
+async function handleDelete(row: Invoice) {
+  // 软删：文件移到 invoice_files/_trash/，DB 记录真删除。误删可从回收站找回。
+  if (row.file_path) await window.api.invoice.deleteFile(row.file_path)
+  const res = await window.api.crud.delete('invoice', row.id!)
+  if (res.success) { ElMessage.success('已删除（文件已移入回收站）'); fetchData() }
+}
+
+async function handleBatchDelete() {
+  if (selectedRows.value.length === 0) return
+  let deleted = 0
+  for (const row of selectedRows.value) {
+    if (row.file_path) await window.api.invoice.deleteFile(row.file_path).catch(() => {})
+    const res = await window.api.crud.delete('invoice', row.id!).catch(() => null)
+    if (res?.success) deleted++
+  }
+  selectedRows.value = []
+  ElMessage.success(`已删除 ${deleted} 张发票（文件已移入回收站）`)
+  fetchData()
+}
+
+// 软挡警告的展示逻辑：按金额分级；同时给出疑似重复的关联记录信息。
+function dupWarningText(row: Invoice): string {
+  const ref = row.dup_warning_id
+  const amount = Number(row.total_amount || 0)
+  let level = '提示'
+  if (amount >= 1000) level = '高风险'
+  else if (amount >= 100) level = '中风险'
+  return `疑似与记录 #${ref} 重复（销方+开票日期+金额完全一致，${level}）。\n点击图标可消除此警告。`
+}
+function dupWarningClass(row: Invoice): string {
+  const amount = Number(row.total_amount || 0)
+  if (amount >= 1000) return 'dup-warn-high'
+  if (amount >= 100) return 'dup-warn-mid'
+  return 'dup-warn-low'
+}
+
+// 疑似重复确认对话框
+const dupDialogVisible = ref(false)
+const dupInfo = ref<{ current?: Invoice; existingId?: number; amountLevel?: string }>({})
+
+async function showDupDetail(row: Invoice) {
+  dupInfo.value = {
+    current: row,
+    existingId: row.dup_warning_id!,
+    amountLevel: Number(row.total_amount || 0) >= 1000 ? '高风险' : Number(row.total_amount || 0) >= 100 ? '中风险' : '低风险',
+  }
+  dupDialogVisible.value = true
+}
+
+async function confirmDupWarning() {
+  const row = dupInfo.value.current
+  if (!row) return
+  await window.api.crud.update('invoice', row.id!, { dup_warning_id: null })
+  ElMessage.success('已确认，疑似重复标记已消除')
+  dupDialogVisible.value = false
+  fetchData()
+}
+
+async function handleClearDupWarning(row: Invoice) {
+  await window.api.crud.update('invoice', row.id!, { dup_warning_id: null })
+  ElMessage.success('已消除疑似重复标记')
+  fetchData()
+}
+
+async function deletePendingFile(file: any) {
+  try { await window.api.invoice.deleteFile(file.path) } catch {}
+  try { await window.api.invoice.removeFromWatch(file.path) } catch {}
+  try { await window.api.invoice.removePendingFile(file.path) } catch {}
+  const next = new Set(pendingSelected.value)
+  next.delete(file.path)
+  pendingSelected.value = next
+  removePendingFile(file.path)
+  ElMessage.success(`已删除: ${file.name}`)
+}
+
+async function batchDeletePending() {
+  const toDelete = pendingFiles.value.filter(f => pendingSelected.value.has(f.path))
+  if (toDelete.length === 0) return
+  for (const file of toDelete) {
+    try { await window.api.invoice.deleteFile(file.path) } catch {}
+    try { await window.api.invoice.removeFromWatch(file.path) } catch {}
+    try { await window.api.invoice.removePendingFile(file.path) } catch {}
+  }
+  pendingSelected.value = new Set()
+  pendingFiles.value = pendingFiles.value.filter(f => !toDelete.includes(f))
+  ElMessage.success(`已删除 ${toDelete.length} 个文件`)
+}
+
+async function previewFile(filePath: string) {
+  await window.api.invoice.openFile(filePath)
+}
+
+async function attachInvoiceFile(row: Invoice) {
+  const res = await window.api.invoice.attachFileToRecord({
+    invoiceId: Number(row.id),
+    invoiceDate: row.invoice_date,
+    invoiceNo: row.invoice_no,
+    sellerName: row.seller_name,
+    currentFilePath: row.file_path,
+  })
+  if (!res.success) {
+    ElMessage.error('补传失败: ' + res.error)
+    return
+  }
+  if (res.data?.canceled) return
+  if (res.data?.invoice) {
+    const idx = tableData.value.findIndex((item) => item.id === row.id)
+    if (idx >= 0) tableData.value[idx] = res.data.invoice
+  } else {
+    await fetchData()
+  }
+  ElMessage.success(row.file_path ? '发票文件已重传' : '发票文件已补传')
+}
+
+
+async function openWatchDir() {
+  await window.api.invoice.openWatchDir()
+}
+
+// ---- 文件夹监控 ----
+
+async function scanWatchDir() {
+  const res = await window.api.invoice.scanWatchDir()
+  if (res.success) {
+    const scanned = res.data || []
+    // 加载已持久化的处理状态
+    const savedRes = await window.api.invoice.getPendingFiles()
+    const savedMap = new Map<string, any>()
+    if (savedRes.success) {
+      for (const f of savedRes.data || []) savedMap.set(f.path, f)
+    }
+    const scannedPaths = new Set(scanned.map((f: any) => f.path))
+    // 合并：扫描到的文件 + 已处理过的状态
+    const merged = scanned.map((f: any) => {
+      const saved = savedMap.get(f.path)
+      if (saved) {
+        return { ...f, parse_type: saved.parse_type, parse_reason: saved.parse_reason,
+          parse_detail: saved.parse_detail, parsedData: saved.parsedData,
+          mismatch_fields: saved.mismatch_fields, file_hash: saved.file_hash, missing: false }
+      }
+      return f
+    })
+    const missingSaved = Array.from(savedMap.values())
+      .filter((f: any) => !scannedPaths.has(f.path))
+      .map((f: any) => ({ ...f, missing: true }))
+    setPendingFiles([...missingSaved, ...merged])
+    enqueueUnrecognizedFiles(merged)
+  }
+}
+
+function enqueueUnrecognizedFiles(files: any[]) {
+  for (const file of files) {
+    if (file.missing) continue
+    if (file.parsedData && !shouldAutoProcessCachedFile(file)) continue
+    window.api.invoice.enqueueProcess(file.path)
+  }
+}
+
+function shouldAutoProcessCachedFile(file: any): boolean {
+  const status = file?.parsedData?.import_status
+  return status === 'AUTO_LOCAL_VERIFIED' || status === 'PENDING_PAYEE'
+}
+
+// 监控目录到达的文件：直接投递给主进程后台服务，渲染端不参与任何识别/入库工作。
+// 主进程串行处理，每完成一张通过 invoice:processItemDone 事件回报结果。
+// 这样无论有多少张图，UI 都保持响应。
+async function startWatch() {
+  const res = await window.api.invoice.startWatch()
+  if (res.success) {
+    watching.value = true
+    window.api.invoice.onFileDetected((data) => {
+      if (pendingFiles.value.find(f => f.path === data.path)) return
+      prependPendingFile(data)
+      window.api.invoice.enqueueProcess(data.path) // 立即返回，不 await
+    })
+  }
+}
+
+// 待入库成功累计计数，用一个 debounce 计时器一起提示用户，避免连续 toast 风暴。
+let savedAccumulator = 0
+let savedTimer: ReturnType<typeof setTimeout> | null = null
+let manualAccumulator = 0
+
+function summarizeBatchResult() {
+  if (savedTimer) clearTimeout(savedTimer)
+  savedTimer = setTimeout(() => {
+    savedTimer = null
+    const parts: string[] = []
+    if (savedAccumulator > 0) parts.push(`${savedAccumulator} 张已自动入库`)
+    if (manualAccumulator > 0) parts.push(`${manualAccumulator} 张需手工处理`)
+    if (parts.length) ElMessage.success(parts.join('，'))
+    savedAccumulator = 0
+    manualAccumulator = 0
+  }, 1500)
+}
+
+async function handleProcessItemDone(result: any) {
+  if (!result?.filePath) return
+  if (result.status === 'excel-imported') {
+    await fetchData()
+    ElMessage.success(`已从${result.sheetName ? `“${result.sheetName}”` : '表格'}导入 ${result.importedCount || 0} 条发票登记`)
+    return
+  }
+  if (result.status === 'excel-skipped') {
+    ElMessage.warning(result.reason || '表格未导入：未找到可导入的发票登记数据')
+    return
+  }
+  if (result.status === 'excel-error') {
+    ElMessage.error(result.reason || '发票登记表格导入失败')
+    return
+  }
+  if (result.status === 'auto-saved') {
+    // 自动入库的就从 pending 列表移除，并把主进程回读的新行增量插入表格。
+    removePendingFile(result.filePath)
+    if (result.invoiceData && matchesCurrentInvoiceFilter(result.invoiceData)) {
+      tableData.value = [result.invoiceData, ...tableData.value]
+    }
+    savedAccumulator += 1
+    summarizeBatchResult()
+    return
+  }
+  if (result.status === 'duplicate') {
+    // 重复文件已在导入目录内追加 duplicate 标记，pending 列表里移除
+    removePendingFile(result.filePath)
+    ElMessage.warning(result.reason || '重复发票已跳过')
+    return
+  }
+  if (result.status === 'manual-needed') {
+    // 字段缺失或冲突 → 留在 pending，标注原因，把已识别的字段挂上以便后续打开表单
+    updatePendingFile(result.filePath, {
+      parse_type: 'warning',
+      parse_reason: result.reason || '需手工处理',
+      parsedData: result.parsedData, // 用户点"处理"时直接用
+    })
+    manualAccumulator += 1
+    summarizeBatchResult()
+    return
+  }
+  if (result.status === 'error') {
+    updatePendingFile(result.filePath, {
+      parse_type: 'danger',
+      parse_reason: result.reason || '识别失败',
+    })
+    return
+  }
+}
+
+function canAutoSave(inv: Invoice, hasMismatch: boolean): boolean {
+  if (hasMismatch) return false
+  if (inv.total_amount == null) return false
+  if (!inv.seller_name) return false
+  if (inv.dup_warning_id) return false
+  return true
+  // 注意：银行账号匹配不作为自动入库的硬门槛，仅用于提醒和自动填充
+}
+
+async function persistPendingRecognition(file: any, reason: any, parsed: Invoice) {
+  try {
+    await window.api.invoice.savePendingFileState({
+      filePath: file.path,
+      fileName: file.name,
+      fileSize: file.size,
+      fileHash: file.file_hash,
+      parseType: reason.parse_type,
+      parseReason: reason.parse_reason,
+      parseDetail: reason.parse_detail,
+      parsedData: parsed,
+      mismatchFields: conflictFieldNames.value,
+    })
+  } catch {
+    // 持久化失败不阻塞当前表单/详情展示。
+  }
+}
+
+function matchesCurrentInvoiceFilter(row: Invoice) {
+  if (row.status && row.status !== '待报销') return false
+  const kw = searchForm.keyword.trim()
+  if (!kw) return true
+  return [row.invoice_no, row.seller_name, row.payee_name, row.remark]
+    .some((value) => String(value || '').includes(kw))
+}
+
+function fieldCount(result: any): number {
+  return Object.keys(result?.fields || {}).filter((key) => result.fields[key] !== undefined && result.fields[key] !== null && result.fields[key] !== '').length
+}
+
+function sourceLabel(source?: string, meta?: any): string {
+  const labels: Record<string, string> = { qr: '二维码', ocr: 'OCR(本地)', api: 'OCR(百度云)', pdf: 'PDF文本', ofd: 'OFD', manual: '手工' }
+  if (source === 'ocr' && meta?.provider === 'baidu') return 'OCR(百度云)'
+  return labels[source || ''] || (source || '未知')
+}
+
+function buildOcrRawLocal(results: any[], mergedFields: any): string {
+  const sources: Record<string, any> = {}
+  for (const r of results) {
+    if (r.fields && Object.keys(r.fields).length > 0) {
+      sources[r.source] = {
+        fields: r.fields,
+        confidence: r.confidence,
+        errors: r.errors || [],
+        timeMs: r.meta?.timeMs,
+        blockCount: r.meta?.blockCount,
+        engine: r.meta?.engine,
+      }
+    }
+  }
+  return JSON.stringify({ merged: mergedFields, sources }, null, 2)
+}
+
+function escapeHtml(value: any): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function detailHtml(lines: string[]): string {
+  return lines.filter(Boolean).map(escapeHtml).join('<br />')
+}
+
+function formatDetailValue(value: any): string {
+  if (value === undefined || value === null || value === '') return ''
+  if (Array.isArray(value)) {
+    return value.map(formatDetailValue).filter(Boolean).join('，')
+  }
+  if (typeof value === 'object') {
+    const word = value.word ?? value.words ?? value.value ?? value.text
+    if (word !== undefined && word !== null && word !== '') return String(word)
+    return JSON.stringify(value)
+  }
+  return String(value)
+}
+
+function formatMappedFields(fields: Record<string, any> = {}): string[] {
+  return Object.entries(fields)
+    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .map(([key, value]) => `  映射字段 ${fieldLabel(mapParserFieldName(key))}=${formatDetailValue(value)}`)
+}
+
+function formatParsedDataSummary(parsedData: any): string {
+  if (!parsedData) return ''
+  const rows = [
+    ['发票号码', parsedData.invoice_no],
+    ['开票日期', parsedData.invoice_date],
+    ['销售方', parsedData.seller_name],
+    ['价税合计', parsedData.total_amount],
+    ['不含税金额', parsedData.amount],
+    ['税额', parsedData.tax_amount],
+    ['识别层级', parsedData.ocr_level],
+    ['金额来源', parsedData.amount_source ? amountSourceLabel(parsedData.amount_source) : ''],
+    ['导入状态', parsedData.import_status],
+  ]
+    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .map(([label, value]) => `${label}: ${formatDetailValue(value)}`)
+  return detailHtml(rows.length ? rows : ['已有识别缓存，但没有可展示的明细字段'])
+}
+
+function formatRawOcrFields(rawText?: string): string[] {
+  if (!rawText) return []
+  try {
+    const raw = JSON.parse(rawText)
+    const wr = raw?.words_result || raw?.wordsResult || {}
+    if (!wr || typeof wr !== 'object') return []
+    return Object.entries(wr)
+      .map(([key, value]) => {
+        const formatted = formatDetailValue(value)
+        return formatted ? `  OCR原始 ${key}=${formatted}` : ''
+      })
+      .filter(Boolean)
+      .slice(0, 80)
+  } catch {
+    return [`  OCR原始返回=${rawText.slice(0, 500)}`]
+  }
+}
+
+function buildParseReason(file: any, parseRes: any, parsed: Invoice, hasMismatch: boolean) {
+  if (!parseRes.success) {
+    return {
+      parse_type: 'danger',
+      parse_reason: '解析失败',
+      parse_detail: detailHtml([parseRes.error || '解析过程异常']),
+    }
+  }
+
+  const merged = parseRes.data || {}
+  const results = Array.isArray(merged.results) ? merged.results : []
+  const detailLines = results.flatMap((result: any) => {
+    const count = fieldCount(result)
+    const errors = Array.isArray(result.errors) ? result.errors.filter(Boolean).join('；') : ''
+    const provider = result.meta?.provider === 'baidu' ? '【百度云】' : ''
+    const lines = [`${sourceLabel(result.source, result.meta)}：${count > 0 ? `识别到 ${count} 项映射字段` : '未识别到有效映射字段'}${errors ? `；${errors}` : ''}`]
+    lines.push(...formatMappedFields(result.fields || {}))
+    if (result.source === 'qr' && result.rawText) lines.push(`  二维码原文=${result.rawText}`)
+    return lines
+  })
+
+  const isImage = /\.(jpe?g|png|bmp|webp|tiff?)$/i.test(file.path || file.name || '')
+  if (isImage && !results.some((result: any) => result.source === 'qr')) {
+    detailLines.push('二维码：未识别到二维码（图片件无法自动获取销售方，请人工补录或走平台查验）')
+  }
+
+  const missing: string[] = []
+  if (parsed.total_amount == null) missing.push('价税合计')
+  if (!parsed.seller_name) missing.push('销方名称')
+
+  if (hasMismatch) {
+    detailLines.push(...parseMismatchRows.value.map((item) => `字段冲突：${item.label} ${item.values}`))
+    return {
+      parse_type: 'danger',
+      parse_reason: '字段冲突',
+      parse_detail: detailHtml(detailLines),
+    }
+  }
+
+  if (missing.length) {
+    detailLines.push(`自动入库要求：价税合计、销方名称都必须识别到；当前缺少 ${missing.join('、')}`)
+    return {
+      parse_type: 'warning',
+      parse_reason: `缺少${missing.join('、')}`,
+      parse_detail: detailHtml(detailLines),
+    }
+  }
+
+  return {
+    parse_type: 'warning',
+    parse_reason: '入库失败',
+    parse_detail: detailHtml(detailLines.concat('识别成功，但复制归档或写入数据库失败，请手工处理。')),
+  }
+}
+
+async function autoSaveInvoice(inv: Invoice, sourcePath: string): Promise<boolean> {
+  const data = { ...inv }
+  delete data.id
+
+  const ctx = { qrRaw: data.qr_raw, invoiceNo: data.invoice_no, invoiceCode: data.invoice_code }
+  const archiveRes: any = await window.api.invoice.archiveFile(sourcePath, ctx)
+  if (!archiveRes.success) {
+    // 重复文件：追加 duplicate 标记，从监控队列移除。
+    if (archiveRes.duplicate) {
+      await window.api.invoice.quarantineFromWatch(sourcePath)
+      return true
+    }
+    return false
+  }
+  data.file_path = archiveRes.data
+  if (archiveRes.hash) data.file_hash = archiveRes.hash
+
+  const res = await window.api.crud.insert('invoice', data)
+  if (!res.success) {
+    if (data.file_path) await window.api.invoice.deleteFile(data.file_path)
+    return false
+  }
+  const newId = Number(res.data) || null
+
+  // 用业务字段重命名归档文件，更新 DB 里的 file_path。
+  if (data.file_path && newId) {
+    const renameRes: any = await window.api.invoice.renameArchive({
+      filePath: data.file_path,
+      invoiceDate: data.invoice_date,
+      invoiceNo: data.invoice_no,
+      sellerName: data.seller_name,
+    })
+    if (renameRes?.success && renameRes.renamed && renameRes.data !== data.file_path) {
+      await window.api.crud.update('invoice', newId, { file_path: renameRes.data })
+    }
+  }
+
+  await window.api.invoice.removeFromWatch(sourcePath)
+  removePendingFile(sourcePath)
+  return true
+}
+
+// 识别阶段就命中"已有同哈希记录"——追加 duplicate 标记方便核查，不再开表单。
+async function handleParseDuplicate(file: any, existing: any): Promise<boolean> {
+  ElMessage.warning(`此文件已识别过（记录 #${existing.id}，发票号 ${existing.invoice_no || '空'}），已在导入目录内标记为 duplicate`)
+  await window.api.invoice.quarantineFromWatch(file.path)
+  removePendingFile(file.path)
+  return true
+}
+
+// 用百度云 OCR 重新处理：解析 → 套用入库规则
+async function processFile(file: any) {
+  clearParseConflictState()
+
+  const parsed = emptyForm()
+
+  // 已经被后台识别过（manual-needed）的文件直接复用结果，不再 OCR 一次。
+  if (file.parsedData) {
+    Object.assign(parsed, file.parsedData)
+    // 标记冲突字段
+    try {
+      const mf = Array.isArray(file.parsedData.mismatch_fields)
+        ? file.parsedData.mismatch_fields
+        : (typeof file.parsedData.mismatch_fields === 'string' && file.parsedData.mismatch_fields
+            ? JSON.parse(file.parsedData.mismatch_fields) : [])
+      conflictFieldNames.value = mf || []
+    } catch { /* ignore */ }
+    Object.assign(form, parsed)
+    formShowMoreSubjects.value = false
+    lastFormReimbursementSubject.value = form.reimbursement_subject || ''
+    editingId.value = null
+    pendingSourcePath.value = file.path
+    showPreview.value = true
+    dialogVisible.value = true
+    return
+  }
+
+  const parseRes: any = await window.api.invoice.parseFile(file.path)
+  if (parseRes.success && parseRes.data?.duplicate) {
+    await handleParseDuplicate(file, parseRes.data.existing)
+    return
+  }
+  if (parseRes.success && parseRes.data) {
+    await applyMergedParseResult(parsed, parseRes.data)
+  }
+  const reason = buildParseReason(file, parseRes, parsed, parseMismatchRows.value.length > 0)
+
+  if (canAutoSave(parsed, parseMismatchRows.value.length > 0)) {
+    const ok = await autoSaveInvoice(parsed, file.path)
+    if (ok) {
+      fetchData()
+      return
+    }
+  }
+  updatePendingFile(file.path, { ...reason, parsedData: parsed })
+  await persistPendingRecognition(file, reason, parsed)
+
+  Object.assign(form, parsed)
+  formShowMoreSubjects.value = false
+  lastFormReimbursementSubject.value = form.reimbursement_subject || ''
+  editingId.value = null
+  pendingSourcePath.value = file.path
+  showPreview.value = true
+  dialogVisible.value = true
+
+  if (parseMismatchRows.value.length) {
+    ElMessage.warning('存在字段冲突，请核对红框字段后保存')
+  } else if (!parsed.invoice_no && !parsed.total_amount && !parsed.seller_name) {
+    ElMessage.info('未能自动识别关键信息，请手工录入')
+  }
+}
+
+const parseDetailLoading = ref(false)
+
+async function showParseDetail(file: any) {
+  // 立即打开弹窗，避免卡顿
+  parseDetailTitle.value = `识别详情 - ${file.name}`
+  parseDetailContent.value = file.parse_detail || ''
+  ocrStepsRaw.value = null
+  parseDetailLoading.value = false
+  parseDetailVisible.value = true
+
+  // 已有识别结果 → 直接展示
+  let existingRaw = extractOcrRaw(file.parsedData?.ocr_raw)
+  if (existingRaw && !existingRaw.steps && existingRaw.sources) {
+    existingRaw = convertLegacyOcrRaw(existingRaw)
+  }
+  if (existingRaw && Array.isArray(existingRaw.steps) && existingRaw.steps.length) {
+    ocrStepsRaw.value = existingRaw
+    return
+  }
+  if (file.parse_detail || file.parsedData) {
+    parseDetailContent.value = file.parse_detail || formatParsedDataSummary(file.parsedData)
+    return
+  }
+  if (file.missing) {
+    parseDetailContent.value = detailHtml(['源文件已删除；当前只有待处理记录，没有可重跑识别的原文件。'])
+    return
+  }
+
+  // 没识别过 → 异步识别，期间显示 loading
+  parseDetailLoading.value = true
+  try {
+    clearParseConflictState()
+    const parsed = emptyForm()
+    const parseRes: any = await window.api.invoice.parseFile(file.path)
+    if (parseRes.success && parseRes.data?.duplicate) {
+      parseDetailVisible.value = false
+      await handleParseDuplicate(file, parseRes.data.existing)
+      return
+    }
+    if (parseRes.success && parseRes.data) {
+      await applyMergedParseResult(parsed, parseRes.data)
+      // parseFile 返回的 merged 包含 results 数组（每个源），转成 steps 格式
+      ocrStepsRaw.value = buildStepsFromMergedResult(parseRes.data)
+    }
+    const reason = buildParseReason(file, parseRes, parsed, parseMismatchRows.value.length > 0)
+    updatePendingFile(file.path, { ...reason, parsedData: parsed })
+    await persistPendingRecognition(file, reason, parsed)
+  } finally {
+    parseDetailLoading.value = false
+  }
+}
+
+// 把 parseInvoiceFile 返回的 merged result（results 数组）转成 steps 数组
+// （用于"还没走完整 processInvoiceFile 流程"的展示场景）
+function buildStepsFromMergedResult(merged: any): any {
+  if (!merged || !Array.isArray(merged.results)) return null
+  const stepMap: Record<string, string> = {
+    qr: 'qr', pdf: 'pdf', ofd: 'ofd', ocr: 'local_ocr', api: 'local_ocr',
+  }
+  const steps = merged.results.map((r: any) => ({
+    step: stepMap[r.source] || r.source,
+    status: r.errors?.length ? (Object.keys(r.fields || {}).length ? 'partial' : 'fail')
+            : (Object.keys(r.fields || {}).length ? 'success' : 'fail'),
+    fields: r.fields || {},
+    confidence: r.confidence,
+    errors: r.errors || [],
+    engine: r.meta?.engine,
+    timeMs: r.meta?.timeMs,
+  }))
+  // 补齐 baidu_ocr / platform_verify 状态（如果不存在）
+  const hasBaidu = steps.some((s: any) => s.step === 'local_ocr' && s.engine === 'baidu')
+  if (!hasBaidu) {
+    steps.push({ step: 'baidu_ocr', status: 'not_called', reason: '未触发（parseFile 接口）', fields: {} })
+  }
+  steps.push({ step: 'platform_verify', status: 'not_called', reason: '未触发', fields: {} })
+  return { steps, merged: merged.fields || {}, classification: null }
+}
+
+function extractOcrRaw(raw: any): any {
+  if (!raw) return null
+  if (typeof raw === 'string') {
+    try { return JSON.parse(raw) } catch { return null }
+  }
+  if (typeof raw === 'object') return raw
+  return null
+}
+
+// 在已入库列表中也支持查看识别详情
+function showInvoiceOcrDetail(row: any) {
+  let raw = extractOcrRaw(row.ocr_raw)
+  // 兼容旧版 ocr_raw 格式（{merged, sources: {qr:..., ocr:...}}，没有 steps）
+  if (raw && !raw.steps && raw.sources) {
+    raw = convertLegacyOcrRaw(raw)
+  }
+  ocrStepsRaw.value = raw
+  parseDetailContent.value = ''
+  parseDetailTitle.value = `识别详情 - ${row.seller_name || row.invoice_no || '#' + row.id}`
+  parseDetailVisible.value = true
+}
+
+// 把旧格式 {sources:{qr,ocr,...}} 转成新格式 {steps:[...]}
+function convertLegacyOcrRaw(raw: any): any {
+  const sourceMap: Record<string, string> = {
+    qr: 'qr', pdf: 'pdf', ofd: 'ofd', ocr: 'local_ocr', api: 'local_ocr',
+  }
+  const steps: any[] = []
+  for (const [src, data] of Object.entries(raw.sources || {})) {
+    const d: any = data
+    const hasFields = d.fields && Object.keys(d.fields).length > 0
+    steps.push({
+      step: sourceMap[src] || src,
+      status: hasFields ? (d.errors?.length ? 'partial' : 'success') : 'fail',
+      fields: d.fields || {},
+      confidence: d.confidence,
+      errors: d.errors || [],
+      engine: d.engine,
+      timeMs: d.timeMs,
+    })
+  }
+  return { steps, merged: raw.merged || {}, classification: null }
+}
+
+async function applyMergedParseResult(target: Invoice, merged: any) {
+  const mapped = mapParserFieldsToInvoice(merged.fields || {})
+  Object.assign(target, mapped)
+  target.verify_status = merged.verify_status || 'pending'
+  target.verify_source = merged.verify_source || ''
+  target.confidence = typeof merged.confidence === 'number' ? merged.confidence : undefined
+  const qrResult = Array.isArray(merged.results) ? merged.results.find((r: any) => r.source === 'qr' && r.rawText) : null
+  if (qrResult?.rawText) target.qr_raw = qrResult.rawText
+  // 保存 OCR 原始字段
+  target.ocr_raw = buildOcrRawLocal(merged.results || [], merged.fields || {})
+  const mismatchFields = Array.isArray(merged.mismatch) ? merged.mismatch.map((m: any) => mapParserFieldName(m.field)).filter(Boolean) : []
+  target.mismatch_fields = JSON.stringify(mismatchFields)
+  conflictFieldNames.value = mismatchFields
+  parseMismatchRows.value = buildMismatchRows(merged.mismatch || [])
+  await applyBusinessDefaults(target, merged.fields || {})
+}
+
+// 发票解析完成后的业务默认值。
+// - 销方 → 收款人；价税合计 → 支付金额（用户报账时几乎总是这样，省一次抄写）
+// - 项目明细 → 备注（多行原文，方便查账时核对发票真实内容）
+// - 含"工程"/"维修"字样 → 报账科目=维修（护）费，摘要=支付维修（护）费
+async function applyBusinessDefaults(target: Invoice, parsedFields: Record<string, any>) {
+  let matches: any[] = []
+  if (target.payee_name) {
+    const res = await window.api.crud.search('bankAccount', { keyword: target.payee_name })
+    matches = res.success ? (res.data || []) : []
+  }
+  applyParsedInvoiceDefaults(target, parsedFields, matches)
+}
+
+function mapParserFieldsToInvoice(fields: Record<string, any>): Partial<Invoice> {
+  return sharedMapParserFieldsToInvoice(fields) as Partial<Invoice>
+}
+
+function buildMismatchRows(mismatch: any[]) {
+  return buildInvoiceMismatchRows(mismatch)
+}
+
+function mapParserFieldName(field: string): string {
+  return sharedMapParserFieldName(field)
+}
+
+function fieldLabel(field: string) {
+  return invoiceFieldLabel(field)
+}
+
+function waitForFirstPaint() {
+  return new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  })
+}
+
+async function initializeInvoicePage() {
+  await nextTick()
+  await waitForFirstPaint()
+
+  const dirRes = await window.api.invoice.getWatchDir()
+  if (dirRes.success) watchDir.value = dirRes.data!
+
+  await Promise.all([fetchData(), loadSubjects()])
+  void loadReimbursementPrintOptions()
+  void syncMobileInvoices(true)
+  await scanWatchDir()
+  await startWatch()
+}
+
+onMounted(() => {
+  // 主进程后台处理服务的进度和事件回报
+  window.api.invoice.onProcessProgress((p) => {
+    procProgress.queued = p.queued
+    procProgress.inflight = p.inflight
+    procProgress.done = p.done
+    procProgress.total = p.total
+    procProgress.currentName = p.currentName || ''
+  })
+  window.api.invoice.onProcessItemDone((r) => { void handleProcessItemDone(r) })
+
+  void initializeInvoicePage()
+})
+
+onUnmounted(() => {
+  window.api.invoice.offFileDetected()
+  window.api.invoice.offProcessProgress()
+  window.api.invoice.offProcessItemDone()
+})
+</script>
+
+<style scoped>
+.invoice-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.dup-warn-high   { color: #f56c6c; font-size: 16px; font-weight: bold; }
+.dup-warn-mid    { color: #e6a23c; font-size: 16px; }
+.dup-warn-low    { color: #909399; font-size: 14px; }
+.field-mismatch-warn { color: #e6a23c; font-weight: bold; }
+.missing-account-warn { color: #f56c6c; font-weight: bold; }
+.amount-need-check { color: #f56c6c; font-weight: bold; }
+.payee-is-unit-warn { color: #e6a23c; font-weight: bold; }
+.payee-unit-icon { margin-left: 2px; font-size: 14px; }
+.payee-type-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+}
+.advance-original-payee {
+  color: #606266;
+}
+
+:deep(.row-missing-account) { background-color: #fef0f0 !important; }
+:deep(.row-payee-is-unit) { background-color: #fdf6ec !important; }
+.ocr-progress    { padding: 4px 12px; background: #f5f7fa; border-radius: 4px; margin: 4px 0; }
+.ocr-progress-label { font-size: 12px; color: #606266; display: block; margin-bottom: 4px; }
+.ocr-progress-hint  { color: #409eff; margin-left: 6px; }
+.watch-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.watch-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.watch-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.dialog-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.dialog-body {
+  display: flex;
+  gap: 12px;
+}
+.dialog-body.with-preview .invoice-form {
+  flex: 0 0 540px;
+  max-height: 75vh;
+  overflow-y: auto;
+  order: 2;
+}
+.dialog-body .preview-pane {
+  flex: 1;
+  min-height: 75vh;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #fafafa;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  order: 1;
+}
+.preview-rotate-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  background: #fff;
+  border-bottom: 1px solid #e4e7ed;
+}
+.preview-image-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  min-height: 0;
+}
+.preview-frame {
+  width: 100%;
+  flex: 1;
+  border: 0;
+}
+.preview-image {
+  max-width: 100%;
+  object-fit: scale-down;
+  display: block;
+  flex-shrink: 0;
+  transition: transform 0.3s ease;
+}
+.preview-fallback {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  margin-bottom: 8px;
+  background: #ecf5ff;
+  border-radius: 4px;
+  font-size: 13px;
+  color: #409eff;
+}
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+.row-actions .el-button + .el-button {
+  margin-left: 0;
+}
+.pending-section {
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  margin-bottom: 10px;
+  background: #fafafa;
+}
+.pending-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  border-bottom: 1px solid #e4e7ed;
+}
+.pending-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pending-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pending-stat {
+  color: #909399;
+  font-weight: normal;
+  font-size: 12px;
+}
+.pending-list {
+  max-height: 260px;
+  overflow-y: auto;
+}
+.pending-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid #f0f0f0;
+}
+.pending-item:last-child {
+  border-bottom: none;
+}
+.pending-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pending-size {
+  color: #909399;
+  font-size: 12px;
+}
+.pending-mobile-item {
+  align-items: flex-start;
+  gap: 10px;
+}
+.pending-mobile-main {
+  flex: 1;
+  min-width: 260px;
+}
+.pending-mobile-title,
+.pending-mobile-meta,
+.pending-mobile-payee,
+.pending-mobile-actions {
+  display: flex;
+  align-items: center;
+}
+.pending-mobile-title {
+  gap: 8px;
+  font-weight: 600;
+  color: #303133;
+}
+.pending-mobile-title > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pending-mobile-meta {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 4px;
+  color: #606266;
+  font-size: 12px;
+}
+.pending-mobile-payee {
+  flex: 1.2;
+  min-width: 380px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pending-mobile-input {
+  width: 120px;
+}
+.pending-mobile-bank {
+  width: 170px;
+}
+.pending-mobile-account {
+  width: 150px;
+}
+.pending-mobile-vendor-account {
+  color: #909399;
+  font-size: 12px;
+}
+.pending-mobile-actions {
+  gap: 8px;
+}
+.parse-detail {
+  max-height: 60vh;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  background: #fafafa;
+  color: #303133;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.8;
+  white-space: normal;
+}
+/* 识别详情面板 */
+.parse-detail-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 80px 20px;
+  color: #909399;
+  font-size: 14px;
+}
+.parse-detail-loading .el-icon {
+  font-size: 24px;
+}
+.ocr-steps-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ocr-steps-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ocr-steps-flow {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ocr-step-card {
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  padding: 8px 12px;
+  min-width: 130px;
+  font-size: 12px;
+  background: #fafafa;
+}
+.ocr-step-card .step-name {
+  font-weight: bold;
+  color: #303133;
+  margin-bottom: 4px;
+}
+.ocr-step-card .step-status {
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+.ocr-step-card .step-meta {
+  color: #909399;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.ocr-step-card .step-reason {
+  color: #909399;
+  font-style: italic;
+  font-size: 11px;
+  margin-top: 4px;
+}
+.ocr-step-card .step-errors {
+  color: #f56c6c;
+  font-size: 11px;
+  margin-top: 4px;
+  word-break: break-all;
+}
+.ocr-step-card.step-success { border-left: 3px solid #67c23a; }
+.ocr-step-card.step-partial { border-left: 3px solid #e6a23c; }
+.ocr-step-card.step-fail { border-left: 3px solid #f56c6c; }
+.ocr-step-card.step-not_called { border-left: 3px solid #c0c4cc; background: #fafafa; opacity: 0.7; }
+.ocr-step-card.step-quota_exhausted { border-left: 3px solid #e6a23c; opacity: 0.85; }
+
+.ocr-fields-compare {
+  margin-top: 8px;
+}
+.compare-header {
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+.value-diff {
+  color: #f56c6c;
+  font-weight: 500;
+}
+.value-cross-match {
+  display: inline-block;
+  padding: 0 4px;
+  border: 1px solid #67c23a;
+  border-radius: 4px;
+  color: #2f8f46;
+  font-weight: 500;
+  background: #f0f9eb;
+}
+.final-value {
+  color: #409eff;
+  font-weight: 500;
+}
+.reimburse-package {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.reimburse-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  background: #f7f9fb;
+}
+.draft-subject-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.draft-subject-select {
+  flex: 1;
+  min-width: 0;
+}
+:global(.subject-more-option) {
+  border-top: 1px solid #ebeef5;
+  color: #337ecc;
+  font-weight: 600;
+}
+.reimburse-printer-select {
+  width: 210px;
+}
+.reimburse-printer-label {
+  color: #606266;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.reimburse-tabs :deep(.el-tabs__content) {
+  overflow: visible;
+}
+.reimburse-print-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.print-sheet {
+  padding: 18px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  background: #fff;
+}
+.voucher-print-root {
+  overflow-x: auto;
+}
+.voucher-print-sheet {
+  width: 230mm;
+  min-height: 132mm;
+  box-sizing: border-box;
+  padding: 0;
+}
+.voucher-template-sheet {
+  position: relative;
+  width: 230mm;
+  height: 132mm;
+  box-sizing: border-box;
+  background-color: #fff;
+  background-repeat: no-repeat;
+  background-position: 0 0;
+  background-size: 100% 100%;
+  overflow: hidden;
+}
+.voucher-template-field {
+  position: absolute;
+  box-sizing: border-box;
+  display: block;
+  overflow: hidden;
+  color: #000;
+  font-family: SimSun, "宋体", serif;
+  line-height: 1.16;
+  white-space: nowrap;
+}
+.voucher-template-field-multiline {
+  white-space: pre-wrap;
+  line-height: 1.25;
+}
+.print-sheet h2 {
+  margin: 0 0 14px;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 700;
+}
+.voucher-meta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 18px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.print-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 13px;
+}
+.print-table th,
+.print-table td {
+  border: 1px solid #303133;
+  padding: 6px 8px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.print-table th {
+  text-align: center;
+  background: #f2f6fc;
+}
+.print-table .money {
+  text-align: right;
+}
+.import-print-table {
+  min-width: 980px;
+  table-layout: auto;
+}
+@media print {
+  :global(body *) {
+    visibility: hidden !important;
+  }
+  .reimburse-print-root,
+  .reimburse-print-root * {
+    visibility: visible !important;
+  }
+  .reimburse-print-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    display: block;
+    color: #000;
+    background: #fff;
+  }
+  .reimburse-no-print,
+  :deep(.el-dialog__header),
+  :deep(.el-dialog__footer) {
+    display: none !important;
+  }
+  .print-sheet {
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    margin: 0;
+  }
+  .voucher-print-root,
+  .voucher-print-sheet {
+    width: 230mm;
+  }
+  .voucher-print-sheet {
+    min-height: 132mm;
+    box-sizing: border-box;
+    padding: 0;
+  }
+  .voucher-template-sheet {
+    width: 230mm;
+    height: 132mm;
+    background-image: none !important;
+  }
+  .page-break {
+    page-break-before: always;
+  }
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+}
+.invoice-form .el-input-number {
+  width: 100%;
+}
+.mismatch-alert {
+  margin-bottom: 12px;
+}
+.mismatch-list {
+  line-height: 1.8;
+  font-size: 13px;
+}
+.conflict-field :deep(.el-input__wrapper),
+.conflict-field :deep(.el-input-number .el-input__wrapper),
+.conflict-field :deep(.el-select__wrapper) {
+  box-shadow: 0 0 0 1px var(--el-color-danger) inset;
+}
+</style>

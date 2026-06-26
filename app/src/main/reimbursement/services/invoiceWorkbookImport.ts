@@ -1,0 +1,327 @@
+import * as XLSX from 'xlsx'
+import { excelCellToValue } from '../../services/excelIo'
+
+type DbStatement = {
+  all: (...params: any[]) => any[]
+  get: (...params: any[]) => any
+  run: (...params: any[]) => { lastInsertRowid?: number | bigint }
+}
+
+type DbLike = {
+  prepare: (sql: string) => DbStatement
+}
+
+export type InvoiceWorkbookField =
+  | 'payee_name'
+  | 'reimbursement_subject'
+  | 'pay_amount'
+  | 'summary'
+  | 'payee_account'
+  | 'payee_bank'
+  | 'remark'
+  | 'gov_eco_class'
+  | 'dept_eco_class'
+  | 'indicator_source'
+  | 'budget_project'
+  | 'budget_unit'
+
+export type InvoiceWorkbookCandidate = {
+  sheetName: string
+  headerRowNumber: number
+  headerMap: Partial<Record<InvoiceWorkbookField, number>>
+}
+
+export type InvoiceWorkbookExtractedRow = {
+  rowNumber: number
+  data: Record<string, any>
+}
+
+export type InvoiceWorkbookExtractResult = {
+  matched: boolean
+  sheetName?: string
+  headerRowNumber?: number
+  rows: InvoiceWorkbookExtractedRow[]
+  skippedCount: number
+  reason?: string
+}
+
+export type InvoiceWorkbookImportResult = InvoiceWorkbookExtractResult & {
+  importedCount: number
+  insertedIds: number[]
+}
+
+const REQUIRED_FIELDS = ['payee_name', 'reimbursement_subject', 'pay_amount'] as const
+
+const HEADER_ALIASES: Record<InvoiceWorkbookField, string[]> = {
+  payee_name: ['收款人姓名', '收款人名称', '实际收款人', '收款人', '收款单位'],
+  reimbursement_subject: ['记账科目', '报账科目', '报销科目', '支出科目'],
+  pay_amount: ['支付金额', '报销金额', '付款金额', '金额'],
+  summary: ['摘要', '用途', '事由'],
+  payee_account: ['账号', '收款人账号', '收款账号', '银行账号'],
+  payee_bank: ['开户银行', '开户行', '收款银行'],
+  remark: ['发票内容备注', '发票备注', '备注'],
+  gov_eco_class: ['政府经济分类', '政府经济分类科目'],
+  dept_eco_class: ['部门经济分类', '部门经济分类科目'],
+  indicator_source: ['指标来源'],
+  budget_project: ['预算项目'],
+  budget_unit: ['预算单位', '单位名称', '报账单位'],
+}
+
+function text(value: unknown): string {
+  const cellValue = excelCellToValue(value)
+  if (cellValue === undefined || cellValue === null) return ''
+  return String(cellValue).replace(/\u00a0/g, ' ').trim()
+}
+
+export function normalizeInvoiceWorkbookHeader(value: unknown): string {
+  return text(value)
+    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/\s+/g, '')
+    .replace(/[＊*]/g, '')
+    .replace(/[：:]/g, '')
+    .trim()
+}
+
+function normalizeLookupKey(value: unknown): string {
+  return text(value).replace(/\s+/g, '')
+}
+
+function detectHeaderField(value: unknown): InvoiceWorkbookField | null {
+  const normalized = normalizeInvoiceWorkbookHeader(value)
+  if (!normalized) return null
+  for (const [field, aliases] of Object.entries(HEADER_ALIASES) as Array<[InvoiceWorkbookField, string[]]>) {
+    if (aliases.some((alias) => normalized === alias || normalized.startsWith(alias))) {
+      return field
+    }
+  }
+  return null
+}
+
+function sheetRows(sheet: XLSX.WorkSheet): Array<{ rowNumber: number; values: unknown[] }> {
+  const ref = sheet['!ref']
+  if (!ref) return []
+  const range = XLSX.utils.decode_range(ref)
+  const rows: Array<{ rowNumber: number; values: unknown[] }> = []
+  for (let rowIndex = range.s.r; rowIndex <= range.e.r; rowIndex += 1) {
+    const values: unknown[] = []
+    let hasValue = false
+    for (let colIndex = range.s.c; colIndex <= range.e.c; colIndex += 1) {
+      const cell = sheet[XLSX.utils.encode_cell({ r: rowIndex, c: colIndex })] as XLSX.CellObject | undefined
+      const value = cell?.w ?? cell?.v ?? ''
+      if (text(value)) hasValue = true
+      values.push(value)
+    }
+    if (hasValue) rows.push({ rowNumber: rowIndex + 1, values })
+  }
+  return rows
+}
+
+function findHeaderRow(rows: Array<{ rowNumber: number; values: unknown[] }>): InvoiceWorkbookCandidate | null {
+  for (const row of rows.slice(0, 20)) {
+    const headerMap: Partial<Record<InvoiceWorkbookField, number>> = {}
+    row.values.forEach((value, index) => {
+      const field = detectHeaderField(value)
+      if (field && headerMap[field] === undefined) headerMap[field] = index
+    })
+    if (REQUIRED_FIELDS.every((field) => headerMap[field] !== undefined)) {
+      return { sheetName: '', headerRowNumber: row.rowNumber, headerMap }
+    }
+  }
+  return null
+}
+
+function orderedSheetNames(workbook: XLSX.WorkBook): string[] {
+  const exact = workbook.SheetNames.filter((name) => normalizeLookupKey(name) === '发票登记')
+  const rest = workbook.SheetNames.filter((name) => normalizeLookupKey(name) !== '发票登记')
+  return [...exact, ...rest]
+}
+
+export function detectInvoiceWorkbookSheet(workbook: XLSX.WorkBook): InvoiceWorkbookCandidate | null {
+  for (const sheetName of orderedSheetNames(workbook)) {
+    const sheet = workbook.Sheets[sheetName]
+    if (!sheet) continue
+    const candidate = findHeaderRow(sheetRows(sheet))
+    if (candidate) return { ...candidate, sheetName }
+  }
+  return null
+}
+
+function getValue(row: unknown[], headerMap: Partial<Record<InvoiceWorkbookField, number>>, field: InvoiceWorkbookField): unknown {
+  const index = headerMap[field]
+  return index === undefined ? '' : row[index]
+}
+
+function parseAmount(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.round(value * 100) / 100
+  }
+  const raw = text(value)
+  if (!raw) return null
+  const negative = /^[(（].*[)）]$/.test(raw)
+  const normalized = raw.replace(/[￥¥,\s，]/g, '').replace(/[()（）]/g, '')
+  if (!normalized) return null
+  const parsed = Number(normalized)
+  if (!Number.isFinite(parsed)) return null
+  return Math.round((negative ? -parsed : parsed) * 100) / 100
+}
+
+export function extractInvoiceWorkbookRows(workbook: XLSX.WorkBook): InvoiceWorkbookExtractResult {
+  const candidate = detectInvoiceWorkbookSheet(workbook)
+  if (!candidate) {
+    return { matched: false, rows: [], skippedCount: 0, reason: '未找到“发票登记”表，且没有同时包含“收款人姓名/记账科目/支付金额”的表头' }
+  }
+
+  const sheet = workbook.Sheets[candidate.sheetName]
+  const rows = sheetRows(sheet)
+  const headerIndex = rows.findIndex((row) => row.rowNumber === candidate.headerRowNumber)
+  const importedRows: InvoiceWorkbookExtractedRow[] = []
+  let skippedCount = 0
+
+  for (const row of rows.slice(headerIndex + 1)) {
+    const payeeName = text(getValue(row.values, candidate.headerMap, 'payee_name'))
+    const subjectName = text(getValue(row.values, candidate.headerMap, 'reimbursement_subject'))
+    const amount = parseAmount(getValue(row.values, candidate.headerMap, 'pay_amount'))
+    const optionalValues = [
+      'summary',
+      'payee_account',
+      'payee_bank',
+      'remark',
+      'gov_eco_class',
+      'dept_eco_class',
+      'indicator_source',
+      'budget_project',
+      'budget_unit',
+    ].map((field) => text(getValue(row.values, candidate.headerMap, field as InvoiceWorkbookField)))
+
+    if (!payeeName && !subjectName && amount === null && optionalValues.every((value) => !value)) {
+      continue
+    }
+    if (!payeeName || !subjectName || amount === null || amount === 0) {
+      skippedCount += 1
+      continue
+    }
+
+    const data: Record<string, any> = {
+      payee_name: payeeName,
+      reimbursement_subject: subjectName,
+      pay_amount: amount,
+      status: '待报销',
+      archived: 0,
+      verify_status: 'manual',
+      verify_source: 'excel',
+      amount_source: 'manual',
+      amount_kind: 'pay_amount',
+      import_status: 'EXCEL_IMPORTED',
+    }
+
+    for (const field of ['summary', 'payee_account', 'payee_bank', 'remark', 'gov_eco_class', 'dept_eco_class', 'indicator_source', 'budget_project', 'budget_unit'] as InvoiceWorkbookField[]) {
+      const value = text(getValue(row.values, candidate.headerMap, field))
+      if (value) data[field] = value
+    }
+
+    importedRows.push({ rowNumber: row.rowNumber, data })
+  }
+
+  return {
+    matched: true,
+    sheetName: candidate.sheetName,
+    headerRowNumber: candidate.headerRowNumber,
+    rows: importedRows,
+    skippedCount,
+    reason: importedRows.length ? undefined : '识别到发票登记表，但没有可导入的数据行',
+  }
+}
+
+function quoteIdent(identifier: string): string {
+  return `"${identifier.replace(/"/g, '""')}"`
+}
+
+function tableColumns(db: DbLike, tableName: string): Set<string> {
+  const rows = db.prepare(`PRAGMA table_info(${quoteIdent(tableName)})`).all() as Array<{ name: string }>
+  return new Set(rows.map((row) => row.name))
+}
+
+function localDateTime(): string {
+  const now = new Date()
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+}
+
+function loadSubjectMap(db: DbLike): Map<string, any> {
+  const columns = tableColumns(db, 'account_subject')
+  if (!columns.has('name')) return new Map()
+  const wanted = ['id', 'name', 'budget_project', 'gov_eco_class', 'dept_eco_class', 'indicator_source', 'default_summary']
+    .filter((column) => columns.has(column))
+  const rows = db.prepare(`SELECT ${wanted.map(quoteIdent).join(', ')} FROM account_subject`).all() as any[]
+  const map = new Map<string, any>()
+  for (const row of rows) {
+    const key = normalizeLookupKey(row.name)
+    if (key && !map.has(key)) map.set(key, row)
+  }
+  return map
+}
+
+function findBankAccount(db: DbLike, payeeName: string): any | null {
+  const exact = db.prepare('SELECT payee_name, payee_bank, payee_account FROM bank_account WHERE payee_name = ? LIMIT 1').get(payeeName) as any
+  if (exact) return exact
+  const target = normalizeLookupKey(payeeName)
+  if (!target) return null
+  const rows = db.prepare('SELECT payee_name, payee_bank, payee_account FROM bank_account').all() as any[]
+  return rows.find((row) => normalizeLookupKey(row.payee_name) === target) || null
+}
+
+function completeRowFromDictionaries(db: DbLike, row: Record<string, any>, subjects: Map<string, any>): Record<string, any> {
+  const completed = { ...row }
+  const subject = subjects.get(normalizeLookupKey(row.reimbursement_subject))
+  if (subject) {
+    completed.subject_id = subject.id
+    if (!completed.budget_project && subject.budget_project) completed.budget_project = subject.budget_project
+    if (!completed.gov_eco_class && subject.gov_eco_class) completed.gov_eco_class = subject.gov_eco_class
+    if (!completed.dept_eco_class && subject.dept_eco_class) completed.dept_eco_class = subject.dept_eco_class
+    if (!completed.indicator_source && subject.indicator_source) completed.indicator_source = subject.indicator_source
+    if (!completed.summary && subject.default_summary) completed.summary = subject.default_summary
+  }
+
+  const bank = completed.payee_name ? findBankAccount(db, completed.payee_name) : null
+  if (bank) {
+    if (!completed.payee_account && bank.payee_account) completed.payee_account = bank.payee_account
+    if (!completed.payee_bank && bank.payee_bank) completed.payee_bank = bank.payee_bank
+  }
+
+  if (!completed.created_at) completed.created_at = localDateTime()
+  return completed
+}
+
+function insertInvoiceRow(db: DbLike, row: Record<string, any>): number {
+  const columns = tableColumns(db, 'invoice')
+  const writable = Object.keys(row).filter((key) => columns.has(key) && row[key] !== undefined)
+  if (!writable.length) throw new Error('没有可写入发票登记的字段')
+  const sql = `INSERT INTO invoice (${writable.map(quoteIdent).join(', ')}) VALUES (${writable.map(() => '?').join(', ')})`
+  const info = db.prepare(sql).run(...writable.map((key) => row[key]))
+  return Number(info.lastInsertRowid)
+}
+
+export async function importInvoiceWorkbook(filePath: string): Promise<InvoiceWorkbookImportResult> {
+  const workbook = XLSX.readFile(filePath, { cellDates: true })
+  const extracted = extractInvoiceWorkbookRows(workbook)
+  if (!extracted.matched || extracted.rows.length === 0) {
+    return { ...extracted, importedCount: 0, insertedIds: [] }
+  }
+
+  const { getDb, runInTransaction } = await import('../db/client')
+  const db = getDb()
+  const insertedIds: number[] = []
+  runInTransaction(() => {
+    const subjects = loadSubjectMap(db)
+    for (const row of extracted.rows) {
+      const completed = completeRowFromDictionaries(db, row.data, subjects)
+      insertedIds.push(insertInvoiceRow(db, completed))
+    }
+  })
+
+  return {
+    ...extracted,
+    importedCount: insertedIds.length,
+    insertedIds,
+  }
+}

@@ -1,0 +1,80 @@
+<view class="page">
+  <view class="section">
+    <view class="title">发票扫码</view>
+    <view class="subtitle">{{unitName}}</view>
+  </view>
+
+  <view class="panel section">
+    <view wx:if="{{!qrRaw}}" class="scan-entry">
+      <button class="primary scan-button" bindtap="scanInvoice">扫码识别发票</button>
+    </view>
+
+    <block wx:else>
+      <view class="scan-result">
+        <view class="result-main">
+          <view class="result-title">{{form.invoice_no || '已读取二维码'}}</view>
+          <view class="result-subtitle">{{form.seller_name || '等待查验返回销方信息'}}</view>
+        </view>
+        <view class="result-amount">{{form.total_amount || form.amount_without_tax || '-'}}</view>
+      </view>
+
+      <view class="button-row action-row">
+        <button class="secondary" bindtap="scanInvoice">重新扫码</button>
+        <button class="secondary" bindtap="toggleEditor">{{editorOpen ? '收起校正' : '校正信息'}}</button>
+      </view>
+
+      <view class="quick-fields">
+        <view class="field">
+          <text class="label">代付款</text>
+          <input class="input" value="{{reimburserName}}" bindinput="onReimburserInput" placeholder="可留空；填写后按个人代付入库" />
+        </view>
+        <view class="field">
+          <text class="label">备注</text>
+          <textarea class="textarea" value="{{remark}}" bindinput="onRemarkInput" maxlength="200" />
+        </view>
+      </view>
+
+      <view wx:if="{{editorOpen}}" class="editor">
+        <view wx:if="{{qrRaw}}" class="qr-preview">{{qrRaw}}</view>
+
+        <view class="field">
+          <text class="label">发票类型</text>
+          <input class="input" value="{{form.invoice_type}}" data-field="invoice_type" bindinput="onInput" />
+        </view>
+        <view class="field">
+          <text class="label">发票代码</text>
+          <input class="input" value="{{form.invoice_code}}" data-field="invoice_code" bindinput="onInput" />
+        </view>
+        <view class="field">
+          <text class="label">发票号码</text>
+          <input class="input" value="{{form.invoice_no}}" data-field="invoice_no" bindinput="onInput" />
+        </view>
+        <view class="field">
+          <text class="label">开票日期</text>
+          <input class="input" value="{{form.issue_date}}" data-field="issue_date" bindinput="onInput" placeholder="YYYY-MM-DD" />
+        </view>
+        <view class="field">
+          <text class="label">价税合计</text>
+          <input class="input" value="{{form.total_amount}}" data-field="total_amount" bindinput="onInput" type="digit" />
+        </view>
+        <view class="field">
+          <text class="label">不含税金额</text>
+          <input class="input" value="{{form.amount_without_tax}}" data-field="amount_without_tax" bindinput="onInput" type="digit" />
+        </view>
+        <view class="field">
+          <text class="label">销方名称</text>
+          <input class="input" value="{{form.seller_name}}" data-field="seller_name" bindinput="onInput" />
+        </view>
+        <view class="field">
+          <text class="label">销方税号</text>
+          <input class="input" value="{{form.seller_tax_no}}" data-field="seller_tax_no" bindinput="onInput" />
+        </view>
+      </view>
+
+      <view class="button-row submit-row">
+        <button class="secondary" bindtap="clearForm">清空</button>
+        <button class="primary" loading="{{submitting}}" bindtap="submitCapture">保存入库</button>
+      </view>
+    </block>
+  </view>
+</view>

@@ -1,0 +1,119 @@
+import { defineConfig } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import electron from 'vite-plugin-electron'
+import renderer from 'vite-plugin-electron-renderer'
+import { builtinModules } from 'node:module'
+import { resolve } from 'node:path'
+
+// 构建期应用变体：APP_FLAVOR=runner 产出内网执行端版，否则完整版。
+// 注入为全局常量 __APP_FLAVOR__，供 src/shared/appFlavor.ts 读取。
+const appFlavor = process.env.APP_FLAVOR === 'runner' ? 'runner' : 'full'
+// 一体化门户主机：构建期可用 PAYROLL_PORTAL_HOST 覆盖（见 src/shared/portalHost.ts）。
+const portalHost = process.env.PAYROLL_PORTAL_HOST || '172.24.147.202'
+const envFlag = (name: string, fallback = true) => {
+  const value = process.env[name]
+  if (value === undefined || value === '') return fallback
+  return !/^(0|false|no|off)$/i.test(value)
+}
+const flavorDefine = {
+  __APP_FLAVOR__: JSON.stringify(appFlavor),
+  __PORTAL_HOST__: JSON.stringify(portalHost),
+  __PAYROLL_MODULE_ENABLED__: JSON.stringify(envFlag('PAYROLL_MODULE_ENABLED')),
+  __REIMBURSEMENT_MODULE_ENABLED__: JSON.stringify(envFlag('REIMBURSEMENT_MODULE_ENABLED')),
+  __PAYROLL_AUTOMATION_ENABLED__: JSON.stringify(envFlag('PAYROLL_AUTOMATION_ENABLED')),
+  __REIMBURSEMENT_AUTOMATION_ENABLED__: JSON.stringify(envFlag('REIMBURSEMENT_AUTOMATION_ENABLED')),
+}
+
+export default defineConfig({
+  define: flavorDefine,
+  resolve: {
+    alias: {
+      '@': resolve(__dirname, 'src/renderer/src/reimbursement'),
+      '@renderer': resolve(__dirname, 'src/renderer/src'),
+      '@shared': resolve(__dirname, 'src/shared'),
+      '~': resolve(__dirname, 'src/shared')
+    }
+  },
+  plugins: [
+    vue({
+      template: {
+        compilerOptions: {
+          isCustomElement: (tag) => tag === 'webview'
+        }
+      }
+    }),
+    electron([
+      {
+        entry: 'src/main/main.ts',
+        onstart(options) {
+          options.startup()
+        },
+        vite: {
+          define: flavorDefine,
+          build: {
+            outDir: 'dist-electron',
+            rollupOptions: {
+              external: [
+                'better-sqlite3',
+                'pdf-parse',
+                'pdf-parse/lib/pdf-parse.js',
+                'jimp',
+                'exceljs',
+                'chokidar',
+                'adm-zip',
+                'fast-xml-parser',
+                'jsqr',
+                '@zxing/library',
+                'imapflow',
+                'mailparser',
+                ...builtinModules,
+                ...builtinModules.map((name) => `node:${name}`)
+              ]
+            }
+          }
+        }
+      },
+      {
+        entry: 'src/main/reimbursement/workers/invoiceProcessorWorker.ts',
+        vite: {
+          define: flavorDefine,
+          build: {
+            outDir: 'dist-electron',
+            rollupOptions: {
+              external: [
+                'better-sqlite3',
+                'pdf-parse',
+                'pdf-parse/lib/pdf-parse.js',
+                'jimp',
+                'exceljs',
+                'chokidar',
+                'adm-zip',
+                'fast-xml-parser',
+                'jsqr',
+                '@zxing/library',
+                ...builtinModules,
+                ...builtinModules.map((name) => `node:${name}`)
+              ],
+              output: {
+                entryFileNames: 'invoiceProcessorWorker.js'
+              }
+            }
+          }
+        }
+      },
+      {
+        entry: 'src/preload/preload.ts',
+        onstart(options) {
+          options.reload()
+        },
+        vite: {
+          define: flavorDefine,
+          build: {
+            outDir: 'dist-electron'
+          }
+        }
+      }
+    ]),
+    renderer()
+  ]
+})

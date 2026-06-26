@@ -1,0 +1,75 @@
+.scan-entry {
+  padding: 64rpx 0;
+}
+
+.scan-button {
+  min-height: 96rpx;
+  font-size: 32rpx;
+  font-weight: 650;
+}
+
+.scan-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20rpx;
+  padding: 22rpx;
+  border: 1rpx solid #cfddda;
+  border-radius: 10rpx;
+  background: #f7fbfa;
+}
+
+.result-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.result-title {
+  color: #123534;
+  font-size: 30rpx;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-subtitle {
+  margin-top: 8rpx;
+  color: #60706f;
+  font-size: 24rpx;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-amount {
+  flex-shrink: 0;
+  color: #155e63;
+  font-size: 30rpx;
+  font-weight: 700;
+}
+
+.action-row,
+.submit-row {
+  margin-top: 24rpx;
+}
+
+.quick-fields {
+  margin-top: 24rpx;
+}
+
+.editor {
+  margin-top: 8rpx;
+}
+
+.qr-preview {
+  margin-top: 24rpx;
+  padding: 18rpx;
+  border: 1rpx dashed #b9cbc8;
+  border-radius: 10rpx;
+  color: #405655;
+  background: #f7fbfa;
+  font-size: 22rpx;
+  line-height: 1.5;
+  word-break: break-all;
+}

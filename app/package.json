@@ -1,0 +1,161 @@
+{
+  "name": "gongzi-reimbursement-electron",
+  "version": "1.26.1",
+  "private": true,
+  "productName": "老九工资报账系统",
+  "description": "工资系统与账务辅助合并桌面程序",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "clean:build": "node scripts/clean-build.mjs",
+    "build:helper": "dotnet publish ../tools/laojiu-automation-helper/laojiu-automation-helper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -p:IncludeNativeLibrariesForSelfExtract=true -o native",
+    "build": "npm run clean:build && npm run build:helper && vue-tsc --noEmit && vite build && node scripts/patch-reimbursement-worker-imports.mjs",
+    "dist": "npm run build && electron-builder --win nsis",
+    "dist:copy2": "npm run build && electron-builder --win nsis --config installer/electron-builder.copy2.yml",
+    "dist:runner": "set APP_FLAVOR=runner&& npm run build && electron-builder --win nsis --config installer/electron-builder.runner.yml",
+    "dist:runner:copy2": "set APP_FLAVOR=runner&& npm run build && electron-builder --win nsis --config installer/electron-builder.runner.copy2.yml",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check:scripts": "node scripts/check-injection-scripts.mjs",
+    "test:monthly-payroll-reconciliation": "node scripts/run-monthly-payroll-reconciliation-test.mjs",
+    "test:monthly-payroll-voucher": "node scripts/run-monthly-payroll-voucher-sheet-test.mjs"
+  },
+  "build": {
+    "appId": "com.laojiu.gongzibaozhang",
+    "productName": "老九工资报账系统",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../docs/data",
+        "to": "docs/data",
+        "filter": [
+          "worksheets-retained.json"
+        ]
+      },
+      {
+        "from": "installer/resources",
+        "to": ".",
+        "filter": [
+          "lookup-seeds.json",
+          "license_public_key.pem"
+        ]
+      },
+      {
+        "from": "installer/assets/app-icon.ico",
+        "to": "app-icon.ico"
+      },
+      {
+        "from": "public/templates",
+        "to": "templates",
+        "filter": [
+          "*"
+        ]
+      },
+      {
+        "from": "native",
+        "to": "native",
+        "filter": [
+          "laojiu-automation-helper.exe"
+        ]
+      },
+      {
+        "from": "src/main/reimbursement/db/migrations",
+        "to": "migrations/reimbursement",
+        "filter": [
+          "*.sql"
+        ]
+      },
+      {
+        "from": "reimbursement/resources",
+        "to": "reimbursement/resources",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "reimbursement/server",
+        "to": "reimbursement/server",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "reimbursement/miniprogram",
+        "to": "reimbursement/miniprogram",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "asarUnpack": [
+      "node_modules/better-sqlite3/**"
+    ],
+    "win": {
+      "icon": "installer/assets/app-icon.ico",
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "老九工资报账系统",
+      "artifactName": "老九工资报账系统安装包-${version}.${ext}",
+      "installerIcon": "installer/assets/app-icon.ico",
+      "uninstallerIcon": "installer/assets/app-icon.ico",
+      "include": "installer/installer.nsh"
+    }
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
+    "@zxing/library": "^0.21.3",
+    "adm-zip": "^0.5.16",
+    "better-sqlite3": "^12.10.0",
+    "chokidar": "^5.0.0",
+    "dayjs": "^1.11.20",
+    "element-plus": "^2.13.6",
+    "exceljs": "^4.4.0",
+    "fast-xml-parser": "^5.2.5",
+    "imapflow": "^1.3.3",
+    "jimp": "^1.6.1",
+    "jsqr": "^1.4.0",
+    "jszip": "^3.10.1",
+    "mailparser": "^3.9.8",
+    "pdf-lib": "^1.17.1",
+    "pdf-parse": "^1.1.1",
+    "pinia": "^3.0.4",
+    "vue": "^3.5.31",
+    "vue-router": "^4.5.1",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.7",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/mailparser": "^3.4.6",
+    "@types/pdf-parse": "^1.1.5",
+    "@vitejs/plugin-vue": "^6.0.5",
+    "electron": "^30.5.1",
+    "electron-builder": "^26.8.1",
+    "esbuild": "^0.21.5",
+    "jquery-easyui": "^1.5.21",
+    "sass": "^1.99.0",
+    "typescript": "^5.7.3",
+    "vite": "^5.4.21",
+    "vite-plugin-electron": "^0.29.1",
+    "vite-plugin-electron-renderer": "^0.14.6",
+    "vitest": "^4.1.8",
+    "vue-tsc": "^2.2.0"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "pages": [
+    "pages/capture/index",
+    "pages/records/index",
+    "pages/records/detail",
+    "pages/unit/index",
+    "pages/profile/index"
+  ],
+  "window": {
+    "navigationBarTitleText": "发票扫码",
+    "navigationBarBackgroundColor": "#155E63",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#F5F7F7"
+  },
+  "tabBar": {
+    "color": "#60706F",
+    "selectedColor": "#155E63",
+    "backgroundColor": "#FFFFFF",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/capture/index",
+        "text": "扫码"
+      },
+      {
+        "pagePath": "pages/records/index",
+        "text": "记录"
+      },
+      {
+        "pagePath": "pages/profile/index",
+        "text": "我的"
+      }
+    ]
+  },
+  "style": "v2",
+  "lazyCodeLoading": "requiredComponents",
+  "sitemapLocation": "sitemap.json"
+}
