@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import {
   Bell,
   CircleCheck,
@@ -16,16 +17,18 @@ import { setSwitchToIntegration } from './integration/insurancePushQueue'
 import { getExchangePackageUnitMismatch } from './integration/exchangePackageImport'
 import FieldStructureDialog from './components/FieldStructureDialog.vue'
 import ImportDialog from './components/ImportDialog.vue'
-import IntegratedPortalPage from './components/IntegratedPortalPage.vue'
-import AnnualAdjustmentPage from './components/AnnualAdjustmentPage.vue'
-import MonthlyPayrollPage from './components/MonthlyPayrollPage.vue'
-import PerformancePayrollPage from './components/PerformancePayrollPage.vue'
-import PivotPage from './components/PivotPage.vue'
-import ReimbursementWorkspace from './components/ReimbursementWorkspace.vue'
-import StatReportPage from './components/StatReportPage.vue'
 import RecordFormDialog from './components/RecordFormDialog.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import WorksheetView from './components/WorksheetView.vue'
+// 重页面改为懒加载：各自只在所属模块/子页首次打开时再拉取自己的 chunk，
+// 不再压进首屏主包。IntegratedPortalPage 还带着 ~520KB 的内联 pdf-lib，单独切出收益最大。
+const IntegratedPortalPage = defineAsyncComponent(() => import('./components/IntegratedPortalPage.vue'))
+const AnnualAdjustmentPage = defineAsyncComponent(() => import('./components/AnnualAdjustmentPage.vue'))
+const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/MonthlyPayrollPage.vue'))
+const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
+const PivotPage = defineAsyncComponent(() => import('./components/PivotPage.vue'))
+const ReimbursementWorkspace = defineAsyncComponent(() => import('./components/ReimbursementWorkspace.vue'))
+const StatReportPage = defineAsyncComponent(() => import('./components/StatReportPage.vue'))
 import { internalToolsEnabled } from './internalToolsMode'
 import type { BudgetProjectCodeResult } from './integration/budgetProjectCodeScript'
 import {
@@ -684,6 +687,11 @@ async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
 
 function pushWorkflowNotice(result: WorkflowRunResult) {
   if (result.ok && result.warnings.length === 0) return
+  // 可回写 / 身份待确认是预处理给出的“确认提示”——已在确认弹窗里展示并交用户决定，
+  // 属于提醒而非错误。这类预览不进通知区域、也不再弹 toast；用户确认后真正回写的结果
+  // （requiresConfirmation=false）以及复核后仍存在的真实差异，照常进入通知区域。
+  const writeBack = result.monthlyPayrollWriteBack
+  if (writeBack && (writeBack.requiresConfirmation || writeBack.requiresIdentityConfirmation)) return
   const message = [...result.warnings, ...result.messages].filter(Boolean).join('；')
   const notice: ExcelImportLog = {
     fileName: result.workflowName,
@@ -1391,7 +1399,7 @@ async function handleLogin() {
   }
   authLoading.value = true
   try {
-    authSession.value = await window.salaryApi.authLogin(username, password)
+    authSession.value = await window.salaryApi.authLogin(username, password, loginRemember.value)
     loginForm.value.password = ''
     if (loginRemember.value) {
       localStorage.setItem(loginUsernameStorageKey, username)
@@ -1536,6 +1544,7 @@ watch(isLicenseValid, (valid) => {
 </script>
 
 <template>
+  <el-config-provider :locale="zhCn">
   <section v-if="!isLoggedIn" class="login-container">
     <div class="login-card">
       <div class="login-header">
@@ -1566,7 +1575,7 @@ watch(isLicenseValid, (valid) => {
             @keyup.enter="handleLogin"
           />
         </el-form-item>
-        <el-checkbox v-model="loginRemember" class="login-remember">记住用户名</el-checkbox>
+        <el-checkbox v-model="loginRemember" class="login-remember">记住登录（下次免输入）</el-checkbox>
         <el-button type="primary" native-type="submit" class="login-button" :loading="authLoading">
           立即登录
         </el-button>
@@ -2102,6 +2111,7 @@ watch(isLicenseValid, (valid) => {
     @changed="onSettingsChanged"
     @open-worksheet="openSettingsWorksheet"
   />
+  </el-config-provider>
 </template>
 
 <style scoped>

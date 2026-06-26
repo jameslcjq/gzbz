@@ -2,6 +2,9 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import electron from 'vite-plugin-electron'
 import renderer from 'vite-plugin-electron-renderer'
+import Components from 'unplugin-vue-components/vite'
+import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
+import ElementPlusStyle from 'unplugin-element-plus/vite'
 import { builtinModules } from 'node:module'
 import { resolve } from 'node:path'
 
@@ -42,6 +45,13 @@ export default defineConfig({
         }
       }
     }),
+    // 模板里用到的 <el-*> 组件按需自动注册并按需引入各自样式（替代全量 element-plus + 全量 CSS）。
+    Components({
+      dts: false,
+      resolvers: [ElementPlusResolver({ importStyle: 'css' })]
+    }),
+    // 脚本里显式 import { ElMessage, ElMessageBox, ElLoadingDirective } from 'element-plus' 的样式自动注入。
+    ElementPlusStyle({ useSource: false }),
     electron([
       {
         entry: 'src/main/main.ts',

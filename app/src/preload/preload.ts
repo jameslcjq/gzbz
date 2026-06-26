@@ -144,8 +144,8 @@ const salaryApi = {
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version'),
   getAppInstance: (): Promise<PayrollInstanceSummary> => ipcRenderer.invoke('app:get-instance'),
   authGetSession: (): Promise<AuthSession> => ipcRenderer.invoke('auth:get-session'),
-  authLogin: (username: string, password: string): Promise<AuthSession> =>
-    ipcRenderer.invoke('auth:login', { username, password }),
+  authLogin: (username: string, password: string, remember = true): Promise<AuthSession> =>
+    ipcRenderer.invoke('auth:login', { username, password, remember }),
   authLogout: (): Promise<AuthSession> => ipcRenderer.invoke('auth:logout'),
   licenseStatus: () => ipcRenderer.invoke('license:status'),
   licenseCheck: (licenseKey?: string) => ipcRenderer.invoke('license:check', licenseKey),

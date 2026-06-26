@@ -32,9 +32,17 @@ export type DatabaseConnection = BetterSqliteDatabase
 let db: DatabaseConnection | undefined
 let databasePath = ''
 
-export async function getDatabase(): Promise<DatabaseConnection> {
-  if (db) return db
+let dbInitPromise: Promise<DatabaseConnection> | undefined
 
+export function getDatabase(): Promise<DatabaseConnection> {
+  if (db) return Promise.resolve(db)
+  // 在途初始化记忆化：并发调用共享同一次初始化，避免在 db 赋值前多次进入导致的重复初始化竞态
+  // （以前靠"启动时先 await 一次"规避；改成后台初始化后这个保护是必需的）。
+  if (!dbInitPromise) dbInitPromise = initDatabase()
+  return dbInitPromise
+}
+
+async function initDatabase(): Promise<DatabaseConnection> {
   databasePath = getDataPath('salary-system.sqlite')
   await mkdir(dirname(databasePath), { recursive: true })
 

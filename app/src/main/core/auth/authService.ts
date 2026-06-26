@@ -1,3 +1,6 @@
+import { app } from 'electron'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { permissionsForRoles, splitRoleText, type PermissionId } from '../../../shared/permissions'
 
 export type AuthUser = {
@@ -17,6 +20,7 @@ export type AuthSession = {
 export type AuthLoginInput = {
   username?: string
   password?: string
+  remember?: boolean
 }
 
 type LocalAuthUser = AuthUser & {
@@ -58,6 +62,46 @@ const anonymousSession: AuthSession = {
 
 let currentSession: AuthSession = anonymousSession
 let cachedUsers: LocalAuthUser[] | undefined
+let sessionRestored = false
+
+// “记住登录”：只持久化用户名（绝不存密码），重启后据此重建会话，实现免再次输入。
+function rememberFilePath(): string {
+  return join(app.getPath('userData'), 'auth-remember.json')
+}
+
+function persistRememberedUsername(username: string): void {
+  try {
+    const file = rememberFilePath()
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify({ username }), 'utf-8')
+  } catch {
+    // 记不住登录态不致命，忽略
+  }
+}
+
+function clearRememberedUsername(): void {
+  try {
+    rmSync(rememberFilePath(), { force: true })
+  } catch {
+    // 忽略
+  }
+}
+
+function restoreRememberedSession(): void {
+  if (sessionRestored) return
+  sessionRestored = true
+  try {
+    const file = rememberFilePath()
+    if (!existsSync(file)) return
+    const raw = JSON.parse(readFileSync(file, 'utf-8')) as { username?: string }
+    const username = normalizeUsername(String(raw?.username || ''))
+    if (!username) return
+    const user = getAuthUsers().find((item) => normalizeUsername(item.username) === username)
+    if (user) currentSession = buildSession(user)
+  } catch {
+    // 记录损坏就当未记住
+  }
+}
 
 function normalizeUsername(value: string): string {
   return value.trim().toLowerCase()
@@ -119,6 +163,8 @@ function buildSession(user: AuthUser): AuthSession {
 }
 
 export function getCurrentAuthSession(): AuthSession {
+  // 首次读取时尝试从磁盘恢复“记住的登录”，实现重启后免登录（只存用户名，不存密码）。
+  if (!sessionRestored && !currentSession.authenticated) restoreRememberedSession()
   return currentSession
 }
 
@@ -133,10 +179,16 @@ export function login(input: AuthLoginInput): AuthSession {
   }
 
   currentSession = buildSession(user)
+  sessionRestored = true
+  // 记住登录（默认开）：持久化用户名，重启后由 restoreRememberedSession 重建会话。
+  if (input?.remember !== false) persistRememberedUsername(user.username)
+  else clearRememberedUsername()
   return currentSession
 }
 
 export function logout(): AuthSession {
   currentSession = anonymousSession
+  sessionRestored = true
+  clearRememberedUsername()
   return currentSession
 }

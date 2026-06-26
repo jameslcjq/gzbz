@@ -1,6 +1,6 @@
 {
   "name": "gongzi-reimbursement-electron",
-  "version": "1.26.1",
+  "version": "1.28.0",
   "private": true,
   "productName": "老九工资报账系统",
   "description": "工资系统与账务辅助合并桌面程序",
@@ -152,6 +152,8 @@
     "jquery-easyui": "^1.5.21",
     "sass": "^1.99.0",
     "typescript": "^5.7.3",
+    "unplugin-element-plus": "^0.11.2",
+    "unplugin-vue-components": "^32.1.0",
     "vite": "^5.4.21",
     "vite-plugin-electron": "^0.29.1",
     "vite-plugin-electron-renderer": "^0.14.6",

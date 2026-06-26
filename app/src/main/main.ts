@@ -253,8 +253,17 @@ app.whenReady().then(async () => {
   appendMainLog('info', 'startup', `应用启动 ${appDisplayName} v${app.getVersion()}`)
   ensureBusinessFolders()
   ensureImportFolderDesktopShortcut()
+
+  // DB 初始化在后台启动，不阻塞建窗：渲染层加载本就要数秒，DB 在这期间并行初始化即可。
+  // getDatabase 已做在途 Promise 记忆化，后续 IPC handler 再 await 同一个 Promise，不会重复初始化。
+  const dbReady = getDatabase()
+
+  // 立刻建窗，消除“等 DB 初始化才出现窗口”的等待（IPC handler 在渲染层数秒后才会被调用，
+  // 这里 await dbReady 之后再注册 IPC，时间上仍远早于首个调用）。
+  createWindow()
+
   try {
-    await getDatabase()
+    await dbReady
   } catch (error) {
     // 数据库打不开继续跑只会让后续每个操作散点报错——明示并退出（R-07 fail-fast）。
     appendMainLog('fatal', 'startup', '数据库初始化失败', error)
@@ -282,11 +291,11 @@ app.whenReady().then(async () => {
   runDailyAutoBackup().catch((error) => {
     console.error('每日自动备份失败', error)
   })
+  // IPC 注册依赖 DB 已就绪（reimbursement 的 runMigrations/runSeed 在注册时同步执行）。
   registerAppIpc()
   registerLicenseIpc()
   registerMailIpc()
   initializeReimbursementModule()
-  createWindow()
 
   startMobileSyncServer().catch((error) => {
     appendMainLog('warn', 'mobile-sync', '手机扫码同步服务启动失败', error)
