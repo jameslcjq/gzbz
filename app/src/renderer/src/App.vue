@@ -23,6 +23,8 @@ import WorksheetView from './components/WorksheetView.vue'
 // 重页面改为懒加载：各自只在所属模块/子页首次打开时再拉取自己的 chunk，
 // 不再压进首屏主包。IntegratedPortalPage 还带着 ~520KB 的内联 pdf-lib，单独切出收益最大。
 const IntegratedPortalPage = defineAsyncComponent(() => import('./components/IntegratedPortalPage.vue'))
+// 内网执行端操作台（仅 runner 渲染）。详见 docs/runner-executor-redesign-2026-06.md §6。
+const RunnerCockpit = defineAsyncComponent(() => import('./components/RunnerCockpit.vue'))
 const AnnualAdjustmentPage = defineAsyncComponent(() => import('./components/AnnualAdjustmentPage.vue'))
 const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/MonthlyPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
@@ -547,6 +549,7 @@ async function refreshExchangeStatus() {
     exchangeStatus.value = next
     handleExchangeSyncMessages(next)
     await handleExchangePackageNotifications(next)
+    await handleSalaryExportBackPackages(next)
   } catch {
     // 授权、盘符或临时介质状态异常时不打扰主流程；用户进入交换包界面时再显示细节。
   } finally {
@@ -593,6 +596,30 @@ async function handleExchangePackageNotifications(next: ExchangeStatus) {
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
     ElMessage.error(error instanceof Error ? error.message : '导入内网业务包失败')
+  }
+}
+
+// 外网完整客户端：自动导入内网回传的工资表（静默入库，不弹确认框）。
+// 仅外网（full）执行——内网会产出回传包并放到摆渡盘，若内网也自动导入会把自己产的包导回去。
+// 详见 docs/runner-executor-redesign-2026-06.md §4.3。
+async function handleSalaryExportBackPackages(next: ExchangeStatus) {
+  if (isRunnerFlavor) return
+  const backPackages = next.mediaPackages.filter(
+    (file) => file.kind === 'salary-export-back' && file.stable
+  )
+  const fresh = backPackages.filter((file) => !seenExchangePackageKeys.has(getExchangePackageKey(file)))
+  for (const file of fresh) {
+    seenExchangePackageKeys.add(getExchangePackageKey(file))
+    try {
+      const result = await window.salaryApi.importSalaryExportBackPackage(file.filePath)
+      if (result.skipped) {
+        ElMessage.warning(result.message)
+      } else if (result.ok) {
+        ElMessage.success(result.message)
+      }
+    } catch (error) {
+      ElMessage.error(error instanceof Error ? error.message : '导入工资表回传包失败')
+    }
   }
 }
 
@@ -1719,11 +1746,14 @@ watch(isLicenseValid, (valid) => {
         <PivotPage v-else :summary="summary" source-worksheet-id="local-hr-info" />
       </div>
 
-      <IntegratedPortalPage
-        ref="integratedPortalPageRef"
+      <div
         v-if="hasVisitedIntegrationModule"
         v-show="activeModuleKey === 'integration'"
-      />
+        class="md-integration-wrapper"
+      >
+        <RunnerCockpit v-if="isRunnerFlavor" />
+        <IntegratedPortalPage ref="integratedPortalPageRef" />
+      </div>
 
       <ReimbursementWorkspace
         v-if="hasVisitedReimbursementModule"
@@ -2634,6 +2664,15 @@ watch(isLicenseValid, (valid) => {
 }
 
 .md-pivot-wrapper {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* 内网执行端：cockpit 在上、一体化门户在下，门户填满剩余空间 */
+.md-integration-wrapper {
   display: flex;
   flex-direction: column;
   flex: 1;

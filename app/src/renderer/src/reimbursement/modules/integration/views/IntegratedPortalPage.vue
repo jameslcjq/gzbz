@@ -61,6 +61,10 @@ const router = useRouter()
 const recorderBarRef = ref<HTMLElement | null>(null)
 const busy = ref(false)
 const syncingDirectPayment = ref(false)
+// 半成品·暂时搁置（2026-06）·勿删 —— 直接支付导出（余额表/入账通知书）。
+// 入口隐藏，脚本 syncDirectPaymentExportsScript 与服务保留备用。
+// 详见 docs/runner-executor-redesign-2026-06.md §1.3 / §5.4
+const directPaymentExportEnabled = false
 const unit = ref<UnitSettings>({
   unitFullName: '',
   unitImportCode: '',
@@ -741,7 +745,9 @@ onBeforeUnmount(() => {
         <el-icon><Refresh /></el-icon>
         <span>刷新</span>
       </button>
+      <!-- 半成品·暂时搁置（2026-06）·勿删，详见 docs/runner-executor-redesign-2026-06.md §5.4 -->
       <button
+        v-if="directPaymentExportEnabled"
         type="button"
         class="portal-tool-btn"
         :disabled="busy || syncingDirectPayment"

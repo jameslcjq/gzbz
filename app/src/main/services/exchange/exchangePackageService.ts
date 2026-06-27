@@ -10,8 +10,10 @@ import {
   exchangeInboxFolder,
   exchangeOutboxFolder,
   exchangeTempFolder,
-  getPeriodOutputPath
+  getPeriodOutputPath,
+  importFolder
 } from '../../config/paths'
+import { getImportWatcherStatus, startExcelImportWatcher } from '../excelImportWatcher'
 import { listMonthlyPayrollRuns } from '../monthly-payroll/monthlyPayrollRuns'
 import { persistMonthlyPayrollRun, type MonthlyPayrollRunInput } from '../monthly-payroll/monthlyPayrollRuns'
 import { computeSalaryQuotaMatchLocalSummary } from '../monthly-payroll/quotaMatchLocalSummary'
@@ -27,7 +29,10 @@ import type {
   ExchangeReceiptImportResult,
   ExchangeReceiptBuildResult,
   ExchangeStatus,
-  MonthlyPayrollRun
+  MonthlyPayrollRun,
+  SalaryExportBackBuildResult,
+  SalaryExportBackFileInput,
+  SalaryExportBackImportResult
 } from '../../../shared/types'
 
 type PackagedFile = {
@@ -57,6 +62,125 @@ type PackagePayload = {
 const PACKAGE_FORMAT = 'laojiu.payroll.exchange-package'
 const BUSINESS_TYPE = 'monthly-payroll'
 const RECEIPT_BUSINESS_TYPE = 'monthly-payroll-receipt'
+const SALARY_EXPORT_BACK_FORMAT = 'laojiu.payroll.salary-export-back'
+const SALARY_EXPORT_BACK_BUSINESS_TYPE = 'salary-export-back'
+
+/**
+ * 内网执行端：把一体化导出的工资表（按 单位×工资类别×批次）打成"工资表回传包"，
+ * 运回外网完整客户端入库。详见 docs/runner-executor-redesign-2026-06.md §4.2。
+ * 仅打包 + 复制摆渡盘，不在内网入库（内网是薄库）。外网侧导入复用现有"导入监视"按内容入库。
+ */
+export async function buildSalaryExportBackPackage(input: {
+  year: number
+  month: number
+  files: SalaryExportBackFileInput[]
+}): Promise<SalaryExportBackBuildResult> {
+  mkdirSync(exchangeOutboxFolder, { recursive: true })
+  const { year, month, files } = input
+  if (!year || !month) throw new Error('回传工资表缺少年月')
+  if (!files?.length) throw new Error('没有可回传的工资表文件')
+
+  const unitSettings = await readUnitSettings()
+  const unitCode = unitSettings.unitImportCode || ''
+  const unitName = unitSettings.unitFullName || ''
+  const warnings: string[] = []
+  const zip = new JSZip()
+  const manifestFiles: Array<{
+    zipPath: string
+    agency: string
+    saltype: string
+    salbatch: string
+    originalName: string
+    sha256: string
+    size: number
+  }> = []
+
+  for (const file of files) {
+    if (!file.base64) {
+      warnings.push(`跳过空文件：${file.filename || '-'}`)
+      continue
+    }
+    const buffer = Buffer.from(file.base64, 'base64')
+    const agencySeg = sanitizePathSegment(file.agency || unitCode || 'unit')
+    const zipPath = `files/salary-export/${agencySeg}/${sanitizePathSegment(
+      `${file.saltype || ''}_${file.salbatch || ''}_${file.filename || 'salary.xls'}`
+    )}`
+    zip.file(zipPath, buffer)
+    manifestFiles.push({
+      zipPath,
+      agency: file.agency || '',
+      saltype: file.saltype || '',
+      salbatch: file.salbatch || '',
+      originalName: file.filename || '',
+      sha256: sha256(buffer),
+      size: buffer.length
+    })
+  }
+  if (!manifestFiles.length) throw new Error('没有可回传的有效工资表文件')
+
+  const backId = `${unitCode || 'UNKNOWN'}-${year}-${String(month).padStart(2, '0')}-salaryexport-${Date.now()}`
+  zip.file('payload/salary-export.json', stableJson({ year, month, unitCode, unitName, files: manifestFiles }))
+  const checksumFiles = await buildChecksumEntries(zip)
+  const manifest = {
+    format: SALARY_EXPORT_BACK_FORMAT,
+    version: 1,
+    backId,
+    appName: '老九工资报账系统',
+    appVersion: app.getVersion(),
+    createdAt: new Date().toISOString(),
+    createdByMode: 'inner-network',
+    businessType: SALARY_EXPORT_BACK_BUSINESS_TYPE,
+    unit: { unitFullName: unitName, unitImportCode: unitCode },
+    period: { year, month },
+    fileCount: manifestFiles.length
+  }
+  zip.file('manifest.json', stableJson(manifest))
+  zip.file('checksums.json', stableJson({ files: checksumFiles }))
+
+  const packageBuffer = await zip.generateAsync({
+    type: 'nodebuffer',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 }
+  })
+  const packageSha256 = sha256(packageBuffer)
+  const packagePath = join(
+    exchangeOutboxFolder,
+    `工资表回传-${unitCode || 'UNKNOWN'}-${year}-${String(month).padStart(2, '0')}-${backId.slice(-6)}.ljgzback`
+  )
+  await writeFile(packagePath, packageBuffer)
+  // 回传走"返回通道"（摆渡盘 receipt 目录），由外网扫描取回；不弹窗（内网静默）。
+  const mediaCopy = await copyExchangeFileToPreferredMedia(
+    packagePath,
+    packageSha256,
+    'receipt',
+    warnings,
+    { allowPrompt: false, displayName: unitName ? `${unitName}工资摆渡盘` : undefined }
+  )
+  await recordExchangePackage({
+    packageId: backId,
+    packageSha256,
+    unitCode,
+    unitName,
+    year,
+    month,
+    businessType: SALARY_EXPORT_BACK_BUSINESS_TYPE,
+    status: mediaCopy.copied || mediaCopy.mediaPath ? 'copied-to-media' : 'built',
+    sourcePath: mediaCopy.mediaPath ?? null,
+    localPath: packagePath,
+    manifest
+  })
+
+  return {
+    ok: true,
+    backId,
+    packagePath,
+    packageSha256,
+    fileCount: manifestFiles.length,
+    copiedToMedia: Boolean(mediaCopy.copied || mediaCopy.mediaPath),
+    mediaPath: mediaCopy.mediaPath,
+    warnings
+  }
+}
 
 export async function buildMonthlyPayrollExchangePackage(runId: number): Promise<ExchangePackageBuildResult> {
   mkdirSync(exchangeOutboxFolder, { recursive: true })
@@ -183,6 +307,119 @@ export async function buildMonthlyPayrollExchangePackage(runId: number): Promise
     copiedToMedia: Boolean(mediaCopy.copied || mediaCopy.mediaPath),
     mediaPath: mediaCopy.mediaPath,
     copiedFiles: packagedFiles.length,
+    warnings
+  }
+}
+
+/**
+ * 外网完整客户端：导入工资表回传包，按单位把一体化导出的工资表入库（在职/退休/其他）。
+ * 入库复用现有"导入监视"按内容分类（不重写、不改 dataSourceMode）。
+ * 覆盖规则（§4.3）：该单位+期间已月结 → 禁止覆盖（跳过）。
+ * 详见 docs/runner-executor-redesign-2026-06.md §4.3。
+ * 注意：本函数是外网（full）动作；内网（runner）不应调用（避免把自己产的回传包导回去）。
+ */
+export async function importSalaryExportBackPackage(filePath: string): Promise<SalaryExportBackImportResult> {
+  const warnings: string[] = []
+  const buffer = await readFile(filePath)
+  const zip = await JSZip.loadAsync(buffer)
+  const manifestFile = zip.file('manifest.json')
+  if (!manifestFile) throw new Error('工资表回传包缺少 manifest.json')
+  const manifest = JSON.parse(await manifestFile.async('string')) as {
+    format?: string
+    backId?: string
+    unit?: { unitImportCode?: string; unitFullName?: string }
+    period?: { year?: number; month?: number }
+  }
+  if (manifest?.format !== SALARY_EXPORT_BACK_FORMAT) {
+    throw new Error('该文件不是工资表回传包')
+  }
+  const backId = manifest.backId
+  const packageSha256 = sha256(buffer)
+
+  // 单位校验：本机单位与包内单位编码必须一致
+  const settings = await readUnitSettings()
+  const expectedCode = normalizeUnitToken(settings.unitImportCode)
+  const packageCode = normalizeUnitToken(manifest.unit?.unitImportCode)
+  if (expectedCode && packageCode && expectedCode !== packageCode) {
+    throw new Error(`回传包单位编码不一致：本机 ${settings.unitImportCode}，包内 ${manifest.unit?.unitImportCode}`)
+  }
+
+  const year = Number(manifest.period?.year || 0)
+  const month = Number(manifest.period?.month || 0)
+
+  // 去重：同一回传包已在本机导入过则跳过
+  if (backId) {
+    const existing = await get<{ id: number }>(
+      await getDatabase(),
+      'SELECT id FROM exchange_packages WHERE package_id = ? AND status = ? LIMIT 1',
+      [backId, 'salary-back-imported']
+    )
+    if (existing) {
+      return { ok: true, backId, importedFiles: 0, skipped: true, message: `工资表回传包已导入过：${backId}`, warnings }
+    }
+  }
+
+  // 覆盖护栏（§4.3）：该单位+期间已月结 → 禁止覆盖
+  if (year && month) {
+    const runs = await listMonthlyPayrollRuns()
+    const archived = runs.find(
+      (runInfo) => runInfo.year === year && runInfo.month === month && runInfo.archivedAt && !runInfo.isOutdated
+    )
+    if (archived) {
+      return {
+        ok: false,
+        backId,
+        importedFiles: 0,
+        skipped: true,
+        message: `${year}年${month}月已月结，按覆盖规则禁止用回传工资表覆盖，已跳过（如需更正请先反月结）`,
+        warnings
+      }
+    }
+    // TODO（§4.3）：检测"已改未执行"的本地修改时也应跳过；当前仅实现"已月结禁止"这一条关键护栏。
+  }
+
+  // 确保导入监视器运行（外网把工资表丢进监控文件夹，由现有按内容入库流程消费）
+  let watcherStatus = await getImportWatcherStatus()
+  if (!watcherStatus.running) watcherStatus = await startExcelImportWatcher()
+  const folder = watcherStatus.folderPath || importFolder
+  mkdirSync(folder, { recursive: true })
+
+  const ts = new Date().toISOString().replace(/[-:]/g, '').replace(/[T.]/g, '_').slice(0, 17)
+  let importedFiles = 0
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir) continue
+    if (!entry.name.startsWith('files/salary-export/')) continue
+    const bytes = await entry.async('nodebuffer')
+    const target = join(folder, `工资表回传_${ts}_${sanitizePathSegment(basename(entry.name))}`)
+    await writeFile(target, bytes)
+    importedFiles++
+  }
+  if (importedFiles === 0) {
+    warnings.push('回传包内未找到工资表文件')
+  }
+
+  if (backId) {
+    await recordExchangePackage({
+      packageId: backId,
+      packageSha256,
+      unitCode: manifest.unit?.unitImportCode ?? '',
+      unitName: manifest.unit?.unitFullName ?? '',
+      year,
+      month,
+      businessType: SALARY_EXPORT_BACK_BUSINESS_TYPE,
+      status: 'salary-back-imported',
+      sourcePath: filePath,
+      localPath: filePath,
+      manifest
+    })
+  }
+
+  return {
+    ok: true,
+    backId,
+    importedFiles,
+    skipped: false,
+    message: `已接收 ${importedFiles} 个工资表文件，正在按单位入库（在职/退休/其他）`,
     warnings
   }
 }

@@ -41,9 +41,11 @@ import {
   pendingPushAutomation,
   pendingPushQueue,
   pushInProgress,
+  setSalaryExportBack,
   type DirectPayPushStep,
   type PushQueueAutomation,
-  type PushStep
+  type PushStep,
+  type SalaryExportBackResult
 } from '../integration/insurancePushQueue'
 import { appendPushLogLine, openPushLogFolder } from '../integration/pushLogger'
 import { internalToolsEnabled } from '../internalToolsMode'
@@ -104,6 +106,10 @@ const runnerImporting = ref(false)
 const runnerArchiving = ref(false)
 const runnerReceiptBuilding = ref(false)
 const directPaymentSyncing = ref(false)
+// 半成品·暂时搁置（2026-06）·勿删 —— 直接支付导出（余额表/入账通知书）。
+// 入口隐藏，脚本 syncDirectPaymentExportsScript 与服务保留备用。
+// 详见 docs/runner-executor-redesign-2026-06.md §1.3 / §5.4
+const directPaymentExportEnabled = false
 
 async function runnerImportPackage(): Promise<void> {
   runnerImporting.value = true
@@ -208,7 +214,12 @@ function runnerPushAll(): void {
 }
 
 onMounted(() => {
-  if (isRunnerFlavor) void loadRunnerTasks()
+  // 内网执行端：注册"导出工资表并回传"实现，供 RunnerCockpit 通过信号触发（导出需在本页 webview 内执行）。
+  if (isRunnerFlavor) setSalaryExportBack(exportSalaryBack)
+})
+
+onBeforeUnmount(() => {
+  if (isRunnerFlavor) setSalaryExportBack(null)
 })
 
 // 推送结束后刷新任务推送状态标签
@@ -2153,6 +2164,71 @@ async function exportSalary(): Promise<void> {
   salaryExporting.value = false
 }
 
+// 内网执行端：导出工资表并打成回传包（不在本地入库；薄库本地入库无意义）。
+// 由 cockpit 通过 setSalaryExportBack 信号触发，导出动作必须在门户 webview 内执行。
+// 详见 docs/runner-executor-redesign-2026-06.md §4.2 / §5.3。
+async function exportSalaryBack(period: { year: number; month: number }): Promise<SalaryExportBackResult> {
+  const wv = await ensureBusinessWebview(15000)
+  if (!wv) return { ok: false, message: '0101 业务操作页面尚未就绪' }
+  if (salaryExporting.value) return { ok: false, message: '正在导出中，请稍候' }
+  salaryExporting.value = true
+  try {
+    let filterUnitName = ''
+    let filterUnitCode = ''
+    try {
+      const unit = await window.salaryApi.getUnitSettings()
+      filterUnitName = (unit.unitFullName || '').trim()
+      filterUnitCode = (unit.unitImportCode || '').trim()
+    } catch (error) {
+      return { ok: false, message: `读取单位设置失败：${error instanceof Error ? error.message : String(error)}` }
+    }
+
+    let result: SalaryExportScriptResult | null = null
+    try {
+      result = (await wv.executeJavaScript(
+        buildSalaryExportScript({ filterUnitName, filterUnitCode })
+      )) as SalaryExportScriptResult
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : '导出脚本执行失败' }
+    }
+    if (!result || !result.ok) {
+      const msg = (result && !result.ok && result.error) || '未知错误'
+      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `✗ 导出失败：${msg}`))
+      return { ok: false, message: `导出失败：${msg}` }
+    }
+    if (!result.files.length) {
+      const note = '本次没有可导出的工资数据'
+      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `⊘ ${note}`))
+      return { ok: false, message: note }
+    }
+
+    const files = result.files.map((file) => ({
+      filename: file.filename,
+      base64: file.base64,
+      agency: file.agency,
+      saltype: file.saltype,
+      salbatch: file.salbatch
+    }))
+    try {
+      const built = await window.salaryApi.buildSalaryExportBackPackage({
+        year: period.year,
+        month: period.month,
+        files
+      })
+      const mediaText = built.copiedToMedia ? '，已复制到摆渡盘' : '，已存到本机交换 outbox（摆渡盘未连接）'
+      const summary = `✅ 已打包 ${built.fileCount} 个工资表为回传包${mediaText}`
+      await wv.executeJavaScript(buildSalaryExportFeedbackScript(true, summary))
+      return { ok: true, message: summary }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `✗ 打包回传失败：${msg}`))
+      return { ok: false, message: `打包回传失败：${msg}` }
+    }
+  } finally {
+    salaryExporting.value = false
+  }
+}
+
 async function resolveBudgetProjectCodesFromPortal(): Promise<BudgetProjectCodeResult> {
   await loadPortalUnitSettings()
   const wv = await ensureBusinessWebview(30000)
@@ -2198,7 +2274,9 @@ void nextTick(() => {
           @click="exportSalary"
           >导出工资</el-button
         >
+        <!-- 半成品·暂时搁置（2026-06）·勿删，详见 docs/runner-executor-redesign-2026-06.md §5.4 -->
         <el-button
+          v-if="directPaymentExportEnabled"
           :icon="Download"
           :loading="directPaymentSyncing"
           @click="syncDirectPaymentData"
@@ -2209,83 +2287,11 @@ void nextTick(() => {
       </div>
     </header>
 
-    <div v-if="isRunnerFlavor" class="portal-runner-bar">
-      <el-button
-        size="small"
-        type="success"
-        :icon="Download"
-        :loading="runnerImporting"
-        @click="runnerImportPackage"
-        >导入交换包</el-button
-      >
-      <span class="portal-runner-sep" />
-      <span class="portal-runner-label">当前任务</span>
-      <el-select
-        v-model="currentRunnerTaskId"
-        size="small"
-        class="portal-runner-select"
-        placeholder="选择已导入的报账任务"
-        :loading="runnerTasksLoading"
-        no-data-text="暂无已导入任务，请先导入交换包"
-      >
-        <el-option
-          v-for="task in runnerTasks"
-          :key="task.id"
-          :value="task.id"
-          :label="historyPushLabel(task)"
-        />
-      </el-select>
-      <el-button size="small" :icon="Refresh" :loading="runnerTasksLoading" @click="loadRunnerTasks">
-        刷新
-      </el-button>
-      <span class="portal-runner-sep" />
-      <el-button
-        size="small"
-        type="primary"
-        :loading="runnerPushing"
-        :disabled="!currentRunnerTask || pushInProgress || !canPushAll(currentRunnerTask)"
-        @click="runnerPushAll"
-        >全部推送</el-button
-      >
-      <el-button
-        size="small"
-        :disabled="!currentRunnerTask || pushInProgress || !currentRunnerTask.voucherImportPath"
-        @click="runnerPush(['voucher'])"
-        >凭证</el-button
-      >
-      <el-button
-        size="small"
-        :disabled="!currentRunnerTask || pushInProgress || !currentRunnerTask.insuranceImportPath"
-        @click="runnerPush(['insurance'])"
-        >保险</el-button
-      >
-      <el-button
-        size="small"
-        :disabled="
-          !currentRunnerTask ||
-          pushInProgress ||
-          (!currentRunnerTask.salaryImportPath && !currentRunnerTask.payrollBackpayPath)
-        "
-        @click="runnerPush(['salary'])"
-        >工资</el-button
-      >
-      <span class="portal-runner-sep" />
-      <el-button
-        size="small"
-        type="warning"
-        :loading="runnerArchiving"
-        :disabled="!currentRunnerTask || pushInProgress || !canArchiveRun(currentRunnerTask)"
-        @click="runnerArchive"
-        >月结</el-button
-      >
-      <el-button
-        size="small"
-        :loading="runnerReceiptBuilding"
-        :disabled="!currentRunnerTask || !currentRunnerTask.archivedAt"
-        @click="runnerBuildReceipt"
-        >生成回执</el-button
-      >
-    </div>
+    <!--
+      内网执行端工具条已由独立的 RunnerCockpit.vue 取代（接收→选任务→执行→导出→回传）。
+      月结移到外网完整客户端、导出改为回传。详见 docs/runner-executor-redesign-2026-06.md §6。
+      本页在 runner 下仅作为门户 webview 宿主 + 推送队列消费方；导出回传由 setSalaryExportBack 信号驱动。
+    -->
 
     <div class="portal-tabbar">
       <div

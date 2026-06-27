@@ -89,3 +89,24 @@ export function requestSwitchToIntegration(): void {
   if (switchToIntegrationFn) switchToIntegrationFn()
   else console.warn('[push-queue] 切换函数未注册')
 }
+
+/**
+ * 内网执行端：cockpit 请求"导出工资表并回传"。导出必须在一体化门户 webview 内执行，
+ * 所以由持有 webview 的 IntegratedPortalPage 注册实现，cockpit 通过本信号触发。
+ * 详见 docs/runner-executor-redesign-2026-06.md §4.2 / §6。
+ */
+export type SalaryExportBackResult = { ok: boolean; message: string }
+type SalaryExportBackFn = (period: { year: number; month: number }) => Promise<SalaryExportBackResult>
+let salaryExportBackFn: SalaryExportBackFn | null = null
+
+export function setSalaryExportBack(fn: SalaryExportBackFn | null): void {
+  salaryExportBackFn = fn
+}
+
+export async function requestSalaryExportBack(period: {
+  year: number
+  month: number
+}): Promise<SalaryExportBackResult> {
+  if (salaryExportBackFn) return salaryExportBackFn(period)
+  return { ok: false, message: '工资导出功能未就绪，请确认"一体化系统"页已打开' }
+}

@@ -50,6 +50,8 @@ import {
 import {
   buildMonthlyPayrollExchangePackage,
   buildMonthlyPayrollExchangeReceipt,
+  buildSalaryExportBackPackage,
+  importSalaryExportBackPackage,
   importMonthlyPayrollExchangePackage,
   importMonthlyPayrollExchangeReceipt,
   syncExchangeMedia
@@ -277,6 +279,9 @@ import type {
   ExchangePackageImportResult,
   ExchangeReceiptBuildResult,
   ExchangeReceiptImportResult,
+  SalaryExportBackBuildResult,
+  SalaryExportBackFileInput,
+  SalaryExportBackImportResult,
   AutomationCaptureResult,
   AutomationHelperStatus,
   PerformancePayrollGenerateInput,
@@ -829,6 +834,25 @@ export function registerAppIpc(): void {
   ipcMain.handle('exchange:import-receipt', (_event, filePath: string): Promise<ExchangeReceiptImportResult> => {
     return importMonthlyPayrollExchangeReceipt(filePath)
   })
+
+  // 内网执行端：工资表回传包打包（详见 docs/runner-executor-redesign-2026-06.md §4.2）
+  ipcMain.handle(
+    'exchange:build-salary-export-back',
+    (
+      _event,
+      input: { year: number; month: number; files: SalaryExportBackFileInput[] }
+    ): Promise<SalaryExportBackBuildResult> => {
+      return buildSalaryExportBackPackage(input)
+    }
+  )
+
+  // 外网完整客户端：导入工资表回传包（按单位入库，详见 docs/runner-executor-redesign-2026-06.md §4.3）
+  ipcMain.handle(
+    'exchange:import-salary-export-back',
+    (_event, filePath: string): Promise<SalaryExportBackImportResult> => {
+      return importSalaryExportBackPackage(filePath)
+    }
+  )
 
   ipcMain.handle(
     'personnel-expense-plan:prefill',

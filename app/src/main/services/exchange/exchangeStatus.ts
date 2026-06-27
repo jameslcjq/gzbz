@@ -19,6 +19,10 @@ import type {
 
 const PACKAGE_EXTENSION = '.ljgzpkg'
 const RECEIPT_EXTENSION = '.ljgzreceipt'
+// 工资表回传包（内网→外网），详见 docs/runner-executor-redesign-2026-06.md §4.2
+const SALARY_BACK_EXTENSION = '.ljgzback'
+// 报账独立交换包（外网→内网），详见 docs/runner-executor-redesign-2026-06.md §4.5
+const REIMBURSEMENT_PUSH_EXTENSION = '.ljbzpkg'
 const FILE_STABLE_MS = 1500
 
 export function ensureExchangeFolders(): void {
@@ -124,7 +128,12 @@ function scanPackageDirectory(
       .map((name) => join(dir, name))
       .filter((filePath) => {
         const extension = extname(filePath).toLowerCase()
-        return extension === PACKAGE_EXTENSION || extension === RECEIPT_EXTENSION
+        return (
+          extension === PACKAGE_EXTENSION ||
+          extension === RECEIPT_EXTENSION ||
+          extension === SALARY_BACK_EXTENSION ||
+          extension === REIMBURSEMENT_PUSH_EXTENSION
+        )
       })
       .map((filePath) => summarizePackageFile(filePath, location))
       .filter((file): file is ExchangePackageFileSummary => Boolean(file))
@@ -142,7 +151,14 @@ function summarizePackageFile(
     const stat = statSync(filePath)
     if (!stat.isFile()) return null
     const extension = extname(filePath).toLowerCase()
-    const kind: ExchangePackageKind = extension === RECEIPT_EXTENSION ? 'receipt' : 'monthly-package'
+    const kind: ExchangePackageKind =
+      extension === RECEIPT_EXTENSION
+        ? 'receipt'
+        : extension === SALARY_BACK_EXTENSION
+          ? 'salary-export-back'
+          : extension === REIMBURSEMENT_PUSH_EXTENSION
+            ? 'reimbursement-push'
+            : 'monthly-package'
 
     return {
       filePath,

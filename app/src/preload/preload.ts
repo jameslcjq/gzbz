@@ -16,6 +16,9 @@ import type {
   ExchangePackagePreview,
   ExchangeReceiptBuildResult,
   ExchangeReceiptImportResult,
+  SalaryExportBackBuildResult,
+  SalaryExportBackFileInput,
+  SalaryExportBackImportResult,
   ExchangeStatus,
   AutomationCaptureResult,
   AutomationHelperStatus,
@@ -209,6 +212,15 @@ const salaryApi = {
     ipcRenderer.invoke('exchange:build-receipt', runId),
   importMonthlyPayrollExchangeReceipt: (filePath: string): Promise<ExchangeReceiptImportResult> =>
     ipcRenderer.invoke('exchange:import-receipt', filePath),
+  // 内网执行端：工资表回传包打包（详见 docs/runner-executor-redesign-2026-06.md §4.2）
+  buildSalaryExportBackPackage: (input: {
+    year: number
+    month: number
+    files: SalaryExportBackFileInput[]
+  }): Promise<SalaryExportBackBuildResult> =>
+    ipcRenderer.invoke('exchange:build-salary-export-back', input),
+  importSalaryExportBackPackage: (filePath: string): Promise<SalaryExportBackImportResult> =>
+    ipcRenderer.invoke('exchange:import-salary-export-back', filePath),
   getPersonnelExpensePlanPrefill: (options?: { archive?: boolean }): Promise<PersonnelExpensePlanPrefillResult> =>
     ipcRenderer.invoke('personnel-expense-plan:prefill', options),
   getSalaryQuotaMatchLocalSummary: (): Promise<SalaryQuotaMatchLocalSummary> =>
@@ -763,7 +775,18 @@ const reimbursementApi = {
     markBatchImportPushResult: (payload: unknown) =>
       reimbursementInvoke('reimbursement:markBatchImportPushResult', payload),
     revertBatch: (batchNo: string, password: string) =>
-      reimbursementInvoke('reimbursement:revertBatch', batchNo, password)
+      reimbursementInvoke('reimbursement:revertBatch', batchNo, password),
+    // 内网执行端：报账独立交换包（详见 docs/runner-executor-redesign-2026-06.md §4.5）
+    buildPushExchangePackage: (batchNo: string) =>
+      reimbursementInvoke('reimbursement:buildPushExchangePackage', batchNo),
+    importPushExchangePackage: (filePath: string) =>
+      reimbursementInvoke('reimbursement:importPushExchangePackage', filePath),
+    choosePushExchangePackage: () => reimbursementInvoke('reimbursement:choosePushExchangePackage'),
+    listPushInboxTasks: () => reimbursementInvoke('reimbursement:listPushInboxTasks'),
+    getPushInboxRecords: (batchNo: string) =>
+      reimbursementInvoke('reimbursement:getPushInboxRecords', batchNo),
+    markPushInboxResult: (payload: { batchNo: string; success: boolean }) =>
+      reimbursementInvoke('reimbursement:markPushInboxResult', payload)
   },
   mobileSync: {
     serverStatus: () => reimbursementInvoke('mobileSync:serverStatus'),

@@ -281,7 +281,11 @@ export type ImportWatcherStatus = {
   annualAdjustment?: AnnualAdjustmentDetectedFiles
 }
 
-export type ExchangePackageKind = 'monthly-package' | 'receipt'
+export type ExchangePackageKind =
+  | 'monthly-package'
+  | 'receipt'
+  | 'salary-export-back'
+  | 'reimbursement-push'
 
 export type ExchangePackageLocation =
   | 'local-inbox'
@@ -420,6 +424,37 @@ export type ExchangeReceiptImportResult = {
   receiptPath: string
   warnings: string[]
   message: string
+}
+
+// 工资表回传（内网执行端 → 外网完整客户端）。详见 docs/runner-executor-redesign-2026-06.md §4.2。
+// 内网把一体化导出的工资表（按单位×工资类别×批次）打成回传包，运回外网入库。
+export type SalaryExportBackFileInput = {
+  filename: string
+  base64: string
+  agency: string
+  saltype: string
+  salbatch: string
+}
+
+export type SalaryExportBackBuildResult = {
+  ok: boolean
+  backId: string
+  packagePath: string
+  packageSha256: string
+  fileCount: number
+  copiedToMedia?: boolean
+  mediaPath?: string
+  warnings: string[]
+}
+
+// 外网收件端：导入工资表回传包的结果。详见 docs/runner-executor-redesign-2026-06.md §4.3。
+export type SalaryExportBackImportResult = {
+  ok: boolean
+  backId?: string
+  importedFiles: number
+  skipped: boolean
+  message: string
+  warnings: string[]
 }
 
 export type AutomationRectSummary = {

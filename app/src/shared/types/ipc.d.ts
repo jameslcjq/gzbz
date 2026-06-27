@@ -254,6 +254,29 @@ declare global {
           logPath?: string;
         }) => Promise<IpcResponse<{ batchNo: string; pushStatus: string }>>;
         revertBatch: (batchNo: string, password: string) => Promise<IpcResponse<{ affected: number }>>;
+        // 内网执行端：报账独立交换包（详见 docs/runner-executor-redesign-2026-06.md §4.5）
+        buildPushExchangePackage: (batchNo: string) => Promise<IpcResponse<{
+          batchNo: string;
+          packagePath: string;
+          packageSha256: string;
+          recordCount: number;
+          copiedToMedia: boolean;
+          mediaPath?: string;
+          warnings: string[];
+        }>>;
+        importPushExchangePackage: (filePath: string) => Promise<IpcResponse<{ batchNo: string; recordCount: number }>>;
+        choosePushExchangePackage: () => Promise<IpcResponse<{ filePath: string } | null>>;
+        listPushInboxTasks: () => Promise<IpcResponse<Array<{
+          batch_no: string;
+          unit_code?: string;
+          unit_name?: string;
+          record_count: number;
+          push_status: string;
+          pushed_at?: string;
+          imported_at?: string;
+        }>>>;
+        getPushInboxRecords: (batchNo: string) => Promise<IpcResponse<{ batchNo: string; recordCount: number; records: DirectPayRawRecord[] }>>;
+        markPushInboxResult: (payload: { batchNo: string; success: boolean }) => Promise<IpcResponse<unknown>>;
       };
       mobileSync: {
         serverStatus: () => Promise<IpcResponse<MobileSyncServerStatus>>;

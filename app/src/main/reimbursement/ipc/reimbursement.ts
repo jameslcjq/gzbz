@@ -1,11 +1,16 @@
-import { ipcMain, shell } from 'electron'
+import { ipcMain, shell, dialog } from 'electron'
 import { getDb } from '../db/client'
 import ExcelJS from 'exceljs'
+import JSZip from 'jszip'
 import fs from 'fs'
 import path from 'path'
 import { createHash } from 'crypto'
 import { getReimbursementExportDir } from '../paths'
 import { getSetting as getAppSetting } from '../services/settingsService'
+// 内网执行端：报账独立交换包复用工资侧的交换目录与摆渡复制能力。
+// 详见 docs/runner-executor-redesign-2026-06.md §4.5。
+import { exchangeOutboxFolder } from '../../config/paths'
+import { copyExchangeFileToPreferredMedia } from '../../services/exchange/exchangeMedia'
 
 // 批次号格式：YYYYMMDD + 3位序号。生成下一个序号 = 当天已存在的最大序号 + 1。
 function nextBatchNo(dateStr: string): string {
@@ -691,6 +696,173 @@ export function setupReimbursementIpc() {
         `UPDATE invoice SET status = '待报销', reimbursement_date = NULL, batch_no = NULL WHERE batch_no = ?`
       ).run(batchNo)
       return { success: true, data: { affected: result.changes } }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  // ── 内网执行端：报账独立交换包（外网封包 → 摆渡 → 内网导入 → cockpit 推送）──
+  // 详见 docs/runner-executor-redesign-2026-06.md §4.5 / §5.1。
+  const REIMBURSEMENT_PUSH_FORMAT = 'laojiu.reimbursement.push-package'
+
+  // 外网：把已报销批次的直接支付推送数据封成独立报账交换包(.ljbzpkg)，输出到交换 outbox 并复制到摆渡盘。
+  ipcMain.handle('reimbursement:buildPushExchangePackage', async (_event, batchNo: string) => {
+    try {
+      if (!batchNo) return { success: false, error: '批次号为空' }
+      const reports = await ensureBatchImportFile(batchNo)
+      const data = buildArchivedBatchReportData(batchNo)
+      const records = buildDirectPayRawRecords(data)
+      if (!records.length) return { success: false, error: '导入表没有可推送的数据' }
+      const unitCode = asPushString(records[0]?.agency_code) || ''
+      const unitName = asPushString(records[0]?.agency_code_name) || ''
+      const importFileHash = hashFile(reports.importPath)
+      const payload = { batchNo, unitCode, unitName, recordCount: records.length, records, importFileHash }
+      const manifest = {
+        format: REIMBURSEMENT_PUSH_FORMAT,
+        version: 1,
+        businessType: 'reimbursement-push',
+        batchNo,
+        unit: { unitImportCode: unitCode, unitFullName: unitName },
+        recordCount: records.length,
+        createdAt: new Date().toISOString(),
+        createdByMode: 'outer-network',
+      }
+      const zip = new JSZip()
+      zip.file('manifest.json', JSON.stringify(manifest, null, 2))
+      zip.file('payload/direct-pay-records.json', JSON.stringify(payload, null, 2))
+      const buffer = await zip.generateAsync({
+        type: 'nodebuffer',
+        compression: 'DEFLATE',
+        compressionOptions: { level: 6 },
+      })
+      const sha = createHash('sha256').update(buffer).digest('hex')
+      fs.mkdirSync(exchangeOutboxFolder, { recursive: true })
+      const safeBatch = batchNo.replace(/[\\/:*?"<>|]/g, '_')
+      const packagePath = path.join(exchangeOutboxFolder, `报账交换包-${unitCode || 'UNKNOWN'}-${safeBatch}.ljbzpkg`)
+      fs.writeFileSync(packagePath, buffer)
+      const warnings: string[] = []
+      const mediaCopy = await copyExchangeFileToPreferredMedia(packagePath, sha, 'package', warnings, {
+        allowPrompt: true,
+        displayName: unitName ? `${unitName}工资摆渡盘` : undefined,
+      })
+      markBatchReadyForPush(getDb(), batchNo, reports.importPath, reports.regenerated)
+      return {
+        success: true,
+        data: {
+          batchNo,
+          packagePath,
+          packageSha256: sha,
+          recordCount: records.length,
+          copiedToMedia: Boolean(mediaCopy.copied || mediaCopy.mediaPath),
+          mediaPath: mediaCopy.mediaPath,
+          warnings,
+        },
+      }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  // 内网：导入报账交换包，落到 reimbursement_push_inbox，供 cockpit 列出并推送。
+  ipcMain.handle('reimbursement:importPushExchangePackage', async (_event, filePath: string) => {
+    try {
+      if (!filePath) return { success: false, error: '文件路径为空' }
+      const buffer = fs.readFileSync(filePath)
+      const zip = await JSZip.loadAsync(buffer)
+      const manifestFile = zip.file('manifest.json')
+      const payloadFile = zip.file('payload/direct-pay-records.json')
+      if (!manifestFile || !payloadFile) return { success: false, error: '报账交换包结构不完整' }
+      const manifest = JSON.parse(await manifestFile.async('string'))
+      if (manifest?.format !== REIMBURSEMENT_PUSH_FORMAT) return { success: false, error: '该文件不是报账交换包' }
+      const payload = JSON.parse(await payloadFile.async('string'))
+      const batchNo = String(payload?.batchNo || manifest?.batchNo || '')
+      if (!batchNo) return { success: false, error: '报账交换包缺少批次号' }
+      const records = Array.isArray(payload?.records) ? payload.records : []
+      if (!records.length) return { success: false, error: '报账交换包没有可推送记录' }
+      const db = getDb()
+      db.prepare(
+        `INSERT INTO reimbursement_push_inbox (
+           batch_no, unit_code, unit_name, record_count, records_json,
+           import_file_hash, source_package, push_status, imported_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'), datetime('now'))
+         ON CONFLICT(batch_no) DO UPDATE SET
+           unit_code = excluded.unit_code,
+           unit_name = excluded.unit_name,
+           record_count = excluded.record_count,
+           records_json = excluded.records_json,
+           import_file_hash = excluded.import_file_hash,
+           source_package = excluded.source_package,
+           push_status = 'pending',
+           updated_at = datetime('now')`
+      ).run(
+        batchNo,
+        payload?.unitCode || manifest?.unit?.unitImportCode || '',
+        payload?.unitName || manifest?.unit?.unitFullName || '',
+        records.length,
+        JSON.stringify(records),
+        payload?.importFileHash || '',
+        filePath
+      )
+      return { success: true, data: { batchNo, recordCount: records.length } }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  // 内网：选择报账交换包文件（cockpit 手动导入用）。
+  ipcMain.handle('reimbursement:choosePushExchangePackage', async () => {
+    try {
+      const result = await dialog.showOpenDialog({
+        title: '选择报账交换包',
+        properties: ['openFile'],
+        filters: [{ name: '报账交换包', extensions: ['ljbzpkg'] }],
+      })
+      if (result.canceled || !result.filePaths.length) return { success: true, data: null }
+      return { success: true, data: { filePath: result.filePaths[0] } }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  // 内网：列出已导入的报账推送任务（cockpit 用）。
+  ipcMain.handle('reimbursement:listPushInboxTasks', async () => {
+    try {
+      const db = getDb()
+      const rows = db.prepare(
+        `SELECT batch_no, unit_code, unit_name, record_count, push_status, pushed_at, imported_at
+         FROM reimbursement_push_inbox ORDER BY imported_at DESC`
+      ).all()
+      return { success: true, data: rows }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  // 内网：取某报账任务的推送记录（cockpit 组装 direct-pay 步骤用）。
+  ipcMain.handle('reimbursement:getPushInboxRecords', async (_event, batchNo: string) => {
+    try {
+      if (!batchNo) return { success: false, error: '批次号为空' }
+      const db = getDb()
+      const row = db.prepare(
+        `SELECT batch_no, record_count, records_json FROM reimbursement_push_inbox WHERE batch_no = ?`
+      ).get(batchNo) as any
+      if (!row) return { success: false, error: '未找到该报账任务' }
+      const records = JSON.parse(row.records_json || '[]')
+      return { success: true, data: { batchNo: row.batch_no, recordCount: row.record_count, records } }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  // 内网：回写报账任务推送结果。
+  ipcMain.handle('reimbursement:markPushInboxResult', async (_event, payload: { batchNo: string; success: boolean }) => {
+    try {
+      if (!payload?.batchNo) return { success: false, error: '批次号为空' }
+      const db = getDb()
+      db.prepare(
+        `UPDATE reimbursement_push_inbox SET push_status = ?, pushed_at = datetime('now'), updated_at = datetime('now') WHERE batch_no = ?`
+      ).run(payload.success ? 'success' : 'failed', payload.batchNo)
+      return { success: true }
     } catch (error: any) {
       return { success: false, error: error.message }
     }
