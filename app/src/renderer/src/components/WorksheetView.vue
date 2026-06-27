@@ -70,6 +70,7 @@ const emit = defineEmits<{
 
 const sortState = ref<{ key: string; order: 'asc' | 'desc' } | null>(null)
 const worksheetTitle = computed(() => props.displayName || props.worksheet.name)
+const importFolderText = computed(() => window.salaryApi.appInstance.importFolder)
 function onPageSizeSelect(value: string) {
   emit('page-size-change', value === 'all' ? props.allPageSize : 100)
 }
@@ -777,7 +778,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
 
         <div v-else class="ws-empty">
           <strong>暂无数据</strong>
-          <span>点击右上角"+ 记录"录入第一条，或把 Excel 拖进 D:\\laojiu\\gzbz\\数据导入 自动入库</span>
+          <span>点击右上角"+ 记录"录入第一条，或把 Excel 拖进 {{ importFolderText }} 自动入库</span>
         </div>
         </div>
       </div>

@@ -130,10 +130,24 @@ function findHeaderRow(rows: Array<{ rowNumber: number; values: unknown[] }>): I
   return null
 }
 
+function countKnownInvoiceHeaders(rows: Array<{ rowNumber: number; values: unknown[] }>): number {
+  const fields = new Set<InvoiceWorkbookField>()
+  for (const row of rows.slice(0, 20)) {
+    for (const value of row.values) {
+      const field = detectHeaderField(value)
+      if (field) fields.add(field)
+    }
+  }
+  return fields.size
+}
+
+function invoiceRegistrationSheetNames(workbook: XLSX.WorkBook): string[] {
+  return workbook.SheetNames.filter((name) => normalizeLookupKey(name) === '发票登记')
+}
+
 function orderedSheetNames(workbook: XLSX.WorkBook): string[] {
-  const exact = workbook.SheetNames.filter((name) => normalizeLookupKey(name) === '发票登记')
-  const rest = workbook.SheetNames.filter((name) => normalizeLookupKey(name) !== '发票登记')
-  return [...exact, ...rest]
+  const exact = invoiceRegistrationSheetNames(workbook)
+  return exact.length ? exact : workbook.SheetNames
 }
 
 export function detectInvoiceWorkbookSheet(workbook: XLSX.WorkBook): InvoiceWorkbookCandidate | null {
@@ -144,6 +158,36 @@ export function detectInvoiceWorkbookSheet(workbook: XLSX.WorkBook): InvoiceWork
     if (candidate) return { ...candidate, sheetName }
   }
   return null
+}
+
+export function isInvoiceWorkbook(workbook: XLSX.WorkBook): boolean {
+  return detectInvoiceWorkbookSheet(workbook) !== null
+}
+
+export function isInvoiceWorkbookFile(filePath: string): boolean {
+  try {
+    const workbook = XLSX.readFile(filePath, { cellDates: true })
+    return isInvoiceWorkbook(workbook)
+  } catch {
+    return false
+  }
+}
+
+export function shouldRouteToInvoiceWorkbook(workbook: XLSX.WorkBook): boolean {
+  if (isInvoiceWorkbook(workbook)) return true
+  return invoiceRegistrationSheetNames(workbook).some((sheetName) => {
+    const sheet = workbook.Sheets[sheetName]
+    return sheet ? countKnownInvoiceHeaders(sheetRows(sheet)) >= 2 : false
+  })
+}
+
+export function shouldRouteToInvoiceWorkbookFile(filePath: string): boolean {
+  try {
+    const workbook = XLSX.readFile(filePath, { cellDates: true })
+    return shouldRouteToInvoiceWorkbook(workbook)
+  } catch {
+    return false
+  }
 }
 
 function getValue(row: unknown[], headerMap: Partial<Record<InvoiceWorkbookField, number>>, field: InvoiceWorkbookField): unknown {
@@ -168,7 +212,15 @@ function parseAmount(value: unknown): number | null {
 export function extractInvoiceWorkbookRows(workbook: XLSX.WorkBook): InvoiceWorkbookExtractResult {
   const candidate = detectInvoiceWorkbookSheet(workbook)
   if (!candidate) {
-    return { matched: false, rows: [], skippedCount: 0, reason: '未找到“发票登记”表，且没有同时包含“收款人姓名/记账科目/支付金额”的表头' }
+    const hasInvoiceSheet = invoiceRegistrationSheetNames(workbook).length > 0
+    return {
+      matched: false,
+      rows: [],
+      skippedCount: 0,
+      reason: hasInvoiceSheet
+        ? '找到“发票登记”表，但前20行没有同时包含“收款人姓名/记账科目/支付金额”的表头'
+        : '未找到“发票登记”表，且没有同时包含“收款人姓名/记账科目/支付金额”的表头',
+    }
   }
 
   const sheet = workbook.Sheets[candidate.sheetName]

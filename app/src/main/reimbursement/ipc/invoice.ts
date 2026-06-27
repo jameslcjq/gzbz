@@ -12,7 +12,7 @@ import { assertUnderAnyRoot, getInvoiceManagedRoots, isInsideOrEqual, normalizeP
 // hashFile / sanitizeNameSeg / buildArchiveName / uniquePath 统一在 services/invoiceFileUtils 里，
 // 避免本文件与后台处理服务各维护一份导致归档命名规则漂移。
 
-// 发票导入目录固定在 D:\laojiu\gzbz\数据导入 下；setupInvoiceIpc() 再解析一次以确保目录已创建。
+// 发票导入目录取当前实例的固定导入根；setupInvoiceIpc() 再解析一次以确保目录已创建。
 let WATCH_DIR = getWatchDir()
 const SUPPORTED_EXT = ['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tif', '.tiff', '.pdf', '.ofd']
 const SPREADSHEET_EXT = ['.xlsx', '.xls']

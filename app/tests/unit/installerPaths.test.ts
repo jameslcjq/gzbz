@@ -32,15 +32,17 @@ describe('installer fixed paths', () => {
     expect(script).not.toContain('CreateDirectory "D:\\laojiu\\业务导入"')
   })
 
-  it('creates copy2 under instance subdirectories without extra top-level roots', () => {
+  it('creates copy2 under D:\\laojiu\\gzbz2 with its own import root', () => {
     const script = readInstaller('installer.copy2.nsh')
 
-    expect(script).toContain('InstallLocation "D:\\laojiu\\gzbz\\gongzibaozhang\\实例2"')
-    expect(script).toContain('CreateDirectory "D:\\laojiu\\gzbz\\gzbzdata\\实例2"')
-    expect(script).toContain('CreateDirectory "D:\\laojiu\\gzbz\\数据导入"')
-    expect(script).toContain('CreateDirectory "D:\\laojiu\\gzbz\\数据导入\\已导入"')
-    expect(script).toContain('CreateDirectory "D:\\laojiu\\gzbz\\数据导入\\导入失败"')
-    expect(script).toContain('CreateShortcut "$DESKTOP\\数据导入2.lnk" "D:\\laojiu\\gzbz\\数据导入"')
+    expect(script).toContain('InstallLocation "D:\\laojiu\\gzbz2"')
+    expect(script).toContain('CreateDirectory "D:\\laojiu\\gzbz2\\gzbzdata"')
+    expect(script).toContain('CreateDirectory "D:\\laojiu\\gzbz2\\数据导入2"')
+    expect(script).toContain('CreateDirectory "D:\\laojiu\\gzbz2\\数据导入2\\已导入"')
+    expect(script).toContain('CreateDirectory "D:\\laojiu\\gzbz2\\数据导入2\\导入失败"')
+    expect(script).toContain('CreateShortcut "$DESKTOP\\数据导入2.lnk" "D:\\laojiu\\gzbz2\\数据导入2"')
+    expect(script).not.toContain('CreateDirectory "D:\\laojiu\\gzbz\\gzbzdata\\实例2"')
+    expect(script).not.toContain('CreateDirectory "D:\\laojiu\\gzbz\\数据导入"')
     expect(script).not.toContain('CreateDirectory "D:\\laojiu\\gzbz\\数据导入\\实例2"')
     expect(script).not.toContain('CreateDirectory "D:\\laojiu\\gzbz\\数据导入\\实例2\\工资导入2"')
     expect(script).not.toContain('CreateDirectory "D:\\laojiu\\gzbz\\数据导入\\实例2\\发票管理2"')
@@ -55,7 +57,7 @@ describe('installer fixed paths', () => {
     expect(mainScript).toContain('StrCmp $R1 "gzbzdata" remove_next')
     expect(mainScript).toContain('StrCmp $R1 "数据导入" remove_next')
     expect(copy2Script).toContain('StrCmp $R1 "gzbzdata" remove_next')
-    expect(copy2Script).toContain('StrCmp $R1 "数据导入" remove_next')
+    expect(copy2Script).toContain('StrCmp $R1 "数据导入2" remove_next')
     expect(mainScript).toContain('StrCmp $R1 "gzbz" remove_next')
     expect(copy2Script).toContain('StrCmp $R1 "gzbz" remove_next')
   })

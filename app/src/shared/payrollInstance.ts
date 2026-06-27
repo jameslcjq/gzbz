@@ -29,10 +29,12 @@ type BuildInput = {
   env?: Record<string, string | undefined>
 }
 
-const laojiuRoot = 'D:\\laojiu\\gzbz'
+const mainRoot = 'D:\\laojiu\\gzbz'
+const copy2Root = 'D:\\laojiu\\gzbz2'
 const dataRootName = 'gzbzdata'
 const installRootName = 'gongzibaozhang'
 const businessImportRootName = '数据导入'
+const copy2BusinessImportRootName = '数据导入2'
 
 export function resolvePayrollInstanceId(input: ResolveInput = {}): PayrollInstanceId {
   const execPath = String(input.execPath || '').toLowerCase()
@@ -42,6 +44,8 @@ export function resolvePayrollInstanceId(input: ResolveInput = {}): PayrollInsta
     execPath.includes('/gongzibaozhang2/') ||
     execPath.includes('\\gongzibaozhang\\实例2\\') ||
     execPath.includes('/gongzibaozhang/实例2/') ||
+    execPath.includes('\\gzbz2\\') ||
+    execPath.includes('/gzbz2/') ||
     execPath.includes('\\gzxt2\\') ||
     execPath.includes('/gzxt2/') ||
     execPath.includes('工资报账系统2') ||
@@ -56,11 +60,13 @@ export function resolvePayrollInstanceId(input: ResolveInput = {}): PayrollInsta
 
 export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceSummary {
   const isCopy2 = input.id === 'copy2'
-  const instanceSubdir = isCopy2 ? '实例2' : ''
-  const appendInstanceSubdir = (root: string) => instanceSubdir ? joinWin(root, instanceSubdir) : root
-  const dataRoot = appendInstanceSubdir(joinWin(laojiuRoot, dataRootName))
-  const installRoot = appendInstanceSubdir(joinWin(laojiuRoot, installRootName))
-  const businessImportRoot = joinWin(laojiuRoot, businessImportRootName)
+  const businessRoot = isCopy2 ? copy2Root : mainRoot
+  const dataRoot = joinWin(businessRoot, dataRootName)
+  const installRoot = isCopy2 ? businessRoot : joinWin(businessRoot, installRootName)
+  const businessImportRoot = joinWin(
+    businessRoot,
+    isCopy2 ? copy2BusinessImportRootName : businessImportRootName
+  )
   const importFolder = businessImportRoot
   const outputRoot = joinWin(dataRoot, '工资数据')
   const tempRoot = joinWin(dataRoot, 'temp')

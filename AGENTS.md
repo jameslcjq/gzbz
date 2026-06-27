@@ -4,12 +4,16 @@ These rules are part of the repository and apply to AI coding agents and human m
 
 Project paths:
 
-- Repo root: `E:\工资系统\gongzi`
-- App root: `E:\工资系统\gongzi\app`
-- Data root: `D:\laojiu\gzbz\gzbzdata`
-- Program root: `D:\laojiu\gzbz\gongzibaozhang`
-- Data import root: `D:\laojiu\gzbz\数据导入`
-- Default import monitor folder: `D:\laojiu\gzbz\数据导入`
+- Repo root: `E:\工资报账`
+- App root: `E:\工资报账\app`
+- Instance 1 data root: `D:\laojiu\gzbz\gzbzdata`
+- Instance 1 program root: `D:\laojiu\gzbz\gongzibaozhang`
+- Instance 1 data import root: `D:\laojiu\gzbz\数据导入`
+- Instance 1 default import monitor folder: `D:\laojiu\gzbz\数据导入`
+- Instance 2 data root: `D:\laojiu\gzbz2\gzbzdata`
+- Instance 2 program root: `D:\laojiu\gzbz2`
+- Instance 2 data import root: `D:\laojiu\gzbz2\数据导入2`
+- Instance 2 default import monitor folder: `D:\laojiu\gzbz2\数据导入2`
 
 ## General
 
@@ -25,11 +29,13 @@ Project paths:
 
 These rules are critical. Do not undo them during refactors.
 
-1. Keep the import monitor folder at `D:\laojiu\gzbz\数据导入`.
+1. Keep the import monitor folder at the current instance's fixed import root.
+   - Instance 1 uses `D:\laojiu\gzbz\数据导入`.
+   - Instance 2 uses `D:\laojiu\gzbz2\数据导入2`.
    - It is used for both direct salary detail imports and monthly payroll source files.
-   - Do not change the default to a subdirectory under `D:\laojiu\gzbz\gzbzdata`.
-   - Reimbursement invoice/image/workbook imports also use the same `D:\laojiu\gzbz\数据导入` folder.
-   - Processed import files are moved into `D:\laojiu\gzbz\数据导入\已导入` or `D:\laojiu\gzbz\数据导入\导入失败`; do not use English `imported` / `failed` names under the import root.
+   - Do not change the default to a subdirectory under the instance data root.
+   - Reimbursement invoice/image/workbook imports also use the same current-instance import folder.
+   - Processed import files are moved into `已导入` or `导入失败` under the current-instance import root; do not use English `imported` / `failed` names under the import root.
 2. Classify salary-related spreadsheets by workbook content, not by file name.
    - File names may be used for display, logging, archive names, or user messages only.
    - Do not decide `工资表`, `专项处理文件`, `在职工资`, `退休工资`, or `其他工资` from words in the file name.
@@ -68,7 +74,7 @@ Check these files before changing salary import detection or monthly payroll sou
 
 ## Validation
 
-After code changes, run project-native checks from `E:\工资系统\gongzi\app`:
+After code changes, run project-native checks from `E:\工资报账\app`:
 
 ```powershell
 npm.cmd run typecheck
