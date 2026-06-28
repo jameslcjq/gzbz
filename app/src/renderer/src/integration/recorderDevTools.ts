@@ -175,7 +175,9 @@ export function mountPortalRecorderDevTools(options: {
         draining = false
         updateButtons()
       }
-    }, 1500)
+      // 800ms（原 1500ms）：缩小页面跳转/iframe 重载后 DOM 录制层的补注入盲窗，
+      // 减少"结尾操作没录到 DOM 上下文"。原生网络层仍是兜底可靠源。
+    }, 800)
   }
 
   async function stopRecording(): Promise<void> {

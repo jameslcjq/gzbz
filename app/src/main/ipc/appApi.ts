@@ -1103,8 +1103,19 @@ export function registerAppIpc(): void {
           : 1
         const fileName = `${String(sequence).padStart(4, '0')}-${kind}.png`
         const filePath = join(folder, fileName)
-        const image = await wc.capturePage()
-        if (image.isEmpty()) return { ok: false, reason: '截图为空' }
+        // capturePage 只能截"当前真正在绘制"的页面：窗口最小化/标签不在前台/正在跳转时会得到空图。
+        // 跳转中途的空图给一次短重试；仍为空则返回可操作的原因提示。
+        let image = await wc.capturePage()
+        if (image.isEmpty()) {
+          await new Promise((resolve) => setTimeout(resolve, 400))
+          image = await wc.capturePage()
+        }
+        if (image.isEmpty()) {
+          return {
+            ok: false,
+            reason: '截图为空（页面可能不在前台或正在跳转）。录制时请保持一体化标签页在前台、应用窗口不要最小化。'
+          }
+        }
 
         await writeFile(filePath, image.toPNG())
         return { ok: true, path: filePath, fileName, folder }
