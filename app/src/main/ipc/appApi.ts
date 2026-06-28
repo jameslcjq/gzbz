@@ -54,6 +54,7 @@ import {
   importSalaryExportBackPackage,
   importMonthlyPayrollExchangePackage,
   importMonthlyPayrollExchangeReceipt,
+  resendBuiltExchangePackagesToMedia,
   syncExchangeMedia
 } from '../services/exchange/exchangePackageService'
 import {
@@ -833,6 +834,11 @@ export function registerAppIpc(): void {
 
   ipcMain.handle('exchange:import-receipt', (_event, filePath: string): Promise<ExchangeReceiptImportResult> => {
     return importMonthlyPayrollExchangeReceipt(filePath)
+  })
+
+  // 自动补送摆渡盘：把"已生成但当时摆渡盘未连接"的交换包重试送出（详见设计文档 §4.5）
+  ipcMain.handle('exchange:resend-built-to-media', (): Promise<{ sent: number }> => {
+    return resendBuiltExchangePackagesToMedia()
   })
 
   // 内网执行端：工资表回传包打包（详见 docs/runner-executor-redesign-2026-06.md §4.2）

@@ -212,6 +212,9 @@ const salaryApi = {
     ipcRenderer.invoke('exchange:build-receipt', runId),
   importMonthlyPayrollExchangeReceipt: (filePath: string): Promise<ExchangeReceiptImportResult> =>
     ipcRenderer.invoke('exchange:import-receipt', filePath),
+  // 自动补送摆渡盘（详见 docs/runner-executor-redesign-2026-06.md §4.5）
+  resendBuiltExchangePackagesToMedia: (): Promise<{ sent: number }> =>
+    ipcRenderer.invoke('exchange:resend-built-to-media'),
   // 内网执行端：工资表回传包打包（详见 docs/runner-executor-redesign-2026-06.md §4.2）
   buildSalaryExportBackPackage: (input: {
     year: number

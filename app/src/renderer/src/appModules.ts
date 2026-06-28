@@ -23,6 +23,9 @@ const runnerHiddenModuleKeys = new Set([
 ])
 
 const baseModules: ModuleGroup[] = [
+  // 内网执行端控制台：接收 + 选任务/批次 + 推送/导出触发 + 台账。仅 runner 显示。
+  // 详见 docs/runner-executor-redesign-2026-06.md §6。
+  { key: 'runner', label: '执行台', tables: [] },
   { key: 'integration', label: '一体化系统', tables: [] },
   { key: 'integrated', label: '工资数据', tables: ['在职工资', '退休工资', '其他工资'] },
   { key: 'payroll', label: '工资业务', tables: [] },
@@ -53,6 +56,7 @@ const baseModules: ModuleGroup[] = [
 
 export const modules: ModuleGroup[] = baseModules.map((module) =>
   (isRunnerFlavor && runnerHiddenModuleKeys.has(module.key)) ||
+  (module.key === 'runner' && !isRunnerFlavor) ||
   ((module.key === 'integrated' || module.key === 'payroll') && !moduleFeatures.payroll) ||
   (module.key === 'reimbursement' && !moduleFeatures.reimbursement)
     ? { ...module, hidden: true }
@@ -61,7 +65,7 @@ export const modules: ModuleGroup[] = baseModules.map((module) =>
 
 export const visibleModules = modules.filter((module) => !module.hidden)
 
-export const nonWorksheetModuleKeys = new Set(['integration', 'payroll', 'reimbursement', 'pivot'])
+export const nonWorksheetModuleKeys = new Set(['runner', 'integration', 'payroll', 'reimbursement', 'pivot'])
 
 const worksheetDisplayNames: Record<string, string> = {
   在职工资: '在职工资',

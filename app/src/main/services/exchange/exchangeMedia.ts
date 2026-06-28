@@ -31,7 +31,8 @@ export async function copyExchangeFileToPreferredMedia(
   expectedSha256: string,
   kind: ExchangeMediaCopyKind,
   warnings: string[],
-  options: { allowPrompt?: boolean; displayName?: string } = {}
+  // allowOverwrite：同名但内容不同的文件允许覆盖（报账包"改了重发"用；工资包/回传不开此项，保留防误覆盖保护）。
+  options: { allowPrompt?: boolean; displayName?: string; allowOverwrite?: boolean } = {}
 ): Promise<ExchangeMediaCopyResult> {
   const target = await resolvePreferredMediaTarget(options.allowPrompt ?? false, options.displayName)
   if (!target) {
@@ -48,8 +49,16 @@ export async function copyExchangeFileToPreferredMedia(
     if (existingSha === expectedSha256) {
       return { copied: false, mediaPath, mediaId: target.mediaId, reason: 'already-exists' }
     }
-    warnings.push(`摆渡目录已有同名文件但校验值不同，已保留本机文件未覆盖：${mediaPath}`)
-    return { copied: false, mediaPath, mediaId: target.mediaId, reason: 'conflict' }
+    if (!options.allowOverwrite) {
+      warnings.push(`摆渡目录已有同名文件但校验值不同，已保留本机文件未覆盖：${mediaPath}`)
+      return { copied: false, mediaPath, mediaId: target.mediaId, reason: 'conflict' }
+    }
+    // 允许覆盖：先删旧文件（Windows renameSync 不能覆盖已存在目标）
+    try {
+      unlinkSync(mediaPath)
+    } catch {
+      // 删除失败则交给后续 rename 报错
+    }
   }
 
   const tmpPath = `${mediaPath}.tmp`

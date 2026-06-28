@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { copyFile, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import JSZip from 'jszip'
-import { getDatabase, run, get } from '../../db/connection'
+import { getDatabase, run, get, all } from '../../db/connection'
 import {
   exchangeImportedFolder,
   exchangeInboxFolder,
@@ -422,6 +422,52 @@ export async function importSalaryExportBackPackage(filePath: string): Promise<S
     message: `已接收 ${importedFiles} 个工资表文件，正在按单位入库（在职/退休/其他）`,
     warnings
   }
+}
+
+/**
+ * 自动补送摆渡盘：把"已生成但当时摆渡盘未连接"（status='built'）的交换包重试复制到摆渡盘。
+ * 覆盖外网的工资包/报账包 + 内网的工资表回传包。按 status 跟踪，已送的不再重发，避免重复入库环。
+ * 详见 docs/runner-executor-redesign-2026-06.md §4.5（自动补送）。
+ */
+export async function resendBuiltExchangePackagesToMedia(): Promise<{ sent: number }> {
+  const database = await getDatabase()
+  const rows = await all<{
+    package_id: string
+    package_sha256: string
+    local_path: string | null
+    business_type: string
+    unit_name: string | null
+  }>(
+    database,
+    `SELECT package_id, package_sha256, local_path, business_type, unit_name
+       FROM exchange_packages WHERE status = 'built'`
+  )
+  let sent = 0
+  for (const row of rows) {
+    if (!row.local_path || !existsSync(row.local_path)) continue
+    const warnings: string[] = []
+    const isBack = extname(row.local_path).toLowerCase() === '.ljgzback'
+    const copy = await copyExchangeFileToPreferredMedia(
+      row.local_path,
+      row.package_sha256,
+      isBack ? 'receipt' : 'package',
+      warnings,
+      {
+        allowPrompt: false,
+        allowOverwrite: row.business_type === 'reimbursement-push',
+        displayName: row.unit_name ? `${row.unit_name}工资摆渡盘` : undefined
+      }
+    )
+    if (copy.copied || copy.reason === 'already-exists') {
+      await run(
+        database,
+        `UPDATE exchange_packages SET status = 'copied-to-media', updated_at = CURRENT_TIMESTAMP WHERE package_id = ?`,
+        [row.package_id]
+      )
+      if (copy.copied) sent++
+    }
+  }
+  return { sent }
 }
 
 export async function importMonthlyPayrollExchangePackage(filePath: string): Promise<ExchangePackageImportResult> {
@@ -1016,7 +1062,7 @@ async function copyToInboxIfNeeded(filePath: string, packageId: string): Promise
   return target
 }
 
-async function recordExchangePackage(input: {
+export async function recordExchangePackage(input: {
   packageId: string
   packageSha256: string
   unitCode: string

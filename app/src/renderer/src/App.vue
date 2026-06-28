@@ -13,7 +13,7 @@ import {
   Upload,
   User
 } from '@element-plus/icons-vue'
-import { setSwitchToIntegration } from './integration/insurancePushQueue'
+import { setSwitchToIntegration, bumpRunnerTasksReload } from './integration/insurancePushQueue'
 import { getExchangePackageUnitMismatch } from './integration/exchangePackageImport'
 import FieldStructureDialog from './components/FieldStructureDialog.vue'
 import ImportDialog from './components/ImportDialog.vue'
@@ -36,6 +36,7 @@ import type { BudgetProjectCodeResult } from './integration/budgetProjectCodeScr
 import {
   displayWorksheetName,
   modules,
+  visibleModules,
   nonWorksheetModuleKeys
 } from './appModules'
 import { isRunnerFlavor } from '@shared/appFlavor'
@@ -131,9 +132,11 @@ const licenseDevice = ref<LicenseDeviceInfo | null>(null)
 const licenseKey = ref('')
 const licenseLoading = ref(false)
 const appVersion = ref('dev')
-const activeModuleKey = ref(modules[0].key)
+const activeModuleKey = ref((visibleModules[0] ?? modules[0]).key)
 const hasVisitedPayrollModule = ref(activeModuleKey.value === 'payroll')
-const hasVisitedIntegrationModule = ref(activeModuleKey.value === 'integration')
+// 内网执行端：门户 webview 常驻挂载（即使默认停在"执行台"页），
+// 这样推送队列消费方和"导出回传"信号在执行台触发时已就绪。
+const hasVisitedIntegrationModule = ref(activeModuleKey.value === 'integration' || isRunnerFlavor)
 const hasVisitedPivotModule = ref(activeModuleKey.value === 'pivot')
 const hasVisitedReimbursementModule = ref(activeModuleKey.value === 'reimbursement')
 // 工资表格大块（工资数据/预算/年报/乡镇/房补/人事）共用一个 WorksheetView；
@@ -545,11 +548,19 @@ async function refreshExchangeStatus() {
 
   exchangeStatusLoading.value = true
   try {
+    // 自动补送：把"生成时摆渡盘未连接"的交换包重试送出（外网工资/报账包、内网回传包）。
+    void window.salaryApi.resendBuiltExchangePackagesToMedia().catch(() => undefined)
     const next = await window.salaryApi.scanExchangeMedia()
     exchangeStatus.value = next
     handleExchangeSyncMessages(next)
-    await handleExchangePackageNotifications(next)
-    await handleSalaryExportBackPackages(next)
+    if (isRunnerFlavor) {
+      // 内网执行端：静默全自动接收（工资包 + 报账包），入暂存库，不弹确认。
+      await handleRunnerAutoReceive(next)
+    } else {
+      // 外网完整客户端：工资包确认式导入 + 工资表回传自动入库。
+      await handleExchangePackageNotifications(next)
+      await handleSalaryExportBackPackages(next)
+    }
   } catch {
     // 授权、盘符或临时介质状态异常时不打扰主流程；用户进入交换包界面时再显示细节。
   } finally {
@@ -602,6 +613,59 @@ async function handleExchangePackageNotifications(next: ExchangeStatus) {
 // 外网完整客户端：自动导入内网回传的工资表（静默入库，不弹确认框）。
 // 仅外网（full）执行——内网会产出回传包并放到摆渡盘，若内网也自动导入会把自己产的包导回去。
 // 详见 docs/runner-executor-redesign-2026-06.md §4.3。
+// 内网执行端：静默全自动接收。工资包(.ljgzpkg)入暂存薄库；报账包(.ljbzpkg)入收件表。
+// 真正动一体化的推送仍由执行台人工触发（也避开"一体化可能未登录"的问题）。
+// 详见 docs/runner-executor-redesign-2026-06.md §6（B 档：自动入暂存 + 人工推送）。
+async function handleRunnerAutoReceive(next: ExchangeStatus) {
+  if (!isRunnerFlavor) return
+  let changed = false
+
+  // 工资包：本机 inbox/outbox（syncExchangeMedia 已取回）+ 摆渡盘
+  const salaryPkgs = [
+    ...next.localInboxPackages,
+    ...next.localOutboxPackages,
+    ...next.mediaPackages
+  ].filter((file) => file.kind === 'monthly-package' && file.stable)
+  for (const file of salaryPkgs) {
+    const key = getExchangePackageKey(file)
+    if (seenExchangePackageKeys.has(key)) continue
+    seenExchangePackageKeys.add(key)
+    try {
+      const result = await window.salaryApi.importMonthlyPayrollExchangePackage(file.filePath)
+      ElMessage.success(result.message)
+      changed = true
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (!msg.includes('已导入')) ElMessage.error(msg) // 重复包静默跳过
+    }
+  }
+
+  // 报账包：摆渡盘 + 本机（直接从文件读，导入到收件表）
+  const reimbPkgs = [
+    ...next.localInboxPackages,
+    ...next.localOutboxPackages,
+    ...next.mediaPackages
+  ].filter((file) => file.kind === 'reimbursement-push' && file.stable)
+  for (const file of reimbPkgs) {
+    const key = getExchangePackageKey(file)
+    if (seenExchangePackageKeys.has(key)) continue
+    seenExchangePackageKeys.add(key)
+    try {
+      const result = await window.api.reimbursement.importPushExchangePackage(file.filePath)
+      if (result.success && result.data) {
+        ElMessage.success(`已接收报账批次 ${result.data.batchNo}（${result.data.recordCount} 条）`)
+        changed = true
+      } else {
+        ElMessage.error('接收报账包失败：' + (result.error || '未知错误'))
+      }
+    } catch (error) {
+      ElMessage.error(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  if (changed) bumpRunnerTasksReload() // 通知执行台刷新任务/批次列表
+}
+
 async function handleSalaryExportBackPackages(next: ExchangeStatus) {
   if (isRunnerFlavor) return
   const backPackages = next.mediaPackages.filter(
@@ -1746,14 +1810,14 @@ watch(isLicenseValid, (valid) => {
         <PivotPage v-else :summary="summary" source-worksheet-id="local-hr-info" />
       </div>
 
-      <div
+      <!-- 内网执行端控制台：独立页（接收/选任务/触发推送导出/台账）。点推送/导出会自动切到"一体化系统"页执行。 -->
+      <RunnerCockpit v-if="isRunnerFlavor" v-show="activeModuleKey === 'runner'" />
+
+      <IntegratedPortalPage
+        ref="integratedPortalPageRef"
         v-if="hasVisitedIntegrationModule"
         v-show="activeModuleKey === 'integration'"
-        class="md-integration-wrapper"
-      >
-        <RunnerCockpit v-if="isRunnerFlavor" />
-        <IntegratedPortalPage ref="integratedPortalPageRef" />
-      </div>
+      />
 
       <ReimbursementWorkspace
         v-if="hasVisitedReimbursementModule"

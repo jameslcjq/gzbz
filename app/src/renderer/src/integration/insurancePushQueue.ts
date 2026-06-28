@@ -110,3 +110,13 @@ export async function requestSalaryExportBack(period: {
   if (salaryExportBackFn) return salaryExportBackFn(period)
   return { ok: false, message: '工资导出功能未就绪，请确认"一体化系统"页已打开' }
 }
+
+/**
+ * 内网执行端：自动接收（App.vue 后台扫描入库）后，通知"执行台"页刷新任务/批次列表。
+ * 用一个自增计数 ref 作信号，执行台 watch 它即可，解耦不直接相互引用。
+ */
+export const runnerTasksReloadSignal = ref(0)
+
+export function bumpRunnerTasksReload(): void {
+  runnerTasksReloadSignal.value++
+}

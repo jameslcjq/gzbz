@@ -23,7 +23,19 @@
 | 缺口④ | 隐藏余额/通知书"导出直接支付"入口（两门户）+ 备注 | ✅ |
 | A 工资表回传 | 内网打包器 `buildSalaryExportBackPackage`（`.ljgzback`）；外网导入 `importSalaryExportBackPackage`（按单位入库复用导入监视 + 已月结禁覆盖 + 去重）；扫描器识别 + App.vue 静默自动入库（仅外网） | ✅ |
 | B 报账独立包 | 迁移 `030_reimbursement_push_inbox`；报账 IPC：build/import/choose/list/getRecords/markResult（`.ljbzpkg`）；扫描器识别 + preload + 类型 | ✅ |
-| C 新 cockpit | `RunnerCockpit.vue`（接收→选任务→执行工资/报账→导出回传）；门户旧 runner-bar 移除、`exportSalaryBack` + 信号；App.vue runner 布局（cockpit 在上、门户在下）；月结移除（归外网） | ✅ |
+| C 新 cockpit | `RunnerCockpit.vue`（接收→选任务→执行工资/报账→导出回传）；门户旧 runner-bar 移除、`exportSalaryBack` + 信号；月结移除（归外网） | ✅ |
+
+**第二轮增强（2026-06-27，全自动接收 + 外网自动生成）：**
+
+| 块 | 内容 | 状态 |
+|---|---|---|
+| 执行台独立页 | cockpit 从"压在门户上方"改为**独立模块页**（runner 导航：执行台 / 一体化系统）；点推送/导出自动切到一体化页执行；门户恢复纯 webview。报账区改**批次表格**（逐批 + 全部待推）。`appModules` 加 `runner` 模块（full 隐藏）；门户 runner 常驻挂载保证信号/队列就绪 | ✅ |
+| B 档全自动接收 | 内网 `handleRunnerAutoReceive`（App.vue，仅 runner）：静默自动取回入库工资包+报账包，不弹确认；`bumpRunnerTasksReload` 通知执行台刷新。**推送仍人工**（避开"一体化未登录"）| ✅ |
+| 外网自动生成 | 确认报账（`confirmBatchReimburse`）后自动调 `buildPushExchangePackage`（后台、失败不阻塞）| ✅ |
+| 报账包允许覆盖 | `copyExchangeFileToPreferredMedia` 加 `allowOverwrite`；报账包"改了重发"覆盖同名旧包（工资包/回传仍保留防误覆盖）| ✅ |
+| 自动补送摆渡盘 | `resendBuiltExchangePackagesToMedia`：按 `exchange_packages.status='built'` 重试送出（生成时摆渡盘未连接的包，连接后自动补送）；每次扫描触发；报账包也记入交换表参与 | ✅ |
+
+> 多批次说明：报账一月多批、当天可多批——包名带批次号、收件表主键为批次号、执行台按批次列表，**不同批次互不覆盖**；同批次改了重发才覆盖（上面 allowOverwrite）。
 
 **已知后续清理（不阻塞实测）**：
 - IntegratedPortalPage 内旧 runner 函数（runnerPush/runnerArchive/runnerBuildReceipt 等）已无模板引用、成为死代码（`noUnusedLocals` 未开故不报错）；watch 仍会在推送后刷新一份废弃列表。建议后续删除。

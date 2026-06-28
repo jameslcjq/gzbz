@@ -1,11 +1,7 @@
 <script setup lang="ts">
-// 内网执行端操作台（cockpit）：接收 → 选任务 → 执行 → 导出 → 回传。
-// 替代旧的"焊在工资门户工具栏上的 runner-bar"。月结已移到外网完整客户端；
-// 导出工资表改为打回传包（不在本地入库）。详见 docs/runner-executor-redesign-2026-06.md §6。
-//
-// 设计：本组件只做"控制 + 状态"，不持有门户 webview。
-//   - 推送（工资/保险/凭证/报账）走共享推送队列 enqueueIntegratedPush，由 IntegratedPortalPage 在其 webview 内执行；
-//   - 导出工资表回传走 requestSalaryExportBack 信号，由 IntegratedPortalPage 在 webview 内执行后返回结果。
+// 内网执行端"执行台"独立页：接收 → 选任务/批次 → 触发推送/导出 → 看状态台账。
+// 是 runner 的一个独立模块页（不再压在一体化 webview 上方）。点推送/导出会自动切到
+// "一体化系统"页在 webview 内执行并观察。详见 docs/runner-executor-redesign-2026-06.md §6。
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download, Refresh } from '@element-plus/icons-vue'
@@ -18,7 +14,13 @@ import {
   historyPushLabel,
   pushTargetsForRow
 } from '../integration/integratedPushController'
-import { pushInProgress, requestSalaryExportBack, type DirectPayPushStep } from '../integration/insurancePushQueue'
+import {
+  pushInProgress,
+  requestSalaryExportBack,
+  requestSwitchToIntegration,
+  runnerTasksReloadSignal,
+  type DirectPayPushStep
+} from '../integration/insurancePushQueue'
 import { importExchangePackageInteractive } from '../integration/exchangePackageImport'
 
 type ReimbursementPushTask = {
@@ -36,7 +38,6 @@ defineOptions({ name: 'RunnerCockpit' })
 const salaryTasks = ref<MonthlyPayrollRun[]>([])
 const currentSalaryTaskId = ref<number | null>(null)
 const reimbursementTasks = ref<ReimbursementPushTask[]>([])
-const currentReimbursementBatchNo = ref<string | null>(null)
 
 const loadingTasks = ref(false)
 const importingSalary = ref(false)
@@ -48,9 +49,6 @@ const exporting = ref(false)
 const currentSalaryTask = computed(
   () => salaryTasks.value.find((task) => task.id === currentSalaryTaskId.value) ?? null
 )
-const currentReimbursementTask = computed(
-  () => reimbursementTasks.value.find((task) => task.batch_no === currentReimbursementBatchNo.value) ?? null
-)
 const busy = computed(() => pushInProgress.value || pushingSalary.value || pushingReimbursement.value)
 const canPushAllNow = computed(() => !!currentSalaryTask.value && canPushAll(currentSalaryTask.value))
 const hasSalaryFile = computed(
@@ -58,6 +56,23 @@ const hasSalaryFile = computed(
 )
 const hasInsuranceFile = computed(() => !!currentSalaryTask.value?.insuranceImportPath)
 const hasVoucherFile = computed(() => !!currentSalaryTask.value?.voucherImportPath)
+const pendingReimbursementCount = computed(
+  () => reimbursementTasks.value.filter((task) => task.push_status !== 'success').length
+)
+
+function pushStatusText(status?: string | null): string {
+  if (status === 'success') return '已推送'
+  if (status === 'failed') return '推送失败'
+  if (status === 'needs-repush') return '需重推'
+  return '待推送'
+}
+
+function pushStatusType(status?: string | null): 'success' | 'danger' | 'warning' | 'info' {
+  if (status === 'success') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'needs-repush') return 'warning'
+  return 'info'
+}
 
 async function loadTasks(): Promise<void> {
   loadingTasks.value = true
@@ -73,12 +88,6 @@ async function loadTasks(): Promise<void> {
 
     const rb = await window.api.reimbursement.listPushInboxTasks()
     reimbursementTasks.value = rb.success && rb.data ? rb.data : []
-    if (
-      currentReimbursementBatchNo.value === null ||
-      !reimbursementTasks.value.some((task) => task.batch_no === currentReimbursementBatchNo.value)
-    ) {
-      currentReimbursementBatchNo.value = reimbursementTasks.value[0]?.batch_no ?? null
-    }
   } catch (error) {
     ElMessage.error('加载任务失败：' + (error instanceof Error ? error.message : String(error)))
   } finally {
@@ -86,7 +95,7 @@ async function loadTasks(): Promise<void> {
   }
 }
 
-// 第1步：接收交换包
+// ── 第1步 接收 ──
 async function importSalaryPackage(): Promise<void> {
   importingSalary.value = true
   try {
@@ -117,7 +126,7 @@ async function importReimbursementPackage(): Promise<void> {
   }
 }
 
-// 第3步：执行一体化推送
+// ── 第2/3步 工资任务：推送 / 导出回传 ──
 async function pushSalary(targets: MonthlyPayrollPushTarget[]): Promise<void> {
   const row = currentSalaryTask.value
   if (!row) {
@@ -157,49 +166,6 @@ function pushAllSalary(): void {
   if (row) void pushSalary(pushTargetsForRow(row))
 }
 
-async function pushReimbursement(): Promise<void> {
-  const batchNo = currentReimbursementBatchNo.value
-  if (!batchNo) {
-    ElMessage.warning('请先选择报账任务')
-    return
-  }
-  if (busy.value) {
-    ElMessage.warning('正在推送中，请等待当前推送完成后再试')
-    return
-  }
-  pushingReimbursement.value = true
-  try {
-    const res = await window.api.reimbursement.getPushInboxRecords(batchNo)
-    if (!res.success || !res.data) {
-      ElMessage.error('读取报账记录失败：' + (res.error || '未知错误'))
-      return
-    }
-    const records = res.data.records || []
-    if (!records.length) {
-      ElMessage.warning('该报账任务没有可推送记录')
-      return
-    }
-    const step: DirectPayPushStep = {
-      kind: 'direct-pay',
-      batchNo,
-      importPath: '',
-      regenerated: false,
-      importFileHash: '',
-      recordCount: records.length,
-      records,
-      label: `报账批次 ${batchNo}`
-    }
-    enqueueIntegratedPush([step], [`报账 ${records.length} 条`], '报账推送')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    setTimeout(() => {
-      pushingReimbursement.value = false
-    }, 800)
-  }
-}
-
-// 第4/5步：导出工资表并回传外网
 async function exportSalaryBack(): Promise<void> {
   const row = currentSalaryTask.value
   if (!row) {
@@ -212,6 +178,7 @@ async function exportSalaryBack(): Promise<void> {
   }
   exporting.value = true
   try {
+    requestSwitchToIntegration() // 切到一体化页，在 webview 内执行并观察
     const result = await requestSalaryExportBack({ year: row.year, month: row.month })
     if (result.ok) ElMessage.success(result.message)
     else ElMessage.error(result.message)
@@ -220,142 +187,276 @@ async function exportSalaryBack(): Promise<void> {
   }
 }
 
-function reimbursementStatusText(status: string): string {
-  if (status === 'success') return '已推送'
-  if (status === 'failed') return '推送失败'
-  return '待推送'
+// ── 第3步 报账批次：逐批 / 全部推送 ──
+async function buildDirectPayStep(batchNo: string): Promise<DirectPayPushStep | null> {
+  const res = await window.api.reimbursement.getPushInboxRecords(batchNo)
+  if (!res.success || !res.data) {
+    ElMessage.error(`读取报账记录失败（${batchNo}）：` + (res.error || '未知错误'))
+    return null
+  }
+  const records = res.data.records || []
+  if (!records.length) return null
+  return {
+    kind: 'direct-pay',
+    batchNo,
+    importPath: '',
+    regenerated: false,
+    importFileHash: '',
+    recordCount: records.length,
+    records,
+    label: `报账批次 ${batchNo}`
+  }
+}
+
+async function pushReimbursementBatch(batchNo: string): Promise<void> {
+  if (busy.value) {
+    ElMessage.warning('正在推送中，请等待当前推送完成后再试')
+    return
+  }
+  pushingReimbursement.value = true
+  try {
+    const step = await buildDirectPayStep(batchNo)
+    if (!step) {
+      ElMessage.warning('该报账批次没有可推送记录')
+      return
+    }
+    enqueueIntegratedPush([step], [`报账 ${step.recordCount} 条`], '报账推送')
+  } finally {
+    setTimeout(() => {
+      pushingReimbursement.value = false
+    }, 800)
+  }
+}
+
+async function pushAllPendingReimbursement(): Promise<void> {
+  if (busy.value) {
+    ElMessage.warning('正在推送中，请等待当前推送完成后再试')
+    return
+  }
+  const pending = reimbursementTasks.value.filter((task) => task.push_status !== 'success')
+  if (!pending.length) {
+    ElMessage.warning('没有待推送的报账批次')
+    return
+  }
+  pushingReimbursement.value = true
+  try {
+    const steps: DirectPayPushStep[] = []
+    const hints: string[] = []
+    for (const task of pending) {
+      const step = await buildDirectPayStep(task.batch_no)
+      if (step) {
+        steps.push(step)
+        hints.push(`${task.batch_no}:${step.recordCount}条`)
+      }
+    }
+    if (!steps.length) {
+      ElMessage.warning('待推批次都没有可推送记录')
+      return
+    }
+    enqueueIntegratedPush(steps, hints, '报账推送(全部待推)')
+  } finally {
+    setTimeout(() => {
+      pushingReimbursement.value = false
+    }, 800)
+  }
 }
 
 onMounted(loadTasks)
-// 推送结束后刷新任务状态
+// 推送结束后刷新状态
 watch(pushInProgress, (current, previous) => {
   if (previous && !current) void loadTasks()
+})
+// 后台自动接收入库后，刷新任务/批次列表
+watch(runnerTasksReloadSignal, () => {
+  void loadTasks()
 })
 </script>
 
 <template>
-  <section class="runner-cockpit">
-    <div class="cockpit-step">
-      <span class="step-no">1</span>
-      <span class="step-title">接收</span>
-      <el-button
-        size="small"
-        type="success"
-        :icon="Download"
-        :loading="importingSalary"
-        @click="importSalaryPackage"
-        >导入工资包</el-button
-      >
-      <el-button
-        size="small"
-        type="success"
-        plain
-        :icon="Download"
-        :loading="importingReimbursement"
-        @click="importReimbursementPackage"
-        >导入报账包</el-button
-      >
+  <section class="runner-page">
+    <header class="runner-head">
+      <strong>内网执行台</strong>
+      <span class="runner-sub">接收 → 选任务/批次 → 推送/导出（推送时自动切到"一体化系统"页执行）</span>
+      <span class="runner-spacer" />
       <el-button size="small" :icon="Refresh" :loading="loadingTasks" @click="loadTasks">刷新</el-button>
+    </header>
+
+    <!-- 第1步 接收 -->
+    <div class="runner-card">
+      <div class="runner-card-title"><span class="step-no">1</span>接收交换包</div>
+      <div class="runner-row">
+        <el-tag type="success" effect="plain">自动接收已开启：发现摆渡盘新包会自动取回入库</el-tag>
+        <span class="runner-gap" />
+        <el-button size="small" :icon="Download" :loading="importingSalary" @click="importSalaryPackage"
+          >手动导入工资包</el-button
+        >
+        <el-button
+          size="small"
+          :icon="Download"
+          :loading="importingReimbursement"
+          @click="importReimbursementPackage"
+          >手动导入报账包</el-button
+        >
+      </div>
     </div>
 
-    <div class="cockpit-step">
-      <span class="step-no">2</span>
-      <span class="step-title">工资任务</span>
-      <el-select
-        v-model="currentSalaryTaskId"
-        size="small"
-        class="cockpit-select"
-        placeholder="选择已导入的工资任务"
-        no-data-text="暂无工资任务，请先导入工资包"
-      >
-        <el-option
-          v-for="task in salaryTasks"
-          :key="task.id"
-          :value="task.id"
-          :label="historyPushLabel(task)"
-        />
-      </el-select>
+    <!-- 第2步 工资任务 -->
+    <div class="runner-card">
+      <div class="runner-card-title"><span class="step-no">2</span>工资任务</div>
+      <div class="runner-row">
+        <el-select
+          v-model="currentSalaryTaskId"
+          size="small"
+          class="runner-select"
+          placeholder="选择已导入的工资任务"
+          no-data-text="暂无工资任务，请先导入工资包"
+        >
+          <el-option
+            v-for="task in salaryTasks"
+            :key="task.id"
+            :value="task.id"
+            :label="historyPushLabel(task)"
+          />
+        </el-select>
+        <template v-if="currentSalaryTask">
+          <el-tag size="small" :type="pushStatusType(currentSalaryTask.salaryPushStatus)" effect="plain"
+            >工资 {{ pushStatusText(currentSalaryTask.salaryPushStatus) }}</el-tag
+          >
+          <el-tag size="small" :type="pushStatusType(currentSalaryTask.insurancePushStatus)" effect="plain"
+            >保险 {{ pushStatusText(currentSalaryTask.insurancePushStatus) }}</el-tag
+          >
+          <el-tag size="small" :type="pushStatusType(currentSalaryTask.voucherPushStatus)" effect="plain"
+            >凭证 {{ pushStatusText(currentSalaryTask.voucherPushStatus) }}</el-tag
+          >
+        </template>
+      </div>
+      <div class="runner-row">
+        <el-button
+          size="small"
+          type="primary"
+          :loading="pushingSalary"
+          :disabled="busy || !canPushAllNow"
+          @click="pushAllSalary"
+          >全部推送</el-button
+        >
+        <el-button size="small" :disabled="busy || !hasSalaryFile" @click="pushSalary(['salary'])">工资</el-button>
+        <el-button size="small" :disabled="busy || !hasInsuranceFile" @click="pushSalary(['insurance'])"
+          >保险</el-button
+        >
+        <el-button size="small" :disabled="busy || !hasVoucherFile" @click="pushSalary(['voucher'])"
+          >凭证</el-button
+        >
+        <span class="runner-gap" />
+        <el-button
+          size="small"
+          type="warning"
+          :icon="Download"
+          :loading="exporting"
+          :disabled="!currentSalaryTask || busy"
+          @click="exportSalaryBack"
+          >导出工资表并回传外网</el-button
+        >
+      </div>
     </div>
 
-    <div class="cockpit-step">
-      <span class="step-no">3</span>
-      <span class="step-title">执行工资</span>
-      <el-button
-        size="small"
-        type="primary"
-        :loading="pushingSalary"
-        :disabled="busy || !canPushAllNow"
-        @click="pushAllSalary"
-        >全部推送</el-button
-      >
-      <el-button size="small" :disabled="busy || !hasSalaryFile" @click="pushSalary(['salary'])">工资</el-button>
-      <el-button size="small" :disabled="busy || !hasInsuranceFile" @click="pushSalary(['insurance'])"
-        >保险</el-button
-      >
-      <el-button size="small" :disabled="busy || !hasVoucherFile" @click="pushSalary(['voucher'])"
-        >凭证</el-button
-      >
-    </div>
-
-    <div class="cockpit-step">
-      <span class="step-no">3</span>
-      <span class="step-title">报账任务</span>
-      <el-select
-        v-model="currentReimbursementBatchNo"
-        size="small"
-        class="cockpit-select"
-        placeholder="选择已导入的报账批次"
-        no-data-text="暂无报账任务，请先导入报账包"
-      >
-        <el-option
-          v-for="task in reimbursementTasks"
-          :key="task.batch_no"
-          :value="task.batch_no"
-          :label="`${task.batch_no}（${task.record_count} 条·${reimbursementStatusText(task.push_status)}）`"
-        />
-      </el-select>
-      <el-button
-        size="small"
-        type="primary"
-        plain
-        :loading="pushingReimbursement"
-        :disabled="!currentReimbursementTask || busy"
-        @click="pushReimbursement"
-        >推送报账</el-button
-      >
-    </div>
-
-    <div class="cockpit-step">
-      <span class="step-no">4</span>
-      <span class="step-title">导出回传</span>
-      <el-button
-        size="small"
-        type="warning"
-        :icon="Download"
-        :loading="exporting"
-        :disabled="!currentSalaryTask || busy"
-        @click="exportSalaryBack"
-        >导出工资表并回传外网</el-button
-      >
-      <span class="cockpit-hint">月结在外网完整客户端完成</span>
+    <!-- 第3步 报账批次 -->
+    <div class="runner-card">
+      <div class="runner-card-title">
+        <span class="step-no">3</span>报账批次
+        <span class="runner-sub">（一月多批，可逐批或一次推全部待推）</span>
+      </div>
+      <el-table :data="reimbursementTasks" size="small" empty-text="暂无报账批次，请先导入报账包" max-height="240">
+        <el-table-column prop="batch_no" label="批次号" min-width="120" />
+        <el-table-column prop="unit_name" label="单位" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="record_count" label="记录数" width="80" align="center" />
+        <el-table-column label="状态" width="100" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" :type="pushStatusType(row.push_status)" effect="plain">{{
+              pushStatusText(row.push_status)
+            }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90" align="center">
+          <template #default="{ row }">
+            <el-button
+              size="small"
+              type="primary"
+              link
+              :disabled="busy"
+              @click="pushReimbursementBatch(row.batch_no)"
+              >推送</el-button
+            >
+          </template>
+        </el-table-column>
+      </el-table>
+      <div class="runner-row">
+        <el-button
+          size="small"
+          type="primary"
+          plain
+          :loading="pushingReimbursement"
+          :disabled="busy || pendingReimbursementCount === 0"
+          @click="pushAllPendingReimbursement"
+          >推送全部待推批次（{{ pendingReimbursementCount }}）</el-button
+        >
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.runner-cockpit {
+.runner-page {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  padding: 8px 12px;
-  background: var(--surface, #fff);
-  border-bottom: 1px solid var(--border, #e4e7ed);
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px;
+  overflow: auto;
+  background: var(--surface, #f5f7fb);
 }
-.cockpit-step {
+.runner-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.runner-head strong {
+  font-size: 15px;
+}
+.runner-sub {
+  font-size: 12px;
+  color: var(--el-text-color-secondary, #909399);
+}
+.runner-spacer {
+  flex: 1;
+}
+.runner-card {
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #e4e7ed);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.runner-card-title {
   display: flex;
   align-items: center;
   gap: 6px;
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.runner-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.runner-gap {
+  width: 12px;
+}
+.runner-select {
+  width: 240px;
 }
 .step-no {
   display: inline-flex;
@@ -368,17 +469,5 @@ watch(pushInProgress, (current, previous) => {
   color: #fff;
   font-size: 12px;
   line-height: 1;
-}
-.step-title {
-  font-weight: 600;
-  font-size: 13px;
-  margin-right: 2px;
-}
-.cockpit-select {
-  width: 220px;
-}
-.cockpit-hint {
-  font-size: 12px;
-  color: var(--el-text-color-secondary, #909399);
 }
 </style>

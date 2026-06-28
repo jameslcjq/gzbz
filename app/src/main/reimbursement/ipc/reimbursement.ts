@@ -11,6 +11,7 @@ import { getSetting as getAppSetting } from '../services/settingsService'
 // 详见 docs/runner-executor-redesign-2026-06.md §4.5。
 import { exchangeOutboxFolder } from '../../config/paths'
 import { copyExchangeFileToPreferredMedia } from '../../services/exchange/exchangeMedia'
+import { recordExchangePackage } from '../../services/exchange/exchangePackageService'
 
 // 批次号格式：YYYYMMDD + 3位序号。生成下一个序号 = 当天已存在的最大序号 + 1。
 function nextBatchNo(dateStr: string): string {
@@ -741,9 +742,25 @@ export function setupReimbursementIpc() {
       const packagePath = path.join(exchangeOutboxFolder, `报账交换包-${unitCode || 'UNKNOWN'}-${safeBatch}.ljbzpkg`)
       fs.writeFileSync(packagePath, buffer)
       const warnings: string[] = []
+      // 静默（不弹选盘框，复用工资包已记住的摆渡盘）；报账包允许覆盖（改了重发覆盖同名旧包）。
       const mediaCopy = await copyExchangeFileToPreferredMedia(packagePath, sha, 'package', warnings, {
-        allowPrompt: true,
+        allowPrompt: false,
+        allowOverwrite: true,
         displayName: unitName ? `${unitName}工资摆渡盘` : undefined,
+      })
+      // 记录到交换表，供"自动补送摆渡盘"按 status='built' 重试（详见设计文档 §4.5）。
+      await recordExchangePackage({
+        packageId: `reimb-${batchNo}`,
+        packageSha256: sha,
+        unitCode,
+        unitName,
+        year: 0,
+        month: 0,
+        businessType: 'reimbursement-push',
+        status: mediaCopy.copied || mediaCopy.mediaPath ? 'copied-to-media' : 'built',
+        sourcePath: mediaCopy.mediaPath ?? null,
+        localPath: packagePath,
+        manifest,
       })
       markBatchReadyForPush(getDb(), batchNo, reports.importPath, reports.regenerated)
       return {
