@@ -632,6 +632,8 @@ async function markDirectPaymentPushResult(
         `报账批次 ${step.batchNo} 推送状态回写失败：${res.error || '未知错误'}`
       )
     }
+    // 内网执行端：同时回写收件表状态（外网无该行则静默无影响）。审查 F9。
+    await window.api.reimbursement.markPushInboxResult({ batchNo: step.batchNo, success }).catch(() => undefined)
   } catch (error) {
     logPush(
       currentPushRunId,

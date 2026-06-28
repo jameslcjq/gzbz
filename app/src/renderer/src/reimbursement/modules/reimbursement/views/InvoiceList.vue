@@ -798,6 +798,8 @@ function statusLabel(s: string): string {
 function amountSourceLabel(s: string): string {
   return ({
     qr: 'QR码确认',
+    structured: '结构化(PDF/OFD)',
+    // ocr_* 仅用于显示历史记录（OCR 已移除，不再产生新值，保留以读旧数据）
     ocr_local: '本地OCR',
     ocr_baidu: '百度OCR',
     ocr_cross: '双OCR交叉确认 ✓',
@@ -2459,7 +2461,7 @@ async function handleParseDuplicate(file: any, existing: any): Promise<boolean> 
   return true
 }
 
-// 用百度云 OCR 重新处理：解析 → 套用入库规则
+// 重新解析（结构化 PDF/OFD + 二维码，OCR 已移除）：解析 → 套用入库规则
 async function processFile(file: any) {
   clearParseConflictState()
 

@@ -9,8 +9,8 @@ export type ImportStatus =
   | 'PLATFORM_VERIFIED'
   | 'MANUAL_REVIEW'
 
-// OCR 已移除：金额只来自 QR（结构化票据走 PDF/OFD 直接入库），其余靠人工或平台查验。
-export type AmountSource = 'qr' | 'platform' | 'manual'
+// OCR 已移除：金额来自 QR 或结构化解析(PDF/OFD)，其余靠人工或平台查验。
+export type AmountSource = 'qr' | 'structured' | 'platform' | 'manual'
 export type AmountKind = 'with_tax' | 'without_tax'
 export type PayeeMatchStatus = 'exact' | 'fuzzy' | 'none' | 'unknown'
 export type OcrLevel = 'L1' | 'L2' | 'L3'
@@ -157,7 +157,19 @@ export function classifyInvoice(input: ClassifyInput): ClassificationResult {
   }
 
   // 收款人已识别但未匹配账号库 → 入库后待确认收款人
+  // 金额闸（审查 F1）：PENDING_PAYEE 属自动入库白名单，必须有正金额；缺金额转人工补录，绝不自动入库。
   if (!payeeOk && input.payeeName?.trim()) {
+    if (!amountAvailable) {
+      notes.push('收款人未匹配且未识别到金额，需人工补录')
+      return {
+        importStatus: 'MANUAL_REVIEW',
+        ocrLevel: 'L1',
+        amountSource: 'manual',
+        payeeMatchStatus: payee.status,
+        needPlatformVerify: false,
+        notes,
+      }
+    }
     notes.push('收款人未匹配银行账号库，入库后待确认收款人')
     return {
       importStatus: 'PENDING_PAYEE',

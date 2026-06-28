@@ -21,7 +21,7 @@ npm run dev
 ## 重要说明
 
 - 目前不采集、不导入真实工资业务数据。
-- 程序默认安装到 `D:\laojiu\gzxt`，业务数据固定保存到 `D:\laojiu\gzdata`，SQLite 数据库为 `D:\laojiu\gzdata\salary-system.sqlite`。
-- 升级或重复安装只覆盖程序文件，不覆盖 `D:\laojiu\gzdata` 数据目录。
+- 程序默认安装到 `D:\laojiu\gzbz\gongzibaozhang`，业务数据固定保存到 `D:\laojiu\gzbz\gzbzdata`（SQLite 数据库位于该数据目录下；实例2 为 `D:\laojiu\gzbz2`）。
+- 升级或重复安装只覆盖程序文件，不覆盖 `D:\laojiu\gzbz\gzbzdata` 数据目录。
 - `更新工资信息` 和工资年报的 `更新信息` 旧流程依赖已删除的“局工资表”，需要补充新取数规则后再开放。
 - 一体化系统里的“开始录制/停止录制”用于采集页面操作与自动化样本，开发版和正式安装包均在一体化工具栏显示。

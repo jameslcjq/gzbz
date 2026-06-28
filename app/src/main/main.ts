@@ -22,6 +22,8 @@ import { applyAnnualTownshipYearIncreaseIfNeeded } from './services/township-all
 import { appendMainLog, installMainProcessLogging } from './services/mainLog'
 import { runDailyAutoBackup } from './services/backup'
 import { resolvePortalHost } from '../shared/portalHost'
+import { isRunnerFlavor } from '../shared/appFlavor'
+import { moduleFeatures } from '../shared/moduleFeatures'
 import {
   startMobileSyncServer,
   stopMobileSyncServer
@@ -297,10 +299,15 @@ app.whenReady().then(async () => {
   registerMailIpc()
   initializeReimbursementModule()
 
-  startMobileSyncServer().catch((error) => {
-    appendMainLog('warn', 'mobile-sync', '手机扫码同步服务启动失败', error)
-    console.error('手机扫码同步服务启动失败', error)
-  })
+  // 手机扫码同步是报账(发票)功能，仅在完整版+报账启用时启动；内网执行端不需要、不应占端口（审查 F4）。
+  if (!isRunnerFlavor && moduleFeatures.reimbursement) {
+    startMobileSyncServer().catch((error) => {
+      appendMainLog('warn', 'mobile-sync', '手机扫码同步服务启动失败', error)
+      console.error('手机扫码同步服务启动失败', error)
+    })
+  } else {
+    appendMainLog('info', 'mobile-sync', `跳过手机扫码同步服务（flavor=${isRunnerFlavor ? 'runner' : 'full'}, 报账=${moduleFeatures.reimbursement}）`)
+  }
 
   startExcelImportWatcher().catch((error) => {
     console.error('Excel 导入监听启动失败', error)

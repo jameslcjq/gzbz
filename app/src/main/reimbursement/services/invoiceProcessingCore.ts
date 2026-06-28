@@ -26,6 +26,14 @@ import {
 
 const AUTO_SAVE_IMPORT_STATUSES: ImportStatus[] = ['AUTO_LOCAL_VERIFIED', 'PENDING_PAYEE']
 
+// 金额闸（审查 F1）：自动入库不仅看状态白名单，还必须有正金额；缺金额一律转人工，避免错账。
+function isAmountPresent(invoiceData: any): boolean {
+  return Number(invoiceData?.total_amount) > 0
+}
+function shouldAutoSave(importStatus: any, invoiceData: any): boolean {
+  return AUTO_SAVE_IMPORT_STATUSES.includes(importStatus) && isAmountPresent(invoiceData)
+}
+
 function getOcrCacheKey(filePath: string): string | null {
   try {
     const stat = fs.statSync(filePath)
@@ -135,7 +143,7 @@ function prepareCachedParsedData(parsedData: any, fileHash?: string | null): any
 }
 
 function shouldAutoSaveCached(parsedData: any): boolean {
-  return AUTO_SAVE_IMPORT_STATUSES.includes(parsedData?.import_status)
+  return shouldAutoSave(parsedData?.import_status, parsedData)
 }
 
 function cacheSourceNote(parsedData: any): string {
@@ -184,7 +192,7 @@ async function reclassifyCachedResult(filePath: string, cached: any): Promise<It
     : ''
   invoiceData.ocr_raw = buildOcrRaw(steps, mergedFields, classification)
 
-  if (AUTO_SAVE_IMPORT_STATUSES.includes(classification.importStatus)) {
+  if (shouldAutoSave(classification.importStatus, invoiceData)) {
     return await doAutoSave(filePath, invoiceData, cacheSourceNote(invoiceData))
   }
 
@@ -325,10 +333,13 @@ export async function processInvoiceFile(filePath: string): Promise<ItemResult> 
   }
 
   // OFD/PDF 结构化解析成功 → 直接入库
-  if (ofdOrPdfOk) {
+  // 金额闸（审查 F1/F2）：结构化解析仅凭 sellerName 不足以自动入库，必须有正金额；
+  // 缺金额则落到下方分类路径按规则走人工（避免金额=0 的票自动入账）。
+  if (ofdOrPdfOk && isAmountPresent(invoiceData)) {
     const payee = matchPayee(invoiceData.seller_name)
     invoiceData.ocr_level = 'L1'
-    invoiceData.amount_source = 'qr'
+    // 金额来自结构化解析(PDF/OFD)，按实际来源标注，不再硬编码 'qr'（审查 F3）。
+    invoiceData.amount_source = 'structured'
     invoiceData.payee_match_status = payee.status
     invoiceData.import_status = (payee.status === 'exact' || payee.status === 'fuzzy')
       ? 'AUTO_LOCAL_VERIFIED' : 'PENDING_PAYEE'
@@ -336,7 +347,7 @@ export async function processInvoiceFile(filePath: string): Promise<ItemResult> 
     if (payee.payeeAccount) invoiceData.payee_account = invoiceData.payee_account || payee.payeeAccount
     steps.push({ step: 'platform_verify', status: 'not_called', reason: 'OFD/PDF结构化已足够', fields: {} })
     invoiceData.ocr_raw = buildOcrRaw(steps, parsedFields, {
-      ocrLevel: 'L1', importStatus: invoiceData.import_status, amountSource: 'qr',
+      ocrLevel: 'L1', importStatus: invoiceData.import_status, amountSource: 'structured',
       payeeMatchStatus: payee.status,
     })
     return await doAutoSave(filePath, invoiceData, 'OFD/PDF解析')
@@ -382,8 +393,8 @@ export async function processInvoiceFile(filePath: string): Promise<ItemResult> 
   // 构建最终 ocr_raw (含 steps + merged + classification)
   invoiceData.ocr_raw = buildOcrRaw(steps, parsedFields, classification)
 
-  // 根据 importStatus 决定入库行为
-  if (AUTO_SAVE_IMPORT_STATUSES.includes(classification.importStatus)) {
+  // 根据 importStatus 决定入库行为（金额闸：缺金额不自动入库）
+  if (shouldAutoSave(classification.importStatus, invoiceData)) {
     const tag = classification.importStatus === 'AUTO_LOCAL_VERIFIED'
       ? `${classification.ocrLevel}自动入库`
       : `${classification.ocrLevel}入库(待确认收款人)`
