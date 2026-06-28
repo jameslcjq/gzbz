@@ -18,6 +18,7 @@ import {
   pushInProgress,
   requestSalaryExportBack,
   requestSwitchToIntegration,
+  runnerActiveQuotaSummary,
   runnerTasksReloadSignal,
   type DirectPayPushStep
 } from '../integration/insurancePushQueue'
@@ -266,6 +267,14 @@ onMounted(loadTasks)
 watch(pushInProgress, (current, previous) => {
   if (previous && !current) void loadTasks()
 })
+// 选中工资任务变化时，把其"额度匹配本地汇总"共享给门户（门户注入额度匹配脚本时读取）。
+watch(
+  currentSalaryTask,
+  (task) => {
+    runnerActiveQuotaSummary.value = task?.quotaMatchLocalSummary ?? null
+  },
+  { immediate: true }
+)
 // 后台自动接收入库后，刷新任务/批次列表
 watch(runnerTasksReloadSignal, () => {
   void loadTasks()

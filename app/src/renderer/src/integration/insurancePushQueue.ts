@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import type { InsuranceRecord } from './pushInsuranceScript'
-import type { MonthlyPayrollPushTarget } from '@shared/types'
+import type { MonthlyPayrollPushTarget, MonthlyPayrollRun } from '@shared/types'
 import type { DirectPayRawRecord } from '@shared/types/ipc'
 
 /**
@@ -120,3 +120,10 @@ export const runnerTasksReloadSignal = ref(0)
 export function bumpRunnerTasksReload(): void {
   runnerTasksReloadSignal.value++
 }
+
+/**
+ * 内网执行端：执行台当前选中工资任务的"额度匹配本地汇总"（交换包打包带来）。
+ * 由执行台在选任务时写入，门户注入额度匹配脚本时读取（内网薄库无明细表，只能用打包汇总）。
+ * 详见 docs/runner-executor-redesign-2026-06.md §4.1。
+ */
+export const runnerActiveQuotaSummary = ref<MonthlyPayrollRun['quotaMatchLocalSummary']>(null)

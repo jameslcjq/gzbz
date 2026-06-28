@@ -38,7 +38,8 @@
 > 多批次说明：报账一月多批、当天可多批——包名带批次号、收件表主键为批次号、执行台按批次列表，**不同批次互不覆盖**；同批次改了重发才覆盖（上面 allowOverwrite）。
 
 **已知后续清理（不阻塞实测）**：
-- IntegratedPortalPage 内旧 runner 函数（runnerPush/runnerArchive/runnerBuildReceipt 等）已无模板引用、成为死代码（`noUnusedLocals` 未开故不报错）；watch 仍会在推送后刷新一份废弃列表。建议后续删除。
+- ✅ 已清（2026-06-27）：IntegratedPortalPage 内旧 runner 死函数/ref/watch + 失效 import 全部删除。
+- ✅ 已修（2026-06-27）：执行台拆分后额度匹配本地汇总失联的 bug——`currentRunnerTask` 恒为 null 导致汇总取不到、回退本机空汇总。现改为执行台选任务时写入共享 `runnerActiveQuotaSummary`，门户注入额度匹配脚本时读取。
 - 报账推送完成后 `reimbursement_push_inbox.push_status` 暂未自动回写（门户 direct-pay 回写走的是 `reimbursement_batch`，内网薄库无该行）；当前状态以门户推送过程面板为准。
 - 两套门户脚本去重（§5.5）仍未做。
 - 全量覆盖护栏只实现"已月结禁覆盖"；"已改未执行"检测留待后续（§4.3）。

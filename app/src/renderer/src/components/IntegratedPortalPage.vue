@@ -41,6 +41,7 @@ import {
   pendingPushAutomation,
   pendingPushQueue,
   pushInProgress,
+  runnerActiveQuotaSummary,
   setSalaryExportBack,
   type DirectPayPushStep,
   type PushQueueAutomation,
@@ -63,27 +64,11 @@ import {
 import type {
   BudgetImportResult,
   MonthlyPayrollPushStatus,
-  MonthlyPayrollPushTarget,
-  MonthlyPayrollRun,
   SalaryQuotaMatchLocalSummary,
   UnitSettings
 } from '@shared/types'
 import { isRunnerFlavor } from '@shared/appFlavor'
 import { PORTAL_HOST } from '@shared/portalHost'
-import {
-  assemblePushSteps,
-  canPushAll,
-  confirmPushTargets,
-  enqueueIntegratedPush,
-  historyPushLabel,
-  pushTargetsForRow
-} from '../integration/integratedPushController'
-import { importExchangePackageInteractive } from '../integration/exchangePackageImport'
-import {
-  archiveRunInteractive,
-  buildReceiptInteractive,
-  canArchiveRun
-} from '../integration/monthlyRunLifecycle'
 import {
   businessPortalKeySuffix,
   buildPortalPartition,
@@ -95,123 +80,13 @@ import {
 const portalUrl = `http://${PORTAL_HOST}/portal/login`
 const showInternalTools = internalToolsEnabled
 
-// ===== 内网执行端：一体化工具栏直接推送 =====
-// 以"当前任务（已导入的报账记录）"为上下文，复用工资业务页同款组装逻辑（integratedPushController）。
-// 仅 runner 版渲染相关工具栏，完整版原有推送路径不受影响。
-const runnerTasks = ref<MonthlyPayrollRun[]>([])
-const currentRunnerTaskId = ref<number | null>(null)
-const runnerTasksLoading = ref(false)
-const runnerPushing = ref(false)
-const runnerImporting = ref(false)
-const runnerArchiving = ref(false)
-const runnerReceiptBuilding = ref(false)
+// 内网执行端的导入/选任务/推送/月结逻辑已迁至独立的 RunnerCockpit.vue（执行台页）。
+// 本页在 runner 下只作门户 webview 宿主 + 推送队列消费方 + 导出回传信号实现。
 const directPaymentSyncing = ref(false)
 // 半成品·暂时搁置（2026-06）·勿删 —— 直接支付导出（余额表/入账通知书）。
 // 入口隐藏，脚本 syncDirectPaymentExportsScript 与服务保留备用。
 // 详见 docs/runner-executor-redesign-2026-06.md §1.3 / §5.4
 const directPaymentExportEnabled = false
-
-async function runnerImportPackage(): Promise<void> {
-  runnerImporting.value = true
-  try {
-    if (await importExchangePackageInteractive()) {
-      await loadRunnerTasks()
-    }
-  } finally {
-    runnerImporting.value = false
-  }
-}
-
-async function runnerArchive(): Promise<void> {
-  const row = currentRunnerTask.value
-  if (!row) {
-    ElMessage.warning('请先选择当前任务')
-    return
-  }
-  runnerArchiving.value = true
-  try {
-    if (await archiveRunInteractive(row)) await loadRunnerTasks()
-  } finally {
-    runnerArchiving.value = false
-  }
-}
-
-async function runnerBuildReceipt(): Promise<void> {
-  const row = currentRunnerTask.value
-  if (!row) {
-    ElMessage.warning('请先选择当前任务')
-    return
-  }
-  runnerReceiptBuilding.value = true
-  try {
-    await buildReceiptInteractive(row)
-    await loadRunnerTasks()
-  } finally {
-    runnerReceiptBuilding.value = false
-  }
-}
-const currentRunnerTask = computed(
-  () => runnerTasks.value.find((task) => task.id === currentRunnerTaskId.value) ?? null
-)
-
-async function loadRunnerTasks(): Promise<void> {
-  runnerTasksLoading.value = true
-  try {
-    const runs = await window.salaryApi.listMonthlyPayrollRuns()
-    runnerTasks.value = runs.filter((run: MonthlyPayrollRun) => !run.isOutdated)
-    if (
-      currentRunnerTaskId.value === null ||
-      !runnerTasks.value.some((task) => task.id === currentRunnerTaskId.value)
-    ) {
-      currentRunnerTaskId.value = runnerTasks.value[0]?.id ?? null
-    }
-  } catch (error) {
-    ElMessage.error('加载任务列表失败：' + (error instanceof Error ? error.message : String(error)))
-  } finally {
-    runnerTasksLoading.value = false
-  }
-}
-
-async function runnerPush(targets: MonthlyPayrollPushTarget[]): Promise<void> {
-  const row = currentRunnerTask.value
-  if (!row) {
-    ElMessage.warning('请先选择当前任务')
-    return
-  }
-  if (!targets.length) {
-    ElMessage.warning('该任务没有可推送的文件')
-    return
-  }
-  if (pushInProgress.value || pendingPushQueue.value.length > 0) {
-    ElMessage.warning('正在推送中，请等待当前推送完成后再试')
-    return
-  }
-  if (!(await confirmPushTargets(row, targets))) return
-  runnerPushing.value = true
-  try {
-    const label = historyPushLabel(row)
-    const { steps, stepHints } = await assemblePushSteps(row, targets, label)
-    enqueueIntegratedPush(
-      steps,
-      stepHints,
-      targets.length > 1 ? '全部推送' : '推送',
-      targets.length > 1
-        ? { mode: 'full-auto', label, runId: row.id, month: row.month }
-        : undefined
-    )
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    setTimeout(() => {
-      runnerPushing.value = false
-    }, 800)
-  }
-}
-
-function runnerPushAll(): void {
-  const row = currentRunnerTask.value
-  void runnerPush(row ? pushTargetsForRow(row) : [])
-}
 
 onMounted(() => {
   // 内网执行端：注册"导出工资表并回传"实现，供 RunnerCockpit 通过信号触发（导出需在本页 webview 内执行）。
@@ -220,11 +95,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (isRunnerFlavor) setSalaryExportBack(null)
-})
-
-// 推送结束后刷新任务推送状态标签
-watch(pushInProgress, (current, previous) => {
-  if (previous && !current && isRunnerFlavor) void loadRunnerTasks()
 })
 
 type SalaryExportFile = {
@@ -1950,9 +1820,9 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
     traffic002Total: 0,
     message: '尚未读取本地工资汇总'
   }
-  // 内网执行端：明细表不在本机，改用当前任务交换包里打包带来的本地工资汇总。
-  // 须先在工具栏选好当前任务；页面导航会自然重注入，切任务后再进额度匹配页即可刷新。
-  const runnerBundledSummary = isRunnerFlavor ? currentRunnerTask.value?.quotaMatchLocalSummary : null
+  // 内网执行端：明细表不在本机，改用执行台当前选中任务交换包里打包带来的本地工资汇总。
+  // 在"执行台"选好工资任务即写入共享 runnerActiveQuotaSummary；页面导航会自然重注入刷新。
+  const runnerBundledSummary = isRunnerFlavor ? runnerActiveQuotaSummary.value : null
   if (runnerBundledSummary) {
     localSummary = runnerBundledSummary
   } else {
