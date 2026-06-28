@@ -1,0 +1,174 @@
+# 架构说明
+
+本文按当前代码整理，用于快速判断模块边界、数据入口和改动落点。
+
+## 总体结构
+
+```text
+E:\工资报账
+  app/
+    src/main/                 Electron 主进程、数据库、IPC、业务服务
+    src/preload/              contextBridge API
+    src/renderer/src/         Vue 渲染端
+    src/shared/               主进程和渲染端共享类型、路径、规则
+    installer/                NSIS 和 electron-builder 配置
+    tests/unit/               Vitest 单元测试
+  docs/                       维护文档
+  tests/fixtures/             脱敏回归样例
+```
+
+## 运行时入口
+
+- `app/src/main/main.ts`：创建窗口、初始化路径、注册工资 IPC、授权 IPC、邮件 IPC、报账模块、导入监控和自动备份。
+- `app/src/preload/preload.ts`：暴露 `window.salaryApi` 和 `window.api`。
+- `app/src/renderer/src/App.vue`：顶层页面、模块切换、授权态、工资和报账模块承载。
+- `app/src/renderer/src/appModules.ts`：模块列表和内网执行端隐藏规则。
+
+## 实例路径
+
+实例识别在 `app/src/shared/payrollInstance.ts`。路径是固定业务路径，不从环境变量覆盖：
+
+| 实例 | 程序目录 | 数据目录 | 导入目录 |
+| --- | --- | --- | --- |
+| 主实例 | `D:\laojiu\gzbz\gongzibaozhang` | `D:\laojiu\gzbz\gzbzdata` | `D:\laojiu\gzbz\数据导入` |
+| 实例2 | `D:\laojiu\gzbz2` | `D:\laojiu\gzbz2\gzbzdata` | `D:\laojiu\gzbz2\数据导入2` |
+
+主进程路径导出在 `app/src/main/config/paths.ts`，包括：
+
+- `dataRoot`
+- `desktopInstallRoot`
+- `businessImportRoot`
+- `importFolder`
+- `importSucceededFolder`
+- `importFailedFolder`
+- `outputRoot`
+- `tempRoot`
+- `exchangeRoot`
+
+文件读取类 IPC 使用 `assertInsideBusinessRoots` 限制在业务根目录内。
+
+## 数据库
+
+统一工资数据库：
+
+- 文件：`salary-system.sqlite`
+- 位置：当前实例 `dataRoot`
+- 入口：`app/src/main/db/connection.ts`
+
+启动时会：
+
+1. 打开 SQLite 并启用 WAL。
+2. 执行 `readRetainedSchemaSql()`。
+3. 同步 `docs/data/worksheets-retained.json` 中的工作表字段。
+4. 初始化系统表、基础对照种子、人员状态、索引等。
+
+注意：`docs/data/worksheets-retained.json` 是运行时元数据。缺少它会导致 `readWorksheetMetadata()` 抛出 `未找到 worksheets-retained.json`，应用初始化和打包资源收集都会受影响。
+
+报账模块使用同一个数据根，并有自己的迁移：
+
+- 入口：`app/src/main/reimbursement/register.ts`
+- 迁移目录：`app/src/main/reimbursement/db/migrations/`
+- 种子：`app/src/main/reimbursement/db/seed.ts`
+
+## IPC 分层
+
+工资业务 IPC：
+
+- 注册：`app/src/main/ipc/appApi.ts`
+- 渲染端 API：`window.salaryApi`
+- 覆盖工作表、导入监控、月度工资、一体化、备份、统计、人事等。
+
+报账业务 IPC：
+
+- 注册：`app/src/main/reimbursement/register.ts`
+- 前缀：`reimbursement:`
+- 渲染端 API：`window.api`
+- 注册时包装 `ipcMain.handle`，统一做安全策略和审计日志。
+
+IPC 安全入口：
+
+- `app/src/main/ipc/ipcSecurity.ts`
+- `app/src/main/ipc/ipcGuard.ts`
+- `app/src/main/core/security/`
+
+## 核心业务流
+
+### 导入监控
+
+入口：`app/src/main/services/excelImportWatcher.ts`
+
+流程：
+
+1. 监控当前实例固定导入目录。
+2. 忽略 `已导入` 和 `导入失败`。
+3. 对报账发票登记工作簿让位给报账模块。
+4. 对月度工资专项源文件让位给月度工资模块。
+5. 对直接导入工资明细调用 `inferWorksheet` 后入库。
+6. 成功移动到 `已导入`，失败移动到 `导入失败`。
+
+### 工资工作表入库
+
+入口：
+
+- `app/src/main/services/worksheetInference.ts`
+- `app/src/main/services/excelImport.ts`
+
+`worksheetInference` 负责判断目标工作表和拆分规则。`excelImport` 负责实际写入、导入批次和日志。
+
+### 月度工资报账
+
+入口：
+
+- 渲染端：`app/src/renderer/src/components/MonthlyPayrollPage.vue`
+- 主服务：`app/src/main/services/monthly-payroll/monthlyPayroll.ts`
+- 历史记录：`monthlyPayrollRuns.ts`
+- 源文件版本：`monthlyPayrollSources.ts`
+- 期间校验：`monthlyPayrollPeriodChecks.ts`
+
+长期数据源模式：
+
+- `salary-workbook`：工资表 Excel 兼容模式，默认模式。
+- `integrated`：本地 `在职工资`、`退休工资`、`其他工资` 为权威来源。
+
+### 报账业务
+
+入口：
+
+- 主进程：`app/src/main/reimbursement/`
+- 渲染端：`app/src/renderer/src/reimbursement/`
+- 工作区组件：`app/src/renderer/src/components/ReimbursementWorkspace.vue`
+
+主要能力包括发票登记、发票识别、报账批次、打印、银行账号、科目、移动端扫码暂存、一体化直接支付同步和交换包。
+
+### 一体化门户
+
+入口：
+
+- 渲染端页面：`app/src/renderer/src/components/IntegratedPortalPage.vue`
+- 注入脚本：`app/src/renderer/src/integration/`
+- 主进程辅助：`app/src/main/automation/`
+
+门户使用 Electron `webview`。录制、推送、凭证、工资计划、额度匹配等自动化逻辑主要在注入脚本里。
+
+## 备份
+
+工资全量备份入口：`app/src/main/services/backup.ts`
+
+- 扩展名：`.ljgzbackup`
+- 格式：ZIP 容器
+- 压缩：`STORE`，即无压缩打包
+- 包含：业务数据库、发票图片/附件、工资数据、数据导入、交换包
+- 排除：授权、备份库、网页登录缓存、临时文件、调试日志
+
+报账模块还有历史全局备份服务：`app/src/main/reimbursement/services/globalBackupService.ts`。维护当前设置页优先看 `backup.ts` 和 `SettingsDialog.vue`。
+
+## 构建变体
+
+构建期配置在 `app/vite.config.mts` 和 `app/package.json`。
+
+- 完整主实例：`npm.cmd run dist`
+- 完整实例2：`npm.cmd run dist:copy2`
+- 内网执行端：`npm.cmd run dist:runner`
+- 内网执行端实例2：`npm.cmd run dist:runner:copy2`
+
+`APP_FLAVOR=runner` 会让渲染端隐藏数据/报表管理类入口，只保留执行台相关能力。

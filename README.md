@@ -1,34 +1,62 @@
-# 工资系统
+# 老九工资报账系统
 
-这是一个工资业务桌面应用项目，主体应用在 `app/` 目录中，使用 Electron、Vue 3、TypeScript 和 Element Plus 开发。
+`E:\工资报账` 是工资业务和报账业务合并后的独立桌面应用仓库。应用主体在 `app/`，使用 Electron、Vue 3、TypeScript、Element Plus、SQLite 和若干本地自动化脚本构建。
+
+本仓库是独立合并工作区。除非明确切回源项目，后续维护应只改 `E:\工资报账`，不要回写 `E:\工资系统\gongzi` 或 `E:\账务辅助`。
 
 ## 目录
 
-- `app/`：桌面端应用源码和前端工程
-- `docs/`：接口、表结构、工作流和字段说明文档
-- `UI/`：早期界面原型和辅助脚本
+- `app/`：Electron 桌面应用、主进程、渲染端、预加载、打包配置和测试。
+- `docs/`：当前维护文档，记录架构、业务规则、导入识别、开发验证和发布流程。
+- `tests/fixtures/`：脱敏回归样例，主要用于人工回归和未来自动测试。
+- `.agents/`、`.codex/`：代理工作上下文。
+- `AGENTS.md`：高优先级项目规则，尤其是工资导入、数据源模式、实例路径和验证要求。
+
+## 固定业务路径
+
+实例1：
+
+- 数据根目录：`D:\laojiu\gzbz\gzbzdata`
+- 程序目录：`D:\laojiu\gzbz\gongzibaozhang`
+- 数据导入目录：`D:\laojiu\gzbz\数据导入`
+
+实例2：
+
+- 数据根目录：`D:\laojiu\gzbz2\gzbzdata`
+- 程序目录：`D:\laojiu\gzbz2`
+- 数据导入目录：`D:\laojiu\gzbz2\数据导入2`
+
+导入监控目录固定为当前实例的数据导入目录。处理后的导入文件进入该目录下的 `已导入` 或 `导入失败`。
 
 ## 本地开发
 
-```bash
-cd app
-npm install
-npm run dev
+```powershell
+cd E:\工资报账\app
+npm.cmd install
+npm.cmd run dev
 ```
 
-## 构建
+常用验证：
 
-```bash
-cd app
-npm run build
+```powershell
+cd E:\工资报账\app
+npm.cmd run typecheck
+npm.cmd run test
+npm.cmd run build
 ```
 
-## 维护
+`npm.cmd run build` 会先构建 `tools/laojiu-automation-helper` 的 .NET 单文件助手，再执行类型检查、Vite 构建和报账 worker import 修补。
 
-长期维护、打包发布、功能说明、代码注释和脱敏回归数据要求见 `docs/maintenance-guide.md`。
+## 文档索引
 
-当前功能说明见 `docs/feature-guide.md`，脱敏回归样例见 `tests/fixtures/`。
+- [维护文档总览](docs/README.md)
+- [应用开发说明](app/README.md)
+- [架构说明](docs/architecture.md)
+- [业务规则](docs/business-rules.md)
+- [导入识别规则](docs/import-classification.md)
+- [开发与验证](docs/development.md)
+- [发布与安装包](docs/release.md)
 
-## 上传前注意
+## 敏感数据
 
-仓库已配置 `.gitignore`，会排除依赖、构建产物、日志、本地数据库、工资归档和 Excel 等业务数据文件。上传 GitHub 前请确认不要提交真实人员、工资、社保、个税等敏感数据。
+不要提交真实人员、工资、社保、个税、发票、银行账号、授权文件、数据库、日志或导出包。需要回归样例时，使用脱敏 JSON 或虚构 Excel 样本，并放到 `tests/fixtures/` 或明确的临时目录。
