@@ -575,10 +575,10 @@
           <el-input v-model="form.summary" />
         </el-form-item>
         <el-form-item label="备注">
-          <el-input v-model="form.notes" type="textarea" :rows="2" placeholder="人工备注、银行账号核对提醒等" />
+          <el-input v-model="form.notes" type="textarea" :rows="2" />
         </el-form-item>
         <el-form-item label="发票内容">
-          <el-input v-model="form.remark" type="textarea" :rows="2" placeholder="OCR识别到的发票明细行" />
+          <el-input v-model="form.remark" type="textarea" :rows="2" />
         </el-form-item>
         <el-form-item v-if="form.ocr_raw" label="OCR原始字段">
           <el-input v-model="form.ocr_raw" type="textarea" :rows="8" readonly style="font-family: monospace; font-size: 12px;" />
@@ -716,7 +716,8 @@
       </div>
       <template #footer>
         <el-button @click="handleCancel">取消</el-button>
-        <el-button type="primary" @click="handleSave">保存</el-button>
+        <el-button type="primary" @click="handleSave()">保存</el-button>
+        <el-button v-if="!editingId" type="success" @click="handleSave(true)">保存并新增</el-button>
       </template>
     </el-dialog>
   </div>
@@ -1488,6 +1489,8 @@ const form = reactive<Invoice>(emptyForm())
 const subjectList = ref<any[]>([])
 const formShowMoreSubjects = ref(false)
 const lastFormReimbursementSubject = ref('')
+// 连续新增时记住上一次保存的记账科目，作为下一张的默认值（手工新增/保存并新增都沿用）。
+const lastSavedReimbursementSubject = ref('')
 const formSubjectOptions = computed(() =>
   subjectOptionsForSelection(form.reimbursement_subject || '', formShowMoreSubjects.value)
 )
@@ -1841,8 +1844,10 @@ function showAddDialog() {
   pendingSourcePath.value = null
   editingId.value = null
   Object.assign(form, emptyForm())
+  // 记账科目默认沿用上一次保存的科目（连续录入同类发票时少选一步）。
+  form.reimbursement_subject = lastSavedReimbursementSubject.value || ''
   formShowMoreSubjects.value = false
-  lastFormReimbursementSubject.value = ''
+  lastFormReimbursementSubject.value = form.reimbursement_subject || ''
   dialogVisible.value = true
 }
 
@@ -1863,7 +1868,7 @@ function handleCancel() {
   dialogVisible.value = false
 }
 
-async function handleSave() {
+async function handleSave(addAnother = false) {
   const data = { ...form }
   data.payee_type = data.payee_type === 'advance' ? 'advance' : 'vendor'
   if (data.payee_type === 'advance') {
@@ -1973,6 +1978,23 @@ async function handleSave() {
       await window.api.crud.update('invoice', targetId, { notes: cleanNotes })
     }
     await loadBankAccountMap()
+  }
+
+  // 记住本次记账科目，供"保存并新增"的下一张和下次新增默认沿用。
+  lastSavedReimbursementSubject.value = data.reimbursement_subject || ''
+
+  if (addAnother) {
+    // 保存并新增：不关闭弹窗，重置为新空表单（保留记账科目），连续录入下一张。
+    pendingSourcePath.value = null
+    clearParseConflictState()
+    imageRotation.value = 0
+    editingId.value = null
+    Object.assign(form, emptyForm())
+    form.reimbursement_subject = lastSavedReimbursementSubject.value
+    lastFormReimbursementSubject.value = form.reimbursement_subject || ''
+    formShowMoreSubjects.value = false
+    fetchData()
+    return
   }
 
   dialogVisible.value = false
