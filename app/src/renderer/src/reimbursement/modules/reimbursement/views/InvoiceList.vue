@@ -726,26 +726,17 @@
       <div class="mobile-account-dialog">
         <el-form :model="mobileAccountForm" label-width="76px" class="mobile-account-form">
           <el-row :gutter="12">
-            <el-col :span="7">
+            <el-col :span="8">
               <el-form-item label="手机号">
                 <el-input v-model="mobileAccountForm.username" maxlength="11" />
               </el-form-item>
             </el-col>
-            <el-col :span="7">
+            <el-col :span="8">
               <el-form-item label="姓名">
                 <el-input v-model="mobileAccountForm.displayName" />
               </el-form-item>
             </el-col>
-            <el-col :span="5">
-              <el-form-item label="角色">
-                <el-select v-model="mobileAccountForm.role">
-                  <el-option label="普通人员" value="staff" />
-                  <el-option label="单位管理员" value="manager" />
-                  <el-option label="负责人" value="owner" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="5">
+            <el-col :span="8">
               <el-form-item label="密码">
                 <el-input v-model="mobileAccountForm.password" type="password" show-password placeholder="默认123456" />
               </el-form-item>
@@ -768,11 +759,6 @@
         >
           <el-table-column prop="username" label="手机号" width="130" />
           <el-table-column prop="display_name" label="姓名" min-width="150" show-overflow-tooltip />
-          <el-table-column label="角色" width="110">
-            <template #default="{ row }">
-              {{ mobileAccountRoleLabel(row.role) }}
-            </template>
-          </el-table-column>
           <el-table-column label="状态" width="100">
             <template #default="{ row }">
               <el-tag size="small" :type="isMobileAccountActive(row) ? 'success' : 'info'">
@@ -831,13 +817,11 @@ const mobileSyncLoading = ref(false)
 const mobileImportingId = ref('')
 const mobileUploadingId = ref('')
 
-type MobileAccountRole = 'owner' | 'manager' | 'staff'
 type MobileAccount = {
   id: string
   username: string
   display_name?: string
   account_status?: string
-  role?: MobileAccountRole
   binding_status?: string
   capture_count?: number
 }
@@ -851,7 +835,6 @@ const mobileAccountForm = reactive({
   username: '',
   displayName: '',
   password: '',
-  role: 'staff' as MobileAccountRole,
 })
 const dialogVisible = ref(false)
 const editingId = ref<number | null>(null)
@@ -1819,12 +1802,6 @@ function enrichMobileItems(items: any[]) {
   })
 }
 
-function mobileAccountRoleLabel(role?: string) {
-  if (role === 'owner') return '负责人'
-  if (role === 'manager') return '单位管理员'
-  return '普通人员'
-}
-
 function isMobileAccountActive(row: MobileAccount) {
   return row.account_status === 'active' && row.binding_status === 'active'
 }
@@ -1834,7 +1811,6 @@ function resetMobileAccountForm() {
   mobileAccountForm.username = ''
   mobileAccountForm.displayName = ''
   mobileAccountForm.password = ''
-  mobileAccountForm.role = 'staff'
 }
 
 async function loadMobileAccounts() {
@@ -1862,7 +1838,6 @@ function editMobileAccount(row: MobileAccount) {
   mobileAccountForm.username = row.username || ''
   mobileAccountForm.displayName = row.display_name || ''
   mobileAccountForm.password = ''
-  mobileAccountForm.role = row.role || 'staff'
 }
 
 async function saveMobileAccount() {
@@ -1882,7 +1857,6 @@ async function saveMobileAccount() {
       username,
       displayName: mobileAccountForm.displayName.trim(),
       password: mobileAccountForm.password,
-      role: mobileAccountForm.role,
     })
     if (!res.success) {
       ElMessage.error('保存扫码账号失败: ' + res.error)

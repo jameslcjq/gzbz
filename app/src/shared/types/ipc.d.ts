@@ -87,14 +87,11 @@ export interface MobileSyncServerStatus {
   error?: string;
 }
 
-export type MobileSyncAccountRole = 'owner' | 'manager' | 'staff';
-
 export interface MobileSyncAccount {
   id: string;
   username: string;
   display_name?: string;
   account_status?: string;
-  role?: MobileSyncAccountRole;
   binding_status?: string;
   capture_count?: number;
   updated_at?: string;
@@ -105,7 +102,6 @@ export interface MobileSyncAccountInput {
   username: string;
   displayName?: string;
   password?: string;
-  role?: MobileSyncAccountRole;
 }
 
 export interface UnitIdentity {

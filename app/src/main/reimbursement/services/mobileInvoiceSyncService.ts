@@ -8,6 +8,7 @@ import { getSetting } from './settingsService'
 const DEFAULT_SERVER_URL = 'https://jyj.yunbg.vip'
 const DEFAULT_DESKTOP_TOKEN = 'dev-desktop-token'
 const DEFAULT_TENANT_ID = 'unt_demo'
+const LOCAL_SERVER_HOSTS = new Set(['127.0.0.1', 'localhost', '::1'])
 
 type MobileSyncConfig = {
   serverUrl: string
@@ -25,14 +26,11 @@ type ImportOptions = {
   payeeAccount?: string
 }
 
-export type MobileAccountRole = 'owner' | 'manager' | 'staff'
-
 export type MobileAccountInput = {
   id?: string
   username: string
   displayName?: string
   password?: string
-  role?: MobileAccountRole
 }
 
 type DownloadedAttachment = {
@@ -48,6 +46,15 @@ function cleanBaseUrl(value: string): string {
   return String(value || '').trim().replace(/\/+$/, '')
 }
 
+function isLocalServerUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    return LOCAL_SERVER_HOSTS.has(parsed.hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
 function getConfig(): MobileSyncConfig {
   return {
     serverUrl: cleanBaseUrl(getSetting('mobile.sync.serverUrl') || process.env.FPGL_SYNC_SERVER_URL || DEFAULT_SERVER_URL),
@@ -56,6 +63,13 @@ function getConfig(): MobileSyncConfig {
     tenantName: getSetting('unit_name') || getSetting('mobile.sync.tenantName') || '',
     tenantCode: getSetting('unit_code') || getSetting('mobile.sync.tenantCode') || '',
   }
+}
+
+function getAccountConfig(): MobileSyncConfig {
+  const config = getConfig()
+  const configured = cleanBaseUrl(getSetting('mobile.sync.accountServerUrl') || process.env.FPGL_ACCOUNT_SERVER_URL || '')
+  const serverUrl = configured || (isLocalServerUrl(config.serverUrl) ? DEFAULT_SERVER_URL : config.serverUrl)
+  return { ...config, serverUrl: cleanBaseUrl(serverUrl || DEFAULT_SERVER_URL) }
 }
 
 function mobileSyncHeaders(config: MobileSyncConfig, json = false): Record<string, string> {
@@ -349,12 +363,12 @@ function normalizeMobileAccountInput(payload: MobileAccountInput) {
     username: text(source.username),
     display_name: text(source.displayName),
     password: text(source.password),
-    role: source.role || 'staff',
+    role: 'staff',
   }
 }
 
 export async function listMobileAccounts() {
-  const config = getConfig()
+  const config = getAccountConfig()
   if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
   const url = new URL('/api/fpgl/desktop/mobile-accounts', config.serverUrl)
   const res = await fetch(url, {
@@ -365,7 +379,7 @@ export async function listMobileAccounts() {
 }
 
 export async function saveMobileAccount(payload: MobileAccountInput) {
-  const config = getConfig()
+  const config = getAccountConfig()
   if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
   const url = new URL('/api/fpgl/desktop/mobile-accounts', config.serverUrl)
   const res = await fetch(url, {
@@ -380,7 +394,7 @@ export async function saveMobileAccount(payload: MobileAccountInput) {
 export async function resetMobileAccountPassword(accountId: string, password: string) {
   const safeId = text(accountId)
   if (!safeId) throw new Error('缺少扫码账号ID')
-  const config = getConfig()
+  const config = getAccountConfig()
   if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
   const url = new URL(`/api/fpgl/desktop/mobile-accounts/${encodeURIComponent(safeId)}/reset-password`, config.serverUrl)
   const res = await fetch(url, {
@@ -395,7 +409,7 @@ export async function resetMobileAccountPassword(accountId: string, password: st
 export async function disableMobileAccount(accountId: string) {
   const safeId = text(accountId)
   if (!safeId) throw new Error('缺少扫码账号ID')
-  const config = getConfig()
+  const config = getAccountConfig()
   if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
   const url = new URL(`/api/fpgl/desktop/mobile-accounts/${encodeURIComponent(safeId)}/disable`, config.serverUrl)
   const res = await fetch(url, {
