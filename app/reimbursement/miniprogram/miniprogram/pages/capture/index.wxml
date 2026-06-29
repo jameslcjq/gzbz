@@ -25,6 +25,22 @@
 
       <view class="quick-fields">
         <view class="field">
+          <text class="label">记账科目</text>
+          <picker
+            class="picker"
+            mode="selector"
+            range="{{subjectNames}}"
+            value="{{subjectIndex}}"
+            disabled="{{!subjectNames.length}}"
+            bindchange="onSubjectChange"
+          >
+            <view class="picker-value {{accountSubject ? '' : 'placeholder'}}">
+              {{accountSubject || (subjectNames.length ? '点击选择记账科目（可留空）' : '暂无可选科目')}}
+            </view>
+          </picker>
+          <text wx:if="{{accountSubject}}" class="picker-clear" bindtap="clearSubject">清除</text>
+        </view>
+        <view class="field">
           <text class="label">代付款</text>
           <input class="input" value="{{reimburserName}}" bindinput="onReimburserInput" placeholder="可留空；填写后按个人代付入库" />
         </view>

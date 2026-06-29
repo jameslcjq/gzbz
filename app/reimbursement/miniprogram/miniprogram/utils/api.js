@@ -84,6 +84,16 @@ function getInvoiceCapture(id, params) {
   })
 }
 
+function listAccountSubjects(params) {
+  const query = Object.keys(params || {})
+    .filter((key) => params[key] !== undefined && params[key] !== '')
+    .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(params[key])}`)
+    .join('&')
+  return request({
+    url: `/api/fpgl/mp/account-subjects${query ? `?${query}` : ''}`
+  })
+}
+
 function uploadCaptureAttachment(captureId, filePath, formData) {
   const state = getAppState()
   return new Promise((resolve, reject) => {
@@ -140,6 +150,7 @@ module.exports = {
   uploadInvoiceCapture,
   listInvoiceCaptures,
   getInvoiceCapture,
+  listAccountSubjects,
   uploadCaptureAttachment,
   changePassword
 }

@@ -5,6 +5,7 @@ import { getDb, runInTransaction } from '../db/client'
 import { integrationService } from '../services/balanceService'
 import { assertUnderAnyRoot, getImportReadableRoots } from '../security/paths'
 import { excelCellToValue } from '../../services/excelIo'
+import { schedulePushAccountSubjects } from '../services/mobileInvoiceSyncService'
 
 const IMPORT_TABLE_COLUMNS: Record<string, Set<string>> = {
   payment_voucher: new Set([
@@ -222,6 +223,9 @@ export function setupImportIpc() {
           }
         }
       })
+
+      // 导入记账科目后即时同步到云端，供手机扫码端选择。
+      if (tableName === 'account_subject' && insertedCount > 0) schedulePushAccountSubjects()
 
       return { success: true, insertedCount }
     } catch (error: any) {

@@ -7,6 +7,12 @@ import {
 } from '../security/crudPolicy'
 import { repos } from '../repositories'
 import { paymentService } from '../services/paymentService'
+import { schedulePushAccountSubjects } from '../services/mobileInvoiceSyncService'
+
+// 记账科目变动后即时同步到云端，供手机扫码端选择。
+function pushSubjectsIfNeeded(repoName: string): void {
+  if (repoName === 'accountSubject') schedulePushAccountSubjects()
+}
 
 function writeCrudAudit(
   operation: CrudOperation,
@@ -57,6 +63,7 @@ export function setupCrudIpc() {
         id = repo.insert(data)
       }
       writeCrudAudit('insert', normalizedRepoName, true, { repoName: normalizedRepoName, id })
+      pushSubjectsIfNeeded(normalizedRepoName)
       return { success: true, data: id }
     } catch (error: any) {
       writeCrudAudit('insert', normalizedRepoName, false, { repoName: normalizedRepoName, error: error.message })
@@ -75,6 +82,7 @@ export function setupCrudIpc() {
         repo.update(id, data)
       }
       writeCrudAudit('update', normalizedRepoName, true, { repoName: normalizedRepoName, id })
+      pushSubjectsIfNeeded(normalizedRepoName)
       return { success: true }
     } catch (error: any) {
       writeCrudAudit('update', normalizedRepoName, false, { repoName: normalizedRepoName, id, error: error.message })
@@ -88,6 +96,7 @@ export function setupCrudIpc() {
       const repo = getRepo(normalizedRepoName, 'delete')
       repo.delete(id)
       writeCrudAudit('delete', normalizedRepoName, true, { repoName: normalizedRepoName, id })
+      pushSubjectsIfNeeded(normalizedRepoName)
       return { success: true }
     } catch (error: any) {
       writeCrudAudit('delete', normalizedRepoName, false, { repoName: normalizedRepoName, id, error: error.message })

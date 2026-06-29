@@ -1,5 +1,5 @@
 const { parseInvoiceQrText } = require('../../utils/invoiceQr')
-const { uploadInvoiceCapture } = require('../../utils/api')
+const { uploadInvoiceCapture, listAccountSubjects } = require('../../utils/api')
 const { randomId } = require('../../utils/id')
 
 const emptyForm = {
@@ -24,6 +24,10 @@ Page({
     form: { ...emptyForm },
     remark: '',
     reimburserName: '',
+    subjects: [],
+    subjectNames: [],
+    subjectIndex: -1,
+    accountSubject: '',
     editorOpen: false,
     submitting: false
   },
@@ -34,6 +38,42 @@ Page({
     this.setData({
       unitName: unit && unit.name ? unit.name : '未选择单位'
     })
+    this.loadSubjects()
+  },
+
+  loadSubjects() {
+    const app = getApp()
+    const unit = app.globalData.currentUnit
+    if (!unit || !unit.id) {
+      this.setData({ subjects: [], subjectNames: [] })
+      return
+    }
+    this._subjectsTenantId = unit.id
+    listAccountSubjects({ tenant_id: unit.id })
+      .then((res) => {
+        const subjects = (res && Array.isArray(res.subjects)) ? res.subjects : []
+        const subjectNames = subjects.map((item) => item.name)
+        const index = subjectNames.indexOf(this.data.accountSubject)
+        this.setData({
+          subjects,
+          subjectNames,
+          subjectIndex: index
+        })
+      })
+      .catch(() => {
+        // 科目拉取失败不阻断扫码，仅清空可选项。
+        this.setData({ subjects: [], subjectNames: [], subjectIndex: -1 })
+      })
+  },
+
+  onSubjectChange(event) {
+    const index = Number(event.detail.value)
+    const name = this.data.subjectNames[index] || ''
+    this.setData({ subjectIndex: index, accountSubject: name })
+  },
+
+  clearSubject() {
+    this.setData({ subjectIndex: -1, accountSubject: '' })
   },
 
   scanInvoice() {
@@ -79,6 +119,8 @@ Page({
       form: { ...emptyForm },
       remark: '',
       reimburserName: '',
+      subjectIndex: -1,
+      accountSubject: '',
       editorOpen: false
     })
   },
@@ -108,6 +150,7 @@ Page({
       qr_raw: this.data.qrRaw,
       fields: this.data.form,
       reimburser_name: this.data.reimburserName,
+      account_subject: this.data.accountSubject,
       remark: this.data.remark
     })
       .then((res) => {

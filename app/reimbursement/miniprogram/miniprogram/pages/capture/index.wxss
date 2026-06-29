@@ -58,6 +58,35 @@
   margin-top: 24rpx;
 }
 
+.picker {
+  width: 100%;
+}
+
+.picker-value {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 84rpx;
+  padding: 18rpx 22rpx;
+  border: 1rpx solid #cfddda;
+  border-radius: 10rpx;
+  background: #ffffff;
+  font-size: 28rpx;
+  color: #172b2a;
+  display: flex;
+  align-items: center;
+}
+
+.picker-value.placeholder {
+  color: #9bb0ad;
+}
+
+.picker-clear {
+  display: inline-block;
+  margin-top: 10rpx;
+  color: #2f7d72;
+  font-size: 22rpx;
+}
+
 .editor {
   margin-top: 8rpx;
 }

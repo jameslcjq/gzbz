@@ -266,6 +266,77 @@ function upsertBankAccount(payeeName: string, bank?: string, account?: string) {
   `).run(payeeName, bank || '', account || '')
 }
 
+function defaultSubjectSummary(subjectName: string): string {
+  const name = text(subjectName)
+  return name ? `支付${name}` : ''
+}
+
+function localAccountSubjects(): any[] {
+  return getDb().prepare(`
+    SELECT name, dept_eco_class, default_summary, sort_order, is_common
+    FROM account_subject
+    ORDER BY is_common DESC, sort_order ASC, name ASC
+  `).all() as any[]
+}
+
+// 按手机端选择的科目名匹配本地 account_subject，带出部门经济分类编码与默认摘要。
+// 名称对不上本地科目时仍保留用户选择的名称，避免丢失录入意图。
+function resolveAccountSubject(subjectName: string): {
+  reimbursement_subject: string
+  dept_eco_class: string
+  summary: string
+} | null {
+  const name = text(subjectName)
+  if (!name) return null
+  const row = getDb()
+    .prepare('SELECT name, dept_eco_class, default_summary FROM account_subject WHERE name = ? LIMIT 1')
+    .get(name) as any
+  if (row) {
+    return {
+      reimbursement_subject: text(row.name),
+      dept_eco_class: text(row.dept_eco_class),
+      summary: text(row.default_summary) || defaultSubjectSummary(row.name),
+    }
+  }
+  return { reimbursement_subject: name, dept_eco_class: '', summary: defaultSubjectSummary(name) }
+}
+
+let subjectPushTimer: NodeJS.Timeout | null = null
+
+// 科目增删改/导入后即时把最新科目推送到云端（防抖合并连续操作，失败静默）。
+// 这样手机扫码端不必等到下一次"同步扫码发票"就能看到最新科目。
+export function schedulePushAccountSubjects(delayMs = 1500): void {
+  if (subjectPushTimer) clearTimeout(subjectPushTimer)
+  subjectPushTimer = setTimeout(() => {
+    subjectPushTimer = null
+    void pushAccountSubjects().catch(() => {
+      // 科目推送失败不影响本地操作，下次同步扫码发票时会再次推送。
+    })
+  }, delayMs)
+  // 不阻塞进程退出。
+  if (typeof subjectPushTimer.unref === 'function') subjectPushTimer.unref()
+}
+
+export async function pushAccountSubjects(): Promise<{ pushed: number }> {
+  const config = getCaptureConfig()
+  if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
+  const subjects = localAccountSubjects().map((row) => ({
+    name: text(row.name),
+    dept_eco_class: text(row.dept_eco_class),
+    default_summary: text(row.default_summary),
+    sort_order: num(row.sort_order) ?? null,
+    is_common: Number(row.is_common || 0) ? 1 : 0,
+  })).filter((row) => row.name)
+  const url = new URL('/api/fpgl/desktop/account-subjects', config.serverUrl)
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: mobileSyncHeaders(config, true),
+    body: JSON.stringify({ subjects }),
+  })
+  const body = await readJsonResponse(res, '同步记账科目失败')
+  return { pushed: Number(body.count ?? subjects.length) }
+}
+
 function findExistingInvoiceId(capture: any): number | null {
   const invoiceNo = text(capture.invoice_no)
   if (!invoiceNo) return null
@@ -330,12 +401,12 @@ function upsertMobileCapture(item: any) {
       id, tenant_id, status, qr_raw, invoice_type, invoice_code, invoice_no, issue_date,
       check_code, total_amount, amount_without_tax, tax_amount, seller_name, seller_tax_no,
       buyer_name, buyer_tax_no, remark, verify_status, verify_provider, verify_message,
-      verify_result_json, raw_json, attachments_json, reimburser_name, version, sync_state, synced_at, created_at, updated_at
+      verify_result_json, raw_json, attachments_json, reimburser_name, account_subject, version, sync_state, synced_at, created_at, updated_at
     ) VALUES (
       @id, @tenant_id, @status, @qr_raw, @invoice_type, @invoice_code, @invoice_no, @issue_date,
       @check_code, @total_amount, @amount_without_tax, @tax_amount, @seller_name, @seller_tax_no,
       @buyer_name, @buyer_tax_no, @remark, @verify_status, @verify_provider, @verify_message,
-      @verify_result_json, @raw_json, @attachments_json, @reimburser_name, @version, @sync_state, @synced_at, @created_at, @updated_at
+      @verify_result_json, @raw_json, @attachments_json, @reimburser_name, @account_subject, @version, @sync_state, @synced_at, @created_at, @updated_at
     )
     ON CONFLICT(id) DO UPDATE SET
       status = excluded.status,
@@ -360,6 +431,7 @@ function upsertMobileCapture(item: any) {
       raw_json = excluded.raw_json,
       attachments_json = excluded.attachments_json,
       reimburser_name = excluded.reimburser_name,
+      account_subject = excluded.account_subject,
       version = excluded.version,
       sync_state = CASE
         WHEN mobile_invoice_captures.sync_state IN ('imported', 'ignored', 'ack_failed')
@@ -393,6 +465,7 @@ function upsertMobileCapture(item: any) {
     raw_json: JSON.stringify(item),
     attachments_json: JSON.stringify(Array.isArray(item.attachments) ? item.attachments : []),
     reimburser_name: text(item.reimburser_name || item.advance_payee_name || item.paid_by),
+    account_subject: text(item.account_subject || item.accountSubject),
     version: Number(item.version || 1),
     sync_state: nextSyncState,
     synced_at: now,
@@ -480,6 +553,12 @@ export async function disableMobileAccount(accountId: string) {
 
 export async function pullMobileCaptures() {
   const config = getCaptureConfig()
+  // 顺带把本地记账科目推送到云端，保证手机扫码时科目选择器可用且与电脑端一致。
+  try {
+    await pushAccountSubjects()
+  } catch {
+    // 科目推送失败不影响拉取扫码记录。
+  }
   const items = await fetchMobileCaptureItems(config)
   if (!items.length && shouldPullLegacyTenant(config)) {
     const existingIds = new Set(items.map((item) => text(item?.id)))
@@ -655,6 +734,7 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
   if (payeeName && (!payeeBank || !payeeAccount)) {
     notes.push(`[银行账号缺失] 收款人"${payeeName}"缺少开户行或账号。`)
   }
+  const subject = resolveAccountSubject(text(capture.account_subject))
   const savedAttachments = downloadedAttachments.filter((item) => item.localPath)
   const failedAttachments = downloadedAttachments.filter((item) => item.error)
   if (savedAttachments.length > 1) {
@@ -678,6 +758,9 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
     buyer_tax_no: text(capture.buyer_tax_no),
     invoice_type: text(capture.invoice_type, '普通发票'),
     status: '待报销',
+    reimbursement_subject: subject?.reimbursement_subject || '',
+    dept_eco_class: subject?.dept_eco_class || '',
+    summary: subject?.summary || '',
     remark: itemListToRemark(verifyResult, text(capture.remark)),
     file_path: savedAttachments[0]?.localPath || '',
     payee_type: payeeType,

@@ -393,6 +393,21 @@ function migrate(db) {
       UNIQUE(tenant_id, client_request_id)
     );
 
+    CREATE TABLE IF NOT EXISTS account_subjects (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      dept_eco_class TEXT,
+      default_summary TEXT,
+      sort_order INTEGER,
+      is_common INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      UNIQUE(tenant_id, name)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_account_subjects_tenant
+      ON account_subjects(tenant_id, is_common DESC, sort_order, name);
+
     CREATE TABLE IF NOT EXISTS invoice_attachments (
       id TEXT PRIMARY KEY,
       tenant_id TEXT NOT NULL,
@@ -433,6 +448,7 @@ function migrate(db) {
   ensureColumn(db, 'invoice_captures', 'verify_raw', 'TEXT')
   ensureColumn(db, 'invoice_captures', 'verified_at', 'TEXT')
   ensureColumn(db, 'invoice_captures', 'reimburser_name', 'TEXT')
+  ensureColumn(db, 'invoice_captures', 'account_subject', 'TEXT')
 }
 
 function ensureColumn(db, tableName, columnName, columnSql) {
@@ -672,6 +688,7 @@ function captureView(row) {
     buyer_name: row.buyer_name,
     buyer_tax_no: row.buyer_tax_no,
     reimburser_name: row.reimburser_name,
+    account_subject: row.account_subject,
     remark: row.remark,
     desktop_invoice_id: row.desktop_invoice_id,
     desktop_result: row.desktop_result ? JSON.parse(row.desktop_result) : null,
@@ -1040,12 +1057,12 @@ async function handleCreateCapture(req, res, ctx, user) {
     INSERT INTO invoice_captures (
       id, tenant_id, created_by, source, status, qr_raw, invoice_type, invoice_code, invoice_no,
       issue_date, check_code, total_amount, amount_without_tax, tax_amount, seller_name,
-      seller_tax_no, buyer_name, buyer_tax_no, reimburser_name, remark, client_request_id, duplicate_reason,
+      seller_tax_no, buyer_name, buyer_tax_no, reimburser_name, account_subject, remark, client_request_id, duplicate_reason,
       version, created_at, updated_at
     ) VALUES (
       @id, @tenant_id, @created_by, 'mini_program', 'pending', @qr_raw, @invoice_type,
       @invoice_code, @invoice_no, @issue_date, @check_code, @total_amount, @amount_without_tax,
-      @tax_amount, @seller_name, @seller_tax_no, @buyer_name, @buyer_tax_no, @reimburser_name, @remark,
+      @tax_amount, @seller_name, @seller_tax_no, @buyer_name, @buyer_tax_no, @reimburser_name, @account_subject, @remark,
       @client_request_id, @duplicate_reason, 1, @created_at, @updated_at
     )
   `).run({
@@ -1055,6 +1072,7 @@ async function handleCreateCapture(req, res, ctx, user) {
     qr_raw: qrRaw,
     ...fields,
     reimburser_name: stringOrNull(body.reimburser_name || body.advance_payee_name || body.paid_by, 120),
+    account_subject: stringOrNull(body.account_subject || body.accountSubject, 120),
     remark: stringOrNull(body.remark, 500),
     client_request_id: clientRequestId,
     duplicate_reason: duplicateReason,
@@ -1296,6 +1314,76 @@ async function handleDesktopAck(req, res, ctx, desktop, id) {
   jsonResponse(res, 200, captureView(next))
 }
 
+function accountSubjectView(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    dept_eco_class: row.dept_eco_class,
+    default_summary: row.default_summary,
+    sort_order: row.sort_order,
+    is_common: Number(row.is_common || 0)
+  }
+}
+
+function listAccountSubjects(db, tenantId) {
+  return db.prepare(`
+    SELECT * FROM account_subjects
+    WHERE tenant_id = ?
+    ORDER BY is_common DESC, sort_order ASC, name ASC
+  `).all(tenantId).map(accountSubjectView)
+}
+
+async function handleDesktopPushAccountSubjects(req, res, ctx, desktop) {
+  const body = await readJson(req)
+  const tenantId = desktop.tenant_id
+  const subjects = Array.isArray(body.subjects) ? body.subjects : []
+  const now = nowIso()
+  const insert = ctx.db.prepare(`
+    INSERT INTO account_subjects (id, tenant_id, name, dept_eco_class, default_summary, sort_order, is_common, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(tenant_id, name) DO UPDATE SET
+      dept_eco_class = excluded.dept_eco_class,
+      default_summary = excluded.default_summary,
+      sort_order = excluded.sort_order,
+      is_common = excluded.is_common,
+      updated_at = excluded.updated_at
+  `)
+  const seen = new Set()
+  // 全量覆盖：先清掉该单位旧科目，再写入本次推送。node:sqlite 没有 better-sqlite3 的
+  // db.transaction()，这里用 BEGIN/COMMIT 手动控制事务。
+  ctx.db.exec('BEGIN')
+  try {
+    ctx.db.prepare('DELETE FROM account_subjects WHERE tenant_id = ?').run(tenantId)
+    for (const subject of subjects) {
+      const name = stringOrNull(subject && subject.name, 120)
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      insert.run(
+        randomId('subj'),
+        tenantId,
+        name,
+        stringOrNull(subject.dept_eco_class || subject.deptEcoClass, 120),
+        stringOrNull(subject.default_summary || subject.defaultSummary, 200),
+        numberOrNull(subject.sort_order ?? subject.sortOrder),
+        subject.is_common || subject.isCommon ? 1 : 0,
+        now
+      )
+    }
+    ctx.db.exec('COMMIT')
+  } catch (error) {
+    ctx.db.exec('ROLLBACK')
+    throw error
+  }
+  jsonResponse(res, 200, { count: seen.size, subjects: listAccountSubjects(ctx.db, tenantId) })
+}
+
+function handleMpListAccountSubjects(req, res, ctx, url, user) {
+  const tenantId = stringOrNull(url.searchParams.get('tenant_id'), 80)
+  if (!tenantId) throw new HttpError(400, 'Missing tenant_id')
+  if (!getMembership(ctx.db, tenantId, user.sub)) throw new HttpError(403, 'No access to tenant')
+  jsonResponse(res, 200, { subjects: listAccountSubjects(ctx.db, tenantId) })
+}
+
 function createApp(options = {}) {
   const dbPath = options.dbPath || process.env.INVOICE_SYNC_DB || path.join(__dirname, 'data', 'invoice-sync.db')
   const db = options.db || openDb(dbPath)
@@ -1343,6 +1431,18 @@ function createApp(options = {}) {
       if (req.method === 'POST' && (url.pathname === '/api/fpgl/mp/password' || url.pathname === '/api/mp/password')) {
         const user = requireMiniProgramUser(req, ctx)
         await handleChangePassword(req, res, ctx, user)
+        return
+      }
+
+      if (req.method === 'GET' && (url.pathname === '/api/fpgl/mp/account-subjects' || url.pathname === '/api/mp/account-subjects')) {
+        const user = requireMiniProgramUser(req, ctx)
+        handleMpListAccountSubjects(req, res, ctx, url, user)
+        return
+      }
+
+      if (req.method === 'POST' && (url.pathname === '/api/fpgl/desktop/account-subjects' || url.pathname === '/api/desktop/account-subjects')) {
+        const desktop = requireDesktopClient(req, ctx)
+        await handleDesktopPushAccountSubjects(req, res, ctx, desktop)
         return
       }
 
