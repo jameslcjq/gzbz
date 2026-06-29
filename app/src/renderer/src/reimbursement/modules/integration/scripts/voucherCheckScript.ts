@@ -1352,9 +1352,20 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
 
     const expectedFunctionCode = normalizeCode(OPTIONS.functionCode)
     const retiredFunctionCode = normalizeCode(OPTIONS.retiredFunctionCode || '2210202') || '2210202'
+    function isRetiredRentDetail(detail) {
+      const text = compactText([
+        detail.summary,
+        detail.assistantSummary,
+        detail.budgetProjectName
+      ].join(' '))
+      return text.indexOf('退休房补') >= 0 ||
+        text.indexOf('退休提租补贴') >= 0 ||
+        text.indexOf('退休人员提租补贴') >= 0 ||
+        (text.indexOf('退休') >= 0 && (text.indexOf('房补') >= 0 || text.indexOf('提租') >= 0))
+    }
     details.forEach(function (detail) {
       if (!detail.expFuncCode) return
-      var isRetiredRentProject = compactText(detail.budgetProjectName).indexOf('退休提租补贴') >= 0
+      var isRetiredRentProject = isRetiredRentDetail(detail)
       var targetFunctionCode = isRetiredRentProject ? retiredFunctionCode : expectedFunctionCode
       if (!targetFunctionCode) return
       if (detail.expFuncCode === targetFunctionCode) return
@@ -1363,7 +1374,7 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
           issues,
           'warn',
           '支出功能分类',
-          detailLabel(detail) + '预算项目为“' + detail.budgetProjectName + '”，支出功能分类为 ' +
+          detailLabel(detail) + '识别为退休房补分录，支出功能分类为 ' +
             detail.expFuncCode + (detail.expFuncName ? ' ' + detail.expFuncName : '') + '，应为 ' + targetFunctionCode + '。',
           '退休提租补贴必须使用 2210202，不按系统设置中的普通支出功能分类校验。'
         )
