@@ -1936,6 +1936,7 @@ async function syncMobileInvoices(silent = false) {
         `拉取 ${res.data?.pulled || 0} 条`,
         `入库 ${res.data?.imported || 0} 条`,
       ]
+      if (res.data?.mismatched) parts.push(`购方不一致 ${res.data.mismatched} 条`)
       if (res.data?.failed) parts.push(`失败 ${res.data.failed} 条`)
       if (res.data?.ackWarnings) parts.push(`云端回写异常 ${res.data.ackWarnings} 条`)
       ElMessage[res.data?.failed ? 'warning' : 'success'](`扫码发票同步完成，${parts.join('，')}`)

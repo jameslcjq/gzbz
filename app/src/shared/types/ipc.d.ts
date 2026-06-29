@@ -303,6 +303,7 @@ declare global {
         pull: () => Promise<IpcResponse<{
           pulled: number;
           imported: number;
+          mismatched: number;
           ackWarnings: number;
           failed: number;
           failures: any[];

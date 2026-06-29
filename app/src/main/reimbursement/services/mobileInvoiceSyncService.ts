@@ -130,7 +130,7 @@ function belongsToCurrentTenant(item: any, config: MobileSyncConfig): boolean {
 async function fetchMobileCaptureItems(config: MobileSyncConfig): Promise<any[]> {
   if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
   const url = new URL('/api/fpgl/desktop/invoice-captures/pull', config.serverUrl)
-  url.searchParams.set('status', 'pending')
+  url.searchParams.set('status', 'pending,buyer_mismatch')
   url.searchParams.set('limit', '200')
   const res = await fetch(url, {
     headers: mobileSyncHeaders(config),
@@ -296,6 +296,7 @@ function rowToPending(row: any) {
   const verifyResult = parseJson(row.verify_result_json)
   const sellerBank = splitBankAccount(findDeepValue(verifyResult, ['salerBank', 'sellerBankAccount', 'sellerBank']))
   const attachments = attachmentListFromCapture(row)
+  const buyerMismatch = row.status === 'buyer_mismatch' || row.sync_state === 'buyer_mismatch'
   return {
     ...row,
     verify_result: verifyResult,
@@ -305,13 +306,17 @@ function rowToPending(row: any) {
     display_amount: row.total_amount ?? row.amount_without_tax ?? null,
     seller_bank: sellerBank.bank,
     seller_account: sellerBank.account,
+    buyer_mismatch: buyerMismatch,
+    buyer_mismatch_message: buyerMismatch
+      ? `发票购方为“${text(row.buyer_name, '未返回购方')}”，与当前绑定单位不一致，已同步但不会自动入库。`
+      : '',
   }
 }
 
 export function listPendingMobileCaptures() {
   const rows = getDb().prepare(`
     SELECT * FROM mobile_invoice_captures
-    WHERE sync_state = 'pending'
+    WHERE sync_state IN ('pending', 'buyer_mismatch')
     ORDER BY datetime(created_at) DESC, datetime(synced_at) DESC
   `).all() as any[]
   return rows.map(rowToPending)
@@ -319,6 +324,7 @@ export function listPendingMobileCaptures() {
 
 function upsertMobileCapture(item: any) {
   const now = new Date().toISOString()
+  const nextSyncState = item.status === 'buyer_mismatch' ? 'buyer_mismatch' : 'pending'
   getDb().prepare(`
     INSERT INTO mobile_invoice_captures (
       id, tenant_id, status, qr_raw, invoice_type, invoice_code, invoice_no, issue_date,
@@ -329,7 +335,7 @@ function upsertMobileCapture(item: any) {
       @id, @tenant_id, @status, @qr_raw, @invoice_type, @invoice_code, @invoice_no, @issue_date,
       @check_code, @total_amount, @amount_without_tax, @tax_amount, @seller_name, @seller_tax_no,
       @buyer_name, @buyer_tax_no, @remark, @verify_status, @verify_provider, @verify_message,
-      @verify_result_json, @raw_json, @attachments_json, @reimburser_name, @version, 'pending', @synced_at, @created_at, @updated_at
+      @verify_result_json, @raw_json, @attachments_json, @reimburser_name, @version, @sync_state, @synced_at, @created_at, @updated_at
     )
     ON CONFLICT(id) DO UPDATE SET
       status = excluded.status,
@@ -358,7 +364,7 @@ function upsertMobileCapture(item: any) {
       sync_state = CASE
         WHEN mobile_invoice_captures.sync_state IN ('imported', 'ignored', 'ack_failed')
           THEN mobile_invoice_captures.sync_state
-        ELSE 'pending'
+        ELSE excluded.sync_state
       END,
       synced_at = excluded.synced_at,
       updated_at = excluded.updated_at
@@ -388,6 +394,7 @@ function upsertMobileCapture(item: any) {
     attachments_json: JSON.stringify(Array.isArray(item.attachments) ? item.attachments : []),
     reimburser_name: text(item.reimburser_name || item.advance_payee_name || item.paid_by),
     version: Number(item.version || 1),
+    sync_state: nextSyncState,
     synced_at: now,
     created_at: item.created_at || now,
     updated_at: item.updated_at || now,
@@ -474,7 +481,7 @@ export async function disableMobileAccount(accountId: string) {
 export async function pullMobileCaptures() {
   const config = getCaptureConfig()
   const items = await fetchMobileCaptureItems(config)
-  if (shouldPullLegacyTenant(config)) {
+  if (!items.length && shouldPullLegacyTenant(config)) {
     const existingIds = new Set(items.map((item) => text(item?.id)))
     const legacyItems = (await fetchMobileCaptureItems({ ...config, tenantId: DEFAULT_TENANT_ID }))
       .filter((item) => belongsToCurrentTenant(item, config))
@@ -493,6 +500,7 @@ export async function pullMobileCaptures() {
   return {
     pulled: items.length,
     imported: imported.imported,
+    mismatched: items.filter((item) => item?.status === 'buyer_mismatch').length,
     ackWarnings: imported.ackWarnings,
     failed: imported.failed.length,
     failures: imported.failed,
@@ -696,6 +704,9 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
 }
 
 async function importMobileCaptureRow(capture: any, options: ImportOptions): Promise<ImportResult> {
+  if (capture.status === 'buyer_mismatch' || capture.sync_state === 'buyer_mismatch') {
+    throw new Error('发票购方单位与当前绑定单位不一致，不能自动入库')
+  }
   const existingInvoiceId = findExistingInvoiceId(capture)
   if (existingInvoiceId) {
     markMobileCaptureImported(capture.id, existingInvoiceId)
@@ -740,6 +751,7 @@ async function autoImportPendingMobileCaptures() {
   const captures = getDb().prepare(`
     SELECT * FROM mobile_invoice_captures
     WHERE sync_state = 'pending'
+      AND COALESCE(status, '') != 'buyer_mismatch'
     ORDER BY datetime(created_at) ASC, datetime(synced_at) ASC
   `).all() as any[]
   const failed: AutoImportFailure[] = []
@@ -770,7 +782,8 @@ async function autoImportPendingMobileCaptures() {
 
 export async function importMobileCapture(options: ImportOptions) {
   const capture = getDb().prepare(`
-    SELECT * FROM mobile_invoice_captures WHERE id = ? AND sync_state = 'pending'
+    SELECT * FROM mobile_invoice_captures
+    WHERE id = ? AND sync_state = 'pending' AND COALESCE(status, '') != 'buyer_mismatch'
   `).get(options.captureId) as any
   if (!capture) throw new Error('待入库记录不存在或已处理')
 

@@ -101,6 +101,7 @@ Page({
     uploadText: '',
     statusText: {
       pending: '待电脑端入库',
+      buyer_mismatch: '购方不一致，电脑端不自动入库',
       pulled: '电脑端处理中',
       imported: '已导入电脑端',
       duplicate: '重复',

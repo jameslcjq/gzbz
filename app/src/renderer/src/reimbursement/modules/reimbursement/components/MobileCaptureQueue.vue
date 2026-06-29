@@ -4,6 +4,7 @@
     <div class="pending-mobile-main">
       <div class="pending-mobile-title">
         <span>{{ item.seller_name || '未返回销方' }}</span>
+        <el-tag v-if="item.buyer_mismatch" size="small" type="danger">购方不一致</el-tag>
         <el-tag v-if="item.verify_status === 'verified'" size="small" type="success">已查验</el-tag>
         <el-tag v-else size="small" type="warning">{{ item.verify_message || item.verify_status || '待核验' }}</el-tag>
       </div>
@@ -12,13 +13,17 @@
         <span>日期：{{ item.issue_date || '-' }}</span>
         <span>价税合计：{{ item.total_amount || '-' }}</span>
         <span>不含税：{{ item.amount_without_tax || '-' }}</span>
+        <span>购方：{{ item.buyer_name || '-' }}</span>
         <span>附件：{{ item.attachment_count || 0 }} 张</span>
         <span class="pending-mobile-payee-hint">
           收款：{{ item.payeeType === 'advance' ? (item.advancePayeeName || item.reimburser_name || '待填垫付人') : (item.seller_name || '对公') }}
         </span>
       </div>
+      <div v-if="item.buyer_mismatch" class="pending-mobile-warning">
+        {{ item.buyer_mismatch_message || '发票购方单位与当前绑定单位不一致，已同步但不会自动入库。' }}
+      </div>
     </div>
-    <div class="pending-mobile-payee">
+    <div v-if="!item.buyer_mismatch" class="pending-mobile-payee">
       <el-radio-group v-model="item.payeeType" size="small" class="pending-mobile-payee-type" @change="$emit('payee-change', item)">
         <el-radio-button value="vendor">对公</el-radio-button>
         <el-radio-button value="advance">垫付</el-radio-button>
@@ -44,7 +49,15 @@
       <el-input v-model="item.payeeAccount" size="small" placeholder="账号" class="pending-mobile-input pending-mobile-account" />
     </div>
     <div class="pending-mobile-actions">
-      <el-button size="small" type="primary" :loading="importingId === item.id" @click="$emit('import', item)">写入发票登记</el-button>
+      <el-button
+        size="small"
+        type="primary"
+        :disabled="item.buyer_mismatch"
+        :loading="importingId === item.id"
+        @click="$emit('import', item)"
+      >
+        {{ item.buyer_mismatch ? '不自动入库' : '写入发票登记' }}
+      </el-button>
       <el-button size="small" type="success" link :loading="uploadingId === item.id" @click="$emit('upload-attachment', item)">
         {{ item.attachment_count ? '重传图片' : '补传图片' }}
       </el-button>
@@ -117,6 +130,12 @@ defineEmits<{
 
 .pending-mobile-payee-hint {
   color: #337ecc;
+}
+
+.pending-mobile-warning {
+  margin-top: 4px;
+  color: #c45656;
+  font-size: 12px;
 }
 
 .pending-mobile-payee-type {

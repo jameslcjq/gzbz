@@ -7,6 +7,7 @@ Page({
     items: [],
     statusText: {
       pending: '待处理',
+      buyer_mismatch: '购方不一致',
       pulled: '处理中',
       imported: '已导入',
       duplicate: '重复',
@@ -56,7 +57,7 @@ Page({
             ? `${item.verify_status === 'verified' ? '已查验' : item.verify_status === 'failed' ? '查验失败' : item.verify_status === 'error' ? '查验异常' : item.verify_status}${item.verify_message ? `，${item.verify_message}` : ''}`
             : '',
           status_label: statusText[item.status] || item.status || '未知',
-          status_class: item.status === 'error' || item.status === 'rejected' || item.verify_status === 'failed' || item.verify_status === 'error'
+          status_class: item.status === 'buyer_mismatch' || item.status === 'error' || item.status === 'rejected' || item.verify_status === 'failed' || item.verify_status === 'error'
             ? 'error'
             : ''
         }))

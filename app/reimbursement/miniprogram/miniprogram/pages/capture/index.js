@@ -116,9 +116,12 @@ Page({
         const verifyText = res.verify_status === 'verified'
           ? '查验成功'
           : res.verify_message || '已上传'
+        const statusText = res.status === 'buyer_mismatch'
+          ? '\n\n提示：发票购方与当前登录单位不一致，电脑端会同步提醒但不自动入库。'
+          : ''
         wx.showModal({
-          title: verifyText,
-          content: `销方：${seller}\n金额：${amount}`,
+          title: res.status === 'buyer_mismatch' ? '购方不一致' : verifyText,
+          content: `销方：${seller}\n购方：${res.buyer_name || '-'}\n金额：${amount}${statusText}`,
           cancelText: '继续扫码',
           confirmText: '查看记录',
           success: (modalRes) => {
