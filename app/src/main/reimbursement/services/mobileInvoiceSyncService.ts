@@ -55,21 +55,43 @@ function isLocalServerUrl(value: string): boolean {
   }
 }
 
+function tenantIdFromUnitCode(unitCode: string): string {
+  const code = String(unitCode || '').trim().replace(/[^0-9A-Za-z_-]/g, '').slice(0, 48)
+  return code ? `unt_${code}` : DEFAULT_TENANT_ID
+}
+
 function getConfig(): MobileSyncConfig {
+  const tenantCode = getSetting('unit_code') || getSetting('mobile.sync.tenantCode') || ''
+  const explicitTenantId = getSetting('mobile.sync.tenantId') || process.env.FPGL_DESKTOP_TENANT_ID || ''
   return {
     serverUrl: cleanBaseUrl(getSetting('mobile.sync.serverUrl') || process.env.FPGL_SYNC_SERVER_URL || DEFAULT_SERVER_URL),
     desktopToken: getSetting('mobile.sync.desktopToken') || process.env.FPGL_DESKTOP_SYNC_TOKEN || DEFAULT_DESKTOP_TOKEN,
-    tenantId: getSetting('mobile.sync.tenantId') || process.env.FPGL_DESKTOP_TENANT_ID || DEFAULT_TENANT_ID,
+    tenantId: explicitTenantId || tenantIdFromUnitCode(tenantCode),
     tenantName: getSetting('unit_name') || getSetting('mobile.sync.tenantName') || '',
-    tenantCode: getSetting('unit_code') || getSetting('mobile.sync.tenantCode') || '',
+    tenantCode,
   }
+}
+
+function resolveRemoteServerUrl(config: MobileSyncConfig, configured = ''): string {
+  return cleanBaseUrl(configured || (isLocalServerUrl(config.serverUrl) ? DEFAULT_SERVER_URL : config.serverUrl) || DEFAULT_SERVER_URL)
+}
+
+function getCaptureConfig(): MobileSyncConfig {
+  const config = getConfig()
+  const configured = cleanBaseUrl(
+    getSetting('mobile.sync.captureServerUrl') ||
+      process.env.FPGL_CAPTURE_SERVER_URL ||
+      getSetting('mobile.sync.accountServerUrl') ||
+      process.env.FPGL_ACCOUNT_SERVER_URL ||
+      ''
+  )
+  return { ...config, serverUrl: resolveRemoteServerUrl(config, configured) }
 }
 
 function getAccountConfig(): MobileSyncConfig {
   const config = getConfig()
   const configured = cleanBaseUrl(getSetting('mobile.sync.accountServerUrl') || process.env.FPGL_ACCOUNT_SERVER_URL || '')
-  const serverUrl = configured || (isLocalServerUrl(config.serverUrl) ? DEFAULT_SERVER_URL : config.serverUrl)
-  return { ...config, serverUrl: cleanBaseUrl(serverUrl || DEFAULT_SERVER_URL) }
+  return { ...config, serverUrl: resolveRemoteServerUrl(config, configured) }
 }
 
 function mobileSyncHeaders(config: MobileSyncConfig, json = false): Record<string, string> {
@@ -87,6 +109,34 @@ async function readJsonResponse(res: Response, fallback: string): Promise<any> {
   const body: any = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(body.message || body.error || `${fallback}：${res.status}`)
   return body
+}
+
+function sameUnitName(left: any, right: any): boolean {
+  const a = text(left).replace(/\s+/g, '')
+  const b = text(right).replace(/\s+/g, '')
+  return Boolean(a && b && a === b)
+}
+
+function shouldPullLegacyTenant(config: MobileSyncConfig): boolean {
+  if (config.tenantId === DEFAULT_TENANT_ID) return false
+  if (getSetting('mobile.sync.tenantId') || process.env.FPGL_DESKTOP_TENANT_ID) return false
+  return Boolean(config.tenantName)
+}
+
+function belongsToCurrentTenant(item: any, config: MobileSyncConfig): boolean {
+  return sameUnitName(item?.buyer_name, config.tenantName)
+}
+
+async function fetchMobileCaptureItems(config: MobileSyncConfig): Promise<any[]> {
+  if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
+  const url = new URL('/api/fpgl/desktop/invoice-captures/pull', config.serverUrl)
+  url.searchParams.set('status', 'pending')
+  url.searchParams.set('limit', '200')
+  const res = await fetch(url, {
+    headers: mobileSyncHeaders(config),
+  })
+  const body = await readJsonResponse(res, '手机同步失败')
+  return Array.isArray(body.items) ? body.items : []
 }
 
 function parseJson(text: any): any {
@@ -422,16 +472,20 @@ export async function disableMobileAccount(accountId: string) {
 }
 
 export async function pullMobileCaptures() {
-  const config = getConfig()
-  if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
-  const url = new URL('/api/fpgl/desktop/invoice-captures/pull', config.serverUrl)
-  url.searchParams.set('status', 'pending')
-  url.searchParams.set('limit', '200')
-  const res = await fetch(url, {
-    headers: mobileSyncHeaders(config),
-  })
-  const body = await readJsonResponse(res, '手机同步失败')
-  const items = Array.isArray(body.items) ? body.items : []
+  const config = getCaptureConfig()
+  const items = await fetchMobileCaptureItems(config)
+  if (shouldPullLegacyTenant(config)) {
+    const existingIds = new Set(items.map((item) => text(item?.id)))
+    const legacyItems = (await fetchMobileCaptureItems({ ...config, tenantId: DEFAULT_TENANT_ID }))
+      .filter((item) => belongsToCurrentTenant(item, config))
+    for (const item of legacyItems) {
+      const id = text(item?.id)
+      if (id && !existingIds.has(id)) {
+        items.push(item)
+        existingIds.add(id)
+      }
+    }
+  }
   runInTransaction(() => {
     for (const item of items) upsertMobileCapture(item)
   })
@@ -452,7 +506,7 @@ export async function uploadMobileCaptureAttachment(captureId: string, filePath:
   const sourcePath = path.resolve(filePath)
   if (!fs.existsSync(sourcePath)) throw new Error('附件文件不存在')
 
-  const config = getConfig()
+  const config = getCaptureConfig()
   const form = new FormData()
   const fileBuffer = fs.readFileSync(sourcePath)
   form.set('file', new Blob([fileBuffer], { type: mimeFromExt(sourcePath) }), path.basename(sourcePath))
@@ -479,7 +533,8 @@ export async function uploadMobileCaptureAttachment(captureId: string, filePath:
 async function downloadCaptureAttachments(capture: any): Promise<DownloadedAttachment[]> {
   const attachments = attachmentListFromCapture(capture)
   if (!attachments.length) return []
-  const config = getConfig()
+  const baseConfig = getCaptureConfig()
+  const config = { ...baseConfig, tenantId: text(capture?.tenant_id) || baseConfig.tenantId }
   const ym = new Date().toISOString().slice(0, 7)
   const dir = path.join(getInvoiceArchiveDir(), 'mobile', ym)
   const downloaded: DownloadedAttachment[] = []
@@ -528,7 +583,8 @@ async function downloadCaptureAttachments(capture: any): Promise<DownloadedAttac
 }
 
 async function ackRemoteImport(capture: any, invoiceId: number, options: ImportOptions) {
-  const config = getConfig()
+  const baseConfig = getCaptureConfig()
+  const config = { ...baseConfig, tenantId: text(capture?.tenant_id) || baseConfig.tenantId }
   const reimburserName = text(options.advancePayeeName) || text(capture.reimburser_name)
   const payeeType = (options.payeeType || (reimburserName ? 'advance' : 'vendor')) === 'advance' && reimburserName
     ? 'advance'
