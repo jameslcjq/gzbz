@@ -13,6 +13,8 @@ type MobileSyncConfig = {
   serverUrl: string
   desktopToken: string
   tenantId: string
+  tenantName: string
+  tenantCode: string
 }
 
 type ImportOptions = {
@@ -21,6 +23,16 @@ type ImportOptions = {
   advancePayeeName?: string
   payeeBank?: string
   payeeAccount?: string
+}
+
+export type MobileAccountRole = 'owner' | 'manager' | 'staff'
+
+export type MobileAccountInput = {
+  id?: string
+  username: string
+  displayName?: string
+  password?: string
+  role?: MobileAccountRole
 }
 
 type DownloadedAttachment = {
@@ -41,7 +53,26 @@ function getConfig(): MobileSyncConfig {
     serverUrl: cleanBaseUrl(getSetting('mobile.sync.serverUrl') || process.env.FPGL_SYNC_SERVER_URL || DEFAULT_SERVER_URL),
     desktopToken: getSetting('mobile.sync.desktopToken') || process.env.FPGL_DESKTOP_SYNC_TOKEN || DEFAULT_DESKTOP_TOKEN,
     tenantId: getSetting('mobile.sync.tenantId') || process.env.FPGL_DESKTOP_TENANT_ID || DEFAULT_TENANT_ID,
+    tenantName: getSetting('unit_name') || getSetting('mobile.sync.tenantName') || '',
+    tenantCode: getSetting('unit_code') || getSetting('mobile.sync.tenantCode') || '',
   }
+}
+
+function mobileSyncHeaders(config: MobileSyncConfig, json = false): Record<string, string> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${config.desktopToken}`,
+    'x-tenant-id': config.tenantId,
+  }
+  if (config.tenantName) headers['x-tenant-name'] = encodeURIComponent(config.tenantName)
+  if (config.tenantCode) headers['x-tenant-code'] = config.tenantCode
+  if (json) headers['content-type'] = 'application/json'
+  return headers
+}
+
+async function readJsonResponse(res: Response, fallback: string): Promise<any> {
+  const body: any = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body.message || body.error || `${fallback}：${res.status}`)
+  return body
 }
 
 function parseJson(text: any): any {
@@ -311,6 +342,71 @@ type AutoImportFailure = {
   error: string
 }
 
+function normalizeMobileAccountInput(payload: MobileAccountInput) {
+  const source = payload || {} as MobileAccountInput
+  return {
+    id: text(source.id),
+    username: text(source.username),
+    display_name: text(source.displayName),
+    password: text(source.password),
+    role: source.role || 'staff',
+  }
+}
+
+export async function listMobileAccounts() {
+  const config = getConfig()
+  if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
+  const url = new URL('/api/fpgl/desktop/mobile-accounts', config.serverUrl)
+  const res = await fetch(url, {
+    headers: mobileSyncHeaders(config),
+  })
+  const body = await readJsonResponse(res, '读取扫码账号失败')
+  return Array.isArray(body.accounts) ? body.accounts : []
+}
+
+export async function saveMobileAccount(payload: MobileAccountInput) {
+  const config = getConfig()
+  if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
+  const url = new URL('/api/fpgl/desktop/mobile-accounts', config.serverUrl)
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: mobileSyncHeaders(config, true),
+    body: JSON.stringify(normalizeMobileAccountInput(payload)),
+  })
+  const body = await readJsonResponse(res, '保存扫码账号失败')
+  return Array.isArray(body.accounts) ? body.accounts : []
+}
+
+export async function resetMobileAccountPassword(accountId: string, password: string) {
+  const safeId = text(accountId)
+  if (!safeId) throw new Error('缺少扫码账号ID')
+  const config = getConfig()
+  if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
+  const url = new URL(`/api/fpgl/desktop/mobile-accounts/${encodeURIComponent(safeId)}/reset-password`, config.serverUrl)
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: mobileSyncHeaders(config, true),
+    body: JSON.stringify({ password: text(password) }),
+  })
+  const body = await readJsonResponse(res, '重置扫码账号密码失败')
+  return Array.isArray(body.accounts) ? body.accounts : []
+}
+
+export async function disableMobileAccount(accountId: string) {
+  const safeId = text(accountId)
+  if (!safeId) throw new Error('缺少扫码账号ID')
+  const config = getConfig()
+  if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
+  const url = new URL(`/api/fpgl/desktop/mobile-accounts/${encodeURIComponent(safeId)}/disable`, config.serverUrl)
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: mobileSyncHeaders(config, true),
+    body: JSON.stringify({}),
+  })
+  const body = await readJsonResponse(res, '解绑扫码账号失败')
+  return Array.isArray(body.accounts) ? body.accounts : []
+}
+
 export async function pullMobileCaptures() {
   const config = getConfig()
   if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
@@ -318,13 +414,9 @@ export async function pullMobileCaptures() {
   url.searchParams.set('status', 'pending')
   url.searchParams.set('limit', '200')
   const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${config.desktopToken}`,
-      'x-tenant-id': config.tenantId,
-    },
+    headers: mobileSyncHeaders(config),
   })
-  const body: any = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(body.message || body.error || `手机同步失败：${res.status}`)
+  const body = await readJsonResponse(res, '手机同步失败')
   const items = Array.isArray(body.items) ? body.items : []
   runInTransaction(() => {
     for (const item of items) upsertMobileCapture(item)
@@ -353,14 +445,10 @@ export async function uploadMobileCaptureAttachment(captureId: string, filePath:
   const url = new URL(`/api/fpgl/desktop/invoice-captures/${encodeURIComponent(safeCaptureId)}/attachments`, config.serverUrl)
   const res = await fetch(url, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.desktopToken}`,
-      'x-tenant-id': config.tenantId,
-    },
+    headers: mobileSyncHeaders(config),
     body: form,
   })
-  const body: any = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(body.message || body.error || `附件上传失败：${res.status}`)
+  const body = await readJsonResponse(res, '附件上传失败')
 
   if (body.capture) {
     upsertMobileCapture(body.capture)
@@ -397,10 +485,7 @@ async function downloadCaptureAttachments(capture: any): Promise<DownloadedAttac
         config.serverUrl
       )
       const res = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${config.desktopToken}`,
-          'x-tenant-id': config.tenantId,
-        },
+        headers: mobileSyncHeaders(config),
       })
       if (!res.ok) {
         const body: any = await res.json().catch(() => ({}))
@@ -437,11 +522,7 @@ async function ackRemoteImport(capture: any, invoiceId: number, options: ImportO
   const url = new URL(`/api/fpgl/desktop/invoice-captures/${encodeURIComponent(capture.id)}/ack`, config.serverUrl)
   const res = await fetch(url, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.desktopToken}`,
-      'content-type': 'application/json',
-      'x-tenant-id': config.tenantId,
-    },
+    headers: mobileSyncHeaders(config, true),
     body: JSON.stringify({
       version: Number(capture.version || 1),
       status: 'imported',

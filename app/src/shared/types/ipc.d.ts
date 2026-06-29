@@ -87,6 +87,27 @@ export interface MobileSyncServerStatus {
   error?: string;
 }
 
+export type MobileSyncAccountRole = 'owner' | 'manager' | 'staff';
+
+export interface MobileSyncAccount {
+  id: string;
+  username: string;
+  display_name?: string;
+  account_status?: string;
+  role?: MobileSyncAccountRole;
+  binding_status?: string;
+  capture_count?: number;
+  updated_at?: string;
+}
+
+export interface MobileSyncAccountInput {
+  id?: string;
+  username: string;
+  displayName?: string;
+  password?: string;
+  role?: MobileSyncAccountRole;
+}
+
 export interface UnitIdentity {
   unitName: string;
   unitCode: string;
@@ -291,6 +312,10 @@ declare global {
           failures: any[];
           items: any[];
         }>>;
+        listAccounts: () => Promise<IpcResponse<MobileSyncAccount[]>>;
+        saveAccount: (payload: MobileSyncAccountInput) => Promise<IpcResponse<MobileSyncAccount[]>>;
+        resetAccountPassword: (payload: { accountId: string; password: string }) => Promise<IpcResponse<MobileSyncAccount[]>>;
+        disableAccount: (accountId: string) => Promise<IpcResponse<MobileSyncAccount[]>>;
         importCapture: (payload: {
           captureId: string;
           payeeType: 'vendor' | 'advance';

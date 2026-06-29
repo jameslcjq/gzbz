@@ -1327,8 +1327,8 @@ function formatSize(bytes: number): string {
           <div class="about-brand">
             <div class="about-mark">资</div>
             <div>
-              <h2>工资系统</h2>
-              <p>工资业务与数据管理工作台</p>
+              <h2>工资报账</h2>
+              <p>工资报账与数据管理工作台</p>
             </div>
           </div>
           <div class="about-meta">

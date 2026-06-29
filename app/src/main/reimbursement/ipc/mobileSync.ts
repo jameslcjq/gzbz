@@ -1,9 +1,13 @@
 import { dialog, ipcMain } from 'electron'
 import {
+  disableMobileAccount,
   ignoreMobileCapture,
   importMobileCapture,
+  listMobileAccounts,
   listPendingMobileCaptures,
   pullMobileCaptures,
+  resetMobileAccountPassword,
+  saveMobileAccount,
   uploadMobileCaptureAttachment,
 } from '../services/mobileInvoiceSyncService'
 import {
@@ -48,6 +52,38 @@ export function setupMobileSyncIpc() {
   ipcMain.handle('mobileSync:pull', async () => {
     try {
       return { success: true, data: await pullMobileCaptures() }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  ipcMain.handle('mobileSync:listAccounts', async () => {
+    try {
+      return { success: true, data: await listMobileAccounts() }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  ipcMain.handle('mobileSync:saveAccount', async (_event, payload: any) => {
+    try {
+      return { success: true, data: await saveMobileAccount(payload) }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  ipcMain.handle('mobileSync:resetAccountPassword', async (_event, payload: any) => {
+    try {
+      return { success: true, data: await resetMobileAccountPassword(payload?.accountId, payload?.password) }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  ipcMain.handle('mobileSync:disableAccount', async (_event, accountId: string) => {
+    try {
+      return { success: true, data: await disableMobileAccount(accountId) }
     } catch (error: any) {
       return { success: false, error: error.message }
     }

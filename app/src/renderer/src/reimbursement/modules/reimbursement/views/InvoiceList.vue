@@ -12,6 +12,7 @@
         <el-badge :value="mobilePendingItems.length" :hidden="mobilePendingItems.length === 0" type="danger">
           <el-button size="small" :loading="mobileSyncLoading" @click="syncMobileInvoices(false)">同步扫码发票</el-button>
         </el-badge>
+        <el-button size="small" :icon="User" @click="openMobileAccountDialog">扫码账号</el-button>
         <el-button size="small" @click="resetSearch">重置</el-button>
       </div>
     </div>
@@ -720,14 +721,84 @@
         <el-button v-if="!editingId" type="success" @click="handleSave(true)">保存并新增</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="mobileAccountDialogVisible" title="扫码账号" width="860px" destroy-on-close>
+      <div class="mobile-account-dialog">
+        <el-form :model="mobileAccountForm" label-width="76px" class="mobile-account-form">
+          <el-row :gutter="12">
+            <el-col :span="7">
+              <el-form-item label="手机号">
+                <el-input v-model="mobileAccountForm.username" maxlength="11" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="7">
+              <el-form-item label="姓名">
+                <el-input v-model="mobileAccountForm.displayName" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="5">
+              <el-form-item label="角色">
+                <el-select v-model="mobileAccountForm.role">
+                  <el-option label="普通人员" value="staff" />
+                  <el-option label="单位管理员" value="manager" />
+                  <el-option label="负责人" value="owner" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="5">
+              <el-form-item label="密码">
+                <el-input v-model="mobileAccountForm.password" type="password" show-password placeholder="默认123456" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <div class="mobile-account-actions">
+            <el-button size="small" @click="resetMobileAccountForm">清空</el-button>
+            <el-button size="small" type="primary" :loading="mobileAccountSaving" @click="saveMobileAccount">
+              {{ mobileAccountForm.id ? '保存修改' : '新增账号' }}
+            </el-button>
+          </div>
+        </el-form>
+
+        <el-table
+          v-loading="mobileAccountLoading"
+          :data="mobileAccounts"
+          border
+          height="360"
+          empty-text="暂无扫码账号"
+        >
+          <el-table-column prop="username" label="手机号" width="130" />
+          <el-table-column prop="display_name" label="姓名" min-width="150" show-overflow-tooltip />
+          <el-table-column label="角色" width="110">
+            <template #default="{ row }">
+              {{ mobileAccountRoleLabel(row.role) }}
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="isMobileAccountActive(row) ? 'success' : 'info'">
+                {{ isMobileAccountActive(row) ? '启用' : '已解绑' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="capture_count" label="扫码数" width="90" align="right" />
+          <el-table-column label="操作" width="230" fixed="right">
+            <template #default="{ row }">
+              <el-button size="small" link type="primary" @click="editMobileAccount(row)">编辑</el-button>
+              <el-button size="small" link type="warning" @click="resetMobileAccountPassword(row)">重置密码</el-button>
+              <el-button size="small" link type="danger" :disabled="!isMobileAccountActive(row)" @click="disableMobileAccount(row)">解绑</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, reactive, onMounted, onUnmounted, computed, nextTick } from 'vue'
 import type { CSSProperties } from 'vue'
-import { ElMessage } from 'element-plus'
-import { Document, Loading } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Document, Loading, User } from '@element-plus/icons-vue'
 import type { Invoice } from '../../../../shared/types/reimbursement'
 import type { PrinterSummary, PrintRequest } from '../../../../shared/types/ipc'
 import voucherTemplateBackgroundUrl from '../../../assets/reimbursement-voucher.background.jpg'
@@ -759,6 +830,29 @@ const mobilePendingItems = ref<any[]>([])
 const mobileSyncLoading = ref(false)
 const mobileImportingId = ref('')
 const mobileUploadingId = ref('')
+
+type MobileAccountRole = 'owner' | 'manager' | 'staff'
+type MobileAccount = {
+  id: string
+  username: string
+  display_name?: string
+  account_status?: string
+  role?: MobileAccountRole
+  binding_status?: string
+  capture_count?: number
+}
+
+const mobileAccountDialogVisible = ref(false)
+const mobileAccountLoading = ref(false)
+const mobileAccountSaving = ref(false)
+const mobileAccounts = ref<MobileAccount[]>([])
+const mobileAccountForm = reactive({
+  id: '',
+  username: '',
+  displayName: '',
+  password: '',
+  role: 'staff' as MobileAccountRole,
+})
 const dialogVisible = ref(false)
 const editingId = ref<number | null>(null)
 const watching = ref(false)
@@ -1723,6 +1817,127 @@ function enrichMobileItems(items: any[]) {
       payeeAccount: prev.payeeAccount || storedPayee?.account || '',
     }
   })
+}
+
+function mobileAccountRoleLabel(role?: string) {
+  if (role === 'owner') return '负责人'
+  if (role === 'manager') return '单位管理员'
+  return '普通人员'
+}
+
+function isMobileAccountActive(row: MobileAccount) {
+  return row.account_status === 'active' && row.binding_status === 'active'
+}
+
+function resetMobileAccountForm() {
+  mobileAccountForm.id = ''
+  mobileAccountForm.username = ''
+  mobileAccountForm.displayName = ''
+  mobileAccountForm.password = ''
+  mobileAccountForm.role = 'staff'
+}
+
+async function loadMobileAccounts() {
+  mobileAccountLoading.value = true
+  try {
+    const res = await window.api.mobileSync.listAccounts()
+    if (!res.success) {
+      ElMessage.error('读取扫码账号失败: ' + res.error)
+      return
+    }
+    mobileAccounts.value = (res.data || []) as MobileAccount[]
+  } finally {
+    mobileAccountLoading.value = false
+  }
+}
+
+async function openMobileAccountDialog() {
+  mobileAccountDialogVisible.value = true
+  resetMobileAccountForm()
+  await loadMobileAccounts()
+}
+
+function editMobileAccount(row: MobileAccount) {
+  mobileAccountForm.id = row.id
+  mobileAccountForm.username = row.username || ''
+  mobileAccountForm.displayName = row.display_name || ''
+  mobileAccountForm.password = ''
+  mobileAccountForm.role = row.role || 'staff'
+}
+
+async function saveMobileAccount() {
+  const username = mobileAccountForm.username.trim()
+  if (!username) {
+    ElMessage.warning('请输入手机号')
+    return
+  }
+  if (mobileAccountForm.password && mobileAccountForm.password.length < 6) {
+    ElMessage.warning('密码至少 6 位')
+    return
+  }
+  mobileAccountSaving.value = true
+  try {
+    const res = await window.api.mobileSync.saveAccount({
+      id: mobileAccountForm.id || undefined,
+      username,
+      displayName: mobileAccountForm.displayName.trim(),
+      password: mobileAccountForm.password,
+      role: mobileAccountForm.role,
+    })
+    if (!res.success) {
+      ElMessage.error('保存扫码账号失败: ' + res.error)
+      return
+    }
+    mobileAccounts.value = (res.data || []) as MobileAccount[]
+    resetMobileAccountForm()
+    ElMessage.success('扫码账号已保存')
+  } finally {
+    mobileAccountSaving.value = false
+  }
+}
+
+async function resetMobileAccountPassword(row: MobileAccount) {
+  try {
+    const result = await ElMessageBox.prompt('新密码', '重置密码', {
+      inputType: 'password',
+      inputValidator: (value) => String(value || '').length >= 6,
+      inputErrorMessage: '密码至少 6 位',
+      confirmButtonText: '重置',
+      cancelButtonText: '取消',
+    })
+    const res = await window.api.mobileSync.resetAccountPassword({
+      accountId: row.id,
+      password: String(result.value || ''),
+    })
+    if (!res.success) {
+      ElMessage.error('重置密码失败: ' + res.error)
+      return
+    }
+    mobileAccounts.value = (res.data || []) as MobileAccount[]
+    ElMessage.success('密码已重置')
+  } catch (error: any) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error?.message || String(error))
+  }
+}
+
+async function disableMobileAccount(row: MobileAccount) {
+  try {
+    await ElMessageBox.confirm(`确定解绑 ${row.username} 与本单位吗？`, '解绑扫码账号', {
+      type: 'warning',
+      confirmButtonText: '解绑',
+      cancelButtonText: '取消',
+    })
+    const res = await window.api.mobileSync.disableAccount(row.id)
+    if (!res.success) {
+      ElMessage.error('解绑失败: ' + res.error)
+      return
+    }
+    mobileAccounts.value = (res.data || []) as MobileAccount[]
+    if (mobileAccountForm.id === row.id) resetMobileAccountForm()
+    ElMessage.success('已解绑')
+  } catch (error: any) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error?.message || String(error))
+  }
 }
 
 async function loadMobilePending() {
@@ -2801,6 +3016,22 @@ onUnmounted(() => {
   display: flex;
   gap: 6px;
   align-items: center;
+}
+.mobile-account-dialog {
+  display: grid;
+  gap: 12px;
+}
+.mobile-account-form {
+  border-bottom: 1px solid #ebeef5;
+  padding-bottom: 10px;
+}
+.mobile-account-form :deep(.el-form-item) {
+  margin-bottom: 10px;
+}
+.mobile-account-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .dialog-header {
   display: flex;
