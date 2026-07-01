@@ -19,9 +19,10 @@ export function buildRecorderInstallScript(sessionId = ''): string {
     window.__exportRecorder.sessionId = sessionId
   }
 
-  // 响应体抓取上限：4000→40000，让录制能留下完整的大响应（如凭证明细 getVoucherById ~35KB），
-  // 供离线仿真页用作真实接口样本；代价是录制文件略大（开发期采集可接受）。
-  const MAX_PREVIEW = 40000
+  // 响应体抓取上限：4000→40000→2000000，让录制能留下完整的大响应
+  // （如凭证明细 getVoucherById ~35KB；经费年报 getModuleAndReportData ~580KB 的报表版式+数据），
+  // 供离线仿真/生成用作真实接口样本；代价是录制文件略大（开发期采集可接受）。
+  const MAX_PREVIEW = 2000000
   const MAX_BUF = 8000
 
   function maskText(text) {

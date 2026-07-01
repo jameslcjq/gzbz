@@ -31,6 +31,7 @@ const PerformancePayrollPage = defineAsyncComponent(() => import('./components/P
 const PivotPage = defineAsyncComponent(() => import('./components/PivotPage.vue'))
 const ReimbursementWorkspace = defineAsyncComponent(() => import('./components/ReimbursementWorkspace.vue'))
 const StatReportPage = defineAsyncComponent(() => import('./components/StatReportPage.vue'))
+const FundingAnnualReportPage = defineAsyncComponent(() => import('./components/FundingAnnualReportPage.vue'))
 import { internalToolsEnabled } from './internalToolsMode'
 import type { BudgetProjectCodeResult } from './integration/budgetProjectCodeScript'
 import {
@@ -139,6 +140,7 @@ const hasVisitedPayrollModule = ref(activeModuleKey.value === 'payroll')
 const hasVisitedIntegrationModule = ref(activeModuleKey.value === 'integration' || isRunnerFlavor)
 const hasVisitedPivotModule = ref(activeModuleKey.value === 'pivot')
 const hasVisitedReimbursementModule = ref(activeModuleKey.value === 'reimbursement')
+const hasVisitedFundingModule = ref(activeModuleKey.value === 'funding')
 // 工资表格大块（工资数据/预算/年报/乡镇/房补/人事）共用一个 WorksheetView；
 // 一体化、工资业务、统计分析这三个模块没有自己的工作表侧栏。
 const showWorksheetGroup = computed(() => !nonWorksheetModuleKeys.has(activeModuleKey.value))
@@ -351,6 +353,9 @@ watch(activeModuleKey, () => {
   }
   if (activeModuleKey.value === 'reimbursement') {
     hasVisitedReimbursementModule.value = true
+  }
+  if (activeModuleKey.value === 'funding') {
+    hasVisitedFundingModule.value = true
   }
   if (showWorksheetGroup.value) {
     hasVisitedWorksheetGroup.value = true
@@ -1822,6 +1827,11 @@ watch(isLicenseValid, (valid) => {
       <ReimbursementWorkspace
         v-if="hasVisitedReimbursementModule"
         v-show="activeModuleKey === 'reimbursement'"
+      />
+
+      <FundingAnnualReportPage
+        v-if="hasVisitedFundingModule"
+        v-show="activeModuleKey === 'funding'"
       />
 
       <template v-if="hasVisitedPayrollModule">

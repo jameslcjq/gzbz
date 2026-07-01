@@ -5,6 +5,8 @@ import { getDatabase } from './db/connection'
 import { registerAppIpc } from './ipc/appApi'
 import { registerLicenseIpc } from './ipc/licenseApi'
 import { registerMailIpc } from './ipc/mailApi'
+import { registerFundingReportIpc } from './ipc/fundingReportApi'
+import { registerTravelReimbursementIpc } from './ipc/travelReimbursementApi'
 import { initializeReimbursementModule } from './reimbursement/register'
 import { startAutoCheck } from './services/mail/mailImapService'
 import { getCachedLicenseStatus } from './services/licenseService'
@@ -297,6 +299,8 @@ app.whenReady().then(async () => {
   registerAppIpc()
   registerLicenseIpc()
   registerMailIpc()
+  registerFundingReportIpc()
+  registerTravelReimbursementIpc()
   initializeReimbursementModule()
 
   // 手机扫码同步是报账(发票)功能，仅在完整版+报账启用时启动；内网执行端不需要、不应占端口（审查 F4）。

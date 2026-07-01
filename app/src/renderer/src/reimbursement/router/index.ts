@@ -20,6 +20,7 @@ const router = createRouter({
         { path: 'invoice', component: () => import('@/modules/reimbursement/views/InvoiceList.vue') },
         { path: 'risk', redirect: '/reimbursement/invoice' },
         { path: 'archived', component: () => import('@/modules/reimbursement/views/ArchivedInvoiceList.vue') },
+        { path: 'travel', component: () => import('@/modules/reimbursement/views/TravelReimbursementList.vue') },
         { path: 'integration', component: IntegrationRoutePlaceholder },
         {
           path: 'integration-data/entry',

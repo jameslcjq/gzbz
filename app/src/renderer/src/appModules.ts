@@ -19,6 +19,7 @@ const runnerHiddenModuleKeys = new Set([
   'township',
   'housing',
   'pivot',
+  'funding',
   'hr'
 ])
 
@@ -39,6 +40,7 @@ const baseModules: ModuleGroup[] = [
     hidden: true
   },
   { key: 'pivot', label: '统计分析', tables: [] },
+  { key: 'funding', label: '经费年报', tables: [] },
   {
     key: 'hr',
     label: '人事管理',
@@ -65,7 +67,7 @@ export const modules: ModuleGroup[] = baseModules.map((module) =>
 
 export const visibleModules = modules.filter((module) => !module.hidden)
 
-export const nonWorksheetModuleKeys = new Set(['runner', 'integration', 'payroll', 'reimbursement', 'pivot'])
+export const nonWorksheetModuleKeys = new Set(['runner', 'integration', 'payroll', 'reimbursement', 'pivot', 'funding'])
 
 const worksheetDisplayNames: Record<string, string> = {
   在职工资: '在职工资',

@@ -28,6 +28,8 @@ pnpm-debug.log*
 *.db-wal
 *.sqlite-shm
 *.sqlite-wal
+travel-web/data/
+travel-web/uploads/
 
 # Local environment
 .env

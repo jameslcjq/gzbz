@@ -5,6 +5,20 @@ import {
   type PayrollInstanceSummary
 } from '../shared/payrollInstance'
 import type {
+  FundingEduInput,
+  FundingGenerateResponse,
+  FundingHistoryRow,
+  FundingReportSheet,
+  FundingSourceClassifyResult,
+  FundingSourceType
+} from '../shared/fundingReport'
+import type {
+  TravelApplication,
+  TravelApplicationListResult,
+  TravelIntegrationStatus,
+  TravelListQuery
+} from '../shared/travelReimbursement'
+import type {
   AppSummary,
   BackupSummary,
   ConsistencyAuditApplyDirection,
@@ -632,6 +646,48 @@ const salaryApi = {
     columnLabel?: string
   ): Promise<StatReportDrillResult> =>
     ipcRenderer.invoke('stat-report:drill', filters, filterDesc, columnKey, columnLabel),
+
+  // === 经费年报 ===
+  pickFundingSources: (): Promise<FundingSourceClassifyResult> =>
+    ipcRenderer.invoke('funding-report:pick-sources'),
+  generateFundingReport: (
+    filePaths: Partial<Record<FundingSourceType, string>>,
+    eduInput: FundingEduInput,
+    year?: number
+  ): Promise<FundingGenerateResponse> =>
+    ipcRenderer.invoke('funding-report:generate', filePaths, eduInput, year),
+  openFundingReportFile: (reportId: number): Promise<string> =>
+    ipcRenderer.invoke('funding-report:open-file', reportId),
+  getFundingBalanceTemplate: (): Promise<unknown | null> =>
+    ipcRenderer.invoke('funding-report:balance-template'),
+  savePortalFundingExport: (input: {
+    reports: unknown[]
+    balanceBase64?: string | null
+    year: number
+    unitName?: string
+  }): Promise<FundingSourceClassifyResult> =>
+    ipcRenderer.invoke('funding-report:save-portal-export', input),
+  scanFundingSourceDir: (): Promise<FundingSourceClassifyResult> =>
+    ipcRenderer.invoke('funding-report:scan-source-dir'),
+  listFundingReports: (year?: number): Promise<FundingHistoryRow[]> =>
+    ipcRenderer.invoke('funding-report:list', year),
+  listFundingReportYears: (): Promise<number[]> => ipcRenderer.invoke('funding-report:years'),
+  getFundingReportDetail: (
+    reportId: number
+  ): Promise<{ row: FundingHistoryRow; sheets: FundingReportSheet[] } | null> =>
+    ipcRenderer.invoke('funding-report:detail', reportId),
+  deleteFundingReport: (reportId: number): Promise<void> =>
+    ipcRenderer.invoke('funding-report:delete', reportId),
+
+  // === 报账业务 · 差旅审批集成（走授权中心中转，凭已有授权拉取）===
+  getTravelIntegrationStatus: (): Promise<TravelIntegrationStatus> =>
+    ipcRenderer.invoke('travel-reimb:status'),
+  testTravelIntegration: (): Promise<{ ok: boolean; count: number }> =>
+    ipcRenderer.invoke('travel-reimb:test'),
+  listTravelApplications: (query?: TravelListQuery): Promise<TravelApplicationListResult> =>
+    ipcRenderer.invoke('travel-reimb:list', query ?? {}),
+  markTravelReimbursed: (id: number, batchNo?: string): Promise<TravelApplication> =>
+    ipcRenderer.invoke('travel-reimb:mark-reimbursed', id, batchNo),
 
   // === 邮件附件下载 ===
   listMailAccounts: (): Promise<MailAccountView[]> =>

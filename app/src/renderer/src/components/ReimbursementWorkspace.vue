@@ -5,10 +5,12 @@ import {
   CreditCard,
   Document,
   FolderOpened,
-  Tickets
+  Tickets,
+  Van
 } from '@element-plus/icons-vue'
 import InvoiceList from '../reimbursement/modules/reimbursement/views/InvoiceList.vue'
 import ArchivedInvoiceList from '../reimbursement/modules/reimbursement/views/ArchivedInvoiceList.vue'
+import TravelReimbursementList from '../reimbursement/modules/reimbursement/views/TravelReimbursementList.vue'
 import IntegratedDirectPaymentDataPage from '../reimbursement/modules/integration/views/IntegratedDirectPaymentDataPage.vue'
 import BankAccountList from '../reimbursement/modules/reimbursement/views/BankAccountList.vue'
 import AccountSubjectList from '../reimbursement/modules/reimbursement/views/AccountSubjectList.vue'
@@ -16,6 +18,7 @@ import AccountSubjectList from '../reimbursement/modules/reimbursement/views/Acc
 type ReimbursementViewKey =
   | 'invoice'
   | 'archived'
+  | 'travel'
   | 'directPayEntry'
   | 'directPayNotice'
   | 'bank'
@@ -34,6 +37,7 @@ const router = useRouter()
 const navItems: ReimbursementNavItem[] = [
   { key: 'invoice', label: '发票登记', path: '/reimbursement/invoice', icon: Document },
   { key: 'archived', label: '已报销档案', path: '/reimbursement/archived', icon: FolderOpened },
+  { key: 'travel', label: '差旅报账', path: '/reimbursement/travel', icon: Van },
   { key: 'directPayEntry', label: '直接支付录入', path: '/reimbursement/integration-data/entry', icon: Tickets },
   { key: 'directPayNotice', label: '入账通知书', path: '/reimbursement/integration-data/notice', icon: Tickets },
   { key: 'bank', label: '银行账号', path: '/reimbursement/bank', icon: CreditCard },
@@ -44,6 +48,7 @@ const activeKey = ref<ReimbursementViewKey>('invoice')
 const visited = reactive<Record<ReimbursementViewKey, boolean>>({
   invoice: true,
   archived: false,
+  travel: false,
   directPayEntry: false,
   directPayNotice: false,
   bank: false,
@@ -89,6 +94,7 @@ function navigate(item: ReimbursementNavItem): void {
     <main class="md-content reimbursement-content">
       <InvoiceList v-if="visited.invoice" v-show="activeKey === 'invoice'" />
       <ArchivedInvoiceList v-if="visited.archived" v-show="activeKey === 'archived'" />
+      <TravelReimbursementList v-if="visited.travel" v-show="activeKey === 'travel'" />
       <IntegratedDirectPaymentDataPage
         v-if="visited.directPayEntry"
         v-show="activeKey === 'directPayEntry'"

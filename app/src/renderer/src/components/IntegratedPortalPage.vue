@@ -17,6 +17,10 @@ import {
   buildSalaryExportFeedbackScript
 } from '../integration/salaryExportScript'
 import {
+  buildFundingReportExportScript,
+  type FundingReportExportResult
+} from '../integration/fundingReportExportScript'
+import {
   buildOpenSalaryPlanInputScript,
   buildSalaryPlanInputScript
 } from '../integration/salaryPlanInputScript'
@@ -208,6 +212,7 @@ function buildPortalKeyTabs(activeSuffix: PortalKeySuffix = businessKeySuffix): 
 const tabs = ref<Tab[]>(buildPortalKeyTabs())
 const activeTabId = ref<string>(tabs.value[0].id)
 const salaryExporting = ref(false)
+const reportExporting = ref(false)
 // 预算 xls 改成被动模式：不再有 toolbar 按钮、不模拟点击、不自动跳转。
 // 用户在内网手动点系统的导出按钮 → main 进程 will-download 按文件名 "人员信息"
 // 判定为预算文件 → 落入 预算导出/ 子目录 → 立即调 budgetExcelImport 入库。
@@ -2036,6 +2041,57 @@ async function exportSalary(): Promise<void> {
   salaryExporting.value = false
 }
 
+// 经费年报「导出报表」：复用一体化登录态，一键取回 4 张当年源表（3 张财务报表走 reportData 接口 +
+// 科目余额表走账簿 creatNodeFile），落盘到经费年报专用源目录，供经费年报模块自动载入生成。
+async function exportFundingReports(): Promise<void> {
+  const wv = await ensureBusinessWebview(15000)
+  if (!wv) {
+    ElMessage.warning('0101 业务操作页面尚未就绪')
+    return
+  }
+  if (reportExporting.value) return
+  reportExporting.value = true
+  try {
+    const balanceTemplate = await window.salaryApi.getFundingBalanceTemplate()
+    if (!balanceTemplate) {
+      ElMessage.warning('未找到科目余额表请求模板，仅导出 3 张财务报表')
+    }
+    // 多账套时按系统设置的单位自动切到目标校账套
+    let unit: { unitImportCode?: string; unitFullName?: string } | undefined
+    try {
+      const u = await window.salaryApi.getUnitSettings()
+      unit = { unitImportCode: (u.unitImportCode || '').trim(), unitFullName: (u.unitFullName || '').trim() }
+    } catch {
+      unit = undefined
+    }
+    const script = buildFundingReportExportScript({
+      year: new Date().getFullYear() - 1,
+      unit,
+      balanceTemplate: balanceTemplate ?? undefined
+    })
+    const result = (await wv.executeJavaScript(script)) as FundingReportExportResult
+    if (!result || !result.ok) {
+      ElMessage.error(`导出报表失败：${result?.error || '未知错误'}`)
+      return
+    }
+    const saved = await window.salaryApi.savePortalFundingExport({
+      reports: result.reports ?? [],
+      balanceBase64: result.balanceBase64 ?? null,
+      year: result.year ?? new Date().getFullYear() - 1,
+      unitName: result.unitName
+    })
+    if (saved.ready) {
+      ElMessage.success(`已导出 ${saved.present.length} 张报表（${saved.unitName || ''}），可到「经费年报」生成`)
+    } else {
+      ElMessage.warning(`已导出 ${saved.present.length} 张，仍缺：${saved.missing.join('、')}（上年经费年报需手动导入）`)
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '导出报表执行失败')
+  } finally {
+    reportExporting.value = false
+  }
+}
+
 // 内网执行端：导出工资表并打成回传包（不在本地入库；薄库本地入库无意义）。
 // 由 cockpit 通过 setSalaryExportBack 信号触发，导出动作必须在门户 webview 内执行。
 // 详见 docs/runner-executor-redesign-2026-06.md §4.2 / §5.3。
@@ -2145,6 +2201,12 @@ void nextTick(() => {
           :loading="salaryExporting"
           @click="exportSalary"
           >导出工资</el-button
+        >
+        <el-button
+          :icon="Download"
+          :loading="reportExporting"
+          @click="exportFundingReports"
+          >导出报表</el-button
         >
         <!-- 半成品·暂时搁置（2026-06）·勿删，详见 docs/runner-executor-redesign-2026-06.md §5.4 -->
         <el-button
