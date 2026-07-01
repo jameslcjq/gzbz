@@ -14,6 +14,7 @@
     <view class="meta">票号：{{item.invoice_no || '-'}}</view>
     <view class="meta">日期：{{item.issue_date || '-'}}</view>
     <view class="meta">{{item.amount_label}}：{{item.display_amount}}</view>
+    <view wx:if="{{item.account_subject}}" class="meta">记账科目：{{item.account_subject}}</view>
     <view wx:if="{{item.reimburser_name}}" class="meta">代付款：{{item.reimburser_name}}</view>
     <view wx:if="{{item.verify_text}}" class="meta">查验：{{item.verify_text}}</view>
     <view class="record-footer">

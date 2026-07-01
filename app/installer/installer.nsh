@@ -21,6 +21,11 @@
 !macroend
 
 !macro customInstall
+  Delete "$DESKTOP\老九工资报账系统 (*).lnk"
+  Delete "$DESKTOP\老九工资报账系统-内网执行端 (*).lnk"
+  Delete "$DESKTOP\数据导入 (*).lnk"
+  Delete "$DESKTOP\工资数据.lnk"
+  Delete "$DESKTOP\工资数据 (*).lnk"
   CreateDirectory "D:\laojiu\gzbz\gzbzdata"
   CreateDirectory "D:\laojiu\gzbz\gzbzdata\工资数据"
   CreateDirectory "D:\laojiu\gzbz\gzbzdata\temp"
@@ -38,7 +43,6 @@
   CreateDirectory "D:\laojiu\gzbz\数据导入\已导入"
   CreateDirectory "D:\laojiu\gzbz\数据导入\导入失败"
   CreateShortcut "$DESKTOP\数据导入.lnk" "D:\laojiu\gzbz\数据导入"
-  CreateShortcut "$DESKTOP\工资数据.lnk" "D:\laojiu\gzbz\gzbzdata\工资数据"
 !macroend
 
 !macro customRemoveFiles

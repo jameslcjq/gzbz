@@ -16,7 +16,7 @@
         <span>购方：{{ item.buyer_name || '-' }}</span>
         <span>附件：{{ item.attachment_count || 0 }} 张</span>
         <span class="pending-mobile-payee-hint">
-          收款：{{ item.payeeType === 'advance' ? (item.advancePayeeName || item.reimburser_name || '待填垫付人') : (item.seller_name || '对公') }}
+          收款：{{ item.payeeType === 'advance' ? (item.advancePayeeName || item.reimburser_name || '待填垫付人') : (item.proxy_payee_name || item.seller_name || '对公') }}
         </span>
       </div>
       <div v-if="item.buyer_mismatch" class="pending-mobile-warning">
@@ -39,7 +39,7 @@
       />
       <el-input
         v-else
-        :model-value="item.seller_name || ''"
+        :model-value="item.proxy_payee_name || item.seller_name || ''"
         size="small"
         disabled
         placeholder="销方收款"

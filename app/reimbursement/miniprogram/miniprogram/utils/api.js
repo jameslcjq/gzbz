@@ -21,7 +21,7 @@ function request(options) {
       return
     }
 
-    wx.request({
+    const requestOptions = {
       url,
       method: options.method || 'GET',
       data: options.data || {},
@@ -38,9 +38,16 @@ function request(options) {
         reject(new Error((res.data && res.data.message) || `请求失败：${res.statusCode}`))
       },
       fail(error) {
-        reject(new Error(error.errMsg || '网络请求失败'))
+        const message = String(error.errMsg || error.message || '网络请求失败')
+        if (/timeout/i.test(message)) {
+          reject(new Error(options.timeoutMessage || '请求超时，请检查网络后重试'))
+          return
+        }
+        reject(new Error(message))
       }
-    })
+    }
+    if (options.timeout) requestOptions.timeout = options.timeout
+    wx.request(requestOptions)
   })
 }
 
@@ -90,7 +97,9 @@ function listAccountSubjects(params) {
     .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(params[key])}`)
     .join('&')
   return request({
-    url: `/api/fpgl/mp/account-subjects${query ? `?${query}` : ''}`
+    url: `/api/fpgl/mp/account-subjects${query ? `?${query}` : ''}`,
+    timeout: 8000,
+    timeoutMessage: '记账科目加载超时，请点“刷新”重试'
   })
 }
 

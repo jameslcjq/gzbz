@@ -1776,7 +1776,7 @@ function handleMobilePayeeChange(item: any) {
   const payeeType = item.payeeType === 'advance' ? 'advance' : 'vendor'
   const payeeName = payeeType === 'advance'
     ? normalizePayeeName(item.advancePayeeName || item.reimburser_name)
-    : normalizePayeeName(item.seller_name)
+    : normalizePayeeName(item.proxy_payee_name || item.seller_name)
   if (!payeeName) return
   if (payeeType === 'advance') item.advancePayeeName = payeeName
   applyBankAccountToMobileItem(item, payeeName)
@@ -1786,11 +1786,11 @@ function enrichMobileItems(items: any[]) {
   const previous = new Map(mobilePendingItems.value.map((item) => [item.id, item]))
   return (items || []).map((item) => {
     const prev = previous.get(item.id) || {}
-    const sellerName = String(item.seller_name || '').trim()
-    const knownVendor = sellerName ? bankAccountMap.value.has(sellerName) : false
+    const vendorPayeeName = String(item.proxy_payee_name || item.seller_name || '').trim()
+    const knownVendor = vendorPayeeName ? bankAccountMap.value.has(vendorPayeeName) : false
     const payeeType = prev.payeeType || (item.reimburser_name ? 'advance' : knownVendor ? 'vendor' : 'advance')
     const advancePayeeName = prev.advancePayeeName || item.reimburser_name || ''
-    const payeeLookupName = payeeType === 'advance' ? advancePayeeName : sellerName
+    const payeeLookupName = payeeType === 'advance' ? advancePayeeName : vendorPayeeName
     const storedPayee = payeeLookupName ? bankAccountMap.value.get(payeeLookupName) : null
     return {
       ...item,

@@ -141,6 +141,7 @@ Page({
       ['价税合计', item.total_amount],
       ['不含税金额', item.amount_without_tax],
       ['税额', item.tax_amount],
+      ['记账科目', item.account_subject],
       ['代付款', item.reimburser_name],
       ['备注', item.remark],
       ['查验平台', item.verify_provider],

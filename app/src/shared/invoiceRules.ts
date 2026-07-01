@@ -45,10 +45,21 @@ export interface ParserMismatch {
 
 export function splitBankAccount(combined?: string): { bank: string; account: string } {
   if (!combined) return { bank: '', account: '' }
-  const text = String(combined).trim()
+  const stripBankLabel = (value: string) => value
+    .replace(/^[\s,，;；]*(?:销方|销售方|收款方|收款人)?(?:开户银行|开户行|银行名称|开户网点)[:：]?\s*/u, '')
+    .replace(/[\s,，;；]*$/u, '')
+    .trim()
+  const text = String(combined).replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim()
+  const labeledMatch = text.match(/^(.*?)(?:银行账号|银行帐号|账号|帐号)[:：]?\s*([0-9][0-9\s-]*[0-9])\s*$/u)
+  if (labeledMatch) {
+    return {
+      bank: stripBankLabel(labeledMatch[1]),
+      account: labeledMatch[2].replace(/[\s-]+/g, ''),
+    }
+  }
   const match = text.match(/^(.+?)\s+(\d[\d\s]*\d)\s*$/)
-  if (match) return { bank: match[1].trim(), account: match[2].replace(/\s+/g, '') }
-  return { bank: text, account: '' }
+  if (match) return { bank: stripBankLabel(match[1]), account: match[2].replace(/\s+/g, '') }
+  return { bank: stripBankLabel(text), account: '' }
 }
 
 export function toInvoiceNumber(value: unknown): number | undefined {

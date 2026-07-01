@@ -4,6 +4,8 @@ import { getDb, runInTransaction } from '../db/client'
 import { repos } from '../repositories'
 import { getInvoiceArchiveDir } from '../paths'
 import { getSetting } from './settingsService'
+import { extractMobileProxyPayeeName, resolveMobileVendorPayeeName } from './mobileInvoicePayee'
+import { splitBankAccount } from '../../../shared/invoiceRules'
 
 const DEFAULT_SERVER_URL = 'https://jyj.yunbg.vip'
 const DEFAULT_DESKTOP_TOKEN = 'dev-desktop-token'
@@ -221,14 +223,6 @@ function findDeepValue(source: any, keys: string[]): any {
   return null
 }
 
-function splitBankAccount(combined?: string): { bank: string; account: string } {
-  const raw = text(combined)
-  if (!raw) return { bank: '', account: '' }
-  const match = raw.match(/^(.+?)\s+(\d[\d\s]*\d)\s*$/)
-  if (!match) return { bank: raw, account: '' }
-  return { bank: match[1].trim(), account: match[2].replace(/\s+/g, '') }
-}
-
 function itemListToRemark(verifyResult: any, fallback = ''): string {
   const items = findDeepValue(verifyResult, ['itemList'])
   if (!Array.isArray(items) || !items.length) return fallback
@@ -365,16 +359,19 @@ function markMobileCaptureImported(captureId: string, invoiceId: number) {
 
 function rowToPending(row: any) {
   const verifyResult = parseJson(row.verify_result_json)
+  const raw = parseJson(row.raw_json)
+  const proxyPayeeName = extractMobileProxyPayeeName(row, verifyResult, raw)
   const sellerBank = splitBankAccount(findDeepValue(verifyResult, ['salerBank', 'sellerBankAccount', 'sellerBank']))
   const attachments = attachmentListFromCapture(row)
   const buyerMismatch = row.status === 'buyer_mismatch' || row.sync_state === 'buyer_mismatch'
   return {
     ...row,
     verify_result: verifyResult,
-    raw: parseJson(row.raw_json),
+    raw,
     attachments,
     attachment_count: attachments.length,
     display_amount: row.total_amount ?? row.amount_without_tax ?? null,
+    proxy_payee_name: proxyPayeeName,
     seller_bank: sellerBank.bank,
     seller_account: sellerBank.account,
     buyer_mismatch: buyerMismatch,
@@ -672,6 +669,11 @@ async function downloadCaptureAttachments(capture: any): Promise<DownloadedAttac
 async function ackRemoteImport(capture: any, invoiceId: number, options: ImportOptions) {
   const baseConfig = getCaptureConfig()
   const config = { ...baseConfig, tenantId: text(capture?.tenant_id) || baseConfig.tenantId }
+  const vendorPayeeName = resolveMobileVendorPayeeName(
+    capture,
+    parseJson(capture.verify_result_json),
+    parseJson(capture.raw_json)
+  )
   const reimburserName = text(options.advancePayeeName) || text(capture.reimburser_name)
   const payeeType = (options.payeeType || (reimburserName ? 'advance' : 'vendor')) === 'advance' && reimburserName
     ? 'advance'
@@ -687,7 +689,7 @@ async function ackRemoteImport(capture: any, invoiceId: number, options: ImportO
       desktop_result: {
         imported_by: 'desktop_mobile_sync',
         payee_type: payeeType,
-        payee_name: payeeType === 'advance' ? reimburserName : capture.seller_name,
+        payee_name: payeeType === 'advance' ? reimburserName : vendorPayeeName,
       },
     }),
   })
@@ -701,6 +703,8 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
   const verifyResult = parseJson(capture.verify_result_json)
   const raw = parseJson(capture.raw_json)
   const sellerName = text(capture.seller_name)
+  const proxyPayeeName = extractMobileProxyPayeeName(capture, verifyResult, raw)
+  const vendorPayeeName = proxyPayeeName || sellerName
   const totalAmount = num(capture.total_amount)
   const amountWithoutTax = num(capture.amount_without_tax)
   const taxAmount = num(capture.tax_amount)
@@ -708,7 +712,7 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
   const advancePayeeName = text(options.advancePayeeName) || text(capture.reimburser_name)
   const requestedPayeeType = options.payeeType || (advancePayeeName ? 'advance' : 'vendor')
   const payeeType = requestedPayeeType === 'advance' && !advancePayeeName ? 'vendor' : requestedPayeeType
-  let payeeName = sellerName
+  let payeeName = vendorPayeeName
   let payeeBank = sellerBank.bank
   let payeeAccount = sellerBank.account
   let reimburserName = ''
@@ -726,9 +730,12 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
     payeeAccount = text(options.payeeAccount) || stored?.payee_account || ''
     notes.push(`[代付款] 发票销方"${sellerName || '未知'}"，实际收款人"${payeeName}"。`)
   } else {
+    if (proxyPayeeName && proxyPayeeName !== sellerName) {
+      notes.push(`[代开发票] 发票销方"${sellerName || '未知'}"，实际收款人"${proxyPayeeName}"。`)
+    }
     const stored = exactBankAccount(payeeName)
-    payeeBank = sellerBank.bank || stored?.payee_bank || ''
-    payeeAccount = sellerBank.account || stored?.payee_account || ''
+    payeeBank = proxyPayeeName ? (stored?.payee_bank || '') : (sellerBank.bank || stored?.payee_bank || '')
+    payeeAccount = proxyPayeeName ? (stored?.payee_account || '') : (sellerBank.account || stored?.payee_account || '')
   }
 
   if (payeeName && (!payeeBank || !payeeAccount)) {

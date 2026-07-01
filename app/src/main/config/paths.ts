@@ -1,5 +1,5 @@
 import { app, shell } from 'electron'
-import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { dirname, join, normalize } from 'node:path'
 import {
   buildPayrollInstanceSummary,
@@ -132,17 +132,43 @@ export function ensureImportFolderDesktopShortcut(): void {
   const desktop = app.getPath('desktop')
   mkdirSync(desktop, { recursive: true })
   const importSuffix = payrollInstance.shortcutSuffix
-  const outputSuffix = payrollInstance.shortcutSuffix
+  cleanupLegacyDesktopShortcuts(desktop, importSuffix)
   ensureDesktopShortcut(
     join(desktop, `数据导入${importSuffix}.lnk`),
     businessImportRoot,
     `打开${appDisplayName}数据导入文件夹`
   )
-  ensureDesktopShortcut(
-    join(desktop, `工资数据${outputSuffix}.lnk`),
-    outputRoot,
-    `打开${appDisplayName}工资数据文件夹`
-  )
+}
+
+function cleanupLegacyDesktopShortcuts(desktop: string, suffix: string): void {
+  unlinkIfExists(join(desktop, `工资数据${suffix}.lnk`))
+
+  let entries: string[]
+  try {
+    entries = readdirSync(desktop)
+  } catch {
+    return
+  }
+
+  const duplicatePrefixes = [`数据导入${suffix}`, `工资数据${suffix}`]
+  for (const entry of entries) {
+    if (!entry.endsWith('.lnk')) continue
+    for (const prefix of duplicatePrefixes) {
+      if (entry === `${prefix}.lnk`) continue
+      if (entry.startsWith(`${prefix} (`) || entry.startsWith(`${prefix} - `)) {
+        unlinkIfExists(join(desktop, entry))
+      }
+    }
+  }
+}
+
+function unlinkIfExists(filePath: string): void {
+  if (!existsSync(filePath)) return
+  try {
+    unlinkSync(filePath)
+  } catch {
+    // Desktop shortcuts are convenience links only; a locked shortcut should not block startup.
+  }
 }
 
 function ensureDesktopShortcut(shortcutPath: string, target: string, description: string): void {

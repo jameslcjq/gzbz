@@ -5,11 +5,67 @@
   </view>
 
   <view class="panel section">
-    <view wx:if="{{!qrRaw}}" class="scan-entry">
-      <button class="primary scan-button" bindtap="scanInvoice">扫码识别发票</button>
+    <view wx:if="{{!qrRaw && !manualMode}}" class="scan-entry">
+      <view class="entry-actions">
+        <button class="secondary entry-button" bindtap="openManualAdd">新增发票</button>
+        <button class="primary entry-button" bindtap="scanInvoice">扫码识别发票</button>
+      </view>
     </view>
 
-    <block wx:else>
+    <view wx:if="{{manualMode}}" class="manual-form">
+      <view class="scan-result manual-title">
+        <view class="result-main">
+          <view class="result-title">新增发票</view>
+          <view class="result-subtitle">手工填写收款人、记账科目和金额</view>
+        </view>
+      </view>
+
+      <view class="field">
+        <text class="label">收款人</text>
+        <input class="input" value="{{manualPayeeName}}" bindinput="onManualPayeeInput" placeholder="请输入收款人" />
+      </view>
+
+      <view class="field">
+        <text class="label">记账科目</text>
+        <picker
+          class="picker"
+          mode="selector"
+          range="{{subjectNames}}"
+          value="{{subjectPickerIndex}}"
+          disabled="{{!subjectNames.length}}"
+          bindchange="onSubjectChange"
+        >
+          <view class="picker-value {{accountSubject ? '' : 'placeholder'}}">
+            <text class="picker-text">{{accountSubject || subjectPlaceholder}}</text>
+            <text wx:if="{{accountSubject}}" class="picker-action">点击更换</text>
+          </view>
+        </picker>
+        <view class="subject-meta">
+          <text class="{{subjectsLoading ? 'loading' : ''}}">{{subjectsStatusText}}</text>
+          <view class="subject-actions">
+            <text class="subject-link" bindtap="reloadSubjects">刷新</text>
+          </view>
+        </view>
+        <text wx:if="{{accountSubject}}" class="picker-clear" bindtap="clearSubject">清除</text>
+      </view>
+
+      <view class="field">
+        <text class="label">金额</text>
+        <input class="input" value="{{manualAmount}}" bindinput="onManualAmountInput" type="digit" placeholder="请输入金额" />
+      </view>
+
+      <view class="field">
+        <text class="label">备注</text>
+        <textarea class="textarea" value="{{remark}}" bindinput="onRemarkInput" maxlength="200" placeholder="可留空" />
+      </view>
+
+      <view class="button-row submit-row">
+        <button class="secondary" bindtap="closeManualAdd">取消</button>
+        <button class="primary" loading="{{submitting}}" bindtap="submitManualCapture">保存入库</button>
+      </view>
+    </view>
+
+    <block wx:if="{{qrRaw}}">
       <view class="scan-result">
         <view class="result-main">
           <view class="result-title">{{form.invoice_no || '已读取二维码'}}</view>
@@ -30,14 +86,21 @@
             class="picker"
             mode="selector"
             range="{{subjectNames}}"
-            value="{{subjectIndex}}"
+            value="{{subjectPickerIndex}}"
             disabled="{{!subjectNames.length}}"
             bindchange="onSubjectChange"
           >
             <view class="picker-value {{accountSubject ? '' : 'placeholder'}}">
-              {{accountSubject || (subjectNames.length ? '点击选择记账科目（可留空）' : '暂无可选科目')}}
+              <text class="picker-text">{{accountSubject || subjectPlaceholder}}</text>
+              <text wx:if="{{accountSubject}}" class="picker-action">点击更换</text>
             </view>
           </picker>
+          <view class="subject-meta">
+            <text class="{{subjectsLoading ? 'loading' : ''}}">{{subjectsStatusText}}</text>
+            <view class="subject-actions">
+              <text class="subject-link" bindtap="reloadSubjects">刷新</text>
+            </view>
+          </view>
           <text wx:if="{{accountSubject}}" class="picker-clear" bindtap="clearSubject">清除</text>
         </view>
         <view class="field">
