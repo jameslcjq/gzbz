@@ -461,12 +461,11 @@
           <span :class="{ 'field-mismatch-warn': isBankMismatch(row) }">{{ row.notes }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="280" fixed="right">
+      <el-table-column label="操作" width="220" fixed="right">
         <template #default="{ row }">
           <div class="row-actions">
             <el-button link type="primary" size="small" @click="handleRowEdit(row)">编辑</el-button>
             <el-button link type="success" size="small" @click="attachInvoiceFile(row)">{{ row.file_path ? '重传图片' : '补传图片' }}</el-button>
-            <el-button link type="info" size="small" @click="showInvoiceOcrDetail(row)">识别详情</el-button>
             <el-button link type="danger" size="small" @click="handleDelete(row)">删除</el-button>
           </div>
         </template>
@@ -581,7 +580,7 @@
         <el-form-item label="发票内容">
           <el-input v-model="form.remark" type="textarea" :rows="2" />
         </el-form-item>
-        <el-form-item v-if="form.ocr_raw" label="OCR原始字段">
+        <el-form-item v-if="form.ocr_raw" label="发票原始字段">
           <el-input v-model="form.ocr_raw" type="textarea" :rows="8" readonly style="font-family: monospace; font-size: 12px;" />
         </el-form-item>
 
@@ -2737,6 +2736,36 @@ async function processFile(file: any) {
 
 const parseDetailLoading = ref(false)
 
+function extractOcrRaw(raw: any): any {
+  if (!raw) return null
+  if (typeof raw === 'string') {
+    try { return JSON.parse(raw) } catch { return null }
+  }
+  if (typeof raw === 'object') return raw
+  return null
+}
+
+function convertLegacyOcrRaw(raw: any): any {
+  const sourceMap: Record<string, string> = {
+    qr: 'qr', pdf: 'pdf', ofd: 'ofd', ocr: 'local_ocr', api: 'local_ocr',
+  }
+  const steps: any[] = []
+  for (const [src, data] of Object.entries(raw.sources || {})) {
+    const d: any = data
+    const hasFields = d.fields && Object.keys(d.fields).length > 0
+    steps.push({
+      step: sourceMap[src] || src,
+      status: hasFields ? (d.errors?.length ? 'partial' : 'success') : 'fail',
+      fields: d.fields || {},
+      confidence: d.confidence,
+      errors: d.errors || [],
+      engine: d.engine,
+      timeMs: d.timeMs,
+    })
+  }
+  return { steps, merged: raw.merged || {}, classification: null }
+}
+
 async function showParseDetail(file: any) {
   // 立即打开弹窗，避免卡顿
   parseDetailTitle.value = `识别详情 - ${file.name}`
@@ -2811,50 +2840,6 @@ function buildStepsFromMergedResult(merged: any): any {
   }
   steps.push({ step: 'platform_verify', status: 'not_called', reason: '未触发', fields: {} })
   return { steps, merged: merged.fields || {}, classification: null }
-}
-
-function extractOcrRaw(raw: any): any {
-  if (!raw) return null
-  if (typeof raw === 'string') {
-    try { return JSON.parse(raw) } catch { return null }
-  }
-  if (typeof raw === 'object') return raw
-  return null
-}
-
-// 在已入库列表中也支持查看识别详情
-function showInvoiceOcrDetail(row: any) {
-  let raw = extractOcrRaw(row.ocr_raw)
-  // 兼容旧版 ocr_raw 格式（{merged, sources: {qr:..., ocr:...}}，没有 steps）
-  if (raw && !raw.steps && raw.sources) {
-    raw = convertLegacyOcrRaw(raw)
-  }
-  ocrStepsRaw.value = raw
-  parseDetailContent.value = ''
-  parseDetailTitle.value = `识别详情 - ${row.seller_name || row.invoice_no || '#' + row.id}`
-  parseDetailVisible.value = true
-}
-
-// 把旧格式 {sources:{qr,ocr,...}} 转成新格式 {steps:[...]}
-function convertLegacyOcrRaw(raw: any): any {
-  const sourceMap: Record<string, string> = {
-    qr: 'qr', pdf: 'pdf', ofd: 'ofd', ocr: 'local_ocr', api: 'local_ocr',
-  }
-  const steps: any[] = []
-  for (const [src, data] of Object.entries(raw.sources || {})) {
-    const d: any = data
-    const hasFields = d.fields && Object.keys(d.fields).length > 0
-    steps.push({
-      step: sourceMap[src] || src,
-      status: hasFields ? (d.errors?.length ? 'partial' : 'success') : 'fail',
-      fields: d.fields || {},
-      confidence: d.confidence,
-      errors: d.errors || [],
-      engine: d.engine,
-      timeMs: d.timeMs,
-    })
-  }
-  return { steps, merged: raw.merged || {}, classification: null }
 }
 
 async function applyMergedParseResult(target: Invoice, merged: any) {
