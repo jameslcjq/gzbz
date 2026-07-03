@@ -319,7 +319,10 @@ const salaryApi = {
       originalName: string
       savedPath: string
       url: string
+      kind?: string
       isBudget?: boolean
+      reason?: string
+      unitName?: string
     }) => void
   ): (() => void) => {
     const listener = (
@@ -330,7 +333,10 @@ const salaryApi = {
         originalName: string
         savedPath: string
         url: string
+        kind?: string
         isBudget?: boolean
+        reason?: string
+        unitName?: string
       }
     ): void => handler(payload)
     ipcRenderer.on('integration:webview-download-done', listener)
@@ -667,6 +673,13 @@ const salaryApi = {
     unitName?: string
   }): Promise<FundingSourceClassifyResult> =>
     ipcRenderer.invoke('funding-report:save-portal-export', input),
+  saveFundingPreviousReport: (input: {
+    base64: string
+    filename?: string
+    sourceUrl?: string
+    contentType?: string
+  }): Promise<FundingSourceClassifyResult> =>
+    ipcRenderer.invoke('funding-report:save-previous-report', input),
   scanFundingSourceDir: (): Promise<FundingSourceClassifyResult> =>
     ipcRenderer.invoke('funding-report:scan-source-dir'),
   listFundingReports: (year?: number): Promise<FundingHistoryRow[]> =>

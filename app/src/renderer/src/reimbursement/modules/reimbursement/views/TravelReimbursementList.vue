@@ -18,7 +18,7 @@ const selectedRows = ref<TravelApplication[]>([])
 const printHtml = ref('')
 
 const filters = reactive({
-  status: 'approved',
+  status: 'submitted,approved',
   month: '',
   keyword: ''
 })
@@ -27,15 +27,24 @@ const filters = reactive({
 const batchNo = ref('')
 
 const statusOptions = [
+  { value: 'submitted,approved', label: '待处理（已提交/已审批）' },
+  { value: 'submitted', label: '待审批（已提交）' },
   { value: 'approved', label: '待报销（已审批）' },
   { value: 'reimbursed', label: '已报销' },
-  { value: 'approved,reimbursed', label: '全部' }
+  { value: 'submitted,approved,reimbursed', label: '全部' }
 ]
 
 const statusLabels: Record<string, string> = {
+  submitted: '已提交',
   approved: '已审批',
   reimbursed: '已报销',
   archived: '已归档'
+}
+
+function statusTagType(status: string): 'success' | 'warning' | 'info' {
+  if (status === 'reimbursed') return 'success'
+  if (status === 'submitted') return 'info'
+  return 'warning'
 }
 
 function esc(value: unknown): string {
@@ -111,117 +120,326 @@ function dateRange(app: TravelApplication): string {
   return start === end ? start : `${start} ~ ${end}`
 }
 
-// ===== 打印：审批单（每条明细一页）与报销单（每单一页），版式对齐差旅系统 =====
-function renderApprovalPage(app: TravelApplication, line: TravelApplication['lines'][number], index: number): string {
+// ===== 打印：版式对齐沭阳县纸质模板（与差旅系统 print 页一致）。
+// 审批单一页上下两联；报销单同一学校同一出差人合并，每张最多 6 行明细，超出自动分单。
+const MAX_BX_LINES = 6
+const MAX_SP_ROUTES = 4
+
+type TripLine = TravelApplication['lines'][number]
+type BxEntry = { app: TravelApplication; line: TripLine }
+type BxForm = { app: TravelApplication; entries: BxEntry[] }
+
+function numVal(value: unknown): number {
+  const n = Number(value || 0)
+  return Number.isFinite(n) ? n : 0
+}
+
+// 金额显示：0/空显示空白，整数不带小数位（对齐纸质模板显示效果）
+function amt(value: unknown): string {
+  const n = numVal(value)
+  if (n === 0) return ''
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100)
+}
+
+// 人民币大写：240 → 贰佰肆拾元整
+function rmbUpper(value: number): string {
+  const cents = Math.round(numVal(value) * 100)
+  if (cents <= 0) return '零元整'
+  const D = '零壹贰叁肆伍陆柒捌玖'
+  const U1 = ['', '拾', '佰', '仟']
+  const U2 = ['', '万', '亿']
+  let yuanPart = Math.floor(cents / 100)
+  const jiao = Math.floor((cents % 100) / 10)
+  const fen = cents % 10
+  let text = ''
+  let sec = 0
+  let needZero = false
+  while (yuanPart > 0) {
+    const part = yuanPart % 10000
+    if (part > 0) {
+      let partText = ''
+      let p = part
+      let zero = false
+      for (let i = 0; p > 0; i++) {
+        const d = p % 10
+        if (d === 0) {
+          if (partText) zero = true
+        } else {
+          partText = D[d] + U1[i] + (zero ? '零' : '') + partText
+          zero = false
+        }
+        p = Math.floor(p / 10)
+      }
+      text = partText + U2[sec] + (needZero ? '零' : '') + text
+      needZero = part < 1000
+    } else if (text) {
+      needZero = true
+    }
+    yuanPart = Math.floor(yuanPart / 10000)
+    sec += 1
+  }
+  let result = (text || '零') + '元'
+  if (jiao === 0 && fen === 0) return result + '整'
+  if (jiao > 0) result += D[jiao] + '角'
+  else result += '零'
+  if (fen > 0) result += D[fen] + '分'
+  return result
+}
+
+function datePartsOf(value?: string): { y: number; m: number; d: number } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value || ''))
+  if (!m) return null
+  return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) }
+}
+
+function dateCn(value?: string): string {
+  const p = datePartsOf(value)
+  return p ? `${p.y}年${p.m}月${p.d}日` : ''
+}
+
+function todayCn(): string {
+  const d = new Date()
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+}
+
+function sortedLines(app: TravelApplication): TripLine[] {
+  return [...(app.lines || [])].sort((a, b) => String(a.travel_date).localeCompare(String(b.travel_date)))
+}
+
+// ----- 出差审批单（一页两联）-----
+
+function approvalRouteRows(lines: TripLine[]): Array<TripLine | null> {
+  // 模板固定 4 行“至”；单行程放在第 2 行（与纸质模板一致），多行程从第 1 行起依次填。
+  const rows: Array<TripLine | null> = new Array(MAX_SP_ROUTES).fill(null)
+  const list = lines.slice(0, MAX_SP_ROUTES)
+  if (list.length === 1) rows[1] = list[0]
+  else list.forEach((line, index) => { rows[index] = line })
+  return rows
+}
+
+function approvalHalfHtml(app: TravelApplication): string {
   const settings = settingsFor(app)
+  const lines = sortedLines(app)
+  const first = lines[0]
+  const last = lines[lines.length - 1] || first
+  const fp = datePartsOf(first?.travel_date)
+  const lp = datePartsOf(last?.travel_date) || fp
+  const purposes = [...new Set(lines.map((l) => String(l.purpose || '').trim()).filter(Boolean))]
+  const applyDate = dateCn(first?.travel_date) || (app.submitted_at || app.created_at || '').slice(0, 10)
+  const routes = approvalRouteRows(lines)
+  const routeCell = (line: TripLine | null): string =>
+    line ? `${esc(line.start_place)} 至 ${esc(line.end_place)}` : '至'
   return `
-    <section class="tv-print-page">
-      <div class="tv-print-title">${esc(settings.approvalTitle || '出差审批单')}</div>
-      <div class="tv-print-meta">
-        <div class="tv-print-cell label">工作单位</div>
-        <div class="tv-print-cell span3">${esc(app.unit_name)}</div>
-        <div class="tv-print-cell label">出差人</div>
-        <div class="tv-print-cell">${esc(app.applicant_name)}</div>
-        <div class="tv-print-cell label">申请编号</div>
-        <div class="tv-print-cell">${esc(app.application_no)}-${index + 1}</div>
-        <div class="tv-print-cell label">出差地点</div>
-        <div class="tv-print-cell span3">${esc(line.start_place)} 至 ${esc(line.end_place)}</div>
-        <div class="tv-print-cell label">出差事由</div>
-        <div class="tv-print-cell span3">${esc(line.purpose)}</div>
-        <div class="tv-print-cell label">出差时间</div>
-        <div class="tv-print-cell">${esc(line.travel_date)}</div>
-        <div class="tv-print-cell label">天数</div>
-        <div class="tv-print-cell">${yuan(line.days)}</div>
-        <div class="tv-print-cell label">交通工具</div>
-        <div class="tv-print-cell">${esc(app.transport || settings.defaultTransport || '')}</div>
-        <div class="tv-print-cell label">金额</div>
-        <div class="tv-print-cell">${yuan(line.line_amount)} 元</div>
-        <div class="tv-print-cell label">审批意见</div>
-        <div class="tv-print-cell span3">同意</div>
-        <div class="tv-print-cell label">审批领导签字</div>
-        <div class="tv-print-cell">${esc(settings.approverName || '')}</div>
-        <div class="tv-print-cell label">申请人</div>
-        <div class="tv-print-cell">${esc(app.applicant_name)}</div>
-        <div class="tv-print-cell label">申请日期</div>
-        <div class="tv-print-cell">${esc((app.submitted_at || app.created_at || '').slice(0, 10))}</div>
-        <div class="tv-print-cell label">备注</div>
-        <div class="tv-print-cell span3">${esc(app.remark || '')}</div>
+    <div class="sp-half">
+      <div class="sp-title">${esc(settings.approvalTitle || '出差审批单')}</div>
+      <table class="sp-table">
+        <colgroup>
+          <col style="width:25.3mm"><col style="width:61mm"><col style="width:33.7mm"><col>
+        </colgroup>
+        <tr class="sp-r-head">
+          <td class="sp-label">工作单位</td>
+          <td>${esc(app.unit_name)}</td>
+          <td class="sp-label">出差人</td>
+          <td class="sp-center">${esc(app.applicant_name)}</td>
+        </tr>
+        <tr class="sp-r-route">
+          <td class="sp-label" rowspan="4">出差地点</td>
+          <td class="sp-center">${routeCell(routes[0])}</td>
+          <td class="sp-label" rowspan="4">出差事由</td>
+          <td class="sp-reason" rowspan="4">${esc(purposes.join('；'))}</td>
+        </tr>
+        <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[1])}</td></tr>
+        <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[2])}</td></tr>
+        <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[3])}</td></tr>
+        <tr class="sp-r-time">
+          <td class="sp-label">出差时间</td>
+          <td class="sp-center">自 ${fp ? fp.m : ''} 月 ${fp ? fp.d : ''} 日 至 ${lp ? lp.m : ''}月${lp ? lp.d : ''}日</td>
+          <td class="sp-label">拟乘坐的<br>交通工具</td>
+          <td class="sp-center">${esc(app.transport || settings.defaultTransport || '')}</td>
+        </tr>
+        <tr class="sp-r-approve">
+          <td class="sp-label">审批意见</td>
+          <td colspan="3">
+            <span class="sp-agree">同意</span>
+            <span class="sp-signer">审批领导（签字）</span>
+            <span class="sp-approve-date">${esc(applyDate)}</span>
+          </td>
+        </tr>
+        <tr class="sp-r-remark">
+          <td class="sp-label">备　　注</td>
+          <td colspan="3">${esc(app.remark || '')}</td>
+        </tr>
+      </table>
+      <div class="sp-sign">
+        <span>申请人：${esc(app.applicant_name)}</span>
+        <span>申请日期：${esc(applyDate)}</span>
       </div>
-      <div class="tv-print-note">${esc(settings.noteText || '')}</div>
-    </section>
+      <div class="sp-footnote">注：出差人员出差前需填写本单，办理差旅费报销手续时作为“差旅费报销单”附件。</div>
+    </div>
   `
 }
 
-function reimbursementLineHtml(line: TravelApplication['lines'][number]): string {
-  const other = Number(line.meal_allowance || 0) + Number(line.insurance_fee || 0) + Number(line.ticket_fee || 0)
+function approvalPagesHtml(list: TravelApplication[]): string[] {
+  const halves = list.map((app) => approvalHalfHtml(app))
+  const pages: string[] = []
+  for (let i = 0; i < halves.length; i += 2) {
+    pages.push(`<section class="print-page pg-a4">${halves[i]}${halves[i + 1] || ''}</section>`)
+  }
+  return pages
+}
+
+// ----- 差旅费报销单（同一人汇总，每张最多 6 行）-----
+
+function buildReimbursementForms(list: TravelApplication[]): BxForm[] {
+  const groups = new Map<string, { app: TravelApplication; entries: BxEntry[] }>()
+  for (const app of list) {
+    const key = `${app.school_id}|${app.applicant_name}`
+    if (!groups.has(key)) groups.set(key, { app, entries: [] })
+    const group = groups.get(key)!
+    for (const line of app.lines || []) group.entries.push({ app, line })
+  }
+  const forms: BxForm[] = []
+  for (const group of groups.values()) {
+    group.entries.sort((a, b) => String(a.line.travel_date).localeCompare(String(b.line.travel_date)))
+    for (let i = 0; i < group.entries.length; i += MAX_BX_LINES) {
+      forms.push({ app: group.app, entries: group.entries.slice(i, i + MAX_BX_LINES) })
+    }
+  }
+  return forms
+}
+
+function bxLineRow(entry?: BxEntry): string {
+  if (!entry) {
+    return `
+      <tr class="bx-r-data">
+        <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td colspan="2"></td>
+        <td></td><td></td><td></td><td></td><td></td><td></td>
+        <td colspan="2"></td><td colspan="2"></td><td></td><td></td>
+      </tr>
+    `
+  }
+  const line = entry.line
+  const p = datePartsOf(line.travel_date)
+  // 每日补助（天数×标准）与市内交通费合并记入“市内交通费”列，对齐学校纸质模板口径
+  const cityAmount = numVal(line.allowance_amount) + numVal(line.city_transport_fee)
   return `
-    <tr>
-      <td>${esc((line.travel_date || '').slice(5))}</td>
-      <td>${esc(line.start_place)}</td>
-      <td>${esc(line.end_place)}</td>
-      <td>${esc(line.purpose)}</td>
-      <td class="amount">${yuan(line.days)}</td>
-      <td class="amount">${yuan(line.allowance_amount)}</td>
-      <td class="amount">${yuan(line.transport_fee)}</td>
-      <td class="amount">${yuan(line.hotel_fee)}</td>
-      <td class="amount">${yuan(line.city_transport_fee)}</td>
-      <td class="amount">${yuan(other)}</td>
-      <td class="amount">${yuan(line.line_amount)}</td>
+    <tr class="bx-r-data">
+      <td>${p ? p.m : ''}</td><td>${p ? p.d : ''}</td><td>${esc(line.start_place)}</td>
+      <td>${p ? p.m : ''}</td><td>${p ? p.d : ''}</td><td>${esc(line.end_place)}</td>
+      <td>1</td><td colspan="2">${amt(line.transport_fee)}</td>
+      <td></td><td>${amt(line.hotel_fee)}</td>
+      <td></td><td>${amt(line.meal_allowance)}</td>
+      <td>${amt(line.days)}</td><td>${amt(cityAmount)}</td>
+      <td colspan="2"></td><td colspan="2">${amt(line.insurance_fee)}</td>
+      <td></td><td>${amt(line.ticket_fee)}</td>
     </tr>
   `
 }
 
-function renderReimbursementPage(app: TravelApplication): string {
-  const settings = settingsFor(app)
-  const today = new Date().toISOString().slice(0, 10)
+function bxFormHtml(form: BxForm): string {
+  const settings = settingsFor(form.app)
+  const entries = form.entries
+  const lines = entries.map((e) => e.line)
+  const sum = (fn: (line: TripLine) => number): number => lines.reduce((acc, line) => acc + fn(line), 0)
+  const totalDays = sum((l) => numVal(l.days))
+  const totalTransport = sum((l) => numVal(l.transport_fee))
+  const totalHotel = sum((l) => numVal(l.hotel_fee))
+  const totalMeal = sum((l) => numVal(l.meal_allowance))
+  const totalCity = sum((l) => numVal(l.allowance_amount) + numVal(l.city_transport_fee))
+  const totalInsurance = sum((l) => numVal(l.insurance_fee))
+  const totalTicket = sum((l) => numVal(l.ticket_fee))
+  const totalAmount = totalTransport + totalHotel + totalMeal + totalCity + totalInsurance + totalTicket
+  const purposes = [...new Set(lines.map((l) => String(l.purpose || '').trim()).filter(Boolean))]
+  const topReason = purposes.length === 1 ? purposes[0] : '开会培训送材料等'
+  const topPlace = lines[0] ? lines[0].end_place : ''
+  const rows: string[] = []
+  for (let i = 0; i < MAX_BX_LINES; i++) rows.push(bxLineRow(entries[i]))
   return `
-    <section class="tv-print-page a4">
-      <div class="tv-print-title">${esc(settings.reimbursementTitle || '差旅费报销单')}</div>
-      <div class="tv-print-meta">
-        <div class="tv-print-cell label">出差人员姓名</div>
-        <div class="tv-print-cell">${esc(app.applicant_name)}</div>
-        <div class="tv-print-cell label">填报日期</div>
-        <div class="tv-print-cell">${esc(today)}</div>
-        <div class="tv-print-cell label">工作单位</div>
-        <div class="tv-print-cell span3">${esc(app.unit_name)}</div>
-        <div class="tv-print-cell label">申请编号</div>
-        <div class="tv-print-cell">${esc(app.application_no)}</div>
+    <section class="print-page pg-a4 bx-page">
+      <div class="bx-title">${esc(settings.reimbursementTitle || '差旅费报销单')}</div>
+      <div class="bx-info">
+        <span class="bx-info-name">出差人员姓名：${esc(form.app.applicant_name)}</span>
+        <span class="bx-info-date">${todayCn()} 填报</span>
+        <span class="bx-info-attach">附件　　　张</span>
       </div>
-      <table class="tv-print-table">
-        <thead>
-          <tr>
-            <th>月日</th><th>起点</th><th>讫点</th><th>事由</th><th>天数</th>
-            <th>补助</th><th>交通</th><th>住宿</th><th>市内交通</th><th>其他</th><th>金额</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${(app.lines || []).map((line) => reimbursementLineHtml(line)).join('')}
-          <tr>
-            <td colspan="4">小计</td>
-            <td class="amount">${yuan(app.total_days)}</td>
-            <td colspan="5"></td>
-            <td class="amount">${yuan(app.total_amount)}</td>
-          </tr>
-        </tbody>
+      <table class="bx-table">
+        <colgroup>
+          <col style="width:6.5mm"><col style="width:6.9mm"><col style="width:12.1mm">
+          <col style="width:6.7mm"><col style="width:6.7mm"><col style="width:12.6mm">
+          <col style="width:9.1mm"><col style="width:7.2mm"><col style="width:7.2mm">
+          <col style="width:9.3mm"><col style="width:13.3mm"><col style="width:11.7mm">
+          <col style="width:11.7mm"><col style="width:9.7mm"><col style="width:11.7mm">
+          <col style="width:5.2mm"><col style="width:5.2mm"><col style="width:7.8mm">
+          <col style="width:3.9mm"><col style="width:9.6mm"><col style="width:11.9mm">
+          <col>
+        </colgroup>
+        <tr class="bx-r-top">
+          <td colspan="2" class="bx-mini">出差地点</td>
+          <td colspan="7">${esc(topPlace)}</td>
+          <td colspan="2">出差事由</td>
+          <td colspan="6">${esc(topReason)}</td>
+          <td colspan="3">往返天数</td>
+          <td></td>
+          <td class="bx-note-head">说明</td>
+        </tr>
+        <tr class="bx-r-group">
+          <td colspan="3">起</td>
+          <td colspan="3">讫</td>
+          <td colspan="3">城 市 间<br>交 通 费</td>
+          <td colspan="2">住宿费</td>
+          <td colspan="2">伙食补助费</td>
+          <td colspan="2">市内交通费</td>
+          <td colspan="4">交通保险费</td>
+          <td colspan="2">订（退）票费</td>
+          <td class="bx-note-cell" rowspan="10">请将交通费、住宿费、保险费、订退票费、出差审批单等凭证粘贴在此单背面。</td>
+        </tr>
+        <tr class="bx-r-sub">
+          <td>月</td><td>日</td><td>地点</td>
+          <td>月</td><td>日</td><td>地点</td>
+          <td>人数</td><td colspan="2">金额</td>
+          <td>天数</td><td>金额</td>
+          <td>天数</td><td>金额</td>
+          <td>天数</td><td>金额</td>
+          <td colspan="2">次数</td><td colspan="2">金额</td>
+          <td>次数</td><td>金额</td>
+        </tr>
+        ${rows.join('')}
+        <tr class="bx-r-data">
+          <td colspan="7" class="bx-subtotal-label">小　　　　计</td>
+          <td colspan="2">${amt(totalTransport)}</td>
+          <td></td><td>${amt(totalHotel)}</td>
+          <td></td><td>${amt(totalMeal)}</td>
+          <td>${amt(totalDays)}</td><td>${amt(totalCity)}</td>
+          <td colspan="2"></td><td colspan="2">${amt(totalInsurance)}</td>
+          <td></td><td>${amt(totalTicket)}</td>
+        </tr>
+        <tr class="bx-r-total">
+          <td colspan="2">以　上<br>差旅费</td>
+          <td colspan="3">合计（大写）</td>
+          <td colspan="7" class="bx-upper">${esc(rmbUpper(totalAmount))}</td>
+          <td>预借<br>旅费</td>
+          <td colspan="2"></td>
+          <td>元</td>
+          <td colspan="3">收回<br>借款</td>
+          <td></td>
+          <td>元</td>
+        </tr>
       </table>
-      <div class="tv-print-footer">
-        <div>批准人意见：</div>
-        <div>报销经手人：${esc(settings.handlerName || '')}</div>
+      <div class="bx-footer">
+        <span>批准人意见:</span>
+        <span>报销经手人：${esc(form.app.applicant_name)}</span>
       </div>
-      <div class="tv-print-note">合计：${yuan(app.total_amount)} 元；记账科目：${esc(settings.reimbursementSubject || '差旅费')}</div>
     </section>
   `
 }
 
 function buildPages(type: PrintType, list: TravelApplication[]): string {
   const pages: string[] = []
-  for (const app of list) {
-    if (type === 'approval' || type === 'both') {
-      ;(app.lines || []).forEach((line, index) => pages.push(renderApprovalPage(app, line, index)))
-    }
-    if (type === 'reimbursement' || type === 'both') {
-      pages.push(renderReimbursementPage(app))
-    }
+  if (type === 'approval' || type === 'both') {
+    pages.push(...approvalPagesHtml(list))
+  }
+  if (type === 'reimbursement' || type === 'both') {
+    pages.push(...buildReimbursementForms(list).map((form) => bxFormHtml(form)))
   }
   return `<div class="tv-print-pages">${pages.join('')}</div>`
 }
@@ -229,7 +447,7 @@ function buildPages(type: PrintType, list: TravelApplication[]): string {
 function installTravelPrintPageStyle(): () => void {
   const style = document.createElement('style')
   style.id = 'travel-print-page'
-  style.textContent = `@media print { @page { size: A4 portrait; margin: 10mm; } }`
+  style.textContent = `@media print { @page { size: A4 portrait; margin: 0; } }`
   document.head.appendChild(style)
   return () => style.remove()
 }
@@ -330,7 +548,7 @@ onMounted(async () => {
         <el-table-column prop="application_no" label="申请编号" width="150" />
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'reimbursed' ? 'success' : 'warning'">
+            <el-tag size="small" :type="statusTagType(row.status)">
               {{ statusLabels[row.status] || row.status }}
             </el-tag>
           </template>
@@ -347,8 +565,8 @@ onMounted(async () => {
           <template #default="{ row }">{{ yuan(row.total_amount) }}</template>
         </el-table-column>
         <el-table-column prop="batch_no" label="报账批次" width="130" show-overflow-tooltip />
-        <el-table-column label="审批时间" width="150">
-          <template #default="{ row }">{{ (row.approved_at || '').slice(0, 16) }}</template>
+        <el-table-column label="提交/审批时间" width="150">
+          <template #default="{ row }">{{ (row.approved_at || row.submitted_at || '').slice(0, 16) }}</template>
         </el-table-column>
       </el-table>
     </div>
@@ -421,91 +639,146 @@ onMounted(async () => {
   }
 }
 
-/* ===== 打印版式（对齐差旅系统 print.css，加 tv- 前缀避免冲突）===== */
+/* ===== 打印版式（对齐沭阳县纸质模板，与差旅系统 print 页同一套类名）===== */
 .travel-print-root :deep(.tv-print-pages) {
   display: block;
 }
 
-.travel-print-root :deep(.tv-print-page) {
+.travel-print-root :deep(.print-page) {
   width: 210mm;
-  padding: 10mm;
+  height: 296mm;
   background: #fff;
-  color: #111;
+  color: #000;
   page-break-after: always;
   box-sizing: border-box;
+  font-family: "SimSun", "宋体", "NSimSun", "Songti SC", serif;
 }
 
-.travel-print-root :deep(.tv-print-title) {
+/* ----- 出差审批单：一页上下两联 ----- */
+
+.travel-print-root :deep(.sp-half) {
+  height: 148mm;
+  padding: 16mm 13.5mm 0 30mm;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.travel-print-root :deep(.sp-title) {
   text-align: center;
-  font-size: 21px;
+  font-size: 22pt;
   font-weight: 700;
-  margin-bottom: 9mm;
+  line-height: 1.1;
+  margin-bottom: 11mm;
 }
 
-.travel-print-root :deep(.tv-print-meta) {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  border-top: 1px solid #222;
-  border-left: 1px solid #222;
-}
-
-.travel-print-root :deep(.tv-print-cell) {
-  min-height: 12mm;
-  border-right: 1px solid #222;
-  border-bottom: 1px solid #222;
-  padding: 3mm;
-  display: flex;
-  align-items: center;
-  font-size: 13px;
-}
-
-.travel-print-root :deep(.tv-print-cell.label) {
-  background: #f4f4f4;
-  justify-content: center;
-  font-weight: 700;
-}
-
-.travel-print-root :deep(.tv-print-cell.span3) {
-  grid-column: span 3;
-}
-
-.travel-print-root :deep(.tv-print-table) {
+.travel-print-root :deep(.sp-table) {
   width: 100%;
   border-collapse: collapse;
-  margin-top: 6mm;
-  font-size: 12px;
+  table-layout: fixed;
+  font-size: 11pt;
 }
 
-.travel-print-root :deep(.tv-print-table th),
-.travel-print-root :deep(.tv-print-table td) {
-  border: 1px solid #222;
-  padding: 2.5mm;
-  color: #111;
+.travel-print-root :deep(.sp-table td) {
+  border: 1px solid #000;
+  padding: 0.5mm 1.5mm;
+  vertical-align: middle;
+  overflow: hidden;
+  white-space: normal;
 }
 
-.travel-print-root :deep(.tv-print-table .amount) {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
+.travel-print-root :deep(.sp-label) { text-align: center; }
+.travel-print-root :deep(.sp-center) { text-align: center; }
+.travel-print-root :deep(.sp-reason) { line-height: 1.4; font-size: 10pt; padding: 1mm 2mm; }
+
+.travel-print-root :deep(.sp-r-head td) { height: 8mm; }
+.travel-print-root :deep(.sp-r-route td) { height: 7.9mm; }
+.travel-print-root :deep(.sp-r-time td) { height: 9.6mm; }
+.travel-print-root :deep(.sp-r-approve td) { height: 13.1mm; }
+.travel-print-root :deep(.sp-r-remark td) { height: 9.4mm; }
+
+.travel-print-root :deep(.sp-agree) { margin-left: 6mm; }
+.travel-print-root :deep(.sp-signer) { margin-left: 10mm; }
+.travel-print-root :deep(.sp-approve-date) { float: right; margin-right: 8mm; }
+
+.travel-print-root :deep(.sp-sign) {
+  display: flex;
+  margin-top: 3mm;
+  font-size: 11pt;
+}
+.travel-print-root :deep(.sp-sign span:first-child) { width: 97mm; }
+
+.travel-print-root :deep(.sp-footnote) { margin-top: 7mm; font-size: 10.5pt; }
+
+/* ----- 差旅费报销单：一页一张，最多 6 行明细 ----- */
+
+.travel-print-root :deep(.bx-page) { padding: 13mm 0 0 6mm; }
+
+.travel-print-root :deep(.bx-title) {
+  width: 193.2mm;
+  text-align: center;
+  font-size: 24pt;
+  font-weight: 700;
+  letter-spacing: 1em;
+  text-indent: 1em;
+  line-height: 1.05;
 }
 
-.travel-print-root :deep(.tv-print-footer) {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12mm;
-  margin-top: 8mm;
+.travel-print-root :deep(.bx-info) {
+  display: flex;
+  align-items: baseline;
+  width: 193.2mm;
+  margin: 4.5mm 0 1.8mm;
+  font-size: 11pt;
+}
+.travel-print-root :deep(.bx-info-name) { width: 79mm; }
+.travel-print-root :deep(.bx-info-date) { width: 78mm; }
+.travel-print-root :deep(.bx-info-attach) { margin-left: auto; }
+
+.travel-print-root :deep(.bx-table) {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 193.2mm;
+  font-size: 10.5pt;
 }
 
-.travel-print-root :deep(.tv-print-note) {
-  margin-top: 6mm;
-  font-size: 12px;
-  color: #333;
+.travel-print-root :deep(.bx-table td) {
+  border: 1px solid #000;
+  text-align: center;
+  vertical-align: middle;
+  padding: 0.3mm 0.5mm;
+  overflow: hidden;
+  line-height: 1.25;
 }
 
-@media print {
-  .travel-print-root :deep(.tv-print-page) {
-    width: auto;
-    padding: 0;
-    border: 0;
-  }
+.travel-print-root :deep(.bx-r-top td) { height: 7.4mm; }
+.travel-print-root :deep(.bx-r-group td) { height: 10.6mm; }
+.travel-print-root :deep(.bx-r-sub td) { height: 7.4mm; }
+.travel-print-root :deep(.bx-r-data td) { height: 7.4mm; }
+.travel-print-root :deep(.bx-r-total td) { height: 12.4mm; }
+
+.travel-print-root :deep(.bx-note-head) { font-size: 9.5pt; white-space: nowrap; }
+.travel-print-root :deep(.bx-mini) { font-size: 8.5pt; white-space: nowrap; letter-spacing: -0.02em; }
+
+.travel-print-root :deep(.bx-note-cell) {
+  writing-mode: vertical-rl;
+  font-size: 9pt;
+  padding: 2mm 0.8mm;
+  letter-spacing: 0.15em;
+  line-height: 1.55;
+  text-align: start;
+}
+
+.travel-print-root :deep(.bx-upper) { letter-spacing: 0.1em; }
+
+.travel-print-root :deep(.bx-footer) {
+  display: flex;
+  width: 193.2mm;
+  margin-top: 2mm;
+  font-size: 11pt;
+}
+.travel-print-root :deep(.bx-footer span:first-child) {
+  width: 134mm;
+  padding-left: 2mm;
+  box-sizing: border-box;
 }
 </style>

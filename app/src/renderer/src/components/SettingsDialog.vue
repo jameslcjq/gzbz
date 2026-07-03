@@ -9,7 +9,10 @@ import {
   setInternalToolsEnabled,
   unlockInternalTools
 } from '../internalToolsMode'
-import type { BudgetProjectCodeResult } from '../integration/budgetProjectCodeScript'
+import type {
+  BudgetProjectCodeResult,
+  BudgetProjectCodeTargetUnit
+} from '../integration/budgetProjectCodeScript'
 import type {
   BackupSummary,
   ImportWatcherStatus,
@@ -48,7 +51,7 @@ const props = defineProps<{
   importWatcher: ImportWatcherStatus | null
   databasePath: string
   initialTab?: string
-  resolveBudgetProjectCodes?: () => Promise<BudgetProjectCodeResult>
+  resolveBudgetProjectCodes?: (unit?: BudgetProjectCodeTargetUnit) => Promise<BudgetProjectCodeResult>
 }>()
 
 const emit = defineEmits<{
@@ -252,7 +255,10 @@ async function autofillBudgetProjectCodes() {
   }
   budgetProjectResolving.value = true
   try {
-    const result = await props.resolveBudgetProjectCodes()
+    const result = await props.resolveBudgetProjectCodes({
+      unitImportCode: unitForm.unitImportCode.trim(),
+      unitFullName: unitForm.unitFullName.trim()
+    })
     if (!result.ok) {
       const names = result.availableNames?.length
         ? `；可用项目：${result.availableNames.slice(0, 12).join('、')}`

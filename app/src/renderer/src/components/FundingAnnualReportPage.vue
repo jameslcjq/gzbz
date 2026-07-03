@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Document, FolderOpened, Refresh, VideoPlay } from '@element-plus/icons-vue'
+import { Document, FolderOpened, Link, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import {
   FUNDING_BXLX_OPTIONS,
   FUNDING_REQUIRED_TYPES,
@@ -16,9 +16,27 @@ import {
 
 const EDU_INPUT_STORAGE_KEY = 'funding.eduInput'
 
+const emit = defineEmits<{
+  (e: 'open-funding-portal'): void
+}>()
+
+const props = defineProps<{
+  exportFundingReportsFromPortal?: () => Promise<FundingSourceClassifyResult | null>
+}>()
+
+type FundingWebviewDownloadPayload = {
+  ok: boolean
+  state: string
+  originalName: string
+  savedPath: string
+  url: string
+  kind?: string
+}
+
 const classify = ref<FundingSourceClassifyResult | null>(null)
 const picking = ref(false)
 const generating = ref(false)
+const portalExporting = ref(false)
 
 const inputVisible = ref(false)
 const eduInput = reactive<FundingEduInput>(createDefaultFundingEduInput())
@@ -33,6 +51,7 @@ const activeHistoryId = ref<number | null>(null)
 const previewTitle = ref('')
 const previewSheets = ref<FundingReportSheet[]>([])
 const logs = ref<FundingGenerateLog[]>([])
+let stopEducationDownloadListener: (() => void) | null = null
 
 // 人员/学生数字段（用于渲染输入表单，键名与 FundingEduInput 对齐；仅数值字段，排除 bxlx）。
 type FundingNumberKey = Exclude<keyof FundingEduInput, 'bxlx'>
@@ -63,16 +82,51 @@ const ready = computed(() => Boolean(classify.value?.ready))
 
 onMounted(async () => {
   loadEduInput()
+  // 成功/失败提示由一体化页签统一弹出（用户点下载时正停在那边），这里只负责把新文件扫进源表列表。
+  stopEducationDownloadListener = window.salaryApi.onWebviewDownloadDone((payload: FundingWebviewDownloadPayload) => {
+    if (payload.kind !== 'funding-previous-report') return
+    if (payload.ok) {
+      sideTab.value = 'sources'
+      void loadFromPortal()
+    }
+  })
   await Promise.all([loadFromPortal(), refreshHistory()])
 })
 
-// 载入一体化「导出报表」落到专用源目录的 4 张源表并分类。
+onBeforeUnmount(() => {
+  if (stopEducationDownloadListener) stopEducationDownloadListener()
+  stopEducationDownloadListener = null
+})
+
+// 扫描一体化导出目录里已有的经费年报源表并分类。
 async function loadFromPortal(): Promise<void> {
   try {
     const result = await window.salaryApi.scanFundingSourceDir()
     if (result.present.length > 0) classify.value = result
   } catch {
     // 源目录为空或读取失败时静默，用户可改用「选择源文件」
+  }
+}
+
+async function exportAndLoadFromPortal(): Promise<void> {
+  if (portalExporting.value) return
+  if (!props.exportFundingReportsFromPortal) {
+    await loadFromPortal()
+    return
+  }
+  portalExporting.value = true
+  try {
+    const result = await props.exportFundingReportsFromPortal()
+    if (result) {
+      classify.value = result
+      sideTab.value = 'sources'
+      return
+    }
+    await loadFromPortal()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '从一体化载入失败')
+  } finally {
+    portalExporting.value = false
   }
 }
 
@@ -112,6 +166,10 @@ async function pickSources(): Promise<void> {
   } finally {
     picking.value = false
   }
+}
+
+function openFundingEducationPortal(): void {
+  emit('open-funding-portal')
 }
 
 function openInputDialog(): void {
@@ -273,7 +331,8 @@ const logClass = (type: FundingGenerateLog['type']): string => `log-${type}`
           <p>公办学校：选择 5 张源表 → 填报人员/学生数 → 生成 6 张标准表，输出到固定业务目录并留存历史。</p>
         </div>
         <div class="funding-toolbar-actions">
-          <el-button :icon="Refresh" @click="loadFromPortal">从一体化载入</el-button>
+          <el-button :icon="Refresh" :loading="portalExporting" @click="exportAndLoadFromPortal">从一体化载入</el-button>
+          <el-button :icon="Link" @click="openFundingEducationPortal">经费年报</el-button>
           <el-button :icon="FolderOpened" :loading="picking" @click="pickSources">选择源文件</el-button>
           <el-button type="primary" :icon="VideoPlay" :disabled="!ready" @click="openInputDialog">生成</el-button>
         </div>
@@ -337,6 +396,7 @@ const logClass = (type: FundingGenerateLog['type']): string => `log-${type}`
         <el-button type="primary" :loading="generating" @click="confirmGenerate">确认生成</el-button>
       </template>
     </el-dialog>
+
   </div>
 </template>
 
@@ -651,4 +711,5 @@ const logClass = (type: FundingGenerateLog['type']): string => `log-${type}`
   grid-template-columns: 1fr 1fr;
   gap: 0 12px;
 }
+
 </style>

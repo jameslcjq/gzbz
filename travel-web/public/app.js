@@ -7,12 +7,21 @@ const statusLabels = {
   archived: '已归档'
 }
 
+// 内联图标（feather 风格，stroke 继承 currentColor）
+const ICONS = {
+  brand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>',
+  list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>',
+  settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
+  logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>'
+}
+
 const state = {
   user: null,
   schools: [],
   selectedSchoolId: 0,
   settings: {},
   authCenter: null,
+  approvers: [],
   applications: [],
   selected: new Set(),
   filters: { status: '', month: '', keyword: '' },
@@ -72,9 +81,45 @@ async function init() {
   }
   if (state.user) {
     await loadSchools()
-    await Promise.all([loadSettings(), loadApplications(), loadAuthCenterStatus()])
+    await Promise.all([loadSettings(), loadApplications(), loadAuthCenterStatus(), loadApprovers()])
   }
   render()
+}
+
+function isGlobalAdmin() {
+  return state.user && (state.user.role === 'superadmin' || state.user.role === 'admin')
+}
+
+function selectedSchool() {
+  return state.schools.find((school) => Number(school.id) === Number(state.selectedSchoolId)) || null
+}
+
+function selectedSchoolRole() {
+  if (isGlobalAdmin()) return 'superadmin'
+  return selectedSchool()?.user_school_role || ''
+}
+
+function canEditSelectedSchool() {
+  const role = selectedSchoolRole()
+  return role === 'superadmin' || role === 'school_admin'
+}
+
+function canApproveSelectedSchool() {
+  const role = selectedSchoolRole()
+  return role === 'superadmin' || role === 'school_admin' || role === 'approver'
+}
+
+function canReimburseSelectedSchool() {
+  const role = selectedSchoolRole()
+  return role === 'superadmin' || role === 'school_admin'
+}
+
+function canManageSelectedSchool() {
+  return canEditSelectedSchool()
+}
+
+function canManageApproverAccounts() {
+  return canManageSelectedSchool()
 }
 
 async function loadSettings() {
@@ -101,11 +146,23 @@ async function loadSchools() {
 }
 
 async function loadAuthCenterStatus() {
+  if (!isGlobalAdmin()) {
+    state.authCenter = null
+    return
+  }
   try {
     state.authCenter = await api('/api/auth-center/status')
   } catch {
     state.authCenter = null
   }
+}
+
+async function loadApprovers() {
+  if (!canManageApproverAccounts()) {
+    state.approvers = []
+    return
+  }
+  state.approvers = await api('/api/approvers')
 }
 
 function render() {
@@ -114,6 +171,7 @@ function render() {
     bindLogin()
     return
   }
+  if (state.view === 'settings' && !canManageSelectedSchool()) state.view = 'travel'
   app.innerHTML = shellHtml()
   bindShell()
 }
@@ -122,13 +180,15 @@ function loginHtml() {
   return `
     <div class="login-page">
       <form class="login-panel" id="loginForm">
+        <div class="login-brand">${ICONS.brand}</div>
         <div class="login-title">差旅填报审批</div>
-        <div class="login-subtitle">管理员账号：admin</div>
+        <div class="login-subtitle">学校差旅申请 · 在线审批 · 批量打印</div>
         <div class="field-stack">
-          <label>用户名<input name="username" value="admin" autocomplete="username"></label>
-          <label>密码<input name="password" type="password" value="123456" autocomplete="current-password"></label>
+          <label>用户名<input name="username" autocomplete="username" required></label>
+          <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
           <button class="primary" type="submit">登录</button>
         </div>
+        <div class="login-footnote">老师扫码填报无需登录，请使用学校专属二维码</div>
       </form>
     </div>
   `
@@ -147,7 +207,7 @@ function bindLogin() {
         })
       })
       await loadSchools()
-      await Promise.all([loadSettings(), loadApplications(), loadAuthCenterStatus()])
+      await Promise.all([loadSettings(), loadApplications(), loadAuthCenterStatus(), loadApprovers()])
       render()
     } catch (error) {
       toast(error.message)
@@ -156,23 +216,34 @@ function bindLogin() {
 }
 
 function shellHtml() {
+  const displayName = state.user.display_name || state.user.username || ''
+  const initial = String(displayName).trim().charAt(0).toUpperCase() || '?'
   return `
     <div class="app-shell">
       <header class="topbar">
         <div class="brand">
-          <div class="brand-title">差旅填报审批</div>
-          <div class="brand-subtitle">${esc(state.settings.unitName || '')}</div>
+          <div class="brand-mark">${ICONS.brand}</div>
+          <div class="brand-text">
+            <div class="brand-title">差旅填报审批</div>
+            <div class="brand-subtitle">${esc(state.settings.unitName || '')}</div>
+          </div>
         </div>
-        <div class="toolbar-right">
+        <div class="topbar-right">
           ${schoolSelectHtml()}
-          <span>${esc(state.user.display_name || state.user.username)}</span>
-          <button id="logoutBtn">退出</button>
+          <div class="user-chip" title="${esc(state.user.username)}">
+            <span class="user-avatar">${esc(initial)}</span>
+            <span class="user-meta">
+              <span class="user-name">${esc(displayName)}</span>
+              <span class="user-role">${esc(roleLabel(state.user.role))}</span>
+            </span>
+          </div>
+          <button id="logoutBtn" class="ghost" title="退出登录">${ICONS.logout}退出</button>
         </div>
       </header>
       <div class="main-layout">
         <aside class="sidebar">
-          <button class="nav-item ${state.view === 'travel' ? 'active' : ''}" data-view="travel">差旅申请</button>
-          <button class="nav-item ${state.view === 'settings' ? 'active' : ''}" data-view="settings">差旅设置</button>
+          <button class="nav-item ${state.view === 'travel' ? 'active' : ''}" data-view="travel">${ICONS.list}<span>差旅申请</span></button>
+          ${canManageSelectedSchool() ? `<button class="nav-item ${state.view === 'settings' ? 'active' : ''}" data-view="settings">${ICONS.settings}<span>差旅设置</span></button>` : ''}
         </aside>
         <main class="content">
           ${state.view === 'settings' ? settingsHtml() : travelHtml()}
@@ -196,7 +267,7 @@ function travelHtml() {
   return `
     <div class="toolbar">
       <div class="toolbar-left">
-        <button class="primary" id="newApplicationBtn">新增申请</button>
+        ${canEditSelectedSchool() ? '<button class="primary" id="newApplicationBtn">新增申请</button>' : ''}
         <div class="batch-actions">
           <button data-print="approval" ${selectedCount ? '' : 'disabled'}>批量打印审批单</button>
           <button data-print="reimbursement" ${selectedCount ? '' : 'disabled'}>批量打印报销单</button>
@@ -214,6 +285,10 @@ function travelHtml() {
       </div>
     </div>
     <div class="panel">
+      <div class="panel-head">
+        <div class="panel-title">差旅申请</div>
+        <div class="panel-meta">共 ${state.applications.length} 条${selectedCount ? ` · 已选 ${selectedCount} 条` : ''}</div>
+      </div>
       ${state.applications.length ? applicationTableHtml() : '<div class="empty">暂无差旅申请</div>'}
     </div>
   `
@@ -248,6 +323,9 @@ function applicationTableHtml() {
 function rowHtml(row) {
   const checked = state.selected.has(Number(row.id)) ? 'checked' : ''
   const dateRange = row.start_date === row.end_date ? row.start_date : `${row.start_date || ''} 至 ${row.end_date || ''}`
+  const canEdit = canEditSelectedSchool()
+  const canApprove = canApproveSelectedSchool()
+  const canReimburse = canReimburseSelectedSchool()
   return `
     <tr>
       <td><input type="checkbox" class="row-check" data-id="${row.id}" ${checked}></td>
@@ -259,15 +337,17 @@ function rowHtml(row) {
       <td class="amount">${yuan(row.total_days)}</td>
       <td class="amount">${yuan(row.total_amount)}</td>
       <td>
-        审批 ${row.approval_print_count || 0}
-        <br>报销 ${row.reimbursement_print_count || 0}
+        <div class="print-counts">
+          <span>审批 × ${row.approval_print_count || 0}</span>
+          <span>报销 × ${row.reimbursement_print_count || 0}</span>
+        </div>
       </td>
       <td>
         <div class="row-actions">
-          <button data-action="edit" data-id="${row.id}">查看/编辑</button>
-          ${row.status === 'draft' || row.status === 'returned' ? `<button data-action="submit" data-id="${row.id}">提交</button>` : ''}
-          ${row.status === 'submitted' ? `<button data-action="approve" data-id="${row.id}">通过</button><button class="danger" data-action="reject" data-id="${row.id}">退回</button>` : ''}
-          ${row.status === 'approved' ? `<button data-action="reimbursed" data-id="${row.id}">已报销</button>` : ''}
+          <button data-action="edit" data-id="${row.id}">${canEdit ? '查看/编辑' : '查看'}</button>
+          ${canEdit && (row.status === 'draft' || row.status === 'returned') ? `<button data-action="submit" data-id="${row.id}">提交</button>` : ''}
+          ${canApprove && row.status === 'submitted' ? `<button class="success" data-action="approve" data-id="${row.id}">通过</button><button class="danger" data-action="reject" data-id="${row.id}">退回</button>` : ''}
+          ${canReimburse && row.status === 'approved' ? `<button data-action="reimbursed" data-id="${row.id}">已报销</button>` : ''}
         </div>
       </td>
     </tr>
@@ -276,7 +356,7 @@ function rowHtml(row) {
 
 function settingsHtml() {
   return `
-    ${authCenterHtml()}
+    ${isGlobalAdmin() ? authCenterHtml() : ''}
     <form class="panel modal-body" id="settingsForm">
       <input type="hidden" name="school_id" value="${esc(state.selectedSchoolId)}">
       <div class="section-title">当前学校设置</div>
@@ -295,16 +375,19 @@ function settingsHtml() {
         <button class="primary" type="submit">保存设置</button>
       </div>
     </form>
-    <div class="panel modal-body" style="margin-top:12px">
-      <div class="section-title">学校管理与二维码</div>
-      <form id="schoolForm" class="form-grid">
-        <label>学校代码<input name="school_code" placeholder="如 019052"></label>
-        <label class="wide">学校名称<input name="school_name" placeholder="请输入学校全称"></label>
-        <label>简称<input name="short_name" placeholder="可留空"></label>
-        <label><span>&nbsp;</span><button class="primary" type="submit">新增学校</button></label>
-      </form>
+    <div class="panel modal-body stack">
+      <div class="section-title">${isGlobalAdmin() ? '学校管理与二维码' : '本校二维码'}</div>
+      ${isGlobalAdmin() ? `
+        <form id="schoolForm" class="form-grid">
+          <label>学校代码<input name="school_code" placeholder="如 019052"></label>
+          <label class="wide">学校名称<input name="school_name" placeholder="请输入学校全称"></label>
+          <label>简称<input name="short_name" placeholder="可留空"></label>
+          <label><span>&nbsp;</span><button class="primary" type="submit">新增学校</button></label>
+        </form>
+      ` : ''}
       ${schoolsQrHtml()}
     </div>
+    ${approverAccountsHtml()}
   `
 }
 
@@ -364,6 +447,79 @@ function schoolsQrHtml() {
   `
 }
 
+function roleLabel(role) {
+  if (role === 'school_approver') return '学校审批人'
+  if (role === 'school_admin') return '学校管理员'
+  if (role === 'superadmin' || role === 'admin') return '超级管理员'
+  return role || ''
+}
+
+function approverAccountsHtml() {
+  if (!canManageApproverAccounts()) return ''
+  const title = isGlobalAdmin() ? '学校账号管理' : '本校审批账号'
+  const roleField = isGlobalAdmin()
+    ? `<label>账号角色
+        <select name="account_role">
+          <option value="school_admin">学校管理员</option>
+          <option value="school_approver" selected>学校审批人</option>
+        </select>
+      </label>`
+    : '<input type="hidden" name="account_role" value="school_approver">'
+  return `
+    <div class="panel modal-body stack">
+      <div class="section-title">${title}</div>
+      <form id="approverForm" class="form-grid">
+        <label>绑定学校
+          <select name="school_id" required>
+            ${state.schools.map((school) => `<option value="${school.id}" ${Number(school.id) === Number(state.selectedSchoolId) ? 'selected' : ''}>${esc(school.school_code)} ${esc(school.school_name)}</option>`).join('')}
+          </select>
+        </label>
+        ${roleField}
+        <label>登录账号<input name="username" placeholder="如 zxsp01" required></label>
+        <label>姓名<input name="display_name" placeholder="如 张校长" required></label>
+        <label>初始密码<input name="password" type="password" placeholder="至少6位" required></label>
+        <label><span>&nbsp;</span><button class="primary" type="submit">${isGlobalAdmin() ? '新增学校账号' : '新增审批账号'}</button></label>
+      </form>
+      <div class="table-wrap user-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>账号</th>
+              <th>姓名</th>
+              <th>角色</th>
+              <th>学校</th>
+              <th>状态</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.approvers.length ? state.approvers.map(approverRowHtml).join('') : '<tr><td colspan="6" class="empty">暂无审批账号</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `
+}
+
+function approverRowHtml(user) {
+  const disabled = Number(user.disabled) === 1
+  return `
+    <tr>
+      <td>${esc(user.username)}</td>
+      <td>${esc(user.display_name)}</td>
+      <td>${esc(roleLabel(user.role))}</td>
+      <td class="wrap">${esc(user.school_names || '')}</td>
+      <td><span class="status ${disabled ? 'returned' : 'approved'}">${disabled ? '已停用' : '启用'}</span></td>
+      <td>
+        <div class="row-actions">
+          <button type="button" data-approver-reset="${user.id}">重置密码</button>
+          <button type="button" class="${disabled ? '' : 'danger'}" data-approver-toggle="${user.id}" data-disabled="${disabled ? '0' : '1'}">${disabled ? '启用' : '停用'}</button>
+        </div>
+      </td>
+    </tr>
+  `
+}
+
 function settingField(name, label) {
   return `<label class="wide">${label}<input name="${name}" value="${esc(state.settings[name] || '')}"></label>`
 }
@@ -381,7 +537,7 @@ function bindShell() {
       state.selectedSchoolId = Number(schoolSwitcher.value)
       localStorage.setItem('travel_web_school_id', String(state.selectedSchoolId))
       state.selected = new Set()
-      await Promise.all([loadSettings(), loadApplications()])
+      await Promise.all([loadSettings(), loadApplications(), loadAuthCenterStatus(), loadApprovers()])
       render()
     })
   }
@@ -394,17 +550,28 @@ function bindShell() {
   })
 
   if (state.view === 'settings') {
-    document.getElementById('settingsForm').addEventListener('submit', saveSettings)
-    document.getElementById('schoolForm').addEventListener('submit', createSchoolFromForm)
+    const settingsForm = document.getElementById('settingsForm')
+    if (settingsForm) settingsForm.addEventListener('submit', saveSettings)
+    const schoolForm = document.getElementById('schoolForm')
+    if (schoolForm) schoolForm.addEventListener('submit', createSchoolFromForm)
+    const approverForm = document.getElementById('approverForm')
+    if (approverForm) approverForm.addEventListener('submit', createApproverFromForm)
     const syncBtn = document.getElementById('syncAuthCenterBtn')
     if (syncBtn) syncBtn.addEventListener('click', syncAuthCenter)
     document.querySelectorAll('[data-copy-qr]').forEach((button) => {
       button.addEventListener('click', () => copyQrUrl(button.dataset.copyQr))
     })
+    document.querySelectorAll('[data-approver-reset]').forEach((button) => {
+      button.addEventListener('click', () => resetApproverPassword(Number(button.dataset.approverReset)))
+    })
+    document.querySelectorAll('[data-approver-toggle]').forEach((button) => {
+      button.addEventListener('click', () => toggleApproverDisabled(Number(button.dataset.approverToggle), Number(button.dataset.disabled)))
+    })
     return
   }
 
-  document.getElementById('newApplicationBtn').addEventListener('click', () => showApplicationForm())
+  const newApplicationBtn = document.getElementById('newApplicationBtn')
+  if (newApplicationBtn) newApplicationBtn.addEventListener('click', () => showApplicationForm())
   document.getElementById('searchBtn').addEventListener('click', applyFilters)
   document.getElementById('monthFilter').addEventListener('change', applyFilters)
   document.getElementById('statusFilter').addEventListener('change', applyFilters)
@@ -461,8 +628,48 @@ async function createSchoolFromForm(event) {
     await loadSchools()
     state.selectedSchoolId = Number(school.id)
     localStorage.setItem('travel_web_school_id', String(state.selectedSchoolId))
-    await Promise.all([loadSettings(), loadApplications()])
+    await Promise.all([loadSettings(), loadApplications(), loadApprovers()])
     toast('学校已新增')
+    render()
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+async function createApproverFromForm(event) {
+  event.preventDefault()
+  // await 之后 event.currentTarget 会变成 null，先把表单引用留住
+  const form = event.currentTarget
+  const payload = Object.fromEntries(new FormData(form).entries())
+  try {
+    await api('/api/approvers', { method: 'POST', body: JSON.stringify(payload) })
+    await loadApprovers()
+    form.reset()
+    toast('审批账号已创建')
+    render()
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+async function resetApproverPassword(id) {
+  const password = prompt('请输入新密码（至少6位）')
+  if (password === null) return
+  try {
+    await api(`/api/approvers/${id}/password`, { method: 'POST', body: JSON.stringify({ password }) })
+    await loadApprovers()
+    toast('密码已重置')
+    render()
+  } catch (error) {
+    toast(error.message)
+  }
+}
+
+async function toggleApproverDisabled(id, disabled) {
+  try {
+    await api(`/api/approvers/${id}/disabled`, { method: 'POST', body: JSON.stringify({ disabled: Boolean(disabled) }) })
+    await loadApprovers()
+    toast(disabled ? '审批账号已停用' : '审批账号已启用')
     render()
   } catch (error) {
     toast(error.message)
@@ -473,7 +680,7 @@ async function syncAuthCenter() {
   try {
     const result = await api('/api/auth-center/sync', { method: 'POST', body: '{}' })
     await loadSchools()
-    await Promise.all([loadSettings(), loadApplications(), loadAuthCenterStatus()])
+    await Promise.all([loadSettings(), loadApplications(), loadAuthCenterStatus(), loadApprovers()])
     toast(`授权中心已同步：${result.count} 所学校`)
     render()
   } catch (error) {
@@ -534,28 +741,30 @@ function openPrint(type) {
 
 function showApplicationForm(detail = null) {
   const isEdit = Boolean(detail)
+  const readOnly = !canEditSelectedSchool()
   const lines = isEdit ? detail.lines : [defaultLine()]
+  const disabled = readOnly ? 'disabled' : ''
   const modal = document.createElement('div')
   modal.className = 'modal-backdrop'
   modal.innerHTML = `
     <form class="modal" id="applicationForm">
       <div class="modal-header">
-        <div class="modal-title">${isEdit ? '查看/编辑差旅申请' : '新增差旅申请'}</div>
+        <div class="modal-title">${readOnly ? '查看差旅申请' : (isEdit ? '查看/编辑差旅申请' : '新增差旅申请')}</div>
         <button type="button" class="ghost" data-close>关闭</button>
       </div>
       <div class="modal-body">
         <div class="form-grid">
-          <label>工作单位<input name="unit_name" value="${esc(detail?.unit_name || state.settings.unitName || '')}"></label>
-          <label>出差人<input name="applicant_name" value="${esc(detail?.applicant_name || '')}" required></label>
-          <label>部门<input name="department" value="${esc(detail?.department || '')}"></label>
-          <label>交通工具<input name="transport" value="${esc(detail?.transport || state.settings.defaultTransport || '')}"></label>
-          <label class="full">备注<textarea name="remark">${esc(detail?.remark || '')}</textarea></label>
-          <label class="full">附件<input type="file" id="attachmentInput" multiple></label>
+          <label>工作单位<input name="unit_name" value="${esc(detail?.unit_name || state.settings.unitName || '')}" ${disabled}></label>
+          <label>出差人<input name="applicant_name" value="${esc(detail?.applicant_name || '')}" required ${disabled}></label>
+          <label>部门<input name="department" value="${esc(detail?.department || '')}" ${disabled}></label>
+          <label>交通工具<input name="transport" value="${esc(detail?.transport || state.settings.defaultTransport || '')}" ${disabled}></label>
+          <label class="full">备注<textarea name="remark" ${disabled}>${esc(detail?.remark || '')}</textarea></label>
+          ${readOnly ? '' : '<label class="full">附件<input type="file" id="attachmentInput" multiple></label>'}
         </div>
         ${attachmentHtml(detail)}
         <div class="section-title">
           <span>出差明细</span>
-          <button type="button" id="addLineBtn">增加明细</button>
+          ${readOnly ? '' : '<button type="button" id="addLineBtn">增加明细</button>'}
         </div>
         <div class="table-wrap">
           <table class="lines-table">
@@ -576,26 +785,29 @@ function showApplicationForm(detail = null) {
                 <th>操作</th>
               </tr>
             </thead>
-            <tbody id="lineRows">${lines.map(lineRowHtml).join('')}</tbody>
+            <tbody id="lineRows">${lines.map((line) => lineRowHtml(line, readOnly)).join('')}</tbody>
           </table>
         </div>
         <div class="summary-strip" id="formSummary"></div>
       </div>
       <div class="modal-footer">
         <button type="button" data-close>取消</button>
-        <button class="primary" type="submit">保存</button>
+        ${readOnly ? '' : '<button class="primary" type="submit">保存</button>'}
       </div>
     </form>
   `
   document.body.appendChild(modal)
   const form = modal.querySelector('#applicationForm')
   modal.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', () => modal.remove()))
-  modal.querySelector('#addLineBtn').addEventListener('click', () => {
-    modal.querySelector('#lineRows').insertAdjacentHTML('beforeend', lineRowHtml(defaultLine()))
-    bindLineEvents(modal)
-    updateFormSummary(modal)
-  })
-  bindLineEvents(modal)
+  const addLineBtn = modal.querySelector('#addLineBtn')
+  if (addLineBtn) {
+    addLineBtn.addEventListener('click', () => {
+      modal.querySelector('#lineRows').insertAdjacentHTML('beforeend', lineRowHtml(defaultLine(), false))
+      bindLineEvents(modal)
+      updateFormSummary(modal)
+    })
+  }
+  if (!readOnly) bindLineEvents(modal)
   updateFormSummary(modal)
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
@@ -604,7 +816,7 @@ function showApplicationForm(detail = null) {
       const saved = isEdit
         ? await api(`/api/travel/applications/${detail.id}`, { method: 'PUT', body: JSON.stringify(payload) })
         : await api('/api/travel/applications', { method: 'POST', body: JSON.stringify(payload) })
-      await uploadSelectedFiles(saved.id, modal.querySelector('#attachmentInput').files)
+      await uploadSelectedFiles(saved.id, modal.querySelector('#attachmentInput')?.files)
       await loadApplications()
       modal.remove()
       render()
@@ -642,22 +854,23 @@ function defaultLine() {
   }
 }
 
-function lineRowHtml(line) {
+function lineRowHtml(line, readOnly = false) {
+  const disabled = readOnly ? 'disabled' : ''
   return `
     <tr>
-      <td><input name="travel_date" type="date" value="${esc(line.travel_date || '')}"></td>
-      <td><input name="start_place" value="${esc(line.start_place || '')}" required></td>
-      <td><input name="end_place" value="${esc(line.end_place || '')}" required></td>
-      <td><input class="purpose-input" name="purpose" value="${esc(line.purpose || '')}" required></td>
-      <td><input name="days" type="number" min="0" step="0.5" value="${esc(line.days || 1)}"></td>
-      <td><input name="allowance_standard" type="number" min="0" step="0.01" value="${esc(line.allowance_standard || state.settings.defaultAllowanceStandard || 0)}"></td>
-      <td><input name="transport_fee" type="number" min="0" step="0.01" value="${esc(line.transport_fee || 0)}"></td>
-      <td><input name="hotel_fee" type="number" min="0" step="0.01" value="${esc(line.hotel_fee || 0)}"></td>
-      <td><input name="meal_allowance" type="number" min="0" step="0.01" value="${esc(line.meal_allowance || 0)}"></td>
-      <td><input name="city_transport_fee" type="number" min="0" step="0.01" value="${esc(line.city_transport_fee || 0)}"></td>
-      <td><input name="insurance_fee" type="number" min="0" step="0.01" value="${esc(line.insurance_fee || 0)}"></td>
-      <td><input name="ticket_fee" type="number" min="0" step="0.01" value="${esc(line.ticket_fee || 0)}"></td>
-      <td><button type="button" class="danger" data-remove-line>删除</button></td>
+      <td><input name="travel_date" type="date" value="${esc(line.travel_date || '')}" ${disabled}></td>
+      <td><input name="start_place" value="${esc(line.start_place || '')}" required ${disabled}></td>
+      <td><input name="end_place" value="${esc(line.end_place || '')}" required ${disabled}></td>
+      <td><input class="purpose-input" name="purpose" value="${esc(line.purpose || '')}" required ${disabled}></td>
+      <td><input name="days" type="number" min="0" step="0.5" value="${esc(line.days || 1)}" ${disabled}></td>
+      <td><input name="allowance_standard" type="number" min="0" step="0.01" value="${esc(line.allowance_standard || state.settings.defaultAllowanceStandard || 0)}" ${disabled}></td>
+      <td><input name="transport_fee" type="number" min="0" step="0.01" value="${esc(line.transport_fee || 0)}" ${disabled}></td>
+      <td><input name="hotel_fee" type="number" min="0" step="0.01" value="${esc(line.hotel_fee || 0)}" ${disabled}></td>
+      <td><input name="meal_allowance" type="number" min="0" step="0.01" value="${esc(line.meal_allowance || 0)}" ${disabled}></td>
+      <td><input name="city_transport_fee" type="number" min="0" step="0.01" value="${esc(line.city_transport_fee || 0)}" ${disabled}></td>
+      <td><input name="insurance_fee" type="number" min="0" step="0.01" value="${esc(line.insurance_fee || 0)}" ${disabled}></td>
+      <td><input name="ticket_fee" type="number" min="0" step="0.01" value="${esc(line.ticket_fee || 0)}" ${disabled}></td>
+      <td>${readOnly ? '' : '<button type="button" class="danger" data-remove-line>删除</button>'}</td>
     </tr>
   `
 }

@@ -442,6 +442,49 @@ function isSuperAdmin(user) {
   return user && (user.role === 'superadmin' || user.role === 'admin')
 }
 
+function schoolRoleForUser(user, schoolId) {
+  if (isSuperAdmin(user)) return 'superadmin'
+  const row = db.prepare('SELECT role FROM user_schools WHERE user_id = ? AND school_id = ?')
+    .get(user?.id, Number(schoolId))
+  return row?.role || ''
+}
+
+function canEditSchoolApplications(user, schoolId) {
+  const role = schoolRoleForUser(user, schoolId)
+  return role === 'superadmin' || role === 'school_admin'
+}
+
+function canApproveSchoolApplications(user, schoolId) {
+  const role = schoolRoleForUser(user, schoolId)
+  return role === 'superadmin' || role === 'school_admin' || role === 'approver'
+}
+
+function canReimburseSchoolApplications(user, schoolId) {
+  const role = schoolRoleForUser(user, schoolId)
+  return role === 'superadmin' || role === 'school_admin'
+}
+
+function manageableSchoolIds(user) {
+  if (isSuperAdmin(user)) {
+    return db.prepare('SELECT id FROM schools WHERE enabled = 1').all().map((row) => Number(row.id))
+  }
+  return db.prepare(`
+    SELECT school_id AS id
+    FROM user_schools
+    WHERE user_id = ? AND role = 'school_admin'
+  `).all(user?.id).map((row) => Number(row.id))
+}
+
+function canManageSchoolAccounts(user) {
+  return manageableSchoolIds(user).length > 0
+}
+
+function assertManageableSchool(user, schoolId) {
+  const id = Number(schoolId)
+  if (manageableSchoolIds(user).includes(id)) return id
+  throw new Error('无权管理该学校账号')
+}
+
 function listSchoolsForUser(user) {
   if (isSuperAdmin(user)) {
     return db.prepare(`
@@ -487,6 +530,16 @@ function assertApplicationAccess(application, user) {
   if (!application) throw new Error('差旅申请不存在')
   assertSchoolAccess(user, application.school_id)
   return application
+}
+
+function assertCanEditApplication(application, user) {
+  assertApplicationAccess(application, user)
+  if (!canEditSchoolApplications(user, application.school_id)) throw new Error('当前账号只能审批，不能修改差旅申请')
+}
+
+function assertCanCreateApplication(user, schoolId) {
+  assertSchoolAccess(user, schoolId)
+  if (!canEditSchoolApplications(user, schoolId)) throw new Error('当前账号只能审批，不能新增差旅申请')
 }
 
 function isAuthCenterConfigured() {
@@ -598,6 +651,130 @@ function createSchool(payload) {
     if (defaults[key] !== undefined) stmt.run(schoolId, key, String(defaults[key]))
   }
   return db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId)
+}
+
+function listApproverUsers(user) {
+  const schoolIds = manageableSchoolIds(user)
+  if (!schoolIds.length) return []
+  const params = []
+  const clauses = ["u.role IN ('school_approver', 'school_admin')"]
+  if (!isSuperAdmin(user)) {
+    clauses.push("u.role = 'school_approver'")
+    clauses.push(`EXISTS (
+      SELECT 1 FROM user_schools us2
+      WHERE us2.user_id = u.id
+        AND us2.school_id IN (${schoolIds.map(() => '?').join(',')})
+    )`)
+    params.push(...schoolIds)
+  }
+  return db.prepare(`
+    SELECT
+      u.id,
+      u.username,
+      u.display_name,
+      u.role,
+      u.disabled,
+      u.created_at,
+      GROUP_CONCAT(s.school_code || ' ' || s.school_name, '、') AS school_names,
+      GROUP_CONCAT(s.id, ',') AS school_ids
+    FROM users u
+    LEFT JOIN user_schools us ON us.user_id = u.id
+    LEFT JOIN schools s ON s.id = us.school_id
+    WHERE ${clauses.join(' AND ')}
+    GROUP BY u.id
+    ORDER BY u.disabled, u.username
+  `).all(...params)
+}
+
+function normalizeUsername(value) {
+  return text(value).replace(/\s+/g, '').slice(0, 64)
+}
+
+function accountRoleFromPayload(payload, user) {
+  if (!isSuperAdmin(user)) return 'school_approver'
+  const role = text(payload.account_role || payload.role || 'school_approver')
+  if (role === 'school_admin') return 'school_admin'
+  return 'school_approver'
+}
+
+function schoolLinkRoleForAccountRole(accountRole) {
+  return accountRole === 'school_admin' ? 'school_admin' : 'approver'
+}
+
+function createApproverUser(payload, user) {
+  const username = normalizeUsername(payload.username)
+  const displayName = text(payload.display_name || payload.displayName)
+  const password = String(payload.password || '')
+  const schoolId = assertManageableSchool(user, payload.school_id)
+  const accountRole = accountRoleFromPayload(payload, user)
+  const schoolRole = schoolLinkRoleForAccountRole(accountRole)
+  if (!username) throw new Error('缺少账号')
+  if (!/^[A-Za-z0-9_.@-]{3,64}$/.test(username)) throw new Error('账号只能使用字母、数字、点、下划线、横线或@，至少3位')
+  if (!displayName) throw new Error('缺少姓名')
+  if (password.length < 6) throw new Error('密码至少6位')
+  const school = getSchoolById(schoolId)
+  if (!school || Number(school.enabled) !== 1) throw new Error('学校不存在或已停用')
+  const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username)
+  if (exists) throw new Error('账号已存在')
+  const now = nowText()
+  db.exec('BEGIN')
+  try {
+    const result = db.prepare(`
+      INSERT INTO users (username, display_name, password_hash, role, disabled, created_at)
+      VALUES (?, ?, ?, ?, 0, ?)
+    `).run(username, displayName, hashPassword(password), accountRole, now)
+    const userId = Number(result.lastInsertRowid)
+    db.prepare(`
+      INSERT INTO user_schools (user_id, school_id, role, created_at)
+      VALUES (?, ?, ?, ?)
+    `).run(userId, schoolId, schoolRole, now)
+    db.exec('COMMIT')
+    return listApproverUsers(user).find((item) => Number(item.id) === userId)
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+function getManagedSchoolUser(userId, actor) {
+  const user = db.prepare('SELECT id, username, display_name, role, disabled FROM users WHERE id = ?')
+    .get(Number(userId))
+  if (!user || !['school_approver', 'school_admin'].includes(user.role)) {
+    throw new Error('学校账号不存在')
+  }
+  if (isSuperAdmin(actor)) return user
+  if (user.role !== 'school_approver') throw new Error('无权管理学校管理员账号')
+  const schoolIds = manageableSchoolIds(actor)
+  if (!schoolIds.length) throw new Error('无权管理学校账号')
+  const owned = db.prepare(`
+    SELECT 1
+    FROM user_schools
+    WHERE user_id = ?
+      AND school_id IN (${schoolIds.map(() => '?').join(',')})
+    LIMIT 1
+  `).get(user.id, ...schoolIds)
+  if (!owned) throw new Error('无权管理其他学校账号')
+  return user
+}
+
+function resetApproverPassword(userId, payload, actor) {
+  const user = getManagedSchoolUser(userId, actor)
+  if (!isSuperAdmin(actor) && user.id === actor.id) {
+    throw new Error('不能在此处重置自己的密码')
+  }
+  const password = String(payload.password || '')
+  if (password.length < 6) throw new Error('密码至少6位')
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(password), user.id)
+  return listApproverUsers(actor).find((item) => Number(item.id) === Number(user.id))
+}
+
+function setApproverDisabled(userId, payload, actor) {
+  const user = getManagedSchoolUser(userId, actor)
+  if (user.id === actor.id) throw new Error('不能停用自己的账号')
+  const disabled = payload.disabled ? 1 : 0
+  db.prepare('UPDATE users SET disabled = ? WHERE id = ?').run(disabled, user.id)
+  if (disabled) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id)
+  return listApproverUsers(actor).find((item) => Number(item.id) === Number(user.id))
 }
 
 function n(value) {
@@ -832,6 +1009,7 @@ function insertLines(applicationId, lines) {
 
 function createApplication(payload, user, options = {}) {
   const schoolId = user ? assertSchoolAccess(user, payload.school_id) : Number(payload.school_id)
+  if (user) assertCanCreateApplication(user, schoolId)
   assertSchoolEligibleById(schoolId)
   const { app, lines } = validateApplicationPayload(payload, schoolId)
   const now = nowText()
@@ -886,7 +1064,7 @@ function createApplication(payload, user, options = {}) {
 
 function updateApplication(id, payload, user) {
   const current = db.prepare('SELECT * FROM travel_applications WHERE id = ?').get(id)
-  assertApplicationAccess(current, user)
+  assertCanEditApplication(current, user)
   if (current.status === 'archived') throw new Error('已归档申请不能修改')
   const { app, lines } = validateApplicationPayload(payload, current.school_id)
   const now = nowText()
@@ -946,6 +1124,15 @@ const STATUS_LABELS = {
 function setStatus(id, action, payload, user) {
   const current = db.prepare('SELECT * FROM travel_applications WHERE id = ?').get(id)
   assertApplicationAccess(current, user)
+  if ((action === 'submit' || action === 'archive') && !canEditSchoolApplications(user, current.school_id)) {
+    throw new Error('当前账号无权执行该操作')
+  }
+  if ((action === 'approve' || action === 'reject') && !canApproveSchoolApplications(user, current.school_id)) {
+    throw new Error('当前账号无权审批该学校差旅申请')
+  }
+  if (action === 'reimbursed' && !canReimburseSchoolApplications(user, current.school_id)) {
+    throw new Error('当前账号无权标记报销')
+  }
   const allowed = STATUS_TRANSITIONS[action]
   if (!allowed) throw new Error('不支持的状态操作')
   if (!allowed.includes(current.status)) {
@@ -997,7 +1184,7 @@ function setStatus(id, action, payload, user) {
 }
 
 function listApplications(query, user) {
-  const schoolId = normalizeSchoolId(query.schoolId, user)
+  const schoolId = assertSchoolAccess(user, query.schoolId)
   const clauses = []
   const params = []
   clauses.push('a.school_id = ?')
@@ -1194,7 +1381,7 @@ function markPrinted(ids, type, user) {
 function saveAttachment(payload, user) {
   const applicationId = Number(payload.application_id)
   const app = db.prepare('SELECT id, school_id FROM travel_applications WHERE id = ?').get(applicationId)
-  assertApplicationAccess(app, user)
+  assertCanEditApplication(app, user)
   const fileName = text(payload.file_name) || 'attachment.bin'
   const dataUrl = String(payload.data_url || '')
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/)
@@ -1411,8 +1598,46 @@ async function handleApi(req, res, url) {
       return
     }
 
+    if (req.method === 'GET' && pathname === '/api/approvers') {
+      if (!canManageSchoolAccounts(user)) {
+        sendJson(res, 403, { success: false, error: '无权管理学校账号' })
+        return
+      }
+      sendJson(res, 200, { success: true, data: listApproverUsers(user) })
+      return
+    }
+
+    if (req.method === 'POST' && pathname === '/api/approvers') {
+      if (!canManageSchoolAccounts(user)) {
+        sendJson(res, 403, { success: false, error: '无权创建学校账号' })
+        return
+      }
+      sendJson(res, 200, { success: true, data: createApproverUser(await readJson(req), user) })
+      return
+    }
+
+    const approverPasswordId = parseIdPath(pathname, '/api/approvers/', '/password')
+    if (approverPasswordId && req.method === 'POST') {
+      if (!canManageSchoolAccounts(user)) {
+        sendJson(res, 403, { success: false, error: '无权重置学校账号密码' })
+        return
+      }
+      sendJson(res, 200, { success: true, data: resetApproverPassword(approverPasswordId, await readJson(req), user) })
+      return
+    }
+
+    const approverDisabledId = parseIdPath(pathname, '/api/approvers/', '/disabled')
+    if (approverDisabledId && req.method === 'POST') {
+      if (!canManageSchoolAccounts(user)) {
+        sendJson(res, 403, { success: false, error: '无权启停学校账号' })
+        return
+      }
+      sendJson(res, 200, { success: true, data: setApproverDisabled(approverDisabledId, await readJson(req), user) })
+      return
+    }
+
     if (req.method === 'GET' && pathname === '/api/settings/travel') {
-      const schoolId = normalizeSchoolId(url.searchParams.get('school_id'), user)
+      const schoolId = assertSchoolAccess(user, url.searchParams.get('school_id'))
       sendJson(res, 200, { success: true, data: getSettings(schoolId) })
       return
     }
@@ -1420,6 +1645,10 @@ async function handleApi(req, res, url) {
     if (req.method === 'PUT' && pathname === '/api/settings/travel') {
       const body = await readJson(req)
       const schoolId = assertSchoolAccess(user, body.school_id || url.searchParams.get('school_id'))
+      if (!canEditSchoolApplications(user, schoolId)) {
+        sendJson(res, 403, { success: false, error: '当前账号不能修改学校设置' })
+        return
+      }
       sendJson(res, 200, { success: true, data: setSettings(schoolId, body) })
       return
     }
@@ -1525,7 +1754,7 @@ async function handleApi(req, res, url) {
       sendJson(res, 200, {
         success: true,
         data: {
-          settings: applications[0] ? settingsBySchool[applications[0].school_id] : getSettings(normalizeSchoolId(url.searchParams.get('school_id'), user)),
+          settings: applications[0] ? settingsBySchool[applications[0].school_id] : getSettings(assertSchoolAccess(user, url.searchParams.get('school_id'))),
           settingsBySchool,
           applications
         }

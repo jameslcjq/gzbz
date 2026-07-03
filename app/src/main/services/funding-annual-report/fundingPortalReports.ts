@@ -6,6 +6,7 @@
 // 生成规则：以 modelData 的静态 value 打底，再用 report_data 的 data_value 按 (row_no,col_no) 覆盖，
 // 得到与门户原生导出一致布局的网格；引擎按固定单元格读取即可（已用真实样本回归：分类+单位名提取正确）。
 import * as XLSX from 'xlsx'
+import { writeFileSync } from 'node:fs'
 
 type PortalReportEntry = {
   module_name?: string
@@ -97,5 +98,11 @@ export function writePortalReportWorkbook(sheet: PortalReportSheet, targetPath: 
   const ws = XLSX.utils.aoa_to_sheet(sheet.aoa, { cellDates: false })
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(wb, ws, sheet.sheetName || 'Sheet1')
-  XLSX.writeFile(wb, targetPath)
+  const output = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer | Uint8Array | ArrayBuffer
+  const buffer = Buffer.isBuffer(output)
+    ? output
+    : output instanceof Uint8Array
+      ? Buffer.from(output)
+      : Buffer.from(output)
+  writeFileSync(targetPath, buffer)
 }

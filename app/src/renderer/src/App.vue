@@ -33,7 +33,10 @@ const ReimbursementWorkspace = defineAsyncComponent(() => import('./components/R
 const StatReportPage = defineAsyncComponent(() => import('./components/StatReportPage.vue'))
 const FundingAnnualReportPage = defineAsyncComponent(() => import('./components/FundingAnnualReportPage.vue'))
 import { internalToolsEnabled } from './internalToolsMode'
-import type { BudgetProjectCodeResult } from './integration/budgetProjectCodeScript'
+import type {
+  BudgetProjectCodeResult,
+  BudgetProjectCodeTargetUnit
+} from './integration/budgetProjectCodeScript'
 import {
   displayWorksheetName,
   modules,
@@ -42,6 +45,7 @@ import {
 } from './appModules'
 import { isRunnerFlavor } from '@shared/appFlavor'
 import type { PermissionId } from '@shared/permissions'
+import type { FundingSourceClassifyResult } from '@shared/fundingReport'
 import {
   appendSyncSummaryWarnings,
   buildBudgetActiveMasterSyncWarnings,
@@ -219,7 +223,9 @@ type PayrollSubTab =
 const payrollSubTab = ref<PayrollSubTab>('monthly')
 const monthlyPayrollRefreshKey = ref(0)
 const integratedPortalPageRef = ref<{
-  resolveBudgetProjectCodesFromPortal: () => Promise<BudgetProjectCodeResult>
+  resolveBudgetProjectCodesFromPortal: (unit?: BudgetProjectCodeTargetUnit) => Promise<BudgetProjectCodeResult>
+  openFundingEducationTab: () => void
+  exportFundingReports: () => Promise<FundingSourceClassifyResult | null>
 } | null>(null)
 
 const modulePermissionMap: Record<string, PermissionId[]> = {
@@ -1601,14 +1607,43 @@ function openIntegrationModule(): void {
   hasVisitedIntegrationModule.value = true
 }
 
-async function resolveBudgetProjectCodesFromPortal(): Promise<BudgetProjectCodeResult> {
+async function openFundingEducationPortal(): Promise<void> {
+  openIntegrationModule()
+  await nextTick()
+  const page = integratedPortalPageRef.value
+  if (!page) {
+    ElMessage.warning('一体化系统页面尚未加载，请稍后再试')
+    return
+  }
+  page.openFundingEducationTab()
+}
+
+async function exportFundingReportsFromPortal(): Promise<FundingSourceClassifyResult | null> {
+  openIntegrationModule()
+  await nextTick()
+  const page = integratedPortalPageRef.value
+  if (!page) {
+    ElMessage.warning('一体化系统页面尚未加载，请稍后再试')
+    return null
+  }
+  const result = await page.exportFundingReports()
+  if (result) {
+    activeModuleKey.value = 'funding'
+    hasVisitedFundingModule.value = true
+  }
+  return result
+}
+
+async function resolveBudgetProjectCodesFromPortal(
+  unit?: BudgetProjectCodeTargetUnit
+): Promise<BudgetProjectCodeResult> {
   openIntegrationModule()
   await nextTick()
   const page = integratedPortalPageRef.value
   if (!page) {
     return { ok: false, message: '一体化系统页面尚未加载，请稍后再试' }
   }
-  return page.resolveBudgetProjectCodesFromPortal()
+  return page.resolveBudgetProjectCodesFromPortal(unit)
 }
 
 const worksheetOptions = computed(() =>
@@ -1832,6 +1867,8 @@ watch(isLicenseValid, (valid) => {
       <FundingAnnualReportPage
         v-if="hasVisitedFundingModule"
         v-show="activeModuleKey === 'funding'"
+        :export-funding-reports-from-portal="exportFundingReportsFromPortal"
+        @open-funding-portal="openFundingEducationPortal"
       />
 
       <template v-if="hasVisitedPayrollModule">

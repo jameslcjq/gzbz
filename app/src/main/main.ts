@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, type Session, type DownloadItem } from 'electron'
-import { mkdirSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, existsSync, renameSync, unlinkSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { getDatabase } from './db/connection'
 import { registerAppIpc } from './ipc/appApi'
 import { registerLicenseIpc } from './ipc/licenseApi'
@@ -20,6 +20,14 @@ import {
   getCachedImportFolder,
   startExcelImportWatcher
 } from './services/excelImportWatcher'
+import {
+  getExpectedFundingUnitName,
+  getFundingSourceDir
+} from './services/funding-annual-report/fundingPortalImport'
+import {
+  inspectPreviousFundingReportFile,
+  isOwnFundingUnit
+} from './services/funding-annual-report/fundingReportSources'
 import { applyAnnualTownshipYearIncreaseIfNeeded } from './services/township-allowance/townshipAllowance'
 import { appendMainLog, installMainProcessLogging } from './services/mainLog'
 import { runDailyAutoBackup } from './services/backup'
@@ -78,6 +86,122 @@ function shouldAutoCapturePortalWorkbook(filename: string): boolean {
   return isSalaryExportWorkbook(name) || isBudgetPersonnelExport(name)
 }
 
+function isEducationFundingReportDownload(url: string, filename: string): boolean {
+  if (!/\.(xls|xlsx)$/i.test(filename)) return false
+  const normalizedName = normalizeDownloadName(filename)
+  if (/^blob:/i.test(url) && /上年经费年报|基表/.test(normalizedName)) return true
+
+  let host = ''
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'blob:') {
+      try {
+        host = new URL(parsed.pathname).hostname.toLowerCase()
+      } catch {
+        host = ''
+      }
+    } else {
+      host = parsed.hostname.toLowerCase()
+    }
+  } catch {
+    return false
+  }
+  if (host !== 'jyjjxx.moe.edu.cn') return false
+  return /excelFileDownload/i.test(url) || /基表|年报|经费/.test(normalizedName)
+}
+
+function uniqueDownloadPath(dir: string, fileName: string): string {
+  const dotIdx = fileName.lastIndexOf('.')
+  const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName
+  const ext = dotIdx > 0 ? fileName.slice(dotIdx) : ''
+  let serial = 1
+  let target = join(dir, fileName)
+  while (existsSync(target)) {
+    serial += 1
+    target = join(dir, `${stem}_${serial}${ext}`)
+  }
+  return target
+}
+
+function saveEducationFundingReportDownload(
+  item: DownloadItem,
+  filename: string,
+  url: string,
+  hostWindow: BrowserWindow
+): void {
+  try {
+    const dir = getFundingSourceDir()
+    const safe = filename.replace(/[\\/:*?"<>|]/g, '_')
+    const dotIdx = safe.lastIndexOf('.')
+    const stem = dotIdx > 0 ? safe.slice(0, dotIdx) : safe
+    const ext = dotIdx > 0 ? safe.slice(dotIdx) : '.xlsx'
+    const finalName = `${stem.includes('上年经费年报') ? stem : `上年经费年报_${stem}`}${ext}`
+    const fullPath = uniqueDownloadPath(dir, finalName)
+
+    item.setSavePath(fullPath)
+    item.once('done', (_e, state) => {
+      void (async () => {
+        let ok = state === 'completed'
+        let reason = ''
+        let unitName = ''
+        let savedPath = fullPath
+        if (ok) {
+          // 拦下来的文件按内容复核：导错页面/空模板/非本单位（按系统单位设置判定）的
+          // 一律删除舍弃，不入库、不留在源目录。
+          const check = inspectPreviousFundingReportFile(fullPath)
+          ok = check.ok
+          reason = check.reason || ''
+          unitName = check.unitName || ''
+          if (ok) {
+            const expectedUnit = await getExpectedFundingUnitName().catch(() => '')
+            if (!isOwnFundingUnit(expectedUnit, unitName)) {
+              ok = false
+              reason = `基表单位是「${unitName}」，不是本单位（系统单位设置：${expectedUnit}），已舍弃`
+            }
+          }
+          if (!ok) {
+            try {
+              unlinkSync(fullPath)
+            } catch (error) {
+              console.warn('[will-download] 舍弃异常基表失败', error)
+            }
+          } else if (unitName) {
+            // 站点导出名多半是「基表信息.xlsx」这类流水名，统一改成带单位名的稳定名字。
+            const dotIdx = fullPath.lastIndexOf('.')
+            const ext = dotIdx > 0 ? fullPath.slice(dotIdx) : '.xlsx'
+            const desired = `上年经费年报_${unitName.replace(/[\\/:*?"<>|]/g, '_')}${ext}`
+            if (basename(fullPath) !== desired) {
+              try {
+                const target = uniqueDownloadPath(dirname(fullPath), desired)
+                renameSync(fullPath, target)
+                savedPath = target
+              } catch (error) {
+                console.warn('[will-download] 基表重命名失败，保留原名', error)
+              }
+            }
+          }
+        } else {
+          reason = `下载状态：${state}`
+        }
+        if (!hostWindow.isDestroyed()) {
+          hostWindow.webContents.send('integration:webview-download-done', {
+            ok,
+            state,
+            reason,
+            unitName,
+            originalName: filename,
+            savedPath,
+            url,
+            kind: 'funding-previous-report'
+          })
+        }
+      })()
+    })
+  } catch (error) {
+    console.warn('[will-download] 教育经费年报保存异常', error)
+  }
+}
+
 // 凭证合并脚本（voucherMergeScript）产出的合并 PDF，文件名形如
 // “财政凭证合并版_20260625_(总15张).pdf”。脚本在 webview 内用 blob 的
 // <a download> 触发下载，Electron 默认会弹“另存为”对话框，而内网 webview 里这个
@@ -129,6 +253,11 @@ function installDownloadInterception(targetSession: Session, hostWindow: Browser
       // 凭证合并 PDF：webview 内 blob 下载落不了盘，这里识别后静默存盘（不自动打开）。
       if (isMergedVoucherPdf(filename)) {
         saveMergedVoucherPdf(item, filename)
+        return
+      }
+
+      if (isEducationFundingReportDownload(url, filename)) {
+        saveEducationFundingReportDownload(item, filename, url, hostWindow)
         return
       }
 

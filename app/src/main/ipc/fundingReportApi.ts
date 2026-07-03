@@ -12,8 +12,10 @@ import {
 } from '../services/funding-annual-report/fundingReportService'
 import {
   getBalanceRequestTemplate,
+  savePreviousFundingReportWorkbook,
   savePortalFundingExport,
   scanFundingSourceDir,
+  type PreviousFundingReportWorkbookInput,
   type PortalFundingExportInput
 } from '../services/funding-annual-report/fundingPortalImport'
 
@@ -34,6 +36,9 @@ export function registerFundingReportIpc(): void {
   ipcMain.handle('funding-report:balance-template', () => getBalanceRequestTemplate())
   ipcMain.handle('funding-report:save-portal-export', (_event, input: PortalFundingExportInput) =>
     savePortalFundingExport(input)
+  )
+  ipcMain.handle('funding-report:save-previous-report', (_event, input: PreviousFundingReportWorkbookInput) =>
+    savePreviousFundingReportWorkbook(input)
   )
   ipcMain.handle('funding-report:scan-source-dir', () => scanFundingSourceDir())
 }
