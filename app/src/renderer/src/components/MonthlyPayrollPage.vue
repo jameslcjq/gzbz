@@ -289,9 +289,15 @@ async function pushAllToIntegrated(row: MonthlyPayrollRun): Promise<void> {
     const label = historyPushLabel(row)
     const steps: PushStep[] = []
     const stepHints: string[] = []
-    await appendInsurancePushStep(row, label, steps, stepHints)
-    await appendSalaryPushSteps(row, label, steps, stepHints)
+    // 顺序：凭证 → 工资 → 保险（保险排最后）。
+    // 全部推送共用同一个 webview，推送后自动录入(保险)接手，需要页面停在“预算执行/直接支付外部数据”。
+    // 凭证走“中科单位核算(gld-web)”会把共享页面切走，若排在保险之后，自动录入接手时页面在错模块、
+    // iframe 表格起不来（见 push-2026-07-03.log 自动录入命中 0 个列表页）。
+    // 让保险当最后一步：自动录入紧跟其后、页面就还在对的模块上。工资是后台接口不占页面、
+    // 凭证与保险互不依赖，先做凭证/工资、最后保险，业务上无影响。
     await appendVoucherPushStep(row, label, steps, stepHints)
+    await appendSalaryPushSteps(row, label, steps, stepHints)
+    await appendInsurancePushStep(row, label, steps, stepHints)
     enqueueIntegratedPush(steps, stepHints, '全部推送', {
       mode: 'full-auto',
       label,

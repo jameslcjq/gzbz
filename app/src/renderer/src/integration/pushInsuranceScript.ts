@@ -27,6 +27,12 @@ export type InsuranceRecord = {
 
 const PAY_VOUCHER_MENUID = '1a4a2a50831b467088f25dbbf13d5453'
 
+// “直接支付外部数据”页(templateslist)的相对地址，与 injectTemplateslistIframe 内拼的 URL 保持同参。
+// 供兜底路径把整个 webview 顶层直接导航到该页（iframe 内 easyui 表格不初始化时的最后手段）。
+export function buildTemplateslistPath(): string {
+  return `/pay-voucher-web/record/templateslist.html?menuid=${PAY_VOUCHER_MENUID}&viewCode=zfm621198001&myMenuId=2020120616061&_=${Date.now()}`
+}
+
 type PushInsuranceScriptOptions = {
   openOnly?: boolean
   forceReload?: boolean

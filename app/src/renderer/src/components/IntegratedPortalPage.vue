@@ -36,7 +36,7 @@ import { buildSalaryQuotaMatchScript } from '../integration/salaryQuotaMatchScri
 import { buildSalarySendReviewScript } from '../integration/salarySendReviewScript'
 import { buildSalarySystemImportScript } from '../integration/salarySystemImportScript'
 // 预算 xls 改成被动模式：用户在内网手动点导出，文件按"人员信息"名字拦截 → 预览确认后入库
-import { buildPushInsuranceScript } from '../integration/pushInsuranceScript'
+import { buildPushInsuranceScript, buildTemplateslistPath } from '../integration/pushInsuranceScript'
 import { buildPushVoucherScript } from '../integration/pushVoucherScript'
 import { buildAutoVoucherGenerateScript } from '../reimbursement/modules/integration/scripts/autoVoucherGenerateScript'
 import { buildPushDirectPayExternalDataScript } from '../reimbursement/modules/integration/scripts/pushDirectPayExternalDataScript'
@@ -1324,6 +1324,27 @@ async function runAutomationEntryStep(
     maybeLogStepTrace(runId, '自动录入', result?.trace, result?.traceText)
   }
 
+  if (result && result.ok === false && result.noFrameHit) {
+    // 最后兜底：注入的 iframe 里 templateslist 的 easyui 表格始终不初始化（push-2026-07-03 两份日志），
+    // 把整个 webview 顶层直接导航到该页再试一次——顶层加载最接近浏览器单开该页的环境。
+    // 自动送审只走 fetch 接口（同源即可），不依赖门户壳页面，顶层导航走了也不影响后续步骤。
+    // 注意：顶层跳转会让 executeJavaScript 的 promise 悬空，导航脚本必须 fire-and-forget、不能 await。
+    logPush(runId, 'warn', '自动录入', 'iframe 内表格始终未初始化，兜底：整页直开“直接支付外部数据”后重试')
+    let topUrl = ''
+    try {
+      topUrl = new URL(wv.getURL()).origin + buildTemplateslistPath()
+    } catch (error) {
+      throw new Error(`自动录入失败：${result.message || '未命中列表页'}（兜底导航无法取得页面地址：${error instanceof Error ? error.message : String(error)}）`)
+    }
+    void Promise.resolve(wv.executeJavaScript(`location.href = ${JSON.stringify(topUrl)}`)).catch(() => {})
+    await sleep(2500)
+    if (!(await waitForWebviewReady(wv, 45000))) {
+      throw new Error('自动录入失败：兜底整页打开“直接支付外部数据”后页面仍未就绪')
+    }
+    result = await runAutoVoucherEntryInTargetFrame(wv, runId)
+    maybeLogStepTrace(runId, '自动录入', result?.trace, result?.traceText)
+  }
+
   if (!result?.ok) {
     throw new Error(`自动录入失败：${result?.message || '未知错误'}`)
   }
@@ -1385,6 +1406,11 @@ async function runAutoVoucherEntryInTargetFrame(
         .slice(0, 5)
         .join('；')
       if (hints) logPush(runId, 'warn', '自动录入', `未命中直接支付列表页，已扫描页面：${hints}`)
+      // templateslist frame 存在但表格没起来时，把 frame 内采集的现场打进日志，定位 easyui 不初始化的原因
+      const diagged = values.find((item) => item.value.diag)
+      if (diagged) {
+        logPush(runId, 'warn', '自动录入', `列表页诊断（${diagged.value.frameHref || diagged.frameUrl}）：${JSON.stringify(diagged.value.diag)}`)
+      }
       return {
         ok: false,
         noFrameHit: true,
@@ -2112,6 +2138,7 @@ type AutoVoucherEntryResult =
 type AutoVoucherEntryFrameResult = AutoVoucherEntryResult & {
   skipped?: boolean
   frameHref?: string
+  diag?: Record<string, unknown>
 }
 
 type PortalFrameScriptResult = {

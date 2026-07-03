@@ -916,6 +916,38 @@ export function buildAutoVoucherEntryScript(
     }
   }
 
+  // templateslist 页表格没起来时收集现场：脚本/插件加载情况、失败资源、页面残文。
+  // 用于诊断“iframe 直达后 easyui 表格不初始化”（push-2026-07-03 两份日志均命中 0 个列表页）。
+  function collectListPageDiag() {
+    var d = {}
+    try { d.readyState = document.readyState } catch (error) {}
+    try {
+      d.jquery = (window.jQuery && window.jQuery.fn && window.jQuery.fn.jquery) ? window.jQuery.fn.jquery : (typeof window.jQuery)
+    } catch (error) { d.jquery = 'err' }
+    try { d.datagridPlugin = !!(window.jQuery && window.jQuery.fn && window.jQuery.fn.datagrid) } catch (error) { d.datagridPlugin = false }
+    try { d.datagridView1 = !!document.querySelector('.datagrid-view1') } catch (error) {}
+    try { d.rawTables = document.querySelectorAll('table').length } catch (error) {}
+    try { d.scripts = document.querySelectorAll('script[src]').length } catch (error) {}
+    try { d.generateBtn = !!findExactButton(document, '生成') } catch (error) {}
+    try { d.queryBtn = !!findExactButton(document, '查询') } catch (error) {}
+    try {
+      var entries = (performance && performance.getEntriesByType) ? performance.getEntriesByType('resource') : []
+      d.resourceCount = entries.length
+      var bad = []
+      for (var i = 0; i < entries.length && bad.length < 6; i++) {
+        var st = entries[i].responseStatus
+        if (typeof st === 'number' && (st === 0 || st >= 400)) {
+          bad.push(st + ' ' + String(entries[i].name || '').slice(-90))
+        }
+      }
+      d.failedResources = bad
+    } catch (error) {}
+    try {
+      d.bodySnippet = String((document.body && (document.body.innerText || document.body.textContent)) || '').replace(/\\s+/g, ' ').slice(0, 160)
+    } catch (error) {}
+    return d
+  }
+
   async function startBatchProcessIfCurrentFrameTarget() {
     var startedAt = Date.now()
     // 本 frame 就是直接支付列表页(templateslist) 时，多等一会儿让 easyui 数据表格初始化完成：
@@ -930,14 +962,33 @@ export function buildAutoVoucherEntryScript(
     if (isTemplatesFrame) {
       console.log('[auto-voucher-entry] 本 frame 是直接支付列表页，等待表格初始化（最多 ' + Math.round(targetWait / 1000) + 's）...')
     }
+    var nudged = false
     while (Date.now() - startedAt < targetWait) {
       if (getCurrentFrameListPage()) {
         return startBatchProcess(0)
+      }
+      // 页壳渲染了但 datagrid 一直不出现时，点一次“查询”催列表加载（部分 easyui 页首查才建表）。
+      if (isTemplatesFrame && !nudged && Date.now() - startedAt > 6000) {
+        nudged = true
+        try {
+          var queryBtn = findExactButton(document, '查询')
+          if (queryBtn) {
+            queryBtn.click()
+            console.log('[auto-voucher-entry] 表格未就绪，已点击“查询”尝试触发列表加载')
+          }
+        } catch (error) {}
       }
       await sleep(500)
     }
     if (isTemplatesFrame) {
       console.log('[auto-voucher-entry] 直接支付列表页表格在 ' + Math.round((Date.now() - startedAt) / 1000) + 's 内仍未就绪，跳过自启动')
+      return {
+        ok: false,
+        skipped: true,
+        message: '直接支付列表页表格未初始化，跳过自启动',
+        frameHref: String(location && location.href ? location.href : ''),
+        diag: collectListPageDiag()
+      }
     }
     return {
       ok: false,
