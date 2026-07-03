@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Document, FolderOpened, Link, Refresh, VideoPlay } from '@element-plus/icons-vue'
+import { Document, Link, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import {
   FUNDING_BXLX_OPTIONS,
   FUNDING_REQUIRED_TYPES,
@@ -18,6 +18,7 @@ const EDU_INPUT_STORAGE_KEY = 'funding.eduInput'
 
 const emit = defineEmits<{
   (e: 'open-funding-portal'): void
+  (e: 'funding-generate-logs', logs: FundingGenerateLog[]): void
 }>()
 
 const props = defineProps<{
@@ -34,7 +35,6 @@ type FundingWebviewDownloadPayload = {
 }
 
 const classify = ref<FundingSourceClassifyResult | null>(null)
-const picking = ref(false)
 const generating = ref(false)
 const portalExporting = ref(false)
 
@@ -50,7 +50,6 @@ const activeHistoryId = ref<number | null>(null)
 
 const previewTitle = ref('')
 const previewSheets = ref<FundingReportSheet[]>([])
-const logs = ref<FundingGenerateLog[]>([])
 let stopEducationDownloadListener: (() => void) | null = null
 
 // 人员/学生数字段（用于渲染输入表单，键名与 FundingEduInput 对齐；仅数值字段，排除 bxlx）。
@@ -104,7 +103,7 @@ async function loadFromPortal(): Promise<void> {
     const result = await window.salaryApi.scanFundingSourceDir()
     if (result.present.length > 0) classify.value = result
   } catch {
-    // 源目录为空或读取失败时静默，用户可改用「选择源文件」
+    // 源目录为空或读取失败时静默，用户可稍后从一体化/经费年报网站重新载入。
   }
 }
 
@@ -148,26 +147,6 @@ function persistEduInput(): void {
   }
 }
 
-async function pickSources(): Promise<void> {
-  if (picking.value) return
-  picking.value = true
-  try {
-    const result = await window.salaryApi.pickFundingSources()
-    // 用户取消（未选任何文件）时不覆盖已有选择
-    if (result.present.length === 0 && !result.unitName) return
-    classify.value = result
-    if (result.missing.length > 0) {
-      ElMessage.warning(`已识别 ${result.present.length} 个源文件，仍缺少：${result.missing.join('、')}`)
-    } else {
-      ElMessage.success(`源文件齐全：${result.unitName ?? '本单位'}`)
-    }
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '选择源文件失败')
-  } finally {
-    picking.value = false
-  }
-}
-
 function openFundingEducationPortal(): void {
   emit('open-funding-portal')
 }
@@ -190,7 +169,12 @@ async function confirmGenerate(): Promise<void> {
       filePaths,
       JSON.parse(JSON.stringify(eduInput))
     )
-    logs.value = genLogs
+    emit(
+      'funding-generate-logs',
+      genLogs.length > 0
+        ? genLogs
+        : [{ type: result.ok ? 'success' : 'error', message: result.message || '经费年报生成已结束' }]
+    )
     if (result.ok && result.preview) {
       previewTitle.value = `${result.preview.unitName}（${result.preview.year}）`
       previewSheets.value = result.preview.sheets
@@ -202,7 +186,9 @@ async function confirmGenerate(): Promise<void> {
       ElMessage.error(result.message || '生成失败，请查看日志')
     }
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '生成经费年报失败')
+    const message = error instanceof Error ? error.message : '生成经费年报失败'
+    emit('funding-generate-logs', [{ type: 'error', message }])
+    ElMessage.error(message)
   } finally {
     generating.value = false
   }
@@ -255,8 +241,6 @@ function formatValue(value: number): string {
   if (!Number.isFinite(value)) return '0'
   return value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
 }
-
-const logClass = (type: FundingGenerateLog['type']): string => `log-${type}`
 </script>
 
 <template>
@@ -270,7 +254,7 @@ const logClass = (type: FundingGenerateLog['type']): string => `log-${type}`
       <div v-if="sideTab === 'sources'" class="funding-side-body">
         <div class="funding-unit">
           <span class="label">单位</span>
-          <strong>{{ classify?.unitName || '尚未选择源文件' }}</strong>
+          <strong>{{ classify?.unitName || '尚未载入来源数据' }}</strong>
         </div>
         <div class="funding-source-list">
           <div
@@ -288,7 +272,7 @@ const logClass = (type: FundingGenerateLog['type']): string => `log-${type}`
           </div>
         </div>
         <p class="funding-tip">
-          源文件可分次选择（当年财务表 + 上年经费年报）。齐全后点「生成」填报人员/学生数。
+          当年财务表从一体化载入，上年经费年报从经费年报网站下载保存。齐全后点「生成」填报人员/学生数。
         </p>
       </div>
 
@@ -328,12 +312,11 @@ const logClass = (type: FundingGenerateLog['type']): string => `log-${type}`
       <div class="funding-toolbar">
         <div class="funding-toolbar-title">
           <h2>经费年报</h2>
-          <p>公办学校：选择 5 张源表 → 填报人员/学生数 → 生成 6 张标准表，输出到固定业务目录并留存历史。</p>
+          <p>公办学校：一体化载入 + 经费年报网站下载 → 填报人员/学生数 → 生成 6 张标准表，输出到固定业务目录并留存历史。</p>
         </div>
         <div class="funding-toolbar-actions">
           <el-button :icon="Refresh" :loading="portalExporting" @click="exportAndLoadFromPortal">从一体化载入</el-button>
           <el-button :icon="Link" @click="openFundingEducationPortal">经费年报</el-button>
-          <el-button :icon="FolderOpened" :loading="picking" @click="pickSources">选择源文件</el-button>
           <el-button type="primary" :icon="VideoPlay" :disabled="!ready" @click="openInputDialog">生成</el-button>
         </div>
       </div>
@@ -356,14 +339,6 @@ const logClass = (type: FundingGenerateLog['type']): string => `log-${type}`
                 </el-table-column>
               </el-table>
             </div>
-          </div>
-        </section>
-
-        <section class="funding-log">
-          <div class="log-head">生成日志</div>
-          <div class="log-body">
-            <p v-if="logs.length === 0" class="log-empty">暂无日志</p>
-            <p v-for="(entry, index) in logs" :key="index" :class="logClass(entry.type)">{{ entry.message }}</p>
           </div>
         </section>
       </div>
@@ -651,59 +626,6 @@ const logClass = (type: FundingGenerateLog['type']): string => `log-${type}`
   margin: 0 0 6px;
   font-size: 14px;
   color: #303133;
-}
-
-.funding-log {
-  width: 320px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  background: #1e1e1e;
-  border-radius: 8px;
-  overflow: hidden;
-}
-
-.log-head {
-  padding: 8px 12px;
-  color: #ddd;
-  font-size: 13px;
-  background: #2a2a2a;
-}
-
-.log-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 8px 12px;
-  font-family: Consolas, 'Courier New', monospace;
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.log-empty {
-  color: #888;
-}
-
-.log-body p {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.log-log {
-  color: #d4d4d4;
-}
-
-.log-success {
-  color: #6ac46a;
-}
-
-.log-warn {
-  color: #e6c07b;
-}
-
-.log-error {
-  color: #f16a6a;
 }
 
 .funding-form-grid {

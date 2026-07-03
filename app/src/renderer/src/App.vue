@@ -45,7 +45,7 @@ import {
 } from './appModules'
 import { isRunnerFlavor } from '@shared/appFlavor'
 import type { PermissionId } from '@shared/permissions'
-import type { FundingSourceClassifyResult } from '@shared/fundingReport'
+import type { FundingGenerateLog, FundingSourceClassifyResult } from '@shared/fundingReport'
 import {
   appendSyncSummaryWarnings,
   buildBudgetActiveMasterSyncWarnings,
@@ -321,8 +321,15 @@ const failedImportCount = computed(
 )
 
 function noticeKindText(log: ExcelImportLog): string {
+  if (log.worksheetName === '经费年报') return log.ok ? '经费年报日志' : '年报提醒'
   if (log.worksheetName === '工作流') return log.ok ? '工作流完成' : '系统提醒'
   return log.ok ? '导入成功' : '导入失败'
+}
+
+function notificationStatusText(log: ExcelImportLog): string {
+  if (log.worksheetName === '经费年报') return log.ok ? '日志' : '提醒'
+  if (log.worksheetName === '工作流') return log.ok ? '完成' : '提示'
+  return log.ok ? '成功' : '失败'
 }
 
 function ensurePayrollSubTabSelection() {
@@ -812,7 +819,33 @@ function pushWorkflowNotice(result: WorkflowRunResult) {
   })
 }
 
+function pushFundingGenerateLogs(logs: FundingGenerateLog[]) {
+  if (logs.length === 0) return
+  const createdAt = Date.now()
+  const notices = logs.map((log, index): ExcelImportLog => ({
+    fileName: '经费年报生成日志',
+    worksheetName: '经费年报',
+    ok: log.type !== 'warn' && log.type !== 'error',
+    importedRows: 0,
+    message: log.message,
+    createdAt: new Date(createdAt + index).toISOString()
+  }))
+  workflowNoticeLogs.value = [...notices.reverse(), ...workflowNoticeLogs.value].slice(0, 20)
+}
+
+function canOpenNotificationDetails(log: ExcelImportLog): boolean {
+  return !log.ok || log.worksheetName === '经费年报'
+}
+
 async function showLookupFailureDetails(log: ExcelImportLog) {
+  if (log.worksheetName === '经费年报') {
+    await ElMessageBox.alert(
+      formatNotificationDetails(log.message || '无详细日志内容'),
+      `${log.fileName}详情`,
+      { type: log.ok ? 'info' : 'warning', confirmButtonText: '关闭', customClass: 'import-error-dialog' }
+    )
+    return
+  }
   if (!log.ok) {
     if (log.worksheetName === '工作流') {
       await ElMessageBox.alert(
@@ -1790,8 +1823,8 @@ watch(isLicenseValid, (valid) => {
                 v-for="log in importNotifications"
                 :key="getImportLogKey(log)"
                 class="md-import-popover-item"
-                :class="{ failed: !log.ok, clickable: !log.ok }"
-                @click="showLookupFailureDetails(log)"
+                :class="{ failed: !log.ok, clickable: canOpenNotificationDetails(log) }"
+                @click="canOpenNotificationDetails(log) && showLookupFailureDetails(log)"
               >
                 <el-icon>
                   <CircleCheck v-if="log.ok" />
@@ -1799,8 +1832,8 @@ watch(isLicenseValid, (valid) => {
                 </el-icon>
                 <div>
                   <strong>
-                    {{ log.ok ? '成功' : log.worksheetName === '工作流' ? '提示' : '失败' }} · {{ log.fileName }}
-                    <span v-if="!log.ok" class="md-import-hint">点击查看详情</span>
+                    {{ notificationStatusText(log) }} · {{ log.fileName }}
+                    <span v-if="canOpenNotificationDetails(log)" class="md-import-hint">点击查看详情</span>
                   </strong>
                   <span>{{ log.message || (log.ok ? `导入 ${log.importedRows} 行` : '导入失败') }}</span>
                 </div>
@@ -1868,6 +1901,7 @@ watch(isLicenseValid, (valid) => {
         v-if="hasVisitedFundingModule"
         v-show="activeModuleKey === 'funding'"
         :export-funding-reports-from-portal="exportFundingReportsFromPortal"
+        @funding-generate-logs="pushFundingGenerateLogs"
         @open-funding-portal="openFundingEducationPortal"
       />
 

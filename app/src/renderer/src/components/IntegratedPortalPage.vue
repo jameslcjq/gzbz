@@ -132,6 +132,30 @@ type SalaryPlanInputOpenResult = {
   message?: string
 }
 
+type FundingPortalSessionProbeResult = {
+  ok: boolean
+  href?: string
+  title?: string
+  reason?: string
+  source?: string
+  session?: {
+    userId?: string
+    acctSetName?: string
+  }
+  newSession?: {
+    ok: boolean
+    status?: number
+    statusCode?: string
+    error?: string
+  }
+  oldSession?: {
+    ok: boolean
+    status?: number
+    statusCode?: string
+    error?: string
+  }
+}
+
 type PortalWebview = HTMLElement & {
   executeJavaScript: (code: string) => Promise<unknown>
   getURL: () => string
@@ -593,13 +617,20 @@ function moduleDisplayName(target: IntegrationModuleTarget): string {
   return target === 'accounting' ? '中科单位核算' : '预算执行'
 }
 
-function describeWebviewState(wv: PortalWebview): { url: string; looksLikeLogin: boolean } {
+function describeWebviewState(
+  wv: PortalWebview
+): { url: string; title: string; looksLikeLogin: boolean; looksLikeError: boolean } {
   let url = ''
+  let title = ''
   try {
     url = wv.getURL()
   } catch {}
+  try {
+    title = typeof wv.getTitle === 'function' ? wv.getTitle() : ''
+  } catch {}
+  const looksLikeError = /^chrome-error:|^about:blank$/i.test(url)
   const looksLikeLogin = /\/login|\/sso|passport|signin/i.test(url)
-  return { url, looksLikeLogin }
+  return { url, title, looksLikeLogin, looksLikeError }
 }
 
 function stepKindLabel(step: PushStep): string {
@@ -657,6 +688,7 @@ function buildFundingReportDiagnostic(
   wv?: PortalWebview
 ): string {
   let webContentsId = ''
+  const webviewState = wv ? describeWebviewState(wv) : null
   try {
     webContentsId = wv ? String(wv.getWebContentsId()) : ''
   } catch {
@@ -670,6 +702,8 @@ function buildFundingReportDiagnostic(
     `- 当前页签：${tab?.title || '(无)'}`,
     `- 页签 URL：${tab?.url || '(无)'}`,
     `- 页签分区：${tab?.partition || '(无)'}`,
+    `- WebView URL：${webviewState?.url || '(无)'}`,
+    `- WebView 标题：${webviewState?.title || '(无)'}`,
     `- webContentsId：${webContentsId || '(无)'}`,
     '',
     `错误：${result?.error || '未知错误'}`,
@@ -763,6 +797,111 @@ async function ensureFundingReportPortalYear(
       logs: []
     }
   )
+}
+
+function buildFundingPortalSessionProbeScript(): string {
+  return `;(async function () {
+    var href = String(location.href || '');
+    var title = String(document.title || '');
+    var loginLike = /\\/login|\\/sso|passport|signin/i.test(href) || !!document.querySelector('input[type="password"]');
+    if (/^chrome-error:/i.test(href) || /^about:blank$/i.test(href)) {
+      return { ok: false, reason: 'error-page', href: href, title: title };
+    }
+    if (loginLike) {
+      return { ok: false, reason: 'login-page', href: href, title: title };
+    }
+    async function readSession(base) {
+      try {
+        var resp = await fetch(base + '/userSession/user?time=' + Date.now(), { credentials: 'include' });
+        var text = await resp.text();
+        var json = null;
+        try { json = JSON.parse(text); } catch (e) {}
+        var data = json && String(json.status_code) === '0000' ? json.data : null;
+        return {
+          ok: !!(data && data.userId),
+          status: resp.status,
+          statusCode: json && json.status_code ? String(json.status_code) : '',
+          userId: data && data.userId ? String(data.userId) : '',
+          acctSetName: data && data.acctSetName ? String(data.acctSetName) : ''
+        };
+      } catch (e) {
+        return { ok: false, error: e && e.message ? String(e.message) : String(e) };
+      }
+    }
+    var newSession = await readSession('/new-framework-engin2');
+    if (newSession.ok) return { ok: true, href: href, title: title, source: 'new', session: newSession };
+    var oldSession = await readSession('/framework-engin2');
+    if (oldSession.ok) return { ok: true, href: href, title: title, source: 'old', session: oldSession };
+    return {
+      ok: false,
+      reason: 'no-session',
+      href: href,
+      title: title,
+      newSession: newSession,
+      oldSession: oldSession
+    };
+  })()`
+}
+
+async function showFundingPortalLoginPrompt(
+  title: string,
+  detailLines: string[]
+): Promise<void> {
+  await ElMessageBox.alert(
+    detailLines.filter(Boolean).join('\n'),
+    title,
+    { type: 'warning', confirmButtonText: '知道了' }
+  ).catch(() => {})
+}
+
+async function ensureFundingPortalReadyForExport(wv: PortalWebview): Promise<boolean> {
+  const state = describeWebviewState(wv)
+  if (state.looksLikeError) {
+    await showFundingPortalLoginPrompt('一体化系统未就绪', [
+      '当前一体化页面未正常打开，不能从一体化载入经费年报数据。',
+      '请先确认内网一体化地址可以访问，并在“一体化系统”页签完成登录后再重试。',
+      `当前 WebView：${state.url || '(未知)'}`
+    ])
+    return false
+  }
+  if (state.looksLikeLogin) {
+    await showFundingPortalLoginPrompt('请先登录一体化系统', [
+      '当前页面疑似一体化登录页，尚未读取到业务会话。',
+      '请先登录一体化系统，进入 0101 业务操作页面后再点“从一体化载入”。',
+      `当前 WebView：${state.url || '(未知)'}`
+    ])
+    return false
+  }
+
+  try {
+    const probe = (await withTimeout(
+      wv.executeJavaScript(buildFundingPortalSessionProbeScript()),
+      12000,
+      '读取一体化登录会话超时'
+    )) as FundingPortalSessionProbeResult
+    if (probe?.ok) return true
+
+    const sessionErrors = [
+      probe?.newSession?.error ? `new：${probe.newSession.error}` : '',
+      probe?.oldSession?.error ? `old：${probe.oldSession.error}` : ''
+    ].filter(Boolean)
+    await showFundingPortalLoginPrompt('请先登录一体化系统', [
+      probe?.reason === 'error-page'
+        ? '当前一体化页面停在错误页，不能从一体化载入经费年报数据。'
+        : '未读取到有效的一体化登录会话，不能从一体化载入经费年报数据。',
+      '请先打开“一体化系统”页签，确认内网地址可访问并完成登录后再重试。',
+      `当前页面：${probe?.href || state.url || '(未知)'}`,
+      sessionErrors.length ? `会话探测：${sessionErrors.join('；')}` : ''
+    ])
+    return false
+  } catch (error) {
+    await showFundingPortalLoginPrompt('请先登录一体化系统', [
+      `读取一体化登录会话失败：${error instanceof Error ? error.message : String(error)}`,
+      '请先打开“一体化系统”页签，确认内网地址可访问并完成登录后再重试。',
+      `当前 WebView：${state.url || '(未知)'}`
+    ])
+    return false
+  }
 }
 
 // 轮询一句无害脚本，直到 webview 真正挂载且 dom-ready，注入才不会报
@@ -2253,6 +2392,9 @@ async function exportFundingReports(): Promise<FundingSourceClassifyResult | nul
   try {
     if (!(await waitForWebviewReady(wv, 10000))) {
       ElMessage.warning('一体化业务页面还在加载，请稍后重试')
+      return null
+    }
+    if (!(await ensureFundingPortalReadyForExport(wv))) {
       return null
     }
     const targetYear = new Date().getFullYear() - 1
