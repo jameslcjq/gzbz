@@ -369,13 +369,11 @@ function findFundingEducationTabId(): string | null {
 // will-download 按域名/接口特征拦下、校验内容后静默存入经费年报源目录（见 main.ts）。
 // 不再注入自动下载按钮——仿造导出请求要从页面抓单位/地区代码，抓错字段会导出乱码空模板，不稳定。
 function showFundingEducationGuide(): void {
-  // 「上年经费年报」= 报表年度（去年）的上一年基表，站点年度按数据年度计。
-  const previousReportYear = new Date().getFullYear() - 2
   ElMessage({
     type: 'info',
     duration: 12000,
     showClose: true,
-    message: `登录后进入「基表录入与查询」，切换到 ${previousReportYear} 年，点站点的「导出Excel」即可自动存入经费年报源目录`
+    message: '登录后进入「基表录入与查询」，切换到上一年度，点击「导出Excel」按钮'
   })
 }
 
