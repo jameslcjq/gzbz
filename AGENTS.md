@@ -57,6 +57,15 @@ These rules are critical. Do not undo them during refactors.
 6. `其他工资` is a split result from `退休工资`.
    - Do not choose `其他工资` by file name.
    - The retirement detail import split currently uses `备注一`: matching non-empty rows route to `其他工资`, and the rest remain `退休工资`.
+7. File-name aliases (`fileNameAliases` in `worksheetInference.ts`) are candidates only, never final decisions.
+   - After a name alias hits, confirm the workbook content before routing (the multi-row title row must contain the config's `titleKeyword`).
+   - If content verification fails, fall through to normal content inference. This keeps broad keywords such as `其他人员` from hijacking integrated salary detail into a budget worksheet.
+8. Integrated salary tables (`在职工资`, `退休工资`, `其他工资`) auto-import directly; do not gate the monitor path behind the "field changed, needs manual confirm" prompt.
+   - This system is downstream of the integrated system, which is the authoritative source of these three tables. Periodic re-import of the authoritative source must land directly (`integratedAutoConfirm` in `excelImport.ts`).
+   - Only the manual `ImportDialog` path (other channels writing back) keeps the diff-confirm prompt.
+   - A period guardrail (`integratedAutoImportGuard.ts` / `payrollPeriod.ts`) protects auto-import: the file must carry a single business period, no older than any target table's newest period (blocks stale-file rollback) and no later than the next natural month (allows post-month-close forward roll; blocks abnormal future data).
+   - Business order is fixed: finish the current month's payroll first, then run the integrated month-close. The report generator cross-checks this (`assertIntegratedTablesMatchPeriod`): if the three tables were already advanced past the report month, generation is blocked rather than silently computing a wrong month.
+   - After a direct integrated import, the file's period marks that month's unarchived runs outdated + `needs-repush` (`markIntegratedPeriodRunsOutdated`).
 
 ## Relevant Code
 
@@ -71,6 +80,10 @@ Check these files before changing salary import detection or monthly payroll sou
 - `app/src/main/services/monthly-payroll/salaryImportWorkbook.ts`
 - `app/src/main/services/monthly-payroll/integratedPayroll.ts`
 - `app/src/main/services/monthly-payroll/detailImport.ts`
+- `app/src/main/services/monthly-payroll/payrollPeriod.ts` (pure period tuple + auto-import guardrail decision)
+- `app/src/main/services/monthly-payroll/integratedAutoImportGuard.ts` (DB-side glue for the auto-import period guardrail)
+- `app/src/main/services/monthly-payroll/monthlyPayrollPeriodChecks.ts` (`assertIntegratedTablesMatchPeriod` generation-side cross-check)
+- `app/src/main/services/excelImport.ts` (`integratedAutoConfirm` option; `commitExcelImportInternal`)
 
 ## Validation
 

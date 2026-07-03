@@ -36,6 +36,9 @@ import {
 import { readUnitSettings } from './unitSettings'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
 import { applyIntegratedComputedFieldsToRows } from './monthly-payroll/integratedPayrollRules'
+import { markIntegratedPeriodRunsOutdated } from './monthly-payroll/monthlyPayrollRuns'
+import { assertIntegratedAutoImportPeriod } from './monthly-payroll/integratedAutoImportGuard'
+import type { PayrollPeriod } from './monthly-payroll/payrollPeriod'
 import { createOperationBatch, logRowsBeforeDelete } from './operationLog'
 import { parseEducationCell, parseWorkHistoryLine } from './hrDetailChildParsers'
 import {
@@ -57,7 +60,12 @@ import type {
 
 type CommitExcelImportOptions = {
   confirmUpdates?: boolean
+  // 一体化导出的三张工资表自动入库时开启：跳过“字段有变化需人工确认”门槛，
+  // 改由期间护栏（assertIntegratedAutoImportPeriod）把关，仅监控器路径使用。
+  integratedAutoConfirm?: boolean
 }
+
+const integratedDetailWorksheetNames = new Set(['在职工资', '退休工资', '其他工资'])
 
 type ImportRowPlan = {
   row: Record<string, WorksheetRecordValue>
@@ -377,8 +385,18 @@ async function commitExcelImportInternal(
   const rows = await readWorkbookRows(filePath, worksheet)
   const splitConfig = getSplitConfig(worksheet.name)
 
+  // 一体化导出的三张工资表：本系统是它们的下游，权威源定期回灌应直接落库，不因“字段有变化”卡住。
+  // 期间护栏挡住旧文件回灌/异常未来数据；通过后按 confirmUpdates 放行，并在落库后标记本月结果过期。
+  let effectiveOptions = options
+  let integratedPeriod: PayrollPeriod | undefined
+  if (options.integratedAutoConfirm && integratedDetailWorksheetNames.has(worksheet.name)) {
+    const database = await getDatabase()
+    integratedPeriod = await assertIntegratedAutoImportPeriod(database, worksheet, worksheets, rows, splitConfig)
+    effectiveOptions = { ...options, confirmUpdates: true }
+  }
+
   if (!splitConfig) {
-    const summary = await insertRowsAsBatch(sourceName, worksheet, rows, options)
+    const summary = await insertRowsAsBatch(sourceName, worksheet, rows, effectiveOptions)
     if (worksheet.worksheetId === 'local-hr-detail') {
       try {
         await extractAndInsertHrDetailChildRows(filePath, worksheet, summary.id)
@@ -387,6 +405,7 @@ async function commitExcelImportInternal(
         console.error('[hr-detail child import]', err instanceof Error ? err.message : err)
       }
     }
+    await markIntegratedImportPeriodOutdated(integratedPeriod)
     return summary
   }
 
@@ -403,7 +422,7 @@ async function commitExcelImportInternal(
   for (const [targetName, targetRows] of groups) {
     const targetWorksheet = worksheets.find((item) => item.name === targetName)
     if (!targetWorksheet || targetRows.length === 0) continue
-    const summary = await insertRowsAsBatch(sourceName, targetWorksheet, targetRows, options)
+    const summary = await insertRowsAsBatch(sourceName, targetWorksheet, targetRows, effectiveOptions)
     summaries.push(summary)
   }
 
@@ -420,7 +439,18 @@ async function commitExcelImportInternal(
       .join('；')
     primary.message = `${primary.message ?? ''}；分流另导入 ${extra}`
   }
+  await markIntegratedImportPeriodOutdated(integratedPeriod)
   return primary
+}
+
+async function markIntegratedImportPeriodOutdated(period: PayrollPeriod | undefined): Promise<void> {
+  if (!period) return
+  try {
+    await markIntegratedPeriodRunsOutdated(period.year, period.month)
+  } catch (error) {
+    // 标记失败不影响导入结果，仅记录日志
+    console.warn('[integrated-import] 标记本月报账结果过期失败：', error instanceof Error ? error.message : error)
+  }
 }
 
 function pickSplitTarget(

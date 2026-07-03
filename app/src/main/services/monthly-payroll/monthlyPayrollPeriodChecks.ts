@@ -2,10 +2,16 @@ import type {
   MonthlyPayrollSourcePeriodInspection,
   MonthlyPayrollWorkflowInput
 } from '../../../shared/types'
+import { all, getDatabase } from '../../db/connection'
+import { getWorksheetLocalColumns, quoteIdentifier } from '../../db/schema'
+import { getWorksheetByName, tableNameOf } from '../worksheetTable'
 import { parseSocialSecurityWorkbook, parseTaxWorkbook } from './monthlyPayrollParsers'
 import { normalizeMonthlyPayrollDataSourceMode, resolvePayrollPeriod } from './monthlyPayrollRuns'
 import type { PayrollPeriodRange, SocialSecuritySummary, TaxSummary } from './monthlyPayrollTypes'
+import { comparePayrollPeriod, toPayrollPeriod, type PayrollPeriod } from './payrollPeriod'
 import { text } from './monthlyPayrollUtils'
+
+const integratedDetailWorksheetNames = ['在职工资', '退休工资', '其他工资'] as const
 
 // 业务口径：有工资表 Excel 时走兼容模式，用它校准本地工资数据；没有工资表时以本地工资表为权威来源。
 export function normalizeMonthlyPayrollInput(
@@ -47,6 +53,55 @@ export function assertCurrentPayrollPeriod(
     throw new Error(`工资报账只能处理当月业务，请切回${current.year}年${current.month}月。`)
   }
   return target
+}
+
+// 安全网：一体化数据源生成月度报账时，若三张工资表已被“月结后前滚”的下月数据覆盖，
+// 三表最新期间就会晚于目标报账月。此时直接生成会静默用下月数拼出本月账（读取端不看月份），
+// 因此在这里显式拦住。业务顺序是“先完成本月报账 → 再做一体化月结”，正常情况下三表最新期间 == 目标月。
+// 表中可能残留已离岗人员的历史行（期间 ≤ 目标月），不误伤；只拦“最新期间 > 目标月”。
+export async function assertIntegratedTablesMatchPeriod(
+  targetDate: { year: number; month: number }
+): Promise<void> {
+  const maxPeriod = await loadIntegratedTablesMaxPeriod()
+  if (!maxPeriod) return
+  if (comparePayrollPeriod(maxPeriod, targetDate) > 0) {
+    throw new Error(
+      `三张工资表当前为${maxPeriod.year}年${maxPeriod.month}月数据，无法生成${targetDate.year}年${targetDate.month}月报账。` +
+        `请先完成本月报账再做一体化月结，或在历史报表中查看归档。`
+    )
+  }
+}
+
+async function loadIntegratedTablesMaxPeriod(): Promise<PayrollPeriod | undefined> {
+  let max: PayrollPeriod | undefined
+  for (const name of integratedDetailWorksheetNames) {
+    const period = await loadWorksheetMaxPeriodByName(name)
+    if (period && (!max || comparePayrollPeriod(period, max) > 0)) max = period
+  }
+  return max
+}
+
+async function loadWorksheetMaxPeriodByName(worksheetName: string): Promise<PayrollPeriod | undefined> {
+  try {
+    const worksheet = getWorksheetByName(worksheetName)
+    const columns = getWorksheetLocalColumns(worksheet)
+    const yearColumn = columns.find((column) => column.field.name === '业务年度')?.columnName
+    const monthColumn = columns.find((column) => column.field.name === '月份')?.columnName
+    if (!yearColumn || !monthColumn) return undefined
+    const database = await getDatabase()
+    const rows = await all<Record<string, unknown>>(
+      database,
+      `SELECT DISTINCT ${quoteIdentifier(yearColumn)} AS y, ${quoteIdentifier(monthColumn)} AS m FROM ${tableNameOf(worksheet)}`
+    )
+    let max: PayrollPeriod | undefined
+    for (const row of rows) {
+      const period = toPayrollPeriod(row.y, row.m)
+      if (period && (!max || comparePayrollPeriod(period, max) > 0)) max = period
+    }
+    return max
+  } catch {
+    return undefined
+  }
 }
 
 function previousPayrollPeriod(period: { year: number; month: number }): { year: number; month: number } {

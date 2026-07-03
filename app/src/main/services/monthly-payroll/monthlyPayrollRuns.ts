@@ -53,6 +53,25 @@ export type MonthlyPayrollRunInput = Omit<
 const monthCloseAdjustmentWorksheetNames = ['在职工资', '退休工资', '其他工资'] as const
 const monthCloseAdjustmentFieldNames = ['补发工资', '补扣工资'] as const
 
+// 一体化工资明细直接落库后，本月已生成的报账结果不再与三张表一致，需标记过期并提示重推。
+// 与源文件变更（markMonthlyPayrollRunsOutdatedForSourceChange）同口径；下月数据提前落库时
+// 下月 run 尚不存在，自然空操作，不打扰已完成的本月结果。
+export async function markIntegratedPeriodRunsOutdated(year: number, month: number): Promise<void> {
+  const database = await getDatabase()
+  await run(
+    database,
+    `UPDATE monthly_payroll_runs
+        SET is_outdated = 1,
+            outdated_at = COALESCE(outdated_at, ?),
+            outdated_reason = COALESCE(outdated_reason, ?),
+            insurance_push_status = CASE WHEN insurance_push_status = 'success' THEN 'needs-repush' ELSE insurance_push_status END,
+            voucher_push_status = CASE WHEN voucher_push_status = 'success' THEN 'needs-repush' ELSE voucher_push_status END,
+            salary_push_status = CASE WHEN salary_push_status = 'success' THEN 'needs-repush' ELSE salary_push_status END
+      WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 0`,
+    [new Date().toISOString(), '一体化工资明细已直接更新入库', year, month]
+  )
+}
+
 export async function persistMonthlyPayrollRun(payload: MonthlyPayrollRunInput): Promise<void> {
   const database = await getDatabase()
   const outdatedAt = new Date().toISOString()

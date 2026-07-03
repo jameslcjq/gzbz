@@ -110,6 +110,7 @@ export async function getImportWatcherStatus(): Promise<ImportWatcherStatus> {
     folderPath = resolveDefaultFolder()
   }
   ensureImportFolders(folderPath)
+  pruneWorkbookFactsCache(listRootImportableFiles(folderPath))
 
   return {
     folderPath,
@@ -193,7 +194,11 @@ async function importExcelFile(filePath: string): Promise<void> {
     }
     const worksheet = result.worksheet
 
-    const summary = await commitExcelImport(filePath, worksheet.worksheetId)
+    // 一体化导出的三张工资表走自动直接落库（不因字段变化卡住，由期间护栏把关）；
+    // 其他表维持默认，需人工确认更新。
+    const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
+      integratedAutoConfirm: directImportMonthlyPayrollWorksheetNames.has(worksheet.name)
+    })
     moveProcessedFile(filePath, 'imported')
     pushMemoryLog({
       fileName: basename(filePath),
@@ -406,17 +411,7 @@ function ensureImportFolders(path: string): void {
 }
 
 function resolveDefaultFolder(): string {
-  if (canUseFolder(fixedImportFolder)) return fixedImportFolder
   return fixedImportFolder
-}
-
-function canUseFolder(path: string): boolean {
-  try {
-    mkdirSync(path, { recursive: true })
-    return true
-  } catch {
-    return false
-  }
 }
 
 function getTemplateFolderPath(): string {
@@ -555,14 +550,72 @@ function isAnnualAdjustmentFile(filePath: string): boolean {
 
 function classifyMonthlyPayrollFile(filePath: string): MonthlyPayrollFileKind | undefined {
   if (isAnnualAdjustmentFile(filePath)) return undefined
-  const workbook = readWorkbookSample(filePath)
-  if (workbook) {
-    if (looksLikeSalaryWorkbook(workbook)) return 'salary'
-    if (looksLikeSocialSecurityWorkbook(workbook)) return 'social'
-    if (looksLikeTaxWorkbook(workbook)) return 'tax'
-    if (looksLikeIntegratedSalaryDetailWorkbook(workbook)) return undefined
-  }
+  const facts = getWorkbookFacts(filePath)
+  if (facts.looksLikeSalary) return 'salary'
+  if (facts.looksLikeSocial) return 'social'
+  if (facts.looksLikeTax) return 'tax'
   return undefined
+}
+
+// 5 秒轮询会对导入目录里每个 Excel 反复识别，若每次都读盘解析（同一文件一轮里还被读 3~4 次）
+// 会周期性卡住主进程。这里按“路径 + 大小 + mtime”缓存所有由工作簿内容推导出的判定，
+// 文件未变化时直接命中缓存，只有新增/修改的文件才重新解析一次。
+type WorkbookFacts = {
+  isHousingBaseAdjustment: boolean
+  looksLikeSalary: boolean
+  looksLikeSocial: boolean
+  looksLikeTax: boolean
+  looksLikeIntegrated: boolean
+}
+
+const emptyWorkbookFacts: WorkbookFacts = {
+  isHousingBaseAdjustment: false,
+  looksLikeSalary: false,
+  looksLikeSocial: false,
+  looksLikeTax: false,
+  looksLikeIntegrated: false
+}
+
+const workbookFactsCache = new Map<string, { signature: string; facts: WorkbookFacts }>()
+
+function getWorkbookFacts(filePath: string): WorkbookFacts {
+  const key = normalize(filePath).toLowerCase()
+  let signature: string
+  try {
+    const stats = statSync(filePath)
+    if (!stats.isFile()) {
+      workbookFactsCache.delete(key)
+      return emptyWorkbookFacts
+    }
+    signature = `${stats.size}:${stats.mtimeMs}`
+  } catch {
+    workbookFactsCache.delete(key)
+    return emptyWorkbookFacts
+  }
+  const cached = workbookFactsCache.get(key)
+  if (cached && cached.signature === signature) return cached.facts
+  const facts = computeWorkbookFacts(filePath)
+  workbookFactsCache.set(key, { signature, facts })
+  return facts
+}
+
+function computeWorkbookFacts(filePath: string): WorkbookFacts {
+  const workbook = readWorkbookSample(filePath)
+  if (!workbook) return emptyWorkbookFacts
+  return {
+    isHousingBaseAdjustment: workbookLooksLikeHousingBaseAdjustment(workbook),
+    looksLikeSalary: looksLikeSalaryWorkbook(workbook),
+    looksLikeSocial: looksLikeSocialSecurityWorkbook(workbook),
+    looksLikeTax: looksLikeTaxWorkbook(workbook),
+    looksLikeIntegrated: looksLikeIntegratedSalaryDetailWorkbook(workbook)
+  }
+}
+
+function pruneWorkbookFactsCache(currentPaths: string[]): void {
+  const valid = new Set(currentPaths.map((filePath) => normalize(filePath).toLowerCase()))
+  for (const key of Array.from(workbookFactsCache.keys())) {
+    if (!valid.has(key)) workbookFactsCache.delete(key)
+  }
 }
 
 function isDirectImportMonthlyPayrollWorkbook(filePath: string): boolean {
@@ -709,8 +762,10 @@ function isHousingAccountWorkbook(filePath: string): boolean {
 }
 
 function isHousingBaseAdjustmentWorkbook(filePath: string): boolean {
-  const workbook = readWorkbookSample(filePath)
-  if (!workbook) return false
+  return getWorkbookFacts(filePath).isHousingBaseAdjustment
+}
+
+function workbookLooksLikeHousingBaseAdjustment(workbook: XLSX.WorkBook): boolean {
   return workbook.SheetNames.some((sheetName) => {
     const rows = sheetToRows(workbook.Sheets[sheetName]).slice(0, 6)
     const hasTitle = rows.some((row) =>

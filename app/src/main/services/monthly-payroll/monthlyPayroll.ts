@@ -107,6 +107,7 @@ import {
 } from './monthlyPayrollWorkbookUtils'
 import {
   assertCurrentPayrollPeriod,
+  assertIntegratedTablesMatchPeriod,
   isIntegratedDataSource,
   missingSourceMessage,
   normalizeList,
@@ -607,6 +608,10 @@ export async function generateMonthlyPayrollReportView(
   const taxField = monthlyPayrollSettings.taxField
   const dataSourceMode = normalizeMonthlyPayrollDataSourceMode(input.dataSourceMode)
   const useIntegratedDataSource = dataSourceMode === 'integrated'
+  if (useIntegratedDataSource) {
+    // 安全网：三张表若被月结后前滚的下月数据覆盖，本月报账应被明确挡住而非算错账。
+    await assertIntegratedTablesMatchPeriod(targetDate)
+  }
   const taxByIdCard = buildTaxByIdCardFromSummary(tax)
   const salary = rawSalary
     ? applyTaxToSalarySummary(rawSalary, taxByIdCard, { clearTaxWhenMissing: !tax })

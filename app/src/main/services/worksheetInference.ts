@@ -236,12 +236,6 @@ export type WorksheetInferenceResult =
 
 export function inferWorksheet(filePath: string): WorksheetInferenceResult {
   const worksheets = readWorksheetMetadata()
-  const fileName = basename(filePath, extname(filePath))
-  const alias = fileNameAliases.find((item) => fileName.includes(item.keyword))
-  if (alias) {
-    const worksheet = worksheets.find((item) => item.name === alias.worksheetName)
-    if (worksheet) return { worksheet }
-  }
 
   let workbook: XLSX.WorkBook
   try {
@@ -251,6 +245,16 @@ export function inferWorksheet(filePath: string): WorksheetInferenceResult {
   }
 
   const aoa = readFirstSheetAoa(workbook)
+
+  // 文件名别名只作候选：命中后仍要用工作簿内容（多级表头标题行）验真，
+  // 避免「其他人员」这类宽泛关键词把一体化工资明细误判成预算表。验真失败则回落到内容推断。
+  const fileName = basename(filePath, extname(filePath))
+  const alias = fileNameAliases.find((item) => fileName.includes(item.keyword))
+  if (alias && aliasMatchesContent(aoa, alias.worksheetName)) {
+    const worksheet = worksheets.find((item) => item.name === alias.worksheetName)
+    if (worksheet) return { worksheet }
+  }
+
   const multiRowMatch = matchMultiRowForm(aoa, worksheets)
   if (multiRowMatch) return { worksheet: multiRowMatch }
 
@@ -305,6 +309,17 @@ function findBestHeaderRow(
 
 function getHeadersFromRow(row: unknown[]): string[] {
   return trimTrailing(row).map((value) => normalize(value))
+}
+
+// 校验某文件名别名的目标表是否与工作簿内容一致：目标表都是带多级表头的预算/年报表，
+// 用其 multiRowConfig 的标题行关键字验真；无配置或标题行不含关键字都算不一致。
+function aliasMatchesContent(aoa: unknown[][], worksheetName: string): boolean {
+  const config = getMultiRowConfig(worksheetName)
+  if (!config) return false
+  const titleRow = aoa[config.titleRow]
+  if (!titleRow) return false
+  const flat = titleRow.map((value) => normalize(value)).join('')
+  return flat.includes(config.titleKeyword)
 }
 
 function matchMultiRowForm(
