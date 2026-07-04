@@ -1,0 +1,293 @@
+import type { IpcMain } from 'electron'
+import type { NativeRecorderEvent } from '../nativeRecorder'
+import { attachNativeRecorderToWebContents, attachNetworkRecorderToSession, drainNativeRecorderSession, ensureWebContentsCreatedHook, nativeRecorderSessions, sanitizeRecordingPathSegment, stopNativeRecorderSession } from '../nativeRecorder'
+import { getImportWatcherStatus } from '../../services/excelImportWatcher'
+import { shell } from 'electron'
+
+// 一体化门户自动化：外链、原生录制、门户 token、跨帧执行（从 appApi.ts 抽出）
+export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
+  ipcMain.handle('integration:open-external', async (_event, url: string): Promise<void> => {
+    // 只放行 http/https，挡掉 file:、自定义协议处理器等可被滥用的协议。
+    let protocol = ''
+    try {
+      protocol = new URL(String(url)).protocol.toLowerCase()
+    } catch {
+      throw new Error(`无法打开外部链接：URL 非法（${String(url).slice(0, 200)}）`)
+    }
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      throw new Error(`已拒绝打开非 http/https 链接：${protocol}`)
+    }
+    await shell.openExternal(url)
+  })
+
+  ipcMain.handle(
+    'portal-recorder:save',
+    async (_event, payload: unknown): Promise<{ ok: true; filePath: string } | { ok: false; reason: string }> => {
+      try {
+        const { mkdir, writeFile } = await import('node:fs/promises')
+        const { join } = await import('node:path')
+        const status = await getImportWatcherStatus()
+        const folder = join(status.folderPath, '一体化页面采集')
+        await mkdir(folder, { recursive: true })
+
+        const now = new Date()
+        const pad = (value: number): string => String(value).padStart(2, '0')
+        const timestamp = [
+          now.getFullYear(),
+          pad(now.getMonth() + 1),
+          pad(now.getDate())
+        ].join('') + '-' + [pad(now.getHours()), pad(now.getMinutes()), pad(now.getSeconds())].join('')
+        const filePath = join(folder, `一体化页面采集-${timestamp}.json`)
+        await writeFile(filePath, JSON.stringify(payload, null, 2) + '\n', 'utf-8')
+        return { ok: true, filePath }
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'integration:native-recorder-start',
+    async (
+      _event,
+      payload: { sessionId: string; webContentsIds: number[]; installCode?: string }
+    ): Promise<{ ok: true; attached: number; tracked: number } | { ok: false; reason: string }> => {
+      try {
+        const { webContents } = await import('electron')
+        const sessionId = sanitizeRecordingPathSegment(payload.sessionId || '一体化录制')
+        let session = nativeRecorderSessions.get(sessionId)
+        if (!session) {
+          session = {
+            sessionId,
+            startedAt: Date.now(),
+            events: [],
+            detachByWebContentsId: new Map(),
+            netDetachBySession: new Map()
+          }
+          nativeRecorderSessions.set(sessionId, session)
+        }
+        // 每次（含轮询）刷新一次重注入用的脚本，保证后续帧重载用的是最新版本。
+        if (typeof payload.installCode === 'string' && payload.installCode) {
+          session.installCode = payload.installCode
+        }
+        // 录制中自动挂接新出现的 webview（覆盖整页跳转换 webContents 的情况）。
+        ensureWebContentsCreatedHook()
+
+        let attached = 0
+        const ids = Array.from(new Set((payload.webContentsIds || []).filter(Number.isFinite)))
+        for (const id of ids) {
+          const wc = webContents.fromId(id)
+          if (!wc || wc.isDestroyed()) continue
+          if (attachNativeRecorderToWebContents(session, wc)) attached += 1
+          attachNetworkRecorderToSession(session, wc)
+        }
+        return { ok: true, attached, tracked: session.detachByWebContentsId.size }
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'integration:native-recorder-drain',
+    (_event, payload: { sessionId: string }): { ok: true; events: NativeRecorderEvent[] } => {
+      return { ok: true, events: drainNativeRecorderSession(sanitizeRecordingPathSegment(payload.sessionId || '一体化录制')) }
+    }
+  )
+
+  ipcMain.handle(
+    'integration:native-recorder-stop',
+    (_event, payload: { sessionId: string }): { ok: true; events: NativeRecorderEvent[] } => {
+      return { ok: true, events: stopNativeRecorderSession(sanitizeRecordingPathSegment(payload.sessionId || '一体化录制')) }
+    }
+  )
+
+  ipcMain.handle(
+    'integration:save-recording',
+    async (
+      _event,
+      payload: { json: string; defaultFileName?: string }
+    ): Promise<{ ok: true; path: string } | { ok: false; reason: string; canceled?: boolean }> => {
+      try {
+        const { dialog } = await import('electron')
+        const { writeFileSync } = await import('node:fs')
+        const def =
+          payload.defaultFileName ||
+          `一体化录制_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`
+        const res = await dialog.showSaveDialog({
+          title: '保存录制文件',
+          defaultPath: def,
+          filters: [{ name: 'JSON', extensions: ['json'] }]
+        })
+        if (res.canceled || !res.filePath) {
+          return { ok: false, reason: '用户取消', canceled: true }
+        }
+        writeFileSync(res.filePath, payload.json, 'utf-8')
+        return { ok: true, path: res.filePath }
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'integration:capture-recording-screenshot',
+    async (
+      _event,
+      payload: {
+        webContentsId: number
+        sessionId: string
+        sequence: number
+        kind?: string
+      }
+    ): Promise<{
+      ok: true
+      path: string
+      fileName: string
+      folder: string
+    } | { ok: false; reason: string }> => {
+      try {
+        const { webContents } = await import('electron')
+        const { mkdir, writeFile } = await import('node:fs/promises')
+        const { join } = await import('node:path')
+        const wc = webContents.fromId(payload.webContentsId)
+        if (!wc || wc.isDestroyed()) return { ok: false, reason: '找不到 webContents' }
+
+        const status = await getImportWatcherStatus()
+        const sessionId = sanitizeRecordingPathSegment(payload.sessionId || '一体化录制')
+        const kind = sanitizeRecordingPathSegment(payload.kind || 'step')
+        const folder = join(status.folderPath, '一体化页面采集', `${sessionId}-screenshots`)
+        await mkdir(folder, { recursive: true })
+
+        const sequence = Number.isFinite(payload.sequence) && payload.sequence > 0
+          ? Math.floor(payload.sequence)
+          : 1
+        const fileName = `${String(sequence).padStart(4, '0')}-${kind}.png`
+        const filePath = join(folder, fileName)
+        // capturePage 只能截"当前真正在绘制"的页面：窗口最小化/标签不在前台/正在跳转时会得到空图。
+        // 跳转中途的空图给一次短重试；仍为空则返回可操作的原因提示。
+        let image = await wc.capturePage()
+        if (image.isEmpty()) {
+          await new Promise((resolve) => setTimeout(resolve, 400))
+          image = await wc.capturePage()
+        }
+        if (image.isEmpty()) {
+          return {
+            ok: false,
+            reason: '截图为空（页面可能不在前台或正在跳转）。录制时请保持一体化标签页在前台、应用窗口不要最小化。'
+          }
+        }
+
+        await writeFile(filePath, image.toPNG())
+        return { ok: true, path: filePath, fileName, folder }
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'integration:drain-all-frames',
+    async (
+      _event,
+      payload: { webContentsId: number; code: string }
+    ): Promise<{
+      ok: true
+      results: Array<{ frameUrl: string; value: unknown }>
+    } | { ok: false; reason: string }> => {
+      try {
+        const { webContents } = await import('electron')
+        const wc = webContents.fromId(payload.webContentsId)
+        if (!wc) return { ok: false, reason: '找不到 webContents' }
+        const frames = wc.mainFrame.framesInSubtree
+        const results: Array<{ frameUrl: string; value: unknown }> = []
+        await Promise.all(
+          frames.map(async (frame) => {
+            try {
+              const v = await frame.executeJavaScript(payload.code, false)
+              results.push({ frameUrl: frame.url, value: v })
+            } catch (error) {
+              results.push({ frameUrl: frame.url, value: { __error: String(error) } })
+            }
+          })
+        )
+        return { ok: true, results }
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'integration:get-portal-token',
+    async (
+      _event,
+      payload: { webContentsId: number }
+    ): Promise<{ ok: true; token: string; source: string } | { ok: false; reason: string }> => {
+      try {
+        const { webContents } = await import('electron')
+        const wc = webContents.fromId(payload.webContentsId)
+        if (!wc) return { ok: false, reason: '找不到 webContents' }
+        const urls: string[] = []
+        try {
+          urls.push(wc.getURL())
+          for (const f of wc.mainFrame.framesInSubtree) {
+            if (f.url) urls.push(f.url)
+          }
+        } catch {}
+        // 严格只接受带 HWACCESSTOKEN- 前缀的 token（BIM 模块用的，跟 uportal 普通 token 不同）
+        for (const u of urls) {
+          const m = /[?&]tokenid=(HWACCESSTOKEN[^&#]+)/i.exec(u)
+          if (m && m[1]) return { ok: true, token: decodeURIComponent(m[1]), source: 'url' }
+        }
+        // cookie 兜底（捕获嵌在 cookie 值里的 HWACCESSTOKEN-xxx 串）
+        const cookies = await wc.session.cookies.get({})
+        for (const c of cookies) {
+          if (!c.value) continue
+          const m = /HWACCESSTOKEN-[A-Za-z0-9]+/.exec(c.value)
+          if (m) return { ok: true, token: m[0], source: 'cookie' }
+        }
+        return {
+          ok: false,
+          reason:
+            'HWACCESSTOKEN 还未生成（预算模块未激活）。请在一体化系统里手动点开一次"预算编制 → 人员信息查看"页面（让系统完成授权 + 颁 token），然后再点"预算导出"。\n后续同一登录会话内 token 会保留，不用重复手动进。'
+        }
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'integration:exec-in-all-frames',
+    async (
+      _event,
+      payload: { webContentsId: number; code: string }
+    ): Promise<{ ok: true; count: number } | { ok: false; reason: string }> => {
+      try {
+        const { webContents } = await import('electron')
+        const wc = webContents.fromId(payload.webContentsId)
+        if (!wc) return { ok: false, reason: '找不到 webContents' }
+
+        const frames = wc.mainFrame.framesInSubtree
+        let count = 0
+        await Promise.all(
+          frames.map(async (frame) => {
+            try {
+              await frame.executeJavaScript(payload.code, false)
+              count += 1
+            } catch (error) {
+              // 跨域 / 已销毁的 frame 会抛错，单个 frame 失败不影响其他
+            }
+          })
+        )
+        return { ok: true, count }
+      } catch (error) {
+        return {
+          ok: false,
+          reason: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+}

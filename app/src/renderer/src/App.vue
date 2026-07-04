@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
+import { ALL_PAGE_SIZE, noticeKindText, notificationStatusText } from './appShellHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import {
@@ -156,7 +157,6 @@ const search = ref('')
 const activeView = ref('')
 const page = ref(1)
 const pageSize = ref(100)
-const ALL_PAGE_SIZE = 100000
 
 const workflows = ref<WorkflowDefinition[]>([])
 const workflowRunningKey = ref('')
@@ -319,18 +319,6 @@ const latestImportLog = computed(() => importLogs.value[0])
 const failedImportCount = computed(
   () => importLogs.value.filter((log) => !log.ok).length
 )
-
-function noticeKindText(log: ExcelImportLog): string {
-  if (log.worksheetName === '经费年报') return log.ok ? '经费年报日志' : '年报提醒'
-  if (log.worksheetName === '工作流') return log.ok ? '工作流完成' : '系统提醒'
-  return log.ok ? '导入成功' : '导入失败'
-}
-
-function notificationStatusText(log: ExcelImportLog): string {
-  if (log.worksheetName === '经费年报') return log.ok ? '日志' : '提醒'
-  if (log.worksheetName === '工作流') return log.ok ? '完成' : '提示'
-  return log.ok ? '成功' : '失败'
-}
 
 function ensurePayrollSubTabSelection() {
   if (!payrollWorksheetName.value) return

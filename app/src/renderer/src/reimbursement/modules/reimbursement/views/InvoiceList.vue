@@ -781,6 +781,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted, onUnmounted, computed, nextTick } from 'vue'
+import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, REIMBURSE_REPORT_PRINTER_KEY, REIMBURSE_VOUCHER_PRINTER_KEY, UPPER_DIGITS, VOUCHER_TEMPLATE_DPI, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, convertUpperFour, convertUpperInteger, convertVoucherValueByFormat, formatGridAmount, getDateParts, pxToTemplateMm, statusLabel, stepLabel, toAccountingMoney, toUpperMoney, valuesEqualForDisplay } from './invoiceListHelpers'
 import type { CSSProperties } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Document, Loading, User } from '@element-plus/icons-vue'
@@ -862,39 +863,6 @@ const FIELD_LABEL_MAP: Record<string, string> = {
   totalAmountCn: '价税合计(大写)',
   drawer: '开票人',
   invoiceType: '发票类型',
-}
-
-function stepLabel(s: string): string {
-  return ({ qr: 'QR码', local_ocr: '本地OCR', baidu_ocr: '百度云OCR', platform_verify: '平台验证', pdf: 'PDF解析', ofd: 'OFD解析' } as any)[s] || s
-}
-
-function statusLabel(s: string): string {
-  return ({ success: '✓ 成功', partial: '⚠ 部分识别', fail: '✗ 失败', not_called: '— 未调用', quota_exhausted: '⊘ 配额不足' } as any)[s] || s
-}
-
-function amountSourceLabel(s: string): string {
-  return ({
-    qr: 'QR码确认',
-    structured: '结构化(PDF/OFD)',
-    // ocr_* 仅用于显示历史记录（OCR 已移除，不再产生新值，保留以读旧数据）
-    ocr_local: '本地OCR',
-    ocr_baidu: '百度OCR',
-    ocr_cross: '双OCR交叉确认 ✓',
-    platform: '平台验证',
-    manual: '人工确认',
-  } as any)[s] || s
-}
-
-function amountSourceTagType(s: string): 'primary' | 'success' | 'warning' | 'info' | 'danger' {
-  return s === 'ocr_cross' || s === 'qr' ? 'success' : (s === 'manual' ? 'warning' : 'info')
-}
-
-function valuesEqualForDisplay(a: any, b: any): boolean {
-  if (a == null || a === '' || b == null || b === '') return false
-  const na = Number(String(a).replace(/[¥￥,\s]/g, ''))
-  const nb = Number(String(b).replace(/[¥￥,\s]/g, ''))
-  if (Number.isFinite(na) && Number.isFinite(nb)) return Math.abs(na - nb) <= 0.01
-  return String(a).trim() === String(b).trim()
 }
 
 const ocrStepsView = computed(() => {
@@ -1032,8 +1000,6 @@ type VoucherTemplateItem = {
   alignment?: 0 | 1 | 2
   multiline?: boolean
 }
-
-const VOUCHER_TEMPLATE_DPI = 96
 const reimbursementVoucherTemplateItems: VoucherTemplateItem[] = [
   { id: 'actual-accounting', field: '实际付款金额', format: '会计专用', left: 490, top: 317.22046, width: 100, height: 16, fontSize: 11 },
   { id: 'actual-upper', field: '实际付款金额', format: '大写金额', left: 250, top: 317.22046, width: 230, height: 16, fontSize: 11 },
@@ -1065,10 +1031,6 @@ const reimbursementPrintSettings = reactive({
   reportPrinterName: '',
   voucherPrinterName: '',
 })
-const REIMBURSE_REPORT_PRINTER_KEY = 'reimbursement.print.reportPrinterName'
-const REIMBURSE_VOUCHER_PRINTER_KEY = 'reimbursement.print.voucherPrinterName'
-const COMMON_SUBJECT_LIMIT = 8
-const MORE_SUBJECT_VALUE = '__more_subjects__'
 
 const selectedTotal = computed(() =>
   selectedRows.value.reduce((sum, r) => sum + (r.pay_amount ?? r.total_amount ?? 0), 0).toFixed(2)
@@ -1123,10 +1085,6 @@ const reimbursementVoucherData = computed<Record<string, string>>(() => {
   }
 })
 
-function pxToTemplateMm(px: number) {
-  return px / VOUCHER_TEMPLATE_DPI * 25.4
-}
-
 function voucherTemplateItemStyle(item: VoucherTemplateItem) {
   const textAlign: CSSProperties['textAlign'] = item.alignment === 1 ? 'center' : item.alignment === 2 ? 'right' : 'left'
   return {
@@ -1148,102 +1106,6 @@ function formatVoucherTemplateItem(item: VoucherTemplateItem) {
   }
   const value = reimbursementVoucherData.value[item.field] || ''
   return convertVoucherValueByFormat(value, item.format)
-}
-
-function getDateParts(dateText: string) {
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(dateText) ? new Date(`${dateText}T00:00:00`) : new Date()
-  return {
-    year: String(d.getFullYear()),
-    month: String(d.getMonth() + 1),
-    day: String(d.getDate()),
-  }
-}
-
-function buildExpenseSubjectSummary(rows: any[], total: number) {
-  const lines = rows
-    .filter(row => row?.reimbursementSubject && Number(row?.amount || 0) > 0)
-    .map(row => `${row.reimbursementSubject} ${formatGridAmount(row.amount)}`)
-  if (lines.length) lines.push(`汇总 ${formatGridAmount(total)}`)
-  return lines.join('\n')
-}
-
-function formatGridAmount(value: any) {
-  const n = Number(value || 0)
-  if (!Number.isFinite(n) || n === 0) return ''
-  return Number.isInteger(n) ? n.toFixed(0) : n.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
-}
-
-function convertVoucherValueByFormat(value: string, format: string) {
-  if (!value || !format || format === '无') return value
-  if (format === '大写金额' || format === '支票大写金额' || format === '24' || format === '1') {
-    return toUpperMoney(value)
-  }
-  if (format === '会计专用' || format === '货币数字' || format === '4') {
-    return toAccountingMoney(value)
-  }
-  return value
-}
-
-const UPPER_DIGITS = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖']
-
-function toAccountingMoney(value: string) {
-  const n = Number(String(value).replace(/[¥￥,\s]/g, ''))
-  if (!Number.isFinite(n)) return value
-  return `¥${n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-}
-
-function toUpperMoney(value: string) {
-  const n = Number(String(value).replace(/[¥￥,\s]/g, ''))
-  if (!Number.isFinite(n)) return value
-  if (n === 0) return '零元整'
-  const negative = n < 0
-  const amount = Math.abs(Math.round(n * 100) / 100)
-  const intPart = Math.floor(amount)
-  const cents = Math.round((amount - intPart) * 100)
-  const jiao = Math.floor(cents / 10)
-  const fen = cents % 10
-  let text = negative ? '负' : ''
-  if (intPart > 0) text += `${convertUpperInteger(intPart)}元`
-  if (jiao > 0) {
-    text += `${UPPER_DIGITS[jiao]}角`
-  } else if (intPart > 0 && fen > 0) {
-    text += '零'
-  }
-  text += fen > 0 ? `${UPPER_DIGITS[fen]}分` : '整'
-  return text
-}
-
-function convertUpperInteger(value: number) {
-  const yi = Math.floor(value / 100000000)
-  const wan = Math.floor((value % 100000000) / 10000)
-  const rest = value % 10000
-  let text = ''
-  if (yi > 0) {
-    text += `${convertUpperFour(yi)}亿`
-    if (wan === 0 && rest > 0) text += '零'
-    else if (wan > 0 && wan < 1000) text += '零'
-  }
-  if (wan > 0) {
-    text += `${convertUpperFour(wan)}万`
-    if (rest > 0 && rest < 1000) text += '零'
-  }
-  if (rest > 0) text += convertUpperFour(rest)
-  return text || '零'
-}
-
-function convertUpperFour(value: number) {
-  const qian = Math.floor(value / 1000)
-  const bai = Math.floor((value % 1000) / 100)
-  const shi = Math.floor((value % 100) / 10)
-  const ge = value % 10
-  let text = ''
-  if (qian > 0) text += `${UPPER_DIGITS[qian]}仟`
-  if (bai > 0) text += `${UPPER_DIGITS[bai]}佰`
-  else if (qian > 0 && (shi > 0 || ge > 0)) text += '零'
-  if (shi > 0) text += `${UPPER_DIGITS[shi]}拾`
-  else if ((qian > 0 || bai > 0) && ge > 0 && !text.endsWith('零')) text += '零'
-  if (ge > 0) text += UPPER_DIGITS[ge]
-  return text
 }
 
 function printerLabel(printer: PrinterSummary) {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, exchangeStatusTagType, exchangeStatusText, firstVisibleSheetName, formatMoney, isReportPrintSheet, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, sourceKindText } from './monthlyPayrollPageHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Clock, DocumentChecked, FolderOpened, Printer, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import { pushInProgress, type PushStep } from '../integration/insurancePushQueue'
@@ -111,9 +112,6 @@ const payrollSettingsSaving = ref(false)
 const printing = ref(false)
 const voucherPrintTotalPages = ref<number | null>(null)
 const voucherPrintTotalPagesLoading = ref(false)
-// 与后端凭证规则一致：保险固定 7 页，报销凭证里的“附件页数”在导出表第 15 列。
-const INSURANCE_VOUCHER_ATTACHMENT_PAGES = 7
-const VOUCHER_ATTACHMENT_PAGES_INDEX = 14
 
 onMounted(() => {
   void refreshHistory({ autoOpenCurrentMonth: true })
@@ -400,10 +398,6 @@ function showReportSnapshot(snapshot: MonthlyPayrollReportResult): void {
   activeReportSheet.value = firstVisibleSheetName(snapshot.sheets)
 }
 
-function firstVisibleSheetName(sheets: MonthlyPayrollReportSheet[]): string {
-  return sheets.find((sheet) => !HIDDEN_TAB_SHEETS.has(sheet.name))?.name ?? sheets[0]?.name ?? ''
-}
-
 async function openLatestSelectedMonthReport(rows: MonthlyPayrollRun[]) {
   if (report.value || running.value || generating.value) return
   const period = selectedPeriod.value
@@ -432,12 +426,7 @@ async function deleteHistoryRun(row: MonthlyPayrollRun) {
   }
 }
 
-function formatMoney(value: number): string {
-  return value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
-
 const detected = computed(() => props.importWatcher?.monthlyPayroll)
-type ProcessMode = 'salary' | 'salary-social'
 
 watch(
   () => report.value,
@@ -456,29 +445,6 @@ const currentPeriodKey = computed(() => {
 })
 
 const selectedMonth = ref<string>(currentPeriodKey.value)
-
-function periodKey(year: number, month: number): string {
-  return `${year}-${String(month).padStart(2, '0')}`
-}
-
-function parsePeriodKey(key: string): { year: number; month: number } {
-  const [yearText, monthText] = key.split('-')
-  const year = Number(yearText)
-  const month = Number(monthText)
-  const now = new Date()
-  return {
-    year: Number.isInteger(year) && year > 1900 ? year : now.getFullYear(),
-    month: Number.isInteger(month) && month >= 1 && month <= 12 ? month : now.getMonth() + 1
-  }
-}
-
-function pickLatestMonthRun(rows: MonthlyPayrollRun[]): MonthlyPayrollRun | null {
-  return [...rows].sort((a, b) => {
-    const archivedDelta = Number(Boolean(b.archivedAt)) - Number(Boolean(a.archivedAt))
-    if (archivedDelta) return archivedDelta
-    return b.id - a.id
-  })[0] ?? null
-}
 
 const selectedPeriod = computed(() => parsePeriodKey(selectedMonth.value || currentPeriodKey.value))
 const selectedMonthLabel = computed(() => periodKey(selectedPeriod.value.year, selectedPeriod.value.month))
@@ -517,70 +483,10 @@ const selectedMonthFileCount = computed(() => {
   ].filter(Boolean).length
 })
 
-function dataSourceModeText(mode?: MonthlyPayrollDataSourceMode | null): string {
-  return mode === 'integrated' ? '本地工资数据' : '工资表 Excel 兼容模式'
-}
-
-function dataSourceModeTagType(mode?: MonthlyPayrollDataSourceMode | null): 'success' | 'warning' {
-  return mode === 'integrated' ? 'success' : 'warning'
-}
-
 function reconciliationOfRun(
   row: MonthlyPayrollRun
 ): MonthlyPayrollReconciliationResult | null {
   return row.reportSnapshot?.reconciliation ?? null
-}
-
-function reconciliationStatusText(
-  status?: MonthlyPayrollReconciliationResult['status'] | null
-): string {
-  if (status === 'passed') return '通过'
-  if (status === 'failed') return '未通过'
-  if (status === 'warning') return '有提醒'
-  return '未复核'
-}
-
-function reconciliationTagType(
-  status?: MonthlyPayrollReconciliationResult['status'] | null
-): 'success' | 'warning' | 'danger' | 'info' {
-  if (status === 'passed') return 'success'
-  if (status === 'failed') return 'danger'
-  if (status === 'warning') return 'warning'
-  return 'info'
-}
-
-function pushStatusText(status: MonthlyPayrollRun['insurancePushStatus']): string {
-  if (status === 'queued') return '推送中'
-  if (status === 'success') return '已推送'
-  if (status === 'failed') return '推送失败'
-  if (status === 'needs-repush') return '需重推'
-  return '未推送'
-}
-
-function pushStatusTagType(
-  status: MonthlyPayrollRun['insurancePushStatus']
-): 'success' | 'warning' | 'danger' | 'info' {
-  if (status === 'success') return 'success'
-  if (status === 'queued' || status === 'needs-repush') return 'warning'
-  if (status === 'failed') return 'danger'
-  return 'info'
-}
-
-function exchangeStatusText(status: MonthlyPayrollExchangeStatus | null): string {
-  if (status === 'package-built') return '包已生成'
-  if (status === 'copied-to-media') return '包已摆渡'
-  if (status === 'receipt-received') return '内网已归档'
-  if (status === 'receipt-error') return '回执异常'
-  return ''
-}
-
-function exchangeStatusTagType(
-  status: MonthlyPayrollExchangeStatus | null
-): 'success' | 'warning' | 'danger' | 'info' {
-  if (status === 'receipt-received') return 'success'
-  if (status === 'copied-to-media') return 'warning'
-  if (status === 'receipt-error') return 'danger'
-  return 'info'
 }
 
 const salarySourcePath = computed(() => effectiveSourcePath('salary', detected.value?.salaryWorkbookPath))
@@ -623,21 +529,6 @@ function sourceVersionHint(kind: MonthlyPayrollSourceKind, fallback: string, det
   const version = currentSourceVersion(kind)
   if (!version) return fallback
   return `当前有效版本：${version.fileName}，${version.rowCount} 行，合计 ${formatMoney(version.totalAmount)}`
-}
-
-function sourceKindText(kind: MonthlyPayrollSourceKind): string {
-  if (kind === 'social') return '社保'
-  if (kind === 'tax') return '个税'
-  return '工资表'
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
 }
 
 function canSwitchSourceVersion(version: MonthlyPayrollSourceVersion): boolean {
@@ -1065,19 +956,6 @@ async function runGenerate(writeBack?: MonthlyPayrollWriteBackPreview): Promise<
   }
 }
 
-function isVoucherPrintSheet(name: string | undefined): boolean {
-  return name === '报销凭证'
-}
-
-function isReportPrintSheet(name: string | undefined): boolean {
-  return (
-    name === '自动生成' ||
-    name === '五险一金' ||
-    name === '工退遗汇总' ||
-    isRetiredHousingSheetName(name)
-  )
-}
-
 const PRINT_ALL_SHEETS = [
   '自动生成',
   '五险一金',
@@ -1106,10 +984,6 @@ function currentPrintRequest(printerName: string, sheetName = activeSheet.value?
     pageSize: { width: 210000, height: 297000 }
   }
 }
-
-type PrintPageSelection =
-  | { ok: true; pages?: number[] }
-  | { ok: false; message: string }
 
 function parsePrintPageSelection(value: string, totalPages: number): PrintPageSelection {
   const trimmed = value.trim()
@@ -1215,8 +1089,6 @@ async function printCurrentReport(): Promise<void> {
     printing.value = false
   }
 }
-
-const HIDDEN_TAB_SHEETS = new Set<string>()
 
 const visibleSheets = computed(() =>
   (report.value?.sheets ?? []).filter((sheet) => !HIDDEN_TAB_SHEETS.has(sheet.name))
