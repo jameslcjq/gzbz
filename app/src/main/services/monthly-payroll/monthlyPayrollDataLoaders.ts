@@ -9,7 +9,7 @@ import {
   importTaxDetail,
   type HousingFundDetailRow
 } from './detailImport'
-import { loadIntegratedRows } from './integratedPayroll'
+import { loadIntegratedRows, type IntegratedTablesSnapshot } from './integratedPayroll'
 import { sumLatestAmountByBatch } from './batchTotals'
 import { readMonthlyPayrollSettings } from './monthlyPayrollSettings'
 import { resolvePayrollPeriod } from './monthlyPayrollRuns'
@@ -61,7 +61,7 @@ const emptyRetiredSummary = (): RetiredSummary => ({
   actualPay: 0
 })
 
-export async function loadRetiredSummary(): Promise<RetiredSummary> {
+export async function loadRetiredSummary(snapshot?: IntegratedTablesSnapshot): Promise<RetiredSummary> {
   try {
     const worksheet = getWorksheetByName('退休工资')
     const columns = getWorksheetLocalColumns(worksheet)
@@ -75,8 +75,8 @@ export async function loadRetiredSummary(): Promise<RetiredSummary> {
     const payableColumn = colByName('应发工资小计')
     const actualColumn = colByName('实发合计')
     if (!idColumn || (!housingColumn && !payableColumn)) return emptyRetiredSummary()
-    const database = await getDatabase()
-    const rows = await all<Record<string, unknown>>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+    const rows = snapshot?.get('退休工资')
+      ?? await all<Record<string, unknown>>(await getDatabase(), `SELECT * FROM ${tableNameOf(worksheet)}`)
     const latestById = new Map<string, Record<string, unknown>>()
     for (const row of rows) {
       const idCard = normalizeIdCard(row[idColumn])
@@ -107,7 +107,7 @@ export async function loadRetiredSummary(): Promise<RetiredSummary> {
   }
 }
 
-export async function loadRetiredHousingDetails(): Promise<RetiredHousingPerson[]> {
+export async function loadRetiredHousingDetails(snapshot?: IntegratedTablesSnapshot): Promise<RetiredHousingPerson[]> {
   try {
     const worksheet = getWorksheetByName('退休工资')
     const columns = getWorksheetLocalColumns(worksheet)
@@ -123,8 +123,8 @@ export async function loadRetiredHousingDetails(): Promise<RetiredHousingPerson[
     const payableColumn = colByName('应发工资小计')
     const actualColumn = colByName('实发合计')
     if (!idColumn || !housingColumn) return []
-    const database = await getDatabase()
-    const rows = await all<Record<string, unknown>>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+    const rows = snapshot?.get('退休工资')
+      ?? await all<Record<string, unknown>>(await getDatabase(), `SELECT * FROM ${tableNameOf(worksheet)}`)
     const latestById = new Map<string, Record<string, unknown>>()
     for (const row of rows) {
       const idCard = normalizeIdCard(row[idColumn])
@@ -158,9 +158,9 @@ export async function loadRetiredHousingDetails(): Promise<RetiredHousingPerson[
   }
 }
 
-export async function loadIntegratedActiveHousingFund(): Promise<number> {
+export async function loadIntegratedActiveHousingFund(snapshot?: IntegratedTablesSnapshot): Promise<number> {
   try {
-    const rows = await loadIntegratedRows('在职工资')
+    const rows = await loadIntegratedRows('在职工资', {}, snapshot)
     return roundMoney(rows.reduce((sum, row) => sum + num(row.values['公积金']), 0))
   } catch {
     return 0
@@ -169,9 +169,9 @@ export async function loadIntegratedActiveHousingFund(): Promise<number> {
 
 // 002 数币批次的交通费合计：有数字币卡的人员交通费走 002 批次，
 // 额度匹配只处理 001 批次，前置校验时需从实发合计里扣掉这部分。
-export async function loadTraffic002Total(): Promise<number> {
+export async function loadTraffic002Total(snapshot?: IntegratedTablesSnapshot): Promise<number> {
   try {
-    const rows = await loadIntegratedRows('在职工资', { batchCode: '002' })
+    const rows = await loadIntegratedRows('在职工资', { batchCode: '002' }, snapshot)
     return roundMoney(rows.reduce((sum, row) => sum + num(row.values['交通费']), 0))
   } catch {
     return 0
@@ -200,7 +200,8 @@ export async function loadActiveActualPayTotalsByBatch(): Promise<Record<string,
 }
 
 export async function loadIntegratedActiveAggregates(
-  options: { batchCode?: string } = {}
+  options: { batchCode?: string } = {},
+  snapshot?: IntegratedTablesSnapshot
 ): Promise<IntegratedActiveAggregates> {
   const empty: IntegratedActiveAggregates = {
     count: 0,
@@ -227,7 +228,7 @@ export async function loadIntegratedActiveAggregates(
     五险一金合计: 0
   }
   try {
-    const rows = await loadIntegratedRows('在职工资', options)
+    const rows = await loadIntegratedRows('在职工资', options, snapshot)
     const { taxField } = await readMonthlyPayrollSettings()
     const sumField = (name: string): number =>
       rows.reduce((sum, row) => sum + num(row.values[name]), 0)
@@ -269,9 +270,9 @@ export async function loadIntegratedActiveAggregates(
   }
 }
 
-export async function loadIntegratedActiveBackpayRows(): Promise<Array<Array<string | number>>> {
+export async function loadIntegratedActiveBackpayRows(snapshot?: IntegratedTablesSnapshot): Promise<Array<Array<string | number>>> {
   try {
-    const rows = await loadIntegratedRows('在职工资')
+    const rows = await loadIntegratedRows('在职工资', {}, snapshot)
     const { taxField } = await readMonthlyPayrollSettings()
     const year = new Date().getFullYear()
     const month = new Date().getMonth() + 1
@@ -299,9 +300,9 @@ export async function loadIntegratedActiveBackpayRows(): Promise<Array<Array<str
   }
 }
 
-export async function loadIntegratedRetiredBackpayRows(): Promise<Array<Array<string | number>>> {
+export async function loadIntegratedRetiredBackpayRows(snapshot?: IntegratedTablesSnapshot): Promise<Array<Array<string | number>>> {
   try {
-    const rows = await loadIntegratedRows('退休工资')
+    const rows = await loadIntegratedRows('退休工资', {}, snapshot)
     const year = new Date().getFullYear()
     const month = new Date().getMonth() + 1
     return rows
@@ -344,7 +345,8 @@ function retiredSalaryType(values: Record<string, string | number>): string {
 }
 
 export async function loadIntegratedSimpleAggregates(
-  worksheetName: '退休工资' | '其他工资'
+  worksheetName: '退休工资' | '其他工资',
+  snapshot?: IntegratedTablesSnapshot
 ): Promise<IntegratedSimpleAggregates> {
   const empty: IntegratedSimpleAggregates = {
     count: 0,
@@ -354,7 +356,7 @@ export async function loadIntegratedSimpleAggregates(
     实发合计: 0
   }
   try {
-    const rows = await loadIntegratedRows(worksheetName)
+    const rows = await loadIntegratedRows(worksheetName, {}, snapshot)
     const sumField = (name: string): number =>
       rows.reduce((sum, row) => sum + num(row.values[name]), 0)
     return {
@@ -416,9 +418,9 @@ export async function runDetailImports(
   }
 }
 
-export async function loadIntegratedActivePersonalInsuranceTotals(): Promise<PersonalInsuranceTotals> {
+export async function loadIntegratedActivePersonalInsuranceTotals(snapshot?: IntegratedTablesSnapshot): Promise<PersonalInsuranceTotals> {
   try {
-    const rows = await loadIntegratedRows('在职工资')
+    const rows = await loadIntegratedRows('在职工资', {}, snapshot)
     return personalInsuranceTotals({
       pension: rows.reduce((sum, row) => sum + num(row.values['养老保险缴费']), 0),
       annuity: rows.reduce((sum, row) => sum + num(row.values['职业年金缴费']), 0),

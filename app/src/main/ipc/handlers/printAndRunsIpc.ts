@@ -1,6 +1,8 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { MonthlyPayrollArchiveResult, MonthlyPayrollPrintSettings, MonthlyPayrollPushGuardResult, MonthlyPayrollPushStatus, MonthlyPayrollPushTarget, MonthlyPayrollReportResult, MonthlyPayrollRun, MonthlyPayrollSalaryPrintPageSummary, MonthlyPayrollSourceVersion, PrintRequest, PrinterSummary } from '../../../shared/types'
-import { archiveMonthlyPayrollRun, assertMonthlyPayrollRunPushable, cancelMonthlyPayrollMonthClose, deleteMonthlyPayrollRun, getMonthlyPayrollRunReport, listMonthlyPayrollRuns, updateMonthlyPayrollPushStatus } from '../../services/monthly-payroll/monthlyPayroll'
+import { archiveMonthlyPayrollRun, assertMonthlyPayrollRunPushable, cancelMonthlyPayrollMonthClose, deleteMonthlyPayrollRun, getMonthlyPayrollRunReport, updateMonthlyPayrollPushStatus } from '../../services/monthly-payroll/monthlyPayroll'
+import { listMonthlyPayrollRunListItems } from '../../services/monthly-payroll/monthlyPayrollRuns'
+import { prewarmSalaryPrintSummary } from '../../services/monthly-payroll/salaryPrintPageCache'
 import { getSalaryWorkbookPrintPageSummary, printSalaryWorkbookViaExcel } from '../../services/monthly-payroll/printSalaryViaExcel'
 import { listMonthlyPayrollSourceVersions, setMonthlyPayrollSourceVersionCurrent } from '../../services/monthly-payroll/monthlyPayrollSources'
 import { readMonthlyPayrollPrintSettings, writeMonthlyPayrollPrintSettings } from '../../services/printSettings'
@@ -57,7 +59,22 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
   )
 
   ipcMain.handle('monthly-payroll:list-runs', (): Promise<MonthlyPayrollRun[]> =>
-    listMonthlyPayrollRuns()
+    listMonthlyPayrollRunListItems()
+  )
+
+  // 后台预热工资表打印页数统计：源文件一被选中就先算好落库，用户点“生成”时缓存命中近零耗时。
+  // fire-and-forget：不等预热完成即返回；缓存模块内单飞锁去重，失败静默降级为生成时现算。
+  ipcMain.handle(
+    'monthly-payroll:prewarm-print-summary',
+    async (_event, payload: { salaryWorkbookPath?: string; taxWorkbookPath?: string }): Promise<void> => {
+      if (!payload?.salaryWorkbookPath) return
+      const printSettings = await readMonthlyPayrollPrintSettings()
+      void prewarmSalaryPrintSummary({
+        salaryWorkbookPath: payload.salaryWorkbookPath,
+        taxWorkbookPath: payload.taxWorkbookPath,
+        printerName: printSettings.reportPrinterName
+      })
+    }
   )
 
   ipcMain.handle(

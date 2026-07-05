@@ -786,6 +786,8 @@ export type MonthlyPayrollRun = {
   archiveDir: string | null
   archiveManifest: string[]
   reportSnapshot?: MonthlyPayrollReportResult | null
+  /** 历史列表精简版只带对账摘要（不带完整 reportSnapshot），点开某条报表时再懒加载完整快照。 */
+  reconciliation?: MonthlyPayrollReconciliationResult | null
   isOutdated: boolean
   outdatedAt: string | null
   outdatedReason: string | null

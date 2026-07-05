@@ -14,6 +14,7 @@ import type {
 } from '../../../shared/types'
 import { readUnitSettings } from '../unitSettings'
 import { readMonthlyPayrollPrintSettings } from '../printSettings'
+import { appendMainLog } from '../mainLog'
 import {
   loadIntegratedActiveAggregates,
   loadIntegratedActiveBackpayRows,
@@ -44,6 +45,7 @@ import {
   formatCompareMessage,
   formatCompareWarning,
   getActiveCompareFields,
+  loadIntegratedTablesSnapshot,
   mergeAppliedWriteBackPreview,
   mergeIntegratedWriteBackPlans,
   recomputeIntegratedOtherLikeWorksheet,
@@ -73,7 +75,7 @@ import {
   toChineseRmb
 } from './voucherSheet'
 import { sumSocialByCanonicalName, sumSocialByKeyword } from './socialSecuritySummary'
-import { getSalaryWorkbookPrintPageSummary } from './printSalaryViaExcel'
+import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
 import { writeSalaryImportWorkbook } from './salaryImportWorkbook'
 import {
   addBackpayAdjustment,
@@ -162,7 +164,6 @@ function buildCompareMessageTooltips(summaries: CompareSummary[]): WorkflowMessa
   return tooltips
 }
 const VOUCHER_ATTACHMENT_PAGES_COLUMN = '附件页数'
-const salaryPrintSummaryCache = new Map<string, MonthlyPayrollSalaryPrintPageSummary>()
 const RETIRED_HOUSING_REPORT_SHEET_NAME = '退休房补'
 const LEGACY_RETIRED_HOUSING_REPORT_SHEET_NAME = '退休工资'
 
@@ -626,6 +627,11 @@ export async function generateMonthlyPayrollReportView(
   const integratedOtherPaySummary = await recomputeIntegratedOtherLikeWorksheet('其他工资')
   const integratedRetiredPaySummary = await recomputeIntegratedOtherLikeWorksheet('退休工资')
 
+  // 性能：三张工资表在下面被 ~9 个 loader 反复全表读。此处（重算写库已完成后、聚合读取之前）
+  // 各表只读一次，快照供所有 loader 复用。之后到 Promise.all 之间无写入，快照 === 各 loader 现读，结果等价。
+  const aggregateStartedAt = Date.now()
+  const integratedSnapshot = await loadIntegratedTablesSnapshot()
+
   const [
     retired,
     retiredHousingPeople,
@@ -637,16 +643,17 @@ export async function generateMonthlyPayrollReportView(
     integratedBackpayRows,
     retiredBackpayRows
   ] = await Promise.all([
-    loadRetiredSummary(),
-    loadRetiredHousingDetails(),
+    loadRetiredSummary(integratedSnapshot),
+    loadRetiredHousingDetails(integratedSnapshot),
     readUnitSettings(),
-    loadIntegratedActiveHousingFund(),
-    loadIntegratedActiveAggregates(),
-    loadIntegratedSimpleAggregates('退休工资'),
-    loadIntegratedSimpleAggregates('其他工资'),
-    loadIntegratedActiveBackpayRows(),
-    loadIntegratedRetiredBackpayRows()
+    loadIntegratedActiveHousingFund(integratedSnapshot),
+    loadIntegratedActiveAggregates({}, integratedSnapshot),
+    loadIntegratedSimpleAggregates('退休工资', integratedSnapshot),
+    loadIntegratedSimpleAggregates('其他工资', integratedSnapshot),
+    loadIntegratedActiveBackpayRows(integratedSnapshot),
+    loadIntegratedRetiredBackpayRows(integratedSnapshot)
   ])
+  appendMainLog('info', 'perf:generate', `快照+聚合读取 ${Date.now() - aggregateStartedAt}ms（数据源 ${dataSourceMode}）`)
   const integratedAggregates = {
     active: integratedActiveAggregates,
     retired: integratedRetiredAggregates,
@@ -1414,35 +1421,13 @@ async function getGeneratedSalaryPrintSummary(
   if (!input.salaryWorkbookPath || input.processScope === 'social') return null
   try {
     const printSettings = await readMonthlyPayrollPrintSettings()
-    const cacheKey = salaryPrintSummaryCacheKey(input.salaryWorkbookPath, printSettings.reportPrinterName)
-    const cached = cacheKey ? salaryPrintSummaryCache.get(cacheKey) : undefined
-    if (cached) return cached
-    const summary = await getSalaryWorkbookPrintPageSummary({
+    return await getCachedSalaryPrintSummary({
       salaryWorkbookPath: input.salaryWorkbookPath,
       taxWorkbookPath: input.taxWorkbookPath,
       printerName: printSettings.reportPrinterName
     })
-    if (cacheKey) salaryPrintSummaryCache.set(cacheKey, summary)
-    return summary
   } catch (error) {
     console.warn('生成报表时统计工资表页数失败：', error)
-    return null
-  }
-}
-
-function salaryPrintSummaryCacheKey(
-  salaryWorkbookPath: string,
-  printerName: string | undefined
-): string | null {
-  try {
-    const stat = statSync(salaryWorkbookPath)
-    return [
-      salaryWorkbookPath,
-      stat.size,
-      stat.mtimeMs,
-      printerName ?? ''
-    ].join('|')
-  } catch {
     return null
   }
 }

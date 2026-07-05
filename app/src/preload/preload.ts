@@ -417,6 +417,10 @@ const salaryApi = {
     ipcRenderer.invoke('monthly-payroll:settings:set', settings),
   listMonthlyPayrollRuns: (): Promise<MonthlyPayrollRun[]> =>
     ipcRenderer.invoke('monthly-payroll:list-runs'),
+  prewarmMonthlyPayrollPrintSummary: (payload: {
+    salaryWorkbookPath?: string
+    taxWorkbookPath?: string
+  }): Promise<void> => ipcRenderer.invoke('monthly-payroll:prewarm-print-summary', payload),
   listMonthlyPayrollSourceVersions: (
     year: number,
     month: number

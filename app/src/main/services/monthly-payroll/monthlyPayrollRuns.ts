@@ -13,6 +13,7 @@ import type {
   MonthlyPayrollPushGuardResult,
   MonthlyPayrollPushStatus,
   MonthlyPayrollPushTarget,
+  MonthlyPayrollReconciliationResult,
   MonthlyPayrollReportResult,
   MonthlyPayrollReportSheet,
   MonthlyPayrollRun,
@@ -22,9 +23,10 @@ import type {
 } from '../../../shared/types'
 import { normalizeMonthlyPayrollTaxField } from './monthlyPayrollSettings'
 import { readMonthlyPayrollPrintSettings } from '../printSettings'
-import { getSalaryWorkbookPrintPageSummary } from './printSalaryViaExcel'
+import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
 import { createOperationBatch, logFileOperation, logRecordSnapshots, logRowsBeforeDelete } from '../operationLog'
 import { getWorksheetByName } from '../worksheetTable'
+import { appendMainLog } from '../mainLog'
 import { applyTaxAndRecomputeIntegratedActive, recomputeIntegratedOtherLikeWorksheet } from './integratedPayroll'
 
 export type MonthlyPayrollRunInput = Omit<
@@ -191,6 +193,48 @@ export async function listMonthlyPayrollRuns(): Promise<MonthlyPayrollRun[]> {
      FROM monthly_payroll_runs ORDER BY created_at DESC`
   )
   return rows.map(mapRunRow)
+}
+
+// 历史列表精简版：不取体积巨大的 report_snapshot（整套报表 JSON），只用 json_extract 取出对账摘要。
+// 历史表格的对账状态列只需要这一个小字段；点开某条报表时走 getMonthlyPayrollRunReport 懒加载完整快照。
+// list-runs 有 15+ 个触发点，避免每次把所有月份的完整报表 JSON 反复 parse + 走 IPC。
+export async function listMonthlyPayrollRunListItems(): Promise<MonthlyPayrollRun[]> {
+  const database = await getDatabase()
+  const startedAt = Date.now()
+  const rows = await all<Record<string, unknown>>(
+    database,
+    `SELECT id, year, month, unit_full_name, active_count, survivor_count, retired_housing_count,
+      salary_total, withholding_total, tax_total, actual_pay,
+      active_actual_pay, survivor_actual_pay, retired_housing_actual_pay, retired_housing,
+      source_salary_path, source_social_path, source_tax_path,
+      insurance_import_path, voucher_import_path, salary_import_path, payroll_backpay_path,
+      report_fingerprint, tax_field, data_source_mode, archived_at, archive_dir, archive_manifest,
+      is_outdated, outdated_at, outdated_reason,
+      insurance_push_status, voucher_push_status, salary_push_status,
+      insurance_pushed_at, voucher_pushed_at, salary_pushed_at,
+      exchange_package_id, exchange_package_status, exchange_receipt_id,
+      exchange_receipt_at, exchange_receipt_path,
+      CASE WHEN json_valid(report_snapshot) THEN json_extract(report_snapshot, '$.reconciliation') END AS reconciliation_json,
+      quota_match_local_summary,
+      created_at
+     FROM monthly_payroll_runs ORDER BY created_at DESC`
+  )
+  const items = rows.map((row) => {
+    const item = mapRunRow(row)
+    item.reconciliation = parseReconciliationLite(row.reconciliation_json)
+    return item
+  })
+  appendMainLog('info', 'perf:list-runs', `lite ${items.length} 条，耗时 ${Date.now() - startedAt}ms`)
+  return items
+}
+
+function parseReconciliationLite(value: unknown): MonthlyPayrollReconciliationResult | null {
+  if (!value || typeof value !== 'string') return null
+  try {
+    return JSON.parse(value) as MonthlyPayrollReconciliationResult
+  } catch {
+    return null
+  }
 }
 
 export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayrollArchiveResult> {
@@ -707,7 +751,7 @@ async function buildSnapshotVoucherPageCounts(
   if (payrollRun.sourceSalaryPath) {
     try {
       const printSettings = await readMonthlyPayrollPrintSettings()
-      const summary = await getSalaryWorkbookPrintPageSummary({
+      const summary = await getCachedSalaryPrintSummary({
         salaryWorkbookPath: payrollRun.sourceSalaryPath,
         salaryWorkbookFallbackPaths: archivedSalaryWorkbookPaths(payrollRun),
         taxWorkbookPath: payrollRun.sourceTaxPath ?? undefined,

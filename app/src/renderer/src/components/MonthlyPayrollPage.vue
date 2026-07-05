@@ -486,7 +486,8 @@ const selectedMonthFileCount = computed(() => {
 function reconciliationOfRun(
   row: MonthlyPayrollRun
 ): MonthlyPayrollReconciliationResult | null {
-  return row.reportSnapshot?.reconciliation ?? null
+  // 历史列表精简版直接带 reconciliation；完整快照场景仍从 reportSnapshot 取，兼容两种来源。
+  return row.reconciliation ?? row.reportSnapshot?.reconciliation ?? null
 }
 
 const salarySourcePath = computed(() => effectiveSourcePath('salary', detected.value?.salaryWorkbookPath))
@@ -494,6 +495,22 @@ const socialSourcePath = computed(() => effectiveSourcePath('social', detected.v
 const taxSourcePath = computed(() => effectiveSourcePath('tax', detected.value?.taxWorkbookPath))
 const hasSalaryWorkbookSource = computed(() => Boolean(salarySourcePath.value))
 const effectiveDataSourceMode = computed<MonthlyPayrollDataSourceMode>(() => selectedDataSourceMode.value)
+
+// 工资表源文件就绪即后台预热打印页数统计（Excel COM 冷启动 2~8 秒），用户点“生成”时缓存命中近零耗时。
+// fire-and-forget：失败静默；主进程单飞锁去重，不阻塞任何交互。一体化模式无源文件、不触发。
+watch(
+  [salarySourcePath, effectiveDataSourceMode],
+  ([salaryPath, mode]) => {
+    if (mode !== 'salary-workbook' || !salaryPath) return
+    void window.salaryApi
+      .prewarmMonthlyPayrollPrintSummary({
+        salaryWorkbookPath: salaryPath,
+        taxWorkbookPath: taxSourcePath.value || undefined
+      })
+      .catch(() => undefined)
+  },
+  { immediate: true }
+)
 const effectiveProcessScope = computed<ProcessMode>(() =>
   socialSourcePath.value ? 'salary-social' : 'salary'
 )

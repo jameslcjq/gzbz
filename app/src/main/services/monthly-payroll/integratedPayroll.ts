@@ -1034,9 +1034,30 @@ function batchCodeOf(row: Record<string, unknown>, batchColumn: string | undefin
   return batchColumn ? text(row[batchColumn]) : ''
 }
 
+// 一次生成里三张工资表会被反复全表读（每人最新行去重）。快照 = 三表各读一次的原始行，
+// 供各 loader 复用。快照必须在写库（重算个税/应发/实发）完成之后、读取聚合之前捕获，见 monthlyPayroll。
+export type IntegratedTablesSnapshot = Map<string, Record<string, unknown>[]>
+
+export async function loadIntegratedTablesSnapshot(
+  worksheetNames: string[] = ['在职工资', '退休工资', '其他工资']
+): Promise<IntegratedTablesSnapshot> {
+  const database = await getDatabase()
+  const snapshot: IntegratedTablesSnapshot = new Map()
+  for (const name of worksheetNames) {
+    try {
+      const worksheet = getWorksheetByName(name)
+      snapshot.set(name, await all<Record<string, unknown>>(database, `SELECT * FROM ${tableNameOf(worksheet)}`))
+    } catch {
+      // 某表缺失/读失败 → 不放入快照，对应 loader 走自读兜底，行为不变
+    }
+  }
+  return snapshot
+}
+
 export async function loadIntegratedRows(
   worksheetName: string,
-  options: { batchCode?: string } = {}
+  options: { batchCode?: string } = {},
+  snapshot?: IntegratedTablesSnapshot
 ): Promise<IntegratedRow[]> {
   const worksheet = getWorksheetByName(worksheetName)
   const columns = getWorksheetLocalColumns(worksheet)
@@ -1045,8 +1066,11 @@ export async function loadIntegratedRows(
   const batchColumn = columns.find((column) => column.field.name === '工资批次编码')?.columnName
   if (!idColumn) throw new Error(`${worksheetName} 缺少证件号码字段`)
 
-  const database = await getDatabase()
-  let rows = await all<Record<string, unknown>>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+  let rows = snapshot?.get(worksheetName)
+  if (!rows) {
+    const database = await getDatabase()
+    rows = await all<Record<string, unknown>>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+  }
   if (options.batchCode && batchColumn) {
     rows = rows.filter((row) => text(row[batchColumn]) === options.batchCode)
   }
