@@ -21,10 +21,32 @@ export function buildAutoVoucherEntryScript(
   var AUTO_START_TARGET_ONLY = ${autoStartTargetOnly ? 'true' : 'false'}
   var SHOW_PAGE_BUTTON = ${showPageButton ? 'true' : 'false'}
   var REQUIRE_ROWS = ${requireRows ? 'true' : 'false'}
-  var VERSION = '20260617-auto-voucher-entry-direct-pay-only'
+  var VERSION = '20260706-auto-voucher-entry-menuctx-diag'
   var BTN_ID = 'auto-voucher-entry-btn'
   var STATUS_ID = 'auto-voucher-entry-status'
   var STORE_KEY = 'autoVoucherEntryState'
+
+  // 现场诊断：记录本 frame 运行时报错，供“easyui 表格不初始化”定位——templateslist 的 onload 建表脚本
+  // 若因父上下文不对/依赖缺失而抛错，网格就停在原始 <table>（datagridView1 一直为 false）。
+  // 注意：本脚本是页面载入后注入，早于注入发生的建表错误未必能捕到；但注入后（如点“查询”触发）的错误能留痕。
+  if (!window.__autoVoucherEntryErrors) {
+    window.__autoVoucherEntryErrors = []
+    var pushDiagError = function (msg) {
+      try {
+        window.__autoVoucherEntryErrors.push(String(msg).slice(0, 160))
+        if (window.__autoVoucherEntryErrors.length > 12) window.__autoVoucherEntryErrors.shift()
+      } catch (e) {}
+    }
+    try {
+      window.addEventListener('error', function (e) {
+        pushDiagError((e && e.message ? e.message : 'error') + (e && e.filename ? (' @' + String(e.filename).slice(-50) + ':' + (e.lineno || 0)) : ''))
+      }, true)
+      window.addEventListener('unhandledrejection', function (e) {
+        var r = e && e.reason
+        pushDiagError('promise: ' + (r && r.message ? r.message : r))
+      })
+    } catch (e) {}
+  }
 
   if (window.__autoVoucherEntry && window.__autoVoucherEntry.version === VERSION && !AUTO_START) {
     window.__autoVoucherEntry.injectButton()
@@ -930,6 +952,12 @@ export function buildAutoVoucherEntryScript(
     try { d.scripts = document.querySelectorAll('script[src]').length } catch (error) {}
     try { d.generateBtn = !!findExactButton(document, '生成') } catch (error) {}
     try { d.queryBtn = !!findExactButton(document, '查询') } catch (error) {}
+    try { d.isTop = window.top === window } catch (error) {}
+    try { d.frameElementId = window.frameElement && window.frameElement.id ? window.frameElement.id : '' } catch (error) {}
+    try { d.frameElementSrc = window.frameElement && window.frameElement.getAttribute ? String(window.frameElement.getAttribute('src') || '').slice(0, 140) : '' } catch (error) {}
+    try { d.parentHref = window.parent && window.parent.location ? String(window.parent.location.href).slice(0, 160) : '' } catch (error) { d.parentHref = 'cross-origin' }
+    try { d.topHref = window.top && window.top.location ? String(window.top.location.href).slice(0, 160) : '' } catch (error) { d.topHref = 'cross-origin' }
+    try { d.autoErrors = (window.__autoVoucherEntryErrors || []).slice(-8) } catch (error) {}
     try {
       var entries = (performance && performance.getEntriesByType) ? performance.getEntriesByType('resource') : []
       d.resourceCount = entries.length

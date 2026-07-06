@@ -15,7 +15,8 @@ import {
   pushStatusForTarget,
   pushTargetText,
   pushTargetsForRow,
-  reconciliationGuardMessage
+  reconciliationGuardMessage,
+  warnSalaryStageOnlyIfNoInsurance
 } from '../integration/integratedPushController'
 import { importExchangePackageInteractive } from '../integration/exchangePackageImport'
 import {
@@ -277,10 +278,6 @@ const pushingAllRunId = ref<number | null>(null)
 
 async function pushAllToIntegrated(row: MonthlyPayrollRun): Promise<void> {
   const targets = pushTargetsForRow(row)
-  if (!targets.length) {
-    ElMessage.warning('该记录没有可推送到一体化的文件')
-    return
-  }
   if (!(await confirmPushTargets(row, targets))) return
   pushingAllRunId.value = row.id
   try {
@@ -296,6 +293,9 @@ async function pushAllToIntegrated(row: MonthlyPayrollRun): Promise<void> {
     await appendVoucherPushStep(row, label, steps, stepHints)
     await appendSalaryPushSteps(row, label, steps, stepHints)
     await appendInsurancePushStep(row, label, steps, stepHints)
+    if (!steps.length) stepHints.push('只送审工资')
+    // 无社保 = 工资阶段结果：允许送审工资，但界面/日志明确提示不能月结。
+    warnSalaryStageOnlyIfNoInsurance(row, label)
     enqueueIntegratedPush(steps, stepHints, '全部推送', {
       mode: 'full-auto',
       label,

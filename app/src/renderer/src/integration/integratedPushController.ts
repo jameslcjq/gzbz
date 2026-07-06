@@ -61,7 +61,20 @@ export function pushTargetsForRow(row: MonthlyPayrollRun): MonthlyPayrollPushTar
 }
 
 export function canPushAll(row: MonthlyPayrollRun): boolean {
-  return pushTargetsForRow(row).length > 0
+  return Boolean(row.id)
+}
+
+/**
+ * 无社保时，"全部推送"只做工资送审，属于工资阶段结果，不能月结。
+ * 与月结按钮的护栏（monthlyRunLifecycle.canArchiveRun）口径一致：缺社保 = 工资阶段结果。
+ * 界面 toast + 落盘日志双提示，两处"全部推送"入口（工资业务页 / 内网执行端）共用，永不分叉。
+ */
+export function warnSalaryStageOnlyIfNoInsurance(row: MonthlyPayrollRun, label: string): void {
+  if (row.insuranceImportPath) return
+  ElMessage.warning('社保未补齐，本次全部推送只做工资送审（工资阶段结果），不能月结')
+  appendPushLogLine(
+    `==== 全部推送：${label} 社保未补齐，只做工资送审（工资阶段结果），不能月结 ====`
+  )
 }
 
 export function reconciliationGuardMessage(guard: MonthlyPayrollPushGuardResult): string {
@@ -80,20 +93,26 @@ export function enqueueIntegratedPush(
   label: string,
   automation?: PushQueueAutomation
 ): void {
-  if (!steps.length) {
+  const automationOnly = automation?.mode === 'full-auto' && steps.length === 0
+  if (!steps.length && !automationOnly) {
     ElMessage.warning('没有可推送的文件')
     return
   }
   // 正在推送时拒绝再次点击，避免覆盖当前队列、打断进行中的推送
-  if (pushInProgress.value || pendingPushQueue.value.length > 0) {
+  if (pushInProgress.value || pendingPushQueue.value.length > 0 || pendingPushAutomation.value) {
     ElMessage.warning('正在推送中，请等待当前推送完成后再试')
     return
   }
+  const hintText = stepHints.filter(Boolean).join('、') || '只送审工资'
   ElMessage.info(
-    `已准备 ${steps.length} 步${label}（${stepHints.join('、')}），正在跳转到"一体化系统"...`
+    automationOnly
+      ? `无推送文件，正在跳转到"一体化系统"执行工资自动送审...`
+      : `已准备 ${steps.length} 步${label}（${hintText}），正在跳转到"一体化系统"...`
   )
   appendPushLogLine(
-    `==== 触发${label}：准备 ${steps.length} 步（${stepHints.join('、')}），切换到一体化系统 ====`
+    automationOnly
+      ? `==== 触发${label}：无推送文件，转为只送审工资，切换到一体化系统 ====`
+      : `==== 触发${label}：准备 ${steps.length} 步（${hintText}），切换到一体化系统 ====`
   )
   requestSwitchToIntegration()
   const queuedSteps = steps.slice()

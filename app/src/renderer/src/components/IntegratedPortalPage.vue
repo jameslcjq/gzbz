@@ -337,6 +337,15 @@ function findTabById(id: string): Tab | undefined {
   return tabs.value.find((t) => t.id === id)
 }
 
+function findTabByWebContentsId(webContentsId: number): Tab | undefined {
+  for (const [id, wv] of webviewMap.entries()) {
+    try {
+      if (wv.getWebContentsId() === webContentsId) return findTabById(id)
+    } catch {}
+  }
+  return undefined
+}
+
 function activateTab(id: string): void {
   if (findTabById(id)) activeTabId.value = id
 }
@@ -472,6 +481,11 @@ function refreshFixedKeyTabTitles(): void {
 // 兼容：万一某些版本/路径还是触发了 @new-window，也把它接住
 function onNewWindow(tabId: string, event: WebviewNewWindowEvent): void {
   event.preventDefault?.()
+  let sourceWebContentsId: number | null = null
+  try {
+    sourceWebContentsId = webviewMap.get(tabId)?.getWebContentsId() ?? null
+  } catch {}
+  if (routeAutoEntryMenuPopup(sourceWebContentsId, event.url, tabId)) return
   if (shouldSuppressPopupTab()) {
     if (event.url && event.url !== 'about:blank') {
       logPush(currentPushRunId, 'info', '准备', `已拦截推送中弹出的新窗口（避免开一堆标签）：${String(event.url).slice(0, 100)}`)
@@ -520,13 +534,109 @@ const pushProgressPct = computed(() =>
 let pushRunSeq = 0
 let pushLogSeq = 0
 let currentPushRunId = 0
-// 实时 console 流已为该 runId 落过脚本日志时，结束时就不再重复 dump trace
-let liveTraceRunId = 0
+// 实时 console 流已为某个阶段落过脚本日志时，该阶段结束时就不再重复 dump trace
+const liveTraceKeys = new Set<string>()
 // 推送期间（及结束后短暂宽限）抑制"弹窗转新标签"：自动化点门户菜单会被当成新窗口弹出，
 // 而推送本身用页内 iframe 完成、并不需要这些弹窗，否则会开出一堆无用标签页。
 let suppressPopupsUntil = 0
+let autoEntryMenuPopupRoute:
+  | {
+      sourceWebContentsId: number
+      wv: PortalWebview
+      runId: number
+      until: number
+      routedCount: number
+      lastUrl: string
+      lastRouteAt: number
+    }
+  | null = null
+
 function shouldSuppressPopupTab(): boolean {
   return pushInProgress.value || Date.now() < suppressPopupsUntil
+}
+
+function isBudgetFrameworkPopupUrl(url: string): boolean {
+  return /\/framework-web2\/businessHome_JS\/businessHome_JS\.html(?:[?#].*)?$/i.test(url)
+}
+
+function isDirectPayExternalDataUrl(url: string): boolean {
+  const value = String(url || '')
+  if (!/\/pay-voucher-web\/record\/templateslist\.html/i.test(value)) return false
+  return (
+    value.includes('1a4a2a50831b467088f25dbbf13d5453') ||
+    /[?&]viewCode=zfm621198001(?:&|$)/i.test(value) ||
+    /[?&]myMenuId=2020120616061(?:&|$)/i.test(value) ||
+    /[?&]myMenuid=2020120616061(?:&|$)/i.test(value)
+  )
+}
+
+function autoEntryRouteTargetName(url: string | undefined): string {
+  if (!url || url === 'about:blank') return ''
+  if (isBudgetFrameworkPopupUrl(url)) return '预算执行模块弹窗'
+  if (isDirectPayExternalDataUrl(url)) return '直接支付外部数据页面'
+  return ''
+}
+
+function armAutoEntryMenuPopupRoute(
+  wv: PortalWebview,
+  runId: number,
+  durationMs = 180000
+): () => void {
+  const sourceWebContentsId = wv.getWebContentsId()
+  const state = {
+    sourceWebContentsId,
+    wv,
+    runId,
+    until: Date.now() + durationMs,
+    routedCount: 0,
+    lastUrl: '',
+    lastRouteAt: 0
+  }
+  autoEntryMenuPopupRoute = state
+  return () => {
+    if (autoEntryMenuPopupRoute === state) autoEntryMenuPopupRoute = null
+  }
+}
+
+function routeAutoEntryMenuPopup(
+  sourceWebContentsId: number | null | undefined,
+  url: string | undefined,
+  sourceTabId?: string
+): boolean {
+  const state = autoEntryMenuPopupRoute
+  if (!state) return false
+  if (Date.now() > state.until) {
+    autoEntryMenuPopupRoute = null
+    return false
+  }
+  const routeUrl = String(url || '')
+  const targetName = autoEntryRouteTargetName(routeUrl)
+  if (!targetName) return false
+  if (sourceWebContentsId !== state.sourceWebContentsId) return false
+
+  const now = Date.now()
+  const isDuplicate = state.lastUrl === routeUrl && now - state.lastRouteAt < 12000
+  if (!isDuplicate) {
+    state.routedCount += 1
+    state.lastUrl = routeUrl
+    state.lastRouteAt = now
+    const tab = sourceTabId ? findTabById(sourceTabId) : findTabByWebContentsId(sourceWebContentsId)
+    if (tab) {
+      tab.url = routeUrl
+      tab.loading = true
+      tab.title = targetName === '直接支付外部数据页面' ? '直接支付外部数据' : moduleTabTitle('budget')
+    }
+    logPush(state.runId, 'info', '自动录入准备', `已接管${targetName}，转入当前推送页：${routeUrl.slice(0, 100)}`)
+    void state.wv.loadURL(routeUrl).catch((error) => {
+      const message = error instanceof Error ? error.message : String(error)
+      if (/ERR_ABORTED/i.test(message)) {
+        logPush(state.runId, 'info', '自动录入准备', `${targetName}正在切换中，继续等待页面就绪`)
+      } else {
+        logPush(state.runId, 'warn', '自动录入准备', `接管${targetName}失败：${message}`)
+      }
+    })
+  }
+  return true
 }
 
 function logPush(
@@ -575,7 +685,7 @@ function logStepTrace(runId: number, kindLabel: string, trace: unknown, traceTex
 
 // 实时流（onConsoleMessage）已覆盖本轮脚本日志时跳过结束 dump，避免重复；否则用返回值兜底
 function maybeLogStepTrace(runId: number, kindLabel: string, trace: unknown, traceText?: unknown): void {
-  if (liveTraceRunId === runId) return
+  if (liveTraceKeys.has(`${runId}:${kindLabel}`)) return
   logStepTrace(runId, kindLabel, trace, traceText)
 }
 
@@ -657,6 +767,9 @@ const MODULE_TARGET_TIMEOUT_MS = 90000
 // 最多尝试 3 次（即首次 + 自动重试 2 次）。
 const RETRY_DELAY_MS = 5000
 const MAX_STEP_ATTEMPTS = 3
+
+// 临时跳过推送后的自动录入。原调用保留在 runFullAutomationAfterPush 里，稳定后再恢复。
+const SKIP_AUTO_ENTRY_AFTER_PUSH = true
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
@@ -1285,6 +1398,569 @@ async function readAutomationUnit(): Promise<{ code: string; name: string }> {
   }
 }
 
+type BudgetFrameworkProbeResult = {
+  ok?: boolean
+  url?: string
+  readyState?: string
+  textHit?: boolean
+}
+
+type BudgetModuleClickResult = {
+  ok?: boolean
+  message?: string
+  clicked?: boolean
+  traceText?: string
+}
+
+type RecordedDirectPayOpenResult = {
+  ok?: boolean
+  message?: string
+  trace?: string[]
+  traceText?: string
+}
+
+type DirectPayPageProbeResult = {
+  ok?: boolean
+  url?: string
+  frameUrls?: string[]
+}
+
+function buildBudgetFrameworkProbeScript(): string {
+  return `
+;(function probeBudgetFramework() {
+  function normalize(value) { return String(value || '').replace(/\\s+/g, '') }
+  function textExists(win, text, depth) {
+    if (!win || depth > 4) return false
+    try {
+      var body = win.document && win.document.body
+      if (body && normalize(body.innerText || body.textContent || '').indexOf(normalize(text)) >= 0) return true
+      for (var i = 0; i < win.frames.length; i++) {
+        if (textExists(win.frames[i], text, depth + 1)) return true
+      }
+    } catch (error) {}
+    return false
+  }
+  var url = ''
+  var readyState = ''
+  try { url = String(location.href || '') } catch (error) {}
+  try { readyState = document.readyState || '' } catch (error) {}
+  var isFramework = /\\/framework-web2\\/businessHome_JS\\/businessHome_JS\\.html/i.test(url)
+  var textHit = textExists(window.top || window, '集中支付', 0) ||
+    textExists(window.top || window, '支付管理', 0)
+  return { ok: !!(isFramework || textHit), url: url, readyState: readyState, textHit: !!textHit }
+})()
+`
+}
+
+function buildForceOpenBudgetModuleScript(): string {
+  return `
+;(async function forceOpenBudgetModule() {
+  function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms) }) }
+  function normalize(value) { return String(value || '').replace(/\\s+/g, '') }
+  function isVisible(el) {
+    try {
+      var style = el.ownerDocument.defaultView.getComputedStyle(el)
+      var rect = el.getBoundingClientRect()
+      return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0
+    } catch (error) {
+      return true
+    }
+  }
+  function textExists(win, text, depth) {
+    if (!win || depth > 4) return false
+    try {
+      var body = win.document && win.document.body
+      if (body && normalize(body.innerText || body.textContent || '').indexOf(normalize(text)) >= 0) return true
+      for (var i = 0; i < win.frames.length; i++) {
+        if (textExists(win.frames[i], text, depth + 1)) return true
+      }
+    } catch (error) {}
+    return false
+  }
+  function alreadyInBudgetFramework() {
+    try {
+      if (/\\/framework-web2\\/businessHome_JS\\/businessHome_JS\\.html/i.test(String(location.href || ''))) return true
+    } catch (error) {}
+    return textExists(window.top || window, '集中支付', 0) || textExists(window.top || window, '支付管理', 0)
+  }
+  function clickableTarget(el) {
+    try {
+      return el.closest('a,button,li,[role="button"],.menu-item,.app-item,.module-item,.portal-menu-item,.el-menu-item,[class*="menu"],[class*="module"],[class*="app"]') || el
+    } catch (error) {
+      return el
+    }
+  }
+  function clickElement(el) {
+    var target = clickableTarget(el)
+    try { target.scrollIntoView({ block: 'center', inline: 'center' }) } catch (error) {}
+    try {
+      target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, view: target.ownerDocument.defaultView }))
+      target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: target.ownerDocument.defaultView }))
+      target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: target.ownerDocument.defaultView }))
+    } catch (error) {}
+    try { target.click() } catch (error) {}
+  }
+  function findBudgetEntry(win, depth) {
+    if (!win || depth > 3) return null
+    try {
+      var recorded = win.document.querySelector('span.iconfont.iconchangjingmoni')
+      if (recorded && isVisible(recorded)) return recorded
+      var wanted = normalize('预算执行')
+      var nodes = Array.prototype.slice.call(
+        win.document.querySelectorAll('a,button,span,div,li,td,p,h1,h2,h3,[role="button"],[title]')
+      )
+      var exact = []
+      var partial = []
+      nodes.forEach(function (el) {
+        if (!isVisible(el)) return
+        var own = normalize(el.innerText || el.textContent || el.title || '')
+        if (!own) return
+        if (own === wanted) exact.push(el)
+        else if (own.indexOf(wanted) >= 0 && own.length <= wanted.length + 10 && own.indexOf('(') < 0) partial.push(el)
+      })
+      if (exact.length || partial.length) return exact[0] || partial[0]
+      for (var i = 0; i < win.frames.length; i++) {
+        var found = findBudgetEntry(win.frames[i], depth + 1)
+        if (found) return found
+      }
+    } catch (error) {}
+    return null
+  }
+
+  try {
+    if (alreadyInBudgetFramework()) {
+      return { ok: true, clicked: false, message: '已在预算执行父框架' }
+    }
+    var root = window.top || window
+    var entry = findBudgetEntry(root, 0)
+    if (!entry) {
+      return { ok: false, clicked: false, message: '当前页面找不到“预算执行”入口' }
+    }
+    clickElement(entry)
+    await sleep(800)
+    return { ok: true, clicked: true, message: '已点击“预算执行”入口' }
+  } catch (error) {
+    return { ok: false, clicked: false, message: '点击“预算执行”入口失败：' + (error && error.message ? error.message : String(error)) }
+  }
+})()
+`
+}
+
+function buildOpenDirectPayByRecordedMenuScript(): string {
+  return `
+;(async function openDirectPayByRecordedMenu() {
+  var TRACE = []
+  var T0 = Date.now()
+  function trace(text) {
+    try { TRACE.push('+' + ((Date.now() - T0) / 1000).toFixed(1) + 's ' + text) } catch (error) {}
+    try { console.log('[direct-pay-recorded-menu]', text) } catch (error) {}
+  }
+  function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms) }) }
+  function normalize(value) { return String(value || '').replace(/\\s+/g, '') }
+  function isVisible(el) {
+    try {
+      var style = el.ownerDocument.defaultView.getComputedStyle(el)
+      var rect = el.getBoundingClientRect()
+      return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0
+    } catch (error) {
+      return true
+    }
+  }
+  function isTemplateslistUrl(url) {
+    var value = String(url || '')
+    if (!/pay-voucher-web\\/record\\/templateslist/i.test(value)) return false
+    return value.indexOf('1a4a2a50831b467088f25dbbf13d5453') >= 0 ||
+      /[?&]viewCode=zfm621198001(?:&|$)/i.test(value) ||
+      /[?&]myMenuId=2020120616061(?:&|$)/i.test(value) ||
+      /[?&]myMenuid=2020120616061(?:&|$)/i.test(value)
+  }
+  function templatesFrameReady(win, depth) {
+    if (!win || depth > 6) return false
+    try {
+      if (isTemplateslistUrl(win.location.href)) return true
+    } catch (error) {}
+    try {
+      var iframes = win.document.querySelectorAll('iframe')
+      for (var i = 0; i < iframes.length; i++) {
+        var src = iframes[i].src || iframes[i].getAttribute('src') || ''
+        if (isTemplateslistUrl(src)) return true
+      }
+    } catch (error) {}
+    try {
+      for (var j = 0; j < win.frames.length; j++) {
+        if (templatesFrameReady(win.frames[j], depth + 1)) return true
+      }
+    } catch (error) {}
+    return false
+  }
+  function collectFrameUrls(win, depth, out) {
+    if (!win || depth > 5 || out.length >= 12) return
+    try { out.push(String(win.location.href || '')) } catch (error) {}
+    try {
+      var iframes = win.document.querySelectorAll('iframe')
+      for (var i = 0; i < iframes.length && out.length < 12; i++) {
+        var src = iframes[i].src || iframes[i].getAttribute('src') || ''
+        if (src) out.push(src)
+      }
+    } catch (error) {}
+    try {
+      for (var j = 0; j < win.frames.length && out.length < 12; j++) collectFrameUrls(win.frames[j], depth + 1, out)
+    } catch (error) {}
+  }
+  function collectMenuTexts() {
+    var root = window.top || window
+    var docs = []
+    var texts = []
+    function collectDocs(win, depth) {
+      if (!win || depth > 5) return
+      try { if (win.document) docs.push(win.document) } catch (error) {}
+      try {
+        for (var i = 0; i < win.frames.length; i++) collectDocs(win.frames[i], depth + 1)
+      } catch (error) {}
+    }
+    collectDocs(root, 0)
+    for (var i = 0; i < docs.length; i++) {
+      try {
+        var nodes = Array.prototype.slice.call(docs[i].querySelectorAll('span.tree-title,.tree-title'))
+        for (var j = 0; j < nodes.length && texts.length < 24; j++) {
+          if (!isVisible(nodes[j])) continue
+          var text = normalize(nodes[j].innerText || nodes[j].textContent || nodes[j].title || '')
+          if (text && texts.indexOf(text) < 0) texts.push(text)
+        }
+      } catch (error) {}
+    }
+    return texts
+  }
+  function contextSummary() {
+    var urls = []
+    collectFrameUrls(window.top || window, 0, urls)
+    return 'frames=' + urls.slice(0, 8).join('；') + '；menus=' + collectMenuTexts().join('/')
+  }
+  function clickElement(el) {
+    var target = el
+    try { target = el.closest('.tree-node') || el.closest('span.tree-title,a,button,li,[role="button"],.menu-item,.app-item,.module-item,.portal-menu-item,.el-menu-item') || el } catch (error) {}
+    try { target.scrollIntoView({ block: 'center', inline: 'center' }) } catch (error) {}
+    try {
+      target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, view: target.ownerDocument.defaultView }))
+      target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: target.ownerDocument.defaultView }))
+      target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: target.ownerDocument.defaultView }))
+    } catch (error) {}
+    try { target.click() } catch (error) {}
+  }
+  function nodeText(el) {
+    try { return normalize(el.innerText || el.textContent || el.title || '') } catch (error) { return '' }
+  }
+  function menuTextMatches(el, wanted) {
+    var own = nodeText(el)
+    if (!own) return false
+    return own === wanted || (own.indexOf(wanted) >= 0 && own.length <= wanted.length + 20)
+  }
+  function findRecordedTreeNode(text, selectors) {
+    var root = window.top || window
+    var docs = []
+    var wanted = normalize(text)
+    function collectDocs(win, depth) {
+      if (!win || depth > 5) return
+      try { if (win.document) docs.push(win.document) } catch (error) {}
+      try {
+        for (var i = 0; i < win.frames.length; i++) collectDocs(win.frames[i], depth + 1)
+      } catch (error) {}
+    }
+    collectDocs(root, 0)
+    for (var s = 0; s < selectors.length; s++) {
+      for (var d = 0; d < docs.length; d++) {
+        try {
+          var bySelector = docs[d].querySelector(selectors[s])
+          if (bySelector && isVisible(bySelector) && menuTextMatches(bySelector, wanted)) return bySelector
+        } catch (error) {}
+      }
+    }
+    var exact = []
+    var partial = []
+    for (var i = 0; i < docs.length; i++) {
+      try {
+        var nodes = Array.prototype.slice.call(
+          docs[i].querySelectorAll('span.tree-title,.tree-title,.tree-node,a,button,li,td,[role="treeitem"],[role="button"],[title]')
+        )
+        nodes.forEach(function (el) {
+          if (!isVisible(el)) return
+          var own = nodeText(el)
+          if (!own) return
+          if (own === wanted) exact.push(el)
+          else if (own.indexOf(wanted) >= 0 && own.length <= wanted.length + 20) partial.push(el)
+        })
+      } catch (error) {}
+    }
+    return exact[0] || partial[0] || null
+  }
+  async function clickStep(text, selectors, ready, timeoutMs) {
+    if (ready && ready()) return true
+    var deadline = Date.now() + (timeoutMs || 20000)
+    var clicked = false
+    while (Date.now() < deadline) {
+      if (ready && ready()) return true
+      var node = findRecordedTreeNode(text, selectors || [])
+      if (node) {
+        trace('点击 ' + text)
+        clickElement(node)
+        clicked = true
+        await sleep(700)
+      } else {
+        await sleep(350)
+      }
+      if (ready && ready()) return true
+    }
+    if (!(ready && ready())) trace('等待 ' + text + ' 结束：clicked=' + clicked + '；' + contextSummary())
+    return !!(ready && ready()) || (!ready && clicked)
+  }
+
+  try {
+    var root = window.top || window
+    if (templatesFrameReady(root, 0)) {
+      return { ok: true, message: '已在直接支付外部数据页面', trace: TRACE, traceText: TRACE.join('\\n') }
+    }
+    trace('按录制路径：集中支付 -> 支付管理 -> 直接支付外部数据')
+    var ok1 = await clickStep('集中支付', ['div#_easyui_tree_1 > span.tree-title'], function () {
+      return templatesFrameReady(root, 0) || !!findRecordedTreeNode('支付管理', ['div#_easyui_tree_28 > span.tree-title'])
+    }, 25000)
+    if (!ok1) throw new Error('没有找到或展开“集中支付”')
+    if (templatesFrameReady(root, 0)) {
+      return { ok: true, message: '已打开直接支付外部数据页面', trace: TRACE, traceText: TRACE.join('\\n') }
+    }
+    var ok2 = await clickStep('支付管理', ['div#_easyui_tree_28 > span.tree-title'], function () {
+      return templatesFrameReady(root, 0) || !!findRecordedTreeNode('直接支付外部数据', ['div#_easyui_tree_29 > span.tree-title'])
+    }, 25000)
+    if (!ok2) throw new Error('没有找到或展开“支付管理”')
+    if (templatesFrameReady(root, 0)) {
+      return { ok: true, message: '已打开直接支付外部数据页面', trace: TRACE, traceText: TRACE.join('\\n') }
+    }
+    var ok3 = await clickStep('直接支付外部数据', ['div#_easyui_tree_29 > span.tree-title'], function () {
+      return templatesFrameReady(root, 0)
+    }, 30000)
+    if (!ok3 || !templatesFrameReady(root, 0)) {
+      trace('没有等到目标页；' + contextSummary())
+      throw new Error('没有等到“直接支付外部数据”页面加载完成')
+    }
+    await sleep(1000)
+    return { ok: true, message: '已按录制路径打开直接支付外部数据页面', trace: TRACE, traceText: TRACE.join('\\n') }
+  } catch (error) {
+    try {
+      trace('失败：' + (error && error.message ? error.message : String(error)) + '；' + contextSummary())
+    } catch (traceError) {}
+    return {
+      ok: false,
+      message: error && error.message ? error.message : String(error),
+      trace: TRACE,
+      traceText: TRACE.join('\\n')
+    }
+  }
+})()
+`
+}
+
+function buildDirectPayExternalDataProbeScript(): string {
+  return `
+;(function probeDirectPayExternalData() {
+  function isTargetUrl(url) {
+    var value = String(url || '')
+    if (!/pay-voucher-web\\/record\\/templateslist\\.html/i.test(value)) return false
+    return value.indexOf('1a4a2a50831b467088f25dbbf13d5453') >= 0 ||
+      /[?&]viewCode=zfm621198001(?:&|$)/i.test(value) ||
+      /[?&]myMenuId=2020120616061(?:&|$)/i.test(value) ||
+      /[?&]myMenuid=2020120616061(?:&|$)/i.test(value)
+  }
+  var frameUrls = []
+  function scan(win, depth) {
+    if (!win || depth > 6) return false
+    try {
+      var href = String(win.location.href || '')
+      frameUrls.push(href)
+      if (isTargetUrl(href)) return true
+    } catch (error) {}
+    try {
+      var iframes = win.document.querySelectorAll('iframe')
+      for (var i = 0; i < iframes.length; i++) {
+        var src = iframes[i].src || iframes[i].getAttribute('src') || ''
+        if (src) frameUrls.push(src)
+        if (isTargetUrl(src)) return true
+      }
+    } catch (error) {}
+    try {
+      for (var j = 0; j < win.frames.length; j++) {
+        if (scan(win.frames[j], depth + 1)) return true
+      }
+    } catch (error) {}
+    return false
+  }
+  var url = ''
+  try { url = String(location.href || '') } catch (error) {}
+  return { ok: scan(window.top || window, 0), url: url, frameUrls: frameUrls.slice(0, 12) }
+})()
+`
+}
+
+async function waitForAutoEntryPopupRoute(routedBefore: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if ((autoEntryMenuPopupRoute?.routedCount ?? 0) > routedBefore) return true
+    await sleep(150)
+  }
+  return false
+}
+
+async function waitForBudgetFrameworkContext(
+  wv: PortalWebview,
+  runId: number,
+  timeoutMs = 30000,
+  logSuccess = true
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  let lastProbe: BudgetFrameworkProbeResult | undefined
+  while (Date.now() < deadline) {
+    try {
+      if (await waitForWebviewReady(wv, 3000)) {
+        lastProbe = (await withTimeout(
+          wv.executeJavaScript(buildBudgetFrameworkProbeScript()),
+          4000,
+          '预算执行框架探测超时'
+        )) as BudgetFrameworkProbeResult | undefined
+        if (lastProbe?.ok) {
+          if (logSuccess) {
+            logPush(runId, 'info', '自动录入准备', `预算执行框架已就绪：${lastProbe.url || '已命中菜单文本'}`)
+          }
+          return true
+        }
+      }
+    } catch {}
+    await sleep(500)
+  }
+  logPush(runId, 'warn', '自动录入准备', `未确认预算执行框架就绪，最后页面：${lastProbe?.url || describeWebviewState(wv).url || '未知'}`)
+  return false
+}
+
+async function waitForDirectPayExternalDataContext(
+  wv: PortalWebview,
+  runId: number,
+  timeoutMs = 20000,
+  logSuccess = true
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  let lastProbe: DirectPayPageProbeResult | undefined
+  while (Date.now() < deadline) {
+    try {
+      if (await waitForWebviewReady(wv, 3000)) {
+        lastProbe = (await withTimeout(
+          wv.executeJavaScript(buildDirectPayExternalDataProbeScript()),
+          4000,
+          '直接支付外部数据页面探测超时'
+        )) as DirectPayPageProbeResult | undefined
+        if (lastProbe?.ok) {
+          if (logSuccess) {
+            logPush(runId, 'info', '自动录入准备', `已确认直接支付外部数据页面：${lastProbe.url || 'frame 命中'}`)
+          }
+          return true
+        }
+      }
+    } catch {}
+    await sleep(500)
+  }
+  logPush(
+    runId,
+    'warn',
+    '自动录入准备',
+    `未确认直接支付外部数据页面，当前页面：${lastProbe?.url || describeWebviewState(wv).url || '未知'}；frame：${(lastProbe?.frameUrls || []).slice(0, 6).join('；') || '无'}`
+  )
+  return false
+}
+
+async function tryOpenDirectPayByRecordedMenuForAutoEntry(
+  wv: PortalWebview,
+  runId: number
+): Promise<boolean> {
+  let stopPopupRoute: (() => void) | null = null
+  try {
+    stopPopupRoute = armAutoEntryMenuPopupRoute(wv, runId)
+  } catch (error) {
+    logPush(runId, 'warn', '自动录入准备', `菜单开页弹窗接管未启用：${error instanceof Error ? error.message : String(error)}`)
+    return false
+  }
+
+  try {
+    let budgetReady = await waitForBudgetFrameworkContext(wv, runId, 2500, false)
+    if (budgetReady) {
+      logPush(runId, 'info', '自动录入准备', '预算执行父框架已就绪，继续按录制路径点击菜单')
+    } else {
+      const routedBefore = autoEntryMenuPopupRoute?.routedCount ?? 0
+      if (!(await waitForWebviewReady(wv, 15000))) {
+        logPush(runId, 'warn', '自动录入准备', '一体化页面未就绪，无法点击预算执行入口')
+        return false
+      }
+
+      let clickResult: BudgetModuleClickResult | undefined
+      try {
+        clickResult = (await withTimeout(
+          wv.executeJavaScript(buildForceOpenBudgetModuleScript()),
+          15000,
+          '点击预算执行入口超时'
+        )) as BudgetModuleClickResult | undefined
+        if (clickResult?.message) {
+          logPush(
+            runId,
+            clickResult.ok ? 'info' : 'warn',
+            '自动录入准备',
+            clickResult.message
+          )
+        }
+      } catch (error) {
+        const routedSoon = await waitForAutoEntryPopupRoute(routedBefore, 1500)
+        if (!routedSoon) {
+          logPush(runId, 'warn', '自动录入准备', `点击预算执行入口执行中断：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+
+      budgetReady = await waitForBudgetFrameworkContext(wv, runId, clickResult?.clicked ? 4000 : 1000, false)
+
+      if (!budgetReady) {
+        if ((autoEntryMenuPopupRoute?.routedCount ?? 0) > routedBefore || await waitForAutoEntryPopupRoute(routedBefore, 12000)) {
+          logPush(runId, 'info', '自动录入准备', '预算执行模块弹窗已接管，等待父框架就绪后继续按录制路径点击菜单')
+          budgetReady = await waitForBudgetFrameworkContext(wv, runId, 30000)
+        } else {
+          budgetReady = await waitForBudgetFrameworkContext(wv, runId, 5000)
+        }
+      }
+
+      if (!budgetReady) return false
+    }
+
+    let directPayResult: RecordedDirectPayOpenResult | undefined
+    try {
+      directPayResult = (await execStepScript(
+        wv,
+        buildOpenDirectPayByRecordedMenuScript(),
+        '按录制路径打开直接支付外部数据',
+        120000
+      )) as RecordedDirectPayOpenResult | undefined
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      logPush(runId, 'warn', '自动录入准备', `按录制路径点击后页面可能已跳转，正在复查目标页：${message}`)
+      return waitForDirectPayExternalDataContext(wv, runId, 30000)
+    }
+    maybeLogStepTrace(runId, '自动录入准备', directPayResult?.trace, directPayResult?.traceText)
+    if (directPayResult?.ok) {
+      logPush(runId, 'info', '自动录入准备', directPayResult.message || '已按录制路径打开直接支付外部数据页面')
+      return true
+    }
+    if (await waitForDirectPayExternalDataContext(wv, runId, 5000, false)) {
+      logPush(runId, 'info', '自动录入准备', '录制菜单返回未确认，但当前页面已命中直接支付外部数据')
+      return true
+    }
+    logPush(runId, 'warn', '自动录入准备', `按录制路径打开直接支付外部数据失败：${directPayResult?.message || '未知错误'}`)
+    return false
+  } finally {
+    stopPopupRoute?.()
+  }
+}
+
 async function runAutomationEntryStep(
   wv: PortalWebview,
   runId: number,
@@ -1295,21 +1971,11 @@ async function runAutomationEntryStep(
   }
 
   pushCurrentLabel.value = '自动录入'
-  logPush(runId, 'info', '自动录入准备', '打开“直接支付外部数据”页面（页内 iframe 直达），准备接手自动录入')
+  logPush(runId, 'info', '自动录入准备', '按录制流程点击：预算执行 → 集中支付 → 支付管理 → 直接支付外部数据')
 
-  // 沿用推送同款“页内 iframe 直达”打开目标页，不再走门户菜单导航：
-  // SmartFin 门户点“预算执行→集中支付”只会狂弹被拦截的新窗口、找不到“集中支付”而失败（见 630.log）；
-  // 而保险推送已在该 iframe 内用同一 menuid 成功写库，证明 iframe 上下文可用，自动录入也能在其中完成。
-  // 用可见 iframe（visibleFrame）便于用户观察；drainAllPortalFrames 会扫到该 iframe 并在其中启动自动录入。
-  const openResult = (await execStepScript(
-    wv,
-    buildPushInsuranceScript([], { openOnly: true, forceReload: true, visibleFrame: true }),
-    '打开直接支付外部数据',
-    180000
-  )) as { ok?: boolean; reason?: string; trace?: string[]; traceText?: string } | undefined
-  maybeLogStepTrace(runId, '自动录入准备', openResult?.trace, openResult?.traceText)
-  if (!openResult?.ok) {
-    throw new Error(openResult?.reason || '未能打开“直接支付外部数据”页面')
+  const openedByMenu = await tryOpenDirectPayByRecordedMenuForAutoEntry(wv, runId)
+  if (!openedByMenu) {
+    throw new Error('未能按录制流程打开“直接支付外部数据”页面')
   }
 
   logPush(runId, 'info', '自动录入', '开始自动录入保险数据')
@@ -1324,7 +1990,9 @@ async function runAutomationEntryStep(
     maybeLogStepTrace(runId, '自动录入', result?.trace, result?.traceText)
   }
 
-  if (result && result.ok === false && result.noFrameHit) {
+  if (result && result.ok === false && result.noFrameHit && openedByMenu) {
+    logPush(runId, 'warn', '自动录入', '已通过菜单框架打开“直接支付外部数据”，但表格仍未就绪；保留当前页面用于现场排查，不再顶层直开空壳 URL')
+  } else if (result && result.ok === false && result.noFrameHit) {
     // 最后兜底：注入的 iframe 里 templateslist 的 easyui 表格始终不初始化（push-2026-07-03 两份日志），
     // 把整个 webview 顶层直接导航到该页再试一次——顶层加载最接近浏览器单开该页的环境。
     // 自动送审只走 fetch 接口（同源即可），不依赖门户壳页面，顶层导航走了也不影响后续步骤。
@@ -1454,6 +2122,7 @@ async function runAutomationSendReviewStep(
       localSummary,
       unit,
       month: automation.month,
+      reviewMode: 'salary-only',
       autoStart: true,
       headless: true,
       showPageButton: false,
@@ -1478,11 +2147,35 @@ async function runFullAutomationAfterPush(
   automation: PushQueueAutomation,
   sourceSteps: PushStep[]
 ): Promise<void> {
-  logPush(runId, 'info', '流水线', `${automation.label}：推送已全部成功，开始后续自动录入和自动送审`)
+  if (SKIP_AUTO_ENTRY_AFTER_PUSH) {
+    const pushedText = sourceSteps.length > 0 ? '推送已全部成功' : '无推送文件'
+    logPush(runId, 'info', '流水线', `${automation.label}：${pushedText}，自动录入已临时跳过，继续只送审工资`)
 
+    /*
+     * 临时备注掉自动录入。恢复时关闭 SKIP_AUTO_ENTRY_AFTER_PUSH 并取消注释这里。
+    await runAutomationEntryStep(wv, runId, sourceSteps)
+    pushCompletedSteps.value += 1
+    await new Promise((r) => window.setTimeout(r, 1200))
+     */
+
+    await runAutomationSendReviewStep(wv, runId, automation)
+    pushCompletedSteps.value += 1
+    return
+  }
+
+  logPush(
+    runId,
+    'info',
+    '流水线',
+    `${automation.label}：${sourceSteps.length > 0 ? '推送已全部成功' : '无推送文件'}，开始后续自动录入和自动送审`
+  )
+
+  /*
+   * 临时备注掉自动录入。恢复时关闭 SKIP_AUTO_ENTRY_AFTER_PUSH 并取消注释这里。
   await runAutomationEntryStep(wv, runId, sourceSteps)
   pushCompletedSteps.value += 1
   await new Promise((r) => window.setTimeout(r, 1200))
+   */
 
   await runAutomationSendReviewStep(wv, runId, automation)
   pushCompletedSteps.value += 1
@@ -1491,16 +2184,19 @@ async function runFullAutomationAfterPush(
 async function processPushQueue(): Promise<void> {
   // 推送串行执行；某一步失败则跳过该步、继续推其余，最后统一汇总成功/失败。
   if (processingPushQueue.value) return
-  if (!pendingPushQueue.value.length) return
+  const queuedAutomation = pendingPushAutomation.value
+  if (!pendingPushQueue.value.length && queuedAutomation?.mode !== 'full-auto') return
   processingPushQueue.value = true
   pushInProgress.value = true
   const runId = ++pushRunSeq
   currentPushRunId = runId
+  liveTraceKeys.clear()
   try {
     const queuedSteps = pendingPushQueue.value.slice()
-    const automation = pendingPushAutomation.value
+    const automation = queuedAutomation
     const isFullAutomation = automation?.mode === 'full-auto'
-    const automationExtraSteps = isFullAutomation ? 2 : 0
+    const automationExtraSteps = isFullAutomation ? (SKIP_AUTO_ENTRY_AFTER_PUSH ? 1 : 2) : 0
+    const isReviewOnly = isFullAutomation && queuedSteps.length === 0
     pushTotalSteps.value = queuedSteps.length + automationExtraSteps
     pushCompletedSteps.value = 0
     pushCurrentLabel.value = '启动中…'
@@ -1508,13 +2204,21 @@ async function processPushQueue(): Promise<void> {
       runId,
       'info',
       '准备',
-      isFullAutomation
-        ? `全自动流水线开始：推送 ${queuedSteps.length} 步 + 自动录入 + 自动送审`
+      isReviewOnly
+        ? '全自动流水线开始：无推送文件，直接自动送审工资（自动录入暂时跳过）'
+        : isFullAutomation
+        ? SKIP_AUTO_ENTRY_AFTER_PUSH
+          ? `全自动流水线开始：推送 ${queuedSteps.length} 步 + 自动送审（自动录入暂时跳过）`
+          : `全自动流水线开始：推送 ${queuedSteps.length} 步 + 自动录入 + 自动送审`
         : `推送开始：共 ${queuedSteps.length} 步`
     )
     ElMessage.info(
-      isFullAutomation
-        ? `全自动流水线开始：推送 ${queuedSteps.length} 步后自动录入、自动送审`
+      isReviewOnly
+        ? '无推送文件，开始自动送审工资'
+        : isFullAutomation
+        ? SKIP_AUTO_ENTRY_AFTER_PUSH
+          ? `全自动流水线开始：推送 ${queuedSteps.length} 步后自动送审`
+          : `全自动流水线开始：推送 ${queuedSteps.length} 步后自动录入、自动送审`
         : `一体化推送开始：共 ${queuedSteps.length} 步`
     )
 
@@ -1538,7 +2242,7 @@ async function processPushQueue(): Promise<void> {
       logPush(runId, 'info', '等待页面', `当前页面：${state.url || '未知'}`)
     }
 
-    if (isFullAutomation && !(await runPushPreflight(wv, queuedSteps))) {
+    if (isFullAutomation && queuedSteps.length > 0 && !(await runPushPreflight(wv, queuedSteps))) {
       const msg = '推送前检测未通过，流水线已停止'
       logPush(runId, 'err', '停止', msg)
       ElMessage.error(msg)
@@ -1652,6 +2356,18 @@ async function processPushQueue(): Promise<void> {
         })
         return
       }
+      if (SKIP_AUTO_ENTRY_AFTER_PUSH) {
+        logPush(
+          runId,
+          'ok',
+          '完成',
+          isReviewOnly
+            ? '全自动流水线完成：无推送文件，工资自动送审成功（自动录入已临时跳过）'
+            : '全自动流水线完成：推送、自动送审成功（自动录入已临时跳过）'
+        )
+        ElMessage.success(isReviewOnly ? '工资自动送审完成（无推送文件）' : '推送和自动送审完成，已跳过自动录入')
+        return
+      }
       logPush(runId, 'ok', '完成', '全自动流水线完成：推送、自动录入、自动送审全部成功')
       ElMessage.success('全自动流水线完成')
       // 全流程（含自动送审）成功结束后，打开并切到 0201 审核标签页，供用户登录后审核。
@@ -1696,9 +2412,9 @@ async function processPushQueue(): Promise<void> {
 }
 
 watch(
-  () => pendingPushQueue.value.length,
-  (len) => {
-    if (len > 0) void processPushQueue()
+  () => [pendingPushQueue.value.length, pendingPushAutomation.value?.mode] as const,
+  ([len, mode]) => {
+    if (len > 0 || mode === 'full-auto') void processPushQueue()
   },
   { immediate: false }
 )
@@ -1919,19 +2635,10 @@ onMounted(() => {
 
   stopOpenTabListener = window.salaryApi.onWebviewOpenTabRequest((payload: { sourceWebContentsId: number; url: string; disposition?: string }) => {
     if (!payload?.url || payload.url === 'about:blank') return
-    // 找出请求来源的 tab（仅用于调试日志，开新标签时本身和来源无关）
-    let sourceTabTitle = ''
-    let sourcePartition = activeTab.value?.partition
-    for (const [id, wv] of webviewMap.entries()) {
-      try {
-        if (wv.getWebContentsId() === payload.sourceWebContentsId) {
-          const sourceTab = findTabById(id)
-          sourceTabTitle = sourceTab?.title || ''
-          sourcePartition = sourceTab?.partition || sourcePartition
-          break
-        }
-      } catch {}
-    }
+    const sourceTab = findTabByWebContentsId(payload.sourceWebContentsId)
+    const sourceTabTitle = sourceTab?.title || ''
+    const sourcePartition = sourceTab?.partition || activeTab.value?.partition
+    if (routeAutoEntryMenuPopup(payload.sourceWebContentsId, payload.url, sourceTab?.id)) return
     if (shouldSuppressPopupTab()) {
       logPush(currentPushRunId, 'info', '准备', `已拦截推送中弹出的新窗口（避免开一堆标签）：${String(payload.url).slice(0, 100)}`)
       return
@@ -1990,6 +2697,7 @@ const automationLogPrefixes = [
   '[voucher-push]',
   '[salary-system-import]',
   '[auto-voucher-entry]',
+  '[direct-pay-recorded-menu]',
   '[salary-send-review]',
   '[salary-export]',
   '[voucher-merge]',
@@ -2022,11 +2730,12 @@ function onConsoleMessage(event: { message?: string; level?: number } | undefine
   else if (raw.startsWith('[voucher-push]')) label = '凭证'
   else if (raw.startsWith('[salary-system-import]')) label = '工资'
   else if (raw.startsWith('[auto-voucher-entry]')) label = '自动录入'
+  else if (raw.startsWith('[direct-pay-recorded-menu]')) label = '自动录入准备'
   else if (raw.startsWith('[salary-send-review]')) label = '自动送审'
   else return
   const text = raw.replace(/^\[[^\]]+\]\s*/, '').trim()
   if (!text) return
-  liveTraceRunId = currentPushRunId
+  liveTraceKeys.add(`${currentPushRunId}:${label}`)
   // 一体化返回里出现校验/失败提示时标黄，作为"状态提醒"，避免被绿色"完成"盖住
   const level: PushLogLevel = /校验失败|失败数|请到导入界面|导入日志里查看/.test(text)
     ? 'warn'
@@ -2235,7 +2944,8 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
   const salaryQuotaMatchScript = buildSalaryQuotaMatchScript({ autoStart: false, localSummary })
   const salarySendReviewScript = buildSalarySendReviewScript({
     localSummary,
-    unit: planUnit
+    unit: planUnit,
+    reviewMode: 'salary-only'
   })
   let salaryPlanInputScript = buildSalaryPlanInputScript({ showPageButton: true, unit: planUnit })
   try {

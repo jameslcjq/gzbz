@@ -11,6 +11,7 @@ type SalarySendReviewScriptOptions = {
   headless?: boolean
   showPageButton?: boolean
   suppressAlert?: boolean
+  reviewMode?: 'salary-only' | 'salary-and-digital'
 }
 
 export function buildSalarySendReviewScript(options: SalarySendReviewScriptOptions = {}): string {
@@ -25,6 +26,7 @@ export function buildSalarySendReviewScript(options: SalarySendReviewScriptOptio
   var HEADLESS = ${options.headless ? 'true' : 'false'}
   var SHOW_PAGE_BUTTON = ${options.showPageButton === false ? 'false' : 'true'}
   var SUPPRESS_ALERT = ${options.suppressAlert ? 'true' : 'false'}
+  var SEND_DIGITAL_BATCH = ${options.reviewMode === 'salary-only' ? 'false' : 'true'}
   var DEFAULT_SALARY_AUDIT_MENUID = '785009768fb34244b79199b732902f7c'
   var TRACE = []
   var TRACE_T0 = Date.now()
@@ -665,6 +667,46 @@ export function buildSalarySendReviewScript(options: SalarySendReviewScriptOptio
     }
   }
 
+  function preflightReviewSalaryOnly(localSummary, batch001) {
+    if (!localSummary || !localSummary.ok) {
+      return {
+        ok: false,
+        message: '自动送审前置校验失败：本地工资汇总读取失败，已停止自动送审。' +
+          ((localSummary && localSummary.message) || '')
+      }
+    }
+    var historyActual = roundMoney(localSummary.actualPayTotal || 0)
+    if (historyActual <= 0) {
+      return {
+        ok: false,
+        message: '自动送审前置校验失败：未读取到当月历史报表“实发合计”。请先在“工资业务 → 月度工资”生成当月报账。'
+      }
+    }
+    var page001 = roundMoney(batch001.total)
+    var local002 = roundMoney(localSummary.traffic002Total || 0)
+    var expected001 = roundMoney(historyActual - local002)
+    if (!moneyEquals(page001, expected001)) {
+      return {
+        ok: false,
+        message:
+          '自动送审前置校验未通过，已停止自动送审：\\n' +
+          '001工资页面实发合计：' + formatAmount(page001) + '\\n' +
+          '历史报表当月实发合计：' + formatAmount(historyActual) + '\\n' +
+          '本地002数币交通费：' + formatAmount(local002) + '\\n' +
+          '只送审工资时应满足：001工资 = 历史实发合计 − 本地002数币交通费 = ' + formatAmount(expected001) + '\\n' +
+          '差额：' + formatAmount(roundMoney(page001 - expected001))
+      }
+    }
+    return {
+      ok: true,
+      message:
+        '自动送审前置校验通过（只送审001工资）：\\n' +
+        '001工资页面实发合计 ' + formatAmount(page001) +
+        ' = 历史实发合计 ' + formatAmount(historyActual) +
+        ' − 本地002数币交通费 ' + formatAmount(local002)
+    }
+  }
+
   async function runAutoSendReview(targetDoc) {
     var doc = targetDoc || getFirstSalaryAuditDoc() || document
     if (!HEADLESS && !isSalaryAuditPage(doc)) {
@@ -693,18 +735,25 @@ export function buildSalarySendReviewScript(options: SalarySendReviewScriptOptio
       var batch001 = findBatch(batches, '001')
       var batch002 = findBatch(batches, '002')
       if (!batch001) throw new Error('未找到 [001]工资 批次，已停止自动送审。')
-      if (!batch002) throw new Error('未找到 [002]数币 批次，已停止自动送审。')
+      if (SEND_DIGITAL_BATCH && !batch002) throw new Error('未找到 [002]数币 批次，已停止自动送审。')
 
       var id001 = batchId(batch001)
-      var id002 = batchId(batch002)
       var rows001 = await loadAuditRows(ctx.agency.id, id001, ctx.month)
-      var rows002 = await loadAuditRows(ctx.agency.id, id002, ctx.month)
       var summary001 = summarizeRows(rows001)
-      var summary002 = summarizeRows(rows002)
+      var summary002 = { ids: [], total: 0 }
       if (!summary001.ids.length) throw new Error('[001]工资 没有待送审数据，已停止自动送审。')
-      if (!summary002.ids.length) throw new Error('[002]数币 没有待送审数据，已停止自动送审。')
+      if (SEND_DIGITAL_BATCH) {
+        var id002 = batchId(batch002)
+        var rows002 = await loadAuditRows(ctx.agency.id, id002, ctx.month)
+        summary002 = summarizeRows(rows002)
+        if (!summary002.ids.length) throw new Error('[002]数币 没有待送审数据，已停止自动送审。')
+      } else {
+        status('自动送审：只处理 [001]工资，[002]数币已按配置跳过。')
+      }
 
-      var preflight = preflightReview(getLocalSummary(), summary001, summary002)
+      var preflight = SEND_DIGITAL_BATCH
+        ? preflightReview(getLocalSummary(), summary001, summary002)
+        : preflightReviewSalaryOnly(getLocalSummary(), summary001)
       if (!preflight.ok) {
         alertAndStatus(preflight.message, 'err')
         return { ok: false, message: preflight.message, trace: TRACE, traceText: TRACE.join('\\n') }
@@ -712,9 +761,11 @@ export function buildSalarySendReviewScript(options: SalarySendReviewScriptOptio
       status(preflight.message, 'ok')
 
       await sendOneBatch(ctx, batch001, true)
-      await sendOneBatch(ctx, batch002, true)
+      if (SEND_DIGITAL_BATCH) await sendOneBatch(ctx, batch002, true)
 
-      var message = '自动送审完成：\\n[001]工资：' + formatAmount(summary001.total) + '\\n[002]数币：' + formatAmount(summary002.total)
+      var message = SEND_DIGITAL_BATCH
+        ? '自动送审完成：\\n[001]工资：' + formatAmount(summary001.total) + '\\n[002]数币：' + formatAmount(summary002.total)
+        : '自动送审完成（只送审工资）：\\n[001]工资：' + formatAmount(summary001.total) + '\\n[002]数币：已跳过'
       alertAndStatus(message, 'ok')
       try {
         var refresh = findButton(doc, '刷新')

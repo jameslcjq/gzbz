@@ -12,7 +12,8 @@ import {
   confirmPushTargets,
   enqueueIntegratedPush,
   historyPushLabel,
-  pushTargetsForRow
+  pushTargetsForRow,
+  warnSalaryStageOnlyIfNoInsurance
 } from '../integration/integratedPushController'
 import {
   pushInProgress,
@@ -164,7 +165,10 @@ async function pushSalary(targets: MonthlyPayrollPushTarget[]): Promise<void> {
 
 function pushAllSalary(): void {
   const row = currentSalaryTask.value
-  if (row) void pushSalary(pushTargetsForRow(row))
+  if (!row) return
+  // 无社保 = 工资阶段结果：允许送审工资，但界面/日志明确提示不能月结。
+  warnSalaryStageOnlyIfNoInsurance(row, historyPushLabel(row))
+  void pushSalary(pushTargetsForRow(row))
 }
 
 async function exportSalaryBack(): Promise<void> {
