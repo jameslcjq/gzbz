@@ -11,7 +11,6 @@ type SalarySendReviewScriptOptions = {
   headless?: boolean
   showPageButton?: boolean
   suppressAlert?: boolean
-  reviewMode?: 'salary-only' | 'salary-and-digital'
 }
 
 export function buildSalarySendReviewScript(options: SalarySendReviewScriptOptions = {}): string {
@@ -26,7 +25,6 @@ export function buildSalarySendReviewScript(options: SalarySendReviewScriptOptio
   var HEADLESS = ${options.headless ? 'true' : 'false'}
   var SHOW_PAGE_BUTTON = ${options.showPageButton === false ? 'false' : 'true'}
   var SUPPRESS_ALERT = ${options.suppressAlert ? 'true' : 'false'}
-  var SEND_DIGITAL_BATCH = ${options.reviewMode === 'salary-only' ? 'false' : 'true'}
   var DEFAULT_SALARY_AUDIT_MENUID = '785009768fb34244b79199b732902f7c'
   var TRACE = []
   var TRACE_T0 = Date.now()
@@ -735,23 +733,30 @@ export function buildSalarySendReviewScript(options: SalarySendReviewScriptOptio
       var batch001 = findBatch(batches, '001')
       var batch002 = findBatch(batches, '002')
       if (!batch001) throw new Error('未找到 [001]工资 批次，已停止自动送审。')
-      if (SEND_DIGITAL_BATCH && !batch002) throw new Error('未找到 [002]数币 批次，已停止自动送审。')
 
       var id001 = batchId(batch001)
       var rows001 = await loadAuditRows(ctx.agency.id, id001, ctx.month)
       var summary001 = summarizeRows(rows001)
-      var summary002 = { ids: [], total: 0 }
       if (!summary001.ids.length) throw new Error('[001]工资 没有待送审数据，已停止自动送审。')
-      if (SEND_DIGITAL_BATCH) {
+
+      // 数币自动判定：有 [002]数币 批次且有待送审数据才送，没有就跳过——
+      // 绝不因为缺数币而中止 [001]工资 送审（数币是工资发放的一部分，不是硬前置）。
+      var summary002 = { ids: [], total: 0 }
+      var hasDigital = false
+      if (batch002) {
         var id002 = batchId(batch002)
         var rows002 = await loadAuditRows(ctx.agency.id, id002, ctx.month)
         summary002 = summarizeRows(rows002)
-        if (!summary002.ids.length) throw new Error('[002]数币 没有待送审数据，已停止自动送审。')
+        hasDigital = summary002.ids.length > 0
+      }
+      if (hasDigital) {
+        status('自动送审：检测到 [002]数币 待送审 ' + summary002.ids.length + ' 条，将随 [001]工资 一并送审。')
       } else {
-        status('自动送审：只处理 [001]工资，[002]数币已按配置跳过。')
+        status('自动送审：未检测到 [002]数币 待送审数据，本次只送 [001]工资。')
       }
 
-      var preflight = SEND_DIGITAL_BATCH
+      // 有数币按“页面001 = 历史实发 − 页面002”对账；没数币按“页面001 = 历史实发 − 本地002交通费”对账。
+      var preflight = hasDigital
         ? preflightReview(getLocalSummary(), summary001, summary002)
         : preflightReviewSalaryOnly(getLocalSummary(), summary001)
       if (!preflight.ok) {
@@ -761,11 +766,11 @@ export function buildSalarySendReviewScript(options: SalarySendReviewScriptOptio
       status(preflight.message, 'ok')
 
       await sendOneBatch(ctx, batch001, true)
-      if (SEND_DIGITAL_BATCH) await sendOneBatch(ctx, batch002, true)
+      if (hasDigital) await sendOneBatch(ctx, batch002, true)
 
-      var message = SEND_DIGITAL_BATCH
+      var message = hasDigital
         ? '自动送审完成：\\n[001]工资：' + formatAmount(summary001.total) + '\\n[002]数币：' + formatAmount(summary002.total)
-        : '自动送审完成（只送审工资）：\\n[001]工资：' + formatAmount(summary001.total) + '\\n[002]数币：已跳过'
+        : '自动送审完成（无数币，只送工资）：\\n[001]工资：' + formatAmount(summary001.total) + '\\n[002]数币：无待送审，已跳过'
       alertAndStatus(message, 'ok')
       try {
         var refresh = findButton(doc, '刷新')

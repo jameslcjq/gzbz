@@ -2122,7 +2122,6 @@ async function runAutomationSendReviewStep(
       localSummary,
       unit,
       month: automation.month,
-      reviewMode: 'salary-only',
       autoStart: true,
       headless: true,
       showPageButton: false,
@@ -2944,8 +2943,7 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
   const salaryQuotaMatchScript = buildSalaryQuotaMatchScript({ autoStart: false, localSummary })
   const salarySendReviewScript = buildSalarySendReviewScript({
     localSummary,
-    unit: planUnit,
-    reviewMode: 'salary-only'
+    unit: planUnit
   })
   let salaryPlanInputScript = buildSalaryPlanInputScript({ showPageButton: true, unit: planUnit })
   try {
