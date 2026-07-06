@@ -85,8 +85,15 @@ async function processInvoiceWorkbookFromWatch(filePath: string) {
   const safePath = assertUnderAnyRoot(filePath, [WATCH_DIR], '发票登记工作簿')
   if (!fs.existsSync(safePath)) return
 
+  // 监控目录是各业务共用的固定导入根：工资表 / 税款 / 社保等月度源文件、一体化工资明细也落在这里。
+  // 发票监控只认真正的“发票登记”工作簿；其他工作簿按内容判定后留给各自的流程（工资导入监控 / 月度专项处理），
+  // 绝不能抢占并挪进“导入失败”。这与工资导入监控里 isReimbursementInvoiceWorkbookFile 的让路逻辑互为镜像。
+  const { shouldRouteToInvoiceWorkbookFile, importInvoiceWorkbook } = await import(
+    '../services/invoiceWorkbookImport'
+  )
+  if (!shouldRouteToInvoiceWorkbookFile(safePath)) return
+
   try {
-    const { importInvoiceWorkbook } = await import('../services/invoiceWorkbookImport')
     const result = await importInvoiceWorkbook(safePath)
     const movedTo = moveWatchFileToResultFolder(
       safePath,
