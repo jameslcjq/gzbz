@@ -6,6 +6,7 @@ import {
   listMobileAccounts,
   listPendingMobileCaptures,
   pullMobileCaptures,
+  recoverMobileCaptures,
   resetMobileAccountPassword,
   saveMobileAccount,
   uploadMobileCaptureAttachment,
@@ -52,6 +53,14 @@ export function setupMobileSyncIpc() {
   ipcMain.handle('mobileSync:pull', async () => {
     try {
       return { success: true, data: await pullMobileCaptures() }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  ipcMain.handle('mobileSync:recover', async () => {
+    try {
+      return { success: true, data: await recoverMobileCaptures() }
     } catch (error: any) {
       return { success: false, error: error.message }
     }

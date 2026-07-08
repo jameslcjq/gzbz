@@ -181,6 +181,18 @@ async function main() {
     assert.equal(ack.status, 'imported')
     assert.equal(ack.version, pulled.items[0].version + 1)
 
+    // 恢复通道：按 imported 状态拉取 + offset 分页（电脑端"从云端恢复扫码发票"依赖）
+    const importedPage = await request(baseUrl, '/api/fpgl/desktop/invoice-captures/pull?status=imported', {
+      token: DEFAULT_DESKTOP_TOKEN
+    })
+    assert.equal(importedPage.items.length, 1)
+    assert.equal(importedPage.items[0].invoice_no, '12345678')
+
+    const offsetPage = await request(baseUrl, '/api/fpgl/desktop/invoice-captures/pull?status=imported&offset=1', {
+      token: DEFAULT_DESKTOP_TOKEN
+    })
+    assert.equal(offsetPage.items.length, 0)
+
     console.log('sync server smoke test ok')
   } finally {
     await new Promise((resolve) => server.close(resolve))

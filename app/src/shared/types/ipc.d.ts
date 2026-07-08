@@ -165,6 +165,24 @@ export interface IntegratedDirectPaymentSyncResult {
   noticeSourceFilePath?: string;
 }
 
+export interface ReimbursementAssetCandidate {
+  id: number;
+  batchNo: string;
+  reimbursementDate: string;
+  invoiceNo: string;
+  payeeName: string;
+  payeeAccount: string;
+  amount: number;
+  summary: string;
+  reimbursementSubject: string;
+  deptEcoClass: string;
+}
+
+export interface ReimbursementAccountingCheckData {
+  generatedAt: string;
+  assetCandidates: ReimbursementAssetCandidate[];
+}
+
 export type AutoVoucherGenerateRuleFileResult =
   | { ok: true; filePath: string; library: import('../autoVoucherGenerateRules').AutoVoucherGenerateRuleLibrary }
   | { ok: false; canceled?: boolean; reason: string };
@@ -251,6 +269,7 @@ declare global {
         }>>>;
         listArchived: (filter: { yearMonth?: string; batchNo?: string; keyword?: string }) => Promise<IpcResponse<any[]>>;
         getBatchReport: (batchNo: string) => Promise<IpcResponse<any>>;
+        getAccountingCheckData: () => Promise<IpcResponse<ReimbursementAccountingCheckData>>;
         openBatchReport: (batchNo: string, kind?: 'import') => Promise<IpcResponse<{ importPath: string; openedPath: string; regenerated: boolean }>>;
         prepareBatchImportPush: (batchNo: string) => Promise<IpcResponse<{
           batchNo: string;
@@ -304,6 +323,15 @@ declare global {
           pulled: number;
           imported: number;
           mismatched: number;
+          ackWarnings: number;
+          failed: number;
+          failures: any[];
+          items: any[];
+        }>>;
+        recover: () => Promise<IpcResponse<{
+          pulled: number;
+          imported: number;
+          reusedExisting: number;
           ackWarnings: number;
           failed: number;
           failures: any[];

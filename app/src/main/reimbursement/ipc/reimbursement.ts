@@ -12,6 +12,11 @@ import { getSetting as getAppSetting } from '../services/settingsService'
 import { exchangeOutboxFolder } from '../../config/paths'
 import { copyExchangeFileToPreferredMedia } from '../../services/exchange/exchangeMedia'
 import { recordExchangePackage } from '../../services/exchange/exchangePackageService'
+import { readReimbursementAccountingCheckData } from '../services/accountingCheckDataService'
+import {
+  buildIntegratedMappingNotes,
+  mapSubjectForIntegratedImport
+} from '../services/integratedSubjectMapping'
 
 // 批次号格式：YYYYMMDD + 3位序号。生成下一个序号 = 当天已存在的最大序号 + 1。
 function nextBatchNo(dateStr: string): string {
@@ -211,11 +216,18 @@ function buildPackageData(invoiceRows: any[], dateStr: string, batchNo: string, 
   }
   const voucherRows = Array.from(voucherMap.values()).map((row, index) => ({ seq: index + 1, ...row }))
 
-  const importRows = detailRows.map(row => ({
+  // 导入表/推送数据用映射后的科目（一体化不认办公设备购置等科目），
+  // detailRows/voucherRows/发票行保留真实科目，作为固定资产跟踪的检查依据。
+  const mappingResults = detailRows.map(row =>
+    mapSubjectForIntegratedImport(row.reimbursementSubject, row.deptEcoClass, name =>
+      String(subjectMap.get(name)?.dept_eco_class || '')
+    )
+  )
+  const importRows = detailRows.map((row, index) => ({
     '*单位代码': unitCode,
     '*单位名称': unitName,
-    '*部门经济科目代码': row.deptEcoClass,
-    '*部门经济科目名称': row.reimbursementSubject,
+    '*部门经济科目代码': mappingResults[index].deptEcoClass,
+    '*部门经济科目名称': mappingResults[index].subject,
     '摘要': row.summary,
     '*金额': row.amount,
     '*收款账户名称': row.payeeName,
@@ -226,6 +238,7 @@ function buildPackageData(invoiceRows: any[], dateStr: string, batchNo: string, 
     '支付业务类型': '',
     '确认不是政府采购项目支付': '是',
   }))
+  const mappingNotes = buildIntegratedMappingNotes(mappingResults)
 
   const totalAmount = detailRows.reduce((sum, row) => sum + row.amount, 0)
   return {
@@ -240,6 +253,7 @@ function buildPackageData(invoiceRows: any[], dateStr: string, batchNo: string, 
     voucherRows,
     importHeaders: IMPORT_HEADERS,
     importRows,
+    mappingNotes,
     errors,
   }
 }
@@ -465,6 +479,14 @@ async function ensureBatchImportFile(batchNo: string): Promise<{ importPath: str
 }
 
 export function setupReimbursementIpc() {
+  ipcMain.handle('reimbursement:getAccountingCheckData', async () => {
+    try {
+      return { success: true, data: readReimbursementAccountingCheckData() }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
   ipcMain.handle('reimbursement:prepareBatchPackage', async (_event, invoiceIds: number[], dateStr: string, overrides?: ReimbursementOverrides) => {
     try {
       if (!Array.isArray(invoiceIds) || invoiceIds.length === 0) {

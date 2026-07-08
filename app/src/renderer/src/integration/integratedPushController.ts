@@ -219,7 +219,11 @@ export async function appendSalaryPushSteps(
   }
 }
 
-/** 按目标顺序组装推送步骤（保险 → 工资 → 凭证，与"全部推送"一致）。 */
+/**
+ * 按目标顺序组装推送步骤，顺序与主版「全部推送」（MonthlyPayrollPage.pushAllToIntegrated）一致：
+ * 凭证 → 工资 → 保险。保险排最后，是为了推送后「自动录入保险」接手时页面还停在
+ * 「预算执行/直接支付外部数据」模块；凭证走中科核算(gld-web)会切走共享页面，故排在前面。
+ */
 export async function assemblePushSteps(
   row: MonthlyPayrollRun,
   targets: MonthlyPayrollPushTarget[],
@@ -227,9 +231,9 @@ export async function assemblePushSteps(
 ): Promise<{ steps: PushStep[]; stepHints: string[] }> {
   const steps: PushStep[] = []
   const stepHints: string[] = []
-  if (targets.includes('insurance')) await appendInsurancePushStep(row, label, steps, stepHints)
-  if (targets.includes('salary')) await appendSalaryPushSteps(row, label, steps, stepHints)
   if (targets.includes('voucher')) await appendVoucherPushStep(row, label, steps, stepHints)
+  if (targets.includes('salary')) await appendSalaryPushSteps(row, label, steps, stepHints)
+  if (targets.includes('insurance')) await appendInsurancePushStep(row, label, steps, stepHints)
   return { steps, stepHints }
 }
 

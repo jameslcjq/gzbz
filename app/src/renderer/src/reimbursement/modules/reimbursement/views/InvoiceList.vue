@@ -12,6 +12,9 @@
         <el-badge :value="mobilePendingItems.length" :hidden="mobilePendingItems.length === 0" type="danger">
           <el-button size="small" :loading="mobileSyncLoading" @click="syncMobileInvoices(false)">同步扫码发票</el-button>
         </el-badge>
+        <el-tooltip content="电脑重装丢失数据后，从云端找回历史扫码发票；本地已有的发票按发票号跳过，不会改动" placement="bottom">
+          <el-button size="small" :loading="mobileRecoverLoading" @click="recoverMobileInvoices">从云端恢复</el-button>
+        </el-tooltip>
         <el-button size="small" :icon="User" @click="openMobileAccountDialog">扫码账号</el-button>
         <el-button size="small" @click="resetSearch">重置</el-button>
       </div>
@@ -405,7 +408,7 @@
     <!-- 发票列表 -->
     <el-table ref="tableRef" :data="tableData" border style="width: 100%" :height="tableHeight" :row-class-name="rowClassName" @row-dblclick="handleRowEdit" @selection-change="handleSelectionChange" size="small">
       <el-table-column type="selection" width="40" />
-      <el-table-column prop="payee_name" label="实际收款人" min-width="140" show-overflow-tooltip>
+      <el-table-column prop="payee_name" label="实际收款人" min-width="140" show-overflow-tooltip sortable :sort-method="sortByActualPayee">
         <template #default="{ row }">
           <span :class="{ 'payee-is-unit-warn': isPayeeIsUnit(row), 'missing-account-warn': isMissingAccount(row) }">
             {{ displayActualPayee(row) }}
@@ -446,15 +449,15 @@
           <span :class="{ 'field-mismatch-warn': isBankMismatch(row), 'missing-account-warn': isMissingAccount(row) }">{{ row.payee_account || (isMissingAccount(row) ? '— 缺账号 —' : '') }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="reimbursement_subject" label="记账科目" min-width="120" show-overflow-tooltip />
-      <el-table-column prop="pay_amount" label="支付金额" width="120" align="right">
+      <el-table-column prop="reimbursement_subject" label="记账科目" min-width="120" show-overflow-tooltip sortable :sort-method="zhSortBy('reimbursement_subject')" />
+      <el-table-column prop="pay_amount" label="支付金额" width="120" align="right" sortable :sort-method="numSortBy('pay_amount')">
         <template #default="{ row }">
           <span :class="{ 'amount-need-check': isAmountNeedCheck(row) }">
             {{ row.pay_amount != null ? `¥${Number(row.pay_amount).toFixed(2)}` : '' }}
           </span>
         </template>
       </el-table-column>
-      <el-table-column prop="summary" label="摘要" min-width="160" show-overflow-tooltip />
+      <el-table-column prop="summary" label="摘要" min-width="160" show-overflow-tooltip sortable :sort-method="zhSortBy('summary')" />
       <el-table-column prop="remark" label="发票内容" min-width="160" show-overflow-tooltip />
       <el-table-column prop="notes" label="备注" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">
@@ -814,6 +817,7 @@ const {
 const tableData = ref<Invoice[]>([])
 const mobilePendingItems = ref<any[]>([])
 const mobileSyncLoading = ref(false)
+const mobileRecoverLoading = ref(false)
 const mobileImportingId = ref('')
 const mobileUploadingId = ref('')
 
@@ -1297,6 +1301,9 @@ async function generateReimbursementPackage() {
     const res = await window.api.reimbursement.prepareBatchPackage(ids, reimburseDate.value, overrides)
     if (!res.success) { ElMessage.error('生成报账表失败: ' + res.error); return }
     reimbursePackage.value = { ...res.data, invoiceIds: ids, overrides }
+    for (const note of res.data?.mappingNotes || []) {
+      ElMessage.info({ message: note, duration: 6000 })
+    }
     reimburseActiveTab.value = 'detail'
     void loadReimbursementPrintOptions()
   } finally {
@@ -1621,6 +1628,18 @@ function displayActualPayee(row: Invoice) {
     : (row.payee_name || row.seller_name || '-')
 }
 
+// 表头点击排序：中文列按拼音序，金额列按数值序。
+const zhCollator = new Intl.Collator('zh-Hans-CN')
+function zhSortBy(field: string) {
+  return (a: any, b: any) => zhCollator.compare(String(a?.[field] ?? ''), String(b?.[field] ?? ''))
+}
+function numSortBy(field: string) {
+  return (a: any, b: any) => (Number(a?.[field]) || 0) - (Number(b?.[field]) || 0)
+}
+function sortByActualPayee(a: Invoice, b: Invoice) {
+  return zhCollator.compare(displayActualPayee(a), displayActualPayee(b))
+}
+
 function storedBankAccount(payeeName: string) {
   const name = normalizePayeeName(payeeName)
   return name ? bankAccountMap.value.get(name) : null
@@ -1804,6 +1823,32 @@ async function syncMobileInvoices(silent = false) {
     }
   } finally {
     mobileSyncLoading.value = false
+  }
+}
+
+// 从云端找回历史扫码发票（电脑重装丢失本地库后使用）。
+// 本地已有的发票按发票号跳过、不改动其状态，重复点击安全。
+async function recoverMobileInvoices() {
+  mobileRecoverLoading.value = true
+  try {
+    const res = await window.api.mobileSync.recover()
+    if (!res.success) {
+      ElMessage.error('云端恢复失败: ' + res.error)
+      return
+    }
+    const data = res.data!
+    const created = data.imported - data.reusedExisting
+    mobilePendingItems.value = enrichMobileItems(data.items || [])
+    if (created > 0) await fetchData()
+    const parts = [`云端历史记录 ${data.pulled} 条`, `新入库 ${created} 张`]
+    if (data.reusedExisting > 0) parts.push(`本地已有跳过 ${data.reusedExisting} 张`)
+    if (data.failed > 0) parts.push(`失败 ${data.failed} 张`)
+    if (data.ackWarnings > 0) parts.push(`云端回写异常 ${data.ackWarnings} 条`)
+    ElMessage[data.failed > 0 ? 'warning' : 'success'](`云端恢复完成，${parts.join('，')}`)
+  } catch (error: any) {
+    ElMessage.error('云端恢复失败: ' + (error?.message || String(error)))
+  } finally {
+    mobileRecoverLoading.value = false
   }
 }
 

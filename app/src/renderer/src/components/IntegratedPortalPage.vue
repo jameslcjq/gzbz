@@ -1217,10 +1217,20 @@ async function runOneStep(
 
 async function markPushStatus(step: PushStep, status: MonthlyPayrollPushStatus): Promise<void> {
   if (!('runId' in step) || !('pushTarget' in step) || !step.runId || !step.pushTarget) return
+  const targetText =
+    step.pushTarget === 'voucher' ? '凭证' : step.pushTarget === 'salary' ? '工资' : '保险'
   try {
     await window.salaryApi.updateMonthlyPayrollPushStatus(step.runId, step.pushTarget, status)
+    // 回写留痕：内网排查"推送成功但状态仍是待推送"，必须能在推送日志里看到每次状态写入。
+    logPush(currentPushRunId, 'info', '状态回写', `${targetText} → ${status}（记录 ${step.runId}）`)
   } catch (error) {
-    console.warn('更新推送状态失败', error)
+    // 回写失败绝不中断推送，但必须落推送日志可见（console.warn 在内网机器上看不到）。
+    logPush(
+      currentPushRunId,
+      'warn',
+      '状态回写',
+      `${targetText} 状态(${status})回写失败：${error instanceof Error ? error.message : String(error)}`
+    )
   }
 }
 
@@ -2252,8 +2262,12 @@ async function processPushQueue(): Promise<void> {
     const succeeded: string[] = []
     const failed: { name: string; msg: string }[] = []
     let stoppedMessage = ''
-    while (pendingPushQueue.value.length > 0) {
-      const step = pendingPushQueue.value.shift() as PushStep
+    // 用开工时的快照 queuedSteps 迭代，而不是边推边 shift 实时队列：
+    // 推送途中 pendingPushQueue 若被响应式改动（页面切换/enqueue setTimeout/watcher 时序），
+    // 实时 shift 会把最后一步吞掉——曾致内网执行端「全部推送」最后一步「凭证」整步不推、
+    // 状态停在待推送。先清空实时队列避免 onMounted/watcher 重复触发，再按快照逐步推。
+    pendingPushQueue.value = []
+    for (const step of queuedSteps) {
       const name = stepKindLabel(step)
       pushCurrentLabel.value = name
       try {
@@ -2378,7 +2392,12 @@ async function processPushQueue(): Promise<void> {
       return
     }
     // 汇总：跳过失败项、继续推其余后，统一报告成功/失败
-    if (failed.length === 0) {
+    if (succeeded.length === 0 && failed.length === 0) {
+      // 一步都没真正执行（队列被时序清空等）——绝不能报"成功"，否则用户误以为推过了。
+      const msg = `本次推送没有实际执行任何步骤（准备 ${queuedSteps.length} 步却未推送），请重试或查看推送日志`
+      logPush(runId, 'err', '完成', msg)
+      ElMessage.error(msg)
+    } else if (failed.length === 0) {
       logPush(runId, 'ok', '完成', `一体化推送完成：全部 ${succeeded.length} 项成功`)
       ElMessage.success(`一体化推送完成：全部 ${succeeded.length} 项成功`)
     } else {
@@ -2917,6 +2936,7 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
   let voucherCheckUnit = { unitFullName: '', unitImportCode: '', functionCode: '', retiredFunctionCode: '' }
   let voucherCheckRules = createDefaultVoucherCheckRuleLibrary()
   let autoVoucherGenerateRules = createDefaultAutoVoucherGenerateRuleLibrary()
+  let reimbursementAccountingCheckData = null
   try {
     const unit = await window.salaryApi.getUnitSettings()
     planUnit = { name: (unit.unitFullName || '').trim(), code: (unit.unitImportCode || '').trim() }
@@ -2940,6 +2960,12 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
   } catch (error) {
     console.warn('读取报账自动生成凭证规则失败，使用内置默认规则', error)
   }
+  try {
+    const res = await window.api.reimbursement.getAccountingCheckData()
+    if (res.success && res.data) reimbursementAccountingCheckData = res.data
+  } catch (error) {
+    console.warn('读取报账固定资产候选失败，凭证检查仍会检查一体化凭证、余额表和入账通知书', error)
+  }
   const salaryQuotaMatchScript = buildSalaryQuotaMatchScript({ autoStart: false, localSummary })
   const salarySendReviewScript = buildSalarySendReviewScript({
     localSummary,
@@ -2955,7 +2981,14 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
 
   const scripts = [
     { name: '凭证按钮', code: buildVoucherMergeScript({ autoStart: false, unit: voucherCheckUnit }) },
-    { name: '凭证检查', code: buildVoucherCheckScript({ unit: voucherCheckUnit, ruleLibrary: voucherCheckRules }) },
+    {
+      name: '凭证检查',
+      code: buildVoucherCheckScript({
+        unit: voucherCheckUnit,
+        ruleLibrary: voucherCheckRules,
+        accountingCheckData: reimbursementAccountingCheckData
+      })
+    },
     { name: '自动生成凭证', code: buildAutoVoucherGenerateScript({ autoStart: false, ruleLibrary: autoVoucherGenerateRules }) },
     { name: '自动录入', code: buildAutoVoucherEntryScript({ autoStart: false }) },
     { name: '额度匹配', code: salaryQuotaMatchScript },

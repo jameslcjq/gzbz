@@ -56,7 +56,10 @@ export default defineConfig({
       {
         entry: 'src/main/main.ts',
         onstart(options) {
-          options.startup()
+          // ELECTRON_REMOTE_DEBUG_PORT=9223 npm run dev → 开放 CDP 端口，
+          // 供自动化驱动（截图、UI 巡检）附加到开发版应用。默认不开。
+          const debugPort = process.env.ELECTRON_REMOTE_DEBUG_PORT
+          options.startup(debugPort ? ['.', `--remote-debugging-port=${debugPort}`] : undefined)
         },
         vite: {
           define: flavorDefine,

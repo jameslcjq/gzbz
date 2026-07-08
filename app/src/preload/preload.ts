@@ -844,6 +844,7 @@ const reimbursementApi = {
     listArchived: (filter: { yearMonth?: string; batchNo?: string; keyword?: string }) =>
       reimbursementInvoke('reimbursement:listArchived', filter),
     getBatchReport: (batchNo: string) => reimbursementInvoke('reimbursement:getBatchReport', batchNo),
+    getAccountingCheckData: () => reimbursementInvoke('reimbursement:getAccountingCheckData'),
     openBatchReport: (batchNo: string, kind?: 'import') =>
       reimbursementInvoke('reimbursement:openBatchReport', batchNo, kind),
     prepareBatchImportPush: (batchNo: string) =>
@@ -870,6 +871,7 @@ const reimbursementApi = {
     stopServer: () => reimbursementInvoke('mobileSync:stopServer'),
     listPending: () => reimbursementInvoke('mobileSync:listPending'),
     pull: () => reimbursementInvoke('mobileSync:pull'),
+    recover: () => reimbursementInvoke('mobileSync:recover'),
     listAccounts: () => reimbursementInvoke('mobileSync:listAccounts'),
     saveAccount: (payload: unknown) => reimbursementInvoke('mobileSync:saveAccount', payload),
     resetAccountPassword: (payload: unknown) => reimbursementInvoke('mobileSync:resetAccountPassword', payload),

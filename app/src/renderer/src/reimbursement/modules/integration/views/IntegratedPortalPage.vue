@@ -344,7 +344,14 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 async function voucherCheck() {
-  await inject(buildVoucherCheckScript({ unit: unit.value }), '凭证检查')
+  let accountingCheckData = null
+  try {
+    const res = await window.api.reimbursement.getAccountingCheckData()
+    if (res.success && res.data) accountingCheckData = res.data
+  } catch (error) {
+    console.warn('读取报账固定资产候选失败，凭证检查仍会检查一体化凭证、余额表和入账通知书', error)
+  }
+  await inject(buildVoucherCheckScript({ unit: unit.value, accountingCheckData }), '凭证检查')
 }
 
 async function voucherMerge() {

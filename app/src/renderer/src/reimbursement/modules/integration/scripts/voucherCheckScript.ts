@@ -7,6 +7,25 @@ import {
 export type VoucherCheckScriptOptions = {
   unit?: Pick<UnitSettings, 'unitFullName' | 'unitImportCode' | 'functionCode' | 'retiredFunctionCode'>
   ruleLibrary?: VoucherCheckRuleLibrary
+  accountingCheckData?: ReimbursementAccountingCheckData | null
+}
+
+export type ReimbursementAssetCandidate = {
+  id: number
+  batchNo: string
+  reimbursementDate: string
+  invoiceNo: string
+  payeeName: string
+  payeeAccount: string
+  amount: number
+  summary: string
+  reimbursementSubject: string
+  deptEcoClass: string
+}
+
+export type ReimbursementAccountingCheckData = {
+  generatedAt?: string
+  assetCandidates?: ReimbursementAssetCandidate[]
 }
 
 export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {}): string {
@@ -15,12 +34,13 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     unitImportCode: options.unit?.unitImportCode || '',
     functionCode: options.unit?.functionCode || '',
     retiredFunctionCode: options.unit?.retiredFunctionCode || '2210202',
-    ruleLibrary: options.ruleLibrary || createDefaultVoucherCheckRuleLibrary()
+    ruleLibrary: options.ruleLibrary || createDefaultVoucherCheckRuleLibrary(),
+    accountingCheckData: options.accountingCheckData || null
   }
 
   return String.raw`
 ;(() => {
-  const SCRIPT_VERSION = '20260618-period-accounting-check-v10'
+  const SCRIPT_VERSION = '20260707-direct-notice-accounting-check-v13'
   const OPTIONS = ${JSON.stringify(payload)}
 
   try {
@@ -273,7 +293,7 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
   }
 
   async function fetchJson(url, options) {
-    const response = await fetch(url, options || { credentials: 'include' })
+    const response = await fetch(url, Object.assign({ credentials: 'include' }, options || {}))
     const text = await response.text()
     if (!response.ok) throw new Error('HTTP ' + response.status + '：' + text.slice(0, 120))
     const trimmed = String(text || '').trim()
@@ -926,9 +946,313 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     return issues
   }
 
+  const DIRECT_PAYMENT_NOTICE_MENUID = 'de9660ff1c014ce99acc783482a128e3'
+  const DIRECT_PAYMENT_NOTICE_ENDPOINT =
+    '/pay-voucher-server/gfmis/bgtex/payvoucher/vouchernote/loadPayVoucherNote?menuid=' +
+    encodeURIComponent(DIRECT_PAYMENT_NOTICE_MENUID)
+
+  function accountingCheckData() {
+    const data = OPTIONS.accountingCheckData
+    return data && typeof data === 'object' ? data : {}
+  }
+
+  function arrayValue(value) {
+    return Array.isArray(value) ? value : []
+  }
+
+  function accountKey(value) {
+    return String(value == null ? '' : value).replace(/[^0-9A-Za-z]/g, '').toUpperCase()
+  }
+
+  function parseDateValue(value) {
+    const text = normalizeText(value)
+    const match = text.match(/(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})/)
+    if (!match) return null
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    return Number.isFinite(date.getTime()) ? date : null
+  }
+
+  function daysBetween(a, b) {
+    if (!a || !b) return null
+    return Math.round((a.getTime() - b.getTime()) / 86400000)
+  }
+
+  function shortDate(value) {
+    const text = normalizeText(value)
+    const match = text.match(/(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})/)
+    if (!match) return text
+    return match[1] + '-' + String(match[2]).padStart(2, '0') + '-' + String(match[3]).padStart(2, '0')
+  }
+
+  function rowAmount(row) {
+    return amount(row && row.amount)
+  }
+
+  function checkYear() {
+    return new Date().getFullYear()
+  }
+
+  function noticeRowKey(notice) {
+    return String([
+      notice && notice.noticeNo,
+      notice && notice.paymentVoucherNo,
+      notice && notice.voucherDate,
+      notice && notice.amount,
+      notice && notice.status
+    ].join('|'))
+  }
+
+  function normalizePortalNotice(row, status) {
+    return {
+      summary: normalizeText(firstValue(row, ['summary', 'use_des', 'remark'])),
+      paymentVoucherNo: normalizeText(firstValue(row, ['pay_cert_no', 'payCertNo', 'payment_voucher_no', 'pay_voucher_no'])),
+      noticeNo: normalizeText(firstValue(row, ['pay_note_no', 'payNoteNo', 'notice_no'])),
+      voucherDate: normalizeText(firstValue(row, ['pay_date', 'payDate', 'voucher_date'])),
+      applyDate: normalizeText(firstValue(row, ['create_time', 'createTime', 'apply_date'])),
+      amount: amount(firstValue(row, ['pay_amt', 'payAmt', 'pay_refund_amount', 'amount'])),
+      payeeName: normalizeText(firstValue(row, ['payee_acct_name', 'payeeAcctName', 'payee_name'])),
+      payeeAccount: normalizeText(firstValue(row, ['payee_acct_no', 'payeeAcctNo', 'payee_account'])),
+      payeeBank: normalizeText(firstValue(row, ['payee_acct_bank_name', 'payeeAcctBankName', 'payee_bank'])),
+      budgetProject: normalizeText(firstValue(row, ['pro_name', 'dep_pro_name', 'budget_project'])),
+      deptEconomicSubject: normalizeText(firstValue(row, ['dep_bgt_eco_code_name', 'dep_bgt_eco_name', 'dept_economic_subject'])),
+      govEconomicSubject: normalizeText(firstValue(row, ['gov_bgt_eco_code_name', 'gov_bgt_eco_name', 'gov_economic_subject'])),
+      purpose: normalizeText(firstValue(row, ['use_des', 'purpose', 'remark'])),
+      status: status === '1' ? '已登记' : '待登记',
+      raw: row
+    }
+  }
+
+  // 请求体与 syncDirectPaymentExportsScript 已验证的门户请求保持同形（不带日期条件；
+  // 待登记状态下字符串 '11' + 数字 11 两条 pay_type_code 是照抄门户真实请求），
+  // 年份靠登录年度上下文 + 下面的 noticeInCheckYear 双保险，月份归属在匹配时判断。
+  function directPaymentNoticeRequest(status, page, pageSize) {
+    const payQueries = [
+      { qk: 'q_is_confirm', qv: String(status), qc: 1 },
+      { qk: 'pay_type_code', qv: '11', qc: 1 }
+    ]
+    if (String(status) === '0') payQueries.push({ qk: 'pay_type_code', qv: 11, qc: 1 })
+    return {
+      sort: 'last_ver,pay_note_id',
+      order: 'desc,desc',
+      payQueries: payQueries,
+      payPage: { pageNumber: page - 1, pageSize: pageSize, isCount: true }
+    }
+  }
+
+  async function fetchDirectPaymentNoticeStatus(status) {
+    const pageSize = 200
+    const notices = []
+    let page = 1
+    let dataCount = null
+    while (page <= 50) {
+      const body = directPaymentNoticeRequest(status, page, pageSize)
+      const payload = await fetchJson(DIRECT_PAYMENT_NOTICE_ENDPOINT, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json;charset=UTF-8' },
+        body: JSON.stringify(body)
+      })
+      const rows = extractRows(payload).map(function (row) { return normalizePortalNotice(row, String(status)) })
+      rows.forEach(function (row) { notices.push(row) })
+      const count = Number(payload && payload.dataCount)
+      if (Number.isFinite(count)) dataCount = count
+      if (!rows.length) break
+      if (dataCount !== null && page * pageSize >= dataCount) break
+      if (rows.length < pageSize) break
+      page += 1
+    }
+    return notices
+  }
+
+  function noticeInCheckYear(notice) {
+    const date = parseDateValue(notice && (notice.voucherDate || notice.applyDate))
+    return !date || date.getFullYear() === checkYear()
+  }
+
+  // 全年一次取齐（两种登记状态合并去重）。跨月关联的核心是"支付数据回来那天补做对号"，
+  // 必须让每个月的检查都看得到其他月份的支付记录，否则 6 月报账、7 月支付的业务
+  // 会在 6 月页签误报"未匹配"、7 月页签同时报"已匹配"，自相矛盾。
+  async function fetchDirectPaymentNoticesForYear() {
+    const statuses = ['0', '1']
+    const combined = []
+    const seen = new Set()
+    for (let i = 0; i < statuses.length; i += 1) {
+      const rows = await fetchDirectPaymentNoticeStatus(statuses[i])
+      rows.forEach(function (notice) {
+        if (!noticeInCheckYear(notice)) return
+        const key = noticeRowKey(notice)
+        if (seen.has(key)) return
+        seen.add(key)
+        combined.push(notice)
+      })
+    }
+    return {
+      paymentNotices: combined.filter(function (notice) { return rowAmount(notice) > 0 }),
+      refundNotices: combined.filter(function (notice) { return isRefundNotice(notice) })
+    }
+  }
+
+  function noticePeriod(notice) {
+    return parseMonthValue(notice && (notice.voucherDate || notice.applyDate))
+  }
+
+  function assetPeriod(asset) {
+    return parseMonthValue(asset && asset.reimbursementDate)
+  }
+
+  function noticeLabel(notice) {
+    const parts = []
+    if (notice.paymentVoucherNo) parts.push('支付凭证号 ' + notice.paymentVoucherNo)
+    if (notice.noticeNo) parts.push('入账通知书 ' + notice.noticeNo)
+    if (notice.voucherDate) parts.push('凭证日期 ' + shortDate(notice.voucherDate))
+    return parts.join('，') || '未编号支付记录'
+  }
+
+  function assetLabel(asset) {
+    const parts = []
+    if (asset.invoiceNo) parts.push('发票号 ' + asset.invoiceNo)
+    if (asset.batchNo) parts.push('批次 ' + asset.batchNo)
+    if (asset.payeeName) parts.push(asset.payeeName)
+    parts.push(formatMoney(rowAmount(asset)))
+    return parts.filter(Boolean).join('，')
+  }
+
+  function noticeMatchesAsset(notice, asset) {
+    const noticeAmount = Math.abs(rowAmount(notice))
+    const assetAmount = Math.abs(rowAmount(asset))
+    if (!noticeAmount || !assetAmount || Math.abs(noticeAmount - assetAmount) > 0.01) return false
+
+    const noticeAccount = accountKey(notice.payeeAccount)
+    const assetAccount = accountKey(asset.payeeAccount)
+    if (noticeAccount && assetAccount && noticeAccount !== assetAccount) return false
+
+    const assetDate = parseDateValue(asset.reimbursementDate)
+    const applyDate = parseDateValue(notice.applyDate)
+    const voucherDate = parseDateValue(notice.voucherDate)
+    if (assetDate && applyDate) {
+      const diff = daysBetween(applyDate, assetDate)
+      return diff !== null && diff >= -7 && diff <= 45
+    }
+    if (assetDate && voucherDate) {
+      const diff = daysBetween(voucherDate, assetDate)
+      return diff !== null && diff >= 0 && diff <= 180
+    }
+    return true
+  }
+
+  function paymentNoticesForAsset(asset, noticeData) {
+    return arrayValue(noticeData && noticeData.paymentNotices)
+      .filter(function (notice) { return noticeMatchesAsset(notice, asset) })
+      .sort(function (a, b) {
+        const aDate = parseDateValue(a.applyDate || a.voucherDate)
+        const bDate = parseDateValue(b.applyDate || b.voucherDate)
+        return (aDate ? aDate.getTime() : 0) - (bDate ? bDate.getTime() : 0)
+      })
+  }
+
+  function addReimbursementIssue(issues, period, level, rule, message, suggestion, detail) {
+    issues.push({
+      period,
+      level,
+      rule,
+      message,
+      suggestion: suggestion || '',
+      detail: detail || ''
+    })
+  }
+
+  function isRefundNotice(notice) {
+    const text = compactText([
+      notice && notice.summary,
+      notice && notice.purpose
+    ].join(' '))
+    return rowAmount(notice) < -0.005 ||
+      text.indexOf('退款') >= 0 ||
+      text.indexOf('退票') >= 0 ||
+      text.indexOf('退回') >= 0 ||
+      text.indexOf('失败') >= 0 ||
+      text.indexOf('退库') >= 0 ||
+      text.indexOf('退汇') >= 0 ||
+      text.indexOf('户名误') >= 0 ||
+      text.indexOf('户名不符') >= 0 ||
+      text.indexOf('账号属性') >= 0 ||
+      text.indexOf('账号户名不符') >= 0
+  }
+
+  function checkReimbursementAccounting(period, noticeData) {
+    const issues = []
+    const data = accountingCheckData()
+
+    arrayValue(data.assetCandidates).forEach(function (asset) {
+      const matches = paymentNoticesForAsset(asset, noticeData)
+      if (matches.length) {
+        const matchedThisPeriod = matches.filter(function (notice) {
+          const p = noticePeriod(notice) || assetPeriod(asset)
+          return p === period
+        })
+        matchedThisPeriod.forEach(function (notice) {
+          const collisionText = matches.length > 1
+            ? '；同账号同金额存在 ' + matches.length + ' 条候选支付记录，请人工确认归属'
+            : ''
+          addReimbursementIssue(
+            issues,
+            period,
+            'warn',
+            '办公设备购置固定资产跟踪',
+            '办公设备购置已匹配到支付记录（' + assetLabel(asset) + '；' + noticeLabel(notice) + '）' +
+              collisionText + '。请确认是否已做固定资产登记或转固处理。',
+            '账务检查只提醒，不自动生成凭证、不修改一体化凭证；确认转固或无需转固后按人工口径处理。',
+            { asset, notice, candidates: matches.length }
+          )
+        })
+      } else if (assetPeriod(asset) === period) {
+        const reimbDate = parseDateValue(asset.reimbursementDate)
+        const overdueDays = daysBetween(new Date(), reimbDate)
+        if (overdueDays !== null && overdueDays >= 60) {
+          addReimbursementIssue(
+            issues,
+            period,
+            'warn',
+            '办公设备购置支付跟踪',
+            '办公设备购置尚未匹配到一体化支付记录（' + assetLabel(asset) + '，报账日期 ' +
+              shortDate(asset.reimbursementDate) + '，已 ' + overdueDays + ' 天）。',
+            '请确认一体化入账通知书接口可正常读取；若确未付款，继续等待或按业务失败记录处理。',
+            { asset }
+          )
+        }
+      }
+    })
+
+    arrayValue(noticeData && noticeData.refundNotices).filter(function (notice) {
+      return isRefundNotice(notice) && noticePeriod(notice) === period
+    }).forEach(function (notice) {
+      addReimbursementIssue(
+        issues,
+        period,
+        'warn',
+        '付款失败/退票处理',
+        '一体化入账通知书出现退款或退票线索（' + notice.status + '，' + noticeLabel(notice) + '，收款人 ' +
+          (notice.payeeName || '-') + '，金额 ' + formatMoney(rowAmount(notice)) +
+          (notice.summary ? '，摘要：' + notice.summary : '') + '）。',
+        '若原支出已记账，应在发现退票当月人工做红字冲销；未记账的失败支付不进账，旧记录保留作废后重报。本检查不自动改账。',
+        { notice }
+      )
+    })
+
+    return issues
+  }
+
   async function checkClosedPeriodsAccounting() {
     const periods = completedPeriods()
     if (!periods.length) throw new Error('当前月份没有已结束月份可检查。')
+
+    renderLoading('正在读取全年入账通知书...')
+    let noticeData = null
+    let noticeFetchError = null
+    try {
+      noticeData = await fetchDirectPaymentNoticesForYear()
+    } catch (error) {
+      noticeFetchError = error
+    }
 
     const monthResults = []
     for (let p = 0; p < periods.length; p += 1) {
@@ -965,7 +1289,28 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
           })
         }
       }
-      monthResults.push({ period, rows, results, balanceRows: [], balanceIssues: [] })
+      let reimbursementIssues = []
+      if (noticeData) {
+        reimbursementIssues = checkReimbursementAccounting(period, noticeData)
+      } else if (noticeFetchError && p === periods.length - 1) {
+        // 读取失败只在最近一个月页签提示一次，不逐月刷屏。
+        reimbursementIssues = [{
+          period,
+          level: 'warn',
+          rule: '读取入账通知书',
+          message: '入账通知书接口读取失败：' + (noticeFetchError && noticeFetchError.message ? noticeFetchError.message : String(noticeFetchError || '未知错误')),
+          suggestion: '本次账务检查仍继续检查凭证和余额表；付款失败/退票提醒需在一体化登录正常、且可访问“直接支付入账通知书登记”接口后重试。',
+          detail: ''
+        }]
+      }
+      monthResults.push({
+        period,
+        rows,
+        results,
+        reimbursementIssues,
+        balanceRows: [],
+        balanceIssues: []
+      })
     }
 
     for (let p = 0; p < monthResults.length; p += 1) {
@@ -1713,15 +2058,24 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
       })
     }
 
+    function reimbursementIssuesForMonth(monthResult) {
+      return (monthResult.reimbursementIssues || []).map(function (issue) {
+        return { period: monthResult.period, issue: issue }
+      })
+    }
+
     const voucherIssues = []
     const balanceIssues = []
+    const reimbursementIssues = []
     monthResults.forEach(function (monthResult) {
       voucherIssuesForMonth(monthResult).forEach(function (item) { voucherIssues.push(item) })
       balanceIssuesForMonth(monthResult).forEach(function (item) { balanceIssues.push(item) })
+      reimbursementIssuesForMonth(monthResult).forEach(function (item) { reimbursementIssues.push(item) })
     })
 
     const allIssues = voucherIssues.map(function (item) { return item.issue })
       .concat(balanceIssues.map(function (item) { return item.issue }))
+      .concat(reimbursementIssues.map(function (item) { return item.issue }))
     const errorCount = allIssues.filter(function (item) { return item.level === 'error' }).length
     const warnCount = allIssues.filter(function (item) { return item.level !== 'error' }).length
     const voucherCount = monthResults.reduce(function (sum, monthResult) {
@@ -1735,6 +2089,7 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     const balanceMonthCount = monthResults.filter(function (monthResult) {
       return (monthResult.balanceRows || []).length > 0
     }).length
+    const reimbursementIssueCount = reimbursementIssues.length
     const periodText = (report.periods || []).map(function (period) { return period + '月' }).join('、')
     const statusColor = errorCount ? '#dc2626' : warnCount ? '#d97706' : '#059669'
     const statusText = errorCount
@@ -1752,7 +2107,11 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     function issueItemHtml(item, type) {
       const issue = item.issue
       const voucher = item.result && item.result.voucher ? item.result.voucher : {}
-      const title = type === 'balance' ? item.period + '月 余额表' : item.period + '月 ' + titleOf(voucher)
+      const title = type === 'balance'
+        ? item.period + '月 余额表'
+        : type === 'reimbursement'
+          ? item.period + '月 报账业务'
+          : item.period + '月 ' + titleOf(voucher)
       return '<div style="padding:10px 0;border-top:1px solid #eef2f7;">' +
         '<div style="display:flex;gap:8px;align-items:center;margin-bottom:4px;flex-wrap:wrap;">' +
         badge(issue) +
@@ -1772,12 +2131,16 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     }
 
     const activeMonthResult = monthResults.find(function (monthResult) {
-      return voucherIssuesForMonth(monthResult).length + balanceIssuesForMonth(monthResult).length > 0
+      return voucherIssuesForMonth(monthResult).length +
+        balanceIssuesForMonth(monthResult).length +
+        reimbursementIssuesForMonth(monthResult).length > 0
     }) || monthResults[0] || { period: '' }
     const activePeriod = String(activeMonthResult.period || '')
     const tabHtml = monthResults.map(function (monthResult) {
       const period = String(monthResult.period)
-      const issueCount = voucherIssuesForMonth(monthResult).length + balanceIssuesForMonth(monthResult).length
+      const issueCount = voucherIssuesForMonth(monthResult).length +
+        balanceIssuesForMonth(monthResult).length +
+        reimbursementIssuesForMonth(monthResult).length
       return '<button type="button" data-check-month-tab="' + escapeHtml(period) + '" style="border:1px solid #cbd5e1;background:#f8fafc;color:#334155;border-radius:4px;padding:4px 9px;cursor:pointer;font-size:13px;">' +
         escapeHtml(period + '月') + (issueCount ? '<span style="margin-left:4px;">(' + escapeHtml(String(issueCount)) + ')</span>' : '') +
         '</button>'
@@ -1786,6 +2149,7 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
       const period = String(monthResult.period)
       const monthVoucherIssues = voucherIssuesForMonth(monthResult)
       const monthBalanceIssues = balanceIssuesForMonth(monthResult)
+      const monthReimbursementIssues = reimbursementIssuesForMonth(monthResult)
       const monthVoucherCount = (monthResult.results || []).length
       const monthProblemVoucherCount = (monthResult.results || []).filter(function (result) {
         return (result.issues || []).length > 0
@@ -1796,8 +2160,10 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
         '<span>' + escapeHtml(period) + '月凭证 ' + escapeHtml(String(monthVoucherCount)) + ' 张</span>' +
         '<span>异常凭证 ' + escapeHtml(String(monthProblemVoucherCount)) + ' 张</span>' +
         '<span>余额表科目 ' + escapeHtml(String(monthBalanceCount)) + ' 条</span>' +
+        '<span>报账提醒 ' + escapeHtml(String(monthReimbursementIssues.length)) + ' 条</span>' +
         '</div>' +
         sectionHtml('凭证规则问题', monthVoucherIssues, 'voucher', '本月凭证规则未发现异常。') +
+        sectionHtml('报账业务提醒', monthReimbursementIssues, 'reimbursement', '本月未发现报账固定资产或付款失败提醒。') +
         sectionHtml('余额表一致性问题', monthBalanceIssues, 'balance', '本月余额表与凭证汇总未发现异常。') +
         '</div>'
     }).join('')
@@ -1814,6 +2180,7 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
       '<span>凭证 ' + escapeHtml(String(voucherCount)) + ' 张</span>' +
       '<span>异常凭证 ' + escapeHtml(String(problemVoucherCount)) + ' 张</span>' +
       '<span>余额表 ' + escapeHtml(String(balanceMonthCount)) + ' 个月</span>' +
+      '<span>报账提醒 ' + escapeHtml(String(reimbursementIssueCount)) + ' 条</span>' +
       (OPTIONS.functionCode ? '<span>系统功能分类 ' + escapeHtml(OPTIONS.functionCode) + '</span>' : '') +
       '<span>退休功能分类 ' + escapeHtml(OPTIONS.retiredFunctionCode || '2210202') + '</span>' +
       '</div>' +

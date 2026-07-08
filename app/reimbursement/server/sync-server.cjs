@@ -1241,6 +1241,8 @@ async function handleDesktopUploadAttachment(req, res, ctx, desktop, id) {
 
 function handleDesktopPull(req, res, ctx, url, desktop) {
   const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 100)))
+  const rawOffset = Number(url.searchParams.get('offset') || 0)
+  const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0
   const statuses = String(url.searchParams.get('status') || 'pending')
     .split(',')
     .map((s) => normalizeStatus(s.trim()))
@@ -1251,9 +1253,9 @@ function handleDesktopPull(req, res, ctx, url, desktop) {
     FROM invoice_captures c
     LEFT JOIN users u ON u.id = c.created_by
     WHERE c.tenant_id = ? AND c.status IN (${placeholders})
-    ORDER BY c.created_at ASC
-    LIMIT ?
-  `).all(desktop.tenant_id, ...statuses, limit)
+    ORDER BY c.created_at ASC, c.id ASC
+    LIMIT ? OFFSET ?
+  `).all(desktop.tenant_id, ...statuses, limit, offset)
   const items = rows.map((row) => ({
     ...captureView(row),
     created_by_name: row.created_by_name,

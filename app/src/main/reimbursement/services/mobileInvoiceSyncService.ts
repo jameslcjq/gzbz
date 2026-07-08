@@ -129,11 +129,17 @@ function belongsToCurrentTenant(item: any, config: MobileSyncConfig): boolean {
   return sameUnitName(item?.buyer_name, config.tenantName)
 }
 
-async function fetchMobileCaptureItems(config: MobileSyncConfig): Promise<any[]> {
+const PULL_PAGE_SIZE = 200
+
+async function fetchMobileCaptureItems(
+  config: MobileSyncConfig,
+  options: { status?: string; offset?: number } = {}
+): Promise<any[]> {
   if (!config.serverUrl) throw new Error('未配置手机同步服务地址')
   const url = new URL('/api/fpgl/desktop/invoice-captures/pull', config.serverUrl)
-  url.searchParams.set('status', 'pending,buyer_mismatch')
-  url.searchParams.set('limit', '200')
+  url.searchParams.set('status', options.status || 'pending,buyer_mismatch')
+  url.searchParams.set('limit', String(PULL_PAGE_SIZE))
+  if (options.offset && options.offset > 0) url.searchParams.set('offset', String(options.offset))
   const res = await fetch(url, {
     headers: mobileSyncHeaders(config),
   })
@@ -474,6 +480,8 @@ function upsertMobileCapture(item: any) {
 type ImportResult = {
   invoiceId: number
   ackError: string
+  // 本地已存在同号发票、仅回写状态而未新建时为 true。
+  reused: boolean
 }
 
 type AutoImportFailure = {
@@ -581,6 +589,57 @@ export async function pullMobileCaptures() {
     failed: imported.failed.length,
     failures: imported.failed,
     items: listPendingMobileCaptures()
+  }
+}
+
+// 从云端找回历史扫码发票：常规同步只拉 pending/buyer_mismatch，电脑重装丢失本地库后，
+// 云端已是 imported 状态的记录永远不会重新下发，这里专门拉 imported 补回来。
+// 本地按发票号去重（findExistingInvoiceId）：已存在的发票只回写云端状态，不改本地发票
+// 的任何字段（报销状态、金额等原样保留），所以没丢数据的机器重复点也安全。
+export async function recoverMobileCaptures() {
+  const config = getCaptureConfig()
+  const collected: any[] = []
+  const seen = new Set<string>()
+
+  const pullAllImported = async (cfg: MobileSyncConfig, accept?: (item: any) => boolean) => {
+    let offset = 0
+    let prevFirstId = ''
+    for (;;) {
+      const batch = await fetchMobileCaptureItems(cfg, { status: 'imported', offset })
+      if (!batch.length) break
+      const firstId = text(batch[0]?.id)
+      // 旧版云端不支持 offset 参数时会反复返回第一页，检测到重复页立即停止，避免死循环。
+      if (firstId && firstId === prevFirstId) break
+      prevFirstId = firstId
+      for (const item of batch) {
+        const id = text(item?.id)
+        if (!id || seen.has(id)) continue
+        if (accept && !accept(item)) continue
+        seen.add(id)
+        collected.push(item)
+      }
+      if (batch.length < PULL_PAGE_SIZE) break
+      offset += batch.length
+    }
+  }
+
+  await pullAllImported(config)
+  if (shouldPullLegacyTenant(config)) {
+    await pullAllImported({ ...config, tenantId: DEFAULT_TENANT_ID }, (item) => belongsToCurrentTenant(item, config))
+  }
+
+  runInTransaction(() => {
+    for (const item of collected) upsertMobileCapture(item)
+  })
+  const imported = await autoImportPendingMobileCaptures()
+  return {
+    pulled: collected.length,
+    imported: imported.imported,
+    reusedExisting: imported.reused,
+    ackWarnings: imported.ackWarnings,
+    failed: imported.failed.length,
+    failures: imported.failed,
+    items: listPendingMobileCaptures(),
   }
 }
 
@@ -811,7 +870,7 @@ async function importMobileCaptureRow(capture: any, options: ImportOptions): Pro
       `).run(capture.id)
       ackError = error.message || String(error)
     }
-    return { invoiceId: existingInvoiceId, ackError }
+    return { invoiceId: existingInvoiceId, ackError, reused: true }
   }
 
   const downloadedAttachments = await downloadCaptureAttachments(capture)
@@ -834,7 +893,7 @@ async function importMobileCaptureRow(capture: any, options: ImportOptions): Pro
     `).run(capture.id)
     ackError = error.message || String(error)
   }
-  return { invoiceId, ackError }
+  return { invoiceId, ackError, reused: false }
 }
 
 async function autoImportPendingMobileCaptures() {
@@ -846,6 +905,7 @@ async function autoImportPendingMobileCaptures() {
   `).all() as any[]
   const failed: AutoImportFailure[] = []
   let imported = 0
+  let reused = 0
   let ackWarnings = 0
 
   for (const capture of captures) {
@@ -856,6 +916,7 @@ async function autoImportPendingMobileCaptures() {
         advancePayeeName: text(capture.reimburser_name),
       })
       imported += 1
+      if (result.reused) reused += 1
       if (result.ackError) ackWarnings += 1
     } catch (error: any) {
       failed.push({
@@ -867,7 +928,7 @@ async function autoImportPendingMobileCaptures() {
     }
   }
 
-  return { imported, ackWarnings, failed }
+  return { imported, reused, ackWarnings, failed }
 }
 
 export async function importMobileCapture(options: ImportOptions) {
