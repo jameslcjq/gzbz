@@ -101,6 +101,7 @@ const printers = ref<PrinterSummary[]>([])
 const printSettings = ref<MonthlyPayrollPrintSettings>({
   reportPrinterName: '',
   reportOffsetX: 3,
+  reportScale: 100,
   voucherPrinterName: '',
   voucherOffsetX: 10,
   voucherOffsetY: 10,
@@ -138,10 +139,18 @@ function applyPrintOptions(nextPrinters: PrinterSummary[], settings: MonthlyPayr
   printSettings.value = {
     reportPrinterName: settings.reportPrinterName || nextPrinters.find((item: PrinterSummary) => item.isDefault)?.name || '',
     reportOffsetX: Number(settings.reportOffsetX ?? 3),
+    reportScale: normalizeReportScale(settings.reportScale),
     voucherPrinterName: settings.voucherPrinterName || '',
     voucherOffsetX: Number(settings.voucherOffsetX ?? 0),
-    voucherOffsetY: Number(settings.voucherOffsetY ?? 0)
+    voucherOffsetY: Number(settings.voucherOffsetY ?? 0),
+    voucherOffsetPresetVersion: settings.voucherOffsetPresetVersion
   }
+}
+
+function normalizeReportScale(value: unknown): number {
+  const scale = Number(value ?? 100)
+  if (!Number.isFinite(scale)) return 100
+  return Math.min(100, Math.max(80, Math.round(scale)))
 }
 
 async function loadPrintOptions() {
@@ -997,7 +1006,7 @@ function currentPrintRequest(printerName: string, sheetName = activeSheet.value?
   }
   return {
     printerName,
-    scaleFactor: 100,
+    scaleFactor: normalizeReportScale(printSettings.value.reportScale),
     pageSize: { width: 210000, height: 297000 }
   }
 }
@@ -2041,6 +2050,19 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                 @change="savePrintSettings"
               />
             </label>
+            <label>
+              <span>报表缩放 %</span>
+              <el-input-number
+                v-model="printSettings.reportScale"
+                size="small"
+                :min="80"
+                :max="100"
+                :step="1"
+                :precision="0"
+                controls-position="right"
+                @change="savePrintSettings"
+              />
+            </label>
             <label class="a4-debug-toggle">
               <span>A4边框</span>
               <el-switch v-model="showA4DebugBorder" size="small" />
@@ -2754,7 +2776,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 
 .report-offset-controls {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: 1fr 1fr auto;
   align-items: end;
   gap: 8px;
   width: 100%;

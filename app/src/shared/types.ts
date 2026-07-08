@@ -958,6 +958,7 @@ export type PrinterSummary = {
 export type MonthlyPayrollPrintSettings = {
   reportPrinterName: string
   reportOffsetX: number
+  reportScale: number
   voucherPrinterName: string
   voucherOffsetX: number
   voucherOffsetY: number

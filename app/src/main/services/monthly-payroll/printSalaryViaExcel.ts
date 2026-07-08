@@ -122,6 +122,78 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 `
 }
 
+function buildExcelPrinterHelpersScript(): string {
+  return `
+$DefaultPrinterToRestore = $null
+
+function Get-CurrentDefaultPrinterName {
+  try {
+    $printer = Get-CimInstance -ClassName Win32_Printer -ErrorAction Stop |
+      Where-Object { $_.Default } |
+      Select-Object -First 1
+    if ($printer) { return [string]$printer.Name }
+  } catch {}
+  return ''
+}
+
+function Find-PrinterByName {
+  param([string]$Name)
+  if ([string]::IsNullOrWhiteSpace($Name)) { return $null }
+  try {
+    return Get-CimInstance -ClassName Win32_Printer -ErrorAction Stop |
+      Where-Object { $_.Name -eq $Name } |
+      Select-Object -First 1
+  } catch {
+    return $null
+  }
+}
+
+function Select-ExcelDefaultPrinter {
+  param([string]$Name)
+  if ([string]::IsNullOrWhiteSpace($Name)) { return '' }
+  $printer = Find-PrinterByName $Name
+  if ($null -eq $printer) { throw "未找到报表打印机：$Name" }
+
+  $previous = Get-CurrentDefaultPrinterName
+  $script:DefaultPrinterToRestore = $previous
+  try {
+    $network = New-Object -ComObject WScript.Network
+    $network.SetDefaultPrinter($Name)
+  } catch {
+    throw "Excel 无法切换到软件选择的报表打印机「$Name」：$($_.Exception.Message)"
+  }
+
+  Start-Sleep -Milliseconds 300
+  $current = Get-CurrentDefaultPrinterName
+  if ($current -ne $Name) {
+    throw "Excel 无法切换到软件选择的报表打印机「$Name」，当前默认打印机是「$current」"
+  }
+
+  return $previous
+}
+
+function Restore-ExcelDefaultPrinter {
+  param([string]$Name)
+  if ([string]::IsNullOrWhiteSpace($Name)) { return }
+  try {
+    $network = New-Object -ComObject WScript.Network
+    $network.SetDefaultPrinter($Name)
+  } catch {}
+}
+
+function Assert-ExcelActivePrinter {
+  param($Excel, [string]$Name)
+  if ([string]::IsNullOrWhiteSpace($Name) -or $null -eq $Excel) { return }
+  $active = ''
+  try { $active = [string]$Excel.ActivePrinter } catch {}
+  if ([string]::IsNullOrWhiteSpace($active)) { return }
+  if (-not $active.StartsWith($Name, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Excel 当前打印机不是软件选择的报表打印机「$Name」，当前为「$active」"
+  }
+}
+`
+}
+
 function cleanPowerShellError(stderr: string): string {
   const trimmed = stderr.trim()
   if (!trimmed) return ''
@@ -274,6 +346,7 @@ $PrinterName = ${printerLit}
 $InvoicePaperName = ${paperNameLit}
 $SheetNames = @(${sheetsLit})
 $TaxJson = ${taxJsonLit}
+${buildExcelPrinterHelpersScript()}
 
 $TaxMap = @{}
 try {
@@ -303,30 +376,15 @@ try {
 $xl = $null
 $wb = $null
 try {
+  Select-ExcelDefaultPrinter $PrinterName | Out-Null
+
   $xl = New-Object -ComObject Excel.Application
   $xl.Visible = $false
   $xl.DisplayAlerts = $false
   $xl.ScreenUpdating = $false
+  Assert-ExcelActivePrinter $xl $PrinterName
 
   $wb = $xl.Workbooks.Open($Path, 3, $false)
-
-  if ($PrinterName -and $PrinterName.Length -gt 0) {
-    $resolved = $null
-    try {
-      $escaped = $PrinterName -replace "'", "''"
-      $printerInfo = Get-CimInstance -ClassName Win32_Printer -Filter ("Name = '" + $escaped + "'") -ErrorAction SilentlyContinue
-      if ($printerInfo) {
-        $resolved = "$PrinterName on " + $printerInfo.PortName
-      }
-    } catch {}
-    foreach ($candidate in @($resolved, $PrinterName)) {
-      if (-not $candidate) { continue }
-      try {
-        $xl.ActivePrinter = $candidate
-        break
-      } catch {}
-    }
-  }
 
   $taxApplied = 0
   if ($TaxMap.Count -gt 0) {
@@ -399,6 +457,7 @@ try {
   Write-Error $_.Exception.Message
   exit 1
 } finally {
+  Restore-ExcelDefaultPrinter $DefaultPrinterToRestore
   if ($wb) { [System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) | Out-Null }
   if ($xl) { [System.Runtime.InteropServices.Marshal]::ReleaseComObject($xl) | Out-Null }
   [System.GC]::Collect()
@@ -419,6 +478,7 @@ $Path = ${pathLit}
 $PrinterName = ${printerLit}
 $InvoicePaperName = ${paperNameLit}
 $SheetNames = @(${sheetsLit})
+${buildExcelPrinterHelpersScript()}
 
 $PaperId = 9
 try {
@@ -438,30 +498,15 @@ try {
 $xl = $null
 $wb = $null
 try {
+  Select-ExcelDefaultPrinter $PrinterName | Out-Null
+
   $xl = New-Object -ComObject Excel.Application
   $xl.Visible = $false
   $xl.DisplayAlerts = $false
   $xl.ScreenUpdating = $false
+  Assert-ExcelActivePrinter $xl $PrinterName
 
   $wb = $xl.Workbooks.Open($Path, 3, $false)
-
-  if ($PrinterName -and $PrinterName.Length -gt 0) {
-    $resolved = $null
-    try {
-      $escaped = $PrinterName -replace "'", "''"
-      $printerInfo = Get-CimInstance -ClassName Win32_Printer -Filter ("Name = '" + $escaped + "'") -ErrorAction SilentlyContinue
-      if ($printerInfo) {
-        $resolved = "$PrinterName on " + $printerInfo.PortName
-      }
-    } catch {}
-    foreach ($candidate in @($resolved, $PrinterName)) {
-      if (-not $candidate) { continue }
-      try {
-        $xl.ActivePrinter = $candidate
-        break
-      } catch {}
-    }
-  }
 
   $items = New-Object System.Collections.Generic.List[object]
   $seenSheets = @{}
@@ -514,6 +559,7 @@ try {
   Write-Error $_.Exception.Message
   exit 1
 } finally {
+  Restore-ExcelDefaultPrinter $DefaultPrinterToRestore
   if ($wb) { [System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) | Out-Null }
   if ($xl) { [System.Runtime.InteropServices.Marshal]::ReleaseComObject($xl) | Out-Null }
   [System.GC]::Collect()
