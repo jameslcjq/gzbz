@@ -209,12 +209,6 @@
             style="width: 150px"
           />
         </div>
-        <el-alert
-          type="info"
-          :closable="false"
-          show-icon
-          title="可在这里补选记账科目；生成材料后再确认入库，不会重新OCR识别。"
-        />
         <el-table :data="reimburseDraftRows" size="small" border max-height="480">
           <el-table-column label="序号" type="index" width="60" />
           <el-table-column prop="payeeName" label="收款人" min-width="180" show-overflow-tooltip />
@@ -784,12 +778,12 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted, onUnmounted, computed, nextTick } from 'vue'
-import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, REIMBURSE_REPORT_PRINTER_KEY, REIMBURSE_VOUCHER_PRINTER_KEY, UPPER_DIGITS, VOUCHER_TEMPLATE_DPI, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, convertUpperFour, convertUpperInteger, convertVoucherValueByFormat, formatGridAmount, getDateParts, pxToTemplateMm, statusLabel, stepLabel, toAccountingMoney, toUpperMoney, valuesEqualForDisplay } from './invoiceListHelpers'
+import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, UPPER_DIGITS, VOUCHER_TEMPLATE_DPI, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, convertUpperFour, convertUpperInteger, convertVoucherValueByFormat, formatGridAmount, getDateParts, pxToTemplateMm, statusLabel, stepLabel, toAccountingMoney, toUpperMoney, valuesEqualForDisplay } from './invoiceListHelpers'
+import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, saveReimbursementPrinter } from './reimbursementPrint'
 import type { CSSProperties } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Document, Loading, User } from '@element-plus/icons-vue'
 import type { Invoice } from '../../../../shared/types/reimbursement'
-import type { PrinterSummary, PrintRequest } from '../../../../shared/types/ipc'
 import voucherTemplateBackgroundUrl from '../../../assets/reimbursement-voucher.background.jpg'
 import MobileCaptureQueue from '../components/MobileCaptureQueue.vue'
 import { usePendingFileList } from '../composables/usePendingFileList'
@@ -1029,12 +1023,9 @@ const reimbursePackage = ref<any | null>(null)
 const reimburseDraftRows = ref<ReimburseDraftRow[]>([])
 const reimburseDate = ref('')
 const reimburseActiveTab = ref<'detail' | 'voucher' | 'import'>('detail')
-const printers = ref<PrinterSummary[]>([])
-const printSettingsLoaded = ref(false)
-const reimbursementPrintSettings = reactive({
-  reportPrinterName: '',
-  voucherPrinterName: '',
-})
+// 打印机与打印逻辑与"已报销档案"的批次报表弹窗共享（reimbursementPrint.ts），模板沿用原名。
+const printers = reimbursementPrinters
+const printerLabel = reimbursementPrinterLabel
 
 const selectedTotal = computed(() =>
   selectedRows.value.reduce((sum, r) => sum + (r.pay_amount ?? r.total_amount ?? 0), 0).toFixed(2)
@@ -1070,9 +1061,7 @@ const reimbursePrintMonth = computed(() => {
   return month ? `${month}` : ''
 })
 
-const currentPrintPrinterLabel = computed(() => (
-  reimburseActiveTab.value === 'voucher' ? '票据打印机' : '报表打印机'
-))
+const currentPrintPrinterLabel = computed(() => reimbursementPrintPrinterLabel(reimburseActiveTab.value))
 
 const reimbursementVoucherData = computed<Record<string, string>>(() => {
   const total = Number(reimbursePackage.value?.totalAmount || 0)
@@ -1110,73 +1099,6 @@ function formatVoucherTemplateItem(item: VoucherTemplateItem) {
   }
   const value = reimbursementVoucherData.value[item.field] || ''
   return convertVoucherValueByFormat(value, item.format)
-}
-
-function printerLabel(printer: PrinterSummary) {
-  const displayName = printer.displayName && printer.displayName !== printer.name
-    ? `${printer.displayName} (${printer.name})`
-    : printer.name
-  return printer.isDefault ? `${displayName} [默认]` : displayName
-}
-
-async function loadReimbursementPrintOptions(force = false) {
-  if (printSettingsLoaded.value && !force) return
-  const [printerRes, settingsRes] = await Promise.all([
-    window.api.print.listPrinters(),
-    window.api.settings.getBatch([REIMBURSE_REPORT_PRINTER_KEY, REIMBURSE_VOUCHER_PRINTER_KEY]),
-  ])
-  if (printerRes.success) {
-    printers.value = printerRes.data || []
-  }
-  if (settingsRes.success) {
-    reimbursementPrintSettings.reportPrinterName = settingsRes.data?.[REIMBURSE_REPORT_PRINTER_KEY] || ''
-    reimbursementPrintSettings.voucherPrinterName = settingsRes.data?.[REIMBURSE_VOUCHER_PRINTER_KEY] || ''
-  }
-  const defaultPrinter = printers.value.find(printer => printer.isDefault)
-  if (!reimbursementPrintSettings.reportPrinterName && defaultPrinter) {
-    reimbursementPrintSettings.reportPrinterName = defaultPrinter.name
-  }
-  if (!reimbursementPrintSettings.voucherPrinterName && defaultPrinter) {
-    reimbursementPrintSettings.voucherPrinterName = defaultPrinter.name
-  }
-  printSettingsLoaded.value = true
-}
-
-async function saveReimbursementPrinter(kind: 'report' | 'voucher') {
-  const key = kind === 'voucher' ? REIMBURSE_VOUCHER_PRINTER_KEY : REIMBURSE_REPORT_PRINTER_KEY
-  const value = kind === 'voucher'
-    ? reimbursementPrintSettings.voucherPrinterName
-    : reimbursementPrintSettings.reportPrinterName
-  const res = await window.api.settings.set(key, value || '')
-  if (!res.success) ElMessage.error('保存打印机设置失败: ' + res.error)
-}
-
-function buildCurrentPrintRequest(): PrintRequest {
-  if (reimburseActiveTab.value === 'voucher') {
-    return {
-      printerName: reimbursementPrintSettings.voucherPrinterName,
-      scaleFactor: 100,
-      pageSize: { width: 230000, height: 132000 },
-    }
-  }
-  return {
-    printerName: reimbursementPrintSettings.reportPrinterName,
-    scaleFactor: 100,
-  }
-}
-
-function installVoucherPrintPageStyle() {
-  const style = document.createElement('style')
-  style.id = 'reimbursement-voucher-print-page'
-  style.textContent = `
-@media print {
-  @page {
-    size: 230mm 132mm;
-    margin: 0;
-  }
-}`
-  document.head.appendChild(style)
-  return () => style.remove()
 }
 
 function handleSelectionChange(rows: Invoice[]) {
@@ -1327,27 +1249,7 @@ function formatImportCell(row: Record<string, any>, header: string) {
 
 async function printCurrentReimbursementTab() {
   if (!reimbursePackage.value) return
-  await loadReimbursementPrintOptions()
-  const request = buildCurrentPrintRequest()
-  if (!request.printerName) {
-    ElMessage.warning(`请先选择${currentPrintPrinterLabel.value}`)
-    return
-  }
-  let removeVoucherStyle: (() => void) | undefined
-  if (reimburseActiveTab.value === 'voucher') {
-    removeVoucherStyle = installVoucherPrintPageStyle()
-  }
-  try {
-    await nextTick()
-    const res = await window.api.print.currentView(request)
-    if (!res.success) {
-      ElMessage.error('打印失败: ' + res.error)
-      return
-    }
-    ElMessage.success('已发送到打印机')
-  } finally {
-    removeVoucherStyle?.()
-  }
+  await printReimbursementTab(reimburseActiveTab.value)
 }
 
 async function openGeneratedFile(filePath?: string) {

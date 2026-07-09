@@ -93,7 +93,7 @@ function navigate(item: ReimbursementNavItem): void {
 
     <main class="md-content reimbursement-content">
       <InvoiceList v-if="visited.invoice" v-show="activeKey === 'invoice'" />
-      <ArchivedInvoiceList v-if="visited.archived" v-show="activeKey === 'archived'" />
+      <ArchivedInvoiceList v-if="visited.archived" v-show="activeKey === 'archived'" :active="activeKey === 'archived'" />
       <TravelReimbursementList v-if="visited.travel" v-show="activeKey === 'travel'" />
       <IntegratedDirectPaymentDataPage
         v-if="visited.directPayEntry"

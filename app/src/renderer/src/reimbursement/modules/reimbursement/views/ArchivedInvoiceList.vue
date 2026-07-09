@@ -188,6 +188,43 @@
           <span>批次报表 {{ batchReportData?.batchNo || activeBatchReportNo }}</span>
         </div>
       </template>
+      <div v-if="batchReportData" class="batch-report-print-bar reimburse-no-print">
+        <span class="batch-report-printer-label">报表打印机</span>
+        <el-select
+          v-model="reimbursementPrintSettings.reportPrinterName"
+          size="small"
+          filterable
+          clearable
+          placeholder="报表打印机"
+          class="batch-report-printer-select"
+          @change="saveReimbursementPrinter('report')"
+        >
+          <el-option
+            v-for="printer in reimbursementPrinters"
+            :key="printer.name"
+            :label="reimbursementPrinterLabel(printer)"
+            :value="printer.name"
+          />
+        </el-select>
+        <span class="batch-report-printer-label">票据打印机</span>
+        <el-select
+          v-model="reimbursementPrintSettings.voucherPrinterName"
+          size="small"
+          filterable
+          clearable
+          placeholder="票据打印机"
+          class="batch-report-printer-select"
+          @change="saveReimbursementPrinter('voucher')"
+        >
+          <el-option
+            v-for="printer in reimbursementPrinters"
+            :key="printer.name"
+            :label="reimbursementPrinterLabel(printer)"
+            :value="printer.name"
+          />
+        </el-select>
+        <el-button size="small" @click="printCurrentBatchReportTab">打印当前表（{{ batchReportPrinterLabel }}）</el-button>
+      </div>
       <el-tabs v-if="batchReportData" v-model="batchReportActiveTab" class="reimburse-tabs">
         <el-tab-pane label="报账明细" name="detail">
           <div class="reimburse-print-root">
@@ -264,6 +301,7 @@
       </el-tabs>
       <el-empty v-else description="暂无报表数据" />
       <template #footer>
+        <el-button v-if="batchReportData" @click="printCurrentBatchReportTab">打印当前表（{{ batchReportPrinterLabel }}）</el-button>
         <el-button @click="batchReportDialogVisible = false">关闭</el-button>
       </template>
     </el-dialog>
@@ -271,11 +309,24 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import voucherTemplateBackgroundUrl from '../../../assets/reimbursement-voucher.background.jpg'
 import { pendingPushQueue, requestSwitchToIntegration } from '@renderer/automation/portalPushQueue'
+import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, saveReimbursementPrinter } from './reimbursementPrint'
+
+// 工作台宿主用 v-if+v-show 保活本页；切回时靠 active 变化刷新批次和列表，否则报账后要重启才看到新批次。
+const props = defineProps<{ active?: boolean }>()
+watch(
+  () => props.active,
+  (now, was) => {
+    if (now && was === false) {
+      void loadBatches()
+      void loadData()
+    }
+  }
+)
 
 type VoucherTemplateItem = {
   id: string
@@ -658,11 +709,19 @@ async function viewBatchReport(targetBatchNo: string) {
     batchReportData.value = res.data || null
     batchReportActiveTab.value = 'detail'
     batchReportDialogVisible.value = true
+    void loadReimbursementPrintOptions()
   } catch (error: any) {
     ElMessage.error('查看批次报表失败: ' + (error?.message || String(error || '未知错误')))
   } finally {
     openingBatchReport.value = false
   }
+}
+
+const batchReportPrinterLabel = computed(() => reimbursementPrintPrinterLabel(batchReportActiveTab.value))
+
+async function printCurrentBatchReportTab() {
+  if (!batchReportData.value) return
+  await printReimbursementTab(batchReportActiveTab.value)
 }
 
 async function openBatchImport(targetBatchNo: string) {
@@ -1050,5 +1109,67 @@ onMounted(async () => {
 }
 :deep(.batch-report-dialog .el-dialog__body) {
   padding-top: 0;
+}
+.batch-report-print-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.batch-report-printer-label {
+  font-size: 13px;
+  color: #606266;
+}
+.batch-report-printer-select {
+  width: 240px;
+}
+/* 打印隔离：与 InvoiceList 报账弹窗同一套规则——只让当前可见的 .reimburse-print-root 上纸。 */
+@media print {
+  :global(body *) {
+    visibility: hidden !important;
+  }
+  .reimburse-print-root,
+  .reimburse-print-root * {
+    visibility: visible !important;
+  }
+  .reimburse-print-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    display: block;
+    color: #000;
+    background: #fff;
+  }
+  .reimburse-no-print,
+  :deep(.el-dialog__header),
+  :deep(.el-dialog__footer) {
+    display: none !important;
+  }
+  .print-sheet {
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    margin: 0;
+  }
+  .voucher-print-root,
+  .voucher-print-sheet {
+    width: 230mm;
+  }
+  .voucher-print-sheet {
+    min-height: 132mm;
+    box-sizing: border-box;
+    padding: 0;
+  }
+  .voucher-template-sheet {
+    width: 230mm;
+    height: 132mm;
+    background-image: none !important;
+  }
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
 }
 </style>
