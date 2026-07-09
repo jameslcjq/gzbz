@@ -797,6 +797,9 @@ export type MonthlyPayrollRun = {
   insurancePushedAt: string | null
   voucherPushedAt: string | null
   salaryPushedAt: string | null
+  /** 工资自动送审是否已完成：分两次报（先工资后社保）时，第二次全部推送据此跳过重复送审 */
+  salaryReviewStatus: MonthlyPayrollReviewStatus
+  salaryReviewedAt: string | null
   exchangePackageId: string | null
   exchangePackageStatus: MonthlyPayrollExchangeStatus | null
   exchangeReceiptId: string | null
@@ -864,6 +867,8 @@ export type MonthlyPayrollPushStatus =
   | 'success'
   | 'failed'
   | 'needs-repush'
+
+export type MonthlyPayrollReviewStatus = 'not-reviewed' | 'success' | 'failed'
 
 export type MonthlyPayrollSourceKind = 'salary' | 'social' | 'tax'
 

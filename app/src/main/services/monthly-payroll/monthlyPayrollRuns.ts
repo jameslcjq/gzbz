@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { copyFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
@@ -15,6 +14,7 @@ import type {
   MonthlyPayrollPushTarget,
   MonthlyPayrollReconciliationResult,
   MonthlyPayrollReportResult,
+  MonthlyPayrollReviewStatus,
   MonthlyPayrollReportSheet,
   MonthlyPayrollRun,
   MonthlyPayrollVoucherPageCounts,
@@ -28,6 +28,15 @@ import { createOperationBatch, logFileOperation, logRecordSnapshots, logRowsBefo
 import { getWorksheetByName } from '../worksheetTable'
 import { appendMainLog } from '../mainLog'
 import { applyTaxAndRecomputeIntegratedActive, recomputeIntegratedOtherLikeWorksheet } from './integratedPayroll'
+import {
+  fingerprintReportSheets,
+  fingerprintSalaryScopeSheets,
+  isSocialAppendToPreviousRun,
+  normalizeMonthlyPayrollDataSourceMode
+} from './payrollRunFingerprint'
+
+// 纯逻辑抽到 payrollRunFingerprint.ts（可单测），这里转出口保持既有引用不变。
+export { fingerprintReportSheets, fingerprintSalaryScopeSheets, normalizeMonthlyPayrollDataSourceMode }
 
 export type MonthlyPayrollRunInput = Omit<
   MonthlyPayrollRun,
@@ -45,6 +54,8 @@ export type MonthlyPayrollRunInput = Omit<
   | 'insurancePushedAt'
   | 'voucherPushedAt'
   | 'salaryPushedAt'
+  | 'salaryReviewStatus'
+  | 'salaryReviewedAt'
   | 'exchangePackageId'
   | 'exchangePackageStatus'
   | 'exchangeReceiptId'
@@ -74,7 +85,14 @@ export async function markIntegratedPeriodRunsOutdated(year: number, month: numb
   )
 }
 
-export async function persistMonthlyPayrollRun(payload: MonthlyPayrollRunInput): Promise<void> {
+export type MonthlyPayrollPersistResult = {
+  /** 非空 = 本次没有新增记录，而是把社保结果追加更新到该 id 的工资阶段记录上 */
+  appendedRunId: number | null
+}
+
+export async function persistMonthlyPayrollRun(
+  payload: MonthlyPayrollRunInput
+): Promise<MonthlyPayrollPersistResult> {
   const database = await getDatabase()
   const outdatedAt = new Date().toISOString()
   // 同月重新生成不是覆盖旧记录，而是标记旧结果过期，便于追溯并提醒已推送结果需要重推。
@@ -85,6 +103,13 @@ export async function persistMonthlyPayrollRun(payload: MonthlyPayrollRunInput):
     [payload.year, payload.month]
   )
   const oldRuns = oldRows.map(mapRunRow)
+  // 例外：分两次报（先工资后社保）。上一条是工资阶段结果（未报社保）、本次只是补齐社保、
+  // 工资部分内容未变时，把社保结果追加更新到原记录，而不是“标过期 + 新增一条”——
+  // 同一业务月历史里只留一条，已完成的工资推送/送审状态原样保留（工资没变，不需重推重审）。
+  if (oldRuns.length === 1 && isSocialAppendToPreviousRun(oldRuns[0], payload)) {
+    await appendSocialToMonthlyPayrollRun(database, oldRows[0], oldRuns[0], payload)
+    return { appendedRunId: oldRuns[0].id }
+  }
   await run(
     database,
     `UPDATE monthly_payroll_runs
@@ -170,6 +195,119 @@ export async function persistMonthlyPayrollRun(payload: MonthlyPayrollRunInput):
       payload.quotaMatchLocalSummary ? JSON.stringify(payload.quotaMatchLocalSummary) : null
     ]
   )
+  return { appendedRunId: null }
+}
+
+async function appendSocialToMonthlyPayrollRun(
+  database: Awaited<ReturnType<typeof getDatabase>>,
+  previousRow: Record<string, unknown>,
+  previous: MonthlyPayrollRun,
+  payload: MonthlyPayrollRunInput
+): Promise<void> {
+  const batchId = await createOperationBatch(database, {
+    kind: 'monthly-payroll.append-social',
+    targetType: 'monthly-payroll',
+    targetName: `${payload.year}-${String(payload.month).padStart(2, '0')}`,
+    reason: '社保补齐，追加更新本月工资阶段报账记录',
+    meta: { runId: previous.id, year: payload.year, month: payload.month }
+  })
+  await logRecordSnapshots(database, {
+    batchId,
+    tableName: 'monthly_payroll_runs',
+    action: 'update',
+    rows: [previousRow]
+  })
+  // 工资阶段的旧生成文件：本次重新生成了同类文件才替换删除；没重新生成就保留原文件（可能已推送过）。
+  const replacedFiles = [
+    { oldPath: previous.voucherImportPath, nextPath: payload.voucherImportPath ?? null },
+    { oldPath: previous.insuranceImportPath, nextPath: payload.insuranceImportPath ?? null },
+    { oldPath: previous.salaryImportPath, nextPath: payload.salaryImportPath ?? null },
+    { oldPath: previous.payrollBackpayPath, nextPath: payload.payrollBackpayPath ?? null }
+  ]
+  for (const { oldPath, nextPath } of replacedFiles) {
+    if (!oldPath || !nextPath || oldPath === nextPath) continue
+    if (!existsSync(oldPath)) continue
+    try {
+      if (await isFileReferencedByOtherRuns(database, oldPath, new Set([previous.id]))) {
+        await logFileOperation(database, {
+          batchId,
+          action: 'skip-delete-generated',
+          filePath: oldPath,
+          fileLabel: '生成文件',
+          error: '文件仍被其他工资报账记录引用'
+        })
+        continue
+      }
+      await logFileOperation(database, {
+        batchId,
+        action: 'delete-generated',
+        filePath: oldPath,
+        fileLabel: '生成文件'
+      })
+      await unlink(oldPath)
+    } catch (error) {
+      console.warn(`删除生成文件失败：${oldPath}`, error)
+      await logFileOperation(database, {
+        batchId,
+        action: 'delete-generated-failed',
+        filePath: oldPath,
+        fileLabel: '生成文件',
+        error
+      })
+    }
+  }
+  // 只更新业务结果字段；id/created_at/推送状态/送审状态原样保留。
+  // 工资导入、补发工资本次没重新生成时保留原路径（COALESCE），文件已在上面按替换关系处理。
+  await run(
+    database,
+    `UPDATE monthly_payroll_runs SET
+        unit_full_name = ?,
+        active_count = ?, survivor_count = ?, retired_housing_count = ?,
+        salary_total = ?, withholding_total = ?, tax_total = ?, actual_pay = ?,
+        active_actual_pay = ?, survivor_actual_pay = ?, retired_housing_actual_pay = ?, retired_housing = ?,
+        source_salary_path = COALESCE(?, source_salary_path),
+        source_social_path = ?,
+        source_tax_path = COALESCE(?, source_tax_path),
+        insurance_import_path = ?,
+        voucher_import_path = COALESCE(?, voucher_import_path),
+        salary_import_path = COALESCE(?, salary_import_path),
+        payroll_backpay_path = COALESCE(?, payroll_backpay_path),
+        report_fingerprint = ?, tax_field = ?, data_source_mode = ?,
+        report_snapshot = ?, quota_match_local_summary = ?
+      WHERE id = ?`,
+    [
+      payload.unitFullName,
+      payload.activeCount,
+      payload.survivorCount,
+      payload.retiredHousingCount,
+      payload.salaryTotal,
+      payload.withholdingTotal,
+      payload.taxTotal,
+      payload.actualPay,
+      payload.activeActualPay,
+      payload.survivorActualPay,
+      payload.retiredHousingActualPay,
+      payload.retiredHousing,
+      payload.sourceSalaryPath,
+      payload.sourceSocialPath,
+      payload.sourceTaxPath,
+      payload.insuranceImportPath,
+      payload.voucherImportPath,
+      payload.salaryImportPath,
+      payload.payrollBackpayPath,
+      payload.reportFingerprint,
+      payload.taxField,
+      payload.dataSourceMode,
+      payload.reportSnapshot ? JSON.stringify(payload.reportSnapshot) : null,
+      payload.quotaMatchLocalSummary ? JSON.stringify(payload.quotaMatchLocalSummary) : null,
+      previous.id
+    ]
+  )
+  appendMainLog(
+    'info',
+    'monthly-payroll',
+    `${payload.year}-${String(payload.month).padStart(2, '0')} 社保补齐：已追加更新到工资阶段记录 ${previous.id}，历史不新增记录`
+  )
 }
 
 export async function listMonthlyPayrollRuns(): Promise<MonthlyPayrollRun[]> {
@@ -185,6 +323,7 @@ export async function listMonthlyPayrollRuns(): Promise<MonthlyPayrollRun[]> {
       is_outdated, outdated_at, outdated_reason,
       insurance_push_status, voucher_push_status, salary_push_status,
       insurance_pushed_at, voucher_pushed_at, salary_pushed_at,
+      salary_review_status, salary_reviewed_at,
       exchange_package_id, exchange_package_status, exchange_receipt_id,
       exchange_receipt_at, exchange_receipt_path,
       report_snapshot,
@@ -212,6 +351,7 @@ export async function listMonthlyPayrollRunListItems(): Promise<MonthlyPayrollRu
       is_outdated, outdated_at, outdated_reason,
       insurance_push_status, voucher_push_status, salary_push_status,
       insurance_pushed_at, voucher_pushed_at, salary_pushed_at,
+      salary_review_status, salary_reviewed_at,
       exchange_package_id, exchange_package_status, exchange_receipt_id,
       exchange_receipt_at, exchange_receipt_path,
       CASE WHEN json_valid(report_snapshot) THEN json_extract(report_snapshot, '$.reconciliation') END AS reconciliation_json,
@@ -557,6 +697,30 @@ export async function updateMonthlyPayrollPushStatus(
   return mapRunRow(rows[0])
 }
 
+// 工资自动送审完成后回写。分两次报（先工资后社保）时，第二次“全部推送”据此跳过重复送审。
+export async function updateMonthlyPayrollReviewStatus(
+  id: number,
+  status: MonthlyPayrollReviewStatus
+): Promise<MonthlyPayrollRun> {
+  const database = await getDatabase()
+  const reviewedAt = status === 'success' ? new Date().toISOString() : null
+  await run(
+    database,
+    `UPDATE monthly_payroll_runs
+        SET salary_review_status = ?,
+            salary_reviewed_at = CASE WHEN ? IS NULL THEN salary_reviewed_at ELSE ? END
+      WHERE id = ?`,
+    [status, reviewedAt, reviewedAt, id]
+  )
+  const rows = await all<Record<string, unknown>>(
+    database,
+    `SELECT * FROM monthly_payroll_runs WHERE id = ? LIMIT 1`,
+    [id]
+  )
+  if (!rows[0]) throw new Error('未找到工资报账记录')
+  return mapRunRow(rows[0])
+}
+
 export async function assertMonthlyPayrollRunPushable(
   id: number
 ): Promise<MonthlyPayrollPushGuardResult> {
@@ -639,21 +803,6 @@ export async function isMonthlyPayrollMonthArchived(year: number, month: number)
     [year, month]
   )
   return (rows[0]?.count ?? 0) > 0
-}
-
-export function fingerprintReportSheets(sheets: MonthlyPayrollReportSheet[]): string {
-  const stable = sheets
-    .filter((sheet) => !FINGERPRINT_SKIP_SHEETS.has(sheet.name))
-    .map((sheet) => ({
-      name: sheet.name,
-      columns: sheet.columns,
-      rows: sheet.rows,
-      showColumnHeader: sheet.showColumnHeader ?? true,
-      merges: sheet.merges ?? [],
-      columnWidths: sheet.columnWidths ?? [],
-      rowHeights: sheet.rowHeights ?? []
-    }))
-  return createHash('sha256').update(JSON.stringify(stable)).digest('hex')
 }
 
 export async function findSameMonthlyPayrollRun(
@@ -894,6 +1043,8 @@ function mapRunRow(row: Record<string, unknown>): MonthlyPayrollRun {
     insurancePushedAt: (row.insurance_pushed_at as string) ?? null,
     voucherPushedAt: (row.voucher_pushed_at as string) ?? null,
     salaryPushedAt: (row.salary_pushed_at as string) ?? null,
+    salaryReviewStatus: normalizeMonthlyPayrollReviewStatus(row.salary_review_status),
+    salaryReviewedAt: (row.salary_reviewed_at as string) ?? null,
     exchangePackageId: (row.exchange_package_id as string) ?? null,
     exchangePackageStatus: normalizeMonthlyPayrollExchangeStatus(row.exchange_package_status),
     exchangeReceiptId: (row.exchange_receipt_id as string) ?? null,
@@ -925,6 +1076,10 @@ function normalizeMonthlyPayrollExchangeStatus(value: unknown): MonthlyPayrollEx
   return null
 }
 
+function normalizeMonthlyPayrollReviewStatus(value: unknown): MonthlyPayrollReviewStatus {
+  return value === 'success' || value === 'failed' ? value : 'not-reviewed'
+}
+
 function normalizeMonthlyPayrollPushStatus(value: unknown): MonthlyPayrollPushStatus {
   return value === 'queued' ||
     value === 'success' ||
@@ -932,12 +1087,6 @@ function normalizeMonthlyPayrollPushStatus(value: unknown): MonthlyPayrollPushSt
     value === 'needs-repush'
     ? value
     : 'not-pushed'
-}
-
-export function normalizeMonthlyPayrollDataSourceMode(
-  value: unknown
-): MonthlyPayrollDataSourceMode {
-  return value === 'integrated' ? 'integrated' : 'salary-workbook'
 }
 
 function parseArchiveManifest(value: unknown): string[] {
@@ -1390,7 +1539,6 @@ function uniqueArchivePath(targetDir: string, fileName: string): string {
   }
 }
 
-const FINGERPRINT_SKIP_SHEETS = new Set(['退休工资', '退休房补'])
 const VOUCHER_ATTACHMENT_PAGES_COLUMN = '附件页数'
 const RETIRED_HOUSING_REPORT_SHEET_NAMES = new Set(['退休工资', '退休房补'])
 // 与 monthlyPayroll.ts 保持一致：保险凭证固定附件页数用于历史快照重建。

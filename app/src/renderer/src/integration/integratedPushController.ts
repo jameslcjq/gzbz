@@ -237,6 +237,47 @@ export async function assemblePushSteps(
   return { steps, stepHints }
 }
 
+export type PushAllPlan = {
+  /** 本次真正要推的目标（未推过 / 失败 / 需重推） */
+  pending: MonthlyPayrollPushTarget[]
+  /** 已推送成功、本次自动跳过的目标（重推请用单项推送按钮） */
+  skipped: MonthlyPayrollPushTarget[]
+  /** 工资送审此前已完成，本次流水线跳过自动送审 */
+  skipSendReview: boolean
+}
+
+/**
+ * “全部推送”= 把这条记录推到完成，可重复点击：
+ * 已推送成功的目标自动跳过（分两次报时第二次只补推凭证/保险，不重推工资），
+ * 已完成的工资送审也跳过；“需重推”（数据变了）仍照常重推。
+ * 单项推送按钮不走本计划，保留手动重推能力。
+ * 两处“全部推送”入口（工资业务页 / 内网执行端）共用，永不分叉。
+ * 返回 null = 用户取消或没有任何要做的事。
+ */
+export async function planPushAll(
+  row: MonthlyPayrollRun,
+  label: string
+): Promise<PushAllPlan | null> {
+  const targets = pushTargetsForRow(row)
+  const skipped = targets.filter((target) => pushStatusForTarget(row, target) === 'success')
+  const pending = targets.filter((target) => pushStatusForTarget(row, target) !== 'success')
+  const skipSendReview = row.salaryReviewStatus === 'success'
+  if (!pending.length && skipSendReview) {
+    ElMessage.info('这条记录的推送和工资送审都已完成，无需再全部推送；要重推某一项请用对应的单项推送按钮')
+    return null
+  }
+  if (!(await confirmPushTargets(row, pending))) return null
+  if (skipped.length) {
+    appendPushLogLine(
+      `==== 全部推送：${label} ${skipped.map(pushTargetText).join('、')}已推送成功，本次自动跳过（重推请用单项推送按钮） ====`
+    )
+  }
+  if (skipSendReview) {
+    appendPushLogLine(`==== 全部推送：${label} 工资送审已完成，本次将跳过自动送审 ====`)
+  }
+  return { pending, skipped, skipSendReview }
+}
+
 export async function confirmPushTargets(
   row: MonthlyPayrollRun,
   targets: MonthlyPayrollPushTarget[]

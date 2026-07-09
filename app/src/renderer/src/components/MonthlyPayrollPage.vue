@@ -8,10 +8,12 @@ import {
   appendInsurancePushStep,
   appendSalaryPushSteps,
   appendVoucherPushStep,
+  assemblePushSteps,
   canPushAll,
   confirmPushTargets,
   enqueueIntegratedPush,
   historyPushLabel,
+  planPushAll,
   pushStatusForTarget,
   pushTargetText,
   pushTargetsForRow,
@@ -286,22 +288,16 @@ const pushingSalaryRunId = ref<number | null>(null)
 const pushingAllRunId = ref<number | null>(null)
 
 async function pushAllToIntegrated(row: MonthlyPayrollRun): Promise<void> {
-  const targets = pushTargetsForRow(row)
-  if (!(await confirmPushTargets(row, targets))) return
+  const label = historyPushLabel(row)
+  // 全部推送 = 把这条记录推到完成：已推送成功的目标和已完成的工资送审自动跳过
+  //（分两次报时第二次只补推凭证/保险），重推某一项请用单项推送按钮。
+  const plan = await planPushAll(row, label)
+  if (!plan) return
   pushingAllRunId.value = row.id
   try {
-    const label = historyPushLabel(row)
-    const steps: PushStep[] = []
-    const stepHints: string[] = []
-    // 顺序：凭证 → 工资 → 保险（保险排最后）。
-    // 全部推送共用同一个 webview，推送后自动录入(保险)接手，需要页面停在“预算执行/直接支付外部数据”。
-    // 凭证走“中科单位核算(gld-web)”会把共享页面切走，若排在保险之后，自动录入接手时页面在错模块、
-    // iframe 表格起不来（见 push-2026-07-03.log 自动录入命中 0 个列表页）。
-    // 让保险当最后一步：自动录入紧跟其后、页面就还在对的模块上。工资是后台接口不占页面、
-    // 凭证与保险互不依赖，先做凭证/工资、最后保险，业务上无影响。
-    await appendVoucherPushStep(row, label, steps, stepHints)
-    await appendSalaryPushSteps(row, label, steps, stepHints)
-    await appendInsurancePushStep(row, label, steps, stepHints)
+    // 步骤顺序（凭证 → 工资 → 保险，保险排最后供自动录入接手）统一在 assemblePushSteps 内维护。
+    const { steps, stepHints } = await assemblePushSteps(row, plan.pending, label)
+    for (const target of plan.skipped) stepHints.push(`${pushTargetText(target)}已推送-跳过`)
     if (!steps.length) stepHints.push('只送审工资')
     // 无社保 = 工资阶段结果：允许送审工资，但界面/日志明确提示不能月结。
     warnSalaryStageOnlyIfNoInsurance(row, label)
@@ -309,7 +305,8 @@ async function pushAllToIntegrated(row: MonthlyPayrollRun): Promise<void> {
       mode: 'full-auto',
       label,
       runId: row.id,
-      month: row.month
+      month: row.month,
+      skipSendReview: plan.skipSendReview
     })
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))

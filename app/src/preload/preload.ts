@@ -73,6 +73,7 @@ import type {
   MonthlyPayrollPushGuardResult,
   MonthlyPayrollPushStatus,
   MonthlyPayrollPushTarget,
+  MonthlyPayrollReviewStatus,
   MonthlyPayrollSourceVersion,
   MonthlyPayrollSourcePeriodInspection,
   MonthlyPayrollSalaryPrintPageSummary,
@@ -434,6 +435,11 @@ const salaryApi = {
     status: MonthlyPayrollPushStatus
   ): Promise<MonthlyPayrollRun> =>
     ipcRenderer.invoke('monthly-payroll:update-push-status', id, target, status),
+  updateMonthlyPayrollReviewStatus: (
+    id: number,
+    status: MonthlyPayrollReviewStatus
+  ): Promise<MonthlyPayrollRun> =>
+    ipcRenderer.invoke('monthly-payroll:update-review-status', id, status),
   assertMonthlyPayrollRunPushable: (id: number): Promise<MonthlyPayrollPushGuardResult> =>
     ipcRenderer.invoke('monthly-payroll:assert-pushable', id),
   deleteMonthlyPayrollRun: (id: number): Promise<boolean> =>

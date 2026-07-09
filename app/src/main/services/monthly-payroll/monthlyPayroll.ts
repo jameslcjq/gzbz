@@ -136,7 +136,8 @@ export {
   getMonthlyPayrollRunReport,
   listMonthlyPayrollRuns,
   assertMonthlyPayrollRunPushable,
-  updateMonthlyPayrollPushStatus
+  updateMonthlyPayrollPushStatus,
+  updateMonthlyPayrollReviewStatus
 } from './monthlyPayrollRuns'
 export { inspectMonthlyPayrollSourcePeriods } from './monthlyPayrollPeriodChecks'
 
@@ -835,7 +836,7 @@ export async function generateMonthlyPayrollReportView(
 
   const reportMessage = `已生成 ${sheets.length} 张报表预览${outputMessages.length ? `，并输出${outputMessages.join('、')}` : ''}`
 
-  await persistMonthlyPayrollRun({
+  const persistResult = await persistMonthlyPayrollRun({
     year: period.year,
     month: period.month,
     unitFullName: unit.unitFullName,
@@ -887,7 +888,9 @@ export async function generateMonthlyPayrollReportView(
 
   return {
     ok: true,
-    message: reportMessage,
+    message: persistResult.appendedRunId
+      ? `${reportMessage}；社保补齐，工资部分无变化，结果已追加更新到本月工资阶段记录（历史不新增记录，已完成的工资推送/送审无需重做）`
+      : reportMessage,
     insuranceImportPath,
     salaryImportPath,
     payrollBackpayPath,

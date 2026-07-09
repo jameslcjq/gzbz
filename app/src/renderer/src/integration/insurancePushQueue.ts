@@ -70,6 +70,8 @@ export type PushQueueAutomation = {
   label: string
   runId?: number
   month?: number
+  /** 工资送审此前已完成（分两次报：先工资后社保），本次流水线跳过自动送审，避免重复送审 */
+  skipSendReview?: boolean
 }
 
 export const pendingPushAutomation = ref<PushQueueAutomation | null>(null)

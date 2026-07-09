@@ -1,6 +1,6 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
-import type { MonthlyPayrollArchiveResult, MonthlyPayrollPrintSettings, MonthlyPayrollPushGuardResult, MonthlyPayrollPushStatus, MonthlyPayrollPushTarget, MonthlyPayrollReportResult, MonthlyPayrollRun, MonthlyPayrollSalaryPrintPageSummary, MonthlyPayrollSourceVersion, PrintRequest, PrinterSummary } from '../../../shared/types'
-import { archiveMonthlyPayrollRun, assertMonthlyPayrollRunPushable, cancelMonthlyPayrollMonthClose, deleteMonthlyPayrollRun, getMonthlyPayrollRunReport, updateMonthlyPayrollPushStatus } from '../../services/monthly-payroll/monthlyPayroll'
+import type { MonthlyPayrollArchiveResult, MonthlyPayrollPrintSettings, MonthlyPayrollPushGuardResult, MonthlyPayrollPushStatus, MonthlyPayrollPushTarget, MonthlyPayrollReportResult, MonthlyPayrollReviewStatus, MonthlyPayrollRun, MonthlyPayrollSalaryPrintPageSummary, MonthlyPayrollSourceVersion, PrintRequest, PrinterSummary } from '../../../shared/types'
+import { archiveMonthlyPayrollRun, assertMonthlyPayrollRunPushable, cancelMonthlyPayrollMonthClose, deleteMonthlyPayrollRun, getMonthlyPayrollRunReport, updateMonthlyPayrollPushStatus, updateMonthlyPayrollReviewStatus } from '../../services/monthly-payroll/monthlyPayroll'
 import { listMonthlyPayrollRunListItems } from '../../services/monthly-payroll/monthlyPayrollRuns'
 import { prewarmSalaryPrintSummary } from '../../services/monthly-payroll/salaryPrintPageCache'
 import { getSalaryWorkbookPrintPageSummary, printSalaryWorkbookViaExcel } from '../../services/monthly-payroll/printSalaryViaExcel'
@@ -97,6 +97,15 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
       target: MonthlyPayrollPushTarget,
       status: MonthlyPayrollPushStatus
     ): Promise<MonthlyPayrollRun> => updateMonthlyPayrollPushStatus(id, target, status)
+  )
+
+  ipcMain.handle(
+    'monthly-payroll:update-review-status',
+    (
+      _event,
+      id: number,
+      status: MonthlyPayrollReviewStatus
+    ): Promise<MonthlyPayrollRun> => updateMonthlyPayrollReviewStatus(id, status)
   )
 
   ipcMain.handle(

@@ -12,7 +12,8 @@ import {
   confirmPushTargets,
   enqueueIntegratedPush,
   historyPushLabel,
-  pushTargetsForRow,
+  planPushAll,
+  pushTargetText,
   warnSalaryStageOnlyIfNoInsurance
 } from '../integration/integratedPushController'
 import {
@@ -163,12 +164,42 @@ async function pushSalary(targets: MonthlyPayrollPushTarget[]): Promise<void> {
   }
 }
 
-function pushAllSalary(): void {
+async function pushAllSalary(): Promise<void> {
   const row = currentSalaryTask.value
-  if (!row) return
+  if (!row) {
+    ElMessage.warning('请先选择工资任务')
+    return
+  }
+  if (busy.value) {
+    ElMessage.warning('正在推送中，请等待当前推送完成后再试')
+    return
+  }
+  const label = historyPushLabel(row)
   // 无社保 = 工资阶段结果：允许送审工资，但界面/日志明确提示不能月结。
-  warnSalaryStageOnlyIfNoInsurance(row, historyPushLabel(row))
-  void pushSalary(pushTargetsForRow(row))
+  warnSalaryStageOnlyIfNoInsurance(row, label)
+  // 全部推送 = 把这条记录推到完成：已推送成功的目标和已完成的工资送审自动跳过
+  //（分两次报时第二次只补推凭证/保险），重推某一项请用单项推送按钮。
+  const plan = await planPushAll(row, label)
+  if (!plan) return
+  pushingSalary.value = true
+  try {
+    const { steps, stepHints } = await assemblePushSteps(row, plan.pending, label)
+    for (const target of plan.skipped) stepHints.push(`${pushTargetText(target)}已推送-跳过`)
+    if (!steps.length) stepHints.push('只送审工资')
+    enqueueIntegratedPush(steps, stepHints, '全部推送', {
+      mode: 'full-auto',
+      label,
+      runId: row.id,
+      month: row.month,
+      skipSendReview: plan.skipSendReview
+    })
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    setTimeout(() => {
+      pushingSalary.value = false
+    }, 800)
+  }
 }
 
 async function exportSalaryBack(): Promise<void> {

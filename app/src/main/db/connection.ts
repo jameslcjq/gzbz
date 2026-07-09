@@ -723,6 +723,8 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
     { name: 'insurance_pushed_at', definition: 'TEXT' },
     { name: 'voucher_pushed_at', definition: 'TEXT' },
     { name: 'salary_pushed_at', definition: 'TEXT' },
+    { name: 'salary_review_status', definition: 'TEXT NOT NULL DEFAULT \'not-reviewed\'' },
+    { name: 'salary_reviewed_at', definition: 'TEXT' },
     { name: 'exchange_package_id', definition: 'TEXT' },
     { name: 'exchange_package_status', definition: 'TEXT' },
     { name: 'exchange_receipt_id', definition: 'TEXT' },

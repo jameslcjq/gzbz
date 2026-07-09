@@ -2147,6 +2147,20 @@ async function runAutomationSendReviewStep(
   }
 
   logPush(runId, 'ok', '自动送审', result.message || '自动送审完成')
+  if (automation.runId) {
+    // 送审完成落库：分两次报（先工资后社保）时，第二次“全部推送”据此跳过重复送审。
+    try {
+      await window.salaryApi.updateMonthlyPayrollReviewStatus(automation.runId, 'success')
+      logPush(runId, 'info', '状态回写', `工资送审 → success（记录 ${automation.runId}）`)
+    } catch (error) {
+      logPush(
+        runId,
+        'warn',
+        '状态回写',
+        `工资送审状态回写失败：${error instanceof Error ? error.message : String(error)}`
+      )
+    }
+  }
   ElMessage.success('自动送审完成')
 }
 
@@ -2156,6 +2170,17 @@ async function runFullAutomationAfterPush(
   automation: PushQueueAutomation,
   sourceSteps: PushStep[]
 ): Promise<void> {
+  // 分两次报（先工资后社保）：工资送审此前已完成时跳过送审步骤，避免重复送审或
+  // 因"[001]工资没有待送审数据"误报流水线失败。
+  const sendReviewOrSkip = async (): Promise<void> => {
+    if (automation.skipSendReview) {
+      pushCurrentLabel.value = '自动送审'
+      logPush(runId, 'ok', '自动送审', '工资送审此前已完成（记录已标记送审成功），本次跳过自动送审')
+      ElMessage.info('工资已送审过，本次跳过自动送审')
+      return
+    }
+    await runAutomationSendReviewStep(wv, runId, automation)
+  }
   if (SKIP_AUTO_ENTRY_AFTER_PUSH) {
     const pushedText = sourceSteps.length > 0 ? '推送已全部成功' : '无推送文件'
     logPush(runId, 'info', '流水线', `${automation.label}：${pushedText}，自动录入已临时跳过，继续只送审工资`)
@@ -2167,7 +2192,7 @@ async function runFullAutomationAfterPush(
     await new Promise((r) => window.setTimeout(r, 1200))
      */
 
-    await runAutomationSendReviewStep(wv, runId, automation)
+    await sendReviewOrSkip()
     pushCompletedSteps.value += 1
     return
   }
@@ -2186,7 +2211,7 @@ async function runFullAutomationAfterPush(
   await new Promise((r) => window.setTimeout(r, 1200))
    */
 
-  await runAutomationSendReviewStep(wv, runId, automation)
+  await sendReviewOrSkip()
   pushCompletedSteps.value += 1
 }
 
@@ -2376,9 +2401,17 @@ async function processPushQueue(): Promise<void> {
           '完成',
           isReviewOnly
             ? '全自动流水线完成：无推送文件，工资自动送审成功（自动录入已临时跳过）'
+            : automation?.skipSendReview
+            ? '全自动流水线完成：推送成功（工资已送审过，跳过自动送审；自动录入已临时跳过）'
             : '全自动流水线完成：推送、自动送审成功（自动录入已临时跳过）'
         )
-        ElMessage.success(isReviewOnly ? '工资自动送审完成（无推送文件）' : '推送和自动送审完成，已跳过自动录入')
+        ElMessage.success(
+          isReviewOnly
+            ? '工资自动送审完成（无推送文件）'
+            : automation?.skipSendReview
+            ? '推送完成，工资已送审过（跳过自动送审）'
+            : '推送和自动送审完成，已跳过自动录入'
+        )
         return
       }
       logPush(runId, 'ok', '完成', '全自动流水线完成：推送、自动录入、自动送审全部成功')
