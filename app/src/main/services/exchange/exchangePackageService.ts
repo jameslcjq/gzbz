@@ -13,7 +13,12 @@ import {
   getPeriodOutputPath,
   importFolder
 } from '../../config/paths'
-import { getImportWatcherStatus, startExcelImportWatcher } from '../excelImportWatcher'
+import {
+  getImportWatcherStatus,
+  startExcelImportWatcher,
+  waitForImportWatcherFileResult,
+  type ImportWatcherFileResult
+} from '../excelImportWatcher'
 import { listMonthlyPayrollRuns } from '../monthly-payroll/monthlyPayrollRuns'
 import { persistMonthlyPayrollRun, type MonthlyPayrollRunInput } from '../monthly-payroll/monthlyPayrollRuns'
 import { computeSalaryQuotaMatchLocalSummary } from '../monthly-payroll/quotaMatchLocalSummary'
@@ -21,6 +26,10 @@ import { readUnitSettings } from '../unitSettings'
 import { copyExchangeFileToPreferredMedia } from './exchangeMedia'
 import { getExchangeStatus } from './exchangeStatus'
 import { previewExchangePackage, previewExchangeReceipt } from './exchangePackagePreview'
+import {
+  salaryExportBackFormat as SALARY_EXPORT_BACK_FORMAT,
+  verifySalaryExportBackPackage
+} from './salaryExportBackValidation'
 import type {
   ExchangePackageBuildResult,
   ExchangePackageFileSummary,
@@ -32,6 +41,7 @@ import type {
   MonthlyPayrollRun,
   SalaryExportBackBuildResult,
   SalaryExportBackFileInput,
+  SalaryExportBackImportFileResult,
   SalaryExportBackImportResult
 } from '../../../shared/types'
 
@@ -62,7 +72,6 @@ type PackagePayload = {
 const PACKAGE_FORMAT = 'laojiu.payroll.exchange-package'
 const BUSINESS_TYPE = 'monthly-payroll'
 const RECEIPT_BUSINESS_TYPE = 'monthly-payroll-receipt'
-const SALARY_EXPORT_BACK_FORMAT = 'laojiu.payroll.salary-export-back'
 const SALARY_EXPORT_BACK_BUSINESS_TYPE = 'salary-export-back'
 
 /**
@@ -321,18 +330,16 @@ export async function buildMonthlyPayrollExchangePackage(runId: number): Promise
 export async function importSalaryExportBackPackage(filePath: string): Promise<SalaryExportBackImportResult> {
   const warnings: string[] = []
   const buffer = await readFile(filePath)
-  const zip = await JSZip.loadAsync(buffer)
-  const manifestFile = zip.file('manifest.json')
-  if (!manifestFile) throw new Error('工资表回传包缺少 manifest.json')
-  const manifest = JSON.parse(await manifestFile.async('string')) as {
-    format?: string
-    backId?: string
-    unit?: { unitImportCode?: string; unitFullName?: string }
-    period?: { year?: number; month?: number }
+  let zip: JSZip
+  try {
+    zip = await JSZip.loadAsync(buffer)
+  } catch (error) {
+    throw new Error(`工资表回传包不是有效 ZIP：${error instanceof Error ? error.message : String(error)}`)
   }
-  if (manifest?.format !== SALARY_EXPORT_BACK_FORMAT) {
-    throw new Error('该文件不是工资表回传包')
-  }
+  // 在投递到监控目录前校验 ZIP 路径白名单、文件数、声明大小与 SHA-256；
+  // 校验失败的包绝不能产生任何待导入文件或“已导入”状态。
+  const verified = await verifySalaryExportBackPackage(zip)
+  const manifest = verified.manifest
   const backId = manifest.backId
   const packageSha256 = sha256(buffer)
 
@@ -344,18 +351,38 @@ export async function importSalaryExportBackPackage(filePath: string): Promise<S
     throw new Error(`回传包单位编码不一致：本机 ${settings.unitImportCode}，包内 ${manifest.unit?.unitImportCode}`)
   }
 
-  const year = Number(manifest.period?.year || 0)
-  const month = Number(manifest.period?.month || 0)
+  const year = manifest.period.year
+  const month = manifest.period.month
 
-  // 去重：同一回传包已在本机导入过则跳过
-  if (backId) {
-    const existing = await get<{ id: number }>(
-      await getDatabase(),
-      'SELECT id FROM exchange_packages WHERE package_id = ? AND status = ? LIMIT 1',
-      [backId, 'salary-back-imported']
-    )
-    if (existing) {
-      return { ok: true, backId, importedFiles: 0, skipped: true, message: `工资表回传包已导入过：${backId}`, warnings }
+  // 只有全部工资表均确认入库后才去重；partial/failed 必须允许同一回传包再次投递。
+  const existing = await get<{ status: string; updated_at: string | null }>(
+    await getDatabase(),
+    'SELECT status, updated_at FROM exchange_packages WHERE package_id = ? LIMIT 1',
+    [backId]
+  )
+  if (existing?.status === 'salary-back-completed') {
+    return {
+      ok: true,
+      backId,
+      importedFiles: 0,
+      skipped: true,
+      state: 'completed',
+      message: `工资表回传包已全部入库：${backId}`,
+      warnings
+    }
+  }
+  if (
+    (existing?.status === 'salary-back-received' || existing?.status === 'salary-back-pending') &&
+    isRecentSalaryBackPending(existing.updated_at)
+  ) {
+    return {
+      ok: false,
+      backId,
+      importedFiles: 0,
+      skipped: true,
+      state: 'pending',
+      message: `工资表回传包正在等待入库确认：${backId}`,
+      warnings
     }
   }
 
@@ -366,11 +393,22 @@ export async function importSalaryExportBackPackage(filePath: string): Promise<S
       (runInfo) => runInfo.year === year && runInfo.month === month && runInfo.archivedAt && !runInfo.isOutdated
     )
     if (archived) {
+      await recordSalaryExportBackStatus({
+        backId,
+        packageSha256,
+        manifest,
+        filePath,
+        year,
+        month,
+        status: 'salary-back-failed',
+        errorMessage: `${year}年${month}月已月结，禁止覆盖`
+      })
       return {
         ok: false,
         backId,
         importedFiles: 0,
         skipped: true,
+        state: 'failed',
         message: `${year}年${month}月已月结，按覆盖规则禁止用回传工资表覆盖，已跳过（如需更正请先反月结）`,
         warnings
       }
@@ -384,43 +422,228 @@ export async function importSalaryExportBackPackage(filePath: string): Promise<S
   const folder = watcherStatus.folderPath || importFolder
   mkdirSync(folder, { recursive: true })
 
-  const ts = new Date().toISOString().replace(/[-:]/g, '').replace(/[T.]/g, '_').slice(0, 17)
-  let importedFiles = 0
-  for (const entry of Object.values(zip.files)) {
-    if (entry.dir) continue
-    if (!entry.name.startsWith('files/salary-export/')) continue
-    const bytes = await entry.async('nodebuffer')
-    const target = join(folder, `工资表回传_${ts}_${sanitizePathSegment(basename(entry.name))}`)
-    await writeFile(target, bytes)
-    importedFiles++
-  }
-  if (importedFiles === 0) {
-    warnings.push('回传包内未找到工资表文件')
-  }
+  await recordSalaryExportBackStatus({
+    backId,
+    packageSha256,
+    manifest,
+    filePath,
+    year,
+    month,
+    status: 'salary-back-received'
+  })
 
-  if (backId) {
-    await recordExchangePackage({
-      packageId: backId,
+  const receiveKey = `${sanitizePathSegment(backId).slice(-48)}_${Date.now()}`
+  const targetFiles: string[] = []
+  try {
+    for (const [index, entry] of verified.files.entries()) {
+      const extension = extname(entry.zipPath)
+      const sourceBase = sanitizePathSegment(entry.originalName || basename(entry.zipPath))
+      const stem = sourceBase.slice(0, Math.max(0, sourceBase.length - extension.length)) || 'salary-export'
+      const target = join(
+        folder,
+        `工资表回传_${receiveKey}_${String(index + 1).padStart(2, '0')}_${stem}${extension}`
+      )
+      await writeFile(target, entry.bytes)
+      targetFiles.push(target)
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    await recordSalaryExportBackStatus({
+      backId,
       packageSha256,
-      unitCode: manifest.unit?.unitImportCode ?? '',
-      unitName: manifest.unit?.unitFullName ?? '',
+      manifest,
+      filePath,
       year,
       month,
-      businessType: SALARY_EXPORT_BACK_BUSINESS_TYPE,
-      status: 'salary-back-imported',
-      sourcePath: filePath,
-      localPath: filePath,
-      manifest
+      status: 'salary-back-failed',
+      errorMessage: `写入导入监控目录失败：${message}`
     })
+    throw new Error(`工资表回传包投递失败：${message}`)
   }
 
-  return {
-    ok: true,
+  await recordSalaryExportBackStatus({
     backId,
-    importedFiles,
+    packageSha256,
+    manifest,
+    filePath,
+    year,
+    month,
+    status: 'salary-back-pending'
+  })
+
+  const watcherResults = await Promise.all(
+    targetFiles.map((target) => waitForImportWatcherFileResult(target))
+  )
+  const fileResults = watcherResults.map(mapSalaryBackWatcherResult)
+  const completed = fileResults.filter((item) => item.state === 'completed')
+  const failed = fileResults.filter((item) => item.state === 'failed')
+  const pending = fileResults.filter((item) => item.state === 'pending')
+
+  // 超时不是导入失败：保持 pending，避免监控器稍后成功时被错误地记成 failed。
+  // 仅在每个文件都有明确结果后，才把包状态收口为 completed / partial / failed。
+  if (pending.length > 0) {
+    const message = `已接收 ${targetFiles.length} 个工资表文件，${pending.length} 个仍等待入库确认`
+    await recordSalaryExportBackStatus({
+      backId,
+      packageSha256,
+      manifest,
+      filePath,
+      year,
+      month,
+      status: 'salary-back-pending',
+      errorMessage: message
+    })
+    void continueSalaryBackImportConfirmation({
+      backId,
+      packageSha256,
+      manifest,
+      filePath,
+      year,
+      month,
+      targetFiles
+    })
+    return {
+      ok: false,
+      backId,
+      importedFiles: completed.length,
+      skipped: false,
+      state: 'pending',
+      message,
+      warnings,
+      fileResults
+    }
+  }
+
+  const state = failed.length === 0
+    ? 'completed'
+    : completed.length > 0 ? 'partial' : 'failed'
+  const message = state === 'completed'
+    ? `工资表回传包已全部入库：${completed.length} 个文件`
+    : state === 'partial'
+      ? `工资表回传包部分入库：成功 ${completed.length} 个，失败 ${failed.length} 个；可重试同一回传包`
+      : `工资表回传包入库失败：${failed.length} 个文件均未入库；可重试同一回传包`
+  await recordSalaryExportBackStatus({
+    backId,
+    packageSha256,
+    manifest,
+    filePath,
+    year,
+    month,
+    status: `salary-back-${state}`,
+    errorMessage: state === 'completed' ? undefined : fileResults.map((item) => `${item.fileName}：${item.message}`).join('\n')
+  })
+
+  return {
+    ok: state === 'completed',
+    backId,
+    importedFiles: completed.length,
     skipped: false,
-    message: `已接收 ${importedFiles} 个工资表文件，正在按单位入库（在职/退休/其他）`,
-    warnings
+    state,
+    message,
+    warnings,
+    fileResults
+  }
+}
+
+function mapSalaryBackWatcherResult(result: ImportWatcherFileResult): SalaryExportBackImportFileResult {
+  if (result.status === 'imported') {
+    return {
+      fileName: result.fileName,
+      state: 'completed',
+      importedRows: result.importedRows,
+      message: result.message,
+      worksheetName: result.worksheetName,
+      batchId: result.batchId
+    }
+  }
+  if (result.status === 'failed') {
+    return {
+      fileName: result.fileName,
+      state: 'failed',
+      importedRows: result.importedRows,
+      message: result.message,
+      worksheetName: result.worksheetName,
+      batchId: result.batchId
+    }
+  }
+  return {
+    fileName: result.fileName,
+    state: 'pending',
+    importedRows: 0,
+    message: result.message
+  }
+}
+
+async function recordSalaryExportBackStatus(input: {
+  backId: string
+  packageSha256: string
+  manifest: unknown
+  filePath: string
+  year: number
+  month: number
+  status: string
+  errorMessage?: string
+}): Promise<void> {
+  const manifest = input.manifest as {
+    unit?: { unitImportCode?: string; unitFullName?: string }
+  }
+  await recordExchangePackage({
+    packageId: input.backId,
+    packageSha256: input.packageSha256,
+    unitCode: manifest.unit?.unitImportCode ?? '',
+    unitName: manifest.unit?.unitFullName ?? '',
+    year: input.year,
+    month: input.month,
+    businessType: SALARY_EXPORT_BACK_BUSINESS_TYPE,
+    status: input.status,
+    sourcePath: input.filePath,
+    localPath: input.filePath,
+    manifest: input.manifest,
+    errorMessage: input.errorMessage
+  })
+}
+
+function isRecentSalaryBackPending(updatedAt: string | null): boolean {
+  if (!updatedAt) return false
+  const timestamp = Date.parse(updatedAt)
+  return Number.isFinite(timestamp) && Date.now() - timestamp < 10 * 60 * 1000
+}
+
+async function continueSalaryBackImportConfirmation(input: {
+  backId: string
+  packageSha256: string
+  manifest: unknown
+  filePath: string
+  year: number
+  month: number
+  targetFiles: string[]
+}): Promise<void> {
+  try {
+    const results = await Promise.all(
+      input.targetFiles.map((filePath) => waitForImportWatcherFileResult(filePath, 10 * 60 * 1000))
+    )
+    const fileResults = results.map(mapSalaryBackWatcherResult)
+    if (fileResults.some((item) => item.state === 'pending')) return
+
+    const completed = fileResults.filter((item) => item.state === 'completed')
+    const failed = fileResults.filter((item) => item.state === 'failed')
+    const state = failed.length === 0
+      ? 'completed'
+      : completed.length > 0 ? 'partial' : 'failed'
+    await recordSalaryExportBackStatus({
+      backId: input.backId,
+      packageSha256: input.packageSha256,
+      manifest: input.manifest,
+      filePath: input.filePath,
+      year: input.year,
+      month: input.month,
+      status: `salary-back-${state}`,
+      errorMessage: state === 'completed'
+        ? undefined
+        : fileResults.map((item) => `${item.fileName}：${item.message}`).join('\n')
+    })
+  } catch (error) {
+    console.warn('[salary-export-back] 等待监控入库确认失败：', error)
   }
 }
 
@@ -1075,6 +1298,7 @@ export async function recordExchangePackage(input: {
   localPath: string
   manifest: unknown
   importedRunId?: number
+  errorMessage?: string
 }): Promise<void> {
   const database = await getDatabase()
   await run(
@@ -1082,8 +1306,8 @@ export async function recordExchangePackage(input: {
     `
       INSERT INTO exchange_packages (
         package_id, package_sha256, unit_code, unit_name, year, month, business_type,
-        status, source_path, local_path, manifest_json, imported_run_id, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        status, source_path, local_path, manifest_json, imported_run_id, error_message, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
       ON CONFLICT(package_id) DO UPDATE SET
         package_sha256 = excluded.package_sha256,
         unit_code = excluded.unit_code,
@@ -1096,6 +1320,7 @@ export async function recordExchangePackage(input: {
         local_path = excluded.local_path,
         manifest_json = excluded.manifest_json,
         imported_run_id = excluded.imported_run_id,
+        error_message = excluded.error_message,
         updated_at = CURRENT_TIMESTAMP
     `,
     [
@@ -1110,7 +1335,8 @@ export async function recordExchangePackage(input: {
       input.sourcePath,
       input.localPath,
       stableJson(input.manifest),
-      input.importedRunId ?? null
+      input.importedRunId ?? null,
+      input.errorMessage ?? null
     ]
   )
 }

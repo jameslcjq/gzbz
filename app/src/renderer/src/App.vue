@@ -686,6 +686,8 @@ async function handleSalaryExportBackPackages(next: ExchangeStatus) {
         ElMessage.warning(result.message)
       } else if (result.ok) {
         ElMessage.success(result.message)
+      } else {
+        ElMessage.error(result.message)
       }
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : '导入工资表回传包失败')

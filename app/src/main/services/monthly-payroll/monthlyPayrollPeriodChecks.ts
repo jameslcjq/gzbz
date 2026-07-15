@@ -55,10 +55,9 @@ export function assertCurrentPayrollPeriod(
   return target
 }
 
-// 安全网：一体化数据源生成月度报账时，若三张工资表已被“月结后前滚”的下月数据覆盖，
-// 三表最新期间就会晚于目标报账月。此时直接生成会静默用下月数拼出本月账（读取端不看月份），
-// 因此在这里显式拦住。业务顺序是“先完成本月报账 → 再做一体化月结”，正常情况下三表最新期间 == 目标月。
-// 表中可能残留已离岗人员的历史行（期间 ≤ 目标月），不误伤；只拦“最新期间 > 目标月”。
+// 安全网：三张工资数据表是当前业务期的中转工作区。月结会把本期行前滚到下月；
+// 若此时仍尝试生成上月报账，读取端不按期间筛行，可能会静默拿下月数拼上月账，故必须拦住。
+// 历史结果应从月结归档读取，不从中转表回算。
 export async function assertIntegratedTablesMatchPeriod(
   targetDate: { year: number; month: number }
 ): Promise<void> {
@@ -67,7 +66,7 @@ export async function assertIntegratedTablesMatchPeriod(
   if (comparePayrollPeriod(maxPeriod, targetDate) > 0) {
     throw new Error(
       `三张工资表当前为${maxPeriod.year}年${maxPeriod.month}月数据，无法生成${targetDate.year}年${targetDate.month}月报账。` +
-        `请先完成本月报账再做一体化月结，或在历史报表中查看归档。`
+        `该月数据已前滚，请在历史报表中查看归档；如确需更正，请先反月结。`
     )
   }
 }

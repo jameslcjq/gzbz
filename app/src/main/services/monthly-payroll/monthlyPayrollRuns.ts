@@ -18,6 +18,7 @@ import type {
   MonthlyPayrollReportSheet,
   MonthlyPayrollRun,
   MonthlyPayrollVoucherPageCounts,
+  MonthlyPayrollWorksheetPeriodAdvance,
   MonthlyPayrollWorkflowInput,
   SalaryQuotaMatchLocalSummary
 } from '../../../shared/types'
@@ -34,6 +35,7 @@ import {
   isSocialAppendToPreviousRun,
   normalizeMonthlyPayrollDataSourceMode
 } from './payrollRunFingerprint'
+import { nextPayrollPeriod, toPayrollPeriod } from './payrollPeriod'
 
 // 纯逻辑抽到 payrollRunFingerprint.ts（可单测），这里转出口保持既有引用不变。
 export { fingerprintReportSheets, fingerprintSalaryScopeSheets, normalizeMonthlyPayrollDataSourceMode }
@@ -502,7 +504,17 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
   }
 
   const archivedAt = new Date().toISOString()
+  // 三张工资数据表是当前业务期的中转工作区：月结完成后，清理本月调整项并把
+  // 正在处理的记录前滚到下一自然月，为下月生成一体化导入数据做初始化。
+  // 这里不区分本次报账取数模式，避免工资表模式月结后留下旧期间的中转数据。
+  await clearMonthCloseAdjustmentFields(database, operationBatchId)
+  const periodAdvance = await advanceMonthCloseWorksheetPeriods(database, operationBatchId, {
+    year: finalRun.year,
+    month: finalRun.month
+  })
+
   const manifestPath = uniqueArchivePath(archiveDir, `工资报账月结_清单_${archiveDate}.json`)
+  const manifestFiles = [...archivedFiles, manifestPath]
   await writeFile(
     manifestPath,
     JSON.stringify(
@@ -512,7 +524,8 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
         unitFullName: finalRun.unitFullName,
         archivedAt,
         archiveDir,
-        files: archivedFiles,
+        files: manifestFiles,
+        periodAdvance,
         totals: {
           activeCount: finalRun.activeCount,
           survivorCount: finalRun.survivorCount,
@@ -533,8 +546,6 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
     'utf8'
   )
   archivedFiles.push(manifestPath)
-
-  await clearMonthCloseAdjustmentFields(database, operationBatchId)
 
   await run(
     database,
@@ -579,7 +590,8 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
   return {
     run: mapRunRow(updatedRows[0]),
     archiveDir,
-    files: archivedFiles
+    files: archivedFiles,
+    periodAdvance
   }
 }
 
@@ -614,6 +626,9 @@ export async function cancelMonthlyPayrollMonthClose(id: number): Promise<Monthl
   })
   await restoreMonthlyPayrollSourceFiles(monthRunList)
   await cleanupMonthlyPayrollGeneratedFiles(database, operationBatchId, monthRunList)
+  // 先恢复月结时前滚过且未被后续导入修改的期间；随后恢复补发/补扣并重算，避免
+  // 重算刷新 md_updated_at 后把所有期间恢复都误判成冲突。
+  await restoreMonthCloseWorksheetPeriods(database, operationBatchId, targetRun.year, targetRun.month)
   await restoreMonthCloseAdjustmentFields(database, operationBatchId, targetRun.year, targetRun.month)
 
   await run(
@@ -1252,6 +1267,183 @@ async function cleanupMonthlyPayrollGeneratedFiles(
   }
 }
 
+async function advanceMonthCloseWorksheetPeriods(
+  database: Awaited<ReturnType<typeof getDatabase>>,
+  batchId: number,
+  from: { year: number; month: number }
+): Promise<MonthlyPayrollWorksheetPeriodAdvance> {
+  const to = nextPayrollPeriod(from)
+  const worksheetRows: MonthlyPayrollWorksheetPeriodAdvance['worksheetRows'] = []
+  const updatedAt = new Date().toISOString()
+
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    for (const worksheetName of monthCloseAdjustmentWorksheetNames) {
+      const target = resolveMonthClosePeriodTarget(worksheetName)
+      if (!target) {
+        worksheetRows.push({ worksheetName, rowCount: 0 })
+        continue
+      }
+
+      const rows = await all<Record<string, unknown>>(database, `SELECT * FROM ${target.tableName}`)
+      const rowsToAdvance = rows.filter((row) => {
+        const period = toPayrollPeriod(row[target.yearColumn], row[target.monthColumn])
+        return period?.year === from.year && period.month === from.month
+      })
+
+      if (rowsToAdvance.length > 0) {
+        await logRecordSnapshots(database, {
+          batchId,
+          tableName: worksheetName,
+          worksheetName,
+          action: 'period-advance',
+          rows: rowsToAdvance,
+          afterValues: {
+            [target.yearColumn]: to.year,
+            [target.monthColumn]: to.month,
+            md_updated_at: updatedAt
+          }
+        })
+        for (const row of rowsToAdvance) {
+          const rowId = Number(row.id)
+          if (!Number.isFinite(rowId)) continue
+          await run(
+            database,
+            `UPDATE ${target.tableName}
+                SET ${quoteIdentifier(target.yearColumn)} = ?,
+                    ${quoteIdentifier(target.monthColumn)} = ?,
+                    "md_updated_at" = ?
+              WHERE "id" = ?`,
+            [to.year, to.month, updatedAt, rowId]
+          )
+        }
+      }
+      worksheetRows.push({ worksheetName, rowCount: rowsToAdvance.length })
+    }
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
+
+  return { from, to, worksheetRows }
+}
+
+async function restoreMonthCloseWorksheetPeriods(
+  database: Awaited<ReturnType<typeof getDatabase>>,
+  batchId: number,
+  year: number,
+  month: number
+): Promise<void> {
+  const archiveBatch = await latestArchiveOperationBatch(database, year, month)
+  if (!archiveBatch) return
+
+  const logs = await all<{
+    worksheetName: string | null
+    recordId: number | null
+    beforeValues: string | null
+    afterValues: string | null
+  }>(
+    database,
+    `SELECT l.worksheet_name AS worksheetName,
+            l.record_id AS recordId,
+            l.before_values AS beforeValues,
+            l.after_values AS afterValues
+       FROM record_change_logs l
+      WHERE l.batch_id = ? AND l.action = 'period-advance'
+      ORDER BY l.table_name ASC, l.id ASC`,
+    [archiveBatch.id]
+  )
+  if (logs.length === 0) return
+
+  let restoredRows = 0
+  let skippedRows = 0
+  const restoredAt = new Date().toISOString()
+
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    for (const worksheetName of monthCloseAdjustmentWorksheetNames) {
+      const target = resolveMonthClosePeriodTarget(worksheetName)
+      if (!target) continue
+      const worksheetLogs = logs.filter((log) => log.worksheetName === worksheetName)
+
+      for (const log of worksheetLogs) {
+        const beforeValues = parseJsonObject(log.beforeValues)
+        const afterValues = parseJsonObject(log.afterValues)
+        const rowId = Number(beforeValues.id ?? log.recordId)
+        const beforePeriod = toPayrollPeriod(
+          beforeValues[target.yearColumn],
+          beforeValues[target.monthColumn]
+        )
+        const expectedPeriod = toPayrollPeriod(
+          afterValues[target.yearColumn],
+          afterValues[target.monthColumn]
+        )
+        if (!Number.isFinite(rowId) || !beforePeriod || !expectedPeriod) {
+          skippedRows += 1
+          continue
+        }
+
+        const currentRows = await all<Record<string, unknown>>(
+          database,
+          `SELECT * FROM ${target.tableName} WHERE "id" = ? LIMIT 1`,
+          [rowId]
+        )
+        const current = currentRows[0]
+        const currentPeriod = current
+          ? toPayrollPeriod(current[target.yearColumn], current[target.monthColumn])
+          : undefined
+        const expectedUpdatedAt = String(afterValues.md_updated_at ?? '')
+        const unchangedSinceAdvance = Boolean(
+          current &&
+          currentPeriod?.year === expectedPeriod.year &&
+          currentPeriod.month === expectedPeriod.month &&
+          (!expectedUpdatedAt || String(current.md_updated_at ?? '') === expectedUpdatedAt)
+        )
+        if (!unchangedSinceAdvance) {
+          skippedRows += 1
+          continue
+        }
+
+        await logRecordSnapshots(database, {
+          batchId,
+          tableName: worksheetName,
+          worksheetName,
+          action: 'period-restore',
+          rows: [current],
+          afterValues: {
+            [target.yearColumn]: beforeValues[target.yearColumn],
+            [target.monthColumn]: beforeValues[target.monthColumn],
+            md_updated_at: restoredAt
+          }
+        })
+        await run(
+          database,
+          `UPDATE ${target.tableName}
+              SET ${quoteIdentifier(target.yearColumn)} = ?,
+                  ${quoteIdentifier(target.monthColumn)} = ?,
+                  "md_updated_at" = ?
+            WHERE "id" = ?`,
+          [beforeValues[target.yearColumn], beforeValues[target.monthColumn], restoredAt, rowId]
+        )
+        restoredRows += 1
+      }
+    }
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
+
+  if (skippedRows > 0) {
+    appendMainLog(
+      'warn',
+      'monthly-payroll.cancel-month-close',
+      `${year}年${month}月反月结：已恢复工资数据期间 ${restoredRows} 行，跳过 ${skippedRows} 行（这些行已被后续导入或编辑）`
+    )
+  }
+}
+
 async function clearMonthCloseAdjustmentFields(
   database: Awaited<ReturnType<typeof getDatabase>>,
   batchId: number
@@ -1411,6 +1603,29 @@ function resolveMonthCloseAdjustmentTarget(
     return {
       tableName: quoteIdentifier(worksheet.name),
       columns
+    }
+  } catch {
+    return null
+  }
+}
+
+function resolveMonthClosePeriodTarget(
+  worksheetName: (typeof monthCloseAdjustmentWorksheetNames)[number]
+): {
+  tableName: string
+  yearColumn: string
+  monthColumn: string
+} | null {
+  try {
+    const worksheet = getWorksheetByName(worksheetName)
+    const localColumns = getWorksheetLocalColumns(worksheet)
+    const yearColumn = localColumns.find((column) => column.field.name === '业务年度')?.columnName
+    const monthColumn = localColumns.find((column) => column.field.name === '月份')?.columnName
+    if (!yearColumn || !monthColumn) return null
+    return {
+      tableName: quoteIdentifier(worksheet.name),
+      yearColumn,
+      monthColumn
     }
   } catch {
     return null

@@ -9,9 +9,14 @@ export function comparePayrollPeriod(left: PayrollPeriod, right: PayrollPeriod):
 }
 
 export function nextNaturalMonth(now: Date = new Date()): PayrollPeriod {
-  const year = now.getFullYear()
-  const month = now.getMonth() + 1
-  return month >= 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 }
+  return nextPayrollPeriod({ year: now.getFullYear(), month: now.getMonth() + 1 })
+}
+
+/** 由明确业务期间前滚一个自然月；不依赖电脑当前日期。 */
+export function nextPayrollPeriod(period: PayrollPeriod): PayrollPeriod {
+  return period.month >= 12
+    ? { year: period.year + 1, month: 1 }
+    : { year: period.year, month: period.month + 1 }
 }
 
 export function formatPayrollPeriod(period: PayrollPeriod): string {
@@ -42,7 +47,7 @@ export type IntegratedAutoImportDecision =
 // - 文件必须能识别出单一业务期间（no-period / multi-period 拒绝）；
 // - 不得晚于允许的最新期间（future 拒绝，挡异常未来数据）；
 // - 不得早于目标表已有的最新期间（stale 拒绝，挡旧文件回灌）。
-// 上界通常传“下一个自然月”，为“先报账后月结”导致的账期前滚留口子。
+// 上界通常传“下一个自然月”，为月结后中转数据前滚、再导入下月初始化文件留口子。
 export function decideIntegratedAutoImport(
   filePeriods: PayrollPeriod[],
   tableMax: PayrollPeriod | undefined,

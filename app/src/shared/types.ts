@@ -448,6 +448,17 @@ export type SalaryExportBackBuildResult = {
 }
 
 // 外网收件端：导入工资表回传包的结果。详见 docs/runner-executor-redesign-2026-06.md §4.3。
+export type SalaryExportBackImportState = 'received' | 'pending' | 'completed' | 'partial' | 'failed'
+
+export type SalaryExportBackImportFileResult = {
+  fileName: string
+  state: 'completed' | 'failed' | 'pending'
+  importedRows: number
+  message: string
+  worksheetName?: string
+  batchId?: number
+}
+
 export type SalaryExportBackImportResult = {
   ok: boolean
   backId?: string
@@ -455,6 +466,8 @@ export type SalaryExportBackImportResult = {
   skipped: boolean
   message: string
   warnings: string[]
+  state?: SalaryExportBackImportState
+  fileResults?: SalaryExportBackImportFileResult[]
 }
 
 export type AutomationRectSummary = {
@@ -926,6 +939,17 @@ export type MonthlyPayrollArchiveResult = {
   run: MonthlyPayrollRun
   archiveDir: string
   files: string[]
+  /** 本次月结后，作为中转工作区的三张工资数据表前滚结果。 */
+  periodAdvance?: MonthlyPayrollWorksheetPeriodAdvance
+}
+
+export type MonthlyPayrollWorksheetPeriodAdvance = {
+  from: { year: number; month: number }
+  to: { year: number; month: number }
+  worksheetRows: Array<{
+    worksheetName: '在职工资' | '退休工资' | '其他工资'
+    rowCount: number
+  }>
 }
 
 export type MonthlyPayrollReportResult = {

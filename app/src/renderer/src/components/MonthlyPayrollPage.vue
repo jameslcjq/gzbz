@@ -1137,7 +1137,7 @@ async function archiveHistoryRun(row: MonthlyPayrollRun | null): Promise<void> {
 async function cancelHistoryMonthClose(row: MonthlyPayrollRun): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `反月结 ${row.year}年${row.month}月 后，该月所有历史记录都会解除月结锁定，工资、社保、个税源文件会放回监控文件夹，可以重新预处理和生成报表。`,
+      `反月结 ${row.year}年${row.month}月 后，该月所有历史记录都会解除月结锁定，工资、社保、个税源文件会放回监控文件夹；月结时前滚且未被后续导入修改的工资数据期间会一并恢复，可以重新预处理和生成报表。`,
       '反月结',
       {
         type: 'warning',

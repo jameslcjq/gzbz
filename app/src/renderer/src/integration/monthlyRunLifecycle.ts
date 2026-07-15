@@ -6,7 +6,7 @@
 // 均为本地 DB + 文件操作，与一体化 webview 登录状态无关。
 
 import { ElMessage, ElMessageBox } from 'element-plus'
-import type { MonthlyPayrollRun } from '@shared/types'
+import type { MonthlyPayrollRun, MonthlyPayrollWorksheetPeriodAdvance } from '@shared/types'
 
 export function canArchiveRun(row: MonthlyPayrollRun): boolean {
   return Boolean(!row.archivedAt && row.sourceSocialPath && row.insuranceImportPath)
@@ -20,7 +20,7 @@ export async function archiveRunInteractive(row: MonthlyPayrollRun): Promise<Mon
   }
   try {
     await ElMessageBox.confirm(
-      `${row.year}年${row.month}月结后，本月不能再次进行工资报账或重新生成报表；系统只归档最后有效的工资、社保、个税源文件和最终导出的保险导入、凭证、补发工资等文件。月结完成后会清零在职工资、退休工资、其他工资中的补发工资、补扣工资，用于下月业务初始化。`,
+      `${row.year}年${row.month}月结后，本月不能再次进行工资报账或重新生成报表；系统只归档最后有效的工资、社保、个税源文件和最终导出的保险导入、凭证、补发工资等文件。月结完成后会清零在职工资、退休工资、其他工资中的补发工资、补扣工资，并把本月工资数据前滚到下月，作为下月中转数据初始化。`,
       '工资月结',
       { type: 'warning', confirmButtonText: '确认月结', cancelButtonText: '取消' }
     )
@@ -29,12 +29,20 @@ export async function archiveRunInteractive(row: MonthlyPayrollRun): Promise<Mon
   }
   try {
     const archived = await window.salaryApi.archiveMonthlyPayrollRun(row.id)
-    ElMessage.success(`已月结 ${archived.files.length} 个文件`)
+    ElMessage.success(`已月结 ${archived.files.length} 个文件${periodAdvanceMessage(archived.periodAdvance)}`)
     return archived.run
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message)
     return null
   }
+}
+
+function periodAdvanceMessage(periodAdvance: MonthlyPayrollWorksheetPeriodAdvance | undefined): string {
+  if (!periodAdvance) return ''
+  const rows = periodAdvance.worksheetRows
+    .map((item) => `${item.worksheetName}${item.rowCount}行`)
+    .join('、')
+  return `；工资数据已前滚至${periodAdvance.to.year}年${periodAdvance.to.month}月（${rows}）`
 }
 
 /** 生成内网执行回执：要求已月结。成功返回 true（并打开回执所在目录）。 */

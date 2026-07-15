@@ -40,7 +40,16 @@ export async function logRecordSnapshots(
     batchId: number
     tableName: string
     worksheetName?: string
-    action: 'delete' | 'clear' | 'wipe' | 'update' | 'archive' | 'cancel-archive' | 'restore'
+    action:
+      | 'delete'
+      | 'clear'
+      | 'wipe'
+      | 'update'
+      | 'archive'
+      | 'cancel-archive'
+      | 'restore'
+      | 'period-advance'
+      | 'period-restore'
     rows: Array<Record<string, unknown>>
     afterValues?: Record<string, unknown> | null
   }

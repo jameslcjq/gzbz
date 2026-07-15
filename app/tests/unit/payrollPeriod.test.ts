@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   comparePayrollPeriod,
   decideIntegratedAutoImport,
+  nextPayrollPeriod,
   nextNaturalMonth,
   toPayrollPeriod,
   type PayrollPeriod
@@ -27,6 +28,15 @@ describe('nextNaturalMonth：账期前滚上界', () => {
   })
   it('12月 → 次年1月', () => {
     expect(nextNaturalMonth(new Date(2026, 11, 20))).toEqual(p(2027, 1))
+  })
+})
+
+describe('nextPayrollPeriod：月结按业务期间前滚', () => {
+  it('不依赖当前日期，普通月份前滚', () => {
+    expect(nextPayrollPeriod(p(2026, 7))).toEqual(p(2026, 8))
+  })
+  it('12月跨年到次年1月', () => {
+    expect(nextPayrollPeriod(p(2026, 12))).toEqual(p(2027, 1))
   })
 })
 

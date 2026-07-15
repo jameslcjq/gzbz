@@ -12,8 +12,8 @@ import {
 } from './payrollPeriod'
 
 // 一体化三张工资表自动入库的期间护栏（DB 侧胶水）。纯决策见 payrollPeriod.decideIntegratedAutoImport。
-// 返回文件的业务期间，供落库后标记本月报账过期。业务顺序保证：先完成本月报账 → 再做一体化月结，
-// 因此月结后账期前滚导出的“下月”文件属正常，上界放到下一个自然月。
+// 返回文件的业务期间，供落库后标记本月报账过期。三张表作为当前业务期中转数据，
+// 月结后会前滚至下月；因此下月一体化导出的初始化文件属正常，上界放到下一个自然月。
 export async function assertIntegratedAutoImportPeriod(
   database: Awaited<ReturnType<typeof getDatabase>>,
   worksheet: WorksheetMeta,
