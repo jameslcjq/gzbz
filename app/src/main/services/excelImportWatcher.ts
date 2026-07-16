@@ -194,10 +194,15 @@ async function importExcelFile(filePath: string): Promise<void> {
     }
     const worksheet = result.worksheet
 
-    // 一体化导出的三张工资表走自动直接落库（不因字段变化卡住，由期间护栏把关）；
+    // 工资数据三表只在首次使用或用户明确执行“从一体化重新初始化”时整体替换。
+    // 监控目录是日常中转入口，不能再悄悄用一体化全量数据覆盖本地中转数据。
+    if (directImportMonthlyPayrollWorksheetNames.has(worksheet.name)) {
+      throw new Error('一体化工资数据不再由导入监视自动回灌；请在“工资数据”中选择“更多操作 → 从一体化重新初始化”')
+    }
+
     // 其他表维持默认，需人工确认更新。
     const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
-      integratedAutoConfirm: directImportMonthlyPayrollWorksheetNames.has(worksheet.name)
+      integratedAutoConfirm: false
     })
     moveProcessedFile(filePath, 'imported')
     pushMemoryLog({

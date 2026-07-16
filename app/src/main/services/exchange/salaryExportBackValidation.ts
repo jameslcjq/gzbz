@@ -12,6 +12,7 @@ const allowedSalaryExtensions = new Set(['.xls', '.xlsx', '.csv'])
 
 type SalaryExportBackManifest = {
   format: typeof salaryExportBackFormat
+  version: number
   backId: string
   unit: { unitImportCode?: string; unitFullName?: string }
   period: { year: number; month: number }
@@ -93,7 +94,7 @@ export async function verifySalaryExportBackPackage(
   }
   if (salaryEntries.length === 0) throw new Error('回传包内没有工资表文件')
 
-  const expectedChecksumPaths = new Set([payloadPath, ...salaryEntries.map((entry) => entry.name)])
+  const expectedChecksumPaths = new Set([manifestPath, payloadPath, ...salaryEntries.map((entry) => entry.name)])
   if (checksums.size !== expectedChecksumPaths.size || [...expectedChecksumPaths].some((path) => !checksums.has(path))) {
     throw new Error('checksums.json 与回传包实际文件不一致')
   }
@@ -138,6 +139,7 @@ function parseManifest(raw: string): SalaryExportBackManifest {
   const period = asRecord(value.period)
   const manifest: SalaryExportBackManifest = {
     format: asString(value.format) as typeof salaryExportBackFormat,
+    version: asInteger(value.version),
     backId: asString(value.backId),
     unit: {
       unitImportCode: optionalString(unit.unitImportCode),
@@ -147,6 +149,7 @@ function parseManifest(raw: string): SalaryExportBackManifest {
     fileCount: asInteger(value.fileCount)
   }
   if (manifest.format !== salaryExportBackFormat) throw new Error('该文件不是工资表回传包')
+  if (manifest.version < 2) throw new Error('回传包版本过旧，manifest.json 未纳入校验清单，请重新生成回传包')
   if (!manifest.backId) throw new Error('回传包缺少 backId，无法安全去重')
   if (!isValidPeriod(manifest.period) || manifest.fileCount <= 0) throw new Error('回传包期间或文件数无效')
   return manifest

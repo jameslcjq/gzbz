@@ -33,15 +33,18 @@ async function buildValidZip(): Promise<JSZip> {
   }
   const payloadBytes = Buffer.from(JSON.stringify(payload, null, 2) + '\n')
   zip.file('payload/salary-export.json', payloadBytes)
-  zip.file('manifest.json', JSON.stringify({
+  const manifestBytes = Buffer.from(JSON.stringify({
     format: salaryExportBackFormat,
+    version: 2,
     backId: '512001-2026-07-salaryexport-test',
     unit: { unitImportCode: '512001', unitFullName: '测试单位' },
     period: { year: 2026, month: 7 },
     fileCount: 1
   }, null, 2) + '\n')
+  zip.file('manifest.json', manifestBytes)
   zip.file('checksums.json', JSON.stringify({
     files: [
+      { path: 'manifest.json', sha256: sha256(manifestBytes), size: manifestBytes.length },
       { path: 'payload/salary-export.json', sha256: sha256(payloadBytes), size: payloadBytes.length },
       { path: dataPath, sha256: sha256(data), size: data.length }
     ]
@@ -67,5 +70,18 @@ describe('verifySalaryExportBackPackage：工资表回传包入口校验', () =>
     const zip = await buildValidZip()
     zip.file('unexpected.txt', Buffer.from('x'))
     await expect(verifySalaryExportBackPackage(zip)).rejects.toThrow('不允许的文件路径')
+  })
+
+  it('拒绝 manifest.json 被篡改', async () => {
+    const zip = await buildValidZip()
+    zip.file('manifest.json', JSON.stringify({
+      format: salaryExportBackFormat,
+      version: 2,
+      backId: '512001-2026-07-salaryexport-test',
+      unit: { unitImportCode: '512001', unitFullName: '被篡改的单位名称' },
+      period: { year: 2026, month: 7 },
+      fileCount: 1
+    }, null, 2) + '\n')
+    await expect(verifySalaryExportBackPackage(zip)).rejects.toThrow('manifest.json')
   })
 })

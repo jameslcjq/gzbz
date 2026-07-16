@@ -9,6 +9,7 @@ import {
   DeleteFilled,
   Download,
   Edit,
+  MoreFilled,
   Plus,
   Refresh,
   Search,
@@ -57,6 +58,7 @@ const emit = defineEmits<{
   (event: 'delete-many', recordIds: number[]): void
   (event: 'retire-active', record: WorksheetRecord): void
   (event: 'clear'): void
+  (event: 'initialize-integrated-salary'): void
   (event: 'export'): void
   (event: 'refresh'): void
   (event: 'page-change', page: number): void
@@ -90,6 +92,9 @@ function onColumnSort(params: { key: string; order: 'asc' | 'desc' | null }) {
 
 const detailEnabled = computed(() => true)
 const isActiveSalaryWorksheet = computed(() => props.worksheet.name === '在职工资')
+const isIntegratedSalaryWorksheet = computed(() =>
+  ['在职工资', '退休工资', '其他工资'].includes(props.worksheet.name)
+)
 
 const selectedRows = ref<WorksheetRecord[]>([])
 const selectedRecord = ref<WorksheetRecord | null>(null)
@@ -660,6 +665,16 @@ function workflowDisabled(workflow: WorkflowDefinition) {
             </el-button>
           </el-tooltip>
         </el-button-group>
+        <el-dropdown v-if="isIntegratedSalaryWorksheet" trigger="click">
+          <el-button :icon="MoreFilled">更多操作</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item @click="emit('initialize-integrated-salary')">
+                从一体化重新初始化
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-button type="primary" :icon="Plus" @click="emit('create')">+ 记录</el-button>
         <el-input
           v-model="localSearch"

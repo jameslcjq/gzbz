@@ -70,6 +70,7 @@ import {
 } from '../integration/integrationModuleNavigationScript'
 import type {
   BudgetImportResult,
+  IntegratedSalaryInitializationResult,
   MonthlyPayrollPushStatus,
   SalaryQuotaMatchLocalSummary,
   UnitSettings
@@ -3062,119 +3063,92 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// 工资导出
+// 工资数据初始化
 // ---------------------------------------------------------------------------
-async function exportSalary(): Promise<void> {
-  const wv = await ensureBusinessWebview(15000)
-  if (!wv) {
-    ElMessage.warning('0101 业务操作页面尚未就绪')
-    return
-  }
-  if (salaryExporting.value) return
-  salaryExporting.value = true
-
-  // 读单位名/编码用于过滤多单位场景；工资类别由脚本运行时自动发现。
-  let filterUnitName = ''
-  let filterUnitCode = ''
-  try {
-    const unit = await window.salaryApi.getUnitSettings()
-    filterUnitName = (unit.unitFullName || '').trim()
-    filterUnitCode = (unit.unitImportCode || '').trim()
-  } catch (error) {
-    salaryExporting.value = false
-    ElMessage.error(`读取单位设置失败：${error instanceof Error ? error.message : String(error)}`)
-    return
-  }
-
-  // v5：不再用 cookie 读 belongOrgId（某些账号 belongOrgId=0 不可信）
-  // 脚本内部走 getAllAgencyHN 自动发现单位，多单位天然支持；同时按 unitFullName 过滤
-  let result: SalaryExportScriptResult | null = null
-  try {
-    result = (await wv.executeJavaScript(
-      buildSalaryExportScript({ filterUnitName, filterUnitCode })
-    )) as SalaryExportScriptResult
-  } catch (error) {
-    salaryExporting.value = false
-    ElMessage.error(error instanceof Error ? error.message : '导出脚本执行失败')
-    return
-  }
-
-  if (!result || !result.ok) {
-    const msg = (result && !result.ok && result.error) || '未知错误'
-    ElMessage.error(`导出失败：${msg}`)
-    salaryExporting.value = false
-    return
-  }
-
-  const fmtCombo = (x: {
-    agency?: string
-    saltype?: string
-    salbatch?: string
-  }): string => `${x.agency || ''} / ${x.saltype || ''} / ${x.salbatch || ''}`
-
-  if (!result.files.length) {
-    const note =
-      result.skipped.length || result.failed.length
-        ? `本次没有可导出的工资数据（尝试了 ${result.skipped.length + result.failed.length} 个组合）`
-        : '没有可导出的组合'
-    ElMessage.warning(note)
-    await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `⊘ ${note}`))
-    salaryExporting.value = false
-    return
-  }
-
-  const savedPaths: string[] = []
-  const savedErrors: string[] = []
-  for (const file of result.files) {
+async function initializeSalaryData(
+  skipConfirmation = false
+): Promise<IntegratedSalaryInitializationResult | null> {
+  if (!skipConfirmation) {
     try {
-      const saveRes = await window.salaryApi.saveSalaryExportXls(file.filename, file.base64)
-      const label = fmtCombo(file)
-      if (saveRes.ok && saveRes.importStatus === 'imported') {
-        savedPaths.push(
-          `${label}：${saveRes.path}（${saveRes.worksheetName || '工资数据'} ${saveRes.importedRows} 行）`
-        )
-      } else if (saveRes.ok) {
-        const stateText = saveRes.importStatus === 'failed' ? '入库失败' : '入库未确认'
-        savedErrors.push(`${label}：${stateText}：${saveRes.message || saveRes.path}`)
-      } else {
-        savedErrors.push(`${label}：${saveRes.reason}`)
-      }
-    } catch (error) {
-      savedErrors.push(
-        `${fmtCombo(file)}：${error instanceof Error ? error.message : String(error)}`
+      await ElMessageBox.confirm(
+        '将从一体化导出工资数据，先自动备份，再整体替换本地“在职工资、退休工资、其他工资”三张中转表。仅用于首次使用或需要重新初始化时。',
+        '从一体化重新初始化工资数据',
+        {
+          confirmButtonText: '导出并重新初始化',
+          cancelButtonText: '取消',
+          type: 'warning'
+        }
       )
+    } catch {
+      return null
     }
   }
 
-  const summaryLines: string[] = []
-  const realFailed = result.failed.length + savedErrors.length
-  summaryLines.push(
-    `✅ 入库 ${savedPaths.length} 个` +
-      (result.skipped.length ? `（已自动跳过 ${result.skipped.length} 个无数据组合）` : '') +
-      (realFailed ? ` / ❗ 失败 ${realFailed}` : '')
-  )
-  if (savedPaths.length) {
-    summaryLines.push('已入库：')
-    savedPaths.forEach((p) => summaryLines.push('  • ' + p))
+  const wv = await ensureBusinessWebview(15000)
+  if (!wv) {
+    ElMessage.warning('0101 业务操作页面尚未就绪')
+    return null
   }
-  // 不再展开跳过细节 —— "没数据自动跳"是预期行为，不打扰
-  if (result.failed.length) {
-    summaryLines.push('失败：')
-    result.failed.forEach((f) => summaryLines.push(`  ✗ ${fmtCombo(f)}：${f.reason}`))
-  }
-  if (savedErrors.length) {
-    summaryLines.push('落盘失败：')
-    savedErrors.forEach((e) => summaryLines.push('  ✗ ' + e))
-  }
-  const summary = summaryLines.join('\n')
+  if (salaryExporting.value) return null
+  salaryExporting.value = true
 
-  if (savedPaths.length) ElMessage.success(`成功入库 ${savedPaths.length} 个组合`)
-  if (savedErrors.length || result.failed.length) ElMessage.error('部分组合失败，详见浮窗')
+  try {
+    const unit = await window.salaryApi.getUnitSettings()
+    const result = (await wv.executeJavaScript(
+      buildSalaryExportScript({
+        filterUnitName: (unit.unitFullName || '').trim(),
+        filterUnitCode: (unit.unitImportCode || '').trim()
+      })
+    )) as SalaryExportScriptResult
 
-  await wv.executeJavaScript(
-    buildSalaryExportFeedbackScript(savedPaths.length > 0 && savedErrors.length === 0, summary)
-  )
-  salaryExporting.value = false
+    if (!result || !result.ok) {
+      const message = (result && !result.ok && result.error) || '未知错误'
+      ElMessage.error(`一体化工资导出失败：${message}`)
+      return null
+    }
+    if (result.failed.length) {
+      const message = `一体化工资导出不完整：${result.failed.length} 个组合失败；为避免覆盖本地数据，未执行重新初始化。`
+      ElMessage.error(message)
+      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `✗ ${message}`)).catch(() => undefined)
+      return null
+    }
+    if (!result.files.length) {
+      const message = result.skipped.length
+        ? `本次没有可导出的工资数据（已跳过 ${result.skipped.length} 个无数据组合）`
+        : '没有可导出的工资数据'
+      ElMessage.warning(message)
+      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `⊘ ${message}`)).catch(() => undefined)
+      return null
+    }
+
+    let initialized: IntegratedSalaryInitializationResult
+    try {
+      initialized = await window.salaryApi.initializeIntegratedSalaryData(
+        result.files.map((file) => ({ filename: file.filename, base64: file.base64 }))
+      )
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      ElMessage.error(`重新初始化失败：${message}`)
+      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `✗ 重新初始化失败：${message}`)).catch(() => undefined)
+      return null
+    }
+
+    const worksheetSummary = initialized.worksheets
+      .filter((item) => item.importedRows > 0)
+      .map((item) => `${item.worksheetName} ${item.importedRows} 行`)
+      .join('；')
+    const message = `已重新初始化工资数据：导入 ${initialized.importedRows} 行，替换旧数据 ${initialized.clearedRows} 行${worksheetSummary ? `（${worksheetSummary}）` : ''}`
+    ElMessage.success(message)
+    await wv.executeJavaScript(
+      buildSalaryExportFeedbackScript(true, `✅ ${message}\n备份：${initialized.backupPath}`)
+    ).catch(() => undefined)
+    return initialized
+  } catch (error) {
+    ElMessage.error(`读取单位或执行工资导出失败：${error instanceof Error ? error.message : String(error)}`)
+    return null
+  } finally {
+    salaryExporting.value = false
+  }
 }
 
 // 经费年报「导出报表」：复用一体化登录态，一键取回 4 张当年源表（3 张财务报表走 reportData 接口 +
@@ -3346,7 +3320,8 @@ async function resolveBudgetProjectCodesFromPortal(
 defineExpose({
   resolveBudgetProjectCodesFromPortal,
   openFundingEducationTab,
-  exportFundingReports
+  exportFundingReports,
+  initializeSalaryData
 })
 
 void nextTick(() => {
@@ -3364,8 +3339,8 @@ void nextTick(() => {
         <el-button
           :icon="Download"
           :loading="salaryExporting"
-          @click="exportSalary"
-          >导出工资</el-button
+          @click="initializeSalaryData()"
+          >初始化工资数据</el-button
         >
         <!-- 半成品·暂时搁置（2026-06）·勿删，详见 docs/runner-executor-redesign-2026-06.md §5.4 -->
         <el-button

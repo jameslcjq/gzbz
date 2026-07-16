@@ -64,6 +64,7 @@ import type {
   ExchangeStatus,
   ImportBatchSummary,
   ImportWatcherStatus,
+  IntegratedSalaryInitializationResult,
   LookupFailureEntry,
   MasterSyncSelectionItem,
   TownshipIdCardFillResult,
@@ -175,6 +176,8 @@ const exchangeStatus = ref<ExchangeStatus | null>(null)
 const exchangeStatusLoading = ref(false)
 const seenExchangePackageKeys = new Set<string>()
 const seenExchangeSyncMessages = new Set<string>()
+const salaryBackRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const salaryBackAutoRetryKeys = new Set<string>()
 let importWatcherInitialized = false
 let importWatcherTimer: ReturnType<typeof setInterval> | undefined
 let exchangeStatusTimer: ReturnType<typeof setInterval> | undefined
@@ -226,6 +229,7 @@ const integratedPortalPageRef = ref<{
   resolveBudgetProjectCodesFromPortal: (unit?: BudgetProjectCodeTargetUnit) => Promise<BudgetProjectCodeResult>
   openFundingEducationTab: () => void
   exportFundingReports: () => Promise<FundingSourceClassifyResult | null>
+  initializeSalaryData: (skipConfirmation?: boolean) => Promise<IntegratedSalaryInitializationResult | null>
 } | null>(null)
 
 const modulePermissionMap: Record<string, PermissionId[]> = {
@@ -679,20 +683,43 @@ async function handleSalaryExportBackPackages(next: ExchangeStatus) {
   )
   const fresh = backPackages.filter((file) => !seenExchangePackageKeys.has(getExchangePackageKey(file)))
   for (const file of fresh) {
-    seenExchangePackageKeys.add(getExchangePackageKey(file))
+    const key = getExchangePackageKey(file)
+    const isAutoRetry = salaryBackAutoRetryKeys.delete(key)
+    seenExchangePackageKeys.add(key)
     try {
       const result = await window.salaryApi.importSalaryExportBackPackage(file.filePath)
-      if (result.skipped) {
+      if (result.skipped && result.state !== 'completed' && !isAutoRetry) {
         ElMessage.warning(result.message)
       } else if (result.ok) {
         ElMessage.success(result.message)
-      } else {
+      } else if (!isAutoRetry) {
         ElMessage.error(result.message)
       }
+      // 完成的包才永久去重。失败/部分成功自动延后重试；pending 则在后端十分钟
+      // 并发窗口结束后再试，避免扫描器每十秒重复投递同一个回传包。
+      if (!result.skipped && (result.state === 'partial' || result.state === 'failed')) {
+        scheduleSalaryBackPackageRetry(key, 30_000)
+      } else if (result.state === 'pending') {
+        scheduleSalaryBackPackageRetry(key, 10 * 60 * 1000)
+      }
     } catch (error) {
-      ElMessage.error(error instanceof Error ? error.message : '导入工资表回传包失败')
+      scheduleSalaryBackPackageRetry(key, 30_000)
+      if (!isAutoRetry) {
+        ElMessage.error(error instanceof Error ? error.message : '导入工资表回传包失败')
+      }
     }
   }
+}
+
+function scheduleSalaryBackPackageRetry(key: string, delayMs: number): void {
+  if (salaryBackRetryTimers.has(key)) return
+  const timer = setTimeout(() => {
+    salaryBackRetryTimers.delete(key)
+    seenExchangePackageKeys.delete(key)
+    salaryBackAutoRetryKeys.add(key)
+    void refreshExchangeStatus()
+  }, delayMs)
+  salaryBackRetryTimers.set(key, timer)
 }
 
 function handleExchangeSyncMessages(next: ExchangeStatus) {
@@ -1669,6 +1696,39 @@ async function resolveBudgetProjectCodesFromPortal(
   return page.resolveBudgetProjectCodesFromPortal(unit)
 }
 
+async function initializeIntegratedSalaryFromPortal(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '将从一体化重新导出工资数据；系统会先备份，再清空并整体替换“在职工资、退休工资、其他工资”三张中转表。未月结的工资报账记录不能执行此操作。',
+      '从一体化重新初始化工资数据',
+      {
+        confirmButtonText: '继续初始化',
+        cancelButtonText: '取消',
+        type: 'warning'
+      }
+    )
+  } catch {
+    return
+  }
+
+  openIntegrationModule()
+  await nextTick()
+  const page = integratedPortalPageRef.value
+  if (!page) {
+    ElMessage.warning('一体化系统页面尚未加载，请稍后再试')
+    return
+  }
+  const result = await page.initializeSalaryData(true)
+  if (!result) return
+
+  activeModuleKey.value = 'integrated'
+  hasVisitedWorksheetGroup.value = true
+  await loadSummary()
+  const activeSalary = summary.value?.worksheets.find((item) => item.name === '在职工资')
+  if (activeSalary) selectedWorksheetId.value = activeSalary.worksheetId
+  await loadRecords()
+}
+
 const worksheetOptions = computed(() =>
   (summary.value?.worksheets ?? []).map((item) => ({
     worksheetId: item.worksheetId,
@@ -1689,6 +1749,8 @@ onUnmounted(() => {
   setSwitchToIntegration(null)
   if (importWatcherTimer) clearInterval(importWatcherTimer)
   if (exchangeStatusTimer) clearInterval(exchangeStatusTimer)
+  salaryBackRetryTimers.forEach((timer) => clearTimeout(timer))
+  salaryBackRetryTimers.clear()
   clearRecordsLoadingTimer()
 })
 
@@ -2078,6 +2140,7 @@ watch(isLicenseValid, (valid) => {
             @page-size-change="onPageSizeChange"
             @show-fields="fieldDialogVisible = true"
             @run-workflow="runWorkflow"
+            @initialize-integrated-salary="initializeIntegratedSalaryFromPortal"
           />
 
           <div v-else class="md-empty-main">

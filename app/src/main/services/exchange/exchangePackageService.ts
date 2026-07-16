@@ -30,6 +30,7 @@ import {
   salaryExportBackFormat as SALARY_EXPORT_BACK_FORMAT,
   verifySalaryExportBackPackage
 } from './salaryExportBackValidation'
+import { isRecentSalaryBackPending } from './salaryExportBackState'
 import type {
   ExchangePackageBuildResult,
   ExchangePackageFileSummary,
@@ -129,10 +130,9 @@ export async function buildSalaryExportBackPackage(input: {
 
   const backId = `${unitCode || 'UNKNOWN'}-${year}-${String(month).padStart(2, '0')}-salaryexport-${Date.now()}`
   zip.file('payload/salary-export.json', stableJson({ year, month, unitCode, unitName, files: manifestFiles }))
-  const checksumFiles = await buildChecksumEntries(zip)
   const manifest = {
     format: SALARY_EXPORT_BACK_FORMAT,
-    version: 1,
+    version: 2,
     backId,
     appName: '老九工资报账系统',
     appVersion: app.getVersion(),
@@ -144,6 +144,9 @@ export async function buildSalaryExportBackPackage(input: {
     fileCount: manifestFiles.length
   }
   zip.file('manifest.json', stableJson(manifest))
+  // manifest is a business-critical declaration; write it before computing the
+  // checksums so a later edit cannot change unit/period/backId without detection.
+  const checksumFiles = await buildChecksumEntries(zip)
   zip.file('checksums.json', stableJson({ files: checksumFiles }))
 
   const packageBuffer = await zip.generateAsync({
@@ -601,12 +604,6 @@ async function recordSalaryExportBackStatus(input: {
     manifest: input.manifest,
     errorMessage: input.errorMessage
   })
-}
-
-function isRecentSalaryBackPending(updatedAt: string | null): boolean {
-  if (!updatedAt) return false
-  const timestamp = Date.parse(updatedAt)
-  return Number.isFinite(timestamp) && Date.now() - timestamp < 10 * 60 * 1000
 }
 
 async function continueSalaryBackImportConfirmation(input: {

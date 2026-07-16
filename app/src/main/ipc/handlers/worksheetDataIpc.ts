@@ -1,5 +1,5 @@
 import { getVisibleViews } from '../worksheetViews'
-import type { ActiveRetirementRevertPreview, ActiveRetirementRevertResult, ActiveRetirementTransferPreview, ActiveRetirementTransferResult, AppSummary, ImportBatchSummary, ImportPreview, RecycleBinBatch, RecycleBinRecord, RecycleBinRestoreResult, WorksheetField, WorksheetMutationResult, WorksheetRecordValue, WorksheetRecordsQuery, WorksheetRecordsResult } from '../../../shared/types'
+import type { ActiveRetirementRevertPreview, ActiveRetirementRevertResult, ActiveRetirementTransferPreview, ActiveRetirementTransferResult, AppSummary, ImportBatchSummary, ImportPreview, IntegratedSalaryInitializationFile, IntegratedSalaryInitializationResult, RecycleBinBatch, RecycleBinRecord, RecycleBinRestoreResult, WorksheetField, WorksheetMutationResult, WorksheetRecordValue, WorksheetRecordsQuery, WorksheetRecordsResult } from '../../../shared/types'
 import type { IpcMain } from 'electron'
 import type { PersonnelChildRecords } from '../../services/worksheetRecords'
 import { chooseExcelFile, commitExcelImport, listImportBatches, previewExcelFile } from '../../services/excelImport'
@@ -10,6 +10,7 @@ import { listRecycleBinBatches, listRecycleBinRecords, restoreRecycleBinBatch } 
 import { previewActiveRetirementRevert, previewActiveRetirementTransfer, retireActiveEmployee, revertActiveRetirement } from '../../services/activeRetirementTransfer'
 import { readWorksheetMetadata } from '../../db/metadata'
 import { saveWorksheetFields } from '../../services/worksheetFields'
+import { initializeIntegratedSalaryData } from '../../services/integratedSalaryInitialization'
 
 // 工作表记录读写/回收站/Excel 导入（从 appApi.ts 抽出）
 export function registerWorksheetDataIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
@@ -105,6 +106,13 @@ export function registerWorksheetDataIpc(ipcMain: Pick<IpcMain, 'handle'>): void
     'worksheet:clear',
     (_event, worksheetId: string): Promise<WorksheetMutationResult> => {
       return clearWorksheet(worksheetId)
+    }
+  )
+
+  ipcMain.handle(
+    'integrated-salary:initialize',
+    (_event, files: IntegratedSalaryInitializationFile[]): Promise<IntegratedSalaryInitializationResult> => {
+      return initializeIntegratedSalaryData(files)
     }
   )
 

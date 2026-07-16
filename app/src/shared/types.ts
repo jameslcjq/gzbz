@@ -470,6 +470,23 @@ export type SalaryExportBackImportResult = {
   fileResults?: SalaryExportBackImportFileResult[]
 }
 
+/** 一体化工资导出用于首次/显式重新初始化本地三张工资中转表的输入。 */
+export type IntegratedSalaryInitializationFile = {
+  filename: string
+  base64: string
+}
+
+export type IntegratedSalaryInitializationResult = {
+  backupPath: string
+  sourceFiles: number
+  clearedRows: number
+  importedRows: number
+  worksheets: Array<{
+    worksheetName: '在职工资' | '退休工资' | '其他工资'
+    importedRows: number
+  }>
+}
+
 export type AutomationRectSummary = {
   left: number
   top: number

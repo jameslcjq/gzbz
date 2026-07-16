@@ -369,22 +369,10 @@ const salaryApi = {
     ipcRenderer.invoke('budget-import:preview', filePath),
   commitBudgetImport: (filePath: string): Promise<BudgetImportResult> =>
     ipcRenderer.invoke('budget-import:commit', filePath),
-  saveSalaryExportXls: (
-    filename: string,
-    base64: string
-  ): Promise<
-    | {
-        ok: true
-        path: string
-        importStatus: 'imported' | 'failed' | 'timeout'
-        importedRows: number
-        message: string
-        worksheetName?: string
-        batchId?: number
-      }
-    | { ok: false; reason: string; path?: string }
-  > =>
-    ipcRenderer.invoke('salary-export:save-xls', { filename, base64 }),
+  initializeIntegratedSalaryData: (
+    files: import('@shared/types').IntegratedSalaryInitializationFile[]
+  ): Promise<import('@shared/types').IntegratedSalaryInitializationResult> =>
+    ipcRenderer.invoke('integrated-salary:initialize', files),
   getUnitSettings: (): Promise<UnitSettings> => ipcRenderer.invoke('unit-settings:get'),
   getUnitSettingsLockState: (): Promise<UnitSettingsLockState> =>
     ipcRenderer.invoke('unit-settings:lock-state'),
