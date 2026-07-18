@@ -1,7 +1,5 @@
 import type { SyncChange } from './changeLog'
 
-export const SYNC_PAIRING_EXTENSION = '.ljgzpair'
-
 export type SyncBaselineRole = 'authority' | 'receiver'
 export type SyncBaselineStatus =
   | 'not-paired'
@@ -11,33 +9,19 @@ export type SyncBaselineStatus =
   | 'importing'
   | 'complete'
 
-export interface SyncPairingOffer {
-  format: 'laojiu.unified-sync.pairing'
+export interface SyncInitialOffer {
+  format: 'laojiu.unified-sync.initial'
   version: 1
-  kind: 'offer'
   appVersion: string
+  protocolVersion: number
   schemaVersion: number
   syncPairId: string
   authorityNodeId: string
   authorityName: string
+  receiverNodeId: string
   keyBase64: string
   createdAt: string
 }
-
-export interface SyncPairingResponse {
-  format: 'laojiu.unified-sync.pairing'
-  version: 1
-  kind: 'response'
-  appVersion: string
-  schemaVersion: number
-  syncPairId: string
-  authorityNodeId: string
-  receiverNodeId: string
-  receiverName: string
-  createdAt: string
-}
-
-export type SyncPairingFile = SyncPairingOffer | SyncPairingResponse
 
 export interface SyncForeignReference {
   tableName: string
@@ -69,6 +53,7 @@ export interface UnifiedSyncPayload {
   changes: SyncChange[]
   voidedSequences?: number[]
   baseline?: SyncBaselineChunk
+  baselineChunks?: SyncBaselineChunk[]
   [extra: string]: unknown
 }
 
@@ -86,7 +71,7 @@ export interface UnifiedSyncStatus {
   lastSyncMessage?: string
 }
 
-export interface SyncPairingActionResult {
+export interface SyncInitialActionResult {
   ok: boolean
   canceled?: boolean
   message: string

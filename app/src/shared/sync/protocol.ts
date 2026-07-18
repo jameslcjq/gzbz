@@ -2,17 +2,14 @@
 //
 // 纯逻辑，无 electron / node 依赖，可在主进程与渲染层复用，并可独立单测。
 
-/** 同步包线格式版本；改动包结构（manifest / payload 布局）时递增。 */
-export const SYNC_PROTOCOL_VERSION = 1
+/** 同步包线格式版本；版本 2 将完整基线的全部分块合并到一个外部 ZIP。 */
+export const SYNC_PROTOCOL_VERSION = 2
 
 /** 同步相关的数据结构版本；改动参与同步的表结构 / sync_uid 规则时递增。 */
 export const SYNC_SCHEMA_VERSION = 2
 
-/**
- * 同步文件沿用原摆渡盘允许的扩展名；包内仍是统一同步协议，
- * 不恢复旧工资交换包的数据格式或处理链路。
- */
-export const SYNC_PACKAGE_EXTENSION = '.ljgzpkg'
+/** 同步文件是一个标准 ZIP，业务载荷仍单独加密并校验。 */
+export const SYNC_PACKAGE_EXTENSION = '.zip'
 
 /** 同步包内固定成员名。 */
 export const SYNC_MANIFEST_NAME = 'manifest.json'

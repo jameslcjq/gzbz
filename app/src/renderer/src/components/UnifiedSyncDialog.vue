@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, FolderOpened, Refresh } from '@element-plus/icons-vue'
 import type {
-  SyncPairingActionResult,
+  SyncInitialActionResult,
   UnifiedSyncConflict,
   UnifiedSyncRunResult,
   UnifiedSyncStatus
@@ -17,7 +17,7 @@ const actionLoading = ref('')
 const status = ref<UnifiedSyncStatus | null>(null)
 const result = ref<UnifiedSyncRunResult | null>(null)
 const conflicts = ref<UnifiedSyncConflict[]>([])
-const pairingMessage = ref('')
+const initialMessage = ref('')
 
 const visible = computed({
   get: () => props.modelValue,
@@ -26,10 +26,10 @@ const visible = computed({
 
 const baselineLabel = computed(() => {
   const labels: Record<string, string> = {
-    'not-paired': '未配对',
+    'not-paired': '尚未初始化',
     'ready-to-export': '等待生成首次基线',
     'awaiting-baseline': '等待接收首次基线',
-    exported: '首次基线已生成，等待对端接收',
+    exported: '首次同步包已生成',
     importing: '正在分块接收首次基线',
     complete: '首次基线已完成'
   }
@@ -51,18 +51,18 @@ async function refreshStatus(): Promise<void> {
   }
 }
 
-async function runPairingAction(
+async function runInitialAction(
   key: string,
-  action: () => Promise<SyncPairingActionResult>
+  action: () => Promise<SyncInitialActionResult>
 ): Promise<void> {
   actionLoading.value = key
   try {
     const response = await action()
     status.value = response.status
-    pairingMessage.value = response.message
+    initialMessage.value = response.message
     if (!response.canceled) ElMessage.success(response.message)
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '同步配对失败')
+    ElMessage.error(error instanceof Error ? error.message : '首次同步操作失败')
   } finally {
     actionLoading.value = ''
   }
@@ -83,41 +83,12 @@ async function chooseMedia(): Promise<void> {
 
 async function runSync(): Promise<void> {
   if (!status.value?.paired) {
-    ElMessage.warning('请先完成两端配对')
+    ElMessage.warning('请先创建或导入首次同步包')
     return
   }
   if (!status.value.mediaPath) {
     ElMessage.warning('请先选择摆渡盘目录')
     return
-  }
-  if (status.value.baselineStatus === 'awaiting-baseline') {
-    try {
-      await ElMessageBox.confirm(
-        '本机将先自动备份数据库，再以创建配对一端的首次基线替换本机同步范围内的业务数据。旧内网数据应已另行核对和备份。是否继续？',
-        '接收首次基线',
-        {
-          type: 'warning',
-          confirmButtonText: '已备份，继续同步',
-          cancelButtonText: '取消'
-        }
-      )
-    } catch {
-      return
-    }
-  } else if (status.value.baselineStatus === 'ready-to-export') {
-    try {
-      await ElMessageBox.confirm(
-        '将以本机现有完整业务数据库生成首次同步基线。另一端接收后会以本机数据为准。是否继续？',
-        '生成首次基线',
-        {
-          type: 'warning',
-          confirmButtonText: '确认生成',
-          cancelButtonText: '取消'
-        }
-      )
-    } catch {
-      return
-    }
   }
   actionLoading.value = 'sync'
   try {
@@ -163,12 +134,38 @@ async function resolveConflict(
   }
 }
 
-function createPairingOffer(): void {
-  void runPairingAction('offer', () => window.salaryApi.createUnifiedSyncPairingOffer())
+async function createInitialPackage(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '将以本机现有完整业务数据创建首次同步包，另一端导入后会以本机数据为准。是否继续？',
+      '本机作为基准端',
+      {
+        type: 'warning',
+        confirmButtonText: '创建首次同步包',
+        cancelButtonText: '取消'
+      }
+    )
+  } catch {
+    return
+  }
+  await runInitialAction('offer', () => window.salaryApi.createUnifiedSyncInitialPackage())
 }
 
-function importPairingFile(): void {
-  void runPairingAction('import', () => window.salaryApi.importUnifiedSyncPairingFile())
+async function importInitialPackage(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '导入后将自动备份本机数据库，并以基准端数据替换本机同步范围内的业务数据。本机独有业务数据不会自动合并。是否继续？',
+      '接收首次同步数据',
+      {
+        type: 'warning',
+        confirmButtonText: '备份并导入',
+        cancelButtonText: '取消'
+      }
+    )
+  } catch {
+    return
+  }
+  await runInitialAction('import', () => window.salaryApi.importUnifiedSyncInitialPackage())
 }
 
 function summarizeValues(values: Record<string, unknown>, emptyText: string): string {
@@ -195,14 +192,14 @@ watch(
         type="info"
         :closable="false"
         show-icon
-        title="首次使用需完成一次离线配对"
-        description="在数据完整的一端生成配对文件；另一端导入后会在同目录生成配对回应文件，再将回应文件带回原端导入。"
+        title="首次使用只需传递一个完整数据包"
+        description="数据完整的一端创建“数据包-日期时间.zip”；另一端导入后自动备份、恢复基准数据并建立同步关系，不需要返回确认包。"
       />
 
       <div class="status-grid">
         <div class="status-card">
-          <span>配对状态</span>
-          <strong>{{ status?.paired ? '已配对' : '未配对' }}</strong>
+          <span>同步关系</span>
+          <strong>{{ status?.paired ? '已建立' : '未建立' }}</strong>
         </div>
         <div class="status-card">
           <span>首次基线</span>
@@ -218,30 +215,30 @@ watch(
         </div>
       </div>
 
-      <div v-if="!status?.paired" class="pairing-actions">
+      <div v-if="!status?.paired" class="initial-actions">
         <el-button
           type="primary"
           :icon="Connection"
           :loading="actionLoading === 'offer'"
-          @click="createPairingOffer"
+          @click="createInitialPackage"
         >
-          1. 在数据完整端生成配对文件
+          本机作为基准端：创建首次同步包
         </el-button>
         <el-button
           :icon="FolderOpened"
           :loading="actionLoading === 'import'"
-          @click="importPairingFile"
+          @click="importInitialPackage"
         >
-          2. 导入配对文件或回应文件
+          本机作为接收端：导入首次同步包
         </el-button>
       </div>
 
       <el-alert
-        v-if="pairingMessage"
+        v-if="initialMessage"
         class="section-alert"
         type="success"
         :closable="false"
-        :title="pairingMessage"
+        :title="initialMessage"
       />
 
       <template v-if="status?.paired">
@@ -342,7 +339,7 @@ watch(
 .status-card span { display: block; color: var(--el-text-color-secondary); font-size: 12px; }
 .status-card strong { display: block; margin-top: 6px; color: var(--el-text-color-primary); font-size: 15px; }
 .status-card.warning strong { color: var(--el-color-warning); }
-.pairing-actions { display: flex; gap: 10px; margin-top: 14px; }
+.initial-actions { display: flex; gap: 10px; margin-top: 14px; }
 .section-alert { margin-top: 14px; }
 .sync-section { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px; border: 1px solid var(--el-border-color); border-radius: 8px; }
 .sync-section p { margin: 5px 0 0; color: var(--el-text-color-secondary); font-size: 13px; word-break: break-all; }

@@ -2,11 +2,11 @@ import type { IpcMain } from 'electron'
 import { getDatabase } from '../../db/connection'
 import {
   chooseUnifiedSyncMedia,
-  createSyncPairingOffer,
-  getUnifiedSyncStatus,
-  importSyncPairingFile
+  getUnifiedSyncStatus
 } from '../../services/sync/syncIdentity'
 import {
+  createUnifiedSyncInitialPackage,
+  importUnifiedSyncInitialPackage,
   initializeUnifiedSyncRuntime,
   listUnifiedSyncConflicts,
   resolveUnifiedSyncConflict,
@@ -17,15 +17,15 @@ export function registerUnifiedSyncIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   ipcMain.handle('sync:get-status', async () => {
     return getUnifiedSyncStatus(await getDatabase())
   })
-  ipcMain.handle('sync:create-pairing-offer', async () => {
+  ipcMain.handle('sync:create-initial-package', async () => {
     const database = await getDatabase()
-    const result = await createSyncPairingOffer(database)
+    const result = await createUnifiedSyncInitialPackage(database)
     await initializeUnifiedSyncRuntime(database)
     return result
   })
-  ipcMain.handle('sync:import-pairing-file', async () => {
+  ipcMain.handle('sync:import-initial-package', async () => {
     const database = await getDatabase()
-    const result = await importSyncPairingFile(database)
+    const result = await importUnifiedSyncInitialPackage(database)
     await initializeUnifiedSyncRuntime(database)
     return result
   })

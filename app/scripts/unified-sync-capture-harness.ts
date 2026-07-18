@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { app } from 'electron'
@@ -12,10 +12,13 @@ import {
 } from '../src/main/services/sync/syncCapture'
 import type { DatabaseConnection } from '../src/main/db/connection'
 import {
+  createUnifiedSyncInitialPackage,
+  importUnifiedSyncInitialPackage,
   listUnifiedSyncConflicts,
   performUnifiedSync,
   resolveUnifiedSyncConflict
 } from '../src/main/services/sync/syncEngine'
+import { upsertPeerSyncNode } from '../src/main/services/sync/syncIdentity'
 
 const require = createRequire(import.meta.url)
 const BetterSqlite = require('better-sqlite3') as new (path: string) => BetterSqliteDatabase
@@ -83,6 +86,34 @@ function openTestDatabase(): DatabaseConnection {
       ('missing_static_table', 'sync', 0);
   `)
   return database as DatabaseConnection
+}
+
+async function testPeerPairingPersistence(): Promise<void> {
+  const database = openIntegrationDatabase(
+    ':memory:',
+    'node-local',
+    'node-peer',
+    'pair-old',
+    'authority'
+  )
+  try {
+    await upsertPeerSyncNode(database, {
+      nodeId: 'node-peer',
+      syncPairId: 'pair-test',
+      displayName: '配对测试端'
+    })
+    assert.deepEqual(database.prepare(
+      `SELECT node_id, role, sync_pair_id, display_name
+       FROM sync_nodes WHERE node_id = 'node-peer'`
+    ).get(), {
+      node_id: 'node-peer',
+      role: 'peer',
+      sync_pair_id: 'pair-test',
+      display_name: '配对测试端'
+    })
+  } finally {
+    database.close()
+  }
 }
 
 async function testChangeCapture(): Promise<void> {
@@ -337,6 +368,13 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     }
   }
   try {
+    for (const database of [authority, receiver]) {
+      database.prepare(`DELETE FROM sync_nodes WHERE role = 'peer'`).run()
+      database.prepare(
+        `UPDATE sync_nodes SET sync_pair_id = NULL, key_ref = NULL WHERE role = 'self'`
+      ).run()
+      database.prepare(`DELETE FROM sync_local_state`).run()
+    }
     authority.prepare(
       `INSERT INTO business_records (business_key, amount, file_path)
        VALUES ('salary-202607', 100, 'D:\\authority\\salary.xlsx')`
@@ -351,10 +389,26 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
        VALUES ('old-local-row', 1, 'D:\\receiver\\old.xlsx')`
     ).run()
 
-    const baselineBuilt = await performUnifiedSync(authority, runtime)
-    assert.ok(baselineBuilt.baselineChunksSent > 0)
-    const baselineReceived = await performUnifiedSync(receiver, runtime)
-    assert.ok(baselineReceived.baselineChunksReceived > 0)
+    const initialBuilt = await createUnifiedSyncInitialPackage(authority, {
+      saveFilePath: join(mediaFolder, 'selected.zip'),
+      pairingKey: key,
+      syncPairId: pairId,
+      receiverNodeId: 'node-receiver',
+      storeKey: async () => 'test-key-ref'
+    })
+    assert.equal(initialBuilt.status.paired, true)
+    assert.equal(initialBuilt.status.baselineStatus, 'exported')
+    const baselineFiles = (await readdir(mediaFolder)).filter((name) => name.endsWith('.zip'))
+    assert.equal(baselineFiles.length, 1)
+    assert.match(baselineFiles[0], /^数据包-\d{8}-\d{6}(?:-\d+)?\.zip$/)
+    const initialReceived = await importUnifiedSyncInitialPackage(receiver, {
+      openFilePath: initialBuilt.filePath,
+      storeKey: async () => 'test-key-ref',
+      createBaselineBackup: runtime.createBaselineBackup
+    })
+    assert.equal(initialReceived.status.paired, true)
+    assert.equal(initialReceived.status.baselineStatus, 'complete')
+    assert.equal((await readdir(mediaFolder)).length, 0)
     assert.ok(existsSync(backupPath))
     assert.deepEqual(receiver.prepare(
       `SELECT business_key, amount, file_path FROM business_records`
@@ -445,6 +499,7 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
 
 void app.whenReady().then(async () => {
   try {
+    await testPeerPairingPersistence()
     await testChangeCapture()
     await testSettingWhitelist()
     await testEchoSuppression()

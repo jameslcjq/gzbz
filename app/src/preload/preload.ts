@@ -130,7 +130,7 @@ import type {
   HistorySalarySyncResult
 } from '../shared/historySalary'
 import type {
-  SyncPairingActionResult,
+  SyncInitialActionResult,
   UnifiedSyncConflict,
   UnifiedSyncRunResult,
   UnifiedSyncStatus
@@ -234,10 +234,10 @@ const salaryApi = {
     ipcRenderer.invoke('history-salary:resync-period', period),
   getUnifiedSyncStatus: (): Promise<UnifiedSyncStatus> =>
     ipcRenderer.invoke('sync:get-status'),
-  createUnifiedSyncPairingOffer: (): Promise<SyncPairingActionResult> =>
-    ipcRenderer.invoke('sync:create-pairing-offer'),
-  importUnifiedSyncPairingFile: (): Promise<SyncPairingActionResult> =>
-    ipcRenderer.invoke('sync:import-pairing-file'),
+  createUnifiedSyncInitialPackage: (): Promise<SyncInitialActionResult> =>
+    ipcRenderer.invoke('sync:create-initial-package'),
+  importUnifiedSyncInitialPackage: (): Promise<SyncInitialActionResult> =>
+    ipcRenderer.invoke('sync:import-initial-package'),
   chooseUnifiedSyncMedia: (): Promise<UnifiedSyncStatus> =>
     ipcRenderer.invoke('sync:choose-media'),
   runUnifiedSync: (): Promise<UnifiedSyncRunResult> =>

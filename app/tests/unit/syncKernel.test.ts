@@ -7,11 +7,16 @@ import {
   type LocalSyncIdentity
 } from '../../src/shared/sync/protocol'
 import {
-  baselineSyncPackageFileName,
-  incrementalSyncPackageFileName,
   isUnifiedSyncPackageFileName,
-  ownIncrementalPackageLastSequence
+  ownIncrementalPackageLastSequence,
+  syncPackageFileName
 } from '../../src/shared/sync/packageNaming'
+import {
+  assembleSyncInitialPackage,
+  isSyncInitialPackage,
+  readSyncInitialPackage
+} from '../../src/main/services/sync/syncInitialPackage'
+import type { SyncInitialOffer } from '../../src/shared/sync/runtime'
 import {
   buildCursorMap,
   canonicalizeForHash,
@@ -93,32 +98,54 @@ describe('同步协议：接收判定', () => {
   })
 })
 
-describe('同步包文件名兼容摆渡盘白名单', () => {
-  it('基线包和增量包沿用原工资交换包前缀及扩展名', () => {
-    const baseline = baselineSyncPackageFileName(
-      {
-        baselineId: 'base-A',
-        chunkIndex: 1,
-        chunkCount: 3,
-        rows: []
-      },
-      'pkg-A'
-    )
-    const incremental = incrementalSyncPackageFileName('node-A', 12, 18, 'pkg-B')
-
-    expect(SYNC_PACKAGE_EXTENSION).toBe('.ljgzpkg')
-    expect(baseline).toBe('工资交换包-baseline-base-A-000001-of-000003-pkg-A.ljgzpkg')
-    expect(incremental).toBe('工资交换包-inc-node-A-12-18-pkg-B.ljgzpkg')
-    expect(isUnifiedSyncPackageFileName(baseline)).toBe(true)
-    expect(isUnifiedSyncPackageFileName(incremental)).toBe(true)
+describe('同步包文件名', () => {
+  it('统一使用数据包加日期时间的 ZIP 文件名', () => {
+    const fileName = syncPackageFileName(new Date(2026, 6, 18, 17, 45, 30))
+    expect(SYNC_PACKAGE_EXTENSION).toBe('.zip')
+    expect(fileName).toBe('数据包-20260718-174530.zip')
+    expect(isUnifiedSyncPackageFileName(fileName)).toBe(true)
+    expect(syncPackageFileName(new Date(2026, 6, 18, 17, 45, 30), 1))
+      .toBe('数据包-20260718-174530-1.zip')
   })
 
-  it('旧工资摆渡包不误入统一同步扫描，并能解析本机增量包游标', () => {
+  it('兼容识别 1.86 统一同步包，但不误收更早的旧工资摆渡包', () => {
     expect(isUnifiedSyncPackageFileName('工资交换包-019052-2026-07-115933.ljgzpkg')).toBe(false)
+    expect(isUnifiedSyncPackageFileName(
+      '工资交换包-baseline-base-A-000001-of-000003-pkg-A.ljgzpkg'
+    )).toBe(true)
+    expect(isUnifiedSyncPackageFileName(
+      '工资交换包-inc-node-A-12-18-pkg-B.ljgzpkg'
+    )).toBe(true)
     expect(ownIncrementalPackageLastSequence(
       '工资交换包-inc-node-A-12-18-pkg-B.ljgzpkg',
       'node-A'
     )).toBe(18)
+  })
+})
+
+describe('首次同步 ZIP', () => {
+  it('一个 ZIP 同时携带初始化信息和完整基线包', async () => {
+    const offer: SyncInitialOffer = {
+      format: 'laojiu.unified-sync.initial',
+      version: 1,
+      appVersion: '1.88.0',
+      protocolVersion: 2,
+      schemaVersion: 2,
+      syncPairId: 'pair-A',
+      authorityNodeId: 'node-A',
+      authorityName: '实例1',
+      receiverNodeId: 'node-B',
+      keyBase64: 'test-key',
+      createdAt: '2026-07-19T00:00:00.000Z'
+    }
+    const baselinePackage = Buffer.from('encrypted-baseline')
+    const bytes = await assembleSyncInitialPackage(offer, baselinePackage)
+    expect(bytes.subarray(0, 2).toString('ascii')).toBe('PK')
+    expect(await isSyncInitialPackage(bytes)).toBe(true)
+    expect(await isSyncInitialPackage(Buffer.from('not-a-zip'))).toBe(false)
+    const read = await readSyncInitialPackage(bytes)
+    expect(read.offer).toEqual(offer)
+    expect(read.baselinePackage).toEqual(baselinePackage)
   })
 })
 

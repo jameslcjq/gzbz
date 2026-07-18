@@ -1,8 +1,8 @@
-import { app } from 'electron'
-import { randomUUID } from 'node:crypto'
+import { app, dialog } from 'electron'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   all,
   get,
@@ -28,6 +28,8 @@ import {
 import {
   type SyncBaselineChunk,
   type SyncBaselineRow,
+  type SyncInitialOffer,
+  type SyncInitialActionResult,
   type SyncRowPayload,
   type UnifiedSyncConflict,
   type UnifiedSyncPayload,
@@ -35,10 +37,9 @@ import {
 } from '../../../shared/sync/runtime'
 import { isSyncableSettingKey } from '../../../shared/sync/appSettingsPolicy'
 import {
-  baselineSyncPackageFileName,
-  incrementalSyncPackageFileName,
   isUnifiedSyncPackageFileName,
-  ownIncrementalPackageLastSequence
+  ownIncrementalPackageLastSequence,
+  syncPackageFileName
 } from '../../../shared/sync/packageNaming'
 import { assembleSyncPackage, readSyncPackage } from './syncPackageFile'
 import { sha256Hex } from './syncPackageCrypto'
@@ -60,12 +61,19 @@ import {
   getUnifiedSyncStatus,
   readPairingKey,
   readSyncLocalState,
+  storePairingKey,
+  upsertPeerSyncNode,
   writeSyncLocalState
 } from './syncIdentity'
 import {
   listSyncableTableRegistrations,
   type SyncableTableRegistration
 } from './syncRegistryStore'
+import {
+  assembleSyncInitialPackage,
+  isSyncInitialPackage,
+  readSyncInitialPackage
+} from './syncInitialPackage'
 
 type StoredChangeRow = {
   node_id: string
@@ -100,6 +108,16 @@ let activeRun: Promise<UnifiedSyncRunResult> | undefined
 export interface UnifiedSyncRuntimeOverrides {
   mediaFolder?: string
   pairingKey?: Buffer
+  createBaselineBackup?: (database: DatabaseConnection) => Promise<string>
+}
+
+export interface UnifiedSyncInitialRuntimeOverrides {
+  saveFilePath?: string
+  openFilePath?: string
+  pairingKey?: Buffer
+  syncPairId?: string
+  receiverNodeId?: string
+  storeKey?: (key: Buffer, existingKeyRef?: string) => Promise<string>
   createBaselineBackup?: (database: DatabaseConnection) => Promise<string>
 }
 
@@ -615,9 +633,15 @@ async function updatePeerAcknowledgements(
 
 async function writePackageAtomically(
   folder: string,
-  fileName: string,
   bytes: Buffer
 ): Promise<string> {
+  const createdAt = new Date()
+  let collisionIndex = 0
+  let fileName = syncPackageFileName(createdAt, collisionIndex)
+  while (existsSync(join(folder, fileName))) {
+    collisionIndex++
+    fileName = syncPackageFileName(createdAt, collisionIndex)
+  }
   const finalPath = join(folder, fileName)
   const temporary = `${finalPath}.tmp`
   await writeFile(temporary, bytes)
@@ -645,11 +669,9 @@ async function manifestForPackage(
   }
 }
 
-async function buildBaselinePackages(
-  database: DatabaseConnection,
-  folder: string,
-  key: Buffer
-): Promise<number> {
+async function collectBaselinePayload(
+  database: DatabaseConnection
+): Promise<{ baselineId: string; chunks: SyncBaselineChunk[]; payload: UnifiedSyncPayload }> {
   await activateUnifiedSyncCapture(database)
   const registrations = await syncTableDependencyOrder(database)
   const syncTables = new Set(registrations.map((item) => item.tableName))
@@ -688,30 +710,36 @@ async function buildBaselinePackages(
   }
   if (!descriptors.length) descriptors.push({ rows: [] })
   const baselineId = randomUUID()
+  const chunks: SyncBaselineChunk[] = []
   for (let index = 0; index < descriptors.length; index++) {
-    const packageId = randomUUID()
-    const chunk: SyncBaselineChunk = {
+    chunks.push({
       baselineId,
       chunkIndex: index,
       chunkCount: descriptors.length,
       tableName: descriptors[index].tableName,
       rows: descriptors[index].rows,
       ...(index === 0 ? { resetTables: registrations.map((item) => item.tableName) } : {})
-    }
-    const payload: UnifiedSyncPayload = { kind: 'baseline', changes: [], baseline: chunk }
-    const bytes = await assembleSyncPackage(
-      { manifest: await manifestForPackage(database, packageId), payload },
-      key
-    )
-    await writePackageAtomically(
-      folder,
-      baselineSyncPackageFileName(chunk, packageId),
-      bytes
-    )
+    })
   }
-  await writeSyncLocalState(database, 'baseline_id', baselineId)
+  const payload: UnifiedSyncPayload = { kind: 'baseline', changes: [], baselineChunks: chunks }
+  return { baselineId, chunks, payload }
+}
+
+async function buildBaselinePackage(
+  database: DatabaseConnection,
+  folder: string,
+  key: Buffer
+): Promise<{ packages: number; chunks: number }> {
+  const baseline = await collectBaselinePayload(database)
+  const packageId = randomUUID()
+  const bytes = await assembleSyncPackage(
+    { manifest: await manifestForPackage(database, packageId), payload: baseline.payload },
+    key
+  )
+  await writePackageAtomically(folder, bytes)
+  await writeSyncLocalState(database, 'baseline_id', baseline.baselineId)
   await writeSyncLocalState(database, 'baseline_status', 'exported')
-  return descriptors.length
+  return { packages: 1, chunks: baseline.chunks.length }
 }
 
 async function buildIncrementalPackage(
@@ -786,9 +814,6 @@ async function buildIncrementalPackage(
   if (!changes.length && !voidedSequences.length && !forceAck) {
     return { packages: 0, changes: 0 }
   }
-  const sequences = [...changes.map((item) => item.sequence), ...voidedSequences]
-  const firstSequence = sequences.length ? Math.min(...sequences) : 0
-  const lastSequence = sequences.length ? Math.max(...sequences) : 0
   const packageId = randomUUID()
   const payload: UnifiedSyncPayload = {
     kind: 'incremental',
@@ -799,11 +824,7 @@ async function buildIncrementalPackage(
     { manifest: await manifestForPackage(database, packageId), payload },
     key
   )
-  await writePackageAtomically(
-    folder,
-    incrementalSyncPackageFileName(self.node_id, firstSequence, lastSequence, packageId),
-    bytes
-  )
+  await writePackageAtomically(folder, bytes)
   return { packages: 1, changes: changes.length }
 }
 
@@ -829,6 +850,219 @@ async function cleanupAcknowledgedOwnPackages(
     deleted++
   }
   return deleted
+}
+
+function assertInitialOffer(value: SyncInitialOffer): void {
+  if (
+    value?.format !== 'laojiu.unified-sync.initial' ||
+    value.version !== 1 ||
+    typeof value.appVersion !== 'string' ||
+    !Number.isInteger(value.protocolVersion) ||
+    !Number.isInteger(value.schemaVersion) ||
+    typeof value.syncPairId !== 'string' ||
+    typeof value.authorityNodeId !== 'string' ||
+    typeof value.authorityName !== 'string' ||
+    typeof value.receiverNodeId !== 'string' ||
+    typeof value.keyBase64 !== 'string'
+  ) {
+    throw new Error('首次同步数据包的初始化信息无效')
+  }
+  if (
+    value.appVersion !== app.getVersion() ||
+    value.protocolVersion !== SYNC_PROTOCOL_VERSION ||
+    value.schemaVersion !== SYNC_SCHEMA_VERSION
+  ) {
+    throw new Error(
+      `两端版本不一致（数据包 ${value.appVersion}/协议${value.protocolVersion}/结构${value.schemaVersion}，` +
+      `本机 ${app.getVersion()}/协议${SYNC_PROTOCOL_VERSION}/结构${SYNC_SCHEMA_VERSION}），请先升级到同一版本`
+    )
+  }
+}
+
+export async function createUnifiedSyncInitialPackage(
+  database: DatabaseConnection,
+  runtime: UnifiedSyncInitialRuntimeOverrides = {}
+): Promise<SyncInitialActionResult> {
+  const existingPeer = await getPeerSyncNode(database)
+  if (existingPeer) throw new Error('本实例已经完成首次同步，不能重复创建首次同步包')
+  const picked = runtime.saveFilePath
+    ? { canceled: false, filePath: runtime.saveFilePath }
+    : await dialog.showSaveDialog({
+      title: '选择首次同步数据包的保存位置',
+      defaultPath: syncPackageFileName(new Date()),
+      filters: [{ name: '同步数据包', extensions: ['zip'] }]
+    })
+  if (picked.canceled || !picked.filePath) {
+    return {
+      ok: false,
+      canceled: true,
+      message: '已取消创建首次同步包',
+      status: await getUnifiedSyncStatus(database)
+    }
+  }
+
+  const self = await ensureLocalSyncNode(database)
+  const syncPairId = runtime.syncPairId ?? randomUUID()
+  const receiverNodeId = runtime.receiverNodeId ?? randomUUID()
+  const key = runtime.pairingKey ?? randomBytes(32)
+  const baseline = await collectBaselinePayload(database)
+  const offer: SyncInitialOffer = {
+    format: 'laojiu.unified-sync.initial',
+    version: 1,
+    appVersion: app.getVersion(),
+    protocolVersion: SYNC_PROTOCOL_VERSION,
+    schemaVersion: SYNC_SCHEMA_VERSION,
+    syncPairId,
+    authorityNodeId: self.node_id,
+    authorityName: self.display_name || app.getName(),
+    receiverNodeId,
+    keyBase64: key.toString('base64'),
+    createdAt: now()
+  }
+  const baselinePackage = await assembleSyncPackage(
+    {
+      manifest: {
+        protocolVersion: SYNC_PROTOCOL_VERSION,
+        schemaVersion: SYNC_SCHEMA_VERSION,
+        appVersion: app.getVersion(),
+        syncPairId,
+        packageId: randomUUID(),
+        fromNodeId: self.node_id,
+        toNodeId: receiverNodeId,
+        ackCursors: {},
+        createdAt: now()
+      },
+      payload: baseline.payload
+    },
+    key
+  )
+  const bytes = await assembleSyncInitialPackage(offer, baselinePackage)
+  const filePath = await writePackageAtomically(dirname(picked.filePath), bytes)
+  const keyRef = await (runtime.storeKey ?? storePairingKey)(key, self.key_ref || undefined)
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await run(
+      database,
+      `UPDATE sync_nodes
+       SET sync_pair_id = ?, key_ref = ?, updated_at = ?
+       WHERE node_id = ? AND role = 'self'`,
+      [syncPairId, keyRef, now(), self.node_id]
+    )
+    await upsertPeerSyncNode(database, {
+      nodeId: receiverNodeId,
+      syncPairId,
+      displayName: '首次同步接收端'
+    })
+    await writeSyncLocalState(database, 'pairing_status', 'paired')
+    await writeSyncLocalState(database, 'baseline_role', 'authority')
+    await writeSyncLocalState(database, 'baseline_id', baseline.baselineId)
+    await writeSyncLocalState(database, 'baseline_status', 'exported')
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    await unlink(filePath).catch(() => undefined)
+    throw error
+  }
+  return {
+    ok: true,
+    message: '首次同步包已生成。请在另一端导入，导入完成后即可开始增量同步。',
+    filePath,
+    status: await getUnifiedSyncStatus(database)
+  }
+}
+
+export async function importUnifiedSyncInitialPackage(
+  database: DatabaseConnection,
+  runtime: UnifiedSyncInitialRuntimeOverrides = {}
+): Promise<SyncInitialActionResult> {
+  const picked = runtime.openFilePath
+    ? { canceled: false, filePaths: [runtime.openFilePath] }
+    : await dialog.showOpenDialog({
+      title: '选择基准端生成的首次同步数据包',
+      properties: ['openFile'],
+      filters: [{ name: '同步数据包', extensions: ['zip'] }]
+    })
+  if (picked.canceled || !picked.filePaths[0]) {
+    return {
+      ok: false,
+      canceled: true,
+      message: '已取消导入首次同步包',
+      status: await getUnifiedSyncStatus(database)
+    }
+  }
+  const filePath = picked.filePaths[0]
+  const initial = await readSyncInitialPackage(await readFile(filePath))
+  assertInitialOffer(initial.offer)
+  const key = Buffer.from(initial.offer.keyBase64, 'base64')
+  if (key.length !== 32) throw new Error('首次同步数据包中的同步密钥无效')
+
+  const self = await ensureLocalSyncNode(database)
+  if (self.node_id === initial.offer.authorityNodeId) {
+    throw new Error('不能在创建首次同步包的本机导入该数据包')
+  }
+  const existingPeer = await getPeerSyncNode(database)
+  if (existingPeer && existingPeer.node_id !== initial.offer.authorityNodeId) {
+    throw new Error('本实例已与其他客户端建立同步关系，不能导入该首次同步包')
+  }
+  const keyRef = await (runtime.storeKey ?? storePairingKey)(key, self.key_ref || undefined)
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await run(
+      database,
+      `UPDATE sync_nodes
+       SET node_id = ?, sync_pair_id = ?, key_ref = ?, updated_at = ?
+       WHERE node_id = ? AND role = 'self'`,
+      [
+        initial.offer.receiverNodeId,
+        initial.offer.syncPairId,
+        keyRef,
+        now(),
+        self.node_id
+      ]
+    )
+    await upsertPeerSyncNode(database, {
+      nodeId: initial.offer.authorityNodeId,
+      syncPairId: initial.offer.syncPairId,
+      displayName: initial.offer.authorityName
+    })
+    await writeSyncLocalState(database, 'pairing_status', 'paired')
+    await writeSyncLocalState(database, 'baseline_role', 'receiver')
+    await writeSyncLocalState(database, 'baseline_status', 'awaiting-baseline')
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
+
+  const identity = await getLocalSyncIdentity(database)
+  const read = await readSyncPackage(initial.baselinePackage, key, identity)
+  if (!read.ok) {
+    throw new Error(read.decision.message || '首次同步数据包校验失败')
+  }
+  const payload = read.payload as unknown as UnifiedSyncPayload
+  const chunks = payload.baselineChunks ?? (payload.baseline ? [payload.baseline] : [])
+  if (payload.kind !== 'baseline' || !chunks.length) {
+    throw new Error('首次同步数据包缺少完整基线')
+  }
+  const registrations = await listSyncableTableRegistrations(database)
+  let appliedChunks = 0
+  for (const chunk of chunks) {
+    const applied = await applyBaselineChunk(
+      database,
+      chunk,
+      registrations,
+      runtime.createBaselineBackup ?? createSyncBaselineBackup
+    )
+    if (applied === 'waiting') throw new Error('首次同步包内的基线分块顺序异常')
+    if (applied === 'applied') appliedChunks++
+  }
+  await unlink(filePath).catch(() => undefined)
+  return {
+    ok: true,
+    message: `首次同步完成，已恢复 ${appliedChunks} 个数据分块；以后使用“同步数据”进行增量同步。`,
+    filePath,
+    status: await getUnifiedSyncStatus(database)
+  }
 }
 
 export async function performUnifiedSync(
@@ -870,7 +1104,9 @@ export async function performUnifiedSync(
     for (const fileName of files) {
       const filePath = join(folder, fileName)
       if (!existsSync(filePath)) continue
-      const read = await readSyncPackage(await readFile(filePath), key, identity)
+      const fileBytes = await readFile(filePath)
+      if (await isSyncInitialPackage(fileBytes)) continue
+      const read = await readSyncPackage(fileBytes, key, identity)
       if (!read.ok) {
         if (read.decision.reason === 'loopback' || read.decision.reason === 'wrong-target') continue
         result.failedPackages++
@@ -885,18 +1121,27 @@ export async function performUnifiedSync(
       const payload = read.payload as unknown as UnifiedSyncPayload
       try {
         if (payload.kind === 'baseline') {
-          if (!payload.baseline) throw new Error('基线包缺少分块信息')
-          const applied = await applyBaselineChunk(
-            database,
-            payload.baseline,
-            registrations,
-            runtime.createBaselineBackup ?? createSyncBaselineBackup
-          )
-          if (applied === 'waiting') {
-            result.warnings.push(`${fileName}：前序基线分块尚未到达，暂缓导入`)
+          const chunks = payload.baselineChunks ??
+            (payload.baseline ? [payload.baseline] : [])
+          if (!chunks.length) throw new Error('基线包缺少分块信息')
+          let waiting = false
+          for (const chunk of chunks) {
+            const applied = await applyBaselineChunk(
+              database,
+              chunk,
+              registrations,
+              runtime.createBaselineBackup ?? createSyncBaselineBackup
+            )
+            if (applied === 'waiting') {
+              waiting = true
+              break
+            }
+            if (applied === 'applied') result.baselineChunksReceived++
+          }
+          if (waiting) {
+            result.warnings.push(`${fileName}：基线分块顺序异常，暂缓导入`)
             continue
           }
-          if (applied === 'applied') result.baselineChunksReceived++
         } else if (payload.kind === 'incremental') {
           const applied = await applyIncomingChanges(
             database,
@@ -928,8 +1173,9 @@ export async function performUnifiedSync(
       statusAfterImport.baselineRole === 'authority' &&
       statusAfterImport.baselineStatus === 'ready-to-export'
     ) {
-      result.baselineChunksSent = await buildBaselinePackages(database, folder, key)
-      result.sentPackages += result.baselineChunksSent
+      const baseline = await buildBaselinePackage(database, folder, key)
+      result.baselineChunksSent = baseline.chunks
+      result.sentPackages += baseline.packages
     } else if (
       statusAfterImport.baselineStatus === 'complete' ||
       statusAfterImport.baselineStatus === 'exported'
