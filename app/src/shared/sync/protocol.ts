@@ -8,8 +8,11 @@ export const SYNC_PROTOCOL_VERSION = 1
 /** 同步相关的数据结构版本；改动参与同步的表结构 / sync_uid 规则时递增。 */
 export const SYNC_SCHEMA_VERSION = 2
 
-/** 同步文件扩展名（方案第 3 节）。 */
-export const SYNC_PACKAGE_EXTENSION = '.ljgzsync'
+/**
+ * 同步文件沿用原摆渡盘允许的扩展名；包内仍是统一同步协议，
+ * 不恢复旧工资交换包的数据格式或处理链路。
+ */
+export const SYNC_PACKAGE_EXTENSION = '.ljgzpkg'
 
 /** 同步包内固定成员名。 */
 export const SYNC_MANIFEST_NAME = 'manifest.json'

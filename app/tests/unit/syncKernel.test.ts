@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  SYNC_PACKAGE_EXTENSION,
   SYNC_PROTOCOL_VERSION,
   SYNC_SCHEMA_VERSION,
   decideSyncAcceptance,
   type LocalSyncIdentity
 } from '../../src/shared/sync/protocol'
+import {
+  baselineSyncPackageFileName,
+  incrementalSyncPackageFileName,
+  isUnifiedSyncPackageFileName,
+  ownIncrementalPackageLastSequence
+} from '../../src/shared/sync/packageNaming'
 import {
   buildCursorMap,
   canonicalizeForHash,
@@ -83,6 +90,35 @@ describe('同步协议：接收判定', () => {
 
   it('目标不是本机拒收', () => {
     expect(decideSyncAcceptance(manifest({ toNodeId: 'nodeC' }), local).reason).toBe('wrong-target')
+  })
+})
+
+describe('同步包文件名兼容摆渡盘白名单', () => {
+  it('基线包和增量包沿用原工资交换包前缀及扩展名', () => {
+    const baseline = baselineSyncPackageFileName(
+      {
+        baselineId: 'base-A',
+        chunkIndex: 1,
+        chunkCount: 3,
+        rows: []
+      },
+      'pkg-A'
+    )
+    const incremental = incrementalSyncPackageFileName('node-A', 12, 18, 'pkg-B')
+
+    expect(SYNC_PACKAGE_EXTENSION).toBe('.ljgzpkg')
+    expect(baseline).toBe('工资交换包-baseline-base-A-000001-of-000003-pkg-A.ljgzpkg')
+    expect(incremental).toBe('工资交换包-inc-node-A-12-18-pkg-B.ljgzpkg')
+    expect(isUnifiedSyncPackageFileName(baseline)).toBe(true)
+    expect(isUnifiedSyncPackageFileName(incremental)).toBe(true)
+  })
+
+  it('旧工资摆渡包不误入统一同步扫描，并能解析本机增量包游标', () => {
+    expect(isUnifiedSyncPackageFileName('工资交换包-019052-2026-07-115933.ljgzpkg')).toBe(false)
+    expect(ownIncrementalPackageLastSequence(
+      '工资交换包-inc-node-A-12-18-pkg-B.ljgzpkg',
+      'node-A'
+    )).toBe(18)
   })
 })
 

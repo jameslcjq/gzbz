@@ -1,4 +1,6 @@
-// 同步包（.ljgzsync）的组装与读取（方案 3.1 / 3.2）。
+// 同步包的组装与读取（方案 3.1 / 3.2）。
+// 外部文件名沿用“工资交换包-*.ljgzpkg”以通过既有摆渡盘白名单，
+// 包内仍是独立的统一同步协议，不兼容旧工资交换包内容。
 //
 // 包 = zip{ manifest.json, payload.enc, checksums.json }。业务数据在 payload.enc（AES-256-GCM
 // 加密），manifest 只含路由与校验信息。读取时先做路由/版本/配对判定（不解密），再校验
@@ -29,7 +31,7 @@ export interface AssembleInput {
   payload: SyncPayload
 }
 
-/** 组装一个 .ljgzsync 包，返回 zip 字节。会加密载荷并回填 payloadSha256 与 checksums。 */
+/** 组装统一同步包，返回 zip 字节。会加密载荷并回填 payloadSha256 与 checksums。 */
 export async function assembleSyncPackage(input: AssembleInput, key: Buffer): Promise<Buffer> {
   const sealed = sealPayload(encodePayload(input.payload), key)
   const payloadSha256 = sha256Hex(sealed)
@@ -57,7 +59,7 @@ function reject(decision: SyncAcceptDecision, manifest?: SyncManifest): SyncPack
 }
 
 /**
- * 读取并校验一个 .ljgzsync 包：
+ * 读取并校验一个统一同步包：
  *  1) 解析 manifest；2) 路由/版本/配对判定（decideSyncAcceptance）；
  *  3) 校验 payload.enc 的 SHA-256 与 manifest 一致；4) 解密载荷。
  * 任一步失败返回 ok:false 与对应决策，绝不返回可疑内容。

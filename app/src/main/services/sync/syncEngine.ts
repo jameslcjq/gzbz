@@ -34,6 +34,12 @@ import {
   type UnifiedSyncRunResult
 } from '../../../shared/sync/runtime'
 import { isSyncableSettingKey } from '../../../shared/sync/appSettingsPolicy'
+import {
+  baselineSyncPackageFileName,
+  incrementalSyncPackageFileName,
+  isUnifiedSyncPackageFileName,
+  ownIncrementalPackageLastSequence
+} from '../../../shared/sync/packageNaming'
 import { assembleSyncPackage, readSyncPackage } from './syncPackageFile'
 import { sha256Hex } from './syncPackageCrypto'
 import {
@@ -619,19 +625,6 @@ async function writePackageAtomically(
   return finalPath
 }
 
-function baselineFileName(chunk: SyncBaselineChunk, packageId: string): string {
-  return `baseline-${chunk.baselineId}-${String(chunk.chunkIndex).padStart(6, '0')}-of-${String(chunk.chunkCount).padStart(6, '0')}-${packageId}.ljgzsync`
-}
-
-function incrementalFileName(
-  nodeId: string,
-  firstSequence: number,
-  lastSequence: number,
-  packageId: string
-): string {
-  return `inc-${nodeId}-${firstSequence}-${lastSequence}-${packageId}.ljgzsync`
-}
-
 async function manifestForPackage(
   database: DatabaseConnection,
   packageId: string
@@ -710,7 +703,11 @@ async function buildBaselinePackages(
       { manifest: await manifestForPackage(database, packageId), payload },
       key
     )
-    await writePackageAtomically(folder, baselineFileName(chunk, packageId), bytes)
+    await writePackageAtomically(
+      folder,
+      baselineSyncPackageFileName(chunk, packageId),
+      bytes
+    )
   }
   await writeSyncLocalState(database, 'baseline_id', baselineId)
   await writeSyncLocalState(database, 'baseline_status', 'exported')
@@ -804,7 +801,7 @@ async function buildIncrementalPackage(
   )
   await writePackageAtomically(
     folder,
-    incrementalFileName(self.node_id, firstSequence, lastSequence, packageId),
+    incrementalSyncPackageFileName(self.node_id, firstSequence, lastSequence, packageId),
     bytes
   )
   return { packages: 1, changes: changes.length }
@@ -824,12 +821,9 @@ async function cleanupAcknowledgedOwnPackages(
     [peer.node_id, self.node_id]
   ))?.cursor ?? 0
   let deleted = 0
-  const ownPrefix = `inc-${self.node_id}-`
   for (const fileName of await readdir(folder)) {
-    if (!fileName.startsWith(ownPrefix)) continue
-    const match = fileName.slice(ownPrefix.length).match(/^(\d+)-(\d+)-[^.]+\.ljgzsync$/)
-    if (!match) continue
-    const last = Number(match[2])
+    const last = ownIncrementalPackageLastSequence(fileName, self.node_id)
+    if (last === undefined) continue
     if (last <= 0 || last > cursor) continue
     await unlink(join(folder, fileName)).catch(() => undefined)
     deleted++
@@ -870,7 +864,7 @@ export async function performUnifiedSync(
     if (!peer) throw new Error('未找到已配对的对端节点')
     const registrations = await listSyncableTableRegistrations(database)
     const files = (await readdir(folder))
-      .filter((name) => name.toLowerCase().endsWith('.ljgzsync'))
+      .filter(isUnifiedSyncPackageFileName)
       .sort()
     let importedAnything = false
     for (const fileName of files) {
