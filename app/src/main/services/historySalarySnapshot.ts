@@ -111,6 +111,27 @@ export function mergeHistorySalaryFieldColumns(
   return Array.from(output.values()).sort((left, right) => left.order - right.order || left.name.localeCompare(right.name, 'zh-CN'))
 }
 
+function normalizeSalaryCategory(value: unknown): string {
+  return normalize(value)
+    .replace(/^\[\d+\]/, '')
+    .replace(/^\d{3}(?=\D)/, '')
+}
+
+export function selectHistorySalaryFieldConfigs(
+  configs: HistorySalaryFieldConfig[],
+  salaryCategory: string,
+  salaryTypeIds: string[] = []
+): HistorySalaryFieldConfig[] {
+  const normalizedCategory = normalizeSalaryCategory(salaryCategory)
+  if (!normalizedCategory) return configs
+  const categoryMatches = configs.filter(
+    (config) => normalizeSalaryCategory(config.salaryCategory) === normalizedCategory
+  )
+  if (categoryMatches.length) return categoryMatches
+  const typeIds = new Set(salaryTypeIds.map(text).filter(Boolean))
+  return configs.filter((config) => typeIds.has(config.salaryTypeId))
+}
+
 export function reportedHistorySalaryRowTotal(data: Record<string, unknown> | undefined): number | undefined {
   if (!data) return undefined
   for (const key of ['total', 'totalCount', 'total_count', 'records', 'recordCount', 'rowCount']) {

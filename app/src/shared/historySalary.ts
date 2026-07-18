@@ -65,3 +65,97 @@ export type HistorySalarySyncResult = {
   invalidRows: number
   warnings: string[]
 }
+
+function text(value: unknown): string {
+  return String(value ?? '').trim()
+}
+
+function configuredVisibility(column: HistorySalaryFieldColumn): boolean | undefined {
+  const rawValue = column.raw.visible
+  if (typeof rawValue === 'boolean') return rawValue
+  if (rawValue !== undefined && rawValue !== null && text(rawValue) !== '') {
+    const numeric = Number(rawValue)
+    if (Number.isFinite(numeric)) return numeric !== 0
+  }
+  const label = text(column.raw.visible_name)
+  if (label === '是') return true
+  if (label === '否') return false
+  return undefined
+}
+
+function displayOrder(column: HistorySalaryFieldColumn): number {
+  const configured = Number(column.raw.disp_order)
+  return Number.isFinite(configured) ? configured : column.order
+}
+
+export function visibleHistorySalaryFieldColumns(
+  columns: HistorySalaryFieldColumn[]
+): HistorySalaryFieldColumn[] {
+  const hasVisibilityConfig = columns.some((column) => configuredVisibility(column) !== undefined)
+  const unique = new Map<string, HistorySalaryFieldColumn>()
+  for (const column of columns) {
+    if (hasVisibilityConfig && configuredVisibility(column) !== true) continue
+    if (!unique.has(column.code)) unique.set(column.code, column)
+  }
+  return Array.from(unique.values()).sort((left, right) =>
+    displayOrder(left) - displayOrder(right) ||
+    left.order - right.order ||
+    left.name.localeCompare(right.name, 'zh-CN')
+  )
+}
+
+function firstPresentValue(source: Record<string, unknown>, candidates: string[]): unknown {
+  for (const candidate of candidates) {
+    const value = source[candidate]
+    if (value !== undefined && value !== null && text(value) !== '') return value
+  }
+  return undefined
+}
+
+function referenceValueCandidates(code: string): string[] {
+  const base = code.replace(/_id$/i, '')
+  return [
+    `${code}_codename`,
+    `${base}_codename`,
+    `${code}_name`,
+    `${base}_name`
+  ]
+}
+
+export function historySalaryFieldDisplayValue(
+  record: HistorySalaryRecord,
+  column: HistorySalaryFieldColumn
+): string {
+  const displayType = text(column.raw.field_disptype)
+  const isReference = displayType === '005' || /_id$/i.test(column.code)
+  const rawValue = firstPresentValue(
+    record.rawValues,
+    isReference ? [...referenceValueCandidates(column.code), column.code] : [column.code]
+  )
+  let value = rawValue ?? record.values[column.name]
+  if (value === undefined || value === null || text(value) === '') {
+    if (column.code === 'agency_id') value = record.unitName
+    else if (column.code === 'name') value = record.name
+    else if (column.code === 'ic_id') value = record.idCard
+    else if (column.code === 'saltype_id') value = record.salaryCategory
+    else if (column.code === 'month') value = record.month
+  }
+  if (value === undefined || value === null) return ''
+  if (displayType === '002') {
+    const numeric = typeof value === 'number' ? value : Number(text(value).replace(/,/g, ''))
+    if (Number.isFinite(numeric)) {
+      return numeric.toLocaleString('zh-CN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      })
+    }
+  }
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
+}

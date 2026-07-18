@@ -8,6 +8,10 @@ import type {
   HistorySalaryPeriodSummary,
   HistorySalaryRecord
 } from '@shared/historySalary'
+import {
+  historySalaryFieldDisplayValue,
+  visibleHistorySalaryFieldColumns
+} from '@shared/historySalary'
 
 const defaultVisibleFields = ['岗位工资', '薪级工资', '岗位津贴', '生活补贴', '绩效工资', '应发工资']
 
@@ -43,6 +47,14 @@ const fieldOptions = computed(() => {
   }
   return Array.from(names)
 })
+const originalFieldColumns = computed(() =>
+  selectedCategory.value
+    ? visibleHistorySalaryFieldColumns(fieldColumns.value)
+    : []
+)
+const usingOriginalCategoryLayout = computed(() =>
+  Boolean(selectedCategory.value && originalFieldColumns.value.length)
+)
 const noCurrentPeriodData = computed(() =>
   Boolean(selectedPeriod.value && total.value === 0 && periods.value.length)
 )
@@ -104,6 +116,15 @@ function value(record: HistorySalaryRecord, name: string): string {
     if (current !== undefined && current !== null && String(current).trim() !== '') return formatValue(current)
   }
   return ''
+}
+
+function originalColumnWidth(column: HistorySalaryFieldColumn): number {
+  const configured = Number(column.raw.column_width)
+  if (Number.isFinite(configured) && configured > 0) return Math.max(100, configured)
+  if (column.code === 'ic_id') return 180
+  if (column.code === 'agency_id' || column.code === 'bdep_id') return 170
+  if (String(column.raw.field_disptype || '') === '004') return 170
+  return 120
 }
 
 async function loadPeriods(): Promise<void> {
@@ -289,9 +310,20 @@ onMounted(load)
       />
       <el-button type="primary" :icon="Search" @click="queryFromFirstPage">查询</el-button>
       <el-button @click="resetFilters">重置</el-button>
-      <el-select v-model="visibleFields" multiple collapse-tags collapse-tags-tooltip class="field-filter" placeholder="选择显示字段">
+      <el-select
+        v-if="!usingOriginalCategoryLayout"
+        v-model="visibleFields"
+        multiple
+        collapse-tags
+        collapse-tags-tooltip
+        class="field-filter"
+        placeholder="选择显示字段"
+      >
         <el-option v-for="field in fieldOptions" :key="field" :label="field" :value="field" />
       </el-select>
+      <span v-else class="original-layout-hint">
+        按一体化原页面显示 {{ originalFieldColumns.length }} 个字段
+      </span>
     </div>
 
     <el-alert
@@ -332,17 +364,31 @@ onMounted(load)
       <el-table-column label="年月" width="100" fixed="left">
         <template #default="{ row }">{{ `${row.year}-${String(row.month).padStart(2, '0')}` }}</template>
       </el-table-column>
-      <el-table-column prop="salaryCategory" label="工资类别" min-width="125" fixed="left" />
-      <el-table-column label="姓名" width="110" fixed="left">
-        <template #default="{ row }">{{ row.name || '—' }}</template>
-      </el-table-column>
-      <el-table-column label="证件号码" min-width="180">
-        <template #default="{ row }">{{ row.idCard || '—' }}</template>
-      </el-table-column>
-      <el-table-column prop="unitName" label="单位" min-width="190" show-overflow-tooltip />
-      <el-table-column v-for="field in visibleFields" :key="field" :label="field" min-width="115">
-        <template #default="{ row }">{{ value(row, field) }}</template>
-      </el-table-column>
+      <template v-if="usingOriginalCategoryLayout">
+        <el-table-column
+          v-for="column in originalFieldColumns"
+          :key="column.code"
+          :label="column.name"
+          :min-width="originalColumnWidth(column)"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ historySalaryFieldDisplayValue(row, column) }}</template>
+        </el-table-column>
+      </template>
+      <template v-else>
+        <el-table-column prop="salaryCategory" label="工资类别" min-width="125" fixed="left" />
+        <el-table-column label="姓名" width="110" fixed="left">
+          <template #default="{ row }">{{ row.name || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="证件号码" min-width="180">
+          <template #default="{ row }">{{ row.idCard || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="unitName" label="单位" min-width="190" show-overflow-tooltip />
+        <el-table-column v-for="field in visibleFields" :key="field" :label="field" min-width="115">
+          <template #default="{ row }">{{ value(row, field) }}</template>
+        </el-table-column>
+      </template>
       <el-table-column label="操作" width="110" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" :icon="View" @click="showRecord(row)">全部字段</el-button>
@@ -401,6 +447,7 @@ p { margin: 6px 0 0; color: var(--text-3); font-size: 13px; }
 .category-filter { width: 190px; }
 .keyword-filter { width: 220px; }
 .field-filter { width: 300px; margin-left: auto; }
+.original-layout-hint { margin-left: auto; color: var(--text-3); font-size: 13px; white-space: nowrap; }
 .page-alert { margin-bottom: 12px; }
 .result-summary { display: flex; align-items: baseline; gap: 12px; margin: 10px 0; color: var(--text); }
 .result-summary span { color: var(--text-3); font-size: 13px; }

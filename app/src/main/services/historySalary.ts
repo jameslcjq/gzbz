@@ -19,6 +19,7 @@ import {
   buildHistorySalarySnapshotRecord,
   mergeHistorySalaryFieldColumns,
   reportedHistorySalaryRowTotal,
+  selectHistorySalaryFieldConfigs,
   type HistorySalarySnapshotRecord
 } from './historySalarySnapshot'
 
@@ -55,6 +56,10 @@ type StoredRecordRow = {
   raw_json: string
   field_configs_json: string
   raw_complete: number
+}
+
+type StoredFieldConfigRow = {
+  field_configs_json: string
 }
 
 type HistorySalarySyncContext = {
@@ -159,14 +164,31 @@ export async function queryHistorySalaryRecords(
     [...params, pageSize, (page - 1) * pageSize]
   )
   const records = rows.map(toHistorySalaryRecord)
+  const fieldConfigWhere = ['p.unit_key = ?']
+  const fieldConfigParams: unknown[] = [historyUnitKey(unit.unitImportCode, unit.unitFullName)]
+  if (Number.isInteger(query.year) && Number.isInteger(query.month)) {
+    fieldConfigWhere.push('p.year = ? AND p.month = ?')
+    fieldConfigParams.push(query.year, query.month)
+  }
+  const fieldConfigRows = await all<StoredFieldConfigRow>(
+    database,
+    `SELECT p.field_configs_json
+     FROM history_salary_periods p
+     WHERE ${fieldConfigWhere.join(' AND ')}
+     ORDER BY p.year DESC, p.month DESC`,
+    fieldConfigParams
+  )
+  const fieldConfigs = selectHistorySalaryFieldConfigs(
+    fieldConfigRows.flatMap((row) => parseFieldConfigs(row.field_configs_json)),
+    salaryCategory,
+    rows.map((row) => row.salary_type_id)
+  )
   return {
     records,
     total: Number(countRows[0]?.total) || 0,
     page,
     pageSize,
-    fieldColumns: mergeHistorySalaryFieldColumns(
-      rows.flatMap((row) => parseFieldConfigs(row.field_configs_json))
-    )
+    fieldColumns: mergeHistorySalaryFieldColumns(fieldConfigs)
   }
 }
 

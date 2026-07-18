@@ -3,9 +3,15 @@ import {
   buildHistorySalaryFieldConfig,
   buildHistorySalarySnapshotRecord,
   mergeHistorySalaryFieldColumns,
-  reportedHistorySalaryRowTotal
+  reportedHistorySalaryRowTotal,
+  selectHistorySalaryFieldConfigs
 } from '../../src/main/services/historySalarySnapshot'
-import type { HistorySalaryFieldColumn } from '../../src/shared/historySalary'
+import {
+  historySalaryFieldDisplayValue,
+  visibleHistorySalaryFieldColumns,
+  type HistorySalaryFieldColumn,
+  type HistorySalaryRecord
+} from '../../src/shared/historySalary'
 
 const columns: HistorySalaryFieldColumn[] = [
   { code: 'person_name', name: '姓名', order: 0, raw: { field_code: 'person_name', width: 120 } },
@@ -77,5 +83,64 @@ describe('历史工资原始快照', () => {
   it('识别分页接口报告的总记录数', () => {
     expect(reportedHistorySalaryRowTotal({ totalCount: '123' })).toBe(123)
     expect(reportedHistorySalaryRowTotal({ pageData: [] })).toBeUndefined()
+  })
+
+  it('按工资类别选取原页面字段配置，并遵守可见性与显示顺序', () => {
+    const active = buildHistorySalaryFieldConfig(
+      { saltype_id: '2', saltype_name: '[002]事业' },
+      [
+        { code: 'hold25', name: '岗位工资', order: 0, raw: { visible: 1, disp_order: 7 } },
+        { code: 'hidden', name: '隐藏字段', order: 1, raw: { visible: 0, disp_order: 1 } },
+        { code: 'name', name: '姓名', order: 2, raw: { visible: 1, disp_order: 5 } }
+      ]
+    )
+    const retired = buildHistorySalaryFieldConfig(
+      { saltype_id: '5', saltype_name: '[006]事业退休' },
+      [
+        { code: 'sfgz', name: '实发合计', order: 0, raw: { visible: 1, disp_order: 16 } },
+        { code: 'hold54', name: '住房补贴', order: 1, raw: { visible: 1, disp_order: 9 } }
+      ]
+    )
+
+    const selected = selectHistorySalaryFieldConfigs([active, retired], '事业退休')
+    expect(selected).toEqual([retired])
+    expect(visibleHistorySalaryFieldColumns(selected[0].columns).map((column) => column.name))
+      .toEqual(['住房补贴', '实发合计'])
+  })
+
+  it('原页面字段使用名称字段并按工资数值格式显示', () => {
+    const record: HistorySalaryRecord = {
+      id: 1,
+      year: 2026,
+      month: 7,
+      salaryTypeId: '5',
+      salaryCategory: '事业退休',
+      batchId: '1',
+      batchName: '[001]工资',
+      unitCode: '019052',
+      unitName: '沭阳县扎下中心小学',
+      name: '张三',
+      idCard: '320101199001010011',
+      values: {},
+      rawValues: {
+        bdep_id: 2080831,
+        bdep_codename: '001会计室',
+        hold54: 1961
+      },
+      fieldColumns: [],
+      rawComplete: true
+    }
+    expect(historySalaryFieldDisplayValue(record, {
+      code: 'bdep_id',
+      name: '内设部门',
+      order: 0,
+      raw: { field_disptype: '005' }
+    })).toBe('001会计室')
+    expect(historySalaryFieldDisplayValue(record, {
+      code: 'hold54',
+      name: '住房补贴',
+      order: 1,
+      raw: { field_disptype: '002' }
+    })).toBe('1,961.00')
   })
 })
