@@ -75,6 +75,7 @@ import {
   toChineseRmb
 } from './voucherSheet'
 import { sumSocialByCanonicalName, sumSocialByKeyword } from './socialSecuritySummary'
+import { resolveInsuranceImportPayee } from './insuranceImportPayee'
 import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
 import { writeSalaryImportWorkbook } from './salaryImportWorkbook'
 import {
@@ -1341,7 +1342,7 @@ function buildReportSheets(
       ],
       columnWidths: [12, 18, 14, 18, 28, 12, 22, 22, 22, 10, 10, 14, 22],
       rows: buildInsuranceImportItems(socialSecurity, active, activeTax).map(([item, amount]) => {
-        const isHousing = item.includes('公积金')
+        const payee = resolveInsuranceImportPayee(item, unit)
         const economicSubject = departmentEconomicSubjectForSocialItem(item)
         return [
           unitCode,
@@ -1350,9 +1351,9 @@ function buildReportSheets(
           economicSubject.name,
           `${summaryUnitName}${summaryMonth}${item}`,
           amount,
-          isHousing ? unit.housingPayeeName : unit.socialPayeeName,
-          isHousing ? unit.housingPayeeBank : unit.socialPayeeBank,
-          isHousing ? unit.housingPayeeAccount : unit.socialPayeeAccount,
+          payee.name,
+          payee.bank,
+          payee.account,
           '',
           '',
           '',
@@ -1623,7 +1624,7 @@ function buildSocialOnlyReportSheets(
     ],
     columnWidths: [12, 18, 14, 18, 28, 12, 22, 22, 22, 10, 10, 14, 22],
     rows: buildInsuranceImportItems(socialSecurity, active, activeTax).map(([item, amount]) => {
-      const isHousing = item.includes('公积金')
+      const payee = resolveInsuranceImportPayee(item, unit)
       const economicSubject = departmentEconomicSubjectForSocialItem(item)
       return [
         unitCode,
@@ -1632,9 +1633,9 @@ function buildSocialOnlyReportSheets(
         economicSubject.name,
         `${summaryUnitName}${summaryMonth}${item}`,
         amount,
-        isHousing ? unit.housingPayeeName : unit.socialPayeeName,
-        isHousing ? unit.housingPayeeBank : unit.socialPayeeBank,
-        isHousing ? unit.housingPayeeAccount : unit.socialPayeeAccount,
+        payee.name,
+        payee.bank,
+        payee.account,
         '',
         '',
         '',

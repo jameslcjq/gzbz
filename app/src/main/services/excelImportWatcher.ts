@@ -13,8 +13,9 @@ import type {
 import { commitExcelImport } from './excelImport'
 import { inferWorksheet } from './worksheetInference'
 import { isPersonnelExpensePlanWorkbook } from './budget/personnelExpensePlanPrefill'
-import { importFailedFolder, importFolder, importSucceededFolder } from '../config/paths'
+import { importFailedFolder, importFolder, importSucceededFolder, portalDownloadStagingFolder } from '../config/paths'
 import { isValidIdCard, normalizeHeader, text } from './monthly-payroll/monthlyPayrollUtils'
+import { inspectFiscalPersonnelSalarySlip } from './fiscalPersonnelSalarySlip'
 
 const importableExtensions = new Set(['.xlsx', '.xls', '.csv'])
 const memoryLogs: ExcelImportLog[] = []
@@ -182,6 +183,19 @@ async function importExcelFile(filePath: string): Promise<void> {
     // 发票登记工作簿由报账模块只读取“发票登记”表；工资导入监控器不要抢先判失败。
     return
   }
+  const fiscalSalarySlip = inspectFiscalPersonnelSalarySlip(filePath)
+  if (fiscalSalarySlip.isFiscalPersonnelSalarySlip) {
+    moveFiscalSalarySlipToStaging(filePath)
+    pushMemoryLog({
+      fileName: basename(filePath),
+      worksheetName: '财政供养人员工资条',
+      ok: true,
+      importedRows: fiscalSalarySlip.rowCount,
+      message: '已按内容识别为财政供养人员工资条，已转入下载待识别，等待“更新财政供养人员”核对',
+      createdAt: new Date().toISOString()
+    })
+    return
+  }
   if (reservedWorkflowWorksheetName(filePath)) {
     // 专项处理文件保留给业务模块使用，不在导入监控里刷提示。
     return
@@ -194,10 +208,23 @@ async function importExcelFile(filePath: string): Promise<void> {
     }
     const worksheet = result.worksheet
 
-    // 工资数据三表只在首次使用或用户明确执行“从一体化重新初始化”时整体替换。
-    // 监控目录是日常中转入口，不能再悄悄用一体化全量数据覆盖本地中转数据。
+    // 一体化导出的三张工资表是下游权威源。下载阶段已按内容确认了工作簿，
+    // 这里仍由期间护栏阻止旧文件回滚/异常未来数据，再直接落库，不弹出字段差异确认。
     if (directImportMonthlyPayrollWorksheetNames.has(worksheet.name)) {
-      throw new Error('一体化工资数据不再由导入监视自动回灌；请在“工资数据”中选择“更多操作 → 从一体化重新初始化”')
+      const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
+        integratedAutoConfirm: true
+      })
+      moveProcessedFile(filePath, 'imported')
+      pushMemoryLog({
+        fileName: basename(filePath),
+        worksheetName: worksheet.name,
+        ok: true,
+        importedRows: summary.rowCount,
+        message: summary.message ?? `一体化工资已自动导入：${summary.rowCount} 行`,
+        batchId: summary.id,
+        createdAt: new Date().toISOString()
+      })
+      return
     }
 
     // 其他表维持默认，需人工确认更新。
@@ -388,6 +415,18 @@ function moveProcessedFile(filePath: string, marker: 'imported' | 'failed'): voi
     }
   } catch {
     // If a user removes the file during import, leave only the log record.
+  }
+}
+
+function moveFiscalSalarySlipToStaging(filePath: string): void {
+  const targetPath = uniqueSiblingPath(portalDownloadStagingFolder, basename(filePath))
+  try {
+    if (statSync(filePath).isFile()) {
+      mkdirSync(portalDownloadStagingFolder, { recursive: true })
+      renameSync(filePath, targetPath)
+    }
+  } catch (error) {
+    throw new Error(`财政供养人员工资条转入下载待识别失败：${error instanceof Error ? error.message : String(error)}`)
   }
 }
 

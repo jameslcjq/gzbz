@@ -238,7 +238,7 @@ function buildPackageData(invoiceRows: any[], dateStr: string, batchNo: string, 
     '支付业务类型': '',
     '确认不是政府采购项目支付': '是',
   }))
-  const mappingNotes = buildIntegratedMappingNotes(mappingResults)
+  const mappingNotes = buildIntegratedMappingNotes(mappingResults, detailRows.map(row => row.amount))
 
   const totalAmount = detailRows.reduce((sum, row) => sum + row.amount, 0)
   return {

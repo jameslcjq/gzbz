@@ -11,6 +11,7 @@ import {
 import {
   syncAllBudgetFromIntegrated,
 } from './budget/integratedBudgetSync'
+import { runHistoryBudgetUpdateWorkflow } from './historyBudgetComparison'
 import {
   prepareNewHousingSubsidy,
   writeBackNewHousingSubsidyToRetired
@@ -40,6 +41,13 @@ const workflows: WorkflowRegistryItem[] = [
     module: '预算',
     status: 'ready',
     run: syncAllBudgetFromIntegrated
+  },
+  {
+    key: 'budget-history.update',
+    name: '更新财政供养人员',
+    module: '预算',
+    status: 'ready',
+    run: runHistoryBudgetUpdateWorkflow
   },
   {
     key: 'housing-subsidy.prepare-new',

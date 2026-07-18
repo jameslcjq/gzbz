@@ -1,7 +1,7 @@
-import type { AnnualAdjustmentApplyInput, AnnualAdjustmentApplyResult, AnnualAdjustmentChooseFilesRequest, AnnualAdjustmentFilePick, AnnualAdjustmentPreview, AnnualAdjustmentPreviewInput, PerformancePayrollGenerateInput, PerformancePayrollGenerateResult, PerformancePayrollHistoryGenerateInput, PerformancePayrollLocalGenerateInput, PersonalTaxImportGenerateInput, PersonalTaxImportGenerateResult, SocialBaseApplyInput, SocialBaseApplyResult, SocialBasePreview, SocialBasePreviewInput, SocialInsuranceBaseExportInput, SocialInsuranceBaseExportResult } from '../../../shared/types'
+import type { AnnualAdjustmentApplyInput, AnnualAdjustmentApplyResult, AnnualAdjustmentChooseFilesRequest, AnnualAdjustmentFilePick, AnnualAdjustmentPreview, AnnualAdjustmentPreviewInput, PerformancePayrollGenerateInput, PerformancePayrollGenerateResult, PerformancePayrollHistoryGenerateInput, PersonalTaxImportGenerateInput, PersonalTaxImportGenerateResult, SocialBaseApplyInput, SocialBaseApplyResult, SocialBasePreview, SocialBasePreviewInput, SocialInsuranceBaseExportInput, SocialInsuranceBaseExportResult } from '../../../shared/types'
 import type { IpcMain } from 'electron'
 import { applyAnnualAdjustment, applySocialInsuranceBase, chooseAnnualAdjustmentFiles, exportSocialInsuranceBaseWorkbook, generatePersonalTaxImportWorkbook, previewAnnualAdjustment, previewSocialInsuranceBase } from '../../services/annualAdjustment'
-import { generatePerformancePayroll, generatePerformancePayrollFromHistory, generatePerformancePayrollFromLocal } from '../../services/performancePayroll'
+import { generatePerformancePayroll, generatePerformancePayrollFromHistory } from '../../services/performancePayroll'
 
 // 年度调整/社保基数/个税导入/绩效工资（从 appApi.ts 抽出）
 export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
@@ -57,11 +57,5 @@ export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     'performance-payroll:generate-from-history',
     (_event, input: PerformancePayrollHistoryGenerateInput): Promise<PerformancePayrollGenerateResult> =>
       generatePerformancePayrollFromHistory(input)
-  )
-
-  ipcMain.handle(
-    'performance-payroll:generate-from-local',
-    (_event, input: PerformancePayrollLocalGenerateInput): Promise<PerformancePayrollGenerateResult> =>
-      generatePerformancePayrollFromLocal(input)
   )
 }

@@ -184,6 +184,8 @@ type Tab = {
   keyRole?: string
   keySerial?: string
   fixedKey?: boolean
+  /** 非持久化分区：关闭标签后，下一次新开不会复用此登录态。 */
+  temporaryBudgetKey?: boolean
   purpose?: typeof fundingEducationTabPurpose
   keepTitle?: boolean
 }
@@ -262,6 +264,10 @@ function isBusinessPartition(partition?: string): boolean {
   return partition === portalPartition(businessKeySuffix)
 }
 
+function isBusinessAutomationTab(tab: Tab | undefined): boolean {
+  return Boolean(tab?.fixedKey && tab.keySuffix === businessKeySuffix && isBusinessPartition(tab.partition))
+}
+
 function findPortalKeyTabId(suffix: PortalKeySuffix): string | null {
   return tabs.value.find((tab) => tab.keySuffix === suffix)?.id || null
 }
@@ -296,11 +302,8 @@ async function ensureBusinessWebview(maxWait = 30000): Promise<PortalWebview | u
 }
 
 async function preferredBusinessWebview(maxWait = 30000): Promise<PortalWebview | undefined> {
-  const tab = activeTab.value
-  if (tab && isBusinessPartition(tab.partition)) {
-    const wv = await waitForActiveWebview(maxWait)
-    if (wv) return wv
-  }
+  // 自动化永远回到固定的 0101 业务操作页，不能随当前激活标签运行。
+  // 普通新页和临时预算 Key 页即使同域名，也绝不作为自动化目标。
   return ensureBusinessWebview(maxWait)
 }
 
@@ -354,7 +357,14 @@ function activateTab(id: string): void {
 function openNewTab(
   url: string,
   makeActive = true,
-  options: { partition?: string; title?: string; fixedKey?: boolean; purpose?: Tab['purpose']; keepTitle?: boolean } = {}
+  options: {
+    partition?: string
+    title?: string
+    fixedKey?: boolean
+    temporaryBudgetKey?: boolean
+    purpose?: Tab['purpose']
+    keepTitle?: boolean
+  } = {}
 ): string {
   const id = nextTabId()
   tabs.value.push({
@@ -364,6 +374,7 @@ function openNewTab(
     loading: true,
     partition: options.partition || activeTab.value?.partition || portalPartition('0101'),
     fixedKey: options.fixedKey,
+    temporaryBudgetKey: options.temporaryBudgetKey,
     purpose: options.purpose,
     keepTitle: options.keepTitle
   })
@@ -438,6 +449,36 @@ function closeTab(id: string): void {
 
 function openHomeTab(): void {
   openNewTab(portalUrl, true, { partition: activeTab.value?.partition })
+}
+
+function temporaryBudgetPartition(tabId: string): string {
+  const unit = portalUnitCode.value || 'unit'
+  // 不使用 persist: 前缀。每次都生成新名称，因此 Cookie、localStorage、IndexedDB、Token
+  // 与任何既有页签完全隔离；关闭后也不会被下次新开的预算页复用。
+  return `budget-key-${unit}-${tabId}`
+}
+
+function openTemporaryBudgetKeyTab(): void {
+  const id = nextTabId()
+  tabs.value.push({
+    id,
+    title: '预算 Key（临时）',
+    url: portalUrl,
+    loading: true,
+    partition: temporaryBudgetPartition(id),
+    temporaryBudgetKey: true,
+    keepTitle: true
+  })
+  activeTabId.value = id
+  ElMessage.info('已新开独立预算页，请使用预算 Key 登录；关闭该页后，下次打开需要重新登录')
+}
+
+function handleNewTabCommand(command: 'ordinary' | 'budget-key'): void {
+  if (command === 'budget-key') {
+    openTemporaryBudgetKeyTab()
+    return
+  }
+  openHomeTab()
 }
 
 async function loadPortalUnitSettings(): Promise<void> {
@@ -2657,6 +2698,7 @@ onMounted(() => {
     savedPath: string
     url: string
     kind?: string
+    period?: { year: number; month: number }
     isBudget?: boolean
     reason?: string
     unitName?: string
@@ -2675,6 +2717,11 @@ onMounted(() => {
       if (payload.isBudget) {
         ElMessage.success(`预算 xls 已存档：${payload.savedPath}；等待确认入库`)
         void confirmBudgetImport(payload.savedPath)
+      } else if (payload.kind === 'history-salary') {
+        const period = payload.period ? `${payload.period.year}年${payload.period.month}月` : '该期间'
+        ElMessage.success(`历史工资（${period}）已保留在下载待识别；请到“预算”模块点“更新财政供养人员”完成核对更新`)
+      } else if (payload.kind === 'unknown') {
+        ElMessage.warning(`下载文件未识别，已移到待确认：${payload.reason || payload.savedPath}`)
       } else {
         ElMessage.success(
           `已自动入库：${payload.originalName} → ${payload.savedPath}（watcher 会自动导入）`
@@ -2932,7 +2979,7 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
   const tab = findTabById(tabId)
   // 教育经费页签不注入任何脚本：下载靠用户手动点站点「导出Excel」+ 主进程 will-download 拦截入库。
   if (tab?.purpose === fundingEducationTabPurpose) return
-  if (tab && !isBusinessPartition(tab.partition)) return
+  if (!isBusinessAutomationTab(tab)) return
   const wv = webviewMap.get(tabId)
   if (!wv) return
 
@@ -3382,9 +3429,17 @@ void nextTick(() => {
           <el-icon><Close /></el-icon>
         </button>
       </div>
-      <button class="portal-tab-add" title="新标签" @click="openHomeTab">
-        <el-icon><Plus /></el-icon>
-      </button>
+      <el-dropdown trigger="click" @command="handleNewTabCommand">
+        <button class="portal-tab-add" title="新建标签">
+          <el-icon><Plus /></el-icon>
+        </button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="ordinary">新普通页（复用当前登录）</el-dropdown-item>
+            <el-dropdown-item command="budget-key">用预算 Key 新开独立页</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
 
     <div class="portal-webview-host">

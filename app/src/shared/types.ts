@@ -31,6 +31,7 @@ export type RuleResult = {
   messageTooltips?: WorkflowMessageTooltip[]
   monthlyPayrollWriteBack?: MonthlyPayrollWriteBackPreview
   monthlyPayrollReport?: MonthlyPayrollReportResult
+  historyBudgetUpdate?: import('./historyBudgetComparison').HistoryBudgetUpdateResult
 }
 
 export type WorkflowMessageTooltip = {
@@ -39,6 +40,8 @@ export type WorkflowMessageTooltip = {
 }
 
 export type AnnualReportWorkflowInput = {
+  /** 年报工资数据固定取自该月的本地历史工资信息表。 */
+  historyPeriod: import('./historySalary').HistorySalaryPeriod
   totalPerformance: number
   totalHeadTeacher: number
   totalOvertime: number
@@ -47,6 +50,7 @@ export type AnnualReportWorkflowInput = {
 export type WorkflowRunPayload = {
   annualReport?: AnnualReportWorkflowInput
   monthlyPayroll?: MonthlyPayrollWorkflowInput
+  historyBudget?: import('./historyBudgetComparison').HistoryBudgetUpdateInput
 }
 
 export type MonthlyPayrollProcessScope = 'auto' | 'salary' | 'social' | 'salary-social'
@@ -760,6 +764,11 @@ export type UnitSettings = {
   socialPayeeName: string
   socialPayeeBank: string
   socialPayeeAccount: string
+  /** 默认跟随五险缴存账户；关闭后可单独设置个税收款账户。 */
+  taxPayeeSameAsSocial: boolean
+  taxPayeeName: string
+  taxPayeeBank: string
+  taxPayeeAccount: string
   housingPayeeName: string
   housingPayeeBank: string
   housingPayeeAccount: string

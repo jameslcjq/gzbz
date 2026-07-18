@@ -12,9 +12,12 @@ import { startAutoCheck } from './services/mail/mailImapService'
 import { getCachedLicenseStatus } from './services/licenseService'
 import {
   appDisplayName,
+  budgetExportFolder,
   ensureBusinessFolders,
   ensureImportFolderDesktopShortcut,
-  outputRoot
+  outputRoot,
+  portalDownloadPendingFolder,
+  portalDownloadStagingFolder
 } from './config/paths'
 import {
   getCachedImportFolder,
@@ -31,6 +34,9 @@ import {
 import { applyAnnualTownshipYearIncreaseIfNeeded } from './services/township-allowance/townshipAllowance'
 import { appendMainLog, installMainProcessLogging } from './services/mainLog'
 import { runDailyAutoBackup } from './services/backup'
+import { ensureSyncTableRegistry } from './services/sync/syncRegistryStore'
+import { ensureSyncSchema } from './services/sync/syncSchema'
+import { classifyPortalDownloadWorkbook } from './services/portalDownloadClassifier'
 import { resolvePortalHost } from '../shared/portalHost'
 import { isRunnerFlavor } from '../shared/appFlavor'
 import { moduleFeatures } from '../shared/moduleFeatures'
@@ -69,21 +75,6 @@ const hookedSessions = new WeakSet<Session>()
 
 function normalizeDownloadName(filename: string): string {
   return filename.trim().replace(/\s+/g, '')
-}
-
-function isBudgetPersonnelExport(filename: string): boolean {
-  const name = normalizeDownloadName(filename)
-  return /(^|[_-])人员信息([_-]|$)/.test(name) && /\d{5,}/.test(name)
-}
-
-function isSalaryExportWorkbook(filename: string): boolean {
-  const name = normalizeDownloadName(filename)
-  return /^工资[-_]/.test(name)
-}
-
-function shouldAutoCapturePortalWorkbook(filename: string): boolean {
-  const name = normalizeDownloadName(filename)
-  return isSalaryExportWorkbook(name) || isBudgetPersonnelExport(name)
 }
 
 function isEducationFundingReportDownload(url: string, filename: string): boolean {
@@ -241,6 +232,60 @@ function saveMergedVoucherPdf(item: DownloadItem, filename: string): void {
   }
 }
 
+function movePortalWorkbook(filePath: string, targetFolder: string, prefix = ''): string {
+  if (!existsSync(targetFolder)) mkdirSync(targetFolder, { recursive: true })
+  const targetPath = uniqueDownloadPath(targetFolder, `${prefix}${basename(filePath)}`)
+  renameSync(filePath, targetPath)
+  return targetPath
+}
+
+function routeCompletedPortalWorkbook(
+  filePath: string,
+  originalName: string,
+  url: string,
+  hostWindow: BrowserWindow
+): void {
+  try {
+    const classified = classifyPortalDownloadWorkbook(filePath)
+    let savedPath = filePath
+    let isBudget = false
+    if (classified.kind === 'budget-personnel') {
+      savedPath = movePortalWorkbook(filePath, budgetExportFolder, '预算_')
+      isBudget = true
+    } else if (classified.kind === 'salary-current' || classified.kind === 'worksheet-import') {
+      // 只有已通过内容识别的日常表才释放到监控根目录；历史工资始终留在下载待识别。
+      savedPath = movePortalWorkbook(filePath, getCachedImportFolder(), '一体化_')
+    } else if (classified.kind === 'unknown') {
+      savedPath = movePortalWorkbook(filePath, portalDownloadPendingFolder, '待确认_')
+    }
+    if (!hostWindow.isDestroyed()) {
+      hostWindow.webContents.send('integration:webview-download-done', {
+        ok: true,
+        state: 'completed',
+        originalName,
+        savedPath,
+        url,
+        isBudget,
+        kind: classified.kind,
+        period: classified.period,
+        reason: classified.reason
+      })
+    }
+  } catch (error) {
+    console.warn('[will-download] 工作簿内容识别/分流失败', error)
+    if (!hostWindow.isDestroyed()) {
+      hostWindow.webContents.send('integration:webview-download-done', {
+        ok: false,
+        state: 'classification-failed',
+        originalName,
+        savedPath: filePath,
+        url,
+        reason: error instanceof Error ? error.message : String(error)
+      })
+    }
+  }
+}
+
 function installDownloadInterception(targetSession: Session, hostWindow: BrowserWindow): void {
   if (hookedSessions.has(targetSession)) return
   hookedSessions.add(targetSession)
@@ -261,29 +306,16 @@ function installDownloadInterception(targetSession: Session, hostWindow: Browser
         return
       }
 
-      // 只拦一体化里的两个入库来源：导出工资、预算人员信息；其它 Excel 走默认另存为。
+      // 一体化工作簿一律先进入“下载待识别”，下载完成后只按内容（而非文件名）分流。
       const portalHostPattern = resolvePortalHost(process.env).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       const isPortalSource = new RegExp(`${portalHostPattern}|portal|sal-|bim\\/`, 'i').test(url)
       const isImportable = /\.(xls|xlsx|csv)$/i.test(filename)
-      if (!isPortalSource || !isImportable || !shouldAutoCapturePortalWorkbook(filename)) {
+      if (!isPortalSource || !isImportable) {
         return // 让它正常走默认下载行为（操作系统的另存为对话框）
       }
 
-      // ⚠ setSavePath 必须同步调用：异步取目录会让 Electron 先弹出保存对话框
-      const folder = getCachedImportFolder()
-      if (!folder) {
-        console.warn('[will-download] 没有可用的导入目录，放它走默认行为')
-        return
-      }
-
-      // 预算"人员信息查看"导出的文件名形如 "019070_人员信息_20260522..._xxx.xls"
-      // 只用文件名判定：单位编码 + "_人员信息_" → 预算分支（走子目录 + 调 budget importer）
-      // 其他都按工资 xls 处理（主目录 + watcher 自动入库）
-      const isBudget = isBudgetPersonnelExport(filename)
-      const targetDir = isBudget ? join(folder, '预算导出') : folder
       try {
-        if (!existsSync(folder)) mkdirSync(folder, { recursive: true })
-        if (isBudget && !existsSync(targetDir)) mkdirSync(targetDir, { recursive: true })
+        if (!existsSync(portalDownloadStagingFolder)) mkdirSync(portalDownloadStagingFolder, { recursive: true })
       } catch (e) {
         console.warn('[will-download] 建目录失败', e)
       }
@@ -297,25 +329,20 @@ function installDownloadInterception(targetSession: Session, hostWindow: Browser
       const dotIdx = safe.lastIndexOf('.')
       const stem = dotIdx > 0 ? safe.slice(0, dotIdx) : safe
       const ext = dotIdx > 0 ? safe.slice(dotIdx) : '.xls'
-      const prefix = isBudget ? '预算_' : '一体化_'
-      const finalName = `${prefix}${stem}_${ts}${ext}`
-      const fullPath = join(targetDir, finalName)
+      const fullPath = uniqueDownloadPath(portalDownloadStagingFolder, `${stem}_${ts}${ext}`)
 
-      // 关键：同步设置保存路径，绕开"另存为"对话框
+      // setSavePath 必须同步调用。内容识别只能在下载完成、文件实际落盘后执行。
       item.setSavePath(fullPath)
 
       item.once('done', (_e, state) => {
-        const completed = state === 'completed'
-        if (!hostWindow.isDestroyed()) {
-          hostWindow.webContents.send('integration:webview-download-done', {
-            ok: completed,
-            state,
-            originalName: filename,
-            savedPath: fullPath,
-            url,
-            isBudget
-          })
-        }
+        if (state === 'completed') routeCompletedPortalWorkbook(fullPath, filename, url, hostWindow)
+        else if (!hostWindow.isDestroyed()) hostWindow.webContents.send('integration:webview-download-done', {
+          ok: false,
+          state,
+          originalName: filename,
+          savedPath: fullPath,
+          url
+        })
       })
     } catch (error) {
       console.warn('[will-download] 处理异常', error)
@@ -431,6 +458,32 @@ app.whenReady().then(async () => {
   registerFundingReportIpc()
   registerTravelReimbursementIpc()
   initializeReimbursementModule()
+
+  // 同步表分类登记与校验（方案阶段 A）。放在报账迁移之后，确保系统表、工作表业务表、
+  // 服务表与报账表都已建好，校验可覆盖全部实际存在的表。非严格模式：发现未登记表只
+  // 大声告警、不阻塞启动。
+  try {
+    const database = await dbReady
+    const registry = await ensureSyncTableRegistry(database)
+    appendMainLog(
+      registry.unclassified.length > 0 ? 'warn' : 'info',
+      'sync-registry',
+      `同步表登记校验完成：同步 ${registry.counts.sync}、本地 ${registry.counts.local}、派生 ${registry.counts.derived}` +
+        (registry.unclassified.length > 0 ? `；未登记 ${registry.unclassified.length} 张：${registry.unclassified.join('、')}` : '')
+    )
+    // 同步基础表 + sync_uid 列（全部新增，不改业务行为）。
+    const schema = await ensureSyncSchema(database)
+    if (schema.addedSyncUidTables.length > 0) {
+      appendMainLog(
+        'info',
+        'sync-schema',
+        `已为 ${schema.addedSyncUidTables.length} 张同步表补建 sync_uid 列`
+      )
+    }
+  } catch (error) {
+    appendMainLog('error', 'sync-registry', '同步基础设施初始化失败', error)
+    console.error('同步基础设施初始化失败', error)
+  }
 
   // 手机扫码同步是报账(发票)功能，仅在完整版+报账启用时启动；内网执行端不需要、不应占端口（审查 F4）。
   if (!isRunnerFlavor && moduleFeatures.reimbursement) {

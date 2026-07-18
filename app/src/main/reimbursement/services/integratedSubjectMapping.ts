@@ -27,15 +27,27 @@ export function mapSubjectForIntegratedImport(
   return { subject: rule.subject, deptEcoClass: mappedCode, mapped: true, originalSubject: realSubject }
 }
 
-export function buildIntegratedMappingNotes(results: IntegratedSubjectMappingResult[]): string[] {
-  const counts = new Map<string, number>()
-  for (const result of results) {
-    if (!result.mapped) continue
+export function buildIntegratedMappingNotes(
+  results: IntegratedSubjectMappingResult[],
+  amounts: number[] = []
+): string[] {
+  const stats = new Map<string, { count: number; total: number }>()
+  results.forEach((result, index) => {
+    if (!result.mapped) return
     const key = `${result.originalSubject}→${result.subject}`
-    counts.set(key, (counts.get(key) || 0) + 1)
-  }
-  return Array.from(counts.entries()).map(([key, count]) => {
+    const current = stats.get(key) || { count: 0, total: 0 }
+    current.count += 1
+    current.total += Number(amounts[index]) || 0
+    stats.set(key, current)
+  })
+  return Array.from(stats.entries()).map(([key, stat]) => {
     const [from, to] = key.split('→')
-    return `本批含 ${count} 笔${from}，导入表已按规则映射为${to}；发票登记仍保留${from}，作为固定资产跟踪依据`
+    const totalText = stat.total
+      ? `共 ${stat.total.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} 元`
+      : ''
+    const tail = from === '办公设备购置'
+      ? `请在一体化完成报销后补做固定资产入账凭证，账务检查将按年累计核验`
+      : `作为核验依据`
+    return `本批含 ${stat.count} 笔${from}${totalText}，导入表已按规则映射为${to}；发票登记仍保留${from}，${tail}`
   })
 }

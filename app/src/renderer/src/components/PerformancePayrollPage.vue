@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Calendar, FolderOpened, Upload } from '@element-plus/icons-vue'
+import { Calendar, FolderOpened } from '@element-plus/icons-vue'
 import type {
-  AnnualAdjustmentFilePick,
   IntegratedHistorySalaryPeriod,
   PerformancePayrollGenerateResult
 } from '@shared/types'
@@ -14,8 +13,6 @@ const firstYear = ref(defaultYear)
 const firstMonth = ref(2)
 const secondYear = ref(defaultYear)
 const secondMonth = ref(12)
-const firstFile = ref<AnnualAdjustmentFilePick | null>(null)
-const secondFile = ref<AnnualAdjustmentFilePick | null>(null)
 const result = ref<PerformancePayrollGenerateResult | null>(null)
 
 const yearOptions = Array.from({ length: 8 }, (_, index) => new Date().getFullYear() - 5 + index)
@@ -52,42 +49,6 @@ async function generateFromIntegrated(): Promise<void> {
     const next = await window.salaryApi.generatePerformancePayrollFromHistory({
       firstPeriod: periods.first,
       secondPeriod: periods.second
-    })
-    result.value = next
-    ElMessage.success(`绩效工资已生成：${formatPeriod(periods.first)} → ${formatPeriod(periods.second)}`)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '绩效工资生成失败')
-  } finally {
-    running.value = false
-  }
-}
-
-async function chooseLocalFile(which: 'first' | 'second'): Promise<void> {
-  const file = await window.salaryApi.chooseAnnualAdjustmentFiles({
-    title: which === 'first' ? '选择前月历史工资表' : '选择后月历史工资表',
-    multi: false
-  })
-  if (!file?.[0]) return
-  if (which === 'first') firstFile.value = file[0]
-  else secondFile.value = file[0]
-}
-
-async function generateFromLocal(): Promise<void> {
-  const periods = validatePeriods()
-  if (!periods) return
-  if (!firstFile.value || !secondFile.value) {
-    ElMessage.warning('请先选择前月和后月两份历史工资表')
-    return
-  }
-
-  running.value = true
-  result.value = null
-  try {
-    const next = await window.salaryApi.generatePerformancePayrollFromLocal({
-      firstPeriod: periods.first,
-      secondPeriod: periods.second,
-      firstWorkbookPath: firstFile.value.filePath,
-      secondWorkbookPath: secondFile.value.filePath
     })
     result.value = next
     ElMessage.success(`绩效工资已生成：${formatPeriod(periods.first)} → ${formatPeriod(periods.second)}`)
@@ -144,39 +105,11 @@ async function openResult(): Promise<void> {
           :loading="running"
           @click="generateFromIntegrated"
         >
-          从一体化历史工资生成
+          生成绩效工资
         </el-button>
       </div>
       <p class="note">
-        先打开一体化系统再操作
-      </p>
-    </section>
-
-    <section class="performance-panel">
-      <div class="local-grid">
-        <label>
-          <span>前月历史工资表</span>
-          <el-button :icon="Upload" @click="chooseLocalFile('first')">
-            {{ firstFile?.fileName || '选择文件' }}
-          </el-button>
-        </label>
-        <label>
-          <span>后月历史工资表</span>
-          <el-button :icon="Upload" @click="chooseLocalFile('second')">
-            {{ secondFile?.fileName || '选择文件' }}
-          </el-button>
-        </label>
-        <el-button
-          type="primary"
-          plain
-          :loading="running"
-          @click="generateFromLocal"
-        >
-          从本地工资表生成
-        </el-button>
-      </div>
-      <p class="note">
-        未接一体化时使用。工资表会优先按表头识别字段；识别不到表头时兼容旧脚本的 G/H/M/N/O/P 列。
+        数据源为“历史工资信息表”。如提示缺少月份，请先到该页面同步本地历史数据。
       </p>
     </section>
 
@@ -235,22 +168,19 @@ async function openResult(): Promise<void> {
   background: var(--surface);
 }
 
-.period-grid,
-.local-grid {
+.period-grid {
   display: flex;
   align-items: end;
   gap: 10px;
   flex-wrap: wrap;
 }
 
-.period-grid label,
-.local-grid label {
+.period-grid label {
   display: grid;
   gap: 4px;
 }
 
 .period-grid label span,
-.local-grid label span,
 .note {
   color: var(--text-3);
   font-size: 12px;

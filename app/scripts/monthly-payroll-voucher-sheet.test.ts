@@ -14,6 +14,10 @@ const unit: UnitSettings = {
   socialPayeeName: '',
   socialPayeeBank: '',
   socialPayeeAccount: '',
+  taxPayeeSameAsSocial: true,
+  taxPayeeName: '',
+  taxPayeeBank: '',
+  taxPayeeAccount: '',
   housingPayeeName: '',
   housingPayeeBank: '',
   housingPayeeAccount: ''

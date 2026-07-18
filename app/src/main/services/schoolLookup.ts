@@ -155,6 +155,10 @@ export async function resolveSchoolUnitSettings(
     socialPayeeName: DEFAULT_SOCIAL_PAYEE_NAME,
     socialPayeeBank: DEFAULT_SOCIAL_PAYEE_BANK,
     socialPayeeAccount: agreementNo,
+    taxPayeeSameAsSocial: true,
+    taxPayeeName: DEFAULT_SOCIAL_PAYEE_NAME,
+    taxPayeeBank: DEFAULT_SOCIAL_PAYEE_BANK,
+    taxPayeeAccount: agreementNo,
     housingPayeeName: DEFAULT_HOUSING_PAYEE_NAME,
     housingPayeeBank: DEFAULT_HOUSING_PAYEE_BANK,
     housingPayeeAccount: DEFAULT_HOUSING_PAYEE_ACCOUNT

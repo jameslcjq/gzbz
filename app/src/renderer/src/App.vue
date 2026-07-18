@@ -29,6 +29,8 @@ const RunnerCockpit = defineAsyncComponent(() => import('./components/RunnerCock
 const AnnualAdjustmentPage = defineAsyncComponent(() => import('./components/AnnualAdjustmentPage.vue'))
 const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/MonthlyPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
+const HistorySalaryPage = defineAsyncComponent(() => import('./components/HistorySalaryPage.vue'))
+const BudgetHistoryUpdateDialog = defineAsyncComponent(() => import('./components/BudgetHistoryUpdateDialog.vue'))
 const PivotPage = defineAsyncComponent(() => import('./components/PivotPage.vue'))
 const ReimbursementWorkspace = defineAsyncComponent(() => import('./components/ReimbursementWorkspace.vue'))
 const StatReportPage = defineAsyncComponent(() => import('./components/StatReportPage.vue'))
@@ -76,6 +78,7 @@ import type {
   WorksheetRecordValue,
   WorksheetRecordsResult
 } from '@shared/types'
+import type { HistorySalaryPeriodSummary } from '@shared/historySalary'
 
 const showInternalTools = internalToolsEnabled
 
@@ -162,7 +165,11 @@ const pageSize = ref(100)
 const workflows = ref<WorkflowDefinition[]>([])
 const workflowRunningKey = ref('')
 const annualReportDialogVisible = ref(false)
+const annualReportHistoryPeriods = ref<HistorySalaryPeriodSummary[]>([])
+const annualReportHistoryPeriodKey = ref('')
+const budgetHistoryDialogVisible = ref(false)
 const annualReportForm = ref<AnnualReportWorkflowInput>({
+  historyPeriod: { year: new Date().getFullYear() - 1, month: 12 },
   totalPerformance: 0,
   totalHeadTeacher: 0,
   totalOvertime: 0
@@ -223,6 +230,7 @@ type PayrollSubTab =
   | 'retiredHousingDetails'
   | 'retiredHousingAllowance'
   | 'annualReport'
+  | 'historySalary'
 const payrollSubTab = ref<PayrollSubTab>('monthly')
 const monthlyPayrollRefreshKey = ref(0)
 const integratedPortalPageRef = ref<{
@@ -792,7 +800,12 @@ async function handleImportWatcherNotifications(next: ImportWatcherStatus) {
 
 async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
   if (workflowKey === 'annual-report.generate' && !payload?.annualReport) {
-    annualReportDialogVisible.value = true
+    await openAnnualReportDialog()
+    return
+  }
+  if (workflowKey === 'budget-history.update') {
+    // 弹出期间选择；对话框自行带 payload 执行工作流并展示结果。
+    budgetHistoryDialogVisible.value = true
     return
   }
 
@@ -916,15 +929,43 @@ async function loadLookupFailureDetails(title: string, workflow?: string) {
 }
 
 async function submitAnnualReport() {
+  const match = annualReportHistoryPeriodKey.value.match(/^(\d{4})-(\d{1,2})$/)
+  if (!match) {
+    ElMessage.warning('请先选择历史工资月份')
+    return
+  }
   annualReportDialogVisible.value = false
   await runWorkflow('annual-report.generate', {
     annualReport: {
       ...annualReportForm.value,
+      historyPeriod: { year: Number(match[1]), month: Number(match[2]) },
       totalPerformance: Number(annualReportForm.value.totalPerformance) || 0,
       totalHeadTeacher: Number(annualReportForm.value.totalHeadTeacher) || 0,
       totalOvertime: Number(annualReportForm.value.totalOvertime) || 0
     }
   })
+}
+
+function annualReportPeriodLabel(period: HistorySalaryPeriodSummary): string {
+  return `${period.year}年${period.month}月（${period.rowCount} 人）`
+}
+
+async function openAnnualReportDialog(): Promise<void> {
+  try {
+    annualReportHistoryPeriods.value = await window.salaryApi.listHistorySalaryPeriods()
+    if (!annualReportHistoryPeriods.value.length) {
+      ElMessage.warning('尚未同步历史工资数据，请先在“历史工资信息表”中同步')
+      return
+    }
+    const current = annualReportHistoryPeriodKey.value
+    if (!annualReportHistoryPeriods.value.some((period) => `${period.year}-${period.month}` === current)) {
+      const first = annualReportHistoryPeriods.value[0]
+      annualReportHistoryPeriodKey.value = `${first.year}-${first.month}`
+    }
+    annualReportDialogVisible.value = true
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '读取历史工资月份失败')
+  }
 }
 
 function openCreateDialog() {
@@ -2018,6 +2059,15 @@ watch(isLicenseValid, (valid) => {
               <el-icon><Tickets /></el-icon>
               <span>工资年报</span>
             </div>
+            <div class="md-sidebar-spacer" aria-hidden="true"></div>
+            <div
+              class="md-sidebar-item"
+              :class="{ active: payrollSubTab === 'historySalary' }"
+              @click="selectPayrollSubTab('historySalary')"
+            >
+              <el-icon><Tickets /></el-icon>
+              <span>历史工资信息表</span>
+            </div>
           </div>
         </aside>
         <main v-show="activeModuleKey === 'payroll'" class="md-content">
@@ -2030,6 +2080,7 @@ watch(isLicenseValid, (valid) => {
             @workflow-notice="pushWorkflowNotice"
           />
           <PerformancePayrollPage v-if="payrollSubTab === 'performance'" />
+          <HistorySalaryPage v-if="payrollSubTab === 'historySalary'" />
           <AnnualAdjustmentPage
             v-if="payrollSubTab === 'annualAdjustment'"
             :import-watcher="importWatcher"
@@ -2230,6 +2281,16 @@ watch(isLicenseValid, (valid) => {
 
     <el-dialog v-model="annualReportDialogVisible" title="生成工资年报" width="640px">
       <el-form label-width="150px" label-position="right">
+        <el-form-item label="历史工资月份" required>
+          <el-select v-model="annualReportHistoryPeriodKey" placeholder="请选择已同步的月份" style="width: 260px">
+            <el-option
+              v-for="period in annualReportHistoryPeriods"
+              :key="`${period.year}-${period.month}`"
+              :label="annualReportPeriodLabel(period)"
+              :value="`${period.year}-${period.month}`"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="奖励性绩效工资总数">
           <el-input-number v-model="annualReportForm.totalPerformance" :min="0" :precision="0" />
         </el-form-item>
@@ -2247,6 +2308,8 @@ watch(isLicenseValid, (valid) => {
         </el-button>
       </template>
     </el-dialog>
+
+    <BudgetHistoryUpdateDialog v-model="budgetHistoryDialogVisible" @completed="loadRecords" />
 
     <el-dialog v-model="lookupFailureDialogVisible" :title="lookupFailureTitle" width="980px">
       <el-table

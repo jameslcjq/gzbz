@@ -1,10 +1,9 @@
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { session, type Session } from 'electron'
 import * as XLSX from 'xlsx'
-import { getMonthlyOutputPath, portalPartitionPrefix } from '../config/paths'
-import { portalBaseUrl } from '../../shared/portalHost'
+import { getMonthlyOutputPath } from '../config/paths'
 import { readUnitSettings } from './unitSettings'
+import { listHistorySalaryRecords } from './historySalary'
 import type {
   IntegratedHistorySalaryDataset,
   IntegratedHistorySalaryPeriod,
@@ -12,8 +11,7 @@ import type {
   PerformancePayrollGenerateInput,
   PerformancePayrollGenerateResult,
   PerformancePayrollHistoryGenerateInput,
-  PerformancePayrollLocalGenerateInput,
-  SalaryExportSaltype
+  PerformancePayrollLocalGenerateInput
 } from '../../shared/types'
 
 type OutputRow = {
@@ -46,29 +44,6 @@ const headers = [
   '备注'
 ]
 
-const portalBase = portalBaseUrl(process.env)
-const historyMenuId = 'ede8c46b689746e48544943b30fb6772'
-
-type HistoryAgency = {
-  agencyId: string
-  agencyCode: string
-  agencyName: string
-}
-
-type HistoryColumn = {
-  code: string
-  name: string
-}
-
-type HistoryColumnMap = {
-  name: string
-  idCard: string
-  jobSalary: string
-  salaryLevel: string
-  postAllowance: string
-  livingAllowance: string
-}
-
 export async function generatePerformancePayrollFromHistory(
   input: PerformancePayrollHistoryGenerateInput
 ): Promise<PerformancePayrollGenerateResult> {
@@ -76,27 +51,49 @@ export async function generatePerformancePayrollFromHistory(
     throw new Error('请选择两个不同月份')
   }
 
+  const [localFirst, localSecond] = await Promise.all([
+    loadLocalHistoryDataset(input.firstPeriod),
+    loadLocalHistoryDataset(input.secondPeriod)
+  ])
+  const missingPeriods = [
+    !localFirst ? periodLabel(input.firstPeriod) : '',
+    !localSecond ? periodLabel(input.secondPeriod) : ''
+  ].filter(Boolean)
+  if (missingPeriods.length) {
+    throw new Error(`本地历史工资信息表中没有 ${missingPeriods.join('、')} 数据，请先同步本地历史数据`)
+  }
   const unit = await readUnitSettings()
-  const saltype = pickPerformanceSaltype(unit.salaryExportSaltypes)
-  const portalSession = session.fromPartition(integratedPortalPartition(unit.unitImportCode, '0101'))
-
-  await preheatHistoryContext(portalSession)
-  const agencies = await loadHistoryAgencies(portalSession)
-  const agency = chooseAgency(agencies, unit.unitFullName)
-
-  const first = await loadHistoryDataset(portalSession, agency, saltype, input.firstPeriod)
-  const second = await loadHistoryDataset(portalSession, agency, saltype, input.secondPeriod)
-
-  return generatePerformancePayroll({
-    unitName: unit.unitFullName,
-    first,
-    second
-  })
+  return generatePerformancePayroll({ unitName: unit.unitFullName, first: localFirst!, second: localSecond! })
 }
 
-function integratedPortalPartition(unitCode: string, suffix: '0101' | '0201'): string {
-  const normalizedUnit = String(unitCode || '').replace(/\D/g, '').slice(0, 6) || 'unit'
-  return `persist:${portalPartitionPrefix}-${normalizedUnit}-${suffix}`
+/** 绩效工资只读取已经同步的本地历史工资信息表。 */
+async function loadLocalHistoryDataset(
+  period: IntegratedHistorySalaryPeriod
+): Promise<IntegratedHistorySalaryDataset | undefined> {
+  const records = await listHistorySalaryRecords(period)
+  const activeRecords = records.filter((record) => !/退休|离休|遗属|遗补|其他/.test(record.salaryCategory))
+  if (!activeRecords.length) return undefined
+  const first = activeRecords[0]
+  return {
+    ...period,
+    agencyId: '',
+    agencyName: first.unitName,
+    agencyCode: first.unitCode,
+    saltypeId: first.salaryTypeId,
+    saltypeName: first.salaryCategory,
+    salbatchId: first.batchId,
+    salbatchName: first.batchName,
+    people: activeRecords.map((record, index) => ({
+      name: record.name,
+      idCard: record.idCard,
+      jobSalary: roundMoney(num(record.values['岗位工资'])),
+      salaryLevel: roundMoney(num(record.values['薪级工资'])),
+      postAllowance: roundMoney(num(record.values['岗位津贴'])),
+      livingAllowance: roundMoney(num(record.values['生活补贴'])),
+      rowNumber: index + 1
+    })),
+    warnings: [`${periodLabel(period)} 已使用本地历史工资信息表`]
+  }
 }
 
 export async function generatePerformancePayrollFromLocal(
@@ -263,230 +260,6 @@ function findHeaderIndex(headers: string[], labels: string[]): number {
   )
   if (fuzzy >= 0) return fuzzy
   throw new Error(`工资表缺少字段：${labels[0]}`)
-}
-
-async function preheatHistoryContext(portalSession: Session): Promise<void> {
-  await safeFetch(
-    portalSession,
-    `/salary-pro-web/grp/salaryNanJ/html/historySelect/salAuditHistory.html?menuid=${historyMenuId}&moduleid=${historyMenuId}&myMenuid=2020120628512`
-  )
-  await safeFetch(
-    portalSession,
-    `/sal-salary-pro-server/grpSalaryController/getCurrenetSession?menuid=${historyMenuId}`
-  )
-}
-
-async function safeFetch(portalSession: Session, path: string): Promise<void> {
-  try {
-    await portalSession.fetch(`${portalBase}${path}`)
-  } catch {
-    // 预热失败不直接中断，后续核心接口会给出明确错误。
-  }
-}
-
-async function loadHistoryAgencies(portalSession: Session): Promise<HistoryAgency[]> {
-  const data = await fetchJson<{
-    data?: Array<Record<string, unknown>>
-  }>(
-    portalSession,
-    `/sal-query-pro-server/salaryQueryController/getAllAgencyHN?ele_code=Agency&menuid=${historyMenuId}&judge=1&_=${Date.now()}`
-  )
-  return (data.data ?? [])
-    .map((item) => ({
-      agencyId: text(item.id ?? item.ID),
-      agencyCode: text(item.CODE ?? item.code ?? item.agency_code),
-      agencyName: text(item.NAME ?? item.name ?? item.CODENAME)
-    }))
-    .filter((item) => Boolean(item.agencyId))
-}
-
-function chooseAgency(agencies: HistoryAgency[], unitName: string): HistoryAgency {
-  if (agencies.length === 0) throw new Error('一体化历史工资没有返回可访问单位，请先在“一体化系统”登录')
-  const normalizedUnit = text(unitName)
-  if (!normalizedUnit) return agencies[0]
-  const matched = agencies.find((agency) =>
-    agency.agencyName.includes(normalizedUnit) || normalizedUnit.includes(agency.agencyName)
-  )
-  if (matched) return matched
-  throw new Error(
-    `按单位“${normalizedUnit}”未匹配到历史工资单位。可用单位：${agencies
-      .map((agency) => `${agency.agencyCode} ${agency.agencyName}`.trim())
-      .join('、')}`
-  )
-}
-
-function pickPerformanceSaltype(saltypes: SalaryExportSaltype[] | undefined): SalaryExportSaltype {
-  return (
-    (saltypes ?? []).find((item) =>
-      /事业/.test(item.saltype_name) && !/退休|离休|遗/.test(item.saltype_name)
-    ) ?? { saltype_id: '2', saltype_name: '事业' }
-  )
-}
-
-async function loadHistoryDataset(
-  portalSession: Session,
-  agency: HistoryAgency,
-  saltype: SalaryExportSaltype,
-  period: IntegratedHistorySalaryPeriod
-): Promise<IntegratedHistorySalaryDataset> {
-  const salbatchId = '1'
-  const columns = await loadHistoryColumns(portalSession, agency, saltype, salbatchId, period.year)
-  const columnMap = buildColumnMap(columns)
-  const rows = await loadHistoryRows(portalSession, agency, saltype, salbatchId, period)
-  const people: IntegratedHistorySalaryPerson[] = []
-  const warnings: string[] = []
-
-  rows.forEach((row, index) => {
-    const idCard = normalizeIdCard(row[columnMap.idCard])
-    if (!idCard) {
-      warnings.push(`${periodLabel(period)} 第 ${index + 1} 行缺少证件号码，已跳过`)
-      return
-    }
-    people.push({
-      name: text(row[columnMap.name]),
-      idCard,
-      jobSalary: roundMoney(num(row[columnMap.jobSalary])),
-      salaryLevel: roundMoney(num(row[columnMap.salaryLevel])),
-      postAllowance: roundMoney(num(row[columnMap.postAllowance])),
-      livingAllowance: roundMoney(num(row[columnMap.livingAllowance])),
-      rowNumber: index + 1
-    })
-  })
-
-  return {
-    ...period,
-    agencyId: agency.agencyId,
-    agencyName: agency.agencyName,
-    agencyCode: agency.agencyCode,
-    saltypeId: saltype.saltype_id,
-    saltypeName: saltype.saltype_name,
-    salbatchId,
-    salbatchName: '[001]工资',
-    people,
-    warnings
-  }
-}
-
-async function loadHistoryColumns(
-  portalSession: Session,
-  agency: HistoryAgency,
-  saltype: SalaryExportSaltype,
-  salbatchId: string,
-  year: number
-): Promise<HistoryColumn[]> {
-  const data = await fetchJson<{
-    data?: { itemColList?: Array<Record<string, unknown>> }
-  }>(
-    portalSession,
-    `/sal-config-pro-server/salSalaryItem/loadSalaryCollection?menuid=${historyMenuId}`,
-    {
-      method: 'POST',
-      body: {
-        agency_id: agency.agencyId,
-        saltype_id: saltype.saltype_id,
-        salbatch_id: salbatchId,
-        year: String(year)
-      }
-    }
-  )
-  return (data.data?.itemColList ?? [])
-    .map((item) => ({
-      code: text(item.field_code ?? item.item_code ?? item.sal_item_code),
-      name: text(item.field_name ?? item.item_name ?? item.sal_item_name)
-    }))
-    .filter((item) => Boolean(item.code && item.name))
-}
-
-async function loadHistoryRows(
-  portalSession: Session,
-  agency: HistoryAgency,
-  saltype: SalaryExportSaltype,
-  salbatchId: string,
-  period: IntegratedHistorySalaryPeriod
-): Promise<Array<Record<string, unknown>>> {
-  const rows: Array<Record<string, unknown>> = []
-  const pageSize = 500
-  for (let pageIndex = 0; pageIndex < 50; pageIndex += 1) {
-    const data = await fetchJson<{
-      data?: { pageData?: Array<Record<string, unknown>> }
-    }>(
-      portalSession,
-      `/sal-query-pro-server/salaryQueryController/loadSalaryAll?menuid=${historyMenuId}`,
-      {
-        method: 'POST',
-        body: {
-          agency_id: agency.agencyId,
-          bdep_id: '0',
-          saltype_id: saltype.saltype_id,
-          month: String(period.month),
-          year: String(period.year),
-          salbatch_id: salbatchId,
-          ic_id: '',
-          name: '',
-          pageIndex,
-          pageSize
-        }
-      }
-    )
-    const pageRows = data.data?.pageData ?? []
-    rows.push(...pageRows)
-    if (pageRows.length < pageSize) break
-  }
-  return rows
-}
-
-async function fetchJson<T>(
-  portalSession: Session,
-  path: string,
-  options: { method?: 'GET' | 'POST'; body?: Record<string, unknown> } = {}
-): Promise<T> {
-  const response = await portalSession.fetch(`${portalBase}${path}`, {
-    method: options.method ?? 'GET',
-    headers: options.body ? { 'content-type': 'application/json;charset=UTF-8' } : undefined,
-    body: options.body ? JSON.stringify(options.body) : undefined
-  })
-  if (!response.ok) throw new Error(`一体化接口请求失败：${path} HTTP ${response.status}`)
-  const data = (await response.json()) as T & { status_code?: string; reason?: string }
-  if (data.status_code && data.status_code !== '1001' && data.status_code !== '0000') {
-    throw new Error(`一体化接口返回异常：${data.reason || data.status_code}`)
-  }
-  return data
-}
-
-function buildColumnMap(columns: HistoryColumn[]): HistoryColumnMap {
-  const map = {
-    name: findColumn(columns, ['姓名', '人员姓名', '职工姓名', '名称']) || 'name',
-    idCard: findColumn(columns, ['身份证号', '身份证号码', '证件号码', '身份证件号码', '公民身份号码']) || 'ic_id',
-    jobSalary: findColumn(columns, ['岗位工资']),
-    salaryLevel: findColumn(columns, ['薪级工资']),
-    postAllowance: findColumn(columns, ['岗位津贴']),
-    livingAllowance: findColumn(columns, ['生活补贴'])
-  }
-  const missing: string[] = []
-  if (!map.jobSalary) missing.push('岗位工资')
-  if (!map.salaryLevel) missing.push('薪级工资')
-  if (!map.postAllowance) missing.push('岗位津贴')
-  if (!map.livingAllowance) missing.push('生活补贴')
-  if (missing.length) {
-    throw new Error(
-      `历史工资字段定义缺少：${missing.join('、')}。已返回字段：${columns
-        .map((column) => column.name)
-        .slice(0, 80)
-        .join('、')}`
-    )
-  }
-  return map
-}
-
-function findColumn(columns: HistoryColumn[], labels: string[]): string {
-  const wanted = labels.map(normalizeFieldName)
-  const exact = columns.find((column) => wanted.includes(normalizeFieldName(column.name)))
-  if (exact) return exact.code
-  const fuzzy = columns.find((column) => {
-    const current = normalizeFieldName(column.name)
-    return wanted.some((label) => current.includes(label) || label.includes(current))
-  })
-  return fuzzy?.code ?? ''
 }
 
 function normalizeDataset(

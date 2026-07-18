@@ -1,11 +1,12 @@
-# 内网执行端：功能补齐 + UI 重设计 设计文档
+# 内网执行端：功能补齐 + UI 重设计（历史设计基线，非现行操作手册）
+
+> **文档状态：历史设计记录。** 本文保留 2026-06 的设计背景、候选方案和当时的缺口清单；其中“建议”“待实现”“二选一”等表述不代表当前产品行为，不能作为操作依据。
+>
+> 当前操作请使用 [内外网摆渡操作.md](内外网摆渡操作.md)。v1.70.1 起，完整客户端的工资三表只在首次使用或明确“重新初始化”时整体建立；内网工资回传包使用 `.ljgzback` v2，`manifest.json` 已纳入校验清单，并以 `received/pending/completed/partial/failed` 跟踪入库结果。**当前实现仍有回传包投递监控器后被三表保护拒绝的冲突，不能把回传流程视为已可完成闭环。**
 
 - 制定日期：2026-06-27
 - 状态：设计基线（实现前，待按里程碑落地）
-- 前序：
-  - 架构总方向见 [feasibility-outer-process-inner-integration.md](feasibility-outer-process-inner-integration.md)（"外网处理、内网执行"模式一）。本文是它的**具体实现设计**，并对其中两处做了**修订**（见 §3 注）。
-  - 推送链路梳理见 [integrated-push-flow-analysis.md](integrated-push-flow-analysis.md)。
-  - 计划归属：[development-plan-2026H2.md](development-plan-2026H2.md) 主线 F3「内网执行端（runner）后续」。
+- 前序：本页所引用的当期可行性、推送分析和开发计划文件已不在当前文档集维护；保留本页仅用于追溯 2026-06 的设计背景。
 - 红线约束（不得违反）：见仓库 `AGENTS.md`
   - 不按文件名做导入分类（按内容判定）。
   - 不静默替换工资表工作簿模式（`salary-workbook` / `integrated` 双模长期并存）。

@@ -1,0 +1,237 @@
+import { describe, expect, it } from 'vitest'
+import {
+  SYNC_PROTOCOL_VERSION,
+  SYNC_SCHEMA_VERSION,
+  decideSyncAcceptance,
+  type LocalSyncIdentity
+} from '../../src/shared/sync/protocol'
+import {
+  buildCursorMap,
+  canonicalizeForHash,
+  contiguousCursor,
+  detectConflict,
+  formatChangeId,
+  parseChangeId,
+  selectChangesToSend,
+  shouldApplyChange,
+  type NodeReceiveState,
+  type SyncChange
+} from '../../src/shared/sync/changeLog'
+import { isSyncableSettingKey } from '../../src/shared/sync/appSettingsPolicy'
+import {
+  decodePayload,
+  encodePayload,
+  openPayload,
+  sealPayload,
+  sha256Hex
+} from '../../src/main/services/sync/syncPackageCrypto'
+import { randomBytes } from 'node:crypto'
+
+const local: LocalSyncIdentity = {
+  protocolVersion: SYNC_PROTOCOL_VERSION,
+  schemaVersion: SYNC_SCHEMA_VERSION,
+  appVersion: '1.70.2',
+  syncPairId: 'pair-A',
+  nodeId: 'nodeB'
+}
+
+function manifest(over: Partial<Parameters<typeof decideSyncAcceptance>[0]> = {}) {
+  return {
+    protocolVersion: SYNC_PROTOCOL_VERSION,
+    schemaVersion: SYNC_SCHEMA_VERSION,
+    appVersion: '1.70.2',
+    syncPairId: 'pair-A',
+    fromNodeId: 'nodeA',
+    toNodeId: 'nodeB',
+    ...over
+  }
+}
+
+describe('同步协议：接收判定', () => {
+  it('正常包被接收', () => {
+    expect(decideSyncAcceptance(manifest(), local).accept).toBe(true)
+  })
+
+  it('协议版本不一致拒收并提示升级', () => {
+    const d = decideSyncAcceptance(manifest({ protocolVersion: 99 }), local)
+    expect(d.accept).toBe(false)
+    expect(d.reason).toBe('protocol-mismatch')
+    expect(d.message).toContain('升级')
+  })
+
+  it('数据结构版本不一致拒收', () => {
+    const d = decideSyncAcceptance(manifest({ schemaVersion: 99 }), local)
+    expect(d.accept).toBe(false)
+    expect(d.reason).toBe('schema-mismatch')
+  })
+
+  it('未配对拒收', () => {
+    expect(decideSyncAcceptance(manifest({ syncPairId: 'pair-X' }), local).reason).toBe('not-paired')
+  })
+
+  it('导回本机（loopback）跳过', () => {
+    expect(decideSyncAcceptance(manifest({ fromNodeId: 'nodeB' }), local).reason).toBe('loopback')
+  })
+
+  it('目标不是本机拒收', () => {
+    expect(decideSyncAcceptance(manifest({ toNodeId: 'nodeC' }), local).reason).toBe('wrong-target')
+  })
+})
+
+describe('changeId 编解码', () => {
+  it('格式化与解析互逆', () => {
+    expect(formatChangeId('nodeA', 42)).toBe('nodeA#42')
+    expect(parseChangeId('nodeA#42')).toEqual({ nodeId: 'nodeA', sequence: 42 })
+  })
+
+  it('nodeId 含普通字符也能解析（按最后一个 # 切分）', () => {
+    expect(parseChangeId('inst-1-abc#7')).toEqual({ nodeId: 'inst-1-abc', sequence: 7 })
+  })
+
+  it('非法 changeId 抛错', () => {
+    expect(() => parseChangeId('nodeA#')).toThrow()
+    expect(() => parseChangeId('#5')).toThrow()
+    expect(() => parseChangeId('nodeA#x')).toThrow()
+  })
+})
+
+describe('内容哈希规范化', () => {
+  it('键顺序不同但内容相同 → 规范化结果一致', () => {
+    const a = canonicalizeForHash({ b: 1, a: { y: 2, x: 3 } })
+    const b = canonicalizeForHash({ a: { x: 3, y: 2 }, b: 1 })
+    expect(a).toBe(b)
+  })
+
+  it('内容不同 → 规范化结果不同', () => {
+    expect(canonicalizeForHash({ a: 1 })).not.toBe(canonicalizeForHash({ a: 2 }))
+  })
+})
+
+describe('游标数学', () => {
+  it('连续水位：无空洞', () => {
+    const state: NodeReceiveState = { applied: new Set([1, 2, 3]), voided: new Set() }
+    expect(contiguousCursor(state)).toBe(3)
+  })
+
+  it('连续水位：空集为 0', () => {
+    expect(contiguousCursor({ applied: new Set(), voided: new Set() })).toBe(0)
+  })
+
+  it('连续水位：遇未应用序号即停', () => {
+    const state: NodeReceiveState = { applied: new Set([1, 2, 4, 5]), voided: new Set() }
+    expect(contiguousCursor(state)).toBe(2)
+  })
+
+  it('作废序号（回滚空洞）可让水位越过', () => {
+    const state: NodeReceiveState = { applied: new Set([1, 2, 4, 5]), voided: new Set([3]) }
+    expect(contiguousCursor(state)).toBe(5)
+  })
+
+  it('汇总多源节点游标', () => {
+    expect(
+      buildCursorMap({
+        nodeA: { applied: new Set([1, 2, 3]), voided: new Set() },
+        nodeC: { applied: new Set([1]), voided: new Set() }
+      })
+    ).toEqual({ nodeA: 3, nodeC: 1 })
+  })
+})
+
+function change(nodeId: string, sequence: number): SyncChange {
+  return {
+    nodeId,
+    sequence,
+    tableName: '在职工资',
+    syncUid: `${nodeId}-${sequence}`,
+    operation: 'update',
+    baseRevision: 0,
+    newRevision: 1,
+    contentHash: '',
+    changedAt: '2026-07-18T00:00:00.000Z',
+    payload: {}
+  }
+}
+
+describe('发送挑选与幂等', () => {
+  it('只发对端游标之后的变更', () => {
+    const changes = [change('nodeB', 1), change('nodeB', 2), change('nodeB', 3)]
+    expect(selectChangesToSend(changes, { nodeB: 1 }).map((c) => c.sequence)).toEqual([2, 3])
+  })
+
+  it('对端游标缺该节点时全量发送', () => {
+    const changes = [change('nodeB', 1), change('nodeB', 2)]
+    expect(selectChangesToSend(changes, {}).map((c) => c.sequence)).toEqual([1, 2])
+  })
+
+  it('已接收的 changeId 幂等跳过', () => {
+    const received = new Set([formatChangeId('nodeA', 5)])
+    expect(shouldApplyChange({ nodeId: 'nodeA', sequence: 5 }, received)).toBe(false)
+    expect(shouldApplyChange({ nodeId: 'nodeA', sequence: 6 }, received)).toBe(true)
+  })
+})
+
+describe('冲突判定', () => {
+  it('本机无此记录 → 新增，不冲突', () => {
+    expect(detectConflict({ baseRevision: 3 }, undefined)).toBe(false)
+  })
+
+  it('基准版本一致 → 不冲突', () => {
+    expect(detectConflict({ baseRevision: 3 }, 3)).toBe(false)
+  })
+
+  it('基准版本不一致 → 冲突（双方并发改过）', () => {
+    expect(detectConflict({ baseRevision: 3 }, 5)).toBe(true)
+  })
+})
+
+describe('app_settings 同步策略', () => {
+  it('业务配置 key 同步', () => {
+    for (const key of ['unit', 'unit_code', 'monthly-payroll', 'voucher-check-rules', 'invoice_config.foo']) {
+      expect(isSyncableSettingKey(key)).toBe(true)
+    }
+  })
+
+  it('机器绑定 / 令牌 / 打印 / 备份 key 不同步', () => {
+    for (const key of [
+      'mobile.sync.desktopToken',
+      'mobile.sync.host',
+      'monthlyPayrollPrintSettings',
+      'auto_db_backup_enabled',
+      'exchange_outer_media_id',
+      'unknown_future_key'
+    ]) {
+      expect(isSyncableSettingKey(key)).toBe(false)
+    }
+  })
+})
+
+describe('同步载荷加解密', () => {
+  const key = randomBytes(32)
+
+  it('封装-解封往返一致', () => {
+    const payload = { rows: [{ syncUid: 'a-1', 姓名: '张三' }], n: 2 }
+    const sealed = sealPayload(encodePayload(payload), key)
+    expect(decodePayload(openPayload(sealed, key))).toEqual(payload)
+  })
+
+  it('密钥错误无法解密（GCM 认证失败）', () => {
+    const sealed = sealPayload(encodePayload({ x: 1 }), key)
+    expect(() => openPayload(sealed, randomBytes(32))).toThrow()
+  })
+
+  it('密文被篡改无法解密', () => {
+    const sealed = sealPayload(encodePayload({ x: 1 }), key)
+    sealed[sealed.length - 1] ^= 0xff
+    expect(() => openPayload(sealed, key)).toThrow()
+  })
+
+  it('sha256Hex 稳定', () => {
+    expect(sha256Hex(Buffer.from('abc'))).toBe(
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    )
+  })
+
+  it('非法密钥长度抛错', () => {
+    expect(() => sealPayload(Buffer.from('x'), randomBytes(16))).toThrow()
+  })
+})

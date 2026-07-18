@@ -8,6 +8,7 @@ import { registerAdjustmentIpc } from './handlers/adjustmentIpc'
 import { registerPrintAndRunsIpc } from './handlers/printAndRunsIpc'
 import { registerPushImportIpc } from './handlers/pushImportIpc'
 import { registerIntegrationIpc } from './handlers/integrationIpc'
+import { registerHistoryBudgetCompareIpc } from './handlers/historyBudgetCompareIpc'
 import { registerExchangeIpc } from './handlers/exchangeIpc'
 import {
   attachNativeRecorderToWebContents,
@@ -99,11 +100,6 @@ import {
   previewAnnualAdjustment,
   previewSocialInsuranceBase
 } from '../services/annualAdjustment'
-import {
-  generatePerformancePayroll,
-  generatePerformancePayrollFromHistory,
-  generatePerformancePayrollFromLocal
-} from '../services/performancePayroll'
 import { getUnitSettingsLockState, readUnitSettings, writeUnitSettings } from '../services/unitSettings'
 import {
   exportVoucherCheckRuleLibrary,
@@ -505,6 +501,7 @@ export function registerAppIpc(): void {
   registerIntegrationIpc(ipcMain)
 
   registerPushImportIpc(ipcMain)
+  registerHistoryBudgetCompareIpc(ipcMain)
 
   ipcMain.handle('app:open-path', async (_event, path: string): Promise<string> => {
     return shell.openPath(path)

@@ -30,6 +30,11 @@ export const businessImportRoot = payrollInstance.businessImportRoot
 export const importFolder = payrollInstance.importFolder
 export const importSucceededFolder = join(importFolder, '已导入')
 export const importFailedFolder = join(importFolder, '导入失败')
+// 一体化下载先落在这里，完成内容识别后才会分流到正式导入路径。
+// 导入监听器只监控 importFolder 根目录（depth: 0），不会抢先读取该子目录。
+export const portalDownloadStagingFolder = join(importFolder, '下载待识别')
+export const portalDownloadPendingFolder = join(importFolder, '待确认')
+export const budgetExportFolder = join(importFolder, '预算导出')
 export const outputRoot = payrollInstance.outputRoot
 export const tempRoot = payrollInstance.tempRoot
 export const archiveRoot = outputRoot
@@ -112,6 +117,9 @@ export function ensureBusinessFolders(): void {
     importFolder,
     importSucceededFolder,
     importFailedFolder,
+    portalDownloadStagingFolder,
+    portalDownloadPendingFolder,
+    budgetExportFolder,
     outputRoot,
     tempRoot,
     exchangeRoot,

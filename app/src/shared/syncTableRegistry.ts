@@ -1,0 +1,195 @@
+// 同步表分类登记（方案阶段 A / 决策 9）。
+//
+// 每张数据表必须显式归入以下三类之一，程序启动时校验不存在未分类的表；
+// 日后新增任何表必须先在这里登记分类，否则启动校验会报出未登记表。
+//
+//   - 'sync'    原始业务数据：人工录入 / 文件导入产生的业务事实，参与离线增量同步。
+//   - 'local'   本机数据：导入台账、缓存、机器绑定内容、诊断日志等，不出本机。
+//   - 'derived' 派生数据：可由本机原始数据重算得出（如人员状态索引），不同步、各机自算。
+//
+// 说明：
+//   - 工作表业务表（在职工资、预算在职…）由元数据动态建表，统一按 'sync' 处理，
+//     个别存疑项以 needsReview 标注。它们的派生"列"（md_status / 人员状态等）在变更
+//     捕获层按列过滤，不影响本表的表级分类。
+//   - 同步机制自身的基础表（sync_*）是本机台账，永不进入同步范围，单列在
+//     SYNC_INFRA_TABLES，不计入业务分类。
+//   - needsReview 标注的是"业务判断尚待确认"的表：默认分类可用，但最终归类应经业务确认。
+
+export type SyncClass = 'sync' | 'local' | 'derived'
+
+export interface SyncTableRule {
+  /** SQLite 中的表名（工作表业务表为中文表名）。 */
+  table: string
+  /** 同步分类。 */
+  syncClass: SyncClass
+  /** 归类理由。 */
+  note: string
+  /** 业务判断待确认：默认分类可用，最终归类需业务确认。 */
+  needsReview?: boolean
+  /** 含机器相关的绝对路径列，需按第 6 节做附件库相对引用迁移。 */
+  hasFilePathColumns?: boolean
+  /** 旧交换包链路，随方案第 2.1 节下线；保留仅为历史，不进入新同步。 */
+  deprecated?: boolean
+  /** app_settings 专用：表级登记为 sync，实际按 key 白名单过滤（决策 11）。 */
+  keyWhitelistSplit?: boolean
+}
+
+// 同步机制自身的基础表：本机台账，永不同步，也不纳入业务分类校验。
+export const SYNC_INFRA_TABLES: readonly string[] = [
+  'sync_nodes',
+  'sync_table_registry',
+  'sync_change_log',
+  'sync_peer_cursors',
+  'sync_received_changes',
+  'sync_conflicts'
+]
+
+// 迁移追踪表（报账侧），属基础设施，不参与业务同步。
+const INFRA_TABLES: readonly string[] = ['reimbursement_migrations']
+
+// 工作表业务表中，表级分类不按默认 'sync' 处理、或需业务确认的个别项。
+const WORKSHEET_TABLE_OVERRIDES: Record<string, Pick<SyncTableRule, 'syncClass' | 'note' | 'needsReview'>> = {
+  人员明细导出: {
+    syncClass: 'sync',
+    note: '外网下载后导入的人员明细来源数据（业务确认：来源数据，需同步）。'
+  }
+}
+
+// 非工作表的静态表（系统表 / 服务表 / 报账表）分类登记。
+const STATIC_TABLE_RULES: SyncTableRule[] = [
+  // ── 系统表（db/connection.ts）──────────────────────────────────────
+  {
+    table: 'app_settings',
+    syncClass: 'sync',
+    keyWhitelistSplit: true,
+    note: '业务配置与本机配置混存；表级登记为 sync，按 key 白名单过滤，dataSourceMode 等业务项同步、导入目录/盘符等本机项不同步（决策 11）。'
+  },
+  { table: 'import_batches', syncClass: 'local', note: '导入批次台账，按节点各自记录导入动作；产生的业务行另行同步。' },
+  { table: 'import_batch_rows', syncClass: 'local', note: '导入批次明细，随 import_batches 本地留存。' },
+  {
+    table: 'monthly_payroll_runs',
+    syncClass: 'sync',
+    hasFilePathColumns: true,
+    note: '月结业务记录；source_*_path/archive_dir 等路径列按第 6 节迁移为附件库相对引用；exchange_* 列随旧交换包下线（第 2.1 节）。'
+  },
+  {
+    table: 'monthly_payroll_source_versions',
+    syncClass: 'sync',
+    hasFilePathColumns: true,
+    note: '月结来源文件版本业务记录；file_path/archive_path 按第 6 节迁移。'
+  },
+  { table: 'monthly_payroll_identity_aliases', syncClass: 'sync', note: '人员身份别名业务决策，需同步以保证两端一致。' },
+  { table: 'exchange_packages', syncClass: 'local', deprecated: true, note: '旧交换包记录，随第 2.1 节下线，仅作历史，不进入新同步。' },
+  { table: 'import_logs', syncClass: 'local', note: '导入日志，按节点本地留存。' },
+  {
+    table: 'workflow_runs',
+    syncClass: 'sync',
+    note: '工作流执行日志，作为可追溯业务执行历史同步（业务确认：操作日志需同步，含只在内网运行的客户端）。'
+  },
+  {
+    table: 'field_mappings',
+    syncClass: 'derived',
+    note: '工作表字段到本机列的映射，由元数据推导（主进程无写入路径、无人工编辑），各机自算，不同步。'
+  },
+  { table: 'lookup_failures', syncClass: 'local', note: '对照查找失败诊断记录，本机诊断用途。' },
+  { table: 'personnel_status_index', syncClass: 'derived', note: '人员状态索引，每次启动按三张工资表全量重算（connection.ts）。' },
+  { table: 'pivot_configs', syncClass: 'sync', note: '透视配置，作为共享业务配置同步（业务确认：需同步）。' },
+  { table: 'mail_accounts', syncClass: 'local', note: '邮箱账户，授权码经 safeStorage 机器绑定加密，不可同步（决策 11）。' },
+  { table: 'mail_download_rules', syncClass: 'local', note: '邮件下载规则，随邮箱账户本机留存。' },
+  { table: 'mail_download_records', syncClass: 'local', note: '邮件下载记录，本机去重台账。' },
+  { table: 'mail_download_logs', syncClass: 'local', note: '邮件下载日志，本机诊断。' },
+  {
+    table: 'operation_batches',
+    syncClass: 'sync',
+    note: '手动操作批次审计，作为业务操作历史同步（业务确认：操作日志需同步）。子表 record_change_logs / file_operation_logs 必须随之同步以保持外键完整。'
+  },
+  { table: 'record_change_logs', syncClass: 'sync', note: '记录变更审计明细（外键挂 operation_batches），随主表同步。' },
+  { table: 'file_operation_logs', syncClass: 'sync', note: '文件操作审计（外键挂 operation_batches），随主表同步；file_path 为历史审计值，非活引用，不需附件库解析。' },
+
+  // ── 服务表 ─────────────────────────────────────────────────────────
+  { table: 'history_salary_periods', syncClass: 'sync', note: '历史工资期间业务记录。' },
+  { table: 'history_salary_records', syncClass: 'sync', note: '历史工资明细业务记录。' },
+  { table: 'funding_report', syncClass: 'sync', note: '经费年报业务记录。' },
+  { table: 'funding_report_data', syncClass: 'sync', note: '经费年报数据业务记录。' },
+
+  // ── 报账表（reimbursement/db/migrations，同库）──────────────────────
+  { table: 'payment_voucher', syncClass: 'sync', note: '付款凭证业务数据。' },
+  { table: 'voucher_detail', syncClass: 'sync', note: '凭证明细业务数据。' },
+  { table: 'comparison', syncClass: 'sync', note: '比对汇总结果（业务确认：需同步）。量小、无开机重算路径，故按产出结果同步而非派生；阶段 C 归属规则：产出端记账、另一端只读，勿本地重算覆盖。' },
+  { table: 'account_subject', syncClass: 'sync', note: '会计科目对照，基础资料。' },
+  { table: 'invoice', syncClass: 'sync', hasFilePathColumns: true, note: '发票业务数据；文件哈希/图片引用按第 6 节迁移为附件库相对引用。' },
+  { table: 'balance', syncClass: 'sync', note: '余额业务数据。' },
+  { table: 'integration', syncClass: 'sync', note: '一体化对照/集成业务数据。' },
+  { table: 'bank_account', syncClass: 'sync', note: '银行账户基础资料。' },
+  { table: 'school_ref', syncClass: 'sync', note: '学校对照基础资料（报账侧）。' },
+  { table: 'reimbursement_batch', syncClass: 'sync', note: '报账批次业务数据。' },
+  {
+    table: 'integrated_direct_payment_entry',
+    syncClass: 'local',
+    note: '一体化直接支付条目；具体用法未定，暂缓、暂不纳入同步（业务决定：暂时隐藏），待用途明确后再定归属。'
+  },
+  { table: 'integrated_direct_payment_notice', syncClass: 'local', note: '一体化直接支付通知；同 entry，暂缓、暂不纳入同步，待用途明确后再定。' },
+  {
+    table: 'mobile_invoice_captures',
+    syncClass: 'sync',
+    hasFilePathColumns: true,
+    note: '扫码发票捕获，纳入离线同步（业务确认：需同步——只在内网运行的客户端无云端租户通道，须靠外网客户端同步过去）；发票图片走附件库（第 6 节）。'
+  },
+  { table: 'ocr_result_cache', syncClass: 'local', note: 'OCR 结果缓存，本机可重建。' },
+  { table: 'ocr_quota_log', syncClass: 'local', note: 'OCR 配额记录，按节点计量。' },
+  { table: 'pending_files', syncClass: 'local', note: '待处理文件暂存台账，本机。' },
+  { table: 'reimbursement_push_inbox', syncClass: 'local', deprecated: true, note: '旧报账推送收件箱，随下线（第 2.1 节）。' },
+  { table: 'reimbursement_migrations', syncClass: 'local', note: '报账迁移追踪表，基础设施。' }
+]
+
+const STATIC_RULE_BY_TABLE = new Map(STATIC_TABLE_RULES.map((rule) => [rule.table, rule]))
+
+/** 是否为 SQLite 内部表 / 同步基础表 / 迁移追踪等基础设施表（不参与业务分类校验）。 */
+export function isInfraOrInternalTable(table: string): boolean {
+  if (table.startsWith('sqlite_')) return true
+  if (SYNC_INFRA_TABLES.includes(table)) return true
+  if (INFRA_TABLES.includes(table)) return true
+  return false
+}
+
+/**
+ * 解析某张表的分类规则。
+ * @param table 表名
+ * @param worksheetTables 当前元数据中的工作表业务表名集合
+ * @returns 命中规则；未登记返回 undefined
+ */
+export function classifySyncTable(
+  table: string,
+  worksheetTables: ReadonlySet<string>
+): SyncTableRule | undefined {
+  const staticRule = STATIC_RULE_BY_TABLE.get(table)
+  if (staticRule) return staticRule
+  if (worksheetTables.has(table)) {
+    const override = WORKSHEET_TABLE_OVERRIDES[table]
+    if (override) return { table, ...override }
+    return { table, syncClass: 'sync', note: '工作表业务表，作为原始业务数据同步。' }
+  }
+  return undefined
+}
+
+/**
+ * 找出未登记分类的表（基础设施表不计）。
+ * @param liveTables 数据库中实际存在的表名
+ * @param worksheetTables 当前元数据中的工作表业务表名集合
+ */
+export function findUnclassifiedTables(
+  liveTables: readonly string[],
+  worksheetTables: ReadonlySet<string>
+): string[] {
+  const unclassified: string[] = []
+  for (const table of liveTables) {
+    if (isInfraOrInternalTable(table)) continue
+    if (!classifySyncTable(table, worksheetTables)) unclassified.push(table)
+  }
+  return unclassified
+}
+
+/** 全部静态登记规则（供播种与测试）。 */
+export function listStaticSyncTableRules(): readonly SyncTableRule[] {
+  return STATIC_TABLE_RULES
+}

@@ -1,0 +1,410 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Refresh, Search, View } from '@element-plus/icons-vue'
+import type {
+  HistorySalaryFieldColumn,
+  HistorySalaryPeriod,
+  HistorySalaryPeriodSummary,
+  HistorySalaryRecord
+} from '@shared/historySalary'
+
+const defaultVisibleFields = ['岗位工资', '薪级工资', '岗位津贴', '生活补贴', '绩效工资', '应发工资']
+
+const loading = ref(false)
+const syncing = ref(false)
+const resyncing = ref(false)
+const periods = ref<HistorySalaryPeriodSummary[]>([])
+const selectedPeriodKey = ref(currentPeriodKey())
+const selectedCategory = ref('')
+const keyword = ref('')
+const records = ref<HistorySalaryRecord[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(100)
+const fieldColumns = ref<HistorySalaryFieldColumn[]>([])
+const visibleFields = ref<string[]>([...defaultVisibleFields])
+const selectedRecord = ref<HistorySalaryRecord | null>(null)
+const detailVisible = ref(false)
+
+const selectedPeriod = computed<HistorySalaryPeriod | undefined>(() => parsePeriodKey(selectedPeriodKey.value))
+const latestPeriod = computed(() => periods.value[0])
+const selectedPeriodSummary = computed(() =>
+  periods.value.find((item) => periodKey(item) === selectedPeriodKey.value)
+)
+const categoryOptions = computed(() =>
+  Array.from(new Set(periods.value.flatMap((item) => item.salaryCategories))).filter(Boolean)
+)
+const fieldOptions = computed(() => {
+  const names = new Set(defaultVisibleFields)
+  for (const column of fieldColumns.value) if (column.name) names.add(column.name)
+  for (const record of records.value) {
+    for (const name of Object.keys(record.values)) if (name) names.add(name)
+  }
+  return Array.from(names)
+})
+const noCurrentPeriodData = computed(() =>
+  Boolean(selectedPeriod.value && total.value === 0 && periods.value.length)
+)
+const rawDetails = computed(() => {
+  const record = selectedRecord.value
+  if (!record) return []
+  const columnsByCode = new Map(record.fieldColumns.map((column) => [column.code, column]))
+  return Object.entries(record.rawValues).map(([code, rawValue], sourceOrder) => {
+    const column = columnsByCode.get(code)
+    return {
+      code,
+      name: column?.name || code,
+      order: column?.order ?? 100000 + sourceOrder,
+      value: formatValue(rawValue)
+    }
+  }).sort((left, right) => left.order - right.order || left.name.localeCompare(right.name, 'zh-CN'))
+})
+
+function currentPeriodKey(): string {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+}
+
+function parsePeriodKey(key: string): HistorySalaryPeriod | undefined {
+  const match = String(key || '').match(/^(\d{4})-(\d{2})$/)
+  if (!match) return undefined
+  const year = Number(match[1])
+  const month = Number(match[2])
+  return year && month >= 1 && month <= 12 ? { year, month } : undefined
+}
+
+function periodKey(period: HistorySalaryPeriod): string {
+  return `${period.year}-${String(period.month).padStart(2, '0')}`
+}
+
+function periodLabel(period: HistorySalaryPeriod): string {
+  return `${period.year}年${period.month}月`
+}
+
+function formatValue(value: unknown): string {
+  if (value === undefined || value === null) return ''
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
+}
+
+function value(record: HistorySalaryRecord, name: string): string {
+  const aliases: Record<string, string[]> = {
+    绩效工资: ['绩效工资', '基础绩效奖'],
+    应发工资: ['应发工资', '应发工资小计', '实发工资合计', '实发合计']
+  }
+  for (const candidate of aliases[name] ?? [name]) {
+    const current = record.values[candidate]
+    if (current !== undefined && current !== null && String(current).trim() !== '') return formatValue(current)
+  }
+  return ''
+}
+
+async function loadPeriods(): Promise<void> {
+  periods.value = await window.salaryApi.listHistorySalaryPeriods()
+}
+
+async function loadRecords(): Promise<void> {
+  const period = selectedPeriod.value
+  const result = await window.salaryApi.queryHistorySalaryRecords({
+    year: period?.year,
+    month: period?.month,
+    salaryCategory: selectedCategory.value || undefined,
+    keyword: keyword.value.trim() || undefined,
+    page: page.value,
+    pageSize: pageSize.value
+  })
+  records.value = result.records
+  total.value = result.total
+  page.value = result.page
+  pageSize.value = result.pageSize
+  fieldColumns.value = result.fieldColumns
+}
+
+async function load(): Promise<void> {
+  loading.value = true
+  try {
+    await Promise.all([loadPeriods(), loadRecords()])
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '读取历史工资失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function queryFromFirstPage(): Promise<void> {
+  page.value = 1
+  loading.value = true
+  try {
+    await loadRecords()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '读取工资明细失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function changePage(nextPage: number): Promise<void> {
+  page.value = nextPage
+  await queryFromCurrentPage()
+}
+
+async function changePageSize(nextPageSize: number): Promise<void> {
+  pageSize.value = nextPageSize
+  page.value = 1
+  await queryFromCurrentPage()
+}
+
+async function queryFromCurrentPage(): Promise<void> {
+  loading.value = true
+  try {
+    await loadRecords()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '读取工资明细失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function resetFilters(): Promise<void> {
+  selectedPeriodKey.value = currentPeriodKey()
+  selectedCategory.value = ''
+  keyword.value = ''
+  await queryFromFirstPage()
+}
+
+async function showLatestPeriod(): Promise<void> {
+  if (!latestPeriod.value) return
+  selectedPeriodKey.value = periodKey(latestPeriod.value)
+  await queryFromFirstPage()
+}
+
+async function syncMissing(): Promise<void> {
+  syncing.value = true
+  try {
+    const result = await window.salaryApi.syncMissingHistorySalary()
+    await load()
+    const details = result.syncedPeriods.length
+      ? `新增 ${result.syncedPeriods.map(periodLabel).join('、')}，完整保存 ${result.syncedRows} 条原始明细`
+      : '所有可用月份已在本地，无需补同步'
+    ElMessage.success(details)
+    for (const warning of result.warnings) ElMessage.warning(warning)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '同步历史工资失败')
+  } finally {
+    syncing.value = false
+  }
+}
+
+async function resyncCurrentPeriod(): Promise<void> {
+  const period = selectedPeriod.value
+  if (!period) {
+    ElMessage.warning('请先选择需要重新同步的工资月份')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将从一体化重新读取 ${periodLabel(period)} 的所有工资类别和全部原始字段；只有完整读取并成功入库后才会替换本地该月快照。`,
+      '重新同步当前月份',
+      { type: 'warning', confirmButtonText: '开始重新同步', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  resyncing.value = true
+  try {
+    const result = await window.salaryApi.resyncHistorySalaryPeriod(period)
+    await load()
+    if (result.syncedPeriods.length) {
+      ElMessage.success(`${periodLabel(period)} 已重新同步，完整保存 ${result.syncedRows} 条原始明细`)
+    } else {
+      ElMessage.warning(`${periodLabel(period)} 未读取到可替换的工资明细，本地原数据未变`)
+    }
+    for (const warning of result.warnings) ElMessage.warning(warning)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '重新同步历史工资失败')
+  } finally {
+    resyncing.value = false
+  }
+}
+
+function showRecord(record: HistorySalaryRecord): void {
+  selectedRecord.value = record
+  detailVisible.value = true
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <section class="history-salary-page">
+    <header>
+      <div>
+        <h1>历史工资信息表</h1>
+        <p>完整保存一体化接口原始明细；默认查看当前月份，清空年月可查看全部月份。</p>
+      </div>
+      <div class="header-actions">
+        <el-button :icon="Refresh" :loading="resyncing" :disabled="!selectedPeriod" @click="resyncCurrentPeriod">
+          重新同步当前月份
+        </el-button>
+        <el-button type="primary" :icon="Refresh" :loading="syncing" @click="syncMissing">
+          同步缺少月份
+        </el-button>
+      </div>
+    </header>
+
+    <div class="filters">
+      <el-date-picker
+        v-model="selectedPeriodKey"
+        type="month"
+        value-format="YYYY-MM"
+        format="YYYY年MM月"
+        clearable
+        placeholder="全部月份"
+        @change="queryFromFirstPage"
+      />
+      <el-select
+        v-model="selectedCategory"
+        clearable
+        filterable
+        placeholder="全部工资类别"
+        class="category-filter"
+        @change="queryFromFirstPage"
+      >
+        <el-option v-for="category in categoryOptions" :key="category" :label="category" :value="category" />
+      </el-select>
+      <el-input
+        v-model="keyword"
+        clearable
+        placeholder="姓名或证件号码"
+        class="keyword-filter"
+        @keyup.enter="queryFromFirstPage"
+        @clear="queryFromFirstPage"
+      />
+      <el-button type="primary" :icon="Search" @click="queryFromFirstPage">查询</el-button>
+      <el-button @click="resetFilters">重置</el-button>
+      <el-select v-model="visibleFields" multiple collapse-tags collapse-tags-tooltip class="field-filter" placeholder="选择显示字段">
+        <el-option v-for="field in fieldOptions" :key="field" :label="field" :value="field" />
+      </el-select>
+    </div>
+
+    <el-alert
+      v-if="selectedPeriodSummary && !selectedPeriodSummary.rawComplete"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="该月份是旧版历史数据，尚未保存接口全部原始字段。请点击“重新同步当前月份”补齐。"
+      class="page-alert"
+    />
+    <el-alert
+      v-else-if="noCurrentPeriodData"
+      type="info"
+      :closable="false"
+      show-icon
+      class="page-alert"
+    >
+      <template #title>
+        当前筛选月份尚无本地数据
+        <el-button v-if="latestPeriod" link type="primary" @click="showLatestPeriod">
+          查看最新月份（{{ periodLabel(latestPeriod) }}）
+        </el-button>
+      </template>
+    </el-alert>
+
+    <div class="result-summary">
+      <strong>{{ selectedPeriod ? `${periodLabel(selectedPeriod)}工资记录` : '全部月份工资记录' }}</strong>
+      <span>共 {{ total }} 条</span>
+      <span v-if="selectedPeriodSummary">
+        有效人员 {{ selectedPeriodSummary.validRowCount }} 条
+        <template v-if="selectedPeriodSummary.rowCount > selectedPeriodSummary.validRowCount">
+          ，信息不完整 {{ selectedPeriodSummary.rowCount - selectedPeriodSummary.validRowCount }} 条
+        </template>
+      </span>
+    </div>
+
+    <el-table v-loading="loading" :data="records" border max-height="600" row-key="id" empty-text="没有符合条件的历史工资记录">
+      <el-table-column label="年月" width="100" fixed="left">
+        <template #default="{ row }">{{ `${row.year}-${String(row.month).padStart(2, '0')}` }}</template>
+      </el-table-column>
+      <el-table-column prop="salaryCategory" label="工资类别" min-width="125" fixed="left" />
+      <el-table-column label="姓名" width="110" fixed="left">
+        <template #default="{ row }">{{ row.name || '—' }}</template>
+      </el-table-column>
+      <el-table-column label="证件号码" min-width="180">
+        <template #default="{ row }">{{ row.idCard || '—' }}</template>
+      </el-table-column>
+      <el-table-column prop="unitName" label="单位" min-width="190" show-overflow-tooltip />
+      <el-table-column v-for="field in visibleFields" :key="field" :label="field" min-width="115">
+        <template #default="{ row }">{{ value(row, field) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="110" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="primary" :icon="View" @click="showRecord(row)">全部字段</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <el-pagination
+      v-if="total > 0"
+      class="pagination"
+      background
+      layout="total, sizes, prev, pager, next, jumper"
+      :total="total"
+      :current-page="page"
+      :page-size="pageSize"
+      :page-sizes="[50, 100, 200, 500]"
+      @current-change="changePage"
+      @size-change="changePageSize"
+    />
+
+    <el-drawer v-model="detailVisible" title="历史工资全部原始字段" size="680px">
+      <template v-if="selectedRecord">
+        <el-descriptions :column="2" border class="record-summary">
+          <el-descriptions-item label="工资月份">{{ periodLabel(selectedRecord) }}</el-descriptions-item>
+          <el-descriptions-item label="工资类别">{{ selectedRecord.salaryCategory || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="姓名">{{ selectedRecord.name || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="证件号码">{{ selectedRecord.idCard || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="单位" :span="2">{{ selectedRecord.unitName || '—' }}</el-descriptions-item>
+        </el-descriptions>
+        <el-alert
+          v-if="!selectedRecord.rawComplete"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="该记录来自旧版同步，原始字段尚未完整保存，请重新同步该月份。"
+          class="drawer-alert"
+        />
+        <el-empty v-if="!rawDetails.length" description="没有已保存的原始字段" />
+        <el-table v-else :data="rawDetails" border max-height="calc(100vh - 230px)">
+          <el-table-column prop="name" label="字段名称" min-width="180" />
+          <el-table-column prop="code" label="接口字段编码" min-width="180" />
+          <el-table-column prop="value" label="原始值" min-width="220" show-overflow-tooltip />
+        </el-table>
+      </template>
+    </el-drawer>
+  </section>
+</template>
+
+<style scoped>
+.history-salary-page { flex: 1; min-width: 0; padding: 18px; overflow: auto; background: var(--surface); }
+header { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+h1 { margin: 0; color: var(--text); font-size: 20px; font-weight: 650; }
+p { margin: 6px 0 0; color: var(--text-3); font-size: 13px; }
+.header-actions, .filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.filters { margin: 16px 0 12px; }
+.category-filter { width: 190px; }
+.keyword-filter { width: 220px; }
+.field-filter { width: 300px; margin-left: auto; }
+.page-alert { margin-bottom: 12px; }
+.result-summary { display: flex; align-items: baseline; gap: 12px; margin: 10px 0; color: var(--text); }
+.result-summary span { color: var(--text-3); font-size: 13px; }
+.pagination { justify-content: flex-end; margin-top: 14px; }
+.record-summary { margin-bottom: 12px; }
+.drawer-alert { margin-bottom: 12px; }
+</style>

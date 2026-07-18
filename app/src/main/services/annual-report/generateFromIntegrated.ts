@@ -3,11 +3,14 @@ import { quoteIdentifier } from '../../db/schema'
 import { normalizeEducationForAnnualReport } from '../educationNormalize'
 import { normalizeJobLevelForDisplay, normalizeSalaryGradeForDisplay } from '../salaryLevelNormalize'
 import { findColumnByName, getWorksheetByName, tableNameOf, tryFindColumnByName } from '../worksheetTable'
+import { listHistorySalaryRecords } from '../historySalary'
+import type { HistorySalaryPeriod } from '../../../shared/historySalary'
 
 type Row = Record<string, string | number | null>
 type Value = string | number | null
 
 export type GenerateAnnualReportFromIntegratedInput = {
+  historyPeriod: HistorySalaryPeriod
   totalPerformance: number
   totalHeadTeacher: number
   totalOvertime: number
@@ -57,6 +60,17 @@ export async function generateAnnualReportFromIntegrated(
     batch: tryFindColumnByName(sourceWorksheet, '工资批次编码')
   })
   if (rows.length === 0) throw new Error('在职工资没有可生成工资年报的数据')
+  return generateAnnualReportRows(input, source, target, rows)
+}
+
+async function generateAnnualReportRows(
+  input: GenerateAnnualReportFromIntegratedInput,
+  source: SheetCtx,
+  target: SheetCtx,
+  rows: Row[]
+): Promise<GenerateAnnualReportFromIntegratedResult> {
+  const targetWorksheet = getWorksheetByName('工资年报')
+  const database = await getDatabase()
 
   const lookups = await loadLookups()
   const warnings = buildAnnualReportLookupWarnings(rows, source, lookups)
@@ -94,6 +108,54 @@ export async function generateAnnualReportFromIntegrated(
   await refreshAllPersonnelStatuses(database)
 
   return { staffCount: rows.length, totalPerformance, totalOvertime, warnings }
+}
+
+/** 工资年报固定使用“历史工资信息表”中用户选定月份的在职工资快照。 */
+export async function generateAnnualReportFromHistorySalary(
+  input: GenerateAnnualReportFromIntegratedInput
+): Promise<GenerateAnnualReportFromIntegratedResult> {
+  const records = await listHistorySalaryRecords(input.historyPeriod)
+  const activeRecords = records.filter((record) => !/退休|离休|遗属|遗补|其他/.test(record.salaryCategory))
+  if (!activeRecords.length) {
+    throw new Error(
+      `历史工资信息表中没有 ${input.historyPeriod.year}年${input.historyPeriod.month}月 的在职工资数据，请先同步本地历史数据`
+    )
+  }
+
+  const rowsByPerson = new Map<string, Row>()
+  for (const record of activeRecords) {
+    const row: Row = {
+      id: record.id,
+      '姓名': record.name,
+      '证件号码': record.idCard,
+      ...toAnnualReportSourceValues(record.values)
+    }
+    const key = normalizeIdCard(record.idCard) || record.name
+    if (!key) continue
+    rowsByPerson.set(key, row)
+  }
+  const rows = Array.from(rowsByPerson.values()).sort((left, right) =>
+    text(left['姓名']).localeCompare(text(right['姓名']), 'zh-Hans-CN')
+  )
+  const source: SheetCtx = {
+    table: 'history_salary_records',
+    columns: new Map(Array.from(new Set(rows.flatMap((row) => Object.keys(row)))).map((key) => [key, key]))
+  }
+  const targetWorksheet = getWorksheetByName('工资年报')
+  const target: SheetCtx = {
+    table: tableNameOf(targetWorksheet),
+    columns: new Map(targetWorksheet.fields.map((field) => [field.name, findColumnByName(targetWorksheet, field.name)]))
+  }
+  return generateAnnualReportRows(input, source, target, rows)
+}
+
+function toAnnualReportSourceValues(values: Record<string, unknown>): Row {
+  const result: Row = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (typeof value === 'number' || typeof value === 'string' || value === null) result[key] = value
+    else if (value !== undefined) result[key] = String(value)
+  }
+  return result
 }
 
 function buildAnnualReportRow(args: {

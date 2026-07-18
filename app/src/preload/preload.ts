@@ -95,7 +95,6 @@ import type {
   PerformancePayrollGenerateInput,
   PerformancePayrollGenerateResult,
   PerformancePayrollHistoryGenerateInput,
-  PerformancePayrollLocalGenerateInput,
   PersonalTaxImportGenerateInput,
   PersonalTaxImportGenerateResult,
   SocialBasePreviewInput,
@@ -120,6 +119,14 @@ import type {
   ActiveRetirementTransferPreview,
   ActiveRetirementTransferResult
 } from '../shared/types'
+import type {
+  HistorySalaryPeriod,
+  HistorySalaryPeriodSummary,
+  HistorySalaryRecord,
+  HistorySalaryRecordPage,
+  HistorySalaryRecordQuery,
+  HistorySalarySyncResult
+} from '../shared/historySalary'
 import type {
   VoucherCheckRuleFileResult,
   VoucherCheckRuleLibrary
@@ -205,6 +212,18 @@ const salaryApi = {
     ipcRenderer.invoke('import-watcher:open-folder'),
   clearImportWatcherLogs: (): Promise<ImportWatcherStatus> =>
     ipcRenderer.invoke('import-watcher:clear-logs'),
+  listHistoryBudgetPeriods: (): Promise<string[]> =>
+    ipcRenderer.invoke('budget-history:list-periods'),
+  listHistorySalaryPeriods: (): Promise<HistorySalaryPeriodSummary[]> =>
+    ipcRenderer.invoke('history-salary:list-periods'),
+  listHistorySalaryRecords: (period: HistorySalaryPeriod): Promise<HistorySalaryRecord[]> =>
+    ipcRenderer.invoke('history-salary:list-records', period),
+  queryHistorySalaryRecords: (query: HistorySalaryRecordQuery): Promise<HistorySalaryRecordPage> =>
+    ipcRenderer.invoke('history-salary:query-records', query),
+  syncMissingHistorySalary: (): Promise<HistorySalarySyncResult> =>
+    ipcRenderer.invoke('history-salary:sync-missing'),
+  resyncHistorySalaryPeriod: (period: HistorySalaryPeriod): Promise<HistorySalarySyncResult> =>
+    ipcRenderer.invoke('history-salary:resync-period', period),
   getExchangeStatus: (): Promise<ExchangeStatus> =>
     ipcRenderer.invoke('exchange:get-status'),
   scanExchangeMedia: (): Promise<ExchangeStatus> =>
@@ -483,10 +502,6 @@ const salaryApi = {
     input: PerformancePayrollHistoryGenerateInput
   ): Promise<PerformancePayrollGenerateResult> =>
     ipcRenderer.invoke('performance-payroll:generate-from-history', input),
-  generatePerformancePayrollFromLocal: (
-    input: PerformancePayrollLocalGenerateInput
-  ): Promise<PerformancePayrollGenerateResult> =>
-    ipcRenderer.invoke('performance-payroll:generate-from-local', input),
   openLocalPath: (path: string): Promise<string> => ipcRenderer.invoke('app:open-path', path),
   appendPushLog: (line: string): Promise<void> => ipcRenderer.invoke('push-log:append', line),
   appendAppLog: (source: string, line: string): Promise<void> =>

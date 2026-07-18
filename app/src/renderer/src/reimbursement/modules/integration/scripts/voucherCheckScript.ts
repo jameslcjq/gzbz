@@ -40,7 +40,7 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
 
   return String.raw`
 ;(() => {
-  const SCRIPT_VERSION = '20260707-direct-notice-accounting-check-v13'
+  const SCRIPT_VERSION = '20260716-fixed-asset-ledger-verify-v14'
   const OPTIONS = ${JSON.stringify(payload)}
 
   try {
@@ -960,10 +960,6 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     return Array.isArray(value) ? value : []
   }
 
-  function accountKey(value) {
-    return String(value == null ? '' : value).replace(/[^0-9A-Za-z]/g, '').toUpperCase()
-  }
-
   function parseDateValue(value) {
     const text = normalizeText(value)
     const match = text.match(/(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})/)
@@ -972,10 +968,6 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     return Number.isFinite(date.getTime()) ? date : null
   }
 
-  function daysBetween(a, b) {
-    if (!a || !b) return null
-    return Math.round((a.getTime() - b.getTime()) / 86400000)
-  }
 
   function shortDate(value) {
     const text = normalizeText(value)
@@ -1116,39 +1108,6 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     return parts.filter(Boolean).join('，')
   }
 
-  function noticeMatchesAsset(notice, asset) {
-    const noticeAmount = Math.abs(rowAmount(notice))
-    const assetAmount = Math.abs(rowAmount(asset))
-    if (!noticeAmount || !assetAmount || Math.abs(noticeAmount - assetAmount) > 0.01) return false
-
-    const noticeAccount = accountKey(notice.payeeAccount)
-    const assetAccount = accountKey(asset.payeeAccount)
-    if (noticeAccount && assetAccount && noticeAccount !== assetAccount) return false
-
-    const assetDate = parseDateValue(asset.reimbursementDate)
-    const applyDate = parseDateValue(notice.applyDate)
-    const voucherDate = parseDateValue(notice.voucherDate)
-    if (assetDate && applyDate) {
-      const diff = daysBetween(applyDate, assetDate)
-      return diff !== null && diff >= -7 && diff <= 45
-    }
-    if (assetDate && voucherDate) {
-      const diff = daysBetween(voucherDate, assetDate)
-      return diff !== null && diff >= 0 && diff <= 180
-    }
-    return true
-  }
-
-  function paymentNoticesForAsset(asset, noticeData) {
-    return arrayValue(noticeData && noticeData.paymentNotices)
-      .filter(function (notice) { return noticeMatchesAsset(notice, asset) })
-      .sort(function (a, b) {
-        const aDate = parseDateValue(a.applyDate || a.voucherDate)
-        const bDate = parseDateValue(b.applyDate || b.voucherDate)
-        return (aDate ? aDate.getTime() : 0) - (bDate ? bDate.getTime() : 0)
-      })
-  }
-
   function addReimbursementIssue(issues, period, level, rule, message, suggestion, detail) {
     issues.push({
       period,
@@ -1178,49 +1137,89 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
       text.indexOf('账号户名不符') >= 0
   }
 
-  function checkReimbursementAccounting(period, noticeData) {
-    const issues = []
-    const data = accountingCheckData()
+  // 固定资产入账核验：按年累计比对，不做支付记录模糊匹配。
+  // 发票侧 = 已结束月份内已报销的办公设备购置发票累计；凭证侧 = 已结束月份凭证借方固定资产科目累计。
+  // 固定资产借方还可能来自调拨、捐赠等其他渠道，只查缺口不查超额。
+  function checkFixedAssetLedger(periods, monthResults) {
+    const lastPeriod = periods.length ? periods[periods.length - 1] : 0
+    const assets = arrayValue(accountingCheckData().assetCandidates).filter(function (asset) {
+      const p = assetPeriod(asset)
+      return p >= 1 && p <= lastPeriod
+    })
+    const assetTotal = assets.reduce(function (sum, asset) { return sum + Math.abs(rowAmount(asset)) }, 0)
+    let voucherTotal = 0
+    let failedVoucherCount = 0
+    monthResults.forEach(function (monthResult) {
+      ;(monthResult.results || []).forEach(function (result) {
+        const failed = (result.issues || []).some(function (issue) { return issue.rule === '读取凭证' })
+        if (failed) failedVoucherCount += 1
+        const details = (result.voucher && result.voucher.details) || []
+        details.forEach(function (detail) {
+          if (!startsWithAnyCode(detail.subjectCode, FIXED_ASSET_PREFIXES)) return
+          voucherTotal += amount(detail.debit)
+        })
+      })
+    })
 
-    arrayValue(data.assetCandidates).forEach(function (asset) {
-      const matches = paymentNoticesForAsset(asset, noticeData)
-      if (matches.length) {
-        const matchedThisPeriod = matches.filter(function (notice) {
-          const p = noticePeriod(notice) || assetPeriod(asset)
-          return p === period
-        })
-        matchedThisPeriod.forEach(function (notice) {
-          const collisionText = matches.length > 1
-            ? '；同账号同金额存在 ' + matches.length + ' 条候选支付记录，请人工确认归属'
-            : ''
-          addReimbursementIssue(
-            issues,
-            period,
-            'warn',
-            '办公设备购置固定资产跟踪',
-            '办公设备购置已匹配到支付记录（' + assetLabel(asset) + '；' + noticeLabel(notice) + '）' +
-              collisionText + '。请确认是否已做固定资产登记或转固处理。',
-            '账务检查只提醒，不自动生成凭证、不修改一体化凭证；确认转固或无需转固后按人工口径处理。',
-            { asset, notice, candidates: matches.length }
-          )
-        })
-      } else if (assetPeriod(asset) === period) {
-        const reimbDate = parseDateValue(asset.reimbursementDate)
-        const overdueDays = daysBetween(new Date(), reimbDate)
-        if (overdueDays !== null && overdueDays >= 60) {
-          addReimbursementIssue(
-            issues,
-            period,
-            'warn',
-            '办公设备购置支付跟踪',
-            '办公设备购置尚未匹配到一体化支付记录（' + assetLabel(asset) + '，报账日期 ' +
-              shortDate(asset.reimbursementDate) + '，已 ' + overdueDays + ' 天）。',
-            '请确认一体化入账通知书接口可正常读取；若确未付款，继续等待或按业务失败记录处理。',
-            { asset }
-          )
+    const summary = {
+      status: 'verified',
+      text: '',
+      assetCount: assets.length,
+      assetTotal: assetTotal,
+      voucherTotal: voucherTotal,
+      failedVoucherCount: failedVoucherCount
+    }
+    if (!assets.length) {
+      summary.status = 'none'
+      summary.text = '固定资产入账核验：本年（1-' + lastPeriod + '月）无已报销的办公设备购置类发票，无需核验。'
+      return { summary: summary, issue: null }
+    }
+    const gap = assetTotal - voucherTotal
+    if (gap <= 0.01) {
+      summary.status = 'verified'
+      summary.text = '固定资产入账核验：已核到（资产发票 ' + assets.length + ' 笔 ' + formatMoney(assetTotal) +
+        ' 元 ≤ 凭证固定资产借方累计 ' + formatMoney(voucherTotal) + ' 元）。'
+      return { summary: summary, issue: null }
+    }
+    const assetListText = assets.slice(0, 8).map(function (asset) { return assetLabel(asset) }).join('；') +
+      (assets.length > 8 ? '；等共 ' + assets.length + ' 笔' : '')
+    if (failedVoucherCount > 0) {
+      summary.status = 'unverifiable'
+      summary.text = '固定资产入账核验：暂无法核验（有 ' + failedVoucherCount + ' 张凭证读取失败，固定资产借方累计可能不完整）。'
+      return {
+        summary: summary,
+        issue: {
+          period: lastPeriod,
+          level: 'warn',
+          rule: '固定资产入账核验',
+          message: '暂无法核验：本年（1-' + lastPeriod + '月）已报销办公设备购置发票累计 ' + assets.length + ' 笔 ' +
+            formatMoney(assetTotal) + ' 元，凭证固定资产科目借方累计 ' + formatMoney(voucherTotal) +
+            ' 元，但有 ' + failedVoucherCount + ' 张凭证读取失败，金额可能不完整。',
+          suggestion: '请确认凭证页面可正常读取后重新点账务检查。',
+          detail: ''
         }
       }
-    })
+    }
+    summary.status = 'not-found'
+    summary.text = '固定资产入账核验：未核到（资产发票 ' + assets.length + ' 笔 ' + formatMoney(assetTotal) +
+      ' 元，凭证固定资产借方累计 ' + formatMoney(voucherTotal) + ' 元，差额 ' + formatMoney(gap) + ' 元）。'
+    return {
+      summary: summary,
+      issue: {
+        period: lastPeriod,
+        level: 'warn',
+        rule: '固定资产入账核验',
+        message: '未核到固定资产账：本年（1-' + lastPeriod + '月）已报销办公设备购置发票累计 ' + assets.length + ' 笔 ' +
+          formatMoney(assetTotal) + ' 元，凭证固定资产科目借方累计 ' + formatMoney(voucherTotal) +
+          ' 元，差额 ' + formatMoney(gap) + ' 元。资产发票：' + assetListText + '。',
+        suggestion: '请在一体化补做固定资产入账凭证；若资产凭证记在当前未结账月份，下次月结后检查会自动核销。',
+        detail: ''
+      }
+    }
+  }
+
+  function checkReimbursementAccounting(period, noticeData) {
+    const issues = []
 
     arrayValue(noticeData && noticeData.refundNotices).filter(function (notice) {
       return isRefundNotice(notice) && noticePeriod(notice) === period
@@ -1331,7 +1330,12 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
       }
     }
 
-    return { periods, monthResults }
+    const fixedAsset = checkFixedAssetLedger(periods, monthResults)
+    if (fixedAsset.issue && monthResults.length) {
+      monthResults[monthResults.length - 1].reimbursementIssues.push(fixedAsset.issue)
+    }
+
+    return { periods, monthResults, fixedAssetSummary: fixedAsset.summary }
   }
 
   function readSelectedVoucherRow() {
@@ -2104,6 +2108,13 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
         (issue.level === 'error' ? '严重' : '提醒') + '</span>'
     }
 
+    const fixedAssetSummary = report.fixedAssetSummary || null
+    const fixedAssetSummaryHtml = fixedAssetSummary && fixedAssetSummary.text
+      ? '<div style="color:' +
+        (fixedAssetSummary.status === 'verified' || fixedAssetSummary.status === 'none' ? '#059669' : '#d97706') +
+        ';margin-bottom:10px;">' + escapeHtml(fixedAssetSummary.text) + '</div>'
+      : ''
+
     function issueItemHtml(item, type) {
       const issue = item.issue
       const voucher = item.result && item.result.voucher ? item.result.voucher : {}
@@ -2185,6 +2196,7 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
       '<span>退休功能分类 ' + escapeHtml(OPTIONS.retiredFunctionCode || '2210202') + '</span>' +
       '</div>' +
       '<div style="color:' + statusColor + ';font-weight:700;margin-bottom:10px;">' + escapeHtml(statusText) + '</div>' +
+      fixedAssetSummaryHtml +
       '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px;">' + tabHtml + '</div>' +
       monthPaneHtml +
       '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">' +

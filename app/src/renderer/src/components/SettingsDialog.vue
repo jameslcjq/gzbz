@@ -91,6 +91,10 @@ const unitForm = reactive<UnitSettings>({
   socialPayeeName: '',
   socialPayeeBank: '',
   socialPayeeAccount: '',
+  taxPayeeSameAsSocial: true,
+  taxPayeeName: '',
+  taxPayeeBank: '',
+  taxPayeeAccount: '',
   housingPayeeName: '',
   housingPayeeBank: '',
   housingPayeeAccount: '',
@@ -153,6 +157,7 @@ async function loadUnitSettings() {
   ])
   unitSettingsLock.value = lockState
   Object.assign(unitForm, settings)
+  syncTaxPayeeWithSocial()
 }
 
 async function saveUnitSettings(successMessage?: string): Promise<boolean> {
@@ -214,6 +219,10 @@ function buildUnitSettingsPayload(): UnitSettings {
     socialPayeeName: unitForm.socialPayeeName,
     socialPayeeBank: unitForm.socialPayeeBank,
     socialPayeeAccount: unitForm.socialPayeeAccount,
+    taxPayeeSameAsSocial: unitForm.taxPayeeSameAsSocial,
+    taxPayeeName: unitForm.taxPayeeName,
+    taxPayeeBank: unitForm.taxPayeeBank,
+    taxPayeeAccount: unitForm.taxPayeeAccount,
     housingPayeeName: unitForm.housingPayeeName,
     housingPayeeBank: unitForm.housingPayeeBank,
     housingPayeeAccount: unitForm.housingPayeeAccount,
@@ -523,6 +532,18 @@ async function loadVoucherRules() {
     voucherRulesLoading.value = false
   }
 }
+
+function syncTaxPayeeWithSocial(): void {
+  if (!unitForm.taxPayeeSameAsSocial) return
+  unitForm.taxPayeeName = unitForm.socialPayeeName
+  unitForm.taxPayeeBank = unitForm.socialPayeeBank
+  unitForm.taxPayeeAccount = unitForm.socialPayeeAccount
+}
+
+watch(
+  () => [unitForm.socialPayeeName, unitForm.socialPayeeBank, unitForm.socialPayeeAccount],
+  () => syncTaxPayeeWithSocial()
+)
 
 function buildVoucherRuleLibrary(): VoucherCheckRuleLibrary {
   return normalizeVoucherCheckRuleLibrary({
@@ -983,6 +1004,31 @@ function formatSize(bytes: number): string {
               <el-col :span="12">
                 <el-form-item label="账号">
                   <el-input v-model="unitForm.socialPayeeAccount" :disabled="unitSettingsLock.locked" />
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-divider content-position="left">个税账户</el-divider>
+            <el-form-item>
+              <el-checkbox
+                v-model="unitForm.taxPayeeSameAsSocial"
+                :disabled="unitSettingsLock.locked"
+                @change="syncTaxPayeeWithSocial"
+              >与五险缴存账户一致</el-checkbox>
+            </el-form-item>
+            <el-row v-if="!unitForm.taxPayeeSameAsSocial" :gutter="12">
+              <el-col :span="24">
+                <el-form-item label="账户名称">
+                  <el-input v-model="unitForm.taxPayeeName" :disabled="unitSettingsLock.locked" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="开户行">
+                  <el-input v-model="unitForm.taxPayeeBank" :disabled="unitSettingsLock.locked" />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label="账号">
+                  <el-input v-model="unitForm.taxPayeeAccount" :disabled="unitSettingsLock.locked" />
                 </el-form-item>
               </el-col>
             </el-row>
