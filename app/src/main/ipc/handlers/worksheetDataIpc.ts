@@ -1,12 +1,12 @@
 import { getVisibleViews } from '../worksheetViews'
-import type { ActiveRetirementRevertPreview, ActiveRetirementRevertResult, ActiveRetirementTransferPreview, ActiveRetirementTransferResult, AppSummary, ImportBatchSummary, ImportPreview, IntegratedSalaryInitializationFile, IntegratedSalaryInitializationResult, RecycleBinBatch, RecycleBinRecord, RecycleBinRestoreResult, WorksheetField, WorksheetMutationResult, WorksheetRecordValue, WorksheetRecordsQuery, WorksheetRecordsResult } from '../../../shared/types'
+import type { ActiveRetirementRevertPreview, ActiveRetirementRevertResult, ActiveRetirementTransferPreview, ActiveRetirementTransferResult, AppSummary, ImportBatchSummary, ImportPreview, IntegratedSalaryInitializationFile, IntegratedSalaryInitializationResult, OperationHistoryBatch, OperationHistoryUndoResult, RecycleBinBatch, RecycleBinRecord, RecycleBinRestoreResult, WorksheetField, WorksheetMutationResult, WorksheetRecordValue, WorksheetRecordsQuery, WorksheetRecordsResult } from '../../../shared/types'
 import type { IpcMain } from 'electron'
 import type { PersonnelChildRecords } from '../../services/worksheetRecords'
 import { chooseExcelFile, commitExcelImport, listImportBatches, previewExcelFile } from '../../services/excelImport'
 import { clearWorksheet, createRecord, deleteRecord, deleteRecords, listPersonnelChildRecords, listRecords, updateRecord, wipeAllWorksheetData } from '../../services/worksheetRecords'
 import { exportWorksheetToExcel } from '../../services/worksheetExport'
 import { getDatabasePath } from '../../db/connection'
-import { listRecycleBinBatches, listRecycleBinRecords, restoreRecycleBinBatch } from '../../services/operationLog'
+import { listRecycleBinBatches, listRecycleBinRecords, listUndoableOperationBatches, restoreRecycleBinBatch, undoOperationBatch } from '../../services/operationLog'
 import { previewActiveRetirementRevert, previewActiveRetirementTransfer, retireActiveEmployee, revertActiveRetirement } from '../../services/activeRetirementTransfer'
 import { readWorksheetMetadata } from '../../db/metadata'
 import { saveWorksheetFields } from '../../services/worksheetFields'
@@ -155,6 +155,16 @@ export function registerWorksheetDataIpc(ipcMain: Pick<IpcMain, 'handle'>): void
     (_event, batchId: number): Promise<RecycleBinRestoreResult> => {
       return restoreRecycleBinBatch(batchId)
     }
+  )
+
+  ipcMain.handle(
+    'operation-history:list-undoable',
+    (_event, limit?: number): Promise<OperationHistoryBatch[]> => listUndoableOperationBatches(limit)
+  )
+
+  ipcMain.handle(
+    'operation-history:undo-batch',
+    (_event, batchId: number): Promise<OperationHistoryUndoResult> => undoOperationBatch(batchId)
   )
 
   ipcMain.handle(

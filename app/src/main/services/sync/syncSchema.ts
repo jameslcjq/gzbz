@@ -82,6 +82,56 @@ async function ensureBaseTables(database: DatabaseConnection): Promise<void> {
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status ON sync_conflicts (status, created_at DESC);
+
+    -- 运行期捕获抑制标志：应用对端包、补发 sync_uid 和基线导入时置位，避免回声变更。
+    CREATE TABLE IF NOT EXISTS sync_runtime_flags (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    );
+
+    -- 本实例的同步状态。配对密钥不在此表，只保存 safeStorage 密文文件的引用。
+    CREATE TABLE IF NOT EXISTS sync_local_state (
+      key TEXT PRIMARY KEY,
+      value TEXT,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- 每条同步记录的本机内容版本；业务表不增加 revision 字段，避免污染业务字段和导出。
+    CREATE TABLE IF NOT EXISTS sync_record_revisions (
+      table_name TEXT NOT NULL,
+      sync_uid TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1,
+      content_hash TEXT NOT NULL DEFAULT '',
+      deleted INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (table_name, sync_uid)
+    );
+
+    -- 接收基线的分块进度；每块独立提交，中断后从 next_chunk 继续。
+    CREATE TABLE IF NOT EXISTS sync_baseline_progress (
+      sync_pair_id TEXT PRIMARY KEY,
+      baseline_id TEXT NOT NULL,
+      next_chunk INTEGER NOT NULL DEFAULT 0,
+      chunk_count INTEGER NOT NULL,
+      backup_path TEXT,
+      started_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      completed_at TEXT
+    );
+
+    -- 日常同步运行摘要，供统一按钮展示最近结果。
+    CREATE TABLE IF NOT EXISTS sync_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      status TEXT NOT NULL,
+      received_packages INTEGER NOT NULL DEFAULT 0,
+      received_changes INTEGER NOT NULL DEFAULT 0,
+      sent_packages INTEGER NOT NULL DEFAULT 0,
+      sent_changes INTEGER NOT NULL DEFAULT 0,
+      conflict_count INTEGER NOT NULL DEFAULT 0,
+      failed_packages INTEGER NOT NULL DEFAULT 0,
+      message TEXT
+    );
     `
   )
 }

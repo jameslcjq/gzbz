@@ -6,7 +6,7 @@
 // 纯逻辑，可独立单测。
 
 /** 精确匹配即同步的 key（业务配置）。 */
-const SYNC_EXACT_KEYS: ReadonlySet<string> = new Set([
+export const SYNC_EXACT_KEYS: ReadonlySet<string> = new Set([
   'unit', // 单位资料（JSON）
   'unit_code',
   'unit_name',
@@ -17,7 +17,7 @@ const SYNC_EXACT_KEYS: ReadonlySet<string> = new Set([
 ])
 
 /** 前缀匹配即同步的 key 族（业务配置）。 */
-const SYNC_PREFIXES: readonly string[] = [
+export const SYNC_PREFIXES: readonly string[] = [
   'invoice_config.' // 发票归类业务配置族
 ]
 

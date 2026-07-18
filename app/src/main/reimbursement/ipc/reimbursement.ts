@@ -12,6 +12,10 @@ import { getSetting as getAppSetting } from '../services/settingsService'
 import { exchangeOutboxFolder } from '../../config/paths'
 import { copyExchangeFileToPreferredMedia } from '../../services/exchange/exchangeMedia'
 import { recordExchangePackage } from '../../services/exchange/exchangePackageService'
+import {
+  LEGACY_EXCHANGE_DISABLED_MESSAGE,
+  isUnifiedSyncPaired
+} from '../../services/sync/syncActivation'
 import { readReimbursementAccountingCheckData } from '../services/accountingCheckDataService'
 import {
   buildIntegratedMappingNotes,
@@ -731,6 +735,9 @@ export function setupReimbursementIpc() {
   // 外网：把已报销批次的直接支付推送数据封成独立报账交换包(.ljbzpkg)，输出到交换 outbox 并复制到摆渡盘。
   ipcMain.handle('reimbursement:buildPushExchangePackage', async (_event, batchNo: string) => {
     try {
+      if (isUnifiedSyncPaired(getDb())) {
+        return { success: false, error: LEGACY_EXCHANGE_DISABLED_MESSAGE }
+      }
       if (!batchNo) return { success: false, error: '批次号为空' }
       const reports = await ensureBatchImportFile(batchNo)
       const data = buildArchivedBatchReportData(batchNo)
@@ -805,6 +812,9 @@ export function setupReimbursementIpc() {
   // 内网：导入报账交换包，落到 reimbursement_push_inbox，供 cockpit 列出并推送。
   ipcMain.handle('reimbursement:importPushExchangePackage', async (_event, filePath: string) => {
     try {
+      if (isUnifiedSyncPaired(getDb())) {
+        return { success: false, error: LEGACY_EXCHANGE_DISABLED_MESSAGE }
+      }
       if (!filePath) return { success: false, error: '文件路径为空' }
       const buffer = fs.readFileSync(filePath)
       const zip = await JSZip.loadAsync(buffer)

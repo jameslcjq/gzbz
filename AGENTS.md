@@ -25,6 +25,25 @@ Project paths:
 4. Enforce current-month-only processing in both renderer and main-process/backend paths when this business rule applies.
 5. Preserve user-refined Chinese labels and history table column order unless the user asks for a wording or layout change.
 
+## Unified Sync Rules
+
+These rules are mandatory for all future database and worksheet development.
+
+1. Every newly added business table and worksheet-backed table must participate in the unified two-client sync by default.
+   - A feature that adds a business table is not complete until that table can be transferred by the single `同步数据` workflow.
+   - Do not leave a new business table silently unclassified or local-only.
+2. The same change that creates a new business table must also:
+   - register it in `app/src/shared/syncTableRegistry.ts` as `sync`;
+   - ensure it receives `sync_uid`, change-capture triggers, baseline handling, incremental handling, and conflict handling;
+   - map declared foreign-key relationships through the related record's `sync_uid`, not through machine-local integer IDs;
+   - preserve every business field, while explicitly listing any machine-local path, cache, token, attachment, or runtime-state field that must not cross machines;
+   - add regression coverage for first baseline transfer and later incremental insert/update/delete synchronization.
+3. A new column on an existing synchronized table must also synchronize automatically after both clients upgrade and restart, unless it is explicitly documented and tested as machine-local or derived.
+4. Exceptions are limited to synchronization infrastructure, machine-bound credentials/settings, caches, temporary/import ledgers, and safely rebuildable derived data.
+   - Every exception must be explicitly registered as `local` or `derived`, include a reason in the registry, and have a regression assertion.
+   - Unknown or unclassified tables must be treated as a release-blocking validation failure; a log-only warning is not sufficient for newly shipped schema changes.
+5. Any synchronization schema change requires both clients to be upgraded to the same application/schema version before exchanging packages. A missing table or field on either client must never be silently skipped.
+
 ## Salary Import Rules
 
 These rules are critical. Do not undo them during refactors.

@@ -16,6 +16,7 @@ import type {
 import type {
   BackupSummary,
   ImportWatcherStatus,
+  OperationHistoryBatch,
   RecycleBinBatch,
   UnitSettings,
   UnitSettingsLockState
@@ -65,6 +66,9 @@ const fullBackupsLoading = ref(false)
 const creatingFullBackup = ref(false)
 const restoringFullBackup = ref(false)
 const wiping = ref(false)
+const operationHistoryBatches = ref<OperationHistoryBatch[]>([])
+const operationHistoryLoading = ref(false)
+const operationHistoryUndoingId = ref<number | null>(null)
 const recycleBatches = ref<RecycleBinBatch[]>([])
 const recycleLoading = ref(false)
 const recycleRestoringId = ref<number | null>(null)
@@ -127,6 +131,7 @@ watch(
     if (visible) {
       activeTab.value = normalizeSettingsTab(props.initialTab)
       void refreshBackupLists()
+      void refreshOperationHistory()
       void refreshRecycleBin()
       void loadUnitSettings()
       void loadVoucherRules()
@@ -302,6 +307,43 @@ async function refreshRecycleBin() {
     recycleBatches.value = await window.salaryApi.listRecycleBinBatches(200)
   } finally {
     recycleLoading.value = false
+  }
+}
+
+async function refreshOperationHistory() {
+  operationHistoryLoading.value = true
+  try {
+    operationHistoryBatches.value = await window.salaryApi.listUndoableOperationBatches(200)
+  } finally {
+    operationHistoryLoading.value = false
+  }
+}
+
+async function undoHistoryBatch(row: OperationHistoryBatch) {
+  try {
+    await ElMessageBox.confirm(
+      `将把批次 ${row.id} 更新的 ${row.recordCount} 行预算记录恢复到更新前。该操作整批执行，只恢复本批次实际变更的预算字段。`,
+      '撤销预算更新',
+      {
+        type: 'warning',
+        confirmButtonText: '整批撤销',
+        cancelButtonText: '取消'
+      }
+    )
+  } catch {
+    return
+  }
+
+  operationHistoryUndoingId.value = row.id
+  try {
+    const result = await window.salaryApi.undoOperationBatch(row.id)
+    ElMessage.success(`已恢复 ${result.restoredRows} 行，跳过 ${result.skippedRows} 行`)
+    await refreshOperationHistory()
+    emit('changed')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '撤销预算更新失败')
+  } finally {
+    operationHistoryUndoingId.value = null
   }
 }
 
@@ -1291,6 +1333,46 @@ function formatSize(bytes: number): string {
           <el-table-column label="操作" width="120" fixed="right">
             <template #default="{ row }">
               <el-button size="small" text type="warning" @click="restoreFullBackup(row)">恢复</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
+      <el-tab-pane label="操作历史" name="operations">
+        <div class="settings-section">
+          <h4>可撤销操作</h4>
+          <p>这里列出尚未撤销的预算历史工资核对批次。撤销时按更新前快照整批恢复预算三表，已撤销批次不再重复显示。</p>
+          <div>
+            <el-button @click="refreshOperationHistory">刷新操作历史</el-button>
+          </div>
+        </div>
+
+        <el-table
+          :data="operationHistoryBatches"
+          v-loading="operationHistoryLoading"
+          border
+          size="small"
+          height="420"
+          empty-text="暂无可撤销的预算更新"
+        >
+          <el-table-column prop="id" label="批次" width="78" />
+          <el-table-column prop="createdAt" label="时间" min-width="170" />
+          <el-table-column label="基准月份" min-width="120">
+            <template #default="{ row }">{{ row.targetName || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="说明" min-width="260" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.reason || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="recordCount" label="更新行数" width="100" align="right" />
+          <el-table-column label="操作" width="110" fixed="right">
+            <template #default="{ row }">
+              <el-button
+                size="small"
+                text
+                type="warning"
+                :loading="operationHistoryUndoingId === row.id"
+                @click="undoHistoryBatch(row)"
+              >整批撤销</el-button>
             </template>
           </el-table-column>
         </el-table>

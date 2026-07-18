@@ -2719,7 +2719,7 @@ onMounted(() => {
         void confirmBudgetImport(payload.savedPath)
       } else if (payload.kind === 'history-salary') {
         const period = payload.period ? `${payload.period.year}年${payload.period.month}月` : '该期间'
-        ElMessage.success(`历史工资（${period}）已保留在下载待识别；请到“预算”模块点“更新财政供养人员”完成核对更新`)
+        ElMessage.info(`历史工资文件（${period}）已保留在下载待识别；“更新预算”使用历史工资信息表，请先在该页面同步所需月份`)
       } else if (payload.kind === 'unknown') {
         ElMessage.warning(`下载文件未识别，已移到待确认：${payload.reason || payload.savedPath}`)
       } else {

@@ -13,9 +13,8 @@ import type {
 import { commitExcelImport } from './excelImport'
 import { inferWorksheet } from './worksheetInference'
 import { isPersonnelExpensePlanWorkbook } from './budget/personnelExpensePlanPrefill'
-import { importFailedFolder, importFolder, importSucceededFolder, portalDownloadStagingFolder } from '../config/paths'
+import { importFailedFolder, importFolder, importSucceededFolder } from '../config/paths'
 import { isValidIdCard, normalizeHeader, text } from './monthly-payroll/monthlyPayrollUtils'
-import { inspectFiscalPersonnelSalarySlip } from './fiscalPersonnelSalarySlip'
 
 const importableExtensions = new Set(['.xlsx', '.xls', '.csv'])
 const memoryLogs: ExcelImportLog[] = []
@@ -181,19 +180,6 @@ async function importExcelFile(filePath: string): Promise<void> {
   if (!importableExtensions.has(extension) || basename(filePath).startsWith('~$')) return
   if (await isReimbursementInvoiceWorkbookFile(filePath)) {
     // 发票登记工作簿由报账模块只读取“发票登记”表；工资导入监控器不要抢先判失败。
-    return
-  }
-  const fiscalSalarySlip = inspectFiscalPersonnelSalarySlip(filePath)
-  if (fiscalSalarySlip.isFiscalPersonnelSalarySlip) {
-    moveFiscalSalarySlipToStaging(filePath)
-    pushMemoryLog({
-      fileName: basename(filePath),
-      worksheetName: '财政供养人员工资条',
-      ok: true,
-      importedRows: fiscalSalarySlip.rowCount,
-      message: '已按内容识别为财政供养人员工资条，已转入下载待识别，等待“更新财政供养人员”核对',
-      createdAt: new Date().toISOString()
-    })
     return
   }
   if (reservedWorkflowWorksheetName(filePath)) {
@@ -415,18 +401,6 @@ function moveProcessedFile(filePath: string, marker: 'imported' | 'failed'): voi
     }
   } catch {
     // If a user removes the file during import, leave only the log record.
-  }
-}
-
-function moveFiscalSalarySlipToStaging(filePath: string): void {
-  const targetPath = uniqueSiblingPath(portalDownloadStagingFolder, basename(filePath))
-  try {
-    if (statSync(filePath).isFile()) {
-      mkdirSync(portalDownloadStagingFolder, { recursive: true })
-      renameSync(filePath, targetPath)
-    }
-  } catch (error) {
-    throw new Error(`财政供养人员工资条转入下载待识别失败：${error instanceof Error ? error.message : String(error)}`)
   }
 }
 

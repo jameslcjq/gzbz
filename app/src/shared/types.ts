@@ -31,7 +31,7 @@ export type RuleResult = {
   messageTooltips?: WorkflowMessageTooltip[]
   monthlyPayrollWriteBack?: MonthlyPayrollWriteBackPreview
   monthlyPayrollReport?: MonthlyPayrollReportResult
-  historyBudgetUpdate?: import('./historyBudgetComparison').HistoryBudgetUpdateResult
+  budgetUpdate?: import('./historyBudgetComparison').HistoryBudgetUpdateResult
 }
 
 export type WorkflowMessageTooltip = {
@@ -50,7 +50,7 @@ export type AnnualReportWorkflowInput = {
 export type WorkflowRunPayload = {
   annualReport?: AnnualReportWorkflowInput
   monthlyPayroll?: MonthlyPayrollWorkflowInput
-  historyBudget?: import('./historyBudgetComparison').HistoryBudgetUpdateInput
+  budgetUpdate?: import('./historyBudgetComparison').HistoryBudgetUpdateInput
 }
 
 export type MonthlyPayrollProcessScope = 'auto' | 'salary' | 'social' | 'salary-social'
@@ -958,6 +958,23 @@ export type RecycleBinRestoreResult = {
   skippedRows: number
   conflictRows: number
   failedRows: number
+  messages: string[]
+}
+
+export type OperationHistoryBatch = {
+  id: number
+  kind: string
+  targetType: string | null
+  targetName: string | null
+  reason: string | null
+  recordCount: number
+  createdAt: string
+}
+
+export type OperationHistoryUndoResult = {
+  batchId: number
+  restoredRows: number
+  skippedRows: number
   messages: string[]
 }
 

@@ -36,6 +36,7 @@ import { appendMainLog, installMainProcessLogging } from './services/mainLog'
 import { runDailyAutoBackup } from './services/backup'
 import { ensureSyncTableRegistry } from './services/sync/syncRegistryStore'
 import { ensureSyncSchema } from './services/sync/syncSchema'
+import { initializeUnifiedSyncRuntime } from './services/sync/syncEngine'
 import { classifyPortalDownloadWorkbook } from './services/portalDownloadClassifier'
 import { resolvePortalHost } from '../shared/portalHost'
 import { isRunnerFlavor } from '../shared/appFlavor'
@@ -480,6 +481,7 @@ app.whenReady().then(async () => {
         `已为 ${schema.addedSyncUidTables.length} 张同步表补建 sync_uid 列`
       )
     }
+    await initializeUnifiedSyncRuntime(database)
   } catch (error) {
     appendMainLog('error', 'sync-registry', '同步基础设施初始化失败', error)
     console.error('同步基础设施初始化失败', error)

@@ -1,0 +1,1195 @@
+import { app } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import {
+  all,
+  get,
+  run,
+  runWithLastId,
+  type DatabaseConnection
+} from '../../db/connection'
+import { quoteIdentifier } from '../../db/schema'
+import { getBackupFolder } from '../backup'
+import {
+  canonicalizeForHash,
+  contiguousCursor,
+  detectConflict,
+  formatChangeId,
+  type SyncChange,
+  type SyncOperation
+} from '../../../shared/sync/changeLog'
+import {
+  SYNC_PROTOCOL_VERSION,
+  SYNC_SCHEMA_VERSION,
+  type SyncManifest
+} from '../../../shared/sync/protocol'
+import {
+  type SyncBaselineChunk,
+  type SyncBaselineRow,
+  type SyncRowPayload,
+  type UnifiedSyncConflict,
+  type UnifiedSyncPayload,
+  type UnifiedSyncRunResult
+} from '../../../shared/sync/runtime'
+import { isSyncableSettingKey } from '../../../shared/sync/appSettingsPolicy'
+import { assembleSyncPackage, readSyncPackage } from './syncPackageFile'
+import { sha256Hex } from './syncPackageCrypto'
+import {
+  activateUnifiedSyncCapture,
+  ensureSyncCaptureTriggers,
+  isSynchronizedBusinessColumn,
+  listSyncForeignKeys,
+  listSynchronizedBusinessColumns,
+  listSyncTableColumns,
+  setSyncCaptureSuppressed,
+  syncTableDependencyOrder
+} from './syncCapture'
+import {
+  ensureLocalSyncNode,
+  getLocalSyncIdentity,
+  getPeerSyncNode,
+  getUnifiedSyncMediaFolder,
+  getUnifiedSyncStatus,
+  readPairingKey,
+  readSyncLocalState,
+  writeSyncLocalState
+} from './syncIdentity'
+import {
+  listSyncableTableRegistrations,
+  type SyncableTableRegistration
+} from './syncRegistryStore'
+
+type StoredChangeRow = {
+  node_id: string
+  sequence: number
+  table_name: string
+  sync_uid: string
+  operation: SyncOperation
+  base_revision: number
+  new_revision: number
+  changed_at: string
+  voided: number
+}
+
+type RevisionRow = {
+  revision: number
+}
+
+type BaselineProgressRow = {
+  baseline_id: string
+  next_chunk: number
+  chunk_count: number
+  completed_at: string | null
+}
+
+type CollapsedChange = StoredChangeRow & {
+  base_revision: number
+}
+
+const BASELINE_CHUNK_ROWS = 300
+let activeRun: Promise<UnifiedSyncRunResult> | undefined
+
+export interface UnifiedSyncRuntimeOverrides {
+  mediaFolder?: string
+  pairingKey?: Buffer
+  createBaselineBackup?: (database: DatabaseConnection) => Promise<string>
+}
+
+function now(): string {
+  return new Date().toISOString()
+}
+
+async function createSyncBaselineBackup(database: DatabaseConnection): Promise<string> {
+  const stamp = now().replace(/[-:T.Z]/g, '').slice(0, 14)
+  const filePath = join(
+    getBackupFolder(),
+    `salary-system-before-unified-sync-${stamp}-${randomUUID().slice(0, 8)}.sqlite`
+  )
+  await database.backup(filePath)
+  return filePath
+}
+
+function parseJsonObject(value: string | null | undefined): Record<string, unknown> {
+  if (!value) return {}
+  try {
+    const parsed = JSON.parse(value)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+function registrationMap(
+  registrations: SyncableTableRegistration[]
+): Map<string, SyncableTableRegistration> {
+  return new Map(registrations.map((item) => [item.tableName, item]))
+}
+
+export function collapseOutgoingChangeRows(
+  rows: StoredChangeRow[]
+): { changes: CollapsedChange[]; voidedSequences: number[] } {
+  const groups = new Map<string, StoredChangeRow[]>()
+  for (const row of rows) {
+    const key = `${row.table_name}\u0000${row.sync_uid}`
+    const group = groups.get(key) ?? []
+    group.push(row)
+    groups.set(key, group)
+  }
+  const changes: CollapsedChange[] = []
+  const voidedSequences: number[] = []
+  for (const group of groups.values()) {
+    group.sort((left, right) => left.sequence - right.sequence)
+    const latest = group[group.length - 1]
+    changes.push({ ...latest, base_revision: group[0].base_revision })
+    for (const superseded of group.slice(0, -1)) voidedSequences.push(superseded.sequence)
+  }
+  changes.sort((left, right) => left.sequence - right.sequence)
+  voidedSequences.sort((left, right) => left - right)
+  return { changes, voidedSequences }
+}
+
+async function resolveForeignReferences(
+  database: DatabaseConnection,
+  tableName: string,
+  row: Record<string, unknown>,
+  syncTables: ReadonlySet<string>
+): Promise<Record<string, { tableName: string; syncUid: string }>> {
+  const references: Record<string, { tableName: string; syncUid: string }> = {}
+  for (const foreignKey of await listSyncForeignKeys(database, tableName)) {
+    if (!syncTables.has(foreignKey.table)) continue
+    const localId = row[foreignKey.from]
+    if (localId === undefined || localId === null || localId === '') continue
+    const target = await get<{ sync_uid: string | null }>(
+      database,
+      `SELECT sync_uid FROM ${quoteIdentifier(foreignKey.table)}
+       WHERE ${quoteIdentifier(foreignKey.to)} = ? LIMIT 1`,
+      [localId]
+    )
+    if (!target?.sync_uid) continue
+    references[foreignKey.from] = {
+      tableName: foreignKey.table,
+      syncUid: target.sync_uid
+    }
+  }
+  return references
+}
+
+async function serializeSyncRow(
+  database: DatabaseConnection,
+  registration: SyncableTableRegistration,
+  syncUid: string,
+  syncTables: ReadonlySet<string>
+): Promise<SyncRowPayload | undefined> {
+  const row = await get<Record<string, unknown>>(
+    database,
+    `SELECT * FROM ${quoteIdentifier(registration.tableName)} WHERE sync_uid = ? LIMIT 1`,
+    [syncUid]
+  )
+  if (!row) return undefined
+  if (
+    registration.keyWhitelistSplit &&
+    !isSyncableSettingKey(String(row.key ?? ''))
+  ) {
+    return undefined
+  }
+  const columns = await listSynchronizedBusinessColumns(database, registration)
+  const values: Record<string, unknown> = {}
+  for (const column of columns) values[column.name] = row[column.name]
+  const references = await resolveForeignReferences(
+    database,
+    registration.tableName,
+    row,
+    syncTables
+  )
+  for (const column of Object.keys(references)) delete values[column]
+  return {
+    values,
+    ...(Object.keys(references).length ? { references } : {})
+  }
+}
+
+async function resolveIncomingValues(
+  database: DatabaseConnection,
+  registration: SyncableTableRegistration,
+  payload: SyncRowPayload
+): Promise<Record<string, unknown>> {
+  const allowedColumns = new Set(
+    (await listSynchronizedBusinessColumns(database, registration)).map((column) => column.name)
+  )
+  const values: Record<string, unknown> = {}
+  for (const [column, value] of Object.entries(payload.values ?? {})) {
+    if (allowedColumns.has(column)) values[column] = value
+  }
+  const foreignKeys = await listSyncForeignKeys(database, registration.tableName)
+  const foreignByColumn = new Map(foreignKeys.map((item) => [item.from, item]))
+  for (const [column, reference] of Object.entries(payload.references ?? {})) {
+    if (!allowedColumns.has(column)) continue
+    const foreignKey = foreignByColumn.get(column)
+    if (!foreignKey || foreignKey.table !== reference.tableName) {
+      throw new Error(`${registration.tableName}.${column} 的同步关联定义不一致`)
+    }
+    const target = await get<Record<string, unknown>>(
+      database,
+      `SELECT ${quoteIdentifier(foreignKey.to)} AS local_id
+       FROM ${quoteIdentifier(reference.tableName)}
+       WHERE sync_uid = ? LIMIT 1`,
+      [reference.syncUid]
+    )
+    if (!target) {
+      throw new Error(
+        `${registration.tableName}.${column} 找不到关联记录 ${reference.tableName}/${reference.syncUid}`
+      )
+    }
+    values[column] = target.local_id
+  }
+  return values
+}
+
+async function upsertIncomingRow(
+  database: DatabaseConnection,
+  registration: SyncableTableRegistration,
+  syncUid: string,
+  payload: SyncRowPayload
+): Promise<void> {
+  const values = await resolveIncomingValues(database, registration, payload)
+  const existing = await get<{ rowid: number }>(
+    database,
+    `SELECT rowid FROM ${quoteIdentifier(registration.tableName)}
+     WHERE sync_uid = ? LIMIT 1`,
+    [syncUid]
+  )
+  if (existing) {
+    const entries = Object.entries(values)
+    if (!entries.length) return
+    await run(
+      database,
+      `UPDATE ${quoteIdentifier(registration.tableName)}
+       SET ${entries.map(([column]) => `${quoteIdentifier(column)} = ?`).join(', ')}
+       WHERE sync_uid = ?`,
+      [...entries.map(([, value]) => value), syncUid]
+    )
+    return
+  }
+  const allColumns = await listSyncTableColumns(database, registration.tableName)
+  for (const column of allColumns) {
+    if (
+      column.name === 'sync_uid' ||
+      Object.prototype.hasOwnProperty.call(values, column.name) ||
+      isSynchronizedBusinessColumn(column, registration) ||
+      !column.notnull ||
+      column.dflt_value !== null ||
+      (column.pk > 0 && /INT/i.test(column.type))
+    ) {
+      continue
+    }
+    values[column.name] = /(?:INT|REAL|FLOA|DOUB|NUM|DEC)/i.test(column.type)
+      ? 0
+      : ''
+  }
+  const entries = Object.entries(values)
+  const columns = [...entries.map(([column]) => column), 'sync_uid']
+  await run(
+    database,
+    `INSERT INTO ${quoteIdentifier(registration.tableName)}
+       (${columns.map(quoteIdentifier).join(', ')})
+     VALUES (${columns.map(() => '?').join(', ')})`,
+    [...entries.map(([, value]) => value), syncUid]
+  )
+}
+
+async function deleteIncomingRow(
+  database: DatabaseConnection,
+  tableName: string,
+  syncUid: string
+): Promise<void> {
+  await run(
+    database,
+    `DELETE FROM ${quoteIdentifier(tableName)} WHERE sync_uid = ?`,
+    [syncUid]
+  )
+}
+
+async function writeIncomingRevision(
+  database: DatabaseConnection,
+  change: Pick<SyncChange, 'tableName' | 'syncUid' | 'newRevision' | 'contentHash'>,
+  deleted: boolean
+): Promise<void> {
+  await run(
+    database,
+    `INSERT INTO sync_record_revisions
+       (table_name, sync_uid, revision, content_hash, deleted, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(table_name, sync_uid) DO UPDATE SET
+       revision = excluded.revision,
+       content_hash = excluded.content_hash,
+       deleted = excluded.deleted,
+       updated_at = excluded.updated_at`,
+    [
+      change.tableName,
+      change.syncUid,
+      change.newRevision,
+      change.contentHash,
+      deleted ? 1 : 0,
+      now()
+    ]
+  )
+}
+
+async function recordReceivedChange(
+  database: DatabaseConnection,
+  nodeId: string,
+  sequence: number,
+  voided: boolean
+): Promise<void> {
+  await run(
+    database,
+    `INSERT OR IGNORE INTO sync_received_changes
+       (change_id, source_node_id, sequence, voided, applied_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [formatChangeId(nodeId, sequence), nodeId, sequence, voided ? 1 : 0, now()]
+  )
+}
+
+async function applyIncomingChanges(
+  database: DatabaseConnection,
+  payload: UnifiedSyncPayload,
+  registrations: SyncableTableRegistration[],
+  sourceNodeId: string
+): Promise<{ applied: number; skipped: number; conflicts: number }> {
+  const byName = registrationMap(registrations)
+  let applied = 0
+  let skipped = 0
+  let conflicts = 0
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await setSyncCaptureSuppressed(database, true)
+    for (const sequence of payload.voidedSequences ?? []) {
+      if (Number.isInteger(sequence) && sequence > 0) {
+        await recordReceivedChange(database, sourceNodeId, sequence, true)
+      }
+    }
+    for (const change of [...payload.changes].sort((a, b) => a.sequence - b.sequence)) {
+      const changeId = formatChangeId(change.nodeId, change.sequence)
+      const already = await get<{ change_id: string }>(
+        database,
+        `SELECT change_id FROM sync_received_changes WHERE change_id = ?`,
+        [changeId]
+      )
+      if (already) {
+        skipped++
+        continue
+      }
+      const registration = byName.get(change.tableName)
+      if (!registration) throw new Error(`同步包包含未登记或不可同步的数据表：${change.tableName}`)
+      if (change.payload) {
+        const actualHash = sha256Hex(Buffer.from(canonicalizeForHash(change.payload), 'utf-8'))
+        if (change.contentHash && actualHash !== change.contentHash) {
+          throw new Error(`${change.tableName}/${change.syncUid} 的变更内容校验失败`)
+        }
+      }
+      const localRevision = await get<RevisionRow>(
+        database,
+        `SELECT revision FROM sync_record_revisions
+         WHERE table_name = ? AND sync_uid = ?`,
+        [change.tableName, change.syncUid]
+      )
+      if (detectConflict(change, localRevision?.revision)) {
+        const localPayload = await serializeSyncRow(
+          database,
+          registration,
+          change.syncUid,
+          new Set(byName.keys())
+        )
+        await run(
+          database,
+          `INSERT INTO sync_conflicts
+             (table_name, sync_uid, source_node_id, sequence, base_revision, local_revision,
+              incoming_payload_json, local_payload_json, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+          [
+            change.tableName,
+            change.syncUid,
+            change.nodeId,
+            change.sequence,
+            change.baseRevision,
+            localRevision?.revision ?? 0,
+            JSON.stringify(change),
+            JSON.stringify(localPayload ?? null),
+            now()
+          ]
+        )
+        await recordReceivedChange(database, change.nodeId, change.sequence, false)
+        conflicts++
+        continue
+      }
+      if (change.operation === 'delete') {
+        await deleteIncomingRow(database, change.tableName, change.syncUid)
+      } else {
+        if (!change.payload || !('values' in change.payload)) {
+          throw new Error(`${change.tableName}/${change.syncUid} 缺少可应用的变更内容`)
+        }
+        await upsertIncomingRow(
+          database,
+          registration,
+          change.syncUid,
+          change.payload as unknown as SyncRowPayload
+        )
+      }
+      await writeIncomingRevision(database, change, change.operation === 'delete')
+      await recordReceivedChange(database, change.nodeId, change.sequence, false)
+      applied++
+    }
+    await setSyncCaptureSuppressed(database, false)
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    await setSyncCaptureSuppressed(database, false).catch(() => undefined)
+    throw error
+  }
+  return { applied, skipped, conflicts }
+}
+
+async function clearBaselineTables(
+  database: DatabaseConnection,
+  ordered: SyncableTableRegistration[]
+): Promise<void> {
+  for (const registration of [...ordered].reverse()) {
+    if (registration.keyWhitelistSplit) {
+      const rows = await all<{ key: string }>(
+        database,
+        `SELECT key FROM ${quoteIdentifier(registration.tableName)}`
+      )
+      for (const row of rows) {
+        if (isSyncableSettingKey(row.key)) {
+          await run(
+            database,
+            `DELETE FROM ${quoteIdentifier(registration.tableName)} WHERE key = ?`,
+            [row.key]
+          )
+        }
+      }
+    } else {
+      await run(database, `DELETE FROM ${quoteIdentifier(registration.tableName)}`)
+    }
+  }
+  await run(database, `DELETE FROM sync_record_revisions`)
+  await run(database, `DELETE FROM sync_change_log`)
+}
+
+async function applyBaselineChunk(
+  database: DatabaseConnection,
+  chunk: SyncBaselineChunk,
+  registrations: SyncableTableRegistration[],
+  createBaselineBackup: (database: DatabaseConnection) => Promise<string>
+): Promise<'applied' | 'duplicate' | 'waiting'> {
+  const identity = await getLocalSyncIdentity(database)
+  const status = await getUnifiedSyncStatus(database)
+  if (status.baselineRole !== 'receiver') {
+    throw new Error('本机不是基线接收端，已拒绝导入基线包')
+  }
+  const progress = await get<BaselineProgressRow>(
+    database,
+    `SELECT baseline_id, next_chunk, chunk_count, completed_at
+     FROM sync_baseline_progress WHERE sync_pair_id = ?`,
+    [identity.syncPairId]
+  )
+  if (progress && progress.baseline_id !== chunk.baselineId && !progress.completed_at) {
+    throw new Error('本机已有未完成的其他基线，请先完成或恢复该基线')
+  }
+  const expected = progress?.next_chunk ?? 0
+  if (chunk.chunkIndex < expected) return 'duplicate'
+  if (chunk.chunkIndex > expected) return 'waiting'
+  let backupPath = ''
+  if (chunk.chunkIndex === 0 && !progress) {
+    backupPath = await createBaselineBackup(database)
+  }
+  const ordered = await syncTableDependencyOrder(database, registrations)
+  const byName = registrationMap(registrations)
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await setSyncCaptureSuppressed(database, true)
+    if (chunk.chunkIndex === 0) {
+      await clearBaselineTables(database, ordered)
+      await run(
+        database,
+        `INSERT INTO sync_baseline_progress
+           (sync_pair_id, baseline_id, next_chunk, chunk_count, backup_path, started_at)
+         VALUES (?, ?, 0, ?, ?, ?)
+         ON CONFLICT(sync_pair_id) DO UPDATE SET
+           baseline_id = excluded.baseline_id,
+           next_chunk = 0,
+           chunk_count = excluded.chunk_count,
+           backup_path = excluded.backup_path,
+           started_at = excluded.started_at,
+           completed_at = NULL`,
+        [identity.syncPairId, chunk.baselineId, chunk.chunkCount, backupPath, now()]
+      )
+      await writeSyncLocalState(database, 'baseline_status', 'importing')
+    }
+    if (chunk.tableName) {
+      const registration = byName.get(chunk.tableName)
+      if (!registration) throw new Error(`基线包含未登记的数据表：${chunk.tableName}`)
+      for (const row of chunk.rows) {
+        await upsertIncomingRow(database, registration, row.syncUid, row.payload)
+        await run(
+          database,
+          `INSERT INTO sync_record_revisions
+             (table_name, sync_uid, revision, content_hash, deleted, updated_at)
+           VALUES (?, ?, ?, '', 0, ?)
+           ON CONFLICT(table_name, sync_uid) DO UPDATE SET
+             revision = excluded.revision, deleted = 0, updated_at = excluded.updated_at`,
+          [chunk.tableName, row.syncUid, row.revision, now()]
+        )
+      }
+    }
+    const completed = chunk.chunkIndex + 1 >= chunk.chunkCount
+    await run(
+      database,
+      `UPDATE sync_baseline_progress
+       SET next_chunk = ?, completed_at = ?
+       WHERE sync_pair_id = ?`,
+      [chunk.chunkIndex + 1, completed ? now() : null, identity.syncPairId]
+    )
+    if (completed) await writeSyncLocalState(database, 'baseline_status', 'complete')
+    await setSyncCaptureSuppressed(database, false)
+    await run(database, 'COMMIT')
+    if (completed) await ensureSyncCaptureTriggers(database)
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    await setSyncCaptureSuppressed(database, false).catch(() => undefined)
+    throw error
+  }
+  return 'applied'
+}
+
+async function buildAckCursors(database: DatabaseConnection): Promise<Record<string, number>> {
+  const rows = await all<{ source_node_id: string; sequence: number; voided: number }>(
+    database,
+    `SELECT source_node_id, sequence, voided
+     FROM sync_received_changes
+     ORDER BY source_node_id, sequence`
+  )
+  const states = new Map<string, { applied: Set<number>; voided: Set<number> }>()
+  for (const row of rows) {
+    const state = states.get(row.source_node_id) ?? {
+      applied: new Set<number>(),
+      voided: new Set<number>()
+    }
+    ;(row.voided ? state.voided : state.applied).add(row.sequence)
+    states.set(row.source_node_id, state)
+  }
+  return Object.fromEntries(
+    Array.from(states.entries()).map(([nodeId, state]) => [nodeId, contiguousCursor(state)])
+  )
+}
+
+async function updatePeerAcknowledgements(
+  database: DatabaseConnection,
+  peerNodeId: string,
+  ackCursors: Record<string, number>
+): Promise<void> {
+  for (const [sourceNodeId, cursorValue] of Object.entries(ackCursors)) {
+    const cursor = Math.max(0, Math.floor(Number(cursorValue) || 0))
+    await run(
+      database,
+      `INSERT INTO sync_peer_cursors
+         (peer_node_id, source_node_id, cursor, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(peer_node_id, source_node_id) DO UPDATE SET
+         cursor = MAX(sync_peer_cursors.cursor, excluded.cursor),
+         updated_at = excluded.updated_at`,
+      [peerNodeId, sourceNodeId, cursor, now()]
+    )
+  }
+}
+
+async function writePackageAtomically(
+  folder: string,
+  fileName: string,
+  bytes: Buffer
+): Promise<string> {
+  const finalPath = join(folder, fileName)
+  const temporary = `${finalPath}.tmp`
+  await writeFile(temporary, bytes)
+  await rename(temporary, finalPath)
+  return finalPath
+}
+
+function baselineFileName(chunk: SyncBaselineChunk, packageId: string): string {
+  return `baseline-${chunk.baselineId}-${String(chunk.chunkIndex).padStart(6, '0')}-of-${String(chunk.chunkCount).padStart(6, '0')}-${packageId}.ljgzsync`
+}
+
+function incrementalFileName(
+  nodeId: string,
+  firstSequence: number,
+  lastSequence: number,
+  packageId: string
+): string {
+  return `inc-${nodeId}-${firstSequence}-${lastSequence}-${packageId}.ljgzsync`
+}
+
+async function manifestForPackage(
+  database: DatabaseConnection,
+  packageId: string
+): Promise<Omit<SyncManifest, 'payloadSha256'>> {
+  const identity = await getLocalSyncIdentity(database)
+  const peer = await getPeerSyncNode(database)
+  if (!peer) throw new Error('未找到已配对的对端节点')
+  return {
+    protocolVersion: SYNC_PROTOCOL_VERSION,
+    schemaVersion: SYNC_SCHEMA_VERSION,
+    appVersion: app.getVersion(),
+    syncPairId: identity.syncPairId,
+    packageId,
+    fromNodeId: identity.nodeId,
+    toNodeId: peer.node_id,
+    ackCursors: await buildAckCursors(database),
+    createdAt: now()
+  }
+}
+
+async function buildBaselinePackages(
+  database: DatabaseConnection,
+  folder: string,
+  key: Buffer
+): Promise<number> {
+  await activateUnifiedSyncCapture(database)
+  const registrations = await syncTableDependencyOrder(database)
+  const syncTables = new Set(registrations.map((item) => item.tableName))
+  const descriptors: Array<{ tableName?: string; rows: SyncBaselineRow[] }> = []
+  for (const registration of registrations) {
+    const uidRows = await all<{ sync_uid: string }>(
+      database,
+      `SELECT sync_uid FROM ${quoteIdentifier(registration.tableName)}
+       WHERE sync_uid IS NOT NULL AND trim(sync_uid) <> ''
+       ORDER BY rowid`
+    )
+    for (let offset = 0; offset < uidRows.length; offset += BASELINE_CHUNK_ROWS) {
+      const rows: SyncBaselineRow[] = []
+      for (const item of uidRows.slice(offset, offset + BASELINE_CHUNK_ROWS)) {
+        const payload = await serializeSyncRow(
+          database,
+          registration,
+          item.sync_uid,
+          syncTables
+        )
+        if (!payload) continue
+        const revision = await get<RevisionRow>(
+          database,
+          `SELECT revision FROM sync_record_revisions
+           WHERE table_name = ? AND sync_uid = ?`,
+          [registration.tableName, item.sync_uid]
+        )
+        rows.push({
+          syncUid: item.sync_uid,
+          revision: revision?.revision ?? 1,
+          payload
+        })
+      }
+      if (rows.length) descriptors.push({ tableName: registration.tableName, rows })
+    }
+  }
+  if (!descriptors.length) descriptors.push({ rows: [] })
+  const baselineId = randomUUID()
+  for (let index = 0; index < descriptors.length; index++) {
+    const packageId = randomUUID()
+    const chunk: SyncBaselineChunk = {
+      baselineId,
+      chunkIndex: index,
+      chunkCount: descriptors.length,
+      tableName: descriptors[index].tableName,
+      rows: descriptors[index].rows,
+      ...(index === 0 ? { resetTables: registrations.map((item) => item.tableName) } : {})
+    }
+    const payload: UnifiedSyncPayload = { kind: 'baseline', changes: [], baseline: chunk }
+    const bytes = await assembleSyncPackage(
+      { manifest: await manifestForPackage(database, packageId), payload },
+      key
+    )
+    await writePackageAtomically(folder, baselineFileName(chunk, packageId), bytes)
+  }
+  await writeSyncLocalState(database, 'baseline_id', baselineId)
+  await writeSyncLocalState(database, 'baseline_status', 'exported')
+  return descriptors.length
+}
+
+async function buildIncrementalPackage(
+  database: DatabaseConnection,
+  folder: string,
+  key: Buffer,
+  forceAck: boolean
+): Promise<{ packages: number; changes: number }> {
+  const self = await ensureLocalSyncNode(database)
+  const peer = await getPeerSyncNode(database)
+  if (!peer) throw new Error('尚未完成对端配对')
+  const peerCursor = (await get<{ cursor: number }>(
+    database,
+    `SELECT cursor FROM sync_peer_cursors
+     WHERE peer_node_id = ? AND source_node_id = ?`,
+    [peer.node_id, self.node_id]
+  ))?.cursor ?? 0
+  const storedRows = await all<StoredChangeRow>(
+    database,
+    `SELECT node_id, sequence, table_name, sync_uid, operation,
+            base_revision, new_revision, changed_at, voided
+     FROM sync_change_log AS change
+     WHERE node_id = ? AND sequence > ?
+       AND (
+         voided = 1 OR NOT EXISTS (
+           SELECT 1 FROM sync_conflicts AS conflict
+           WHERE conflict.status = 'open'
+             AND conflict.table_name = change.table_name
+             AND conflict.sync_uid = change.sync_uid
+         )
+       )
+     ORDER BY sequence`,
+    [self.node_id, peerCursor]
+  )
+  const persistedVoids = storedRows
+    .filter((row) => row.voided === 1)
+    .map((row) => row.sequence)
+  const collapsed = collapseOutgoingChangeRows(storedRows.filter((row) => row.voided !== 1))
+  const registrations = await listSyncableTableRegistrations(database)
+  const byName = registrationMap(registrations)
+  const syncTables = new Set(byName.keys())
+  const changes: SyncChange[] = []
+  const voidedSequences = [...persistedVoids, ...collapsed.voidedSequences]
+  for (const row of collapsed.changes) {
+    const registration = byName.get(row.table_name)
+    if (!registration) {
+      voidedSequences.push(row.sequence)
+      continue
+    }
+    const payload = row.operation === 'delete'
+      ? null
+      : await serializeSyncRow(database, registration, row.sync_uid, syncTables)
+    if (row.operation !== 'delete' && !payload) {
+      voidedSequences.push(row.sequence)
+      continue
+    }
+    changes.push({
+      nodeId: row.node_id,
+      sequence: row.sequence,
+      tableName: row.table_name,
+      syncUid: row.sync_uid,
+      operation: row.operation,
+      baseRevision: row.base_revision,
+      newRevision: row.new_revision,
+      contentHash: payload
+        ? sha256Hex(Buffer.from(canonicalizeForHash(payload), 'utf-8'))
+        : '',
+      changedAt: row.changed_at,
+      payload: payload as unknown as Record<string, unknown> | null
+    })
+  }
+  if (!changes.length && !voidedSequences.length && !forceAck) {
+    return { packages: 0, changes: 0 }
+  }
+  const sequences = [...changes.map((item) => item.sequence), ...voidedSequences]
+  const firstSequence = sequences.length ? Math.min(...sequences) : 0
+  const lastSequence = sequences.length ? Math.max(...sequences) : 0
+  const packageId = randomUUID()
+  const payload: UnifiedSyncPayload = {
+    kind: 'incremental',
+    changes,
+    ...(voidedSequences.length ? { voidedSequences } : {})
+  }
+  const bytes = await assembleSyncPackage(
+    { manifest: await manifestForPackage(database, packageId), payload },
+    key
+  )
+  await writePackageAtomically(
+    folder,
+    incrementalFileName(self.node_id, firstSequence, lastSequence, packageId),
+    bytes
+  )
+  return { packages: 1, changes: changes.length }
+}
+
+async function cleanupAcknowledgedOwnPackages(
+  database: DatabaseConnection,
+  folder: string
+): Promise<number> {
+  const self = await ensureLocalSyncNode(database)
+  const peer = await getPeerSyncNode(database)
+  if (!peer) return 0
+  const cursor = (await get<{ cursor: number }>(
+    database,
+    `SELECT cursor FROM sync_peer_cursors
+     WHERE peer_node_id = ? AND source_node_id = ?`,
+    [peer.node_id, self.node_id]
+  ))?.cursor ?? 0
+  let deleted = 0
+  const ownPrefix = `inc-${self.node_id}-`
+  for (const fileName of await readdir(folder)) {
+    if (!fileName.startsWith(ownPrefix)) continue
+    const match = fileName.slice(ownPrefix.length).match(/^(\d+)-(\d+)-[^.]+\.ljgzsync$/)
+    if (!match) continue
+    const last = Number(match[2])
+    if (last <= 0 || last > cursor) continue
+    await unlink(join(folder, fileName)).catch(() => undefined)
+    deleted++
+  }
+  return deleted
+}
+
+export async function performUnifiedSync(
+  database: DatabaseConnection,
+  runtime: UnifiedSyncRuntimeOverrides = {}
+): Promise<UnifiedSyncRunResult> {
+  const startedAt = now()
+  const runRow = await runWithLastId(
+    database,
+    `INSERT INTO sync_runs (started_at, status, message) VALUES (?, 'running', '')`,
+    [startedAt]
+  )
+  const result = {
+    receivedPackages: 0,
+    receivedChanges: 0,
+    skippedChanges: 0,
+    sentPackages: 0,
+    sentChanges: 0,
+    conflicts: 0,
+    failedPackages: 0,
+    baselineChunksReceived: 0,
+    baselineChunksSent: 0,
+    deletedPackages: 0,
+    warnings: [] as string[]
+  }
+  try {
+    const statusBefore = await getUnifiedSyncStatus(database)
+    if (!statusBefore.paired) throw new Error('尚未完成两端配对，请先在同步窗口完成配对')
+    const folder = runtime.mediaFolder ?? (await getUnifiedSyncMediaFolder(database))
+    const key = runtime.pairingKey ?? (await readPairingKey(database))
+    const identity = await getLocalSyncIdentity(database)
+    const peer = await getPeerSyncNode(database)
+    if (!peer) throw new Error('未找到已配对的对端节点')
+    const registrations = await listSyncableTableRegistrations(database)
+    const files = (await readdir(folder))
+      .filter((name) => name.toLowerCase().endsWith('.ljgzsync'))
+      .sort()
+    let importedAnything = false
+    for (const fileName of files) {
+      const filePath = join(folder, fileName)
+      if (!existsSync(filePath)) continue
+      const read = await readSyncPackage(await readFile(filePath), key, identity)
+      if (!read.ok) {
+        if (read.decision.reason === 'loopback' || read.decision.reason === 'wrong-target') continue
+        result.failedPackages++
+        result.warnings.push(`${fileName}：${read.decision.message || '同步包校验失败'}`)
+        continue
+      }
+      if (read.manifest.fromNodeId !== peer.node_id) {
+        result.failedPackages++
+        result.warnings.push(`${fileName}：发送节点不是已配对的对端，已拒收`)
+        continue
+      }
+      const payload = read.payload as unknown as UnifiedSyncPayload
+      try {
+        if (payload.kind === 'baseline') {
+          if (!payload.baseline) throw new Error('基线包缺少分块信息')
+          const applied = await applyBaselineChunk(
+            database,
+            payload.baseline,
+            registrations,
+            runtime.createBaselineBackup ?? createSyncBaselineBackup
+          )
+          if (applied === 'waiting') {
+            result.warnings.push(`${fileName}：前序基线分块尚未到达，暂缓导入`)
+            continue
+          }
+          if (applied === 'applied') result.baselineChunksReceived++
+        } else if (payload.kind === 'incremental') {
+          const applied = await applyIncomingChanges(
+            database,
+            payload,
+            registrations,
+            read.manifest.fromNodeId
+          )
+          result.receivedChanges += applied.applied
+          result.skippedChanges += applied.skipped
+          result.conflicts += applied.conflicts
+        } else {
+          throw new Error('同步包载荷类型无效')
+        }
+        await updatePeerAcknowledgements(database, peer.node_id, read.manifest.ackCursors)
+        result.receivedPackages++
+        importedAnything = true
+        await unlink(filePath).catch(() => undefined)
+        result.deletedPackages++
+      } catch (error) {
+        result.failedPackages++
+        result.warnings.push(
+          `${fileName}：${error instanceof Error ? error.message : String(error)}`
+        )
+      }
+    }
+
+    const statusAfterImport = await getUnifiedSyncStatus(database)
+    if (
+      statusAfterImport.baselineRole === 'authority' &&
+      statusAfterImport.baselineStatus === 'ready-to-export'
+    ) {
+      result.baselineChunksSent = await buildBaselinePackages(database, folder, key)
+      result.sentPackages += result.baselineChunksSent
+    } else if (
+      statusAfterImport.baselineStatus === 'complete' ||
+      statusAfterImport.baselineStatus === 'exported'
+    ) {
+      await activateUnifiedSyncCapture(database)
+      const sent = await buildIncrementalPackage(database, folder, key, importedAnything)
+      result.sentPackages += sent.packages
+      result.sentChanges += sent.changes
+    }
+    result.deletedPackages += await cleanupAcknowledgedOwnPackages(database, folder)
+    const message = [
+      `接收 ${result.receivedChanges} 条`,
+      `发送 ${result.sentChanges} 条`,
+      result.baselineChunksSent ? `生成基线 ${result.baselineChunksSent} 包` : '',
+      result.baselineChunksReceived ? `接收基线 ${result.baselineChunksReceived} 包` : '',
+      result.conflicts ? `冲突 ${result.conflicts} 条` : '',
+      result.failedPackages ? `失败包 ${result.failedPackages} 个` : ''
+    ].filter(Boolean).join('，') || '没有需要同步的新数据'
+    await run(
+      database,
+      `UPDATE sync_runs SET
+         finished_at = ?, status = ?, received_packages = ?, received_changes = ?,
+         sent_packages = ?, sent_changes = ?, conflict_count = ?, failed_packages = ?, message = ?
+       WHERE id = ?`,
+      [
+        now(),
+        result.failedPackages ? 'warning' : 'success',
+        result.receivedPackages,
+        result.receivedChanges,
+        result.sentPackages,
+        result.sentChanges,
+        result.conflicts,
+        result.failedPackages,
+        message,
+        runRow.lastId
+      ]
+    )
+    return {
+      ...result,
+      message,
+      status: await getUnifiedSyncStatus(database)
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    await run(
+      database,
+      `UPDATE sync_runs SET finished_at = ?, status = 'failed', message = ? WHERE id = ?`,
+      [now(), message, runRow.lastId]
+    )
+    throw error
+  }
+}
+
+export function runUnifiedSync(database: DatabaseConnection): Promise<UnifiedSyncRunResult> {
+  if (!activeRun) {
+    activeRun = performUnifiedSync(database).finally(() => {
+      activeRun = undefined
+    })
+  }
+  return activeRun
+}
+
+export async function initializeUnifiedSyncRuntime(
+  database: DatabaseConnection
+): Promise<void> {
+  await ensureLocalSyncNode(database)
+  const status = await getUnifiedSyncStatus(database)
+  if (
+    status.paired &&
+    (
+      status.baselineRole === 'authority' ||
+      status.baselineStatus === 'complete'
+    )
+  ) {
+    await activateUnifiedSyncCapture(database)
+  }
+}
+
+export async function listUnifiedSyncConflicts(
+  database: DatabaseConnection
+): Promise<UnifiedSyncConflict[]> {
+  const rows = await all<{
+    id: number
+    table_name: string
+    sync_uid: string
+    source_node_id: string
+    sequence: number
+    base_revision: number | null
+    local_revision: number | null
+    incoming_payload_json: string | null
+    local_payload_json: string | null
+    status: string
+    created_at: string
+  }>(
+    database,
+    `SELECT id, table_name, sync_uid, source_node_id, sequence, base_revision,
+            local_revision, incoming_payload_json, local_payload_json, status, created_at
+     FROM sync_conflicts
+     WHERE status = 'open'
+     ORDER BY created_at DESC, id DESC`
+  )
+  return rows.map((row) => {
+    const incoming = parseJsonObject(row.incoming_payload_json)
+    const incomingPayload = incoming.payload && typeof incoming.payload === 'object'
+      ? incoming.payload as Record<string, unknown>
+      : {}
+    const localPayload = parseJsonObject(row.local_payload_json)
+    return {
+      id: row.id,
+      tableName: row.table_name,
+      syncUid: row.sync_uid,
+      sourceNodeId: row.source_node_id,
+      sequence: row.sequence,
+      baseRevision: row.base_revision ?? 0,
+      localRevision: row.local_revision ?? 0,
+      status: row.status,
+      createdAt: row.created_at,
+      incomingOperation: incoming.operation === 'delete'
+        ? 'delete' as const
+        : incoming.operation === 'insert'
+          ? 'insert' as const
+          : 'update' as const,
+      localValues: localPayload.values && typeof localPayload.values === 'object'
+        ? localPayload.values as Record<string, unknown>
+        : {},
+      incomingValues: incomingPayload.values && typeof incomingPayload.values === 'object'
+        ? incomingPayload.values as Record<string, unknown>
+        : {}
+    }
+  })
+}
+
+export async function resolveUnifiedSyncConflict(
+  database: DatabaseConnection,
+  conflictId: number,
+  decision: 'keep-local' | 'take-peer'
+): Promise<void> {
+  const conflict = await get<{
+    id: number
+    table_name: string
+    sync_uid: string
+    incoming_payload_json: string | null
+    local_revision: number | null
+    status: string
+  }>(
+    database,
+    `SELECT id, table_name, sync_uid, incoming_payload_json, local_revision, status
+     FROM sync_conflicts WHERE id = ?`,
+    [conflictId]
+  )
+  if (!conflict || conflict.status !== 'open') throw new Error('同步冲突不存在或已经处理')
+  const change = parseJsonObject(conflict.incoming_payload_json) as unknown as SyncChange
+  const registrations = await listSyncableTableRegistrations(database)
+  const registration = registrationMap(registrations).get(conflict.table_name)
+  if (!registration) throw new Error(`冲突数据表不在同步范围：${conflict.table_name}`)
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await setSyncCaptureSuppressed(database, true)
+    const self = await ensureLocalSyncNode(database)
+    await run(
+      database,
+      `UPDATE sync_change_log
+       SET voided = 1
+       WHERE node_id = ? AND table_name = ? AND sync_uid = ? AND voided = 0`,
+      [self.node_id, conflict.table_name, conflict.sync_uid]
+    )
+    if (decision === 'take-peer') {
+      if (change.operation === 'delete') {
+        await deleteIncomingRow(database, conflict.table_name, conflict.sync_uid)
+      } else {
+        await upsertIncomingRow(
+          database,
+          registration,
+          conflict.sync_uid,
+          change.payload as unknown as SyncRowPayload
+        )
+      }
+      await writeIncomingRevision(database, change, change.operation === 'delete')
+      await run(
+        database,
+        `UPDATE sync_conflicts SET status = 'took-peer', resolved_at = ? WHERE id = ?`,
+        [now(), conflictId]
+      )
+    } else {
+      const currentPayload = await serializeSyncRow(
+        database,
+        registration,
+        conflict.sync_uid,
+        new Set(registrations.map((item) => item.tableName))
+      )
+      const revision = Math.max(
+        1,
+        conflict.local_revision ?? 1,
+        Number(change.newRevision) || 1
+      )
+      await run(
+        database,
+        `UPDATE sync_nodes SET last_sequence = last_sequence + 1, updated_at = ?
+         WHERE node_id = ? AND role = 'self'`,
+        [now(), self.node_id]
+      )
+      const sequence = (await get<{ last_sequence: number }>(
+        database,
+        `SELECT last_sequence FROM sync_nodes WHERE node_id = ?`,
+        [self.node_id]
+      ))?.last_sequence
+      if (!sequence) throw new Error('无法分配冲突处理变更序号')
+      const operation: SyncOperation = currentPayload ? 'update' : 'delete'
+      const contentHash = currentPayload
+        ? sha256Hex(Buffer.from(canonicalizeForHash(currentPayload), 'utf-8'))
+        : ''
+      await run(
+        database,
+        `INSERT INTO sync_change_log
+           (node_id, sequence, table_name, sync_uid, operation, base_revision,
+            new_revision, content_hash, changed_at, payload_json, voided)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+        [
+          self.node_id,
+          sequence,
+          conflict.table_name,
+          conflict.sync_uid,
+          operation,
+          revision,
+          revision + 1,
+          contentHash,
+          now()
+        ]
+      )
+      await run(
+        database,
+        `UPDATE sync_record_revisions
+         SET revision = ?, content_hash = ?, deleted = ?, updated_at = ?
+         WHERE table_name = ? AND sync_uid = ?`,
+        [
+          revision + 1,
+          contentHash,
+          currentPayload ? 0 : 1,
+          now(),
+          conflict.table_name,
+          conflict.sync_uid
+        ]
+      )
+      await run(
+        database,
+        `UPDATE sync_conflicts SET status = 'kept-local', resolved_at = ? WHERE id = ?`,
+        [now(), conflictId]
+      )
+    }
+    await setSyncCaptureSuppressed(database, false)
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    await setSyncCaptureSuppressed(database, false).catch(() => undefined)
+    throw error
+  }
+}

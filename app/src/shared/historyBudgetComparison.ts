@@ -18,8 +18,8 @@ export type HistoryBudgetCompareRow = {
 }
 
 export type HistoryBudgetComparePreview = {
-  sourceFilePaths: string[]
   period: { year: number; month: number }
+  recalculateHousingSubsidy: boolean
   unitName: string
   unitCode: string
   historyRows: number
@@ -32,23 +32,14 @@ export type HistoryBudgetComparePreview = {
   warnings: string[]
 }
 
-export type HistoryBudgetSourceFile = {
-  filePath: string
-  fileName: string
-  sourceType: 'integrated-history' | 'fiscal-salary-slip'
-  period?: { year: number; month: number }
-  months?: number[]
-  reason: string
-}
-
 export type HistoryBudgetComparePreviewInput = {
-  sourceFilePaths: string[]
   period: { year: number; month: number }
+  recalculateHousingSubsidy?: boolean
 }
 
 export type HistoryBudgetCompareApplyInput = {
-  sourceFilePaths: string[]
   period: { year: number; month: number }
+  recalculateHousingSubsidy?: boolean
   selections: Array<{
     budgetWorksheet: '预算在职' | '预算退休' | '预算其他'
     budgetRecordId: number
@@ -77,12 +68,14 @@ export type HistoryBudgetPeriod = { year: number; month: number }
 
 export type HistoryBudgetUpdateInput = {
   period: HistoryBudgetPeriod
+  recalculateHousingSubsidy?: boolean
 }
 
 /** 一键更新的完整结果：比对汇总 + 实际更新 + 回传表。 */
 export type HistoryBudgetUpdateResult = {
   period: HistoryBudgetPeriod
-  sourceFileNames: string[]
+  recalculateHousingSubsidy: boolean
+  sourceNames: string[]
   historyRows: number
   matchedRows: number
   changedRows: number
@@ -96,9 +89,19 @@ export type HistoryBudgetUpdateResult = {
   returnWorkbookError?: string
 }
 
-/** 默认基准期间：更新当年预算按上一年度 12 月的工资条和人员明细。 */
+/** 默认基准期间：更新当年预算按上一年度 12 月的历史工资快照核对。 */
 export function defaultHistoryBudgetPeriod(now: Date = new Date()): HistoryBudgetPeriod {
   return { year: now.getFullYear() - 1, month: 12 }
+}
+
+/** 退休提租补贴：沿用“核算新房补”的（待遇标准 + 原住房补贴）× 20%，见分进元。 */
+export function calculateRetiredHousingSubsidyAmount(
+  pensionStandard: number,
+  previousHousingSubsidy: number
+): number {
+  const standard = Number.isFinite(pensionStandard) ? pensionStandard : 0
+  const previousHousing = Number.isFinite(previousHousingSubsidy) ? previousHousingSubsidy : 0
+  return Math.ceil((standard + previousHousing) * 0.2)
 }
 
 export function formatHistoryBudgetPeriod(period: HistoryBudgetPeriod): string {

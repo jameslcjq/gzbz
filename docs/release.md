@@ -6,7 +6,7 @@
 
 应用版本在 `app/package.json` 的 `version` 字段。
 
-产品名和安装包名也在 `app/package.json` 及 `app/installer/*.yml` 中配置。改版本或产品名时，要保持主实例、实例2、内网执行端配置一致。
+产品名和安装包名也在 `app/package.json` 及 `app/installer/*.yml` 中配置。改版本或产品名时，要保持主实例和实例2配置一致。
 
 ## 安装包脚本
 
@@ -15,8 +15,6 @@
 ```powershell
 npm.cmd run dist
 npm.cmd run dist:copy2
-npm.cmd run dist:runner
-npm.cmd run dist:runner:copy2
 ```
 
 脚本对应关系：
@@ -25,8 +23,8 @@ npm.cmd run dist:runner:copy2
 | --- | --- | --- |
 | `dist` | 主实例完整版 | `package.json` 内置 build 配置 |
 | `dist:copy2` | 实例2完整版 | `installer/electron-builder.copy2.yml` |
-| `dist:runner` | 主实例内网执行端 | `installer/electron-builder.runner.yml` |
-| `dist:runner:copy2` | 实例2内网执行端 | `installer/electron-builder.runner.copy2.yml` |
+
+当前发布固定只构建以上两个完整客户端实例。`dist:runner`、`dist:runner:copy2` 及对应配置仅作为历史回退材料保留，不再构建或发布内网执行端安装包。
 
 安装包输出目录：`app/release/`。
 
@@ -83,7 +81,7 @@ npm.cmd run typecheck
 npm.cmd run build
 ```
 
-如果构建安装包，继续执行对应 `dist*` 脚本，并检查：
+如果构建安装包，继续执行 `dist` 和 `dist:copy2`，并检查：
 
 - `app/release/` 下是否生成预期安装包。
 - 安装包文件名是否包含当前版本。

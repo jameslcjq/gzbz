@@ -8,6 +8,7 @@ import {
   CircleCheck,
   CircleClose,
   Lock,
+  Refresh,
   Setting,
   Tickets,
   Tools,
@@ -20,6 +21,7 @@ import FieldStructureDialog from './components/FieldStructureDialog.vue'
 import ImportDialog from './components/ImportDialog.vue'
 import RecordFormDialog from './components/RecordFormDialog.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
+import UnifiedSyncDialog from './components/UnifiedSyncDialog.vue'
 import WorksheetView from './components/WorksheetView.vue'
 // 重页面改为懒加载：各自只在所属模块/子页首次打开时再拉取自己的 chunk，
 // 不再压进首屏主包。IntegratedPortalPage 还带着 ~520KB 的内联 pdf-lib，单独切出收益最大。
@@ -30,7 +32,7 @@ const AnnualAdjustmentPage = defineAsyncComponent(() => import('./components/Ann
 const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/MonthlyPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
 const HistorySalaryPage = defineAsyncComponent(() => import('./components/HistorySalaryPage.vue'))
-const BudgetHistoryUpdateDialog = defineAsyncComponent(() => import('./components/BudgetHistoryUpdateDialog.vue'))
+const BudgetUpdateDialog = defineAsyncComponent(() => import('./components/BudgetUpdateDialog.vue'))
 const PivotPage = defineAsyncComponent(() => import('./components/PivotPage.vue'))
 const ReimbursementWorkspace = defineAsyncComponent(() => import('./components/ReimbursementWorkspace.vue'))
 const StatReportPage = defineAsyncComponent(() => import('./components/StatReportPage.vue'))
@@ -167,7 +169,7 @@ const workflowRunningKey = ref('')
 const annualReportDialogVisible = ref(false)
 const annualReportHistoryPeriods = ref<HistorySalaryPeriodSummary[]>([])
 const annualReportHistoryPeriodKey = ref('')
-const budgetHistoryDialogVisible = ref(false)
+const budgetUpdateDialogVisible = ref(false)
 const annualReportForm = ref<AnnualReportWorkflowInput>({
   historyPeriod: { year: new Date().getFullYear() - 1, month: 12 },
   totalPerformance: 0,
@@ -208,6 +210,7 @@ const syncDiffAllSelected = computed(
 
 const importDialogVisible = ref(false)
 const settingsDialogVisible = ref(false)
+const unifiedSyncDialogVisible = ref(false)
 const settingsInitialTab = ref('unit')
 const fieldDialogVisible = ref(false)
 const fieldSaving = ref(false)
@@ -566,6 +569,8 @@ async function refreshExchangeStatus() {
 
   exchangeStatusLoading.value = true
   try {
+    const unifiedStatus = await window.salaryApi.getUnifiedSyncStatus()
+    if (unifiedStatus.paired) return
     // 自动补送：把"生成时摆渡盘未连接"的交换包重试送出（外网工资/报账包、内网回传包）。
     void window.salaryApi.resendBuiltExchangePackagesToMedia().catch(() => undefined)
     const next = await window.salaryApi.scanExchangeMedia()
@@ -803,9 +808,9 @@ async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
     await openAnnualReportDialog()
     return
   }
-  if (workflowKey === 'budget-history.update') {
+  if (workflowKey === 'budget.update') {
     // 弹出期间选择；对话框自行带 payload 执行工作流并展示结果。
-    budgetHistoryDialogVisible.value = true
+    budgetUpdateDialogVisible.value = true
     return
   }
 
@@ -1940,6 +1945,16 @@ watch(isLicenseValid, (valid) => {
             <el-icon><Upload /></el-icon>
           </button>
         </el-tooltip>
+        <el-tooltip
+          v-if="canUseAnyPermission(['core.write', 'system.admin'])"
+          content="两台客户端统一同步"
+          placement="bottom"
+        >
+          <button class="md-tool-btn" @click="unifiedSyncDialogVisible = true">
+            <el-icon><Refresh /></el-icon>
+            <span>同步数据</span>
+          </button>
+        </el-tooltip>
         <el-tooltip v-if="showInternalTools && canUsePermission('automation.record')" content="一体化 Key 采集" placement="bottom">
           <button class="md-tool-btn" @click="openSettings('automation')">
             <el-icon><Tools /></el-icon>
@@ -2309,7 +2324,7 @@ watch(isLicenseValid, (valid) => {
       </template>
     </el-dialog>
 
-    <BudgetHistoryUpdateDialog v-model="budgetHistoryDialogVisible" @completed="loadRecords" />
+    <BudgetUpdateDialog v-model="budgetUpdateDialogVisible" @completed="loadRecords" />
 
     <el-dialog v-model="lookupFailureDialogVisible" :title="lookupFailureTitle" width="980px">
       <el-table
@@ -2401,6 +2416,10 @@ watch(isLicenseValid, (valid) => {
     :resolve-budget-project-codes="resolveBudgetProjectCodesFromPortal"
     @changed="onSettingsChanged"
     @open-worksheet="openSettingsWorksheet"
+  />
+  <UnifiedSyncDialog
+    v-if="isLoggedIn"
+    v-model="unifiedSyncDialogVisible"
   />
   </el-config-provider>
 </template>

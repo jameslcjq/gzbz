@@ -79,6 +79,8 @@ import type {
   MonthlyPayrollSalaryPrintPageSummary,
   MonthlyPayrollPrintSettings,
   MonthlyPayrollSettings,
+  OperationHistoryBatch,
+  OperationHistoryUndoResult,
   RecycleBinBatch,
   RecycleBinRecord,
   RecycleBinRestoreResult,
@@ -127,6 +129,12 @@ import type {
   HistorySalaryRecordQuery,
   HistorySalarySyncResult
 } from '../shared/historySalary'
+import type {
+  SyncPairingActionResult,
+  UnifiedSyncConflict,
+  UnifiedSyncRunResult,
+  UnifiedSyncStatus
+} from '../shared/sync/runtime'
 import type {
   VoucherCheckRuleFileResult,
   VoucherCheckRuleLibrary
@@ -213,7 +221,7 @@ const salaryApi = {
   clearImportWatcherLogs: (): Promise<ImportWatcherStatus> =>
     ipcRenderer.invoke('import-watcher:clear-logs'),
   listHistoryBudgetPeriods: (): Promise<string[]> =>
-    ipcRenderer.invoke('budget-history:list-periods'),
+    ipcRenderer.invoke('budget-update:list-periods'),
   listHistorySalaryPeriods: (): Promise<HistorySalaryPeriodSummary[]> =>
     ipcRenderer.invoke('history-salary:list-periods'),
   listHistorySalaryRecords: (period: HistorySalaryPeriod): Promise<HistorySalaryRecord[]> =>
@@ -224,6 +232,23 @@ const salaryApi = {
     ipcRenderer.invoke('history-salary:sync-missing'),
   resyncHistorySalaryPeriod: (period: HistorySalaryPeriod): Promise<HistorySalarySyncResult> =>
     ipcRenderer.invoke('history-salary:resync-period', period),
+  getUnifiedSyncStatus: (): Promise<UnifiedSyncStatus> =>
+    ipcRenderer.invoke('sync:get-status'),
+  createUnifiedSyncPairingOffer: (): Promise<SyncPairingActionResult> =>
+    ipcRenderer.invoke('sync:create-pairing-offer'),
+  importUnifiedSyncPairingFile: (): Promise<SyncPairingActionResult> =>
+    ipcRenderer.invoke('sync:import-pairing-file'),
+  chooseUnifiedSyncMedia: (): Promise<UnifiedSyncStatus> =>
+    ipcRenderer.invoke('sync:choose-media'),
+  runUnifiedSync: (): Promise<UnifiedSyncRunResult> =>
+    ipcRenderer.invoke('sync:run'),
+  listUnifiedSyncConflicts: (): Promise<UnifiedSyncConflict[]> =>
+    ipcRenderer.invoke('sync:list-conflicts'),
+  resolveUnifiedSyncConflict: (
+    conflictId: number,
+    decision: 'keep-local' | 'take-peer'
+  ): Promise<UnifiedSyncStatus> =>
+    ipcRenderer.invoke('sync:resolve-conflict', conflictId, decision),
   getExchangeStatus: (): Promise<ExchangeStatus> =>
     ipcRenderer.invoke('exchange:get-status'),
   scanExchangeMedia: (): Promise<ExchangeStatus> =>
@@ -570,6 +595,10 @@ const salaryApi = {
     ipcRenderer.invoke('recycle-bin:list-records', batchId, limit),
   restoreRecycleBinBatch: (batchId: number): Promise<RecycleBinRestoreResult> =>
     ipcRenderer.invoke('recycle-bin:restore-batch', batchId),
+  listUndoableOperationBatches: (limit?: number): Promise<OperationHistoryBatch[]> =>
+    ipcRenderer.invoke('operation-history:list-undoable', limit),
+  undoOperationBatch: (batchId: number): Promise<OperationHistoryUndoResult> =>
+    ipcRenderer.invoke('operation-history:undo-batch', batchId),
   previewActiveRetirementRevert: (batchId: number): Promise<ActiveRetirementRevertPreview> =>
     ipcRenderer.invoke('recycle-bin:preview-retirement-revert', batchId),
   revertActiveRetirement: (batchId: number): Promise<ActiveRetirementRevertResult> =>

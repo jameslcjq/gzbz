@@ -96,7 +96,13 @@ describe('同步表分类登记', () => {
   })
 
   it('含绝对路径列的表被标记，供附件库迁移', () => {
-    for (const table of ['monthly_payroll_runs', 'monthly_payroll_source_versions', 'invoice']) {
+    for (const table of [
+      'monthly_payroll_runs',
+      'monthly_payroll_source_versions',
+      'funding_report',
+      'invoice',
+      'reimbursement_batch'
+    ]) {
       expect(classifySyncTable(table, WORKSHEET_TABLES)?.hasFilePathColumns).toBe(true)
     }
   })

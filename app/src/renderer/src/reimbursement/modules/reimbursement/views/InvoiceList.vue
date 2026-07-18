@@ -1294,6 +1294,7 @@ async function confirmBatchReimburse() {
 async function autoBuildReimbursementPackage(batchNo: string) {
   if (!batchNo) return
   try {
+    if ((await window.salaryApi.getUnifiedSyncStatus()).paired) return
     const res = await window.api.reimbursement.buildPushExchangePackage(batchNo)
     if (res.success && res.data) {
       const mediaText = res.data.copiedToMedia

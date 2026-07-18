@@ -10,6 +10,7 @@ import { registerPushImportIpc } from './handlers/pushImportIpc'
 import { registerIntegrationIpc } from './handlers/integrationIpc'
 import { registerHistoryBudgetCompareIpc } from './handlers/historyBudgetCompareIpc'
 import { registerExchangeIpc } from './handlers/exchangeIpc'
+import { registerUnifiedSyncIpc } from './handlers/unifiedSyncIpc'
 import {
   attachNativeRecorderToWebContents,
   attachNetworkRecorderToSession,
@@ -412,6 +413,7 @@ export function registerAppIpc(): void {
   })
 
   registerExchangeIpc(ipcMain)
+  registerUnifiedSyncIpc(ipcMain)
 
   ipcMain.handle(
     'personnel-expense-plan:prefill',

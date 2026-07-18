@@ -21,6 +21,7 @@ import {
   warnSalaryStageOnlyIfNoInsurance
 } from '../integration/integratedPushController'
 import { importExchangePackageInteractive } from '../integration/exchangePackageImport'
+import type { UnifiedSyncStatus } from '@shared/sync/runtime'
 import {
   archiveRunInteractive,
   buildReceiptInteractive,
@@ -99,6 +100,7 @@ const cancelingMonthCloseId = ref<number | null>(null)
 const buildingExchangePackageId = ref<number | null>(null)
 const buildingExchangeReceiptId = ref<number | null>(null)
 const importingExchangePackage = ref(false)
+const legacyExchangeEnabled = ref(true)
 const printers = ref<PrinterSummary[]>([])
 const printSettings = ref<MonthlyPayrollPrintSettings>({
   reportPrinterName: '',
@@ -118,6 +120,13 @@ const voucherPrintTotalPages = ref<number | null>(null)
 const voucherPrintTotalPagesLoading = ref(false)
 
 onMounted(() => {
+  void window.salaryApi.getUnifiedSyncStatus()
+    .then((status: UnifiedSyncStatus) => {
+      legacyExchangeEnabled.value = !status.paired
+    })
+    .catch(() => {
+      legacyExchangeEnabled.value = true
+    })
   void refreshHistory({ autoOpenCurrentMonth: true })
   void loadPrintOptions()
   void loadMonthlyPayrollSettings()
@@ -1491,6 +1500,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         <el-tag v-if="isSelectedMonthArchived" type="info" effect="plain">{{ selectedMonthDisplay }}已月结</el-tag>
         <el-button :icon="Refresh" :loading="loading" @click="emit('refresh')">刷新检测</el-button>
         <el-button
+          v-if="legacyExchangeEnabled"
           :icon="FolderOpened"
           :loading="importingExchangePackage"
           @click="chooseAndImportExchangePackage"
@@ -1804,7 +1814,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                   @click="pushSalaryImportsToIntegrated(row)"
                 >推送工资</el-button>
                 <el-button
-                  v-if="!row.archivedAt && !row.isOutdated"
+                  v-if="legacyExchangeEnabled && !row.archivedAt && !row.isOutdated"
                   size="small"
                   text
                   type="warning"
@@ -1812,7 +1822,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                   @click="buildExchangePackageForRun(row)"
                 >生成内网包</el-button>
                 <el-button
-                  v-if="row.archivedAt"
+                  v-if="legacyExchangeEnabled && row.archivedAt"
                   size="small"
                   text
                   type="warning"
@@ -1893,7 +1903,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                 复核 {{ reconciliationStatusText(reconciliationOfRun(row)?.status) }}
               </el-tag>
               <el-tag
-                v-if="row.exchangePackageStatus"
+                v-if="legacyExchangeEnabled && row.exchangePackageStatus"
                 :type="exchangeStatusTagType(row.exchangePackageStatus)"
                 effect="plain"
               >

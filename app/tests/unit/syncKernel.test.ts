@@ -25,6 +25,7 @@ import {
   sealPayload,
   sha256Hex
 } from '../../src/main/services/sync/syncPackageCrypto'
+import { isSynchronizedBusinessColumn } from '../../src/shared/sync/columnPolicy'
 import { randomBytes } from 'node:crypto'
 
 const local: LocalSyncIdentity = {
@@ -63,6 +64,13 @@ describe('同步协议：接收判定', () => {
     const d = decideSyncAcceptance(manifest({ schemaVersion: 99 }), local)
     expect(d.accept).toBe(false)
     expect(d.reason).toBe('schema-mismatch')
+  })
+
+  it('客户端版本不一致拒收，避免新旧字段静默丢失', () => {
+    const d = decideSyncAcceptance(manifest({ appVersion: '1.80.1' }), local)
+    expect(d.accept).toBe(false)
+    expect(d.reason).toBe('app-mismatch')
+    expect(d.message).toContain('版本')
   })
 
   it('未配对拒收', () => {
@@ -202,6 +210,32 @@ describe('app_settings 同步策略', () => {
     ]) {
       expect(isSyncableSettingKey(key)).toBe(false)
     }
+  })
+})
+
+describe('同步字段边界', () => {
+  const registration = { tableName: 'mobile_invoice_captures', hasFilePathColumns: true }
+
+  it('整数自增 id 留在本机，文本业务 id 必须同步', () => {
+    expect(isSynchronizedBusinessColumn(
+      { name: 'id', type: 'INTEGER', notnull: 0, dflt_value: null, pk: 1 },
+      registration
+    )).toBe(false)
+    expect(isSynchronizedBusinessColumn(
+      { name: 'id', type: 'TEXT', notnull: 0, dflt_value: null, pk: 1 },
+      registration
+    )).toBe(true)
+  })
+
+  it('文件路径和移动端本机入库状态不跨机同步', () => {
+    expect(isSynchronizedBusinessColumn(
+      { name: 'file_path', type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 },
+      registration
+    )).toBe(false)
+    expect(isSynchronizedBusinessColumn(
+      { name: 'local_invoice_id', type: 'INTEGER', notnull: 0, dflt_value: null, pk: 0 },
+      registration
+    )).toBe(false)
   })
 })
 

@@ -13,13 +13,14 @@ const emit = defineEmits<{ (event: 'completed'): void }>()
 
 const availablePeriods = ref<string[]>([])
 const selectedPeriod = ref(formatHistoryBudgetPeriod(defaultHistoryBudgetPeriod()))
+const recalculateHousingSubsidy = ref(false)
 const running = ref(false)
 const result = ref<HistoryBudgetUpdateResult | null>(null)
 
 const availableText = computed(() =>
   availablePeriods.value.length
-    ? `人员明细导出中已有基本养老金的费款所属期：${availablePeriods.value.join('、')}`
-    : '人员明细导出中暂无基本养老金记录；仍可更新，退休费将保留预算原值。'
+    ? `历史工资信息表中可用月份：${availablePeriods.value.join('、')}`
+    : '历史工资信息表中暂无可用月份，请先到“工资报账 → 历史工资信息表”同步。'
 )
 
 watch(visible, async (open) => {
@@ -30,10 +31,8 @@ watch(visible, async (open) => {
   } catch {
     availablePeriods.value = []
   }
-  const preferred = formatHistoryBudgetPeriod(defaultHistoryBudgetPeriod())
-  selectedPeriod.value = availablePeriods.value.includes(preferred)
-    ? preferred
-    : availablePeriods.value[0] ?? preferred
+  selectedPeriod.value = formatHistoryBudgetPeriod(defaultHistoryBudgetPeriod())
+  recalculateHousingSubsidy.value = false
 })
 
 async function runUpdate(): Promise<void> {
@@ -44,13 +43,16 @@ async function runUpdate(): Promise<void> {
   }
   running.value = true
   try {
-    const workflowResult = await window.salaryApi.runWorkflow('budget-history.update', {
-      historyBudget: { period }
+    const workflowResult = await window.salaryApi.runWorkflow('budget.update', {
+      budgetUpdate: {
+        period,
+        recalculateHousingSubsidy: recalculateHousingSubsidy.value
+      }
     })
-    result.value = workflowResult.historyBudgetUpdate ?? null
+    result.value = workflowResult.budgetUpdate ?? null
     if (workflowResult.ok) emit('completed')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '更新财政供养人员失败')
+    ElMessage.error(error instanceof Error ? error.message : '更新预算失败')
   } finally {
     running.value = false
   }
@@ -65,7 +67,7 @@ async function openReturnWorkbook(): Promise<void> {
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="更新财政供养人员" width="640px" destroy-on-close>
+  <el-dialog v-model="visible" title="更新预算" width="640px" destroy-on-close>
     <template v-if="!result">
       <el-form label-width="104px">
         <el-form-item label="基准工资期间">
@@ -77,13 +79,24 @@ async function openReturnWorkbook(): Promise<void> {
             :clearable="false"
           />
         </el-form-item>
+        <el-form-item label="房补处理">
+          <el-checkbox v-model="recalculateHousingSubsidy">重新计算房补</el-checkbox>
+        </el-form-item>
       </el-form>
       <el-alert type="info" :closable="false" show-icon :title="availableText" class="hint" />
       <el-alert
         type="info"
         :closable="false"
         show-icon
-        title="自动取“下载待识别”中包含所选月份的工资条；身份证或唯一姓名匹配且金额有差异的人员全部更新（姓名匹配的在核对情况里标注），随后按最近的预算原始导出表生成回传 Excel。整批更新可在操作历史里撤销。"
+        title="读取所选月份的本地历史工资信息，按身份证或唯一姓名核对已有预算三表；金额有差异的人员全部更新，随后按最近的预算原始导出表生成回传 Excel。不会自动新增或删除人员，整批更新可在操作历史里撤销。未勾选“重新计算房补”时，预算现有房补保持不变。"
+        class="hint"
+      />
+      <el-alert
+        v-if="recalculateHousingSubsidy"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="本次将重新计算退休房补：按（人员明细导出的待遇标准＋所选历史月份退休工资住房补贴）×20%，见分进元，并更新预算退休的提租补贴、上年提租补贴月发放额和改革性补贴。"
         class="hint"
       />
     </template>
@@ -91,13 +104,14 @@ async function openReturnWorkbook(): Promise<void> {
     <template v-else>
       <el-descriptions :column="3" border>
         <el-descriptions-item label="基准期间">{{ result.period.year }}年{{ result.period.month }}月</el-descriptions-item>
+        <el-descriptions-item label="房补处理">{{ result.recalculateHousingSubsidy ? '重新计算' : '保留原值' }}</el-descriptions-item>
         <el-descriptions-item label="历史工资">{{ result.historyRows }} 人</el-descriptions-item>
         <el-descriptions-item label="匹配">{{ result.matchedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="金额差异">{{ result.changedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="已更新">{{ result.updatedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="更新字段">{{ result.updatedFields }} 个</el-descriptions-item>
       </el-descriptions>
-      <div class="source-files">工资条：{{ result.sourceFileNames.join('、') }}</div>
+      <div class="source-files">数据源：{{ result.sourceNames.join('、') }}</div>
       <el-alert
         v-if="result.nameMatched.length"
         type="warning"

@@ -8,10 +8,7 @@ import { all, getDatabase, listIdentityDuplicateIssues, run } from '../db/connec
 import {
   generateAnnualSalaryReport
 } from './annual-report/annualReport'
-import {
-  syncAllBudgetFromIntegrated,
-} from './budget/integratedBudgetSync'
-import { runHistoryBudgetUpdateWorkflow } from './historyBudgetComparison'
+import { runBudgetUpdateWorkflow } from './historyBudgetComparison'
 import {
   prepareNewHousingSubsidy,
   writeBackNewHousingSubsidyToRetired
@@ -36,18 +33,11 @@ const workflows: WorkflowRegistryItem[] = [
     run: generateAnnualSalaryReport
   },
   {
-    key: 'budget-all.sync-from-integrated',
+    key: 'budget.update',
     name: '更新预算',
     module: '预算',
     status: 'ready',
-    run: syncAllBudgetFromIntegrated
-  },
-  {
-    key: 'budget-history.update',
-    name: '更新财政供养人员',
-    module: '预算',
-    status: 'ready',
-    run: runHistoryBudgetUpdateWorkflow
+    run: runBudgetUpdateWorkflow
   },
   {
     key: 'housing-subsidy.prepare-new',

@@ -6,7 +6,7 @@
 export const SYNC_PROTOCOL_VERSION = 1
 
 /** 同步相关的数据结构版本；改动参与同步的表结构 / sync_uid 规则时递增。 */
-export const SYNC_SCHEMA_VERSION = 1
+export const SYNC_SCHEMA_VERSION = 2
 
 /** 同步文件扩展名（方案第 3 节）。 */
 export const SYNC_PACKAGE_EXTENSION = '.ljgzsync'
@@ -39,6 +39,7 @@ export interface SyncManifest {
 
 export type SyncRejectReason =
   | 'protocol-mismatch'
+  | 'app-mismatch'
   | 'schema-mismatch'
   | 'not-paired'
   | 'wrong-target'
@@ -79,6 +80,13 @@ export function decideSyncAcceptance(
       accept: false,
       reason: 'protocol-mismatch',
       message: `同步协议版本不一致（对端 ${manifest.protocolVersion}，本机 ${local.protocolVersion}），请先将两端升级到同一版本再同步。`
+    }
+  }
+  if (manifest.appVersion !== local.appVersion) {
+    return {
+      accept: false,
+      reason: 'app-mismatch',
+      message: `应用版本不一致（对端 ${manifest.appVersion}，本机 ${local.appVersion}），请先将两端升级到同一版本再同步。`
     }
   }
   if (manifest.schemaVersion !== local.schemaVersion) {

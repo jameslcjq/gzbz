@@ -4,7 +4,13 @@ import { stat } from 'node:fs/promises'
 import type { DatabaseConnection as Database } from '../db/connection'
 import { quoteIdentifier } from '../db/schema'
 import { all, get, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } from '../db/connection'
-import type { RecycleBinBatch, RecycleBinRecord, RecycleBinRestoreResult } from '../../shared/types'
+import type {
+  OperationHistoryBatch,
+  OperationHistoryUndoResult,
+  RecycleBinBatch,
+  RecycleBinRecord,
+  RecycleBinRestoreResult
+} from '../../shared/types'
 import { redactSensitiveObject } from '../core/security/redaction'
 
 export type OperationBatchInput = {
@@ -127,6 +133,180 @@ export async function logFileOperation(
       input.error ? String(input.error instanceof Error ? input.error.message : input.error) : snapshot.error ?? null
     ]
   )
+}
+
+const budgetUpdateBatchKind = 'budget-history.compare-update'
+const undoUpdateBatchKind = 'operation-history.undo-update'
+
+export async function listUndoableOperationBatches(limit = 100): Promise<OperationHistoryBatch[]> {
+  const database = await getDatabase()
+  const safeLimit = normalizeLimit(limit, 500)
+  const rows = await all<{
+    id: number
+    kind: string
+    targetType: string | null
+    targetName: string | null
+    reason: string | null
+    recordCount: number
+    createdAt: string
+  }>(
+    database,
+    `SELECT b.id,
+            b.kind,
+            b.target_type AS targetType,
+            b.target_name AS targetName,
+            b.reason,
+            COUNT(l.id) AS recordCount,
+            b.created_at AS createdAt
+       FROM operation_batches b
+       JOIN record_change_logs l ON l.batch_id = b.id
+      WHERE b.kind = ?
+        AND l.action = 'update'
+        AND l.before_values IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1
+            FROM operation_batches undone
+           WHERE undone.kind = ?
+             AND undone.target_name = CAST(b.id AS TEXT)
+        )
+      GROUP BY b.id
+      ORDER BY b.created_at DESC, b.id DESC
+      LIMIT ?`,
+    [budgetUpdateBatchKind, undoUpdateBatchKind, safeLimit]
+  )
+  return rows.map((row) => ({
+    id: Number(row.id),
+    kind: String(row.kind ?? ''),
+    targetType: row.targetType ?? null,
+    targetName: row.targetName ?? null,
+    reason: row.reason ?? null,
+    recordCount: Number(row.recordCount ?? 0),
+    createdAt: String(row.createdAt ?? '')
+  }))
+}
+
+export async function undoOperationBatch(batchId: number): Promise<OperationHistoryUndoResult> {
+  const database = await getDatabase()
+  const sourceBatch = await get<{ id: number; kind: string }>(
+    database,
+    `SELECT id, kind FROM operation_batches WHERE id = ? LIMIT 1`,
+    [batchId]
+  )
+  if (!sourceBatch || sourceBatch.kind !== budgetUpdateBatchKind) {
+    throw new Error('该批次不是可撤销的预算更新操作')
+  }
+  const alreadyUndone = await get<{ id: number }>(
+    database,
+    `SELECT id
+       FROM operation_batches
+      WHERE kind = ? AND target_name = ?
+      LIMIT 1`,
+    [undoUpdateBatchKind, String(batchId)]
+  )
+  if (alreadyUndone) throw new Error('该预算更新批次已经撤销')
+
+  const records = await all<RecycleBinRecordRow>(
+    database,
+    `SELECT id,
+            batch_id,
+            table_name,
+            worksheet_name,
+            record_id,
+            action,
+            before_values,
+            after_values,
+            created_at
+       FROM record_change_logs
+      WHERE batch_id = ?
+        AND action = 'update'
+        AND before_values IS NOT NULL
+      ORDER BY id DESC`,
+    [batchId]
+  )
+  if (!records.length) throw new Error('该预算更新批次没有可撤销的更新快照')
+
+  const result: OperationHistoryUndoResult = {
+    batchId,
+    restoredRows: 0,
+    skippedRows: 0,
+    messages: []
+  }
+
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    const undoBatchId = await createOperationBatch(database, {
+      kind: undoUpdateBatchKind,
+      targetType: 'operation-batch',
+      targetName: String(batchId),
+      reason: '撤销预算历史工资核对更新',
+      meta: { sourceBatchId: batchId }
+    })
+
+    for (const record of records) {
+      const beforeValues = parseObject(record.before_values)
+      const afterValues = parseObject(record.after_values)
+      const recordId = Number(beforeValues.id ?? record.record_id ?? 0)
+      if (!recordId) {
+        result.skippedRows += 1
+        continue
+      }
+      const tableColumns = await readTableColumns(database, record.table_name)
+      const isScopedSnapshot = Object.keys(afterValues).length > 0
+      const restorableColumns = tableColumns
+        .map((column) => column.name)
+        .filter(
+          (column) =>
+            column !== 'id' &&
+            hasOwn(beforeValues, column) &&
+            (!isScopedSnapshot || hasOwn(afterValues, column))
+        )
+      if (!restorableColumns.length) {
+        result.skippedRows += 1
+        continue
+      }
+      const currentRows = await all<Record<string, unknown>>(
+        database,
+        `SELECT * FROM ${quoteIdentifier(record.table_name)} WHERE "id" = ? LIMIT 1`,
+        [recordId]
+      )
+      if (!currentRows[0]) {
+        result.skippedRows += 1
+        if (result.messages.length < 12) {
+          result.messages.push(`${record.table_name} 记录 ${recordId} 已不存在，未撤销`)
+        }
+        continue
+      }
+      await logRecordSnapshots(database, {
+        batchId: undoBatchId,
+        tableName: record.table_name,
+        worksheetName: record.worksheet_name ?? undefined,
+        action: 'update',
+        rows: [currentRows[0]],
+        afterValues: beforeValues
+      })
+      const updates = restorableColumns.map((column) => `${quoteIdentifier(column)} = ?`)
+      if (isScopedSnapshot && tableColumns.some((column) => column.name === 'md_updated_at')) {
+        updates.push('"md_updated_at" = CURRENT_TIMESTAMP')
+      }
+      await run(
+        database,
+        `UPDATE ${quoteIdentifier(record.table_name)}
+            SET ${updates.join(', ')}
+          WHERE "id" = ?`,
+        [...restorableColumns.map((column) => beforeValues[column]), recordId]
+      )
+      result.restoredRows += 1
+    }
+
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK')
+    throw error
+  }
+
+  if (result.restoredRows > 0) await refreshAllPersonnelStatuses(database)
+  result.messages.unshift(`已撤销预算更新批次 ${batchId}，恢复 ${result.restoredRows} 行`)
+  return result
 }
 
 export async function listRecycleBinBatches(limit = 100): Promise<RecycleBinBatch[]> {
@@ -279,6 +459,7 @@ type RecycleBinRecordRow = {
   record_id: number | null
   action: string
   before_values: string | null
+  after_values?: string | null
   created_at: string
 }
 

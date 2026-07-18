@@ -41,7 +41,12 @@ export const SYNC_INFRA_TABLES: readonly string[] = [
   'sync_change_log',
   'sync_peer_cursors',
   'sync_received_changes',
-  'sync_conflicts'
+  'sync_conflicts',
+  'sync_runtime_flags',
+  'sync_local_state',
+  'sync_record_revisions',
+  'sync_baseline_progress',
+  'sync_runs'
 ]
 
 // 迁移追踪表（报账侧），属基础设施，不参与业务同步。
@@ -109,7 +114,12 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   // ── 服务表 ─────────────────────────────────────────────────────────
   { table: 'history_salary_periods', syncClass: 'sync', note: '历史工资期间业务记录。' },
   { table: 'history_salary_records', syncClass: 'sync', note: '历史工资明细业务记录。' },
-  { table: 'funding_report', syncClass: 'sync', note: '经费年报业务记录。' },
+  {
+    table: 'funding_report',
+    syncClass: 'sync',
+    hasFilePathColumns: true,
+    note: '经费年报业务记录；本机输出文件路径不跨机同步。'
+  },
   { table: 'funding_report_data', syncClass: 'sync', note: '经费年报数据业务记录。' },
 
   // ── 报账表（reimbursement/db/migrations，同库）──────────────────────
@@ -122,7 +132,12 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   { table: 'integration', syncClass: 'sync', note: '一体化对照/集成业务数据。' },
   { table: 'bank_account', syncClass: 'sync', note: '银行账户基础资料。' },
   { table: 'school_ref', syncClass: 'sync', note: '学校对照基础资料（报账侧）。' },
-  { table: 'reimbursement_batch', syncClass: 'sync', note: '报账批次业务数据。' },
+  {
+    table: 'reimbursement_batch',
+    syncClass: 'sync',
+    hasFilePathColumns: true,
+    note: '报账批次业务数据；package/import/push_log 等本机文件路径不跨机同步。'
+  },
   {
     table: 'integrated_direct_payment_entry',
     syncClass: 'local',

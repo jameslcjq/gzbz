@@ -63,6 +63,13 @@ const CHANNEL_POLICIES: Record<string, Partial<IpcChannelPolicy>> = {
   'auth:logout': { module: 'core', action: 'auth.logout', audit: true, licenseFree: true },
   'app:get-version': { module: 'core', action: 'app.get-version', licenseFree: true },
   'app:get-instance': { module: 'core', action: 'app.get-instance', licenseFree: true },
+  'sync:get-status': { module: 'core', action: 'sync.get-status', permission: 'core.read', sensitiveLevel: 'internal' },
+  'sync:list-conflicts': { module: 'core', action: 'sync.list-conflicts', permission: 'core.read', sensitiveLevel: 'sensitive' },
+  'sync:create-pairing-offer': { module: 'core', action: 'sync.create-pairing-offer', permission: 'system.admin', audit: true, sensitiveLevel: 'restricted' },
+  'sync:import-pairing-file': { module: 'core', action: 'sync.import-pairing-file', permission: 'system.admin', audit: true, sensitiveLevel: 'restricted' },
+  'sync:choose-media': { module: 'core', action: 'sync.choose-media', permission: 'core.write', audit: true, sensitiveLevel: 'sensitive' },
+  'sync:run': { module: 'core', action: 'sync.run', permission: 'core.write', audit: true, sensitiveLevel: 'restricted' },
+  'sync:resolve-conflict': { module: 'core', action: 'sync.resolve-conflict', permission: 'system.admin', audit: true, sensitiveLevel: 'restricted' },
   'app-log:append': { module: 'core', action: 'append-log', permission: 'core.write', audit: true, sensitiveLevel: 'sensitive' },
   'backup:create': { module: 'core', action: 'backup.create', permission: 'core.backup', audit: true, sensitiveLevel: 'restricted' },
   'backup:create-full': { module: 'core', action: 'backup.create-full', permission: 'core.backup', audit: true, sensitiveLevel: 'restricted' },
@@ -77,6 +84,8 @@ const CHANNEL_POLICIES: Record<string, Partial<IpcChannelPolicy>> = {
   'worksheet:delete-records': { module: 'payroll', action: 'worksheet.delete-records', permission: 'payroll.edit', audit: true, sensitiveLevel: 'sensitive' },
   'recycle-bin:list-records': { module: 'payroll', action: 'recycle-bin.list-records', permission: 'audit.read', audit: true, sensitiveLevel: 'restricted' },
   'recycle-bin:restore-batch': { module: 'payroll', action: 'recycle-bin.restore-batch', permission: 'payroll.manage', audit: true, sensitiveLevel: 'restricted' },
+  'operation-history:list-undoable': { module: 'payroll', action: 'operation-history.list-undoable', permission: 'audit.read', sensitiveLevel: 'sensitive' },
+  'operation-history:undo-batch': { module: 'payroll', action: 'operation-history.undo-batch', permission: 'payroll.manage', audit: true, sensitiveLevel: 'restricted' },
 }
 
 function reimbursementPolicy(innerChannel: string): Partial<IpcChannelPolicy> {

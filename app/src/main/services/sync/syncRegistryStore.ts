@@ -27,6 +27,12 @@ export interface SyncRegistryCheckResult {
   counts: Record<SyncClass, number>
 }
 
+export interface SyncableTableRegistration {
+  tableName: string
+  hasFilePathColumns: boolean
+  keyWhitelistSplit: boolean
+}
+
 async function ensureRegistryTable(database: DatabaseConnection): Promise<void> {
   await exec(
     database,
@@ -184,5 +190,30 @@ export async function listSyncTableRegistry(
     deprecated: row.deprecated === 1,
     keyWhitelistSplit: row.key_whitelist_split === 1,
     note: row.note ?? ''
+  }))
+}
+
+export async function listSyncableTableRegistrations(
+  database: DatabaseConnection
+): Promise<SyncableTableRegistration[]> {
+  const rows = await all<{
+    table_name: string
+    has_file_path_columns: number
+    key_whitelist_split: number
+  }>(
+    database,
+    `SELECT registry.table_name,
+            registry.has_file_path_columns,
+            registry.key_whitelist_split
+     FROM sync_table_registry AS registry
+     INNER JOIN sqlite_master AS live
+       ON live.type = 'table' AND live.name = registry.table_name
+     WHERE registry.sync_class = 'sync' AND registry.deprecated = 0
+     ORDER BY registry.table_name`
+  )
+  return rows.map((row) => ({
+    tableName: row.table_name,
+    hasFilePathColumns: row.has_file_path_columns === 1,
+    keyWhitelistSplit: row.key_whitelist_split === 1
   }))
 }

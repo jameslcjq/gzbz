@@ -1,0 +1,459 @@
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { app } from 'electron'
+import type { Database as BetterSqliteDatabase } from 'better-sqlite3'
+import {
+  activateUnifiedSyncCapture,
+  setSyncCaptureSuppressed
+} from '../src/main/services/sync/syncCapture'
+import type { DatabaseConnection } from '../src/main/db/connection'
+import {
+  listUnifiedSyncConflicts,
+  performUnifiedSync,
+  resolveUnifiedSyncConflict
+} from '../src/main/services/sync/syncEngine'
+
+const require = createRequire(import.meta.url)
+const BetterSqlite = require('better-sqlite3') as new (path: string) => BetterSqliteDatabase
+
+function openTestDatabase(): DatabaseConnection {
+  const database = new BetterSqlite(':memory:')
+  database.exec(`
+    CREATE TABLE sync_nodes (
+      node_id TEXT PRIMARY KEY,
+      role TEXT NOT NULL,
+      last_sequence INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT
+    );
+    INSERT INTO sync_nodes (node_id, role, last_sequence) VALUES ('node-local', 'self', 0);
+
+    CREATE TABLE sync_runtime_flags (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE sync_record_revisions (
+      table_name TEXT NOT NULL,
+      sync_uid TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1,
+      content_hash TEXT NOT NULL DEFAULT '',
+      deleted INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT,
+      PRIMARY KEY (table_name, sync_uid)
+    );
+    CREATE TABLE sync_change_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      node_id TEXT NOT NULL,
+      sequence INTEGER NOT NULL,
+      table_name TEXT NOT NULL,
+      sync_uid TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      base_revision INTEGER NOT NULL DEFAULT 0,
+      new_revision INTEGER NOT NULL DEFAULT 0,
+      content_hash TEXT NOT NULL DEFAULT '',
+      changed_at TEXT NOT NULL,
+      payload_json TEXT,
+      voided INTEGER NOT NULL DEFAULT 0,
+      UNIQUE (node_id, sequence)
+    );
+    CREATE TABLE sync_table_registry (
+      table_name TEXT PRIMARY KEY,
+      sync_class TEXT NOT NULL,
+      has_file_path_columns INTEGER NOT NULL DEFAULT 0,
+      deprecated INTEGER NOT NULL DEFAULT 0,
+      key_whitelist_split INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE business_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      amount REAL,
+      sync_uid TEXT
+    );
+    CREATE TABLE app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT,
+      sync_uid TEXT
+    );
+    INSERT INTO sync_table_registry
+      (table_name, sync_class, key_whitelist_split)
+    VALUES
+      ('business_records', 'sync', 0),
+      ('app_settings', 'sync', 1),
+      ('missing_static_table', 'sync', 0);
+  `)
+  return database as DatabaseConnection
+}
+
+async function testChangeCapture(): Promise<void> {
+  const database = openTestDatabase()
+  try {
+    await activateUnifiedSyncCapture(database)
+    database.prepare(`INSERT INTO business_records (name, amount) VALUES (?, ?)`).run('张三', 100)
+    const inserted = database.prepare(
+      `SELECT sync_uid FROM business_records WHERE name = '张三'`
+    ).get() as { sync_uid: string }
+    assert.match(inserted.sync_uid, /^[0-9a-f]{32}$/)
+
+    database.prepare(`UPDATE business_records SET amount = 120 WHERE sync_uid = ?`).run(inserted.sync_uid)
+    database.prepare(`DELETE FROM business_records WHERE sync_uid = ?`).run(inserted.sync_uid)
+
+    assert.deepEqual(database.prepare(
+      `SELECT sequence, operation, base_revision, new_revision
+       FROM sync_change_log ORDER BY sequence`
+    ).all(), [
+      { sequence: 1, operation: 'insert', base_revision: 0, new_revision: 1 },
+      { sequence: 2, operation: 'update', base_revision: 1, new_revision: 2 },
+      { sequence: 3, operation: 'delete', base_revision: 2, new_revision: 3 }
+    ])
+    assert.deepEqual(database.prepare(
+      `SELECT revision, deleted FROM sync_record_revisions
+       WHERE table_name = 'business_records' AND sync_uid = ?`
+    ).get(inserted.sync_uid), { revision: 3, deleted: 1 })
+  } finally {
+    database.close()
+  }
+}
+
+async function testSettingWhitelist(): Promise<void> {
+  const database = openTestDatabase()
+  try {
+    await activateUnifiedSyncCapture(database)
+    database.prepare(`INSERT INTO app_settings (key, value) VALUES (?, ?)`).run('unit', '扎下小学')
+    database.prepare(`INSERT INTO app_settings (key, value) VALUES (?, ?)`).run(
+      'monthlyPayrollPrintSettings',
+      '{}'
+    )
+    assert.deepEqual(database.prepare(
+      `SELECT operation, table_name FROM sync_change_log ORDER BY sequence`
+    ).all(), [{ operation: 'insert', table_name: 'app_settings' }])
+    assert.match((database.prepare(
+      `SELECT sync_uid FROM app_settings WHERE key = 'unit'`
+    ).get() as { sync_uid: string }).sync_uid, /^[0-9a-f]{32}$/)
+    assert.equal((database.prepare(
+      `SELECT sync_uid FROM app_settings WHERE key = 'monthlyPayrollPrintSettings'`
+    ).get() as { sync_uid: string | null }).sync_uid, null)
+  } finally {
+    database.close()
+  }
+}
+
+async function testEchoSuppression(): Promise<void> {
+  const database = openTestDatabase()
+  try {
+    await activateUnifiedSyncCapture(database)
+    await setSyncCaptureSuppressed(database, true)
+    database.prepare(
+      `INSERT INTO business_records (name, amount, sync_uid) VALUES (?, ?, ?)`
+    ).run('李四', 200, 'peer-record')
+    await setSyncCaptureSuppressed(database, false)
+    assert.equal((database.prepare(
+      `SELECT COUNT(*) AS count FROM sync_change_log`
+    ).get() as { count: number }).count, 0)
+  } finally {
+    database.close()
+  }
+}
+
+function openIntegrationDatabase(
+  path: string,
+  selfNodeId: string,
+  peerNodeId: string,
+  pairId: string,
+  role: 'authority' | 'receiver'
+): DatabaseConnection {
+  const database = new BetterSqlite(path)
+  database.pragma('foreign_keys = ON')
+  database.exec(`
+    CREATE TABLE app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT,
+      updated_at TEXT,
+      sync_uid TEXT
+    );
+    CREATE TABLE sync_nodes (
+      node_id TEXT PRIMARY KEY,
+      role TEXT NOT NULL,
+      sync_pair_id TEXT,
+      display_name TEXT,
+      last_sequence INTEGER NOT NULL DEFAULT 0,
+      key_ref TEXT,
+      paired_at TEXT,
+      created_at TEXT,
+      updated_at TEXT
+    );
+    CREATE TABLE sync_change_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      node_id TEXT NOT NULL,
+      sequence INTEGER NOT NULL,
+      table_name TEXT NOT NULL,
+      sync_uid TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      base_revision INTEGER NOT NULL DEFAULT 0,
+      new_revision INTEGER NOT NULL DEFAULT 0,
+      content_hash TEXT NOT NULL DEFAULT '',
+      changed_at TEXT NOT NULL,
+      payload_json TEXT,
+      voided INTEGER NOT NULL DEFAULT 0,
+      UNIQUE (node_id, sequence)
+    );
+    CREATE TABLE sync_peer_cursors (
+      peer_node_id TEXT NOT NULL,
+      source_node_id TEXT NOT NULL,
+      cursor INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT,
+      PRIMARY KEY (peer_node_id, source_node_id)
+    );
+    CREATE TABLE sync_received_changes (
+      change_id TEXT PRIMARY KEY,
+      source_node_id TEXT NOT NULL,
+      sequence INTEGER NOT NULL,
+      voided INTEGER NOT NULL DEFAULT 0,
+      applied_at TEXT
+    );
+    CREATE TABLE sync_conflicts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      table_name TEXT NOT NULL,
+      sync_uid TEXT NOT NULL,
+      source_node_id TEXT NOT NULL,
+      sequence INTEGER NOT NULL,
+      base_revision INTEGER,
+      local_revision INTEGER,
+      incoming_payload_json TEXT,
+      local_payload_json TEXT,
+      status TEXT NOT NULL DEFAULT 'open',
+      resolved_at TEXT,
+      created_at TEXT
+    );
+    CREATE TABLE sync_runtime_flags (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE sync_local_state (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
+    CREATE TABLE sync_record_revisions (
+      table_name TEXT NOT NULL,
+      sync_uid TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1,
+      content_hash TEXT NOT NULL DEFAULT '',
+      deleted INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT,
+      PRIMARY KEY (table_name, sync_uid)
+    );
+    CREATE TABLE sync_baseline_progress (
+      sync_pair_id TEXT PRIMARY KEY,
+      baseline_id TEXT NOT NULL,
+      next_chunk INTEGER NOT NULL DEFAULT 0,
+      chunk_count INTEGER NOT NULL,
+      backup_path TEXT,
+      started_at TEXT,
+      completed_at TEXT
+    );
+    CREATE TABLE sync_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      status TEXT NOT NULL,
+      received_packages INTEGER NOT NULL DEFAULT 0,
+      received_changes INTEGER NOT NULL DEFAULT 0,
+      sent_packages INTEGER NOT NULL DEFAULT 0,
+      sent_changes INTEGER NOT NULL DEFAULT 0,
+      conflict_count INTEGER NOT NULL DEFAULT 0,
+      failed_packages INTEGER NOT NULL DEFAULT 0,
+      message TEXT
+    );
+    CREATE TABLE sync_table_registry (
+      table_name TEXT PRIMARY KEY,
+      sync_class TEXT NOT NULL,
+      has_file_path_columns INTEGER NOT NULL DEFAULT 0,
+      deprecated INTEGER NOT NULL DEFAULT 0,
+      key_whitelist_split INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE business_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      business_key TEXT NOT NULL UNIQUE,
+      amount REAL NOT NULL,
+      file_path TEXT NOT NULL,
+      sync_uid TEXT
+    );
+    CREATE UNIQUE INDEX uniq_business_records_sync_uid
+      ON business_records(sync_uid) WHERE sync_uid IS NOT NULL;
+    CREATE TABLE mobile_invoice_captures (
+      id TEXT PRIMARY KEY,
+      raw_json TEXT NOT NULL,
+      sync_state TEXT NOT NULL DEFAULT 'pending',
+      local_invoice_id INTEGER,
+      imported_at TEXT,
+      updated_at TEXT,
+      sync_uid TEXT
+    );
+    CREATE UNIQUE INDEX uniq_mobile_capture_sync_uid
+      ON mobile_invoice_captures(sync_uid) WHERE sync_uid IS NOT NULL;
+
+    INSERT INTO sync_nodes
+      (node_id, role, sync_pair_id, display_name, last_sequence, paired_at)
+    VALUES
+      ('${selfNodeId}', 'self', '${pairId}', '${selfNodeId}', 0, CURRENT_TIMESTAMP),
+      ('${peerNodeId}', 'peer', '${pairId}', '${peerNodeId}', 0, CURRENT_TIMESTAMP);
+    INSERT INTO sync_local_state (key, value) VALUES
+      ('pairing_status', 'paired'),
+      ('baseline_role', '${role}'),
+      ('baseline_status', '${role === 'authority' ? 'ready-to-export' : 'awaiting-baseline'}');
+    INSERT INTO sync_table_registry
+      (table_name, sync_class, has_file_path_columns, deprecated, key_whitelist_split)
+    VALUES
+      ('business_records', 'sync', 1, 0, 0),
+      ('mobile_invoice_captures', 'sync', 1, 0, 0);
+  `)
+  return database as DatabaseConnection
+}
+
+async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
+  const tempRoot = await mkdtemp(join(app.getPath('temp'), 'laojiu-sync-engine-'))
+  const mediaFolder = join(tempRoot, 'media')
+  const backupsFolder = join(tempRoot, 'backups')
+  await mkdir(mediaFolder, { recursive: true })
+  await mkdir(backupsFolder, { recursive: true })
+  const pairId = 'pair-integration-test'
+  const authority = openIntegrationDatabase(
+    join(tempRoot, 'authority.sqlite'),
+    'node-authority',
+    'node-receiver',
+    pairId,
+    'authority'
+  )
+  const receiver = openIntegrationDatabase(
+    join(tempRoot, 'receiver.sqlite'),
+    'node-receiver',
+    'node-authority',
+    pairId,
+    'receiver'
+  )
+  const key = randomBytes(32)
+  let backupPath = ''
+  const runtime = {
+    mediaFolder,
+    pairingKey: key,
+    createBaselineBackup: async (database: DatabaseConnection): Promise<string> => {
+      backupPath = join(backupsFolder, 'receiver-before-baseline.sqlite')
+      await database.backup(backupPath)
+      return backupPath
+    }
+  }
+  try {
+    authority.prepare(
+      `INSERT INTO business_records (business_key, amount, file_path)
+       VALUES ('salary-202607', 100, 'D:\\authority\\salary.xlsx')`
+    ).run()
+    authority.prepare(
+      `INSERT INTO mobile_invoice_captures
+       (id, raw_json, sync_state, local_invoice_id, imported_at, updated_at)
+       VALUES ('capture-business-id', '{"invoice":"001"}', 'imported', 99, '2026-07-18', '2026-07-18')`
+    ).run()
+    receiver.prepare(
+      `INSERT INTO business_records (business_key, amount, file_path)
+       VALUES ('old-local-row', 1, 'D:\\receiver\\old.xlsx')`
+    ).run()
+
+    const baselineBuilt = await performUnifiedSync(authority, runtime)
+    assert.ok(baselineBuilt.baselineChunksSent > 0)
+    const baselineReceived = await performUnifiedSync(receiver, runtime)
+    assert.ok(baselineReceived.baselineChunksReceived > 0)
+    assert.ok(existsSync(backupPath))
+    assert.deepEqual(receiver.prepare(
+      `SELECT business_key, amount, file_path FROM business_records`
+    ).all(), [{ business_key: 'salary-202607', amount: 100, file_path: '' }])
+    assert.deepEqual(receiver.prepare(
+      `SELECT id, raw_json, sync_state, local_invoice_id
+       FROM mobile_invoice_captures`
+    ).all(), [{
+      id: 'capture-business-id',
+      raw_json: '{"invoice":"001"}',
+      sync_state: 'pending',
+      local_invoice_id: null
+    }])
+
+    await performUnifiedSync(authority, runtime)
+    authority.prepare(
+      `UPDATE business_records SET amount = 120 WHERE business_key = 'salary-202607'`
+    ).run()
+    await performUnifiedSync(authority, runtime)
+    const incrementReceived = await performUnifiedSync(receiver, runtime)
+    assert.equal(incrementReceived.receivedChanges, 1)
+    assert.equal((receiver.prepare(
+      `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`
+    ).get() as { amount: number }).amount, 120)
+    await performUnifiedSync(authority, runtime)
+    assert.equal((authority.prepare(
+      `SELECT COUNT(*) AS count
+       FROM sync_change_log AS change
+       WHERE voided = 0 AND sequence > COALESCE((
+         SELECT cursor FROM sync_peer_cursors
+         WHERE peer_node_id = 'node-receiver' AND source_node_id = 'node-authority'
+       ), 0)`
+    ).get() as { count: number }).count, 0)
+
+    authority.prepare(
+      `UPDATE business_records SET amount = 140 WHERE business_key = 'salary-202607'`
+    ).run()
+    receiver.prepare(
+      `UPDATE business_records SET amount = 130 WHERE business_key = 'salary-202607'`
+    ).run()
+    await performUnifiedSync(authority, runtime)
+    const conflictRun = await performUnifiedSync(receiver, runtime)
+    assert.equal(conflictRun.conflicts, 1)
+    assert.equal(conflictRun.sentChanges, 0)
+    assert.equal((receiver.prepare(
+      `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`
+    ).get() as { amount: number }).amount, 130)
+
+    const conflicts = await listUnifiedSyncConflicts(receiver)
+    assert.equal(conflicts.length, 1)
+    await resolveUnifiedSyncConflict(receiver, conflicts[0].id, 'take-peer')
+    assert.equal((receiver.prepare(
+      `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`
+    ).get() as { amount: number }).amount, 140)
+    assert.equal((receiver.prepare(
+      `SELECT voided FROM sync_change_log
+       WHERE node_id = 'node-receiver' ORDER BY sequence LIMIT 1`
+    ).get() as { voided: number }).voided, 1)
+
+    await performUnifiedSync(receiver, runtime)
+    await performUnifiedSync(authority, runtime)
+    assert.equal((await listUnifiedSyncConflicts(authority)).length, 0)
+    await performUnifiedSync(receiver, runtime)
+
+    authority.prepare(
+      `UPDATE business_records SET amount = 150 WHERE business_key = 'salary-202607'`
+    ).run()
+    receiver.prepare(
+      `UPDATE business_records SET amount = 145 WHERE business_key = 'salary-202607'`
+    ).run()
+    await performUnifiedSync(authority, runtime)
+    await performUnifiedSync(receiver, runtime)
+    const keepLocalConflict = (await listUnifiedSyncConflicts(receiver))[0]
+    assert.ok(keepLocalConflict)
+    await resolveUnifiedSyncConflict(receiver, keepLocalConflict.id, 'keep-local')
+    await performUnifiedSync(receiver, runtime)
+    await performUnifiedSync(authority, runtime)
+    assert.equal((authority.prepare(
+      `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`
+    ).get() as { amount: number }).amount, 145)
+    assert.equal((await listUnifiedSyncConflicts(authority)).length, 0)
+  } finally {
+    authority.close()
+    receiver.close()
+    await rm(tempRoot, { recursive: true, force: true })
+  }
+}
+
+void app.whenReady().then(async () => {
+  try {
+    await testChangeCapture()
+    await testSettingWhitelist()
+    await testEchoSuppression()
+    await testTwoNodeBaselineIncrementalAndConflict()
+    console.log('统一同步 Electron 回归通过（变更捕获、首次基线、增量、冲突共 4 组）')
+    app.quit()
+  } catch (error) {
+    console.error(error)
+    process.exitCode = 1
+    app.quit()
+  }
+})

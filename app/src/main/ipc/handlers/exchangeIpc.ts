@@ -1,4 +1,5 @@
 import { shell, type IpcMain } from 'electron'
+import { getDatabase } from '../../db/connection'
 import { getExchangeStatus } from '../../services/exchange/exchangeStatus'
 import {
   chooseExchangePackageFile,
@@ -15,6 +16,10 @@ import {
   resendBuiltExchangePackagesToMedia,
   syncExchangeMedia
 } from '../../services/exchange/exchangePackageService'
+import {
+  assertLegacyExchangeAvailable,
+  isUnifiedSyncPaired
+} from '../../services/sync/syncActivation'
 import type {
   ExchangeStatus,
   ExchangePackagePreview,
@@ -33,7 +38,8 @@ export function registerExchangeIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     return getExchangeStatus()
   })
 
-  ipcMain.handle('exchange:scan-media', (): Promise<ExchangeStatus> => {
+  ipcMain.handle('exchange:scan-media', async (): Promise<ExchangeStatus> => {
+    if (isUnifiedSyncPaired(await getDatabase())) return getExchangeStatus()
     return syncExchangeMedia()
   })
 
@@ -45,7 +51,8 @@ export function registerExchangeIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     return shell.openPath(getExchangeStatus().paths.outbox)
   })
 
-  ipcMain.handle('exchange:choose-package', (): Promise<{ filePath: string; fileName: string } | null> => {
+  ipcMain.handle('exchange:choose-package', async (): Promise<{ filePath: string; fileName: string } | null> => {
+    assertLegacyExchangeAvailable(await getDatabase())
     return chooseExchangePackageFile()
   })
 
@@ -57,34 +64,40 @@ export function registerExchangeIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     return previewExchangeReceipt(filePath)
   })
 
-  ipcMain.handle('exchange:build-monthly-package', (_event, runId: number): Promise<ExchangePackageBuildResult> => {
+  ipcMain.handle('exchange:build-monthly-package', async (_event, runId: number): Promise<ExchangePackageBuildResult> => {
+    assertLegacyExchangeAvailable(await getDatabase())
     return buildMonthlyPayrollExchangePackage(runId)
   })
 
-  ipcMain.handle('exchange:import-monthly-package', (_event, filePath: string): Promise<ExchangePackageImportResult> => {
+  ipcMain.handle('exchange:import-monthly-package', async (_event, filePath: string): Promise<ExchangePackageImportResult> => {
+    assertLegacyExchangeAvailable(await getDatabase())
     return importMonthlyPayrollExchangePackage(filePath)
   })
 
-  ipcMain.handle('exchange:build-receipt', (_event, runId: number): Promise<ExchangeReceiptBuildResult> => {
+  ipcMain.handle('exchange:build-receipt', async (_event, runId: number): Promise<ExchangeReceiptBuildResult> => {
+    assertLegacyExchangeAvailable(await getDatabase())
     return buildMonthlyPayrollExchangeReceipt(runId)
   })
 
-  ipcMain.handle('exchange:import-receipt', (_event, filePath: string): Promise<ExchangeReceiptImportResult> => {
+  ipcMain.handle('exchange:import-receipt', async (_event, filePath: string): Promise<ExchangeReceiptImportResult> => {
+    assertLegacyExchangeAvailable(await getDatabase())
     return importMonthlyPayrollExchangeReceipt(filePath)
   })
 
   // 自动补送摆渡盘：把"已生成但当时摆渡盘未连接"的交换包重试送出（详见设计文档 §4.5）
-  ipcMain.handle('exchange:resend-built-to-media', (): Promise<{ sent: number }> => {
+  ipcMain.handle('exchange:resend-built-to-media', async (): Promise<{ sent: number }> => {
+    if (isUnifiedSyncPaired(await getDatabase())) return { sent: 0 }
     return resendBuiltExchangePackagesToMedia()
   })
 
   // 内网执行端：工资表回传包打包（详见 docs/runner-executor-redesign-2026-06.md §4.2）
   ipcMain.handle(
     'exchange:build-salary-export-back',
-    (
+    async (
       _event,
       input: { year: number; month: number; files: SalaryExportBackFileInput[] }
     ): Promise<SalaryExportBackBuildResult> => {
+      assertLegacyExchangeAvailable(await getDatabase())
       return buildSalaryExportBackPackage(input)
     }
   )
@@ -92,7 +105,8 @@ export function registerExchangeIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   // 外网完整客户端：导入工资表回传包（按单位入库，详见 docs/runner-executor-redesign-2026-06.md §4.3）
   ipcMain.handle(
     'exchange:import-salary-export-back',
-    (_event, filePath: string): Promise<SalaryExportBackImportResult> => {
+    async (_event, filePath: string): Promise<SalaryExportBackImportResult> => {
+      assertLegacyExchangeAvailable(await getDatabase())
       return importSalaryExportBackPackage(filePath)
     }
   )
