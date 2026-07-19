@@ -87,12 +87,6 @@ async function runUpdate(): Promise<void> {
   }
 }
 
-async function openReturnWorkbook(): Promise<void> {
-  const filePath = result.value?.returnWorkbook?.filePath
-  if (!filePath) return
-  const error = await window.salaryApi.openLocalPath(filePath)
-  if (error) ElMessage.error(`打开回传表失败：${error}`)
-}
 </script>
 
 <template>
@@ -129,7 +123,7 @@ async function openReturnWorkbook(): Promise<void> {
         type="info"
         :closable="false"
         show-icon
-        title="读取所选月份的本地历史工资信息，按身份证或唯一姓名核对已有预算三表并更新对应金额，随后按最近的预算原始导出表生成回传 Excel。不会自动新增或删除人员，整批更新可在操作历史里撤销。未勾选“重新计算房补”时，预算现有房补保持不变。"
+        title="读取所选月份的本地历史工资信息，按身份证或唯一姓名核对并更新预算三表。仅历史工资存在的人员新增到预算其他并提示补全；仅预算表存在的人员将变动类型标记为“信息删除”。整批更新可在操作历史里撤销。未勾选“重新计算房补”时，预算现有房补保持不变。"
         class="hint"
       />
       <el-alert
@@ -150,6 +144,7 @@ async function openReturnWorkbook(): Promise<void> {
         <el-descriptions-item label="匹配">{{ result.matchedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="金额已更新">{{ result.updatedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="金额更新字段">{{ result.updatedFields }} 个</el-descriptions-item>
+        <el-descriptions-item label="无差异标记调整">{{ result.adjustmentMarkedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="新增待补全">{{ result.insertedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="标记信息删除">{{ result.deletionMarkedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="补全单位信息">
@@ -216,24 +211,6 @@ async function openReturnWorkbook(): Promise<void> {
           </el-table>
         </el-tab-pane>
       </el-tabs>
-      <el-alert
-        v-if="result.returnWorkbookError"
-        type="error"
-        :closable="false"
-        show-icon
-        :title="`回传表未生成：${result.returnWorkbookError}`"
-        class="hint"
-      />
-      <el-result
-        v-if="result.returnWorkbook"
-        icon="success"
-        title="预算回传表已生成"
-        :sub-title="result.returnWorkbook.filePath"
-      >
-        <template #extra>
-          <el-button type="primary" @click="openReturnWorkbook">打开回传表</el-button>
-        </template>
-      </el-result>
     </template>
 
     <template #footer>

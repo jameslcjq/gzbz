@@ -63,6 +63,7 @@ import {
 import type {
   AnnualReportWorkflowInput,
   AppSummary,
+  BudgetWorkbookExportFileResult,
   ExcelImportLog,
   ExchangePackagePreview,
   ExchangeStatus,
@@ -817,6 +818,28 @@ async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
   workflowRunningKey.value = workflowKey
   try {
     const result = await window.salaryApi.runWorkflow(workflowKey, payload)
+    if (result.budgetExport) {
+      const summary = result.budgetExport.files
+        .map((file: BudgetWorkbookExportFileResult) => `${file.worksheetName} ${file.rowCount} 人`)
+        .join('，')
+      ElMessage.success(`预算三张表已生成：${summary}`)
+      try {
+        await ElMessageBox.confirm(
+          `文件已生成到：${result.budgetExport.outputDir}\n${summary}`,
+          '预算三张表生成完成',
+          {
+            confirmButtonText: '打开文件夹',
+            cancelButtonText: '关闭',
+            type: 'success'
+          }
+        )
+        const openError = await window.salaryApi.openLocalPath(result.budgetExport.outputDir)
+        if (openError) ElMessage.error(`打开文件夹失败：${openError}`)
+      } catch {
+        // 用户关闭结果提示，不影响已经生成的文件。
+      }
+      return
+    }
     pushWorkflowNotice(result)
     if (result.ok && result.warnings.length === 0) {
       ElMessage.success(`${result.workflowName}执行完成，影响 ${result.affectedRows} 行`)

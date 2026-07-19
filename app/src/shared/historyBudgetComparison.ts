@@ -57,6 +57,7 @@ export type HistoryBudgetCompareApplyResult = {
   batchId: number
   updatedRows: number
   updatedFields: number
+  adjustmentMarkedRows: number
   insertedRows: number
   deletionMarkedRows: number
   unitFilledRows: number
@@ -67,14 +68,8 @@ export type HistoryBudgetCompareApplyResult = {
     budgetWorksheet: '预算在职' | '预算退休' | '预算其他'
     budgetRecordId: number
     fieldKeys: string[]
-    action: 'update' | 'insert' | 'delete-mark' | 'unit-fill' | 'fiscal-period'
+    action: 'update' | 'adjustment-mark' | 'insert' | 'delete-mark' | 'unit-fill' | 'fiscal-period'
   }>
-}
-
-export type HistoryBudgetReturnWorkbookResult = {
-  filePath: string
-  updatedRows: number
-  message: string
 }
 
 export type HistoryBudgetPeriod = { year: number; month: number }
@@ -85,7 +80,7 @@ export type HistoryBudgetUpdateInput = {
   fiscalEffectivePeriod?: HistoryBudgetPeriod
 }
 
-/** 一键更新的完整结果：比对汇总 + 实际更新 + 回传表。 */
+/** 一键更新的完整结果：比对汇总 + 实际更新。 */
 export type HistoryBudgetUpdateResult = {
   period: HistoryBudgetPeriod
   recalculateHousingSubsidy: boolean
@@ -95,6 +90,7 @@ export type HistoryBudgetUpdateResult = {
   changedRows: number
   updatedRows: number
   updatedFields: number
+  adjustmentMarkedRows: number
   insertedRows: number
   deletionMarkedRows: number
   unitFilledRows: number
@@ -108,8 +104,6 @@ export type HistoryBudgetUpdateResult = {
   nameMatched: Array<{ budgetWorksheet: string; name: string; idCard: string }>
   details: HistoryBudgetCompareRow[]
   warnings: string[]
-  returnWorkbook?: HistoryBudgetReturnWorkbookResult
-  returnWorkbookError?: string
 }
 
 /** 默认基准期间：更新当年预算按上一年度 12 月的历史工资快照核对。 */

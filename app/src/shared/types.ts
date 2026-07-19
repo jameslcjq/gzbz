@@ -32,6 +32,20 @@ export type RuleResult = {
   monthlyPayrollWriteBack?: MonthlyPayrollWriteBackPreview
   monthlyPayrollReport?: MonthlyPayrollReportResult
   budgetUpdate?: import('./historyBudgetComparison').HistoryBudgetUpdateResult
+  budgetExport?: BudgetWorkbookExportResult
+}
+
+export type BudgetWorkbookExportFileResult = {
+  worksheetName: '预算在职' | '预算退休' | '预算其他'
+  fileName: string
+  filePath: string
+  rowCount: number
+}
+
+export type BudgetWorkbookExportResult = {
+  outputDir: string
+  totalRows: number
+  files: BudgetWorkbookExportFileResult[]
 }
 
 export type WorkflowMessageTooltip = {

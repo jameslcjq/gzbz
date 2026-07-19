@@ -8,6 +8,7 @@ import { all, getDatabase, listIdentityDuplicateIssues, run } from '../db/connec
 import {
   generateAnnualSalaryReport
 } from './annual-report/annualReport'
+import { runBudgetWorkbookExportWorkflow } from './budgetWorkbookExport'
 import { runBudgetUpdateWorkflow } from './historyBudgetComparison'
 import {
   prepareNewHousingSubsidy,
@@ -38,6 +39,13 @@ const workflows: WorkflowRegistryItem[] = [
     module: '预算',
     status: 'ready',
     run: runBudgetUpdateWorkflow
+  },
+  {
+    key: 'budget.export-workbooks',
+    name: '生成预算三张表',
+    module: '预算',
+    status: 'ready',
+    run: runBudgetWorkbookExportWorkflow
   },
   {
     key: 'housing-subsidy.prepare-new',
