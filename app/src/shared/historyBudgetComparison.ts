@@ -13,7 +13,9 @@ export type HistoryBudgetCompareRow = {
   idCard: string
   salaryCategory: string
   matchMode?: 'id-card' | 'name'
-  status: 'changed' | 'matched' | 'history-only' | 'budget-only'
+  status: 'changed' | 'matched' | 'history-only' | 'budget-only' | 'worksheet-mismatch'
+  reason?: string
+  relatedBudgetWorksheet?: '预算在职' | '预算退休' | '预算其他'
   fields: HistoryBudgetCompareField[]
 }
 
@@ -40,6 +42,10 @@ export type HistoryBudgetComparePreviewInput = {
 export type HistoryBudgetCompareApplyInput = {
   period: { year: number; month: number }
   recalculateHousingSubsidy?: boolean
+  insertHistoryOnly?: boolean
+  markBudgetOnlyDeleted?: boolean
+  fillMissingUnitInfo?: boolean
+  fiscalEffectivePeriod?: HistoryBudgetPeriod
   selections: Array<{
     budgetWorksheet: '预算在职' | '预算退休' | '预算其他'
     budgetRecordId: number
@@ -51,10 +57,17 @@ export type HistoryBudgetCompareApplyResult = {
   batchId: number
   updatedRows: number
   updatedFields: number
+  insertedRows: number
+  deletionMarkedRows: number
+  unitFilledRows: number
+  unitFilledFields: number
+  fiscalEffectiveRows: number
+  fiscalEffectiveFields: number
   changes: Array<{
     budgetWorksheet: '预算在职' | '预算退休' | '预算其他'
     budgetRecordId: number
     fieldKeys: string[]
+    action: 'update' | 'insert' | 'delete-mark' | 'unit-fill' | 'fiscal-period'
   }>
 }
 
@@ -69,6 +82,7 @@ export type HistoryBudgetPeriod = { year: number; month: number }
 export type HistoryBudgetUpdateInput = {
   period: HistoryBudgetPeriod
   recalculateHousingSubsidy?: boolean
+  fiscalEffectivePeriod?: HistoryBudgetPeriod
 }
 
 /** 一键更新的完整结果：比对汇总 + 实际更新 + 回传表。 */
@@ -81,9 +95,18 @@ export type HistoryBudgetUpdateResult = {
   changedRows: number
   updatedRows: number
   updatedFields: number
+  insertedRows: number
+  deletionMarkedRows: number
+  unitFilledRows: number
+  unitFilledFields: number
+  fiscalEffectivePeriod?: HistoryBudgetPeriod
+  fiscalEffectiveRows: number
+  fiscalEffectiveFields: number
+  reviewRows: number
   historyOnlyRows: number
   budgetOnlyRows: number
   nameMatched: Array<{ budgetWorksheet: string; name: string; idCard: string }>
+  details: HistoryBudgetCompareRow[]
   warnings: string[]
   returnWorkbook?: HistoryBudgetReturnWorkbookResult
   returnWorkbookError?: string
@@ -104,8 +127,26 @@ export function calculateRetiredHousingSubsidyAmount(
   return Math.ceil((standard + previousHousing) * 0.2)
 }
 
+/** “事业退休”中由“其他一”承载工资的人员，预算口径属于“预算其他”。 */
+export function resolveHistoryBudgetWorksheet(
+  salaryCategory: string,
+  values: Record<string, unknown>
+): '预算在职' | '预算退休' | '预算其他' {
+  const otherOne = Number(String(values['其他一'] ?? 0).replace(/,/g, '').trim())
+  if (/退休|离休/.test(salaryCategory) && Number.isFinite(otherOne) && Math.abs(otherOne) >= 0.005) {
+    return '预算其他'
+  }
+  if (/其他|遗属|遗补/.test(salaryCategory)) return '预算其他'
+  if (/退休|离休/.test(salaryCategory)) return '预算退休'
+  return '预算在职'
+}
+
 export function formatHistoryBudgetPeriod(period: HistoryBudgetPeriod): string {
   return `${period.year}-${String(period.month).padStart(2, '0')}`
+}
+
+export function formatFiscalEffectivePeriod(period: HistoryBudgetPeriod): string {
+  return `${period.year}${String(period.month).padStart(2, '0')}`
 }
 
 export function parseHistoryBudgetPeriod(value: string): HistoryBudgetPeriod | undefined {

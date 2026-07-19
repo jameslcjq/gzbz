@@ -66,6 +66,11 @@ export type HistorySalarySyncResult = {
   warnings: string[]
 }
 
+export type HistorySalaryClearResult = {
+  deletedPeriods: number
+  deletedRows: number
+}
+
 function text(value: unknown): string {
   return String(value ?? '').trim()
 }

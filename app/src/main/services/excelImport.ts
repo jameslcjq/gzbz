@@ -12,6 +12,10 @@ import {
   run,
   runWithLastId
 } from '../db/connection'
+import {
+  isBudgetFinancialImportField,
+  isBudgetWorksheetName
+} from '../../shared/budgetImportPolicy'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readWorksheetMetadata } from '../db/metadata'
 import {
@@ -79,69 +83,7 @@ type ImportRowPlan = {
   changes: ImportPreviewChange[]
 }
 
-const budgetDraftRetainedFieldNames = new Map<string, Set<string>>([
-  [
-    '预算在职',
-    new Set([
-      '序号',
-      '单位代码*',
-      '单位名称*',
-      '人员序号*',
-      '姓名*',
-      '证件类型*',
-      '证件号码*',
-      '性别*',
-      '民族*',
-      '参加工作时间*',
-      '人员状态*',
-      '进入本单位时间*',
-      '是否在编',
-      '人员身份*',
-      '在职人员来源*',
-      '是否工资统发',
-      '在编类别*',
-      '工资卡开户银行*',
-      '工资卡卡号*',
-      '备注'
-    ])
-  ],
-  [
-    '预算退休',
-    new Set([
-      '序号',
-      '单位代码*',
-      '单位名称*',
-      '人员序号*',
-      '姓名*',
-      '证件类型*',
-      '证件号码*',
-      '学历*',
-      '参加工作时间*',
-      '退休时间*',
-      '工龄（年）*',
-      '进入本单位时间*',
-      '工资卡开户银行*',
-      '工资卡卡号*',
-      '备注'
-    ])
-  ],
-  [
-    '预算其他',
-    new Set([
-      '序号',
-      '单位代码*',
-      '单位名称*',
-      '人员序号',
-      '姓名*',
-      '证件类型',
-      '证件号码',
-      '学历',
-      '进入本单位时间',
-      '工资卡开户银行',
-      '工资卡卡号',
-      '备注'
-    ])
-  ],
+const retainedImportFieldNames = new Map<string, Set<string>>([
   [
     '工资年报',
     new Set([
@@ -293,7 +235,7 @@ export async function previewExcelFile(
   sanitizedRows = dedupeMappedRowsByUniqueKey(sanitizedRows, uniqueColumnName, partitionColumnNames)
   applyHrDetailDerivedFields(worksheet, columns, sanitizedRows)
   await applyTownshipUnitFullNames(database, worksheet, columns, sanitizedRows)
-  sanitizeBudgetDraftRows(worksheet, columns, sanitizedRows)
+  sanitizeRetainedImportRows(worksheet, columns, sanitizedRows)
   await applyPersonnelStatusToRows(database, worksheet, sanitizedRows)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   applyIntegratedComputedFieldsToRows(worksheet, sanitizedRows, monthlyPayrollSettings.taxField)
@@ -599,7 +541,7 @@ async function insertRowsAsBatch(
   sanitizedRows = dedupeMappedRowsByUniqueKey(sanitizedRows, uniqueColumnName, partitionColumnNames)
   applyHrDetailDerivedFields(worksheet, columns, sanitizedRows)
   await applyTownshipUnitFullNames(database, worksheet, columns, sanitizedRows)
-  const budgetDraftCleanup = sanitizeBudgetDraftRows(worksheet, columns, sanitizedRows)
+  const retainedImportCleanup = sanitizeRetainedImportRows(worksheet, columns, sanitizedRows)
   const budgetAlignmentMessages = await buildBudgetAlignmentMessages(database, worksheet, sanitizedRows)
   await applyPersonnelStatusToRows(database, worksheet, sanitizedRows)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
@@ -740,7 +682,7 @@ async function insertRowsAsBatch(
     throw error
   }
 
-  if (budgetDraftCleanup) {
+  if (isBudgetWorksheetName(worksheet.name)) {
     await backfillHrBankFieldsFromBudget(database)
   }
 
@@ -749,7 +691,7 @@ async function insertRowsAsBatch(
     insertedRows + updatedRows,
     townshipAdjustment,
     rankResumeAdjustment,
-    budgetDraftCleanup,
+    retainedImportCleanup,
     [
       ...budgetAlignmentMessages,
       ...buildIntegratedComputedMessages(integratedComputedSummary)
@@ -1048,29 +990,32 @@ async function applyPersonnelStatusToRows(
   }
 }
 
-type BudgetDraftCleanup = {
+type RetainedImportCleanup = {
   retainedFieldCount: number
   clearedFieldCount: number
+  label?: string
 }
 
-const budgetDraftForcedValues = new Map<string, Array<{ fieldName: string; value: WorksheetRecordValue }>>([
-  [
-    '预算其他',
-    [
-      { fieldName: '是否参加养老保险*', value: '否' },
-      { fieldName: '国家规定工资津贴', value: 0 },
-      { fieldName: '其他收入', value: 0 },
-      { fieldName: '实际执行工资', value: 0 }
-    ]
-  ]
-])
-
-function sanitizeBudgetDraftRows(
+function sanitizeRetainedImportRows(
   worksheet: ReturnType<typeof readWorksheetMetadata>[number],
   columns: Array<{ field: WorksheetMeta['fields'][number]; columnName: string }>,
   rows: Array<Record<string, WorksheetRecordValue>>
-): BudgetDraftCleanup | undefined {
-  const retainedFields = budgetDraftRetainedFieldNames.get(worksheet.name)
+): RetainedImportCleanup | undefined {
+  if (isBudgetWorksheetName(worksheet.name)) {
+    const financialColumns = columns.filter((column) =>
+      isBudgetFinancialImportField(worksheet.name, column.field)
+    )
+    for (const row of rows) {
+      for (const column of financialColumns) row[column.columnName] = null
+    }
+    return {
+      retainedFieldCount: columns.length - financialColumns.length,
+      clearedFieldCount: financialColumns.length,
+      label: '保留全部非金额字段'
+    }
+  }
+
+  const retainedFields = retainedImportFieldNames.get(worksheet.name)
   if (!retainedFields) return undefined
 
   const retainedColumns = new Set(
@@ -1082,21 +1027,6 @@ function sanitizeBudgetDraftRows(
   for (const row of rows) {
     for (const columnName of Object.keys(row)) {
       if (!retainedColumns.has(columnName)) delete row[columnName]
-    }
-  }
-
-  const forced = budgetDraftForcedValues.get(worksheet.name)
-  if (forced) {
-    const forcedColumns = forced
-      .map((entry) => {
-        const column = columns.find((column) => column.field.name === entry.fieldName)
-        return column ? { columnName: column.columnName, value: entry.value } : undefined
-      })
-      .filter((entry): entry is { columnName: string; value: WorksheetRecordValue } => Boolean(entry))
-    for (const row of rows) {
-      for (const entry of forcedColumns) {
-        row[entry.columnName] = entry.value
-      }
     }
   }
 
@@ -1112,7 +1042,7 @@ async function backfillHrBankFieldsFromImportedBudgetRows(
   columns: Array<{ field: WorksheetMeta['fields'][number]; columnName: string }>,
   rows: Array<Record<string, WorksheetRecordValue>>
 ): Promise<void> {
-  if (!budgetDraftRetainedFieldNames.has(worksheet.name) || rows.length === 0) return
+  if (!isBudgetWorksheetName(worksheet.name) || rows.length === 0) return
 
   const idColumn = findIdentityColumnFromColumns(columns)
   const bankNameColumn = columns.find((column) =>
@@ -1180,7 +1110,7 @@ async function buildBudgetAlignmentMessages(
   worksheet: ReturnType<typeof readWorksheetMetadata>[number],
   rows: Array<Record<string, WorksheetRecordValue>>
 ): Promise<string[]> {
-  if (!budgetDraftRetainedFieldNames.has(worksheet.name)) return []
+  if (!isBudgetWorksheetName(worksheet.name)) return []
 
   const worksheets = readWorksheetMetadata()
   const columns = getWorksheetLocalColumns(worksheet)
@@ -1292,16 +1222,16 @@ function buildImportMessage(
   importedRows: number,
   townshipAdjustment?: { adjustedRows: number; refreshedRows: number },
   rankResumeAdjustment?: RankResumeImportAdjustment,
-  budgetDraftCleanup?: BudgetDraftCleanup,
+  retainedImportCleanup?: RetainedImportCleanup,
   budgetAlignmentMessages: string[] = []
 ): string {
   const base = `\u5bfc\u5165 ${importedRows} \u884c\u5230 ${worksheetName}`
   const parts = [base]
 
-  if (budgetDraftCleanup) {
-    const label = worksheetName === '工资年报' ? '仅保留指定字段' : '作为预算底稿导入：保留'
+  if (retainedImportCleanup) {
+    const label = retainedImportCleanup.label ?? '仅保留指定字段'
     parts.push(
-      `${label} ${budgetDraftCleanup.retainedFieldCount} 个字段，清空 ${budgetDraftCleanup.clearedFieldCount} 个字段`
+      `${label} ${retainedImportCleanup.retainedFieldCount} 个字段，清空 ${retainedImportCleanup.clearedFieldCount} 个字段`
     )
   }
 

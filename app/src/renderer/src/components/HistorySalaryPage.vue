@@ -18,6 +18,7 @@ const defaultVisibleFields = ['岗位工资', '薪级工资', '岗位津贴', '�
 const loading = ref(false)
 const syncing = ref(false)
 const resyncing = ref(false)
+const clearing = ref(false)
 const periods = ref<HistorySalaryPeriodSummary[]>([])
 const selectedPeriodKey = ref(currentPeriodKey())
 const selectedCategory = ref('')
@@ -255,6 +256,39 @@ async function resyncCurrentPeriod(): Promise<void> {
   }
 }
 
+async function clearAllHistorySalary(): Promise<void> {
+  const periodCount = periods.value.length
+  const rowCount = periods.value.reduce((sum, period) => sum + period.rowCount, 0)
+  try {
+    await ElMessageBox.confirm(
+      `将清空全部历史工资数据（${periodCount} 个月、${rowCount} 条明细）。清空结果会通过统一同步传到另一端；以后可重新从一体化同步。`,
+      '清空历史工资',
+      {
+        type: 'warning',
+        confirmButtonText: '确认全部清空',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger'
+      }
+    )
+  } catch {
+    return
+  }
+  clearing.value = true
+  try {
+    const result = await window.salaryApi.clearAllHistorySalary()
+    selectedPeriodKey.value = currentPeriodKey()
+    selectedCategory.value = ''
+    keyword.value = ''
+    page.value = 1
+    await load()
+    ElMessage.success(`已清空 ${result.deletedPeriods} 个月、${result.deletedRows} 条历史工资明细`)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '清空历史工资失败')
+  } finally {
+    clearing.value = false
+  }
+}
+
 function showRecord(record: HistorySalaryRecord): void {
   selectedRecord.value = record
   detailVisible.value = true
@@ -271,6 +305,9 @@ onMounted(load)
         <p>完整保存一体化接口原始明细；默认查看当前月份，清空年月可查看全部月份。</p>
       </div>
       <div class="header-actions">
+        <el-button type="danger" plain :loading="clearing" :disabled="!periods.length" @click="clearAllHistorySalary">
+          清空历史工资
+        </el-button>
         <el-button :icon="Refresh" :loading="resyncing" :disabled="!selectedPeriod" @click="resyncCurrentPeriod">
           重新同步当前月份
         </el-button>

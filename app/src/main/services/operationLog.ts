@@ -47,6 +47,7 @@ export async function logRecordSnapshots(
     tableName: string
     worksheetName?: string
     action:
+      | 'insert'
       | 'delete'
       | 'clear'
       | 'wipe'
@@ -161,8 +162,8 @@ export async function listUndoableOperationBatches(limit = 100): Promise<Operati
        FROM operation_batches b
        JOIN record_change_logs l ON l.batch_id = b.id
       WHERE b.kind = ?
-        AND l.action = 'update'
-        AND l.before_values IS NOT NULL
+        AND l.action IN ('update', 'insert')
+        AND (l.before_values IS NOT NULL OR l.after_values IS NOT NULL)
         AND NOT EXISTS (
           SELECT 1
             FROM operation_batches undone
@@ -218,8 +219,8 @@ export async function undoOperationBatch(batchId: number): Promise<OperationHist
             created_at
        FROM record_change_logs
       WHERE batch_id = ?
-        AND action = 'update'
-        AND before_values IS NOT NULL
+        AND action IN ('update', 'insert')
+        AND (before_values IS NOT NULL OR after_values IS NOT NULL)
       ORDER BY id DESC`,
     [batchId]
   )
@@ -246,6 +247,36 @@ export async function undoOperationBatch(batchId: number): Promise<OperationHist
       const beforeValues = parseObject(record.before_values)
       const afterValues = parseObject(record.after_values)
       const recordId = Number(beforeValues.id ?? record.record_id ?? 0)
+      if (record.action === 'insert') {
+        const insertedRecordId = Number(afterValues.id ?? beforeValues.id ?? record.record_id ?? 0)
+        if (!insertedRecordId) {
+          result.skippedRows += 1
+          continue
+        }
+        const currentRows = await all<Record<string, unknown>>(
+          database,
+          `SELECT * FROM ${quoteIdentifier(record.table_name)} WHERE "id" = ? LIMIT 1`,
+          [insertedRecordId]
+        )
+        if (!currentRows[0]) {
+          result.skippedRows += 1
+          continue
+        }
+        await logRecordSnapshots(database, {
+          batchId: undoBatchId,
+          tableName: record.table_name,
+          worksheetName: record.worksheet_name ?? undefined,
+          action: 'delete',
+          rows: currentRows
+        })
+        await run(
+          database,
+          `DELETE FROM ${quoteIdentifier(record.table_name)} WHERE "id" = ?`,
+          [insertedRecordId]
+        )
+        result.restoredRows += 1
+        continue
+      }
       if (!recordId) {
         result.skippedRows += 1
         continue

@@ -7,6 +7,7 @@ import type { SalaryExportSaltype } from '../../shared/types'
 import type {
   HistorySalaryFieldColumn,
   HistorySalaryFieldConfig,
+  HistorySalaryClearResult,
   HistorySalaryPeriod,
   HistorySalaryPeriodSummary,
   HistorySalaryRecord,
@@ -209,6 +210,32 @@ export async function resyncHistorySalaryPeriod(period: HistorySalaryPeriod): Pr
     throw new Error(`${formatPeriod(period)} 不在一体化可同步的审核工资月份中，请先在一体化历史查询页确认`)
   }
   return syncHistorySalaryPeriods(context, [availablePeriod])
+}
+
+export async function clearAllHistorySalary(): Promise<HistorySalaryClearResult> {
+  const database = await getDatabase()
+  await ensureHistorySalaryTables()
+  const periodCount = await all<{ total: number }>(
+    database,
+    'SELECT COUNT(*) AS total FROM history_salary_periods'
+  )
+  const recordCount = await all<{ total: number }>(
+    database,
+    'SELECT COUNT(*) AS total FROM history_salary_records'
+  )
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await run(database, 'DELETE FROM history_salary_records')
+    await run(database, 'DELETE FROM history_salary_periods')
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK')
+    throw error
+  }
+  return {
+    deletedPeriods: Number(periodCount[0]?.total ?? 0),
+    deletedRows: Number(recordCount[0]?.total ?? 0)
+  }
 }
 
 async function loadHistorySalarySyncContext(): Promise<HistorySalarySyncContext> {

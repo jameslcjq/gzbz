@@ -122,6 +122,7 @@ import type {
   ActiveRetirementTransferResult
 } from '../shared/types'
 import type {
+  HistorySalaryClearResult,
   HistorySalaryPeriod,
   HistorySalaryPeriodSummary,
   HistorySalaryRecord,
@@ -232,6 +233,8 @@ const salaryApi = {
     ipcRenderer.invoke('history-salary:sync-missing'),
   resyncHistorySalaryPeriod: (period: HistorySalaryPeriod): Promise<HistorySalarySyncResult> =>
     ipcRenderer.invoke('history-salary:resync-period', period),
+  clearAllHistorySalary: (): Promise<HistorySalaryClearResult> =>
+    ipcRenderer.invoke('history-salary:clear-all'),
   getUnifiedSyncStatus: (): Promise<UnifiedSyncStatus> =>
     ipcRenderer.invoke('sync:get-status'),
   createUnifiedSyncInitialPackage: (): Promise<SyncInitialActionResult> =>

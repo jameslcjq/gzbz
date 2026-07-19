@@ -14,14 +14,30 @@ const emit = defineEmits<{ (event: 'completed'): void }>()
 const availablePeriods = ref<string[]>([])
 const selectedPeriod = ref(formatHistoryBudgetPeriod(defaultHistoryBudgetPeriod()))
 const recalculateHousingSubsidy = ref(false)
+const fiscalEffectivePeriod = ref('')
 const running = ref(false)
 const result = ref<HistoryBudgetUpdateResult | null>(null)
-
-const availableText = computed(() =>
-  availablePeriods.value.length
-    ? `历史工资信息表中可用月份：${availablePeriods.value.join('、')}`
-    : '历史工资信息表中暂无可用月份，请先到“工资报账 → 历史工资信息表”同步。'
+const amountDetails = computed(() => result.value?.details.filter((row) => row.status === 'changed') ?? [])
+const additionDetails = computed(() => result.value?.details.filter((row) => row.status === 'history-only') ?? [])
+const deletionDetails = computed(() => result.value?.details.filter((row) => row.status === 'budget-only') ?? [])
+const reviewDetails = computed(() =>
+  result.value?.details.filter((row) => row.status === 'worksheet-mismatch' || row.matchMode === 'name') ?? []
 )
+
+function fieldSummary(row: HistoryBudgetUpdateResult['details'][number]): string {
+  if (!row.fields.length) return row.reason ?? ''
+  return row.fields
+    .map((field) => `${field.label}：${field.budgetValue} → ${field.historyValue}`)
+    .join('；')
+}
+
+const availablePeriodSet = computed(() => new Set(availablePeriods.value))
+
+function disableUnavailableMonth(date: Date): boolean {
+  return !availablePeriodSet.value.has(
+    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+  )
+}
 
 watch(visible, async (open) => {
   if (!open) return
@@ -31,8 +47,12 @@ watch(visible, async (open) => {
   } catch {
     availablePeriods.value = []
   }
-  selectedPeriod.value = formatHistoryBudgetPeriod(defaultHistoryBudgetPeriod())
+  const defaultPeriod = formatHistoryBudgetPeriod(defaultHistoryBudgetPeriod())
+  selectedPeriod.value = availablePeriodSet.value.has(defaultPeriod)
+    ? defaultPeriod
+    : availablePeriods.value[0] ?? ''
   recalculateHousingSubsidy.value = false
+  fiscalEffectivePeriod.value = ''
 })
 
 async function runUpdate(): Promise<void> {
@@ -41,12 +61,24 @@ async function runUpdate(): Promise<void> {
     ElMessage.warning('请选择有效的基准工资期间')
     return
   }
+  if (!availablePeriodSet.value.has(selectedPeriod.value)) {
+    ElMessage.warning('只能选择历史工资信息表中已有数据的月份')
+    return
+  }
+  const parsedFiscalEffectivePeriod = fiscalEffectivePeriod.value
+    ? parseHistoryBudgetPeriod(fiscalEffectivePeriod.value)
+    : undefined
+  if (fiscalEffectivePeriod.value && !parsedFiscalEffectivePeriod) {
+    ElMessage.warning('请选择有效的财政生效年月')
+    return
+  }
   running.value = true
   try {
     const workflowResult = await window.salaryApi.runWorkflow('budget.update', {
       budgetUpdate: {
         period,
-        recalculateHousingSubsidy: recalculateHousingSubsidy.value
+        recalculateHousingSubsidy: recalculateHousingSubsidy.value,
+        fiscalEffectivePeriod: parsedFiscalEffectivePeriod
       }
     })
     result.value = workflowResult.budgetUpdate ?? null
@@ -67,7 +99,7 @@ async function openReturnWorkbook(): Promise<void> {
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="更新预算" width="640px" destroy-on-close>
+  <el-dialog v-model="visible" title="更新预算" width="960px" destroy-on-close>
     <template v-if="!result">
       <el-form label-width="104px">
         <el-form-item label="基准工资期间">
@@ -77,13 +109,24 @@ async function openReturnWorkbook(): Promise<void> {
             value-format="YYYY-MM"
             format="YYYY年MM月"
             :clearable="false"
+            :disabled="!availablePeriods.length"
+            :disabled-date="disableUnavailableMonth"
           />
         </el-form-item>
         <el-form-item label="房补处理">
           <el-checkbox v-model="recalculateHousingSubsidy">重新计算房补</el-checkbox>
         </el-form-item>
+        <el-form-item label="财政生效年月">
+          <el-date-picker
+            v-model="fiscalEffectivePeriod"
+            type="month"
+            value-format="YYYY-MM"
+            format="YYYY年MM月"
+            clearable
+            placeholder="不填写则保持原值"
+          />
+        </el-form-item>
       </el-form>
-      <el-alert type="info" :closable="false" show-icon :title="availableText" class="hint" />
       <el-alert
         type="info"
         :closable="false"
@@ -108,8 +151,20 @@ async function openReturnWorkbook(): Promise<void> {
         <el-descriptions-item label="历史工资">{{ result.historyRows }} 人</el-descriptions-item>
         <el-descriptions-item label="匹配">{{ result.matchedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="金额差异">{{ result.changedRows }} 人</el-descriptions-item>
-        <el-descriptions-item label="已更新">{{ result.updatedRows }} 人</el-descriptions-item>
-        <el-descriptions-item label="更新字段">{{ result.updatedFields }} 个</el-descriptions-item>
+        <el-descriptions-item label="金额已更新">{{ result.updatedRows }} 人</el-descriptions-item>
+        <el-descriptions-item label="金额更新字段">{{ result.updatedFields }} 个</el-descriptions-item>
+        <el-descriptions-item label="新增待补全">{{ result.insertedRows }} 人</el-descriptions-item>
+        <el-descriptions-item label="标记信息删除">{{ result.deletionMarkedRows }} 人</el-descriptions-item>
+        <el-descriptions-item label="补全单位信息">
+          {{ result.unitFilledRows }} 人 / {{ result.unitFilledFields }} 个字段
+        </el-descriptions-item>
+        <el-descriptions-item label="财政生效年月">
+          <template v-if="result.fiscalEffectivePeriod">
+            {{ result.fiscalEffectivePeriod.year }}年{{ result.fiscalEffectivePeriod.month }}月，更新{{ result.fiscalEffectiveRows }}人
+          </template>
+          <template v-else>保持原值</template>
+        </el-descriptions-item>
+        <el-descriptions-item label="待人工核对">{{ result.reviewRows }} 人</el-descriptions-item>
       </el-descriptions>
       <div class="source-files">数据源：{{ result.sourceNames.join('、') }}</div>
       <el-alert
@@ -117,7 +172,7 @@ async function openReturnWorkbook(): Promise<void> {
         type="warning"
         :closable="false"
         show-icon
-        :title="`以下人员按姓名兜底匹配并已更新（核对情况已标注，请复核）：${result.nameMatched.map((item) => `${item.budgetWorksheet} ${item.name}`).join('、')}`"
+        :title="`以下人员因身份证未匹配而按唯一姓名兜底匹配，请核对身份证信息：${result.nameMatched.map((item) => `${item.budgetWorksheet} ${item.name}`).join('、')}`"
         class="hint"
       />
       <el-alert
@@ -129,6 +184,51 @@ async function openReturnWorkbook(): Promise<void> {
         :title="warning"
         class="hint"
       />
+      <el-tabs class="details-tabs">
+        <el-tab-pane :label="`金额差异（${amountDetails.length}）`">
+          <el-table :data="amountDetails" max-height="280" border empty-text="没有金额差异">
+            <el-table-column prop="budgetWorksheet" label="预算表" width="100" />
+            <el-table-column prop="name" label="姓名" width="90" />
+            <el-table-column prop="idCard" label="身份证号" width="175" />
+            <el-table-column label="差异字段" min-width="300">
+              <template #default="{ row }">{{ fieldSummary(row) }}</template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+        <el-tab-pane :label="`新增待补全（${additionDetails.length}）`">
+          <el-table :data="additionDetails" max-height="280" border empty-text="没有新增人员">
+            <el-table-column prop="budgetWorksheet" label="新增到" width="100" />
+            <el-table-column prop="name" label="姓名" width="90" />
+            <el-table-column prop="idCard" label="身份证号" width="175" />
+            <el-table-column prop="salaryCategory" label="历史工资类别" width="120" />
+            <el-table-column label="处理结果" min-width="220">
+              <template #default>已新增基础信息，请补全人员资料</template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+        <el-tab-pane :label="`信息删除（${deletionDetails.length}）`">
+          <el-table :data="deletionDetails" max-height="280" border empty-text="没有待删除人员">
+            <el-table-column prop="budgetWorksheet" label="预算表" width="100" />
+            <el-table-column prop="name" label="姓名" width="90" />
+            <el-table-column prop="idCard" label="身份证号" width="175" />
+            <el-table-column label="处理结果" min-width="220">
+              <template #default>变动类型已设为“信息删除”，请核对</template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+        <el-tab-pane :label="`待核对（${reviewDetails.length}）`">
+          <el-table :data="reviewDetails" max-height="280" border empty-text="没有待核对人员">
+            <el-table-column prop="budgetWorksheet" label="历史目标表" width="110" />
+            <el-table-column prop="name" label="姓名" width="90" />
+            <el-table-column prop="idCard" label="身份证号" width="175" />
+            <el-table-column label="原因" min-width="300">
+              <template #default="{ row }">
+                {{ row.reason || '身份证未匹配，按唯一姓名匹配，请核对身份证信息' }}
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
       <el-alert
         v-if="result.returnWorkbookError"
         type="error"
@@ -151,7 +251,9 @@ async function openReturnWorkbook(): Promise<void> {
 
     <template #footer>
       <el-button @click="visible = false">{{ result ? '关闭' : '取消' }}</el-button>
-      <el-button v-if="!result" type="primary" :loading="running" @click="runUpdate">开始更新</el-button>
+      <el-button v-if="!result" type="primary" :loading="running" :disabled="!availablePeriods.length" @click="runUpdate">
+        开始更新
+      </el-button>
       <el-button v-else @click="result = null">再次更新</el-button>
     </template>
   </el-dialog>
@@ -160,4 +262,5 @@ async function openReturnWorkbook(): Promise<void> {
 <style scoped>
 .hint { margin-top: 10px; }
 .source-files { margin-top: 10px; color: var(--el-text-color-secondary); }
+.details-tabs { margin-top: 14px; }
 </style>

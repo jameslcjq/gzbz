@@ -1,6 +1,7 @@
 import type { IpcMain } from 'electron'
 import { listHistoryBudgetPeriods } from '../../services/historyBudgetComparison'
 import {
+  clearAllHistorySalary,
   listHistorySalaryPeriods,
   listHistorySalaryRecords,
   queryHistorySalaryRecords,
@@ -18,4 +19,5 @@ export function registerHistoryBudgetCompareIpc(ipcMain: Pick<IpcMain, 'handle'>
   ipcMain.handle('history-salary:query-records', (_event, query: HistorySalaryRecordQuery) => queryHistorySalaryRecords(query))
   ipcMain.handle('history-salary:sync-missing', () => syncMissingHistorySalary())
   ipcMain.handle('history-salary:resync-period', (_event, period: HistorySalaryPeriod) => resyncHistorySalaryPeriod(period))
+  ipcMain.handle('history-salary:clear-all', () => clearAllHistorySalary())
 }

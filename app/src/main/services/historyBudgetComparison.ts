@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import * as XLSX from 'xlsx'
-import { all, getDatabase, run } from '../db/connection'
+import { all, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } from '../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
-import { budgetExportFolder, outputRoot } from '../config/paths'
+import { budgetExportFolder, importSucceededFolder, outputRoot } from '../config/paths'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { listHistorySalaryPeriods, listHistorySalaryRecords } from './historySalary'
+import { readUnitSettings } from './unitSettings'
 import type {
   HistoryBudgetCompareApplyInput,
   HistoryBudgetCompareApplyResult,
@@ -21,7 +22,9 @@ import type {
 import {
   calculateRetiredHousingSubsidyAmount,
   defaultHistoryBudgetPeriod,
-  formatHistoryBudgetPeriod
+  formatFiscalEffectivePeriod,
+  formatHistoryBudgetPeriod,
+  resolveHistoryBudgetWorksheet
 } from '../../shared/historyBudgetComparison'
 import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 
@@ -77,12 +80,6 @@ function amount(value: unknown): number {
 
 function sameAmount(left: number, right: number): boolean {
   return Math.abs(left - right) < 0.005
-}
-
-function targetWorksheetForSalaryCategory(category: string): BudgetWorksheetName {
-  if (/其他|遗属|遗补/.test(category)) return '预算其他'
-  if (/退休|离休/.test(category)) return '预算退休'
-  return '预算在职'
 }
 
 async function readPensionDetailRows(period: { year: number; month: number }): Promise<HistoryRow[]> {
@@ -255,6 +252,9 @@ async function validateLocalHistorySalary(period: HistoryBudgetPeriod): Promise<
       `历史工资信息表中没有 ${period.year}年${period.month}月 数据。请先进入“工资报账 → 历史工资信息表”同步缺少月份。`
     )
   }
+  const unitSettings = await readUnitSettings()
+  const fallbackUnitCode = text(unitSettings.unitImportCode)
+  const fallbackUnitName = text(unitSettings.unitFullName)
   const warnings: string[] = []
   let pensionRows: HistoryRow[] = []
   try {
@@ -275,17 +275,21 @@ async function validateLocalHistorySalary(period: HistoryBudgetPeriod): Promise<
     return {
       idCard: normalizeIdCard(record.idCard),
       name: record.name,
-      unitCode: record.unitCode,
-      unitName: record.unitName,
+      unitCode: text(record.unitCode) || fallbackUnitCode,
+      unitName: text(record.unitName) || fallbackUnitName,
       salaryCategory: record.salaryCategory,
       period,
       values,
-      targetWorksheet: targetWorksheetForSalaryCategory(record.salaryCategory),
+      targetWorksheet: resolveHistoryBudgetWorksheet(record.salaryCategory, values),
       sourceKinds: ['integrated-history']
     }
   })
   if (pensionRows.length) historyRows.push(...mergeHistoryRows(pensionRows))
-  const rows = mergeHistoryRows(historyRows)
+  const rows = mergeHistoryRows(historyRows).map((row) => ({
+    ...row,
+    unitCode: text(row.unitCode) || fallbackUnitCode,
+    unitName: text(row.unitName) || fallbackUnitName
+  }))
   const units = new Set(rows.map((row) => `${row.unitCode}|${row.unitName}`).filter((value) => value !== '|'))
   if (units.size > 1) throw new Error(`历史工资信息表单位不一致：${Array.from(units).join('、')}`)
   return { rows, warnings }
@@ -304,13 +308,16 @@ export async function listHistoryBudgetPeriods(): Promise<string[]> {
  */
 export async function runBudgetUpdate(
   period: HistoryBudgetPeriod,
-  recalculateHousingSubsidy = false
+  recalculateHousingSubsidy = false,
+  fiscalEffectivePeriod?: HistoryBudgetPeriod
 ): Promise<HistoryBudgetUpdateResult> {
   const preview = await previewHistoryBudgetComparison({ period, recalculateHousingSubsidy })
   const changedRows = preview.rows.filter((row) => row.status === 'changed' && row.budgetRecordId)
-  const nameMatched = changedRows
+  const nameMatched = preview.rows
     .filter((row) => row.matchMode === 'name')
     .map((row) => ({ budgetWorksheet: row.budgetWorksheet, name: row.name, idCard: row.idCard }))
+  const historyOnlyRows = preview.rows.filter((row) => row.status === 'history-only')
+  const budgetOnlyRows = preview.rows.filter((row) => row.status === 'budget-only' && row.budgetRecordId)
 
   const base: HistoryBudgetUpdateResult = {
     period,
@@ -323,16 +330,27 @@ export async function runBudgetUpdate(
     changedRows: changedRows.length,
     updatedRows: 0,
     updatedFields: 0,
+    insertedRows: 0,
+    deletionMarkedRows: 0,
+    unitFilledRows: 0,
+    unitFilledFields: 0,
+    fiscalEffectivePeriod,
+    fiscalEffectiveRows: 0,
+    fiscalEffectiveFields: 0,
+    reviewRows: preview.rows.filter((row) => row.status === 'worksheet-mismatch' || row.matchMode === 'name').length,
     historyOnlyRows: preview.historyOnlyRows,
     budgetOnlyRows: preview.budgetOnlyRows,
     nameMatched,
+    details: preview.rows.filter((row) => row.status !== 'matched' || row.matchMode === 'name'),
     warnings: preview.warnings
   }
-  if (!changedRows.length) return base
-
   const applied = await applyHistoryBudgetComparison({
     period,
     recalculateHousingSubsidy,
+    insertHistoryOnly: true,
+    markBudgetOnlyDeleted: true,
+    fillMissingUnitInfo: true,
+    fiscalEffectivePeriod,
     selections: changedRows.map((row) => ({
       budgetWorksheet: row.budgetWorksheet,
       budgetRecordId: row.budgetRecordId as number,
@@ -341,6 +359,23 @@ export async function runBudgetUpdate(
   })
   base.updatedRows = applied.updatedRows
   base.updatedFields = applied.updatedFields
+  base.insertedRows = applied.insertedRows
+  base.deletionMarkedRows = applied.deletionMarkedRows
+  base.unitFilledRows = applied.unitFilledRows
+  base.unitFilledFields = applied.unitFilledFields
+  base.fiscalEffectiveRows = applied.fiscalEffectiveRows
+  base.fiscalEffectiveFields = applied.fiscalEffectiveFields
+  if (applied.unitFilledRows) {
+    base.warnings.push(
+      `已使用系统设置补全 ${applied.unitFilledRows} 人的单位代码或单位名称，共 ${applied.unitFilledFields} 个字段`
+    )
+  }
+  if (fiscalEffectivePeriod) {
+    base.warnings.push(
+      `财政生效年月已按 ${fiscalEffectivePeriod.year}${String(fiscalEffectivePeriod.month).padStart(2, '0')} 写入三张预算表，本次实际更新 ${applied.fiscalEffectiveRows} 人`
+    )
+  }
+  if (!applied.changes.length) return base
   try {
     base.returnWorkbook = await generateHistoryBudgetReturnWorkbook(applied.changes, period)
   } catch (error) {
@@ -353,10 +388,14 @@ export async function runBudgetUpdate(
 export async function runBudgetUpdateWorkflow(payload?: WorkflowRunPayload): Promise<RuleResult> {
   const period = payload?.budgetUpdate?.period ?? defaultHistoryBudgetPeriod()
   const recalculateHousingSubsidy = payload?.budgetUpdate?.recalculateHousingSubsidy === true
-  const result = await runBudgetUpdate(period, recalculateHousingSubsidy)
+  const fiscalEffectivePeriod = payload?.budgetUpdate?.fiscalEffectivePeriod
+  const result = await runBudgetUpdate(period, recalculateHousingSubsidy, fiscalEffectivePeriod)
   const messages = [
     `基准期间 ${formatHistoryBudgetPeriod(result.period)}：历史工资 ${result.historyRows} 人，匹配 ${result.matchedRows} 人，` +
-      `差异 ${result.changedRows} 人，已更新 ${result.updatedRows} 人 ${result.updatedFields} 个字段；` +
+      `金额差异 ${result.changedRows} 人，金额已更新 ${result.updatedRows} 人 ${result.updatedFields} 个字段，` +
+      `新增待补全 ${result.insertedRows} 人，标记信息删除 ${result.deletionMarkedRows} 人；` +
+      `补全单位信息 ${result.unitFilledRows} 人 ${result.unitFilledFields} 个字段；` +
+      `财政生效年月更新 ${result.fiscalEffectiveRows} 人；` +
       `房补处理：${result.recalculateHousingSubsidy ? '重新计算退休房补' : '保留预算现有房补'}。`
   ]
   if (result.nameMatched.length) {
@@ -369,7 +408,12 @@ export async function runBudgetUpdateWorkflow(payload?: WorkflowRunPayload): Pro
   if (result.returnWorkbookError) warnings.push(`回传表未生成：${result.returnWorkbookError}`)
   return {
     ok: true,
-    affectedRows: result.updatedRows,
+    affectedRows:
+      result.updatedRows +
+      result.insertedRows +
+      result.deletionMarkedRows +
+      result.unitFilledRows +
+      result.fiscalEffectiveRows,
     messages,
     warnings,
     budgetUpdate: result
@@ -387,6 +431,10 @@ export async function previewHistoryBudgetComparison(input: HistoryBudgetCompare
   const warnings: string[] = [...validated.warnings]
   const rows: HistoryBudgetCompareRow[] = []
   const matchedBudgetKeys = new Set<string>()
+  const reviewedBudgetKeys = new Set<string>()
+  const allBudgetRows = Array.from(budgetRowsByWorksheet.entries()).flatMap(([budgetWorksheet, records]) =>
+    records.map((record) => ({ budgetWorksheet, record }))
+  )
   if (recalculateHousingSubsidy) {
     const missingPensionStandard = historyRows.filter(
       (row) =>
@@ -410,6 +458,36 @@ export async function previewHistoryBudgetComparison(input: HistoryBudgetCompare
     const budgetRow = idMatches.length === 1 ? idMatches[0] : nameMatches.length === 1 ? nameMatches[0] : undefined
     const matchMode = idMatches.length === 1 ? 'id-card' : nameMatches.length === 1 ? 'name' : undefined
     if (!budgetRow) {
+      const crossIdMatches = allBudgetRows.filter(
+        (candidate) =>
+          candidate.budgetWorksheet !== budgetWorksheet &&
+          normalizeIdCard(candidate.record[idColumnFor(candidate.budgetWorksheet)]) === history.idCard
+      )
+      const crossNameMatches = allBudgetRows.filter(
+        (candidate) =>
+          candidate.budgetWorksheet !== budgetWorksheet &&
+          normalizeName(budgetName(candidate.record)) === normalizeName(history.name)
+      )
+      const related = crossIdMatches.length === 1
+        ? crossIdMatches[0]
+        : crossNameMatches.length === 1
+          ? crossNameMatches[0]
+          : undefined
+      if (related) {
+        reviewedBudgetKeys.add(`${related.budgetWorksheet}:${Number(related.record.id)}`)
+        rows.push({
+          key: `${budgetWorksheet}:${history.idCard}`,
+          budgetWorksheet,
+          name: history.name,
+          idCard: history.idCard,
+          salaryCategory: history.salaryCategory,
+          status: 'worksheet-mismatch',
+          reason: `历史工资应归入${budgetWorksheet}，现有记录位于${related.budgetWorksheet}，本次不自动跨表移动`,
+          relatedBudgetWorksheet: related.budgetWorksheet,
+          fields: []
+        })
+        continue
+      }
       rows.push({
         key: `${budgetWorksheet}:${history.idCard}`,
         budgetWorksheet,
@@ -450,7 +528,8 @@ export async function previewHistoryBudgetComparison(input: HistoryBudgetCompare
     for (const row of budgetRowsByWorksheet.get(worksheetName) ?? []) {
       const recordId = Number(row.id)
       const idCard = normalizeIdCard(row[idColumn])
-      if (!idCard || matchedBudgetKeys.has(`${worksheetName}:${recordId}`)) continue
+      const recordKey = `${worksheetName}:${recordId}`
+      if (!idCard || matchedBudgetKeys.has(recordKey) || reviewedBudgetKeys.has(recordKey)) continue
       rows.push({
         key: `${worksheetName}:${recordId}`,
         budgetWorksheet: worksheetName,
@@ -467,10 +546,12 @@ export async function previewHistoryBudgetComparison(input: HistoryBudgetCompare
   const changedRows = rows.filter((row) => row.status === 'changed').length
   const historyOnlyRows = rows.filter((row) => row.status === 'history-only').length
   const budgetOnlyRows = rows.filter((row) => row.status === 'budget-only').length
-  if (historyOnlyRows) warnings.push(`历史工资有 ${historyOnlyRows} 人在预算三表中未匹配到；本次不会自动新增人员`)
-  if (budgetOnlyRows) warnings.push(`预算三表有 ${budgetOnlyRows} 人在历史工资中未匹配到；本次不会自动删除人员`)
+  const worksheetMismatchRows = rows.filter((row) => row.status === 'worksheet-mismatch').length
+  if (historyOnlyRows) warnings.push(`历史工资有 ${historyOnlyRows} 人需要新增到预算其他；已新增基础信息，请补全人员信息`)
+  if (budgetOnlyRows) warnings.push(`预算三表有 ${budgetOnlyRows} 人在历史工资中未匹配到；已将变动类型标记为“信息删除”，请核对`)
+  if (worksheetMismatchRows) warnings.push(`有 ${worksheetMismatchRows} 人的历史工资归类与现有预算表不一致；本次未自动跨表移动，请核对`)
   const nameMatchedRows = rows.filter((row) => row.matchMode === 'name').length
-  if (nameMatchedRows) warnings.push(`有 ${nameMatchedRows} 人因身份证未匹配而按唯一姓名匹配，请确认人员信息后再更新`)
+  if (nameMatchedRows) warnings.push(`有 ${nameMatchedRows} 人因身份证未匹配而按唯一姓名匹配，请核对身份证信息`)
   if (!changedRows) warnings.push('已匹配人员的可回传字段没有金额差异')
 
   return {
@@ -504,9 +585,103 @@ export async function applyHistoryBudgetComparison(
   const selections = input.selections
     .map((selection) => ({ ...selection, row: candidateByRecord.get(`${selection.budgetWorksheet}:${selection.budgetRecordId}`) }))
     .filter((selection): selection is typeof selection & { row: HistoryBudgetCompareRow } => Boolean(selection.row && selection.fieldKeys.length))
-  if (!selections.length) throw new Error('请至少选择一条有差异的预算记录')
+  const additions = input.insertHistoryOnly
+    ? preview.rows.filter((row) => row.status === 'history-only' && row.budgetWorksheet === '预算其他')
+    : []
+  const deletionMarks = input.markBudgetOnlyDeleted
+    ? preview.rows.filter((row) => row.status === 'budget-only' && row.budgetRecordId)
+    : []
+  const validated = additions.length ? await validateLocalHistorySalary(input.period) : undefined
+  const historyByKey = new Map(
+    (validated?.rows ?? []).map((row) => [`${row.targetWorksheet}:${row.idCard}`, row] as const)
+  )
 
   const database = await getDatabase()
+  const unitSettings = input.fillMissingUnitInfo ? await readUnitSettings() : undefined
+  const unitFillPlans: Array<{
+    budgetWorksheet: BudgetWorksheetName
+    budgetRecordId: number
+    values: Record<string, string>
+  }> = []
+  if (unitSettings) {
+    for (const budgetWorksheet of budgetWorksheets) {
+      const worksheet = getWorksheetByName(budgetWorksheet)
+      const availableColumns = new Set(getWorksheetLocalColumns(worksheet).map((column) => column.columnName))
+      if (!availableColumns.has('单位代码*') && !availableColumns.has('单位名称*')) continue
+      const records = await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+      for (const record of records) {
+        const values: Record<string, string> = {}
+        if (availableColumns.has('单位代码*') && !text(record['单位代码*']) && text(unitSettings.unitImportCode)) {
+          values['单位代码*'] = text(unitSettings.unitImportCode)
+        }
+        if (availableColumns.has('单位名称*') && !text(record['单位名称*']) && text(unitSettings.unitFullName)) {
+          values['单位名称*'] = text(unitSettings.unitFullName)
+        }
+        if (Object.keys(values).length) {
+          unitFillPlans.push({
+            budgetWorksheet,
+            budgetRecordId: Number(record.id),
+            values
+          })
+        }
+      }
+    }
+  }
+  const fiscalEffectivePeriod = input.fiscalEffectivePeriod
+  if (
+    fiscalEffectivePeriod &&
+    (!Number.isInteger(fiscalEffectivePeriod.year) ||
+      !Number.isInteger(fiscalEffectivePeriod.month) ||
+      fiscalEffectivePeriod.month < 1 ||
+      fiscalEffectivePeriod.month > 12)
+  ) {
+    throw new Error('请选择有效的财政生效年月')
+  }
+  const fiscalEffectiveValue = fiscalEffectivePeriod
+    ? formatFiscalEffectivePeriod(fiscalEffectivePeriod)
+    : undefined
+  const fiscalEffectivePlans: Array<{
+    budgetWorksheet: BudgetWorksheetName
+    budgetRecordId: number
+    field: string
+  }> = []
+  if (fiscalEffectiveValue) {
+    for (const budgetWorksheet of budgetWorksheets) {
+      const worksheet = getWorksheetByName(budgetWorksheet)
+      const fiscalField = budgetWorksheet === '预算退休' ? '财政生效年月*' : '财政生效年月'
+      const availableColumns = new Set(getWorksheetLocalColumns(worksheet).map((column) => column.columnName))
+      if (!availableColumns.has(fiscalField)) continue
+      const records = await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+      for (const record of records) {
+        if (text(record[fiscalField]) === fiscalEffectiveValue) continue
+        fiscalEffectivePlans.push({
+          budgetWorksheet,
+          budgetRecordId: Number(record.id),
+          field: fiscalField
+        })
+      }
+    }
+  }
+  if (
+    !selections.length &&
+    !additions.length &&
+    !deletionMarks.length &&
+    !unitFillPlans.length &&
+    !fiscalEffectivePlans.length
+  ) {
+    return {
+      batchId: 0,
+      updatedRows: 0,
+      updatedFields: 0,
+      insertedRows: 0,
+      deletionMarkedRows: 0,
+      unitFilledRows: 0,
+      unitFilledFields: 0,
+      fiscalEffectiveRows: 0,
+      fiscalEffectiveFields: 0,
+      changes: []
+    }
+  }
   const batchId = await createOperationBatch(database, {
     kind: 'budget-history.compare-update',
     targetType: 'budget-worksheets',
@@ -519,11 +694,18 @@ export async function applyHistoryBudgetComparison(
       unitName: preview.unitName,
       unitCode: preview.unitCode,
       period: input.period,
-      recalculateHousingSubsidy: preview.recalculateHousingSubsidy
+      recalculateHousingSubsidy: preview.recalculateHousingSubsidy,
+      fiscalEffectivePeriod
     }
   })
   const changes: HistoryBudgetCompareApplyResult['changes'] = []
   let updatedFields = 0
+  let insertedRows = 0
+  let deletionMarkedRows = 0
+  let unitFilledRows = 0
+  let unitFilledFields = 0
+  let fiscalEffectiveRows = 0
+  let fiscalEffectiveFields = 0
 
   await run(database, 'BEGIN TRANSACTION')
   try {
@@ -571,9 +753,175 @@ export async function applyHistoryBudgetComparison(
       changes.push({
         budgetWorksheet: selection.budgetWorksheet,
         budgetRecordId: selection.budgetRecordId,
-        fieldKeys: fields.map((field) => field.key)
+        fieldKeys: fields.map((field) => field.key),
+        action: 'update'
       })
       updatedFields += fields.length
+    }
+
+    if (additions.length) {
+      const worksheet = getWorksheetByName('预算其他')
+      const availableColumns = new Set(getWorksheetLocalColumns(worksheet).map((column) => column.columnName))
+      const existingSequences = await all<{ value: number }>(
+        database,
+        `SELECT MAX(CAST(${quoteIdentifier('序号')} AS INTEGER)) AS value FROM ${tableNameOf(worksheet)}`
+      )
+      let nextSequence = Number(existingSequences[0]?.value ?? 0) + 1
+      for (const addition of additions) {
+        const history = historyByKey.get(`${addition.budgetWorksheet}:${addition.idCard}`)
+        if (!history) continue
+        const values: Record<string, unknown> = {
+          '序号': nextSequence,
+          '单位代码*': history.unitCode,
+          '单位名称*': history.unitName,
+          '变动类型*': '信息新增',
+          '姓名*': history.name,
+          '证件类型': '居民身份证',
+          '证件号码': history.idCard,
+          '人员状态': '正常',
+          '备注': `由历史工资${preview.period.year}年${preview.period.month}月自动新增，请补全人员信息并核对`
+        }
+        if (fiscalEffectiveValue) values['财政生效年月'] = fiscalEffectiveValue
+        for (const field of mappedFields('预算其他', history, false)) values[field.key] = field.historyValue
+        const writableEntries = Object.entries(values).filter(([column]) => availableColumns.has(column))
+        const now = new Date().toISOString()
+        const columns = writableEntries.map(([column]) => column)
+        const params = writableEntries.map(([, value]) => value)
+        const { lastId } = await runWithLastId(
+          database,
+          `INSERT INTO ${tableNameOf(worksheet)}
+            (${columns.map(quoteIdentifier).join(', ')}, "md_created_at", "md_updated_at")
+           VALUES (${columns.map(() => '?').join(', ')}, ?, ?)`,
+          [...params, now, now]
+        )
+        const inserted = await all<Row>(
+          database,
+          `SELECT * FROM ${tableNameOf(worksheet)} WHERE "id" = ?`,
+          [lastId]
+        )
+        await logRecordSnapshots(database, {
+          batchId,
+          tableName: '预算其他',
+          worksheetName: '预算其他',
+          action: 'insert',
+          rows: inserted,
+          afterValues: inserted[0]
+        })
+        changes.push({
+          budgetWorksheet: '预算其他',
+          budgetRecordId: lastId,
+          fieldKeys: columns,
+          action: 'insert'
+        })
+        insertedRows += 1
+        if (fiscalEffectiveValue && columns.includes('财政生效年月')) {
+          fiscalEffectiveRows += 1
+          fiscalEffectiveFields += 1
+        }
+        nextSequence += 1
+      }
+    }
+
+    for (const deletion of deletionMarks) {
+      const worksheet = getWorksheetByName(deletion.budgetWorksheet)
+      const availableColumns = new Set(getWorksheetLocalColumns(worksheet).map((column) => column.columnName))
+      if (!availableColumns.has('变动类型*')) continue
+      const before = await all<Row>(
+        database,
+        `SELECT * FROM ${tableNameOf(worksheet)} WHERE "id" = ?`,
+        [deletion.budgetRecordId]
+      )
+      if (!before[0]) continue
+      await logRecordSnapshots(database, {
+        batchId,
+        tableName: deletion.budgetWorksheet,
+        worksheetName: deletion.budgetWorksheet,
+        action: 'update',
+        rows: before,
+        afterValues: { '变动类型*': '信息删除' }
+      })
+      await run(
+        database,
+        `UPDATE ${tableNameOf(worksheet)}
+            SET ${quoteIdentifier('变动类型*')} = ?, "md_updated_at" = CURRENT_TIMESTAMP
+          WHERE "id" = ?`,
+        ['信息删除', deletion.budgetRecordId]
+      )
+      changes.push({
+        budgetWorksheet: deletion.budgetWorksheet,
+        budgetRecordId: deletion.budgetRecordId as number,
+        fieldKeys: ['变动类型*'],
+        action: 'delete-mark'
+      })
+      deletionMarkedRows += 1
+    }
+
+    for (const unitFill of unitFillPlans) {
+      const worksheet = getWorksheetByName(unitFill.budgetWorksheet)
+      const before = await all<Row>(
+        database,
+        `SELECT * FROM ${tableNameOf(worksheet)} WHERE "id" = ?`,
+        [unitFill.budgetRecordId]
+      )
+      if (!before[0]) continue
+      await logRecordSnapshots(database, {
+        batchId,
+        tableName: unitFill.budgetWorksheet,
+        worksheetName: unitFill.budgetWorksheet,
+        action: 'update',
+        rows: before,
+        afterValues: unitFill.values
+      })
+      const fields = Object.keys(unitFill.values)
+      await run(
+        database,
+        `UPDATE ${tableNameOf(worksheet)}
+            SET ${fields.map((field) => `${quoteIdentifier(field)} = ?`).join(', ')},
+                "md_updated_at" = CURRENT_TIMESTAMP
+          WHERE "id" = ?`,
+        [...fields.map((field) => unitFill.values[field]), unitFill.budgetRecordId]
+      )
+      changes.push({
+        budgetWorksheet: unitFill.budgetWorksheet,
+        budgetRecordId: unitFill.budgetRecordId,
+        fieldKeys: fields,
+        action: 'unit-fill'
+      })
+      unitFilledRows += 1
+      unitFilledFields += fields.length
+    }
+
+    for (const fiscalPlan of fiscalEffectivePlans) {
+      const worksheet = getWorksheetByName(fiscalPlan.budgetWorksheet)
+      const before = await all<Row>(
+        database,
+        `SELECT * FROM ${tableNameOf(worksheet)} WHERE "id" = ?`,
+        [fiscalPlan.budgetRecordId]
+      )
+      if (!before[0] || !fiscalEffectiveValue) continue
+      await logRecordSnapshots(database, {
+        batchId,
+        tableName: fiscalPlan.budgetWorksheet,
+        worksheetName: fiscalPlan.budgetWorksheet,
+        action: 'update',
+        rows: before,
+        afterValues: { [fiscalPlan.field]: fiscalEffectiveValue }
+      })
+      await run(
+        database,
+        `UPDATE ${tableNameOf(worksheet)}
+            SET ${quoteIdentifier(fiscalPlan.field)} = ?, "md_updated_at" = CURRENT_TIMESTAMP
+          WHERE "id" = ?`,
+        [fiscalEffectiveValue, fiscalPlan.budgetRecordId]
+      )
+      changes.push({
+        budgetWorksheet: fiscalPlan.budgetWorksheet,
+        budgetRecordId: fiscalPlan.budgetRecordId,
+        fieldKeys: [fiscalPlan.field],
+        action: 'fiscal-period'
+      })
+      fiscalEffectiveRows += 1
+      fiscalEffectiveFields += 1
     }
     await run(database, 'COMMIT')
   } catch (error) {
@@ -581,7 +929,19 @@ export async function applyHistoryBudgetComparison(
     throw error
   }
 
-  return { batchId, updatedRows: changes.length, updatedFields, changes }
+  if (changes.length) await refreshAllPersonnelStatuses(database)
+  return {
+    batchId,
+    updatedRows: changes.filter((change) => change.action === 'update').length,
+    updatedFields,
+    insertedRows,
+    deletionMarkedRows,
+    unitFilledRows,
+    unitFilledFields,
+    fiscalEffectiveRows,
+    fiscalEffectiveFields,
+    changes
+  }
 }
 
 function detectFirstDataRow(rows: unknown[][]): number {
@@ -614,12 +974,55 @@ function templateColumnIndex(headers: string[], importSource: string | undefined
   return index
 }
 
+function insertBlankWorksheetRow(sheet: XLSX.WorkSheet, rowIndex: number): void {
+  const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1:A1')
+  for (let row = range.e.r; row >= rowIndex; row -= 1) {
+    for (let column = range.s.c; column <= range.e.c; column += 1) {
+      const sourceRef = XLSX.utils.encode_cell({ r: row, c: column })
+      const targetRef = XLSX.utils.encode_cell({ r: row + 1, c: column })
+      if (sheet[sourceRef]) sheet[targetRef] = { ...sheet[sourceRef] }
+      else delete sheet[targetRef]
+    }
+  }
+  const styleSourceRow = Math.max(range.s.r, rowIndex - 1)
+  for (let column = range.s.c; column <= range.e.c; column += 1) {
+    const source = sheet[XLSX.utils.encode_cell({ r: styleSourceRow, c: column })]
+    const targetRef = XLSX.utils.encode_cell({ r: rowIndex, c: column })
+    if (source) {
+      const blank = { ...source, t: 's', v: '', w: '' } as XLSX.CellObject
+      delete blank.f
+      sheet[targetRef] = blank
+    } else {
+      delete sheet[targetRef]
+    }
+  }
+  for (const merge of sheet['!merges'] ?? []) {
+    if (merge.s.r >= rowIndex) {
+      merge.s.r += 1
+      merge.e.r += 1
+    }
+  }
+  range.e.r += 1
+  sheet['!ref'] = XLSX.utils.encode_range(range)
+}
+
 function latestBudgetTemplatePath(): string | undefined {
-  if (!existsSync(budgetExportFolder)) return undefined
-  return readdirSync(budgetExportFolder)
-    .filter((name) => /\.(xls|xlsx)$/i.test(name))
-    .map((name) => ({ name, path: join(budgetExportFolder, name), time: statSync(join(budgetExportFolder, name)).mtimeMs }))
-    .sort((left, right) => right.time - left.time)[0]?.path
+  const candidates = [budgetExportFolder, importSucceededFolder]
+    .filter((folder) => existsSync(folder))
+    .flatMap((folder) =>
+      readdirSync(folder)
+        .filter((name) => /\.(xls|xlsx)$/i.test(name))
+        .map((name) => ({ path: join(folder, name), time: statSync(join(folder, name)).mtimeMs }))
+    )
+    .sort((left, right) => right.time - left.time)
+  return candidates.find((candidate) => {
+    try {
+      const workbook = XLSX.read(readFileSync(candidate.path), { bookSheets: true, type: 'buffer' })
+      return Object.keys(budgetSourceSheetMap).every((sheetName) => workbook.SheetNames.includes(sheetName))
+    } catch {
+      return false
+    }
+  })?.path
 }
 
 export async function generateHistoryBudgetReturnWorkbook(
@@ -657,15 +1060,25 @@ export async function generateHistoryBudgetReturnWorkbook(
     )
     const idColumn = sourceColumns.get(idColumnFor(targetWorksheetName))
     if (idColumn === undefined || idColumn < 0) continue
-    const changeById = new Map(changesForWorksheet.map((change) => [change.budgetRecordId, change]))
+    const changeById = new Map<number, (typeof changesForWorksheet)[number]>()
+    for (const change of changesForWorksheet.filter((item) => item.action !== 'insert')) {
+      const existing = changeById.get(change.budgetRecordId)
+      changeById.set(change.budgetRecordId, existing
+        ? { ...existing, fieldKeys: Array.from(new Set([...existing.fieldKeys, ...change.fieldKeys])) }
+        : change)
+    }
     const targetRows = await all<Row>(
       database,
       `SELECT * FROM ${tableNameOf(targetWorksheet)} WHERE "id" IN (${changesForWorksheet.map(() => '?').join(', ')})`,
       changesForWorksheet.map((change) => change.budgetRecordId)
     )
+    const nonInsertedRecordIds = new Set(changeById.keys())
     const targetByIdCard = new Map(
-      targetRows.map((row) => [normalizeIdCard(row[idColumnFor(targetWorksheetName)]), row])
+      targetRows
+        .filter((row) => nonInsertedRecordIds.has(Number(row.id)))
+        .map((row) => [normalizeIdCard(row[idColumnFor(targetWorksheetName)]), row])
     )
+    const targetByRecordId = new Map(targetRows.map((row) => [Number(row.id), row]))
     for (let rowIndex = dataStart; rowIndex < sourceRows.length; rowIndex += 1) {
       const idCard = normalizeIdCard(sourceRows[rowIndex]?.[idColumn])
       const target = targetByIdCard.get(idCard)
@@ -683,6 +1096,29 @@ export async function generateHistoryBudgetReturnWorkbook(
         cell.w = String(value)
         sheet[cellRef] = cell
       }
+      updatedRows += 1
+    }
+
+    const insertedChanges = changesForWorksheet.filter((change) => change.action === 'insert')
+    let insertAt = sourceRows.findIndex((row, rowIndex) =>
+      rowIndex >= dataStart && ['合计', '小计', '总计'].includes(text(row?.[0]))
+    )
+    if (insertAt < 0) insertAt = sourceRows.length
+    for (const change of insertedChanges) {
+      const target = targetByRecordId.get(change.budgetRecordId)
+      if (!target) continue
+      insertBlankWorksheetRow(sheet, insertAt)
+      for (const [fieldKey, columnIndex] of sourceColumns) {
+        if (columnIndex < 0) continue
+        const value = target[fieldKey] ?? ''
+        const cellRef = XLSX.utils.encode_cell({ r: insertAt, c: columnIndex })
+        const cell = sheet[cellRef] ?? { t: 's', v: '' }
+        cell.v = value
+        cell.t = typeof value === 'number' ? 'n' : 's'
+        cell.w = String(value)
+        sheet[cellRef] = cell
+      }
+      insertAt += 1
       updatedRows += 1
     }
   }
