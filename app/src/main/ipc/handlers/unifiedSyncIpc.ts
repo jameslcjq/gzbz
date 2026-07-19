@@ -9,6 +9,7 @@ import {
   importUnifiedSyncInitialPackage,
   initializeUnifiedSyncRuntime,
   listUnifiedSyncConflicts,
+  resetUnifiedSync,
   resolveUnifiedSyncConflict,
   runUnifiedSync
 } from '../../services/sync/syncEngine'
@@ -34,6 +35,9 @@ export function registerUnifiedSyncIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   })
   ipcMain.handle('sync:run', async () => {
     return runUnifiedSync(await getDatabase())
+  })
+  ipcMain.handle('sync:reset', async () => {
+    return resetUnifiedSync(await getDatabase())
   })
   ipcMain.handle('sync:list-conflicts', async () => {
     return listUnifiedSyncConflicts(await getDatabase())

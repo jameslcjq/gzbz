@@ -33,7 +33,8 @@ import {
   type SyncRowPayload,
   type UnifiedSyncConflict,
   type UnifiedSyncPayload,
-  type UnifiedSyncRunResult
+  type UnifiedSyncRunResult,
+  type UnifiedSyncStatus
 } from '../../../shared/sync/runtime'
 import { isSyncableSettingKey } from '../../../shared/sync/appSettingsPolicy'
 import {
@@ -1236,6 +1237,51 @@ export function runUnifiedSync(database: DatabaseConnection): Promise<UnifiedSyn
     })
   }
   return activeRun
+}
+
+export async function resetUnifiedSync(
+  database: DatabaseConnection
+): Promise<UnifiedSyncStatus> {
+  if (activeRun) throw new Error('当前正在同步，请等待同步完成后再重建首次同步')
+  const self = await ensureLocalSyncNode(database)
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await run(
+      database,
+      `INSERT INTO sync_runtime_flags (key, value) VALUES ('suppress_capture', '1')
+       ON CONFLICT(key) DO UPDATE SET value = '1'`
+    )
+    await run(database, 'DELETE FROM sync_change_log')
+    await run(database, 'DELETE FROM sync_peer_cursors')
+    await run(database, 'DELETE FROM sync_received_changes')
+    await run(database, 'DELETE FROM sync_conflicts')
+    await run(database, 'DELETE FROM sync_record_revisions')
+    await run(database, 'DELETE FROM sync_baseline_progress')
+    await run(database, 'DELETE FROM sync_runs')
+    await run(database, `DELETE FROM sync_nodes WHERE role = 'peer'`)
+    await run(
+      database,
+      `UPDATE sync_nodes
+       SET sync_pair_id = NULL,
+           key_ref = NULL,
+           last_sequence = 0,
+           paired_at = NULL,
+           updated_at = ?
+       WHERE node_id = ? AND role = 'self'`,
+      [now(), self.node_id]
+    )
+    await run(database, 'DELETE FROM sync_local_state')
+    await run(database, 'DELETE FROM sync_runtime_flags')
+    await run(
+      database,
+      `INSERT INTO sync_runtime_flags (key, value) VALUES ('suppress_capture', '1')`
+    )
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
+  return getUnifiedSyncStatus(database)
 }
 
 export async function initializeUnifiedSyncRuntime(

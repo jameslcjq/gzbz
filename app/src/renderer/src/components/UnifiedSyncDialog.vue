@@ -81,6 +81,34 @@ async function chooseMedia(): Promise<void> {
   }
 }
 
+async function resetSync(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '只会清除本机的同步关系、增量日志、确认游标和冲突记录，不会删除工资、预算、报账等业务数据。两端都必须分别执行重建，并清理摆渡目录中的旧同步 ZIP。是否继续？',
+      '重建首次同步',
+      {
+        type: 'warning',
+        confirmButtonText: '确认重建',
+        cancelButtonText: '取消'
+      }
+    )
+  } catch {
+    return
+  }
+  actionLoading.value = 'reset'
+  try {
+    status.value = await window.salaryApi.resetUnifiedSync()
+    result.value = null
+    conflicts.value = []
+    initialMessage.value = '本机同步关系已重置。请在另一端也执行重建，并清理摆渡目录中的旧同步 ZIP。'
+    ElMessage.success('同步关系已重置，业务数据保持不变')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '重建首次同步失败')
+  } finally {
+    actionLoading.value = ''
+  }
+}
+
 async function runSync(): Promise<void> {
   if (!status.value?.paired) {
     ElMessage.warning('请先创建或导入首次同步包')
@@ -247,13 +275,23 @@ watch(
             <strong>摆渡目录</strong>
             <p>{{ status.mediaPath || '尚未选择；两台电脑可使用不同盘符，但应指向同一个摆渡盘文件夹。' }}</p>
           </div>
-          <el-button
-            :icon="FolderOpened"
-            :loading="actionLoading === 'media'"
-            @click="chooseMedia"
-          >
-            选择摆渡盘
-          </el-button>
+          <div class="sync-section-actions">
+            <el-button
+              :icon="FolderOpened"
+              :loading="actionLoading === 'media'"
+              @click="chooseMedia"
+            >
+              选择摆渡盘
+            </el-button>
+            <el-button
+              type="danger"
+              plain
+              :loading="actionLoading === 'reset'"
+              @click="resetSync"
+            >
+              重建首次同步
+            </el-button>
+          </div>
         </section>
 
         <el-alert
@@ -342,6 +380,7 @@ watch(
 .initial-actions { display: flex; gap: 10px; margin-top: 14px; }
 .section-alert { margin-top: 14px; }
 .sync-section { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px; border: 1px solid var(--el-border-color); border-radius: 8px; }
+.sync-section-actions { display: flex; gap: 8px; flex-shrink: 0; }
 .sync-section p { margin: 5px 0 0; color: var(--el-text-color-secondary); font-size: 13px; word-break: break-all; }
 .conflict-section { margin-top: 16px; }
 .conflict-section h3 { margin: 0 0 8px; font-size: 15px; }

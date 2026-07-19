@@ -16,6 +16,7 @@ import {
   importUnifiedSyncInitialPackage,
   listUnifiedSyncConflicts,
   performUnifiedSync,
+  resetUnifiedSync,
   resolveUnifiedSyncConflict
 } from '../src/main/services/sync/syncEngine'
 import { upsertPeerSyncNode } from '../src/main/services/sync/syncIdentity'
@@ -490,6 +491,50 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`
     ).get() as { amount: number }).amount, 145)
     assert.equal((await listUnifiedSyncConflicts(authority)).length, 0)
+
+    const authorityUid = (authority.prepare(
+      `SELECT sync_uid FROM business_records WHERE business_key = 'salary-202607'`
+    ).get() as { sync_uid: string }).sync_uid
+    const resetAuthority = await resetUnifiedSync(authority)
+    const resetReceiver = await resetUnifiedSync(receiver)
+    assert.equal(resetAuthority.paired, false)
+    assert.equal(resetReceiver.paired, false)
+    assert.equal((authority.prepare(
+      `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`
+    ).get() as { amount: number }).amount, 145)
+    assert.equal((authority.prepare(
+      `SELECT sync_uid FROM business_records WHERE business_key = 'salary-202607'`
+    ).get() as { sync_uid: string }).sync_uid, authorityUid)
+    assert.equal((authority.prepare(
+      `SELECT COUNT(*) AS count FROM sync_change_log`
+    ).get() as { count: number }).count, 0)
+    assert.equal((authority.prepare(
+      `SELECT value FROM sync_runtime_flags WHERE key = 'suppress_capture'`
+    ).get() as { value: string }).value, '1')
+
+    for (const fileName of await readdir(mediaFolder)) {
+      await rm(join(mediaFolder, fileName), { force: true })
+    }
+    const rebuilt = await createUnifiedSyncInitialPackage(authority, {
+      saveFilePath: join(mediaFolder, 'selected.zip'),
+      pairingKey: key,
+      syncPairId: 'pair-rebuild-test',
+      receiverNodeId: 'node-receiver',
+      storeKey: async () => 'test-key-ref'
+    })
+    const rebuiltReceived = await importUnifiedSyncInitialPackage(receiver, {
+      openFilePath: rebuilt.filePath,
+      storeKey: async () => 'test-key-ref',
+      createBaselineBackup: runtime.createBaselineBackup
+    })
+    assert.equal(rebuiltReceived.status.baselineStatus, 'complete')
+    assert.equal((receiver.prepare(
+      `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`
+    ).get() as { amount: number }).amount, 145)
+    assert.equal((receiver.prepare(
+      `SELECT sync_uid FROM business_records WHERE business_key = 'salary-202607'`
+    ).get() as { sync_uid: string }).sync_uid, authorityUid)
+    assert.equal((await readdir(mediaFolder)).length, 0)
   } finally {
     authority.close()
     receiver.close()

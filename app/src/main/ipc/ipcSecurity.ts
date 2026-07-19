@@ -67,6 +67,7 @@ const CHANNEL_POLICIES: Record<string, Partial<IpcChannelPolicy>> = {
   'sync:list-conflicts': { module: 'core', action: 'sync.list-conflicts', permission: 'core.read', sensitiveLevel: 'sensitive' },
   'sync:create-initial-package': { module: 'core', action: 'sync.create-initial-package', permission: 'system.admin', audit: true, sensitiveLevel: 'restricted' },
   'sync:import-initial-package': { module: 'core', action: 'sync.import-initial-package', permission: 'system.admin', audit: true, sensitiveLevel: 'restricted' },
+  'sync:reset': { module: 'core', action: 'sync.reset', permission: 'system.admin', audit: true, sensitiveLevel: 'restricted' },
   'sync:choose-media': { module: 'core', action: 'sync.choose-media', permission: 'core.write', audit: true, sensitiveLevel: 'sensitive' },
   'sync:run': { module: 'core', action: 'sync.run', permission: 'core.write', audit: true, sensitiveLevel: 'restricted' },
   'sync:resolve-conflict': { module: 'core', action: 'sync.resolve-conflict', permission: 'system.admin', audit: true, sensitiveLevel: 'restricted' },
