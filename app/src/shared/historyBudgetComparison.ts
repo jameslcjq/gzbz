@@ -121,6 +121,21 @@ export function calculateRetiredHousingSubsidyAmount(
   return Math.ceil((standard + previousHousing) * 0.2)
 }
 
+/**
+ * 一体化历史工资里，salary_category 可能只是工资类别代码（如 "5"），
+ * 真正带“退休/离休/其他”语义的工资类别名称在原始行的
+ * saltype_name（如 "事业退休"）/ saltype_codename（如 "006事业退休"）里。
+ * 预算归类要用带语义的名称，优先取原始名称，取不到再回退到 salary_category。
+ */
+export function resolveHistoryBudgetCategoryLabel(
+  salaryCategory: string,
+  rawValues: Record<string, unknown> | undefined | null
+): string {
+  const raw = rawValues ?? {}
+  const pick = (key: string): string => String(raw[key] ?? '').trim()
+  return pick('saltype_name') || pick('saltype_codename') || String(salaryCategory ?? '').trim()
+}
+
 /** “事业退休”中由“其他一”承载工资的人员，预算口径属于“预算其他”。 */
 export function resolveHistoryBudgetWorksheet(
   salaryCategory: string,

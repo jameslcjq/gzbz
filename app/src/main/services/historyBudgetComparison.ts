@@ -20,6 +20,7 @@ import {
   defaultHistoryBudgetPeriod,
   formatFiscalEffectivePeriod,
   formatHistoryBudgetPeriod,
+  resolveHistoryBudgetCategoryLabel,
   resolveHistoryBudgetWorksheet
 } from '../../shared/historyBudgetComparison'
 import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
@@ -293,15 +294,18 @@ async function validateLocalHistorySalary(period: HistoryBudgetPeriod): Promise<
     if (!values['应发工资']) {
       values['应发工资'] = values['应发工资小计'] || values['实发合计'] || values['实发工资合计']
     }
+    // salary_category 可能只是工资类别代码（如 "5"），归类要用原始行里带
+    // “退休/离休/其他”语义的工资类别名称（saltype_name / saltype_codename）。
+    const categoryLabel = resolveHistoryBudgetCategoryLabel(record.salaryCategory, record.rawValues)
     return {
       idCard: normalizeIdCard(record.idCard),
       name: record.name,
       unitCode: text(record.unitCode) || fallbackUnitCode,
       unitName: text(record.unitName) || fallbackUnitName,
-      salaryCategory: record.salaryCategory,
+      salaryCategory: categoryLabel,
       period,
       values,
-      targetWorksheet: resolveHistoryBudgetWorksheet(record.salaryCategory, values),
+      targetWorksheet: resolveHistoryBudgetWorksheet(categoryLabel, values),
       sourceKinds: ['integrated-history']
     }
   })

@@ -7,6 +7,7 @@ import {
   formatHistoryBudgetPeriod,
   parseFiscalEffectivePeriod,
   parseHistoryBudgetPeriod,
+  resolveHistoryBudgetCategoryLabel,
   resolveHistoryBudgetWorksheet
 } from '../../src/shared/historyBudgetComparison'
 
@@ -56,5 +57,28 @@ describe('更新预算基准月份', () => {
     expect(resolveHistoryBudgetWorksheet('事业退休', { 其他一: 0 })).toBe('预算退休')
     expect(resolveHistoryBudgetWorksheet('002事业', { 其他一: 0 })).toBe('预算在职')
     expect(resolveHistoryBudgetWorksheet('002事业', { 其他一: 800 })).toBe('预算在职')
+  })
+
+  it('工资类别名称优先取原始行 saltype_name/saltype_codename，代码兜底', () => {
+    // salary_category 只是代码 "5"，真正的类别名称在 saltype_name 里
+    expect(
+      resolveHistoryBudgetCategoryLabel('5', { saltype_name: '事业退休', saltype_codename: '006事业退休' })
+    ).toBe('事业退休')
+    // 无 saltype_name 时回退到 saltype_codename
+    expect(resolveHistoryBudgetCategoryLabel('5', { saltype_codename: '006事业退休' })).toBe('006事业退休')
+    // 原始名称都取不到时回退到 salary_category
+    expect(resolveHistoryBudgetCategoryLabel('事业退休', {})).toBe('事业退休')
+    expect(resolveHistoryBudgetCategoryLabel('事业退休', undefined)).toBe('事业退休')
+  })
+
+  it('纯代码类别配合原始名称能正确归入预算退休/预算其他', () => {
+    // 复现鲍俊峰：salary_category="5" 但 saltype_name="事业退休"，其他一=0 → 预算退休
+    const label = resolveHistoryBudgetCategoryLabel('5', { saltype_name: '事业退休' })
+    expect(label).toBe('事业退休')
+    expect(resolveHistoryBudgetWorksheet(label, { 其他一: 0 })).toBe('预算退休')
+    expect(resolveHistoryBudgetWorksheet(label, { 其他一: 1050 })).toBe('预算其他')
+    // 在职批次（saltype_name="事业"）仍归预算在职
+    const activeLabel = resolveHistoryBudgetCategoryLabel('事业', { saltype_name: '事业' })
+    expect(resolveHistoryBudgetWorksheet(activeLabel, { 其他一: 0 })).toBe('预算在职')
   })
 })
