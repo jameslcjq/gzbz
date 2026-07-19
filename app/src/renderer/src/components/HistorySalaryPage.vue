@@ -305,7 +305,7 @@ onMounted(load)
         <p>完整保存一体化接口原始明细；默认查看当前月份，清空年月可查看全部月份。</p>
       </div>
       <div class="header-actions">
-        <el-button type="danger" plain :loading="clearing" :disabled="!periods.length" @click="clearAllHistorySalary">
+        <el-button type="danger" plain :loading="clearing" @click="clearAllHistorySalary">
           清空历史工资
         </el-button>
         <el-button :icon="Refresh" :loading="resyncing" :disabled="!selectedPeriod" @click="resyncCurrentPeriod">

@@ -5,6 +5,7 @@ import type { HistoryBudgetUpdateResult } from '@shared/historyBudgetComparison'
 import {
   defaultHistoryBudgetPeriod,
   formatHistoryBudgetPeriod,
+  parseFiscalEffectivePeriod,
   parseHistoryBudgetPeriod
 } from '@shared/historyBudgetComparison'
 
@@ -17,19 +18,11 @@ const recalculateHousingSubsidy = ref(false)
 const fiscalEffectivePeriod = ref('')
 const running = ref(false)
 const result = ref<HistoryBudgetUpdateResult | null>(null)
-const amountDetails = computed(() => result.value?.details.filter((row) => row.status === 'changed') ?? [])
 const additionDetails = computed(() => result.value?.details.filter((row) => row.status === 'history-only') ?? [])
 const deletionDetails = computed(() => result.value?.details.filter((row) => row.status === 'budget-only') ?? [])
 const reviewDetails = computed(() =>
   result.value?.details.filter((row) => row.status === 'worksheet-mismatch' || row.matchMode === 'name') ?? []
 )
-
-function fieldSummary(row: HistoryBudgetUpdateResult['details'][number]): string {
-  if (!row.fields.length) return row.reason ?? ''
-  return row.fields
-    .map((field) => `${field.label}：${field.budgetValue} → ${field.historyValue}`)
-    .join('；')
-}
 
 const availablePeriodSet = computed(() => new Set(availablePeriods.value))
 
@@ -37,6 +30,10 @@ function disableUnavailableMonth(date: Date): boolean {
   return !availablePeriodSet.value.has(
     `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
   )
+}
+
+function normalizeFiscalEffectivePeriodInput(value: string): void {
+  fiscalEffectivePeriod.value = String(value || '').replace(/\D/g, '').slice(0, 6)
 }
 
 watch(visible, async (open) => {
@@ -66,10 +63,10 @@ async function runUpdate(): Promise<void> {
     return
   }
   const parsedFiscalEffectivePeriod = fiscalEffectivePeriod.value
-    ? parseHistoryBudgetPeriod(fiscalEffectivePeriod.value)
+    ? parseFiscalEffectivePeriod(fiscalEffectivePeriod.value)
     : undefined
   if (fiscalEffectivePeriod.value && !parsedFiscalEffectivePeriod) {
-    ElMessage.warning('请选择有效的财政生效年月')
+    ElMessage.warning('财政生效年月必须是6位数字，例如202512')
     return
   }
   running.value = true
@@ -117,13 +114,14 @@ async function openReturnWorkbook(): Promise<void> {
           <el-checkbox v-model="recalculateHousingSubsidy">重新计算房补</el-checkbox>
         </el-form-item>
         <el-form-item label="财政生效年月">
-          <el-date-picker
+          <el-input
             v-model="fiscalEffectivePeriod"
-            type="month"
-            value-format="YYYY-MM"
-            format="YYYY年MM月"
+            maxlength="6"
+            inputmode="numeric"
             clearable
-            placeholder="不填写则保持原值"
+            placeholder="例如 202512；不填写则保持原值"
+            style="width: 240px"
+            @input="normalizeFiscalEffectivePeriodInput"
           />
         </el-form-item>
       </el-form>
@@ -131,7 +129,7 @@ async function openReturnWorkbook(): Promise<void> {
         type="info"
         :closable="false"
         show-icon
-        title="读取所选月份的本地历史工资信息，按身份证或唯一姓名核对已有预算三表；金额有差异的人员全部更新，随后按最近的预算原始导出表生成回传 Excel。不会自动新增或删除人员，整批更新可在操作历史里撤销。未勾选“重新计算房补”时，预算现有房补保持不变。"
+        title="读取所选月份的本地历史工资信息，按身份证或唯一姓名核对已有预算三表并更新对应金额，随后按最近的预算原始导出表生成回传 Excel。不会自动新增或删除人员，整批更新可在操作历史里撤销。未勾选“重新计算房补”时，预算现有房补保持不变。"
         class="hint"
       />
       <el-alert
@@ -150,7 +148,6 @@ async function openReturnWorkbook(): Promise<void> {
         <el-descriptions-item label="房补处理">{{ result.recalculateHousingSubsidy ? '重新计算' : '保留原值' }}</el-descriptions-item>
         <el-descriptions-item label="历史工资">{{ result.historyRows }} 人</el-descriptions-item>
         <el-descriptions-item label="匹配">{{ result.matchedRows }} 人</el-descriptions-item>
-        <el-descriptions-item label="金额差异">{{ result.changedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="金额已更新">{{ result.updatedRows }} 人</el-descriptions-item>
         <el-descriptions-item label="金额更新字段">{{ result.updatedFields }} 个</el-descriptions-item>
         <el-descriptions-item label="新增待补全">{{ result.insertedRows }} 人</el-descriptions-item>
@@ -185,16 +182,6 @@ async function openReturnWorkbook(): Promise<void> {
         class="hint"
       />
       <el-tabs class="details-tabs">
-        <el-tab-pane :label="`金额差异（${amountDetails.length}）`">
-          <el-table :data="amountDetails" max-height="280" border empty-text="没有金额差异">
-            <el-table-column prop="budgetWorksheet" label="预算表" width="100" />
-            <el-table-column prop="name" label="姓名" width="90" />
-            <el-table-column prop="idCard" label="身份证号" width="175" />
-            <el-table-column label="差异字段" min-width="300">
-              <template #default="{ row }">{{ fieldSummary(row) }}</template>
-            </el-table-column>
-          </el-table>
-        </el-tab-pane>
         <el-tab-pane :label="`新增待补全（${additionDetails.length}）`">
           <el-table :data="additionDetails" max-height="280" border empty-text="没有新增人员">
             <el-table-column prop="budgetWorksheet" label="新增到" width="100" />

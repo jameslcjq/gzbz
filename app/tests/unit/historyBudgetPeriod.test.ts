@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  allocateActiveHousingSubsidy,
   calculateRetiredHousingSubsidyAmount,
   defaultHistoryBudgetPeriod,
   formatFiscalEffectivePeriod,
   formatHistoryBudgetPeriod,
+  parseFiscalEffectivePeriod,
   parseHistoryBudgetPeriod,
   resolveHistoryBudgetWorksheet
 } from '../../src/shared/historyBudgetComparison'
@@ -22,11 +24,30 @@ describe('更新预算基准月份', () => {
     expect(parseHistoryBudgetPeriod('2026-13')).toBeUndefined()
     expect(parseHistoryBudgetPeriod('202512')).toBeUndefined()
     expect(formatFiscalEffectivePeriod({ year: 2026, month: 3 })).toBe('202603')
+    expect(parseFiscalEffectivePeriod('202512')).toEqual({ year: 2025, month: 12 })
+    expect(parseFiscalEffectivePeriod('2025-12')).toBeUndefined()
+    expect(parseFiscalEffectivePeriod('202513')).toBeUndefined()
   })
 
   it('退休房补按待遇标准加原住房补贴的20%见分进元', () => {
     expect(calculateRetiredHousingSubsidyAmount(5000, 600)).toBe(1120)
     expect(calculateRetiredHousingSubsidyAmount(5000.01, 600)).toBe(1121)
+  })
+
+  it('在职住房补贴按参加工作时间分流并写入上年发放额', () => {
+    expect(allocateActiveHousingSubsidy(1940, '198908')).toEqual({
+      oldEmployeeHousing: 1940,
+      newEmployeeHousing: 0,
+      previousHousing: 1940
+    })
+    expect(allocateActiveHousingSubsidy(1551, '2018-09')).toEqual({
+      oldEmployeeHousing: 0,
+      newEmployeeHousing: 1551,
+      previousHousing: 1551
+    })
+    expect(allocateActiveHousingSubsidy(1800, '')).toEqual({
+      previousHousing: 1800
+    })
   })
 
   it('事业退休中“其他一”有金额的人员归入预算其他', () => {

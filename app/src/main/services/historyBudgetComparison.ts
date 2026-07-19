@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import * as XLSX from 'xlsx'
 import { all, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } from '../db/connection'
@@ -20,6 +20,7 @@ import type {
   HistoryBudgetUpdateResult
 } from '../../shared/historyBudgetComparison'
 import {
+  allocateActiveHousingSubsidy,
   calculateRetiredHousingSubsidyAmount,
   defaultHistoryBudgetPeriod,
   formatFiscalEffectivePeriod,
@@ -154,22 +155,45 @@ function mergeHistoryRows(rows: HistoryRow[]): HistoryRow[] {
 function mappedFields(
   worksheet: BudgetWorksheetName,
   history: HistoryRow,
-  recalculateHousingSubsidy: boolean
+  recalculateHousingSubsidy: boolean,
+  budgetRow?: Row
 ): HistoryBudgetCompareField[] {
   const value = (name: string) => history.values[name] ?? 0
   const monthlyTotal =
     value('应发工资小计') || value('应发工资') || value('实发合计') || value('实发工资合计')
   if (worksheet === '预算在职') {
-    return [
+    const housing = allocateActiveHousingSubsidy(
+      value('住房补贴'),
+      firstValue(budgetRow ?? {}, ['参加工作时间*', '参加工作时间'])
+    )
+    const fields: HistoryBudgetCompareField[] = [
       { key: '岗位工资', label: '岗位工资', budgetValue: 0, historyValue: value('岗位工资') },
       { key: '薪级工资', label: '薪级工资', budgetValue: 0, historyValue: value('薪级工资') },
       { key: '基础性绩效工资', label: '基础性绩效工资（岗位津贴+生活补贴）', budgetValue: 0, historyValue: value('岗位津贴') + value('生活补贴') },
       { key: '教龄津贴', label: '教龄津贴', budgetValue: 0, historyValue: value('教（工）龄补贴') || value('教龄津贴') },
-      { key: '交通费', label: '交通费', budgetValue: 0, historyValue: value('交通费') },
+      { key: '交通费', label: '交通费', budgetValue: 0, historyValue: value('交通费') || value('公车补贴') || 300 },
+      { key: '上年提租补贴月发放额', label: '上年提租补贴月发放额', budgetValue: 0, historyValue: housing.previousHousing },
       { key: '基础绩效奖（教师奖励性补贴）', label: '基础绩效奖', budgetValue: 0, historyValue: value('基础绩效奖') },
       { key: '奖励性绩效工资', label: '奖励性绩效工资', budgetValue: 0, historyValue: value('绩效工资') },
       { key: '实际执行工资', label: '实际执行工资', budgetValue: 0, historyValue: monthlyTotal }
     ]
+    if (housing.oldEmployeeHousing !== undefined) {
+      fields.push({
+        key: '老职工提租补贴',
+        label: '老职工提租补贴',
+        budgetValue: 0,
+        historyValue: housing.oldEmployeeHousing
+      })
+    }
+    if (housing.newEmployeeHousing !== undefined) {
+      fields.push({
+        key: '新职工提租补贴',
+        label: '新职工提租补贴',
+        budgetValue: 0,
+        historyValue: housing.newEmployeeHousing
+      })
+    }
+    return fields
   }
   if (worksheet === '预算退休') {
     if (
@@ -191,20 +215,28 @@ function mappedFields(
       { key: '国家规定工资津补贴', label: '国家规定工资津补贴', budgetValue: 0, historyValue: payable },
       { key: '实际执行工资', label: '实际执行工资', budgetValue: 0, historyValue: payable }
     ]
-    if (
-      recalculateHousingSubsidy &&
-      history.sourceKinds.includes('integrated-history') &&
-      history.sourceKinds.includes('pension-detail')
-    ) {
+    if (history.sourceKinds.includes('integrated-history')) {
       const previousHousing = value('住房补贴')
-      const recalculatedHousing = calculateRetiredHousingSubsidyAmount(
-        value('退休费'),
-        previousHousing
-      )
+      const shouldRecalculateHousing =
+        recalculateHousingSubsidy && history.sourceKinds.includes('pension-detail')
+      const recalculatedHousing =
+        shouldRecalculateHousing
+          ? calculateRetiredHousingSubsidyAmount(value('退休费'), previousHousing)
+          : previousHousing
       fields.unshift(
-        { key: '提租补贴', label: '提租补贴（重新计算）', budgetValue: 0, historyValue: recalculatedHousing },
+        {
+          key: '提租补贴',
+          label: shouldRecalculateHousing ? '提租补贴（重新计算）' : '提租补贴',
+          budgetValue: 0,
+          historyValue: recalculatedHousing
+        },
         { key: '上年提租补贴月发放额', label: '上年提租补贴月发放额', budgetValue: 0, historyValue: previousHousing },
-        { key: '改革性补贴', label: '改革性补贴（重新计算房补）', budgetValue: 0, historyValue: recalculatedHousing }
+        {
+          key: '改革性补贴',
+          label: shouldRecalculateHousing ? '改革性补贴（重新计算房补）' : '改革性补贴',
+          budgetValue: 0,
+          historyValue: recalculatedHousing
+        }
       )
     }
     if (history.sourceKinds.includes('pension-detail')) {
@@ -392,7 +424,7 @@ export async function runBudgetUpdateWorkflow(payload?: WorkflowRunPayload): Pro
   const result = await runBudgetUpdate(period, recalculateHousingSubsidy, fiscalEffectivePeriod)
   const messages = [
     `基准期间 ${formatHistoryBudgetPeriod(result.period)}：历史工资 ${result.historyRows} 人，匹配 ${result.matchedRows} 人，` +
-      `金额差异 ${result.changedRows} 人，金额已更新 ${result.updatedRows} 人 ${result.updatedFields} 个字段，` +
+      `金额已更新 ${result.updatedRows} 人 ${result.updatedFields} 个字段，` +
       `新增待补全 ${result.insertedRows} 人，标记信息删除 ${result.deletionMarkedRows} 人；` +
       `补全单位信息 ${result.unitFilledRows} 人 ${result.unitFilledFields} 个字段；` +
       `财政生效年月更新 ${result.fiscalEffectiveRows} 人；` +
@@ -503,7 +535,7 @@ export async function previewHistoryBudgetComparison(input: HistoryBudgetCompare
     matchedBudgetKeys.add(`${budgetWorksheet}:${Number(budgetRow.id)}`)
     const targetWorksheet = getWorksheetByName(budgetWorksheet)
     const availableColumns = new Set(getWorksheetLocalColumns(targetWorksheet).map((column) => column.columnName))
-    const fields = mappedFields(budgetWorksheet, history, recalculateHousingSubsidy)
+    const fields = mappedFields(budgetWorksheet, history, recalculateHousingSubsidy, budgetRow)
       .filter((field) => availableColumns.has(field.key))
       .map((field) => ({
         ...field,
@@ -552,7 +584,6 @@ export async function previewHistoryBudgetComparison(input: HistoryBudgetCompare
   if (worksheetMismatchRows) warnings.push(`有 ${worksheetMismatchRows} 人的历史工资归类与现有预算表不一致；本次未自动跨表移动，请核对`)
   const nameMatchedRows = rows.filter((row) => row.matchMode === 'name').length
   if (nameMatchedRows) warnings.push(`有 ${nameMatchedRows} 人因身份证未匹配而按唯一姓名匹配，请核对身份证信息`)
-  if (!changedRows) warnings.push('已匹配人员的可回传字段没有金额差异')
 
   return {
     period,
@@ -1128,7 +1159,22 @@ export async function generateHistoryBudgetReturnWorkbook(
   mkdirSync(folder, { recursive: true })
   const extension = extname(templatePath).toLowerCase() === '.xls' ? 'xlsx' : extname(templatePath).slice(1) || 'xlsx'
   const periodLabel = formatHistoryBudgetPeriod(period)
-  const filePath = join(folder, `预算回传_${periodLabel}_${new Date().toISOString().slice(0, 10)}.${extension}`)
-  XLSX.writeFile(workbook, filePath, { bookType: extension === 'xls' ? 'biff8' : 'xlsx' })
+  const now = new Date()
+  const dateLabel = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0')
+  ].join('-')
+  const timeLabel = [
+    String(now.getHours()).padStart(2, '0'),
+    String(now.getMinutes()).padStart(2, '0'),
+    String(now.getSeconds()).padStart(2, '0')
+  ].join('')
+  const filePath = join(folder, `预算回传_${periodLabel}_${dateLabel}_${timeLabel}.${extension}`)
+  const output = XLSX.write(workbook, {
+    bookType: extension === 'xls' ? 'biff8' : 'xlsx',
+    type: 'buffer'
+  })
+  writeFileSync(filePath, output)
   return { filePath, updatedRows, message: `已按预算原始导出表结构更新 ${updatedRows} 行` }
 }

@@ -149,6 +149,28 @@ export function formatFiscalEffectivePeriod(period: HistoryBudgetPeriod): string
   return `${period.year}${String(period.month).padStart(2, '0')}`
 }
 
+export function parseFiscalEffectivePeriod(value: string): HistoryBudgetPeriod | undefined {
+  const match = String(value || '').match(/^(20\d{2})(0[1-9]|1[0-2])$/)
+  if (!match) return undefined
+  return { year: Number(match[1]), month: Number(match[2]) }
+}
+
+export function allocateActiveHousingSubsidy(
+  housingSubsidy: number,
+  employmentStart: unknown
+): {
+  oldEmployeeHousing?: number
+  newEmployeeHousing?: number
+  previousHousing: number
+} {
+  const housing = Number.isFinite(housingSubsidy) ? housingSubsidy : 0
+  const period = String(employmentStart ?? '').replace(/\D/g, '').slice(0, 6)
+  if (!/^\d{6}$/.test(period)) return { previousHousing: housing }
+  return Number(period) < 199812
+    ? { oldEmployeeHousing: housing, newEmployeeHousing: 0, previousHousing: housing }
+    : { oldEmployeeHousing: 0, newEmployeeHousing: housing, previousHousing: housing }
+}
+
 export function parseHistoryBudgetPeriod(value: string): HistoryBudgetPeriod | undefined {
   const match = String(value || '').match(/^(20\d{2})-(0?[1-9]|1[0-2])$/)
   if (!match) return undefined
