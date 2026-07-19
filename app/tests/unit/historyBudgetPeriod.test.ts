@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   allocateActiveHousingSubsidy,
+  birthDateFromIdCard,
   calculateRetiredHousingSubsidyAmount,
   defaultHistoryBudgetPeriod,
+  genderFromIdCard,
   formatFiscalEffectivePeriod,
   formatHistoryBudgetPeriod,
   parseFiscalEffectivePeriod,
@@ -69,6 +71,24 @@ describe('更新预算基准月份', () => {
     // 原始名称都取不到时回退到 salary_category
     expect(resolveHistoryBudgetCategoryLabel('事业退休', {})).toBe('事业退休')
     expect(resolveHistoryBudgetCategoryLabel('事业退休', undefined)).toBe('事业退休')
+  })
+
+  it('性别与出生日期由身份证推导，与预算表现有格式一致', () => {
+    // 真实样例：第17位偶数→女，奇数→男；出生日期取 7~14 位（YYYYMMDD）
+    expect(genderFromIdCard('321322198903100085')).toBe('女')
+    expect(birthDateFromIdCard('321322198903100085')).toBe('19890310')
+    expect(genderFromIdCard('321322198809250853')).toBe('男')
+    expect(birthDateFromIdCard('321322198809250853')).toBe('19880925')
+    // 末位 X 仍是合法身份证
+    expect(genderFromIdCard('32082319700610202X')).toBe('女')
+    expect(birthDateFromIdCard('32082319700610202X')).toBe('19700610')
+    // 含空格、小写 x 需归一化
+    expect(birthDateFromIdCard(' 32082319700610202x ')).toBe('19700610')
+    // 非法身份证一律返回空串 → 调用方保留原值，绝不写脏数据
+    for (const bad of ['', '123', '32132219890310008', '32132219890310008A']) {
+      expect(genderFromIdCard(bad)).toBe('')
+      expect(birthDateFromIdCard(bad)).toBe('')
+    }
   })
 
   it('纯代码类别配合原始名称能正确归入预算退休/预算其他', () => {

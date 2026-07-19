@@ -64,11 +64,17 @@ export type HistoryBudgetCompareApplyResult = {
   unitFilledFields: number
   fiscalEffectiveRows: number
   fiscalEffectiveFields: number
+  /** 岗位工资/薪级工资金额反查基础对照表回填的级别、职称等文本列 */
+  lookupFilledRows: number
+  lookupFilledFields: number
+  /** 身份证推导（性别/出生日期）+ 人事信息当前值回填的人事类列 */
+  hrFilledRows: number
+  hrFilledFields: number
   changes: Array<{
     budgetWorksheet: '预算在职' | '预算退休' | '预算其他'
     budgetRecordId: number
     fieldKeys: string[]
-    action: 'update' | 'adjustment-mark' | 'insert' | 'delete-mark' | 'unit-fill' | 'fiscal-period'
+    action: 'update' | 'adjustment-mark' | 'insert' | 'delete-mark' | 'unit-fill' | 'fiscal-period' | 'lookup-fill' | 'hr-fill'
   }>
 }
 
@@ -98,6 +104,10 @@ export type HistoryBudgetUpdateResult = {
   fiscalEffectivePeriod?: HistoryBudgetPeriod
   fiscalEffectiveRows: number
   fiscalEffectiveFields: number
+  lookupFilledRows: number
+  lookupFilledFields: number
+  hrFilledRows: number
+  hrFilledFields: number
   reviewRows: number
   historyOnlyRows: number
   budgetOnlyRows: number
@@ -119,6 +129,24 @@ export function calculateRetiredHousingSubsidyAmount(
   const standard = Number.isFinite(pensionStandard) ? pensionStandard : 0
   const previousHousing = Number.isFinite(previousHousingSubsidy) ? previousHousingSubsidy : 0
   return Math.ceil((standard + previousHousing) * 0.2)
+}
+
+function normalizeIdCardValue(idCard: string): string {
+  return String(idCard ?? '').replace(/\s+/g, '').toUpperCase()
+}
+
+/** 性别由身份证第 17 位推导：奇数男、偶数女；不是合法身份证返回空串（调用方据此保留原值）。 */
+export function genderFromIdCard(idCard: string): string {
+  const value = normalizeIdCardValue(idCard)
+  if (!/^\d{17}[\dX]$/.test(value)) return ''
+  return Number(value[16]) % 2 === 1 ? '男' : '女'
+}
+
+/** 出生日期由身份证 7~14 位推导，格式 YYYYMMDD，与预算三表现有格式一致。 */
+export function birthDateFromIdCard(idCard: string): string {
+  const value = normalizeIdCardValue(idCard)
+  if (!/^\d{17}[\dX]$/.test(value)) return ''
+  return value.slice(6, 14)
 }
 
 /**

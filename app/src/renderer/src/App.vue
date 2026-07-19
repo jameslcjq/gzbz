@@ -1183,10 +1183,7 @@ async function handleImportedWorksheetName(worksheetName?: string) {
     await handleTownshipImported()
     return
   }
-  if (worksheetName === '预算在职') {
-    await promptBudgetActiveMasterSync()
-    return
-  }
+  // 预算在职导入后不再自动比对/更新人事信息主表（按业务要求，预算数据不回流人事管理）
   if (worksheetName === '在编教职工基本信息') {
     await promptTeacherDetailMasterSync()
   }

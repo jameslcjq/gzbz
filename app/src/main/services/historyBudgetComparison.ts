@@ -16,8 +16,10 @@ import type {
 } from '../../shared/historyBudgetComparison'
 import {
   allocateActiveHousingSubsidy,
+  birthDateFromIdCard,
   calculateRetiredHousingSubsidyAmount,
   defaultHistoryBudgetPeriod,
+  genderFromIdCard,
   formatFiscalEffectivePeriod,
   formatHistoryBudgetPeriod,
   resolveHistoryBudgetCategoryLabel,
@@ -257,6 +259,54 @@ function budgetName(row: Row): string {
   return text(firstValue(row, ['姓名*', '姓名']))
 }
 
+/**
+ * 人事信息主表按身份证建索引（人事数据一律取当前最新值）。
+ * 主表缺失时返回空表，不影响更新预算主流程。
+ */
+async function loadHrInfoByIdCard(): Promise<Map<string, Row>> {
+  try {
+    const worksheet = getWorksheetByName('人事信息')
+    const idColumn = getWorksheetLocalColumns(worksheet).find((column) =>
+      ['身份证号码', '身份证号', '证件号码', '证件号码*'].includes(column.field.name)
+    )?.columnName
+    if (!idColumn) return new Map()
+    const database = await getDatabase()
+    const rows = await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+    const result = new Map<string, Row>()
+    for (const row of rows) {
+      const idCard = normalizeIdCard(row[idColumn])
+      if (idCard) result.set(idCard, row)
+    }
+    return result
+  } catch {
+    return new Map()
+  }
+}
+
+/**
+ * 基础对照表按金额建索引（岗位工资对照/薪级工资对照），用于金额反查级别、职称等文本列。
+ * 对照表缺失时返回空表，不影响更新预算主流程。
+ */
+async function loadLookupByAmount(worksheetName: string, amountField: string): Promise<Map<number, Row>> {
+  try {
+    const worksheet = getWorksheetByName(worksheetName)
+    const amountColumn = getWorksheetLocalColumns(worksheet).find(
+      (column) => column.field.name === amountField
+    )?.columnName
+    if (!amountColumn) return new Map()
+    const database = await getDatabase()
+    const rows = await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+    const result = new Map<number, Row>()
+    for (const row of rows) {
+      const value = amount(row[amountColumn])
+      if (value > 0) result.set(value, row)
+    }
+    return result
+  } catch {
+    return new Map()
+  }
+}
+
 async function loadBudgetRows(): Promise<Map<BudgetWorksheetName, Row[]>> {
   const database = await getDatabase()
   const output = new Map<BudgetWorksheetName, Row[]>()
@@ -364,6 +414,10 @@ export async function runBudgetUpdate(
     fiscalEffectivePeriod,
     fiscalEffectiveRows: 0,
     fiscalEffectiveFields: 0,
+    lookupFilledRows: 0,
+    lookupFilledFields: 0,
+    hrFilledRows: 0,
+    hrFilledFields: 0,
     reviewRows: preview.rows.filter((row) => row.status === 'worksheet-mismatch' || row.matchMode === 'name').length,
     historyOnlyRows: preview.historyOnlyRows,
     budgetOnlyRows: preview.budgetOnlyRows,
@@ -393,6 +447,10 @@ export async function runBudgetUpdate(
   base.unitFilledFields = applied.unitFilledFields
   base.fiscalEffectiveRows = applied.fiscalEffectiveRows
   base.fiscalEffectiveFields = applied.fiscalEffectiveFields
+  base.lookupFilledRows = applied.lookupFilledRows
+  base.lookupFilledFields = applied.lookupFilledFields
+  base.hrFilledRows = applied.hrFilledRows
+  base.hrFilledFields = applied.hrFilledFields
   if (applied.unitFilledRows) {
     base.warnings.push(
       `已使用系统设置补全 ${applied.unitFilledRows} 人的单位代码或单位名称，共 ${applied.unitFilledFields} 个字段`
@@ -419,6 +477,8 @@ export async function runBudgetUpdateWorkflow(payload?: WorkflowRunPayload): Pro
       `新增待补全 ${result.insertedRows} 人，标记信息删除 ${result.deletionMarkedRows} 人；` +
       `补全单位信息 ${result.unitFilledRows} 人 ${result.unitFilledFields} 个字段；` +
       `财政生效年月更新 ${result.fiscalEffectiveRows} 人；` +
+      `对照表回填级别/职称 ${result.lookupFilledRows} 人 ${result.lookupFilledFields} 个字段；` +
+      `人事信息/身份证回填 ${result.hrFilledRows} 人 ${result.hrFilledFields} 个字段；` +
       `房补处理：${result.recalculateHousingSubsidy ? '重新计算退休房补' : '保留预算现有房补'}。`
   ]
   if (result.nameMatched.length) {
@@ -435,7 +495,9 @@ export async function runBudgetUpdateWorkflow(payload?: WorkflowRunPayload): Pro
       result.insertedRows +
       result.deletionMarkedRows +
       result.unitFilledRows +
-      result.fiscalEffectiveRows,
+      result.fiscalEffectiveRows +
+      result.lookupFilledRows +
+      result.hrFilledRows,
     messages,
     warnings,
     budgetUpdate: result
@@ -710,13 +772,109 @@ export async function applyHistoryBudgetComparison(
       }
     }
   }
+  // 预算在职：用本次要写入的岗位工资/薪级工资金额反查基础对照表，
+  // 回填级别、职称类文本列，避免金额变了而级别没跟着变。「工资级别」按业务要求不动。
+  const lookupFillPlans: Array<{
+    budgetWorksheet: BudgetWorksheetName
+    budgetRecordId: number
+    values: Record<string, string>
+  }> = []
+  {
+    const worksheet = getWorksheetByName('预算在职')
+    const availableColumns = new Set(getWorksheetLocalColumns(worksheet).map((column) => column.columnName))
+    const jobByAmount = await loadLookupByAmount('岗位工资对照', '金额')
+    const salaryByAmount = await loadLookupByAmount('薪级工资对照', '薪级工资')
+    if (jobByAmount.size || salaryByAmount.size) {
+      const records = await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+      const recordById = new Map(records.map((record) => [Number(record.id), record]))
+      for (const row of preview.rows) {
+        if (row.budgetWorksheet !== '预算在职' || !row.budgetRecordId) continue
+        const record = recordById.get(row.budgetRecordId)
+        if (!record) continue
+        const historyAmount = (key: string) => row.fields.find((field) => field.key === key)?.historyValue ?? 0
+        const job = jobByAmount.get(historyAmount('岗位工资'))
+        const salary = salaryByAmount.get(historyAmount('薪级工资'))
+        const values: Record<string, string> = {}
+        const put = (column: string, next: unknown) => {
+          const value = text(next)
+          if (!value || !availableColumns.has(column)) return
+          if (text(record[column]) === value) return
+          values[column] = value
+        }
+        if (job) {
+          put('事业人员岗位工资级别', job['事业人员岗位工资级别'])
+          put('职称类别', job['职称类别'])
+          put('岗位工资级别*', job['岗位工资级别'])
+          put('技术职称', job['职称'])
+        }
+        if (salary) put('工资薪级', salary['工资薪级'])
+        if (Object.keys(values).length) {
+          lookupFillPlans.push({
+            budgetWorksheet: '预算在职',
+            budgetRecordId: row.budgetRecordId,
+            values
+          })
+        }
+      }
+    }
+  }
+  // 人事类字段：性别/出生日期由身份证推导，民族/学历/参加工作时间/工龄取人事信息主表当前值。
+  // 一律「查不到保留原值」——推导不出或人事为空时不覆盖库里已有值。
+  const hrFillPlans: Array<{
+    budgetWorksheet: BudgetWorksheetName
+    budgetRecordId: number
+    values: Record<string, string>
+  }> = []
+  {
+    const hrByIdCard = await loadHrInfoByIdCard()
+    for (const budgetWorksheet of budgetWorksheets) {
+      const worksheet = getWorksheetByName(budgetWorksheet)
+      const availableColumns = new Set(getWorksheetLocalColumns(worksheet).map((column) => column.columnName))
+      const idColumn = idColumnFor(budgetWorksheet)
+      if (!availableColumns.has(idColumn)) continue
+      const records = await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+      for (const record of records) {
+        const idCard = normalizeIdCard(record[idColumn])
+        if (!idCard) continue
+        const hr = hrByIdCard.get(idCard)
+        const values: Record<string, string> = {}
+        // 同一语义在三张预算表里列名可能带或不带星号，存在哪个就写哪个
+        const put = (base: string, next: unknown) => {
+          const value = text(next)
+          if (!value) return
+          for (const column of [`${base}*`, base]) {
+            if (!availableColumns.has(column)) continue
+            if (text(record[column]) === value) continue
+            values[column] = value
+          }
+        }
+        put('性别', genderFromIdCard(idCard))
+        put('出生日期', birthDateFromIdCard(idCard))
+        if (hr) {
+          put('民族', hr['民族'])
+          put('学历', hr['最高学历'])
+          put('参加工作时间', hr['参加工作时间'])
+          put('工龄（年）', hr['工龄'])
+        }
+        if (Object.keys(values).length) {
+          hrFillPlans.push({
+            budgetWorksheet,
+            budgetRecordId: Number(record.id),
+            values
+          })
+        }
+      }
+    }
+  }
   if (
     !selections.length &&
     !adjustmentMarks.length &&
     !additions.length &&
     !deletionMarks.length &&
     !unitFillPlans.length &&
-    !fiscalEffectivePlans.length
+    !fiscalEffectivePlans.length &&
+    !lookupFillPlans.length &&
+    !hrFillPlans.length
   ) {
     return {
       batchId: 0,
@@ -729,6 +887,10 @@ export async function applyHistoryBudgetComparison(
       unitFilledFields: 0,
       fiscalEffectiveRows: 0,
       fiscalEffectiveFields: 0,
+      lookupFilledRows: 0,
+      lookupFilledFields: 0,
+      hrFilledRows: 0,
+      hrFilledFields: 0,
       changes: []
     }
   }
@@ -757,6 +919,10 @@ export async function applyHistoryBudgetComparison(
   let unitFilledFields = 0
   let fiscalEffectiveRows = 0
   let fiscalEffectiveFields = 0
+  let lookupFilledRows = 0
+  let lookupFilledFields = 0
+  let hrFilledRows = 0
+  let hrFilledFields = 0
 
   await run(database, 'BEGIN TRANSACTION')
   try {
@@ -850,19 +1016,25 @@ export async function applyHistoryBudgetComparison(
         `SELECT MAX(CAST(${quoteIdentifier('序号')} AS INTEGER)) AS value FROM ${tableNameOf(worksheet)}`
       )
       let nextSequence = Number(existingSequences[0]?.value ?? 0) + 1
+      // 人员序号沿用表内既有的四位补零编号（0001、0002…），从最大值继续顺延
+      const existingPersonNumbers = await all<{ value: number }>(
+        database,
+        `SELECT MAX(CAST(${quoteIdentifier('人员序号')} AS INTEGER)) AS value FROM ${tableNameOf(worksheet)}`
+      )
+      let nextPersonNumber = Number(existingPersonNumbers[0]?.value ?? 0) + 1
       for (const addition of additions) {
         const history = historyByKey.get(`${addition.budgetWorksheet}:${addition.idCard}`)
         if (!history) continue
         const values: Record<string, unknown> = {
           '序号': nextSequence,
+          '人员序号': String(nextPersonNumber).padStart(4, '0'),
           '单位代码*': history.unitCode,
           '单位名称*': history.unitName,
           '变动类型*': '信息新增',
           '姓名*': history.name,
           '证件类型': '居民身份证',
           '证件号码': history.idCard,
-          '人员状态': '正常',
-          '备注': `由历史工资${preview.period.year}年${preview.period.month}月自动新增，请补全人员信息并核对`
+          '人员状态': '正常'
         }
         if (fiscalEffectiveValue) values['财政生效年月'] = fiscalEffectiveValue
         for (const field of mappedFields('预算其他', history, false)) values[field.key] = field.historyValue
@@ -902,6 +1074,7 @@ export async function applyHistoryBudgetComparison(
           fiscalEffectiveFields += 1
         }
         nextSequence += 1
+        nextPersonNumber += 1
       }
     }
 
@@ -1029,6 +1202,76 @@ export async function applyHistoryBudgetComparison(
       fiscalEffectiveRows += 1
       fiscalEffectiveFields += 1
     }
+
+    for (const lookupFill of lookupFillPlans) {
+      const worksheet = getWorksheetByName(lookupFill.budgetWorksheet)
+      const before = await all<Row>(
+        database,
+        `SELECT * FROM ${tableNameOf(worksheet)} WHERE "id" = ?`,
+        [lookupFill.budgetRecordId]
+      )
+      if (!before[0]) continue
+      const fields = Object.keys(lookupFill.values)
+      await logRecordSnapshots(database, {
+        batchId,
+        tableName: lookupFill.budgetWorksheet,
+        worksheetName: lookupFill.budgetWorksheet,
+        action: 'update',
+        rows: before,
+        afterValues: lookupFill.values
+      })
+      await run(
+        database,
+        `UPDATE ${tableNameOf(worksheet)}
+            SET ${fields.map((field) => `${quoteIdentifier(field)} = ?`).join(', ')},
+                "md_updated_at" = CURRENT_TIMESTAMP
+          WHERE "id" = ?`,
+        [...fields.map((field) => lookupFill.values[field]), lookupFill.budgetRecordId]
+      )
+      changes.push({
+        budgetWorksheet: lookupFill.budgetWorksheet,
+        budgetRecordId: lookupFill.budgetRecordId,
+        fieldKeys: fields,
+        action: 'lookup-fill'
+      })
+      lookupFilledRows += 1
+      lookupFilledFields += fields.length
+    }
+
+    for (const hrFill of hrFillPlans) {
+      const worksheet = getWorksheetByName(hrFill.budgetWorksheet)
+      const before = await all<Row>(
+        database,
+        `SELECT * FROM ${tableNameOf(worksheet)} WHERE "id" = ?`,
+        [hrFill.budgetRecordId]
+      )
+      if (!before[0]) continue
+      const fields = Object.keys(hrFill.values)
+      await logRecordSnapshots(database, {
+        batchId,
+        tableName: hrFill.budgetWorksheet,
+        worksheetName: hrFill.budgetWorksheet,
+        action: 'update',
+        rows: before,
+        afterValues: hrFill.values
+      })
+      await run(
+        database,
+        `UPDATE ${tableNameOf(worksheet)}
+            SET ${fields.map((field) => `${quoteIdentifier(field)} = ?`).join(', ')},
+                "md_updated_at" = CURRENT_TIMESTAMP
+          WHERE "id" = ?`,
+        [...fields.map((field) => hrFill.values[field]), hrFill.budgetRecordId]
+      )
+      changes.push({
+        budgetWorksheet: hrFill.budgetWorksheet,
+        budgetRecordId: hrFill.budgetRecordId,
+        fieldKeys: fields,
+        action: 'hr-fill'
+      })
+      hrFilledRows += 1
+      hrFilledFields += fields.length
+    }
     await run(database, 'COMMIT')
   } catch (error) {
     await run(database, 'ROLLBACK')
@@ -1047,6 +1290,10 @@ export async function applyHistoryBudgetComparison(
     unitFilledFields,
     fiscalEffectiveRows,
     fiscalEffectiveFields,
+    lookupFilledRows,
+    lookupFilledFields,
+    hrFilledRows,
+    hrFilledFields,
     changes
   }
 }
