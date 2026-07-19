@@ -159,6 +159,7 @@ function mappedFields(
     const fields: HistoryBudgetCompareField[] = [
       { key: '岗位工资', label: '岗位工资', budgetValue: 0, historyValue: value('岗位工资') },
       { key: '薪级工资', label: '薪级工资', budgetValue: 0, historyValue: value('薪级工资') },
+      { key: '基本工资*', label: '基本工资（岗位工资+薪级工资）', budgetValue: 0, historyValue: value('岗位工资') + value('薪级工资') },
       { key: '基础性绩效工资', label: '基础性绩效工资（岗位津贴+生活补贴）', budgetValue: 0, historyValue: value('岗位津贴') + value('生活补贴') },
       { key: '教龄津贴', label: '教龄津贴', budgetValue: 0, historyValue: value('教（工）龄补贴') || value('教龄津贴') },
       { key: '交通费', label: '交通费', budgetValue: 0, historyValue: value('交通费') || value('公车补贴') || 300 },

@@ -216,24 +216,23 @@ async function importOneSheet(
       })
 
     if (existing) {
-      // UPDATE
-      const setClause = allColumnNames
-        .filter((c) => c !== keyColumnName) // 不更新 key 自己
-        .map((c) => `${quoteIdentifier(c)} = ?`)
-        .join(',')
-      const updateValues = colMappings
+      // UPDATE：只覆盖 xls 中有值的列，空单元格保留库里已有值，
+      // 避免周期性预算导出因缺列/缺值把民族等已填字段清空。
+      const updatable = colMappings
         .filter((m): m is { xlsCol: number; columnName: string } => m !== null)
         .filter((m) => m.columnName !== keyColumnName)
         .map((m) => {
           const v = row[m.xlsCol]
           if (v === null || v === undefined || v === '') return null
-          if (typeof v === 'number') return v
-          return String(v)
+          return { columnName: m.columnName, value: typeof v === 'number' ? v : String(v) }
         })
-      if (!setClause) {
+        .filter((u): u is { columnName: string; value: string | number } => u !== null)
+      if (updatable.length === 0) {
         result.skipped++
         continue
       }
+      const setClause = updatable.map((u) => `${quoteIdentifier(u.columnName)} = ?`).join(',')
+      const updateValues = updatable.map((u) => u.value)
       if (options.commit) {
         if (options.batchId) {
           const before = await get<Record<string, unknown>>(
