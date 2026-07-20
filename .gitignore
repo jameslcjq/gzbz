@@ -62,6 +62,8 @@ app/.codex-dev/
 *.xlsx
 *.xlsm
 *.csv
+# 设计文档类表格属功能资料，需随代码留档（业务数据表格仍被上面的规则挡住）
+!docs/数据金标分类清单.xlsx
 *.pdf
 *.doc
 *.docx

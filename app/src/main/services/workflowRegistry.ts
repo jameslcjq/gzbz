@@ -11,6 +11,9 @@ import {
 import { runBudgetWorkbookExportWorkflow } from './budgetWorkbookExport'
 import { runBudgetUpdateWorkflow } from './historyBudgetComparison'
 import { runLocalSalarySnapshotWorkflow } from './localSalarySnapshot'
+import { runRollForwardWorkflow } from './localSalaryCycle'
+import { runHrSalaryWritebackWorkflow } from './hrSalaryWriteback'
+import { runIntegratedExportWorkflow } from './integratedSalaryExportFile'
 import {
   prepareNewHousingSubsidy,
   writeBackNewHousingSubsidyToRetired
@@ -68,6 +71,27 @@ const workflows: WorkflowRegistryItem[] = [
     module: '工资报账',
     status: 'ready',
     run: runLocalSalarySnapshotWorkflow
+  },
+  {
+    key: 'local-master.roll-forward',
+    name: '月份滚动',
+    module: '工资报账',
+    status: 'ready',
+    run: runRollForwardWorkflow
+  },
+  {
+    key: 'local-master.export-integrated',
+    name: '生成一体化回传文件',
+    module: '工资报账',
+    status: 'ready',
+    run: runIntegratedExportWorkflow
+  },
+  {
+    key: 'local-master.hr-writeback',
+    name: '按当月工资更新人事信息',
+    module: '人事管理',
+    status: 'ready',
+    run: runHrSalaryWritebackWorkflow
   },
   {
     key: 'monthly-payroll.preprocess',

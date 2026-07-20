@@ -80,11 +80,43 @@ These rules are critical. Do not undo them during refactors.
    - After a name alias hits, confirm the workbook content before routing (the multi-row title row must contain the config's `titleKeyword`).
    - If content verification fails, fall through to normal content inference. This keeps broad keywords such as `其他人员` from hijacking integrated salary detail into a budget worksheet.
 8. Integrated salary tables (`在职工资`, `退休工资`, `其他工资`) auto-import directly; do not gate the monitor path behind the "field changed, needs manual confirm" prompt.
-   - This system is downstream of the integrated system, which is the authoritative source of these three tables. Periodic re-import of the authoritative source must land directly (`integratedAutoConfirm` in `excelImport.ts`).
+   - **This rule applies only to periods before the local-master cutover month.** See "Local-Master Cutover" below — after the cutover the direction reverses.
+   - Before the cutover this system is downstream of the integrated system, which is the authoritative source of these three tables. Periodic re-import of the authoritative source must land directly (`integratedAutoConfirm` in `excelImport.ts`).
    - Only the manual `ImportDialog` path (other channels writing back) keeps the diff-confirm prompt.
    - A period guardrail (`integratedAutoImportGuard.ts` / `payrollPeriod.ts`) protects auto-import: the file must carry a single business period, no older than any target table's newest period (blocks stale-file rollback) and no later than the next natural month (allows post-month-close forward roll; blocks abnormal future data).
    - Business order is fixed: finish the current month's payroll first, then run the integrated month-close. The report generator cross-checks this (`assertIntegratedTablesMatchPeriod`): if the three tables were already advanced past the report month, generation is blocked rather than silently computing a wrong month.
    - After a direct integrated import, the file's period marks that month's unarchived runs outdated + `needs-repush` (`markIntegratedPeriodRunsOutdated`).
+
+## Local-Master Cutover (工资本地主本)
+
+Plan: `docs/待审核方案-工资本地主本改造.md`. Inventory: `docs/raw_json消费者盘点.md`.
+
+The switch is `UnitSettings.localMasterCutoverPeriod` (`YYYYMM`). **When it is unset, every
+rule below is inert and the system behaves exactly as before** — this is the rollback safety
+net. Never make local-master behaviour unconditional.
+
+1. Periods `>=` the cutover month are **local-master**: the three salary tables are the working
+   master for that month. Decide with `isLocalMasterPeriod` / `integratedImportRole`
+   (`app/src/shared/localMasterCutover.ts`) — never re-implement the comparison.
+2. **After the cutover the integrated export must never overwrite the three tables.** It is
+   demoted to a reconciliation report (`integratedAutoImportGuard.ts` rejects auto-import and
+   points at 月结验收比对). Rule 8 above still governs pre-cutover periods.
+3. Monthly cycle: 月份滚动 → edit locally → 生成一体化回传文件 → import into the integrated
+   system → payment → **月结验收比对** (full diff of export vs local) → 月结快照 sealed.
+   Reconciliation passing is the gate for sealing.
+4. History archive is a single timeline in `历史工资信息表`, tagged by
+   `history_salary_periods.snapshot_source` (`integrated` = 回补, `local` = 本地快照) and
+   `sealed`. Two invariants, enforced by `historyPeriodWriteRejection`:
+   - a sealed period is read-only — corrections go through 补发/补扣 in the current month;
+   - **a `local` period must never be overwritten by an integrated sync.** Without this,
+     one "resync this month" silently destroys the local master. This is the single real trap
+     found by the raw_json inventory; keep its regression coverage.
+5. Salary→HR write-back (`hrSalaryWriteback.ts`) may only run for a local-master period.
+   Historical workflows (更新预算, 生成工资年报) read by period and must never write HR data —
+   using last December's amounts would push already-promoted staff back to old grades.
+6. Field ownership follows the golden-source model: **工资看期间, 人事看最新.** Salary values are
+   read for the selected period; HR attributes are read as the current value from 人事信息.
+   Derived tables (预算三表, 工资年报) never write back into 人事信息.
 
 ## Relevant Code
 
@@ -104,6 +136,18 @@ Check these files before changing salary import detection or monthly payroll sou
 - `app/src/main/services/monthly-payroll/monthlyPayrollPeriodChecks.ts` (`assertIntegratedTablesMatchPeriod` generation-side cross-check)
 - `app/src/main/services/excelImport.ts` (`integratedAutoConfirm` option; `commitExcelImportInternal`)
 
+Local-master cutover code:
+
+- `app/src/shared/localMasterCutover.ts` (cutover parsing + `isLocalMasterPeriod` / `integratedImportRole`; unset = legacy behaviour)
+- `app/src/shared/salaryReconcile.ts` (pure月结验收比对: pairing, 0.005 tolerance, four diff states)
+- `app/src/shared/historySalary.ts` (`historyPeriodWriteRejection` — sealed / local-owned write gate)
+- `app/src/shared/hrSalaryDerivation.ts` (③区字段推导; empty lookup result must write nothing)
+- `app/src/main/services/localSalarySnapshot.ts` (三张表 → 历史工资档案的映射)
+- `app/src/main/services/localSalaryCycle.ts` (月份滚动 + 从导出文件做验收比对)
+- `app/src/main/services/hrSalaryWriteback.ts` (当月工资 → 人事信息③区)
+- `app/src/main/services/integratedSalaryExportFile.ts` (生成一体化回传文件)
+- `app/scripts/local-master-cycle-harness.ts` (`npm run test:local-master-cycle` 端到端回归)
+
 ## Validation
 
 After code changes, run project-native checks from `E:\工资报账\app`:
@@ -121,5 +165,13 @@ For import-classification changes, add or run regression checks with representat
 - integrated active salary detail workbook
 - integrated retirement salary detail workbook
 - retirement detail rows that split into `其他工资`
+
+For local-master changes also run:
+
+```powershell
+npm.cmd run test:local-master-cycle
+```
+
+Any change touching the cutover switch must keep the "unset = legacy behaviour" assertions green.
 
 If the user asks for a packaged installer, or the change affects production-visible packaged behavior, build and verify the installer.
