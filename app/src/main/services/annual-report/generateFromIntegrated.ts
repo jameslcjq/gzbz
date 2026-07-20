@@ -4,6 +4,7 @@ import { normalizeEducationForAnnualReport } from '../educationNormalize'
 import { normalizeJobLevelForDisplay, normalizeSalaryGradeForDisplay } from '../salaryLevelNormalize'
 import { findColumnByName, getWorksheetByName, tableNameOf, tryFindColumnByName } from '../worksheetTable'
 import { listHistorySalaryRecords } from '../historySalary'
+import { resolveHistoryBudgetCategoryLabel } from '../../../shared/historyBudgetComparison'
 import type { HistorySalaryPeriod } from '../../../shared/historySalary'
 
 type Row = Record<string, string | number | null>
@@ -115,7 +116,14 @@ export async function generateAnnualReportFromHistorySalary(
   input: GenerateAnnualReportFromIntegratedInput
 ): Promise<GenerateAnnualReportFromIntegratedResult> {
   const records = await listHistorySalaryRecords(input.historyPeriod)
-  const activeRecords = records.filter((record) => !/退休|离休|遗属|遗补|其他/.test(record.salaryCategory))
+  // 工资年报只算在职。salary_category 可能只是工资类别代码（如 "5"），不含「退休」字样，
+  // 直接按它过滤会把退休人员当成在职算进年报；必须先取原始行里带语义的类别名称。
+  const activeRecords = records.filter(
+    (record) =>
+      !/退休|离休|遗属|遗补|其他/.test(
+        resolveHistoryBudgetCategoryLabel(record.salaryCategory, record.rawValues)
+      )
+  )
   if (!activeRecords.length) {
     throw new Error(
       `历史工资信息表中没有 ${input.historyPeriod.year}年${input.historyPeriod.month}月 的在职工资数据，请先同步本地历史数据`

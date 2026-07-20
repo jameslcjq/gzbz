@@ -67,6 +67,8 @@ export type WorkflowRunPayload = {
   budgetUpdate?: import('./historyBudgetComparison').HistoryBudgetUpdateInput
   /** 本地主本改造：把三张工资表的某个月快照写入历史工资信息表 */
   localSnapshot?: { year: number; month: number }
+  /** 核算新房补所依据的月份（人员明细导出的费款所属期 + 退休工资的业务年月） */
+  housingSubsidy?: { year: number; month: number }
 }
 
 export type MonthlyPayrollProcessScope = 'auto' | 'salary' | 'social' | 'salary-social'

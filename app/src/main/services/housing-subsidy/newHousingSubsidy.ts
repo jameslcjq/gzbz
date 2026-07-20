@@ -1,8 +1,8 @@
 import { all, getDatabase, run } from '../../db/connection'
 import { quoteIdentifier } from '../../db/schema'
-import type { RuleResult, WorksheetMeta } from '../../../shared/types'
+import type { RuleResult, WorkflowRunPayload, WorksheetMeta } from '../../../shared/types'
 import { failRule, okRule } from '../ruleResult'
-import { findColumnByName, getWorksheetByName, tableNameOf } from '../worksheetTable'
+import { findColumnByName, getWorksheetByName, tableNameOf, tryFindColumnByName } from '../worksheetTable'
 
 type Row = Record<string, string | number | null>
 
@@ -13,12 +13,30 @@ type SheetCtx = {
 
 const workflowName = '核算新房补'
 
-export async function prepareNewHousingSubsidy(): Promise<RuleResult> {
+export async function prepareNewHousingSubsidy(payload?: WorkflowRunPayload): Promise<RuleResult> {
   try {
-    return await calculateRetiredHousingSubsidy()
+    return await calculateRetiredHousingSubsidy(payload?.housingSubsidy)
   } catch (error) {
     return failRule(workflowName, error)
   }
+}
+
+type HousingSubsidyPeriod = { year: number; month: number }
+
+/** 「费款所属期」形如 2026-07 / 202607 / 2026年7月，统一成 YYYY-MM 比较。 */
+function normalizePeriodText(value: unknown): string {
+  const matched = text(value).match(/(20\d{2})\D*(\d{1,2})/)
+  if (!matched) return ''
+  return `${matched[1]}-${matched[2].padStart(2, '0')}`
+}
+
+function periodKey(period: HousingSubsidyPeriod): string {
+  return `${period.year}-${String(period.month).padStart(2, '0')}`
+}
+
+function sameNumeric(value: unknown, expected: number): boolean {
+  const parsed = Number(text(value))
+  return Number.isFinite(parsed) && parsed === expected
 }
 
 export async function writeBackNewHousingSubsidyToRetired(): Promise<RuleResult> {
@@ -30,7 +48,16 @@ export async function writeBackNewHousingSubsidyToRetired(): Promise<RuleResult>
   }
 }
 
-async function calculateRetiredHousingSubsidy(): Promise<RuleResult> {
+async function calculateRetiredHousingSubsidy(period?: HousingSubsidyPeriod): Promise<RuleResult> {
+  if (
+    period &&
+    (!Number.isInteger(period.year) ||
+      !Number.isInteger(period.month) ||
+      period.month < 1 ||
+      period.month > 12)
+  ) {
+    throw new Error('请选择有效的核算月份')
+  }
   const source = getSheetCtx('人员明细导出')
   const retired = getSheetCtx('退休工资')
   const target = getSheetCtx('新房补')
@@ -65,8 +92,38 @@ async function calculateRetiredHousingSubsidy(): Promise<RuleResult> {
     )
   }
 
-  const sourceRows = await all<Row>(database, `SELECT * FROM ${source.table}`)
-  const retiredRows = await all<Row>(database, `SELECT * FROM ${retired.table}`)
+  // 按所选月份取数：人员明细导出按「费款所属期」，退休工资按「业务年度+月份」。
+  // 不选月份时沿用旧行为（全表取数），保证既有用法不受影响。
+  const allSourceRows = await all<Row>(database, `SELECT * FROM ${source.table}`)
+  const allRetiredRows = await all<Row>(database, `SELECT * FROM ${retired.table}`)
+  let sourceRows = allSourceRows
+  let retiredRows = allRetiredRows
+  if (period) {
+    const wanted = periodKey(period)
+    const sourcePeriodColumn =
+      tryFindColumnByName(source.worksheet, '费款所属期') ??
+      tryFindColumnByName(source.worksheet, '费款所属期起')
+    const retiredYearColumn = tryFindColumnByName(retired.worksheet, '业务年度')
+    const retiredMonthColumn = tryFindColumnByName(retired.worksheet, '月份')
+    if (sourcePeriodColumn) {
+      sourceRows = allSourceRows.filter((row) => normalizePeriodText(row[sourcePeriodColumn]) === wanted)
+    }
+    if (retiredYearColumn && retiredMonthColumn) {
+      retiredRows = allRetiredRows.filter(
+        (row) =>
+          sameNumeric(row[retiredYearColumn], period.year) &&
+          sameNumeric(row[retiredMonthColumn], period.month)
+      )
+    }
+    if (!sourceRows.length) {
+      throw new Error(
+        `人员明细导出中没有 ${period.year}年${period.month}月 的数据（按费款所属期筛选），无法核算新房补。`
+      )
+    }
+    if (!retiredRows.length) {
+      throw new Error(`退休工资中没有 ${period.year}年${period.month}月 的数据，无法核算新房补。`)
+    }
+  }
   const sourceIdCards = new Set<string>()
   const retiredByIdCard = new Map<string, Row>()
 

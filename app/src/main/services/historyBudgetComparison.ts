@@ -642,12 +642,10 @@ export async function previewHistoryBudgetComparison(input: HistoryBudgetCompare
   const changedRows = rows.filter((row) => row.status === 'changed').length
   const historyOnlyRows = rows.filter((row) => row.status === 'history-only').length
   const budgetOnlyRows = rows.filter((row) => row.status === 'budget-only').length
-  const worksheetMismatchRows = rows.filter((row) => row.status === 'worksheet-mismatch').length
-  if (historyOnlyRows) warnings.push(`历史工资有 ${historyOnlyRows} 人需要新增到预算其他；已新增基础信息，请补全人员信息`)
+  // 汇总类告警只保留下方明细表格里看不到的信息。
+  // 新增人数、跨表迁移、姓名兜底匹配都已在执行结果的 messages 与明细表格中逐人列出，
+  // 这里不再重复；「本次未自动跨表移动」的旧说法也已不成立（现在会自动迁移）。
   if (budgetOnlyRows) warnings.push(`预算三表有 ${budgetOnlyRows} 人在历史工资中未匹配到；已将变动类型标记为“信息删除”，请核对`)
-  if (worksheetMismatchRows) warnings.push(`有 ${worksheetMismatchRows} 人的历史工资归类与现有预算表不一致；本次未自动跨表移动，请核对`)
-  const nameMatchedRows = rows.filter((row) => row.matchMode === 'name').length
-  if (nameMatchedRows) warnings.push(`有 ${nameMatchedRows} 人因身份证未匹配而按唯一姓名匹配，请核对身份证信息`)
 
   return {
     period,
@@ -1159,7 +1157,18 @@ export async function applyHistoryBudgetComparison(
           builder.put('财政生效年月', fiscalEffectiveValue, 'fixed')
         }
 
-        // ⑦ 众数兜底：只填仍为空的列
+        // ⑦ 预算其他的入职类默认值：这类人员（遗属、临时工等）没有历史在编信息，
+        //    按业务约定以本次财政生效年月作为进入本单位/参加工作时间，工龄记 1 年。
+        if (target === '预算其他' && fiscalEffectiveValue) {
+          builder.put('进入本单位时间*', fiscalEffectiveValue, 'fixed')
+          builder.put('进入本单位时间', fiscalEffectiveValue, 'fixed')
+          builder.put('参加工作时间*', fiscalEffectiveValue, 'fixed')
+          builder.put('参加工作时间', fiscalEffectiveValue, 'fixed')
+          builder.put('工龄（年）*', 1, 'fixed')
+          builder.put('工龄（年）', 1, 'fixed')
+        }
+
+        // ⑧ 众数兜底：只填仍为空的列
         builder.applyModeDefaults(modesCache.get(target)!)
 
         const values = builder.toValues()
