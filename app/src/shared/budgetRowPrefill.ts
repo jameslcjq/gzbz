@@ -32,12 +32,17 @@ export type PrefillCell = {
  */
 export class BudgetRowBuilder {
   private readonly cells = new Map<string, PrefillCell>()
+  /** 按业务要求必须留空的列：连众数兜底也不得填（如预算退休的「在职教职工类型」）。 */
+  private readonly keepEmpty: Set<string>
 
-  constructor(private readonly availableColumns: Set<string>) {}
+  constructor(private readonly availableColumns: Set<string>, keepEmptyColumns: string[] = []) {
+    this.keepEmpty = new Set(keepEmptyColumns)
+  }
 
   /** 写入一个字段；列不存在、值为空、或已有值时忽略。 */
   put(column: string, value: unknown, source: PrefillSource): void {
     if (!this.availableColumns.has(column)) return
+    if (this.keepEmpty.has(column)) return
     if (this.cells.has(column)) return
     if (typeof value === 'number') {
       if (!Number.isFinite(value)) return
@@ -80,6 +85,7 @@ export class BudgetRowBuilder {
   missingRequired(): string[] {
     const output: string[] = []
     for (const column of this.availableColumns) {
+      if (this.keepEmpty.has(column)) continue
       if (column.endsWith('*') && !this.cells.has(column)) output.push(column)
     }
     return output.sort()

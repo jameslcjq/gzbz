@@ -52,6 +52,34 @@ describe('新增行取值优先级', () => {
     expect(builder.toSources()['在编类别*']).toBe('mode-default')
   })
 
+  it('★必须留空的列：任何来源都不填，众数也不填', () => {
+    const columns = new Set(['在职教职工类型', '工资薪级*', '是否参加工伤保险*'])
+    const builder = new BudgetRowBuilder(columns, ['在职教职工类型'])
+    builder.put('在职教职工类型', '教师', 'inherited')
+    builder.put('在职教职工类型', '教师', 'hr-info')
+    builder.applyModeDefaults(new Map([['在职教职工类型', '教师'], ['工资薪级*', '16档']]))
+    expect(builder.toValues()['在职教职工类型']).toBeUndefined()
+    // 未列入留空的列照常兜底
+    expect(builder.toValues()['工资薪级*']).toBe('16档')
+  })
+
+  it('留空的列不计入「仍缺必填项」，避免误报与误标红', () => {
+    const columns = new Set(['在职教职工类型*', '姓名*'])
+    const builder = new BudgetRowBuilder(columns, ['在职教职工类型*'])
+    builder.put('姓名*', '张三', 'history')
+    expect(builder.missingRequired()).toEqual([])
+  })
+
+  it('固定业务规则优先于后续所有推导（预算退休：工资薪级＝无）', () => {
+    const columns = new Set(['工资薪级*', '是否参加工伤保险*'])
+    const builder = new BudgetRowBuilder(columns)
+    builder.putAll({ '工资薪级*': '无', '是否参加工伤保险*': '否' }, 'fixed')
+    builder.put('工资薪级*', '16档', 'lookup')
+    builder.applyModeDefaults(new Map([['是否参加工伤保险*', '是']]))
+    expect(builder.toValues()['工资薪级*']).toBe('无')
+    expect(builder.toValues()['是否参加工伤保险*']).toBe('否')
+  })
+
   it('列出仍缺的必填项，供人工补全', () => {
     const builder = new BudgetRowBuilder(COLUMNS)
     builder.put('姓名*', '张三', 'history')
