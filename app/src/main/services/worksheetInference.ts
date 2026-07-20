@@ -37,7 +37,9 @@ const F = {
   retiredSubsidy: '\u9000\u4f11\u8865\u8d34',
   otherSubsidyOld: '\u5176\u4ed6\u8865\u8d34\u52a0\u57fa\u7840\u7ee9\u6548\u5956',
   otherSubsidy: '\u5176\u4ed6\u8865\u8d34',
-  remark1: '\u5907\u6ce8\u4e00'
+  remark1: '\u5907\u6ce8\u4e00',
+  ethnicity: '\u6c11\u65cf',
+  ethnicityRequired: '\u6c11\u65cf*'
 }
 
 const headerAliases: Record<string, Record<string, string>> = {
@@ -51,12 +53,15 @@ const headerAliases: Record<string, Record<string, string>> = {
     [F.newRentSubsidyOld]: F.newRentSubsidy,
     [F.postSalaryLevel]: F.postSalaryLevelRequired,
     [F.salaryGrade]: F.salaryGrade,
-    [F.workYears]: F.workYearsRequired
+    [F.workYears]: F.workYearsRequired,
+    // 预算导出 xls 叶子表头写「民族」，而字段名是「民族*」；不加别名该列会被整列丢弃
+    [F.ethnicity]: F.ethnicityRequired
   },
   [N.budgetRetired]: {
     [F.livingSubsidy]: F.retiredSubsidy,
     [F.otherSubsidyOld]: F.otherSubsidy,
-    [F.workYears]: F.workYearsRequired
+    [F.workYears]: F.workYearsRequired,
+    [F.ethnicity]: F.ethnicityRequired
   },
   [N.hrDetail]: {
     [F.unitFullName]: F.unitName
