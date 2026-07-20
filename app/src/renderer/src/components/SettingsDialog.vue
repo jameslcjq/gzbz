@@ -92,6 +92,7 @@ const unitForm = reactive<UnitSettings>({
   retiredFunctionName: '退休提租补贴',
   budgetActiveCode: '',
   budgetRetiredCode: '',
+  localMasterCutoverPeriod: '',
   socialPayeeName: '',
   socialPayeeBank: '',
   socialPayeeAccount: '',
@@ -221,6 +222,7 @@ function buildUnitSettingsPayload(): UnitSettings {
     retiredFunctionName: unitForm.retiredFunctionName,
     budgetActiveCode: unitForm.budgetActiveCode,
     budgetRetiredCode: unitForm.budgetRetiredCode,
+    localMasterCutoverPeriod: (unitForm.localMasterCutoverPeriod ?? '').trim(),
     socialPayeeName: unitForm.socialPayeeName,
     socialPayeeBank: unitForm.socialPayeeBank,
     socialPayeeAccount: unitForm.socialPayeeAccount,
@@ -1024,6 +1026,26 @@ function formatSize(bytes: number): string {
                     placeholder="如：退休提租补贴"
                     :disabled="unitSettingsLock.locked"
                   />
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-divider content-position="left">工资本地主本</el-divider>
+            <el-row :gutter="12">
+              <el-col :span="12">
+                <el-form-item label="本地主本切换月">
+                  <el-input
+                    v-model="unitForm.localMasterCutoverPeriod"
+                    placeholder="留空＝保持现有流程；如 202608"
+                    maxlength="6"
+                  />
+                </el-form-item>
+              </el-col>
+              <el-col :span="12">
+                <el-form-item label=" ">
+                  <span style="color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6">
+                    留空时系统行为完全不变。填写后，该月及以后的三张工资表转为本地主本：
+                    一体化导出不再覆盖本地，改走「月结验收比对」。清空即可随时退回。
+                  </span>
                 </el-form-item>
               </el-col>
             </el-row>

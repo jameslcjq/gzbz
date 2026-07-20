@@ -4,9 +4,12 @@
  * 0.3 已确认一体化同时支持工资的导入与导出，故回传以「文件导入」为主路径，
  * 比逐人网页自动化可靠得多（门户改版不影响文件格式）。
  *
- * ⚠️ 列模板尚未从一体化取回样例，当前按「本地三张表列名原样导出」，
- * 与一体化导出文件的列结构一致（这三张表本就是从一体化导出建的）。
- * 待取回真实导入模板后，只需替换 buildExportColumns 的列名映射即可。
+ * 格式依据真实样例 `工资-019036-事业-20260720160657.xls`（2026-07-20 取回）：
+ *   - 主表 sheet 名为「工资类别编码」（如 002），不是工作表名；
+ *   - 单行表头，列名列序与本地三张表完全一致（三张表本就由一体化导出建立）；
+ *   - 样例另带 单位 / 工资类别 / 工资批次 / 备注一二三 等下拉参照 sheet，
+ *     属编辑辅助，本地无对应全量数据，导出时不生成 —— 若一体化导入校验依赖它们，
+ *     需要另行取回参照数据后补上。
  */
 
 import { mkdirSync } from 'node:fs'
@@ -36,6 +39,8 @@ function samePeriodValue(value: unknown, expected: number): boolean {
 
 export type IntegratedExportSheetResult = {
   worksheetName: string
+  /** 实际写入工作簿的 sheet 名，即工资类别编码（如 002） */
+  sheetName?: string
   rowCount: number
   /** 未通过基本校验、需人工处理的行（缺姓名或证件号码） */
   invalidRows: number
@@ -96,17 +101,35 @@ export async function exportIntegratedSalaryFile(period: CutoverPeriod): Promise
       continue
     }
 
-    let invalidRows = 0
-    const aoa: unknown[][] = [columns.map((column) => column.field.name)]
+    // 一体化格式：按「工资类别编码」分 sheet（样例中事业为 002），
+    // 同一张本地表若含多个类别编码，按编码分别出 sheet。
+    const categoryCodeColumn = columnNames.find((name) => name === '工资类别编码')
+    const byCategory = new Map<string, Row[]>()
     for (const row of rows) {
-      if (nameColumn && idColumn && (!text(row[nameColumn]) || !text(row[idColumn]))) invalidRows += 1
-      aoa.push(columns.map((column) => row[column.columnName] ?? ''))
+      const code = text(categoryCodeColumn ? row[categoryCodeColumn] : '') || worksheetName
+      const bucket = byCategory.get(code)
+      if (bucket) bucket.push(row)
+      else byCategory.set(code, [row])
     }
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(aoa), worksheetName)
-    sheets.push({ worksheetName, rowCount: rows.length, invalidRows })
-    totalRows += rows.length
-    if (invalidRows) {
-      warnings.push(`${worksheetName} 有 ${invalidRows} 行缺姓名或证件号码，一体化导入时可能被拒，请先补全`)
+    if (!categoryCodeColumn) {
+      warnings.push(`${worksheetName} 缺少工资类别编码列，该表 sheet 名暂用工作表名，导入前请人工确认`)
+    }
+
+    for (const [code, categoryRows] of byCategory) {
+      let invalidRows = 0
+      const aoa: unknown[][] = [columns.map((column) => column.field.name)]
+      for (const row of categoryRows) {
+        if (nameColumn && idColumn && (!text(row[nameColumn]) || !text(row[idColumn]))) invalidRows += 1
+        aoa.push(columns.map((column) => row[column.columnName] ?? ''))
+      }
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(aoa), code)
+      sheets.push({ worksheetName, sheetName: code, rowCount: categoryRows.length, invalidRows })
+      totalRows += categoryRows.length
+      if (invalidRows) {
+        warnings.push(
+          `${worksheetName}（sheet ${code}）有 ${invalidRows} 行缺姓名或证件号码，一体化导入时可能被拒，请先补全`
+        )
+      }
     }
   }
 
@@ -133,7 +156,7 @@ export async function runIntegratedExportWorkflow(payload?: WorkflowRunPayload):
     const result = await exportIntegratedSalaryFile({ year: input.year, month: input.month })
     const detail = result.sheets
       .filter((sheet) => sheet.rowCount > 0)
-      .map((sheet) => `${sheet.worksheetName} ${sheet.rowCount} 行`)
+      .map((sheet) => `${sheet.worksheetName}→sheet ${sheet.sheetName ?? ''} ${sheet.rowCount} 行`)
       .join('、')
     return okRule(
       '生成一体化回传文件',
