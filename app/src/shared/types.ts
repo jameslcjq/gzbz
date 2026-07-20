@@ -65,6 +65,8 @@ export type WorkflowRunPayload = {
   annualReport?: AnnualReportWorkflowInput
   monthlyPayroll?: MonthlyPayrollWorkflowInput
   budgetUpdate?: import('./historyBudgetComparison').HistoryBudgetUpdateInput
+  /** 本地主本改造：把三张工资表的某个月快照写入历史工资信息表 */
+  localSnapshot?: { year: number; month: number }
 }
 
 export type MonthlyPayrollProcessScope = 'auto' | 'salary' | 'social' | 'salary-social'

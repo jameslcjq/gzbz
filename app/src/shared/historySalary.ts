@@ -3,12 +3,38 @@ export type HistorySalaryPeriod = {
   month: number
 }
 
+/** 该月档案的来源：一体化同步回补，或本地三张表月结快照。 */
+export type HistorySalarySnapshotSource = 'integrated' | 'local'
+
+/**
+ * 历史工资档案写入门禁的判定（纯函数，便于覆盖）。
+ *
+ * - 已封存月份一律只读：更正走当月补发/补扣，不回头改历史；
+ * - 本地快照月份不得被一体化同步覆盖：否则一次「重新同步该月」就会把本地主本冲掉。
+ *   这是 raw_json 消费者盘点识别出的唯一真实陷阱。
+ *
+ * 返回拒绝原因；可写入时返回 undefined。
+ */
+export function historyPeriodWriteRejection(
+  existing: { snapshotSource: HistorySalarySnapshotSource; sealed: boolean } | undefined,
+  incomingSource: HistorySalarySnapshotSource
+): 'sealed' | 'local-owned' | undefined {
+  if (!existing) return undefined
+  if (existing.sealed) return 'sealed'
+  if (existing.snapshotSource === 'local' && incomingSource !== 'local') return 'local-owned'
+  return undefined
+}
+
 export type HistorySalaryPeriodSummary = HistorySalaryPeriod & {
   rowCount: number
   validRowCount: number
   rawComplete: boolean
   salaryCategories: string[]
   syncedAt: string
+  /** 档案来源；存量月份为 integrated */
+  snapshotSource: HistorySalarySnapshotSource
+  /** 已封存的月份只读，不接受任何写入 */
+  sealed: boolean
 }
 
 export type HistorySalaryFieldColumn = {

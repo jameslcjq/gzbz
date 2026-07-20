@@ -1,0 +1,233 @@
+/**
+ * 本地主本改造 · 阶段 1：把本地三张工资表（在职/退休/其他工资）的某个月
+ * 快照写入「历史工资信息表」，作为该月的档案。
+ *
+ * 与一体化同步快照的差异（见 docs/raw_json消费者盘点.md）：
+ *   - 本地行没有一体化内部字段（hold、sf、saltype 等前缀的原始列），因此：
+ *     · values 以「列名」为键写入，展示层第 3 级回退 record.values[column.name] 即可命中；
+ *     · field_configs 用本地列序生成，code 直接取本地列名，使 column.code 与 values 键一致，
+ *       展示层第 2 级回退同样命中；
+ *     · rawValues 也以本地列名为 code 写入，保住记录详情的「原始字段」列表；
+ *   - salary_category 取「工资类别名称」列原值（如 006事业退休），保留归类关键字，
+ *     预算归类的 resolveHistoryBudgetCategoryLabel 回退链可直接接住。
+ *
+ * 写入门禁由 historySalary.savePeriod → assertHistoryPeriodWritable 统一把守：
+ * 已封存月份只读；本地快照月份不会被一体化同步覆盖。
+ */
+
+import { all, getDatabase } from '../db/connection'
+import { getWorksheetLocalColumns } from '../db/schema'
+import { readUnitSettings } from './unitSettings'
+import { getWorksheetByName, tableNameOf } from './worksheetTable'
+import { historyUnitKey, savePeriod } from './historySalary'
+import type {
+  HistorySalaryFieldColumn,
+  HistorySalaryFieldConfig,
+  HistorySalaryPeriod
+} from '../../shared/historySalary'
+import type { HistorySalarySnapshotRecord } from './historySalarySnapshot'
+import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
+import { failRule, okRule } from './ruleResult'
+
+type Row = Record<string, unknown>
+
+/** 参与月结快照的三张工资表，salaryTypeId 用于历史页按类别分组。 */
+const localSalaryWorksheets = [
+  { worksheetName: '在职工资', salaryTypeId: 'local-active' },
+  { worksheetName: '退休工资', salaryTypeId: 'local-retired' },
+  { worksheetName: '其他工资', salaryTypeId: 'local-other' }
+] as const
+
+const yearFieldNames = ['业务年度', '年度']
+const monthFieldNames = ['月份']
+const nameFieldNames = ['姓名', '姓名*']
+const idCardFieldNames = ['证件号码', '证件号码*', '身份证号', '身份证号码']
+const categoryFieldNames = ['工资类别名称', '工资类别']
+const unitCodeFieldNames = ['单位编码', '单位代码', '单位编码*', '单位代码*']
+const unitNameFieldNames = ['单位名称', '单位名称*']
+const batchCodeFieldNames = ['工资批次编码']
+const batchNameFieldNames = ['工资批次名称']
+
+function text(value: unknown): string {
+  return String(value ?? '').trim()
+}
+
+function normalizeIdCard(value: unknown): string {
+  return text(value).replace(/\s+/g, '').toUpperCase()
+}
+
+/** 月份可能写成 "8" 或 "08"，统一按数字比较。 */
+function samePeriodValue(value: unknown, expected: number): boolean {
+  const parsed = Number(text(value))
+  return Number.isFinite(parsed) && parsed === expected
+}
+
+function pickColumn(columnNames: string[], candidates: string[]): string | undefined {
+  return candidates.find((candidate) => columnNames.includes(candidate))
+}
+
+export type LocalSalarySnapshotResult = {
+  period: HistorySalaryPeriod
+  rowCount: number
+  perWorksheet: Array<{ worksheetName: string; rowCount: number }>
+  warnings: string[]
+}
+
+/** 预览：只统计各表在该月的行数，不写库。 */
+export async function previewLocalSalarySnapshot(
+  period: HistorySalaryPeriod
+): Promise<LocalSalarySnapshotResult> {
+  const { perWorksheet, warnings, records } = await collectLocalSnapshot(period)
+  return { period, rowCount: records.length, perWorksheet, warnings }
+}
+
+/** 把三张表在该月的数据写入历史工资信息表，标记来源为 local。 */
+export async function saveLocalSalarySnapshot(
+  period: HistorySalaryPeriod
+): Promise<LocalSalarySnapshotResult> {
+  const { perWorksheet, warnings, records, fieldConfigs } = await collectLocalSnapshot(period)
+  if (records.length === 0) {
+    throw new Error(
+      `三张工资表中没有 ${period.year}年${period.month}月 的数据，无法生成月结快照。`
+    )
+  }
+  const unit = await readUnitSettings()
+  const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
+  await savePeriod(unitKey, period, records, fieldConfigs, 'local')
+  return { period, rowCount: records.length, perWorksheet, warnings }
+}
+
+/** 工作流入口：工资报账模块「月结快照」按钮。 */
+export async function runLocalSalarySnapshotWorkflow(
+  payload?: WorkflowRunPayload
+): Promise<RuleResult> {
+  try {
+    const input = payload?.localSnapshot
+    if (!input?.year || !input?.month) {
+      throw new Error('请先选择要生成月结快照的月份')
+    }
+    const result = await saveLocalSalarySnapshot({ year: input.year, month: input.month })
+    const detail = result.perWorksheet
+      .filter((item) => item.rowCount > 0)
+      .map((item) => `${item.worksheetName} ${item.rowCount} 行`)
+      .join('、')
+    return okRule(
+      '月结快照',
+      result.rowCount,
+      [
+        `已把 ${result.period.year}年${result.period.month}月 的三张工资表写入历史工资信息表（来源标记：本地快照）`,
+        detail ? `明细：${detail}` : '明细：无'
+      ],
+      result.warnings
+    )
+  } catch (error) {
+    return failRule('月结快照', error)
+  }
+}
+
+async function collectLocalSnapshot(period: HistorySalaryPeriod): Promise<{
+  records: HistorySalarySnapshotRecord[]
+  fieldConfigs: HistorySalaryFieldConfig[]
+  perWorksheet: Array<{ worksheetName: string; rowCount: number }>
+  warnings: string[]
+}> {
+  if (
+    !Number.isInteger(period.year) ||
+    !Number.isInteger(period.month) ||
+    period.month < 1 ||
+    period.month > 12
+  ) {
+    throw new Error('请选择有效的月结月份')
+  }
+
+  const database = await getDatabase()
+  const unit = await readUnitSettings()
+  const records: HistorySalarySnapshotRecord[] = []
+  const fieldConfigs: HistorySalaryFieldConfig[] = []
+  const perWorksheet: Array<{ worksheetName: string; rowCount: number }> = []
+  const warnings: string[] = []
+
+  for (const { worksheetName, salaryTypeId } of localSalaryWorksheets) {
+    let worksheet: ReturnType<typeof getWorksheetByName>
+    try {
+      worksheet = getWorksheetByName(worksheetName)
+    } catch {
+      warnings.push(`未找到工作表 ${worksheetName}，已跳过`)
+      continue
+    }
+    const columns = getWorksheetLocalColumns(worksheet)
+    const columnNames = columns.map((column) => column.columnName)
+    const yearColumn = pickColumn(columnNames, yearFieldNames)
+    const monthColumn = pickColumn(columnNames, monthFieldNames)
+    if (!yearColumn || !monthColumn) {
+      warnings.push(`${worksheetName} 缺少业务年度或月份列，无法按月快照，已跳过`)
+      continue
+    }
+
+    const allRows = await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+    const rows = allRows.filter(
+      (row) => samePeriodValue(row[yearColumn], period.year) && samePeriodValue(row[monthColumn], period.month)
+    )
+    perWorksheet.push({ worksheetName, rowCount: rows.length })
+    if (rows.length === 0) continue
+
+    // 列配置：code 直接用本地列名，与 values 的键一致，展示层回退链即可命中
+    const fieldColumns: HistorySalaryFieldColumn[] = columns.map((column, index) => ({
+      code: column.columnName,
+      name: column.field.name,
+      order: index,
+      raw: {}
+    }))
+    fieldConfigs.push({ salaryTypeId, salaryCategory: worksheetName, columns: fieldColumns })
+
+    const nameColumn = pickColumn(columnNames, nameFieldNames)
+    const idCardColumn = pickColumn(columnNames, idCardFieldNames)
+    const categoryColumn = pickColumn(columnNames, categoryFieldNames)
+    const unitCodeColumn = pickColumn(columnNames, unitCodeFieldNames)
+    const unitNameColumn = pickColumn(columnNames, unitNameFieldNames)
+    const batchCodeColumn = pickColumn(columnNames, batchCodeFieldNames)
+    const batchNameColumn = pickColumn(columnNames, batchNameFieldNames)
+    if (!nameColumn || !idCardColumn) {
+      warnings.push(`${worksheetName} 缺少姓名或证件号码列，该表未纳入快照`)
+      perWorksheet[perWorksheet.length - 1].rowCount = 0
+      fieldConfigs.pop()
+      continue
+    }
+
+    let missingIdentity = 0
+    for (const row of rows) {
+      const name = text(row[nameColumn])
+      const idCard = normalizeIdCard(row[idCardColumn])
+      if (!name || !idCard) missingIdentity += 1
+
+      const values: Record<string, unknown> = {}
+      const rawValues: Record<string, unknown> = {}
+      for (const column of columns) {
+        const value = row[column.columnName] ?? ''
+        values[column.field.name] = value
+        rawValues[column.columnName] = value
+      }
+
+      records.push({
+        year: period.year,
+        month: period.month,
+        salaryTypeId,
+        // 保留「006事业退休」这类原值：预算归类靠其中的关键字
+        salaryCategory: text(categoryColumn ? row[categoryColumn] : '') || worksheetName,
+        batchId: text(batchCodeColumn ? row[batchCodeColumn] : '') || '1',
+        batchName: text(batchNameColumn ? row[batchNameColumn] : '') || '[001]工资',
+        unitCode: text(unitCodeColumn ? row[unitCodeColumn] : '') || text(unit.unitImportCode),
+        unitName: text(unitNameColumn ? row[unitNameColumn] : '') || text(unit.unitFullName),
+        name,
+        idCard,
+        values,
+        rawValues
+      })
+    }
+    if (missingIdentity) {
+      warnings.push(`${worksheetName} 有 ${missingIdentity} 行缺少姓名或证件号码，已一并快照但不计入有效行`)
+    }
+  }
+
+  return { records, fieldConfigs, perWorksheet, warnings }
+}

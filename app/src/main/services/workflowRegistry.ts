@@ -10,6 +10,7 @@ import {
 } from './annual-report/annualReport'
 import { runBudgetWorkbookExportWorkflow } from './budgetWorkbookExport'
 import { runBudgetUpdateWorkflow } from './historyBudgetComparison'
+import { runLocalSalarySnapshotWorkflow } from './localSalarySnapshot'
 import {
   prepareNewHousingSubsidy,
   writeBackNewHousingSubsidyToRetired
@@ -60,6 +61,13 @@ const workflows: WorkflowRegistryItem[] = [
     module: '退休房补',
     status: 'ready',
     run: writeBackNewHousingSubsidyToRetired
+  },
+  {
+    key: 'history-salary.local-snapshot',
+    name: '月结快照',
+    module: '工资报账',
+    status: 'ready',
+    run: runLocalSalarySnapshotWorkflow
   },
   {
     key: 'monthly-payroll.preprocess',

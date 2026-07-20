@@ -13,8 +13,10 @@ import type {
   HistorySalaryRecord,
   HistorySalaryRecordPage,
   HistorySalaryRecordQuery,
+  HistorySalarySnapshotSource,
   HistorySalarySyncResult
 } from '../../shared/historySalary'
+import { historyPeriodWriteRejection } from '../../shared/historySalary'
 import {
   buildHistorySalaryFieldConfig,
   buildHistorySalarySnapshotRecord,
@@ -39,6 +41,8 @@ type StoredPeriodRow = {
   raw_complete: number
   salary_categories: string
   synced_at: string
+  snapshot_source: string
+  sealed: number
 }
 
 type StoredRecordRow = {
@@ -82,7 +86,8 @@ export async function listHistorySalaryPeriods(): Promise<HistorySalaryPeriodSum
   await ensureHistorySalaryTables()
   const rows = await all<StoredPeriodRow>(
     database,
-    `SELECT id, year, month, row_count, valid_row_count, raw_complete, salary_categories, synced_at
+    `SELECT id, year, month, row_count, valid_row_count, raw_complete, salary_categories, synced_at,
+            snapshot_source, sealed
      FROM history_salary_periods
      WHERE unit_key = ?
      ORDER BY year DESC, month DESC`,
@@ -95,7 +100,9 @@ export async function listHistorySalaryPeriods(): Promise<HistorySalaryPeriodSum
     validRowCount: row.valid_row_count,
     rawComplete: row.raw_complete === 1,
     salaryCategories: parseStringArray(row.salary_categories),
-    syncedAt: row.synced_at
+    syncedAt: row.synced_at,
+    snapshotSource: row.snapshot_source === 'local' ? 'local' : 'integrated',
+    sealed: Number(row.sealed) === 1
   }))
 }
 
@@ -347,6 +354,15 @@ async function ensureHistorySalaryTables(): Promise<void> {
   await ensureHistorySalaryColumn(database, 'history_salary_periods', 'valid_row_count', 'INTEGER NOT NULL DEFAULT 0')
   await ensureHistorySalaryColumn(database, 'history_salary_periods', 'raw_complete', 'INTEGER NOT NULL DEFAULT 0')
   await ensureHistorySalaryColumn(database, 'history_salary_periods', 'field_configs_json', `TEXT NOT NULL DEFAULT '{}'`)
+  // 本地主本改造：标记该月档案来自一体化同步还是本地三张表快照，以及是否已封存。
+  // 存量月份默认 integrated / 未封存，行为与改造前一致。
+  await ensureHistorySalaryColumn(
+    database,
+    'history_salary_periods',
+    'snapshot_source',
+    `TEXT NOT NULL DEFAULT 'integrated'`
+  )
+  await ensureHistorySalaryColumn(database, 'history_salary_periods', 'sealed', 'INTEGER NOT NULL DEFAULT 0')
   await ensureHistorySalaryColumn(database, 'history_salary_records', 'raw_json', `TEXT NOT NULL DEFAULT '{}'`)
   await run(
     database,
@@ -362,6 +378,43 @@ async function ensureHistorySalaryTables(): Promise<void> {
   await run(database, 'CREATE INDEX IF NOT EXISTS idx_history_salary_records_period ON history_salary_records(period_id)')
 }
 
+/**
+ * 历史工资档案写入门禁（本地主本改造）：
+ *
+ * 1. 已封存(sealed)的月份一律只读 —— 更正走当月补发/补扣，不回头改历史；
+ * 2. 本地快照来源(local)的月份不得被一体化同步覆盖 —— 否则会把本地主本冲掉。
+ *    这是 raw_json 消费者盘点识别出的唯一真实陷阱，落点即 resyncHistorySalaryPeriod。
+ */
+async function assertHistoryPeriodWritable(
+  period: HistorySalaryPeriod,
+  snapshotSource: HistorySalarySnapshotSource
+): Promise<void> {
+  const database = await getDatabase()
+  const rows = await all<{ snapshot_source: string; sealed: number }>(
+    database,
+    'SELECT snapshot_source, sealed FROM history_salary_periods WHERE year = ? AND month = ?',
+    [period.year, period.month]
+  )
+  const existing = rows[0]
+  const rejection = historyPeriodWriteRejection(
+    existing
+      ? {
+          snapshotSource: existing.snapshot_source === 'local' ? 'local' : 'integrated',
+          sealed: Number(existing.sealed) === 1
+        }
+      : undefined,
+    snapshotSource
+  )
+  if (!rejection) return
+  const label = `${period.year}年${period.month}月`
+  if (rejection === 'sealed') {
+    throw new Error(`${label} 历史工资已封存，不能再写入；如需更正请在当月做补发/补扣。`)
+  }
+  throw new Error(
+    `${label} 历史工资来自本地三张表快照，不能用一体化同步覆盖；如确需改用一体化数据，请先在历史工资页删除该月快照。`
+  )
+}
+
 async function ensureHistorySalaryColumn(
   database: Awaited<ReturnType<typeof getDatabase>>,
   table: string,
@@ -373,13 +426,15 @@ async function ensureHistorySalaryColumn(
   await run(database, `ALTER TABLE "${table}" ADD COLUMN "${column}" ${definition}`)
 }
 
-async function savePeriod(
+export async function savePeriod(
   unitKey: string,
   period: HistorySalaryPeriod,
   records: HistorySalarySnapshotRecord[],
-  fieldConfigs: HistorySalaryFieldConfig[]
+  fieldConfigs: HistorySalaryFieldConfig[],
+  snapshotSource: HistorySalarySnapshotSource = 'integrated'
 ): Promise<void> {
   const database = await getDatabase()
+  await assertHistoryPeriodWritable(period, snapshotSource)
   await run(database, 'BEGIN TRANSACTION')
   try {
     const first = records[0]
@@ -396,7 +451,8 @@ async function savePeriod(
         database,
         `UPDATE history_salary_periods
          SET unit_code = ?, unit_name = ?, row_count = ?, valid_row_count = ?, raw_complete = 1,
-             salary_categories = ?, field_configs_json = ?, synced_at = CURRENT_TIMESTAMP
+             salary_categories = ?, field_configs_json = ?, snapshot_source = ?,
+             synced_at = CURRENT_TIMESTAMP
          WHERE id = ?`,
         [
           first?.unitCode ?? '',
@@ -405,6 +461,7 @@ async function savePeriod(
           validRowCount,
           JSON.stringify(salaryCategories),
           JSON.stringify(fieldConfigs),
+          snapshotSource,
           periodId
         ]
       )
@@ -414,8 +471,8 @@ async function savePeriod(
         database,
         `INSERT INTO history_salary_periods
          (unit_key, unit_code, unit_name, year, month, row_count, valid_row_count, raw_complete,
-          salary_categories, field_configs_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          salary_categories, field_configs_json, snapshot_source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
         [
           unitKey,
           first?.unitCode ?? '',
@@ -425,7 +482,8 @@ async function savePeriod(
           records.length,
           validRowCount,
           JSON.stringify(salaryCategories),
-          JSON.stringify(fieldConfigs)
+          JSON.stringify(fieldConfigs),
+          snapshotSource
         ]
       )
       const inserted = await all<{ id: number }>(
@@ -731,7 +789,7 @@ function integratedPortalPartition(unitCode: string): string {
   return `persist:${portalPartitionPrefix}-${normalized}-0101`
 }
 
-function historyUnitKey(unitCode: string, unitName: string): string {
+export function historyUnitKey(unitCode: string, unitName: string): string {
   return `${String(unitCode || '').replace(/\s+/g, '')}|${normalize(unitName)}`
 }
 
