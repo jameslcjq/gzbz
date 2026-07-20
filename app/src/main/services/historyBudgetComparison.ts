@@ -1,6 +1,8 @@
 import { all, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } from '../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
+import { loadBudgetColumnModes } from './budgetRowPrefill'
+import { BudgetRowBuilder, inheritableColumns } from '../../shared/budgetRowPrefill'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { listHistorySalaryPeriods, listHistorySalaryRecords } from './historySalary'
 import { readUnitSettings } from './unitSettings'
@@ -418,6 +420,7 @@ export async function runBudgetUpdate(
     lookupFilledFields: 0,
     hrFilledRows: 0,
     hrFilledFields: 0,
+    migratedRows: 0,
     reviewRows: preview.rows.filter((row) => row.status === 'worksheet-mismatch' || row.matchMode === 'name').length,
     historyOnlyRows: preview.historyOnlyRows,
     budgetOnlyRows: preview.budgetOnlyRows,
@@ -451,6 +454,13 @@ export async function runBudgetUpdate(
   base.lookupFilledFields = applied.lookupFilledFields
   base.hrFilledRows = applied.hrFilledRows
   base.hrFilledFields = applied.hrFilledFields
+  base.migratedRows = applied.migratedRows
+  if (applied.migratedRows) {
+    base.warnings.push(
+      `有 ${applied.migratedRows} 人已跨表迁移（原表标记信息删除，目标表新增并继承原有人事信息），请核对`
+    )
+  }
+  base.warnings.push(...applied.insertWarnings)
   if (applied.unitFilledRows) {
     base.warnings.push(
       `已使用系统设置补全 ${applied.unitFilledRows} 人的单位代码或单位名称，共 ${applied.unitFilledFields} 个字段`
@@ -474,7 +484,8 @@ export async function runBudgetUpdateWorkflow(payload?: WorkflowRunPayload): Pro
     `基准期间 ${formatHistoryBudgetPeriod(result.period)}：历史工资 ${result.historyRows} 人，匹配 ${result.matchedRows} 人，` +
       `金额已更新 ${result.updatedRows} 人 ${result.updatedFields} 个字段，` +
       `无金额差异人员标记信息调整 ${result.adjustmentMarkedRows} 人，` +
-      `新增待补全 ${result.insertedRows} 人，标记信息删除 ${result.deletionMarkedRows} 人；` +
+      `新增待补全 ${result.insertedRows} 人（含跨表迁移 ${result.migratedRows} 人），` +
+      `标记信息删除 ${result.deletionMarkedRows} 人；` +
       `补全单位信息 ${result.unitFilledRows} 人 ${result.unitFilledFields} 个字段；` +
       `财政生效年月更新 ${result.fiscalEffectiveRows} 人；` +
       `对照表回填级别/职称 ${result.lookupFilledRows} 人 ${result.lookupFilledFields} 个字段；` +
@@ -568,6 +579,7 @@ export async function previewHistoryBudgetComparison(input: HistoryBudgetCompare
           status: 'worksheet-mismatch',
           reason: `历史工资应归入${budgetWorksheet}，现有记录位于${related.budgetWorksheet}，本次不自动跨表移动`,
           relatedBudgetWorksheet: related.budgetWorksheet,
+          relatedBudgetRecordId: Number(related.record.id),
           fields: []
         })
         continue
@@ -668,13 +680,25 @@ export async function applyHistoryBudgetComparison(
   const selections = input.selections
     .map((selection) => ({ ...selection, row: candidateByRecord.get(`${selection.budgetWorksheet}:${selection.budgetRecordId}`) }))
     .filter((selection): selection is typeof selection & { row: HistoryBudgetCompareRow } => Boolean(selection.row && selection.fieldKeys.length))
+  // 工资表里有、预算三表里没有的人一律新增（不再只限预算其他）。
   const additions = input.insertHistoryOnly
-    ? preview.rows.filter((row) => row.status === 'history-only' && row.budgetWorksheet === '预算其他')
+    ? preview.rows.filter((row) => row.status === 'history-only')
+    : []
+  // 跨表迁移：历史工资显示该人已换表（典型是在职→退休）。
+  // 在目标表新增（继承原记录的人事类字段），并把原表那条标为信息删除。
+  const migrations = input.insertHistoryOnly
+    ? preview.rows.filter(
+        (row) =>
+          row.status === 'worksheet-mismatch' &&
+          row.relatedBudgetWorksheet &&
+          row.relatedBudgetRecordId
+      )
     : []
   const deletionMarks = input.markBudgetOnlyDeleted
     ? preview.rows.filter((row) => row.status === 'budget-only' && row.budgetRecordId)
     : []
-  const validated = additions.length ? await validateLocalHistorySalary(input.period) : undefined
+  const newRowSourcesNeeded = additions.length > 0 || migrations.length > 0
+  const validated = newRowSourcesNeeded ? await validateLocalHistorySalary(input.period) : undefined
   const historyByKey = new Map(
     (validated?.rows ?? []).map((row) => [`${row.targetWorksheet}:${row.idCard}`, row] as const)
   )
@@ -871,6 +895,7 @@ export async function applyHistoryBudgetComparison(
     !adjustmentMarks.length &&
     !additions.length &&
     !deletionMarks.length &&
+    !migrations.length &&
     !unitFillPlans.length &&
     !fiscalEffectivePlans.length &&
     !lookupFillPlans.length &&
@@ -891,6 +916,8 @@ export async function applyHistoryBudgetComparison(
       lookupFilledFields: 0,
       hrFilledRows: 0,
       hrFilledFields: 0,
+      migratedRows: 0,
+      insertWarnings: [],
       changes: []
     }
   }
@@ -923,6 +950,16 @@ export async function applyHistoryBudgetComparison(
   let lookupFilledFields = 0
   let hrFilledRows = 0
   let hrFilledFields = 0
+  let migratedRows = 0
+  const insertWarnings: string[] = []
+  // 新增/迁移预填所需的数据源（与 hrFillPlans / lookupFillPlans 同源，保证当次即补全）
+  const hrByIdCardForInsert = newRowSourcesNeeded ? await loadHrInfoByIdCard() : new Map<string, Row>()
+  const jobLookupForInsert = newRowSourcesNeeded
+    ? await loadLookupByAmount('岗位工资对照', '金额')
+    : new Map<number, Row>()
+  const salaryLookupForInsert = newRowSourcesNeeded
+    ? await loadLookupByAmount('薪级工资对照', '薪级工资')
+    : new Map<number, Row>()
 
   await run(database, 'BEGIN TRANSACTION')
   try {
@@ -1008,73 +1045,202 @@ export async function applyHistoryBudgetComparison(
       adjustmentMarkedRows += 1
     }
 
-    if (additions.length) {
-      const worksheet = getWorksheetByName('预算其他')
-      const availableColumns = new Set(getWorksheetLocalColumns(worksheet).map((column) => column.columnName))
-      const existingSequences = await all<{ value: number }>(
-        database,
-        `SELECT MAX(CAST(${quoteIdentifier('序号')} AS INTEGER)) AS value FROM ${tableNameOf(worksheet)}`
-      )
-      let nextSequence = Number(existingSequences[0]?.value ?? 0) + 1
-      // 人员序号沿用表内既有的四位补零编号（0001、0002…），从最大值继续顺延
-      const existingPersonNumbers = await all<{ value: number }>(
-        database,
-        `SELECT MAX(CAST(${quoteIdentifier('人员序号')} AS INTEGER)) AS value FROM ${tableNameOf(worksheet)}`
-      )
-      let nextPersonNumber = Number(existingPersonNumbers[0]?.value ?? 0) + 1
-      for (const addition of additions) {
-        const history = historyByKey.get(`${addition.budgetWorksheet}:${addition.idCard}`)
+    // 新增与跨表迁移：都往目标表插一条「能预填的全部填上」的记录。
+    // 顺序很关键：这里的预填与前面 lookupFillPlans/hrFillPlans 走同一批数据源，
+    // 因此新增的人当次就补全，不必等下一轮更新预算。
+    const newRowTargets = [
+      ...additions.map((row) => ({ row, sourceRecordId: undefined as number | undefined })),
+      ...migrations.map((row) => ({ row, sourceRecordId: row.relatedBudgetRecordId }))
+    ]
+    if (newRowTargets.length) {
+      const sequenceState = new Map<BudgetWorksheetName, { sequence: number; personNumber: number }>()
+      const modesCache = new Map<BudgetWorksheetName, Awaited<ReturnType<typeof loadBudgetColumnModes>>>()
+
+      for (const { row: addition, sourceRecordId } of newRowTargets) {
+        const target = addition.budgetWorksheet
+        const history = historyByKey.get(`${target}:${addition.idCard}`)
         if (!history) continue
-        const values: Record<string, unknown> = {
-          '序号': nextSequence,
-          '人员序号': String(nextPersonNumber).padStart(4, '0'),
-          '单位代码*': history.unitCode,
-          '单位名称*': history.unitName,
-          '变动类型*': '信息新增',
-          '姓名*': history.name,
-          '证件类型': '居民身份证',
-          '证件号码': history.idCard,
-          '人员状态': '正常'
+        const worksheet = getWorksheetByName(target)
+        const table = tableNameOf(worksheet)
+        const availableColumns = new Set(
+          getWorksheetLocalColumns(worksheet).map((column) => column.columnName)
+        )
+
+        if (!sequenceState.has(target)) {
+          const maxSequence = await all<{ value: number }>(
+            database,
+            `SELECT MAX(CAST(${quoteIdentifier('序号')} AS INTEGER)) AS value FROM ${table}`
+          )
+          const maxPerson = await all<{ value: number }>(
+            database,
+            `SELECT MAX(CAST(${quoteIdentifier(availableColumns.has('人员序号*') ? '人员序号*' : '人员序号')} AS INTEGER)) AS value FROM ${table}`
+          )
+          sequenceState.set(target, {
+            sequence: Number(maxSequence[0]?.value ?? 0) + 1,
+            personNumber: Number(maxPerson[0]?.value ?? 0) + 1
+          })
         }
-        if (fiscalEffectiveValue) values['财政生效年月'] = fiscalEffectiveValue
-        for (const field of mappedFields('预算其他', history, false)) values[field.key] = field.historyValue
-        const writableEntries = Object.entries(values).filter(([column]) => availableColumns.has(column))
+        const state = sequenceState.get(target)!
+        if (!modesCache.has(target)) modesCache.set(target, await loadBudgetColumnModes(target))
+
+        const builder = new BudgetRowBuilder(availableColumns)
+
+        // ① 迁移继承：原预算记录是财政已认可的数据，优先级最高
+        if (sourceRecordId && addition.relatedBudgetWorksheet) {
+          const sourceWorksheet = getWorksheetByName(addition.relatedBudgetWorksheet)
+          const sourceRows = await all<Row>(
+            database,
+            `SELECT * FROM ${tableNameOf(sourceWorksheet)} WHERE "id" = ?`,
+            [sourceRecordId]
+          )
+          if (sourceRows[0]) {
+            builder.putAll(inheritableColumns(sourceRows[0], availableColumns), 'inherited')
+          }
+        }
+
+        // ② 历史工资：身份与单位
+        const idColumn = idColumnFor(target)
+        builder.put('姓名*', history.name, 'history')
+        builder.put('姓名', history.name, 'history')
+        builder.put(idColumn, history.idCard, 'history')
+        builder.put('单位代码*', history.unitCode, 'history')
+        builder.put('单位名称*', history.unitName, 'history')
+
+        // ③ 身份证推导
+        builder.put('性别*', genderFromIdCard(history.idCard), 'id-card')
+        builder.put('性别', genderFromIdCard(history.idCard), 'id-card')
+        builder.put('出生日期*', birthDateFromIdCard(history.idCard), 'id-card')
+        builder.put('出生日期', birthDateFromIdCard(history.idCard), 'id-card')
+
+        // ④ 人事信息当前值
+        const hr = hrByIdCardForInsert.get(normalizeIdCard(history.idCard))
+        if (hr) {
+          builder.put('民族*', hr['民族'], 'hr-info')
+          builder.put('民族', hr['民族'], 'hr-info')
+          builder.put('学历*', hr['最高学历'], 'hr-info')
+          builder.put('学历', hr['最高学历'], 'hr-info')
+          builder.put('参加工作时间*', hr['参加工作时间'], 'hr-info')
+          builder.put('参加工作时间', hr['参加工作时间'], 'hr-info')
+          builder.put('工龄（年）*', hr['工龄'], 'hr-info')
+          builder.put('工龄（年）', hr['工龄'], 'hr-info')
+          builder.put('工资卡开户银行*', hr['工资卡开户银行'], 'hr-info')
+          builder.put('工资卡卡号*', hr['工资卡卡号'], 'hr-info')
+        }
+
+        // ⑤ 金额（按目标表的映射规则）与由金额反查的级别职称
+        const amountFields = mappedFields(target, history, false)
+        for (const field of amountFields) builder.put(field.key, field.historyValue, 'history')
+        if (target === '预算在职') {
+          const postAmount = amountFields.find((field) => field.key === '岗位工资')?.historyValue ?? 0
+          const gradeAmount = amountFields.find((field) => field.key === '薪级工资')?.historyValue ?? 0
+          const job = jobLookupForInsert.get(postAmount)
+          const grade = salaryLookupForInsert.get(gradeAmount)
+          if (job) {
+            builder.put('事业人员岗位工资级别', job['事业人员岗位工资级别'], 'lookup')
+            builder.put('职称类别', job['职称类别'], 'lookup')
+            builder.put('岗位工资级别*', job['岗位工资级别'], 'lookup')
+            builder.put('技术职称', job['职称'], 'lookup')
+          }
+          if (grade) builder.put('工资薪级', grade['工资薪级'], 'lookup')
+        }
+
+        // ⑥ 固定值与流程字段
+        builder.put('序号', state.sequence, 'fixed')
+        builder.put('人员序号*', String(state.personNumber).padStart(4, '0'), 'fixed')
+        builder.put('人员序号', String(state.personNumber).padStart(4, '0'), 'fixed')
+        builder.put('变动类型*', '信息新增', 'fixed')
+        builder.put('证件类型*', '居民身份证', 'fixed')
+        builder.put('证件类型', '居民身份证', 'fixed')
+        builder.put('人员状态*', '正常', 'fixed')
+        builder.put('人员状态', '正常', 'fixed')
+        builder.put('工资类别*', history.salaryCategory, 'fixed')
+        if (fiscalEffectiveValue) {
+          builder.put('财政生效年月*', fiscalEffectiveValue, 'fixed')
+          builder.put('财政生效年月', fiscalEffectiveValue, 'fixed')
+        }
+
+        // ⑦ 众数兜底：只填仍为空的列
+        builder.applyModeDefaults(modesCache.get(target)!)
+
+        const values = builder.toValues()
+        const columns = Object.keys(values)
+        if (!columns.length) continue
         const now = new Date().toISOString()
-        const columns = writableEntries.map(([column]) => column)
-        const params = writableEntries.map(([, value]) => value)
         const { lastId } = await runWithLastId(
           database,
-          `INSERT INTO ${tableNameOf(worksheet)}
+          `INSERT INTO ${table}
             (${columns.map(quoteIdentifier).join(', ')}, "md_created_at", "md_updated_at")
            VALUES (${columns.map(() => '?').join(', ')}, ?, ?)`,
-          [...params, now, now]
+          [...columns.map((column) => values[column]), now, now]
         )
-        const inserted = await all<Row>(
-          database,
-          `SELECT * FROM ${tableNameOf(worksheet)} WHERE "id" = ?`,
-          [lastId]
-        )
+        const inserted = await all<Row>(database, `SELECT * FROM ${table} WHERE "id" = ?`, [lastId])
         await logRecordSnapshots(database, {
           batchId,
-          tableName: '预算其他',
-          worksheetName: '预算其他',
+          tableName: target,
+          worksheetName: target,
           action: 'insert',
           rows: inserted,
           afterValues: inserted[0]
         })
         changes.push({
-          budgetWorksheet: '预算其他',
+          budgetWorksheet: target,
           budgetRecordId: lastId,
           fieldKeys: columns,
           action: 'insert'
         })
         insertedRows += 1
-        if (fiscalEffectiveValue && columns.includes('财政生效年月')) {
+        const missing = builder.missingRequired()
+        if (missing.length) {
+          insertWarnings.push(
+            `${target} 新增「${history.name}」仍缺必填项：${missing.slice(0, 6).join('、')}${missing.length > 6 ? ` 等 ${missing.length} 项` : ''}`
+          )
+        }
+        if (fiscalEffectiveValue && (columns.includes('财政生效年月') || columns.includes('财政生效年月*'))) {
           fiscalEffectiveRows += 1
           fiscalEffectiveFields += 1
         }
-        nextSequence += 1
-        nextPersonNumber += 1
+        state.sequence += 1
+        state.personNumber += 1
+
+        // 迁移：原表那条标为信息删除
+        if (sourceRecordId && addition.relatedBudgetWorksheet) {
+          const sourceWorksheet = getWorksheetByName(addition.relatedBudgetWorksheet)
+          const sourceColumns = new Set(
+            getWorksheetLocalColumns(sourceWorksheet).map((column) => column.columnName)
+          )
+          if (sourceColumns.has('变动类型*')) {
+            const before = await all<Row>(
+              database,
+              `SELECT * FROM ${tableNameOf(sourceWorksheet)} WHERE "id" = ?`,
+              [sourceRecordId]
+            )
+            if (before[0]) {
+              await logRecordSnapshots(database, {
+                batchId,
+                tableName: addition.relatedBudgetWorksheet,
+                worksheetName: addition.relatedBudgetWorksheet,
+                action: 'update',
+                rows: before,
+                afterValues: { '变动类型*': '信息删除' }
+              })
+              await run(
+                database,
+                `UPDATE ${tableNameOf(sourceWorksheet)}
+                    SET ${quoteIdentifier('变动类型*')} = ?, "md_updated_at" = CURRENT_TIMESTAMP
+                  WHERE "id" = ?`,
+                ['信息删除', sourceRecordId]
+              )
+              changes.push({
+                budgetWorksheet: addition.relatedBudgetWorksheet,
+                budgetRecordId: sourceRecordId,
+                fieldKeys: ['变动类型*'],
+                action: 'delete-mark'
+              })
+              deletionMarkedRows += 1
+              migratedRows += 1
+            }
+          }
+        }
       }
     }
 
@@ -1294,6 +1460,8 @@ export async function applyHistoryBudgetComparison(
     lookupFilledFields,
     hrFilledRows,
     hrFilledFields,
+    migratedRows,
+    insertWarnings,
     changes
   }
 }

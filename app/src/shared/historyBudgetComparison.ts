@@ -16,6 +16,8 @@ export type HistoryBudgetCompareRow = {
   status: 'changed' | 'matched' | 'history-only' | 'budget-only' | 'worksheet-mismatch'
   reason?: string
   relatedBudgetWorksheet?: '预算在职' | '预算退休' | '预算其他'
+  /** 跨表迁移时的原记录 id：迁移会在目标表新增并把原记录标为信息删除 */
+  relatedBudgetRecordId?: number
   fields: HistoryBudgetCompareField[]
 }
 
@@ -70,6 +72,10 @@ export type HistoryBudgetCompareApplyResult = {
   /** 身份证推导（性别/出生日期）+ 人事信息当前值回填的人事类列 */
   hrFilledRows: number
   hrFilledFields: number
+  /** 跨表迁移人数（在目标表新增 + 原表标信息删除） */
+  migratedRows: number
+  /** 新增人员仍缺必填项的提示，需人工补全 */
+  insertWarnings: string[]
   changes: Array<{
     budgetWorksheet: '预算在职' | '预算退休' | '预算其他'
     budgetRecordId: number
@@ -108,6 +114,7 @@ export type HistoryBudgetUpdateResult = {
   lookupFilledFields: number
   hrFilledRows: number
   hrFilledFields: number
+  migratedRows: number
   reviewRows: number
   historyOnlyRows: number
   budgetOnlyRows: number
