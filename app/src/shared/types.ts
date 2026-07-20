@@ -790,6 +790,12 @@ export type UnitSettings = {
   housingPayeeAccount: string
   /** 历史兼容字段；一体化工资导出已改为运行时自动探测工资类别 */
   salaryExportSaltypes?: SalaryExportSaltype[]
+  /**
+   * 本地主本改造的切换月（YYYYMM，如 202608）。未设置时全系统行为与改造前完全一致：
+   * 一体化导出仍直落三张表、快照仍来自一体化同步。
+   * 设置后，>= 该月的期间：三张表为工作主本，一体化导出降级为验收比对。
+   */
+  localMasterCutoverPeriod?: string
 }
 
 export type UnitSettingsLockState = {

@@ -19,6 +19,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:unified-sync-capture": "node scripts/run-unified-sync-capture-test.mjs",
+    "test:local-master-cycle": "node scripts/run-local-master-cycle-test.mjs",
     "check:scripts": "node scripts/check-injection-scripts.mjs",
     "test:monthly-payroll-reconciliation": "node scripts/run-monthly-payroll-reconciliation-test.mjs",
     "test:monthly-payroll-voucher": "node scripts/run-monthly-payroll-voucher-sheet-test.mjs"
