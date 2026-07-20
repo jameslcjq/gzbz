@@ -10,6 +10,7 @@ import type {
 } from '../../shared/types'
 import { fillTemplateViaExcel, psString, resolveBuiltinTemplatePath } from './annualAdjustmentHelpers'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
+import { buildReviewHighlights } from '../../shared/budgetReviewHighlights'
 
 type BudgetWorksheetName = BudgetWorkbookExportFileResult['worksheetName']
 type Row = Record<string, unknown>
@@ -227,6 +228,27 @@ try {
       ).NumberFormat = '@'
     }
     $target.Value2 = $data
+
+    # 人工核对标色（Interior.Color 用 BGR 十进制）：
+    #   信息新增 整行浅黄 —— 新增人员的全部信息都需人工审核
+    #   信息删除 整行浅灰 —— 本次将从预算中移除
+    #   空的必填项 浅红   —— 必须补齐后才能报送
+    $colorNew = 13431551
+    $colorDelete = 14277081
+    $colorMissing = 13551615
+    foreach ($rowIndex in @($payload.newRowIndexes)) {
+      $excelRow = $totalRow + [int]$rowIndex
+      $ws.Range($ws.Cells.Item($excelRow, 1), $ws.Cells.Item($excelRow, $columnCount)).Interior.Color = $colorNew
+    }
+    foreach ($rowIndex in @($payload.deleteRowIndexes)) {
+      $excelRow = $totalRow + [int]$rowIndex
+      $ws.Range($ws.Cells.Item($excelRow, 1), $ws.Cells.Item($excelRow, $columnCount)).Interior.Color = $colorDelete
+    }
+    foreach ($cell in @($payload.missingRequiredCells)) {
+      $excelRow = $totalRow + [int]$cell[0]
+      $excelColumn = [int]$cell[1] + 1
+      $ws.Cells.Item($excelRow, $excelColumn).Interior.Color = $colorMissing
+    }
   }
 
   $wb.Save()
@@ -336,7 +358,8 @@ export async function generateBudgetWorkbookFiles(): Promise<BudgetWorkbookExpor
       {
         columnCount: item.columnNames.length,
         textColumnIndexes: item.textColumnIndexes,
-        rows: matrix
+        rows: matrix,
+        ...buildReviewHighlights(item.rows, item.columnNames)
       },
       `生成${item.config.fileName}失败`
     )
