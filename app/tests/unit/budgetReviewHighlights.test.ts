@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { buildReviewHighlights } from '../../src/shared/budgetReviewHighlights'
+import {
+  buildReviewHighlights,
+  findCrossBudgetDuplicates,
+  validateBudgetRows
+} from '../../src/shared/budgetReviewHighlights'
 
 // 预算三张表导出的人工核对标色。
 // 业务前提：新增人员的所有信息本来就要人工审核一遍，因此不留存预填来源，
@@ -61,5 +65,52 @@ describe('导出标色', () => {
       { '变动类型*': '信息新增', '姓名*': '丙', '证件号码*': 'C', '民族*': '汉' }
     ]
     expect(buildReviewHighlights(rows, COLUMNS).newRowIndexes).toEqual([2])
+  })
+})
+
+describe('入库前校验：信息删除不查缺项', () => {
+  const REQ = ['单位代码*', '单位名称*', '变动类型*', '证件号码*', '基本工资*', '工资薪级*']
+
+  it('信息删除的人员即使必填项全空也不报缺项', () => {
+    const rows = [
+      { '变动类型*': '信息删除', '姓名*': '陆瑶', '证件号码*': 'A', '单位代码*': '', '单位名称*': '', '基本工资*': '', '工资薪级*': '' }
+    ]
+    expect(validateBudgetRows('预算在职', rows, REQ)).toEqual([])
+  })
+
+  it('信息新增/调整的人员缺必填项照常报', () => {
+    const rows = [
+      { '变动类型*': '信息新增', '姓名*': '张瑶', '证件号码*': 'B', '单位代码*': '019052', '单位名称*': '某校', '基本工资*': '' }
+    ]
+    const errors = validateBudgetRows('预算在职', rows, REQ)
+    expect(errors.some((e) => e.includes('基本工资*'))).toBe(true)
+  })
+
+  it('信息删除的证件号不参与表内重复判定', () => {
+    const rows = [
+      { '变动类型*': '信息删除', '姓名*': '甲', '证件号码*': 'X', '单位代码*': '1', '单位名称*': 'u' },
+      { '变动类型*': '信息新增', '姓名*': '乙', '证件号码*': 'X', '单位代码*': '1', '单位名称*': 'u', '基本工资*': '1', '工资薪级*': '无' }
+    ]
+    const errors = validateBudgetRows('预算在职', rows, REQ)
+    expect(errors.some((e) => e.includes('重复'))).toBe(false)
+  })
+})
+
+describe('跨预算表重复：迁移不算重复', () => {
+  it('★同一人原表信息删除、目标表信息新增（跨表迁移）不报重复', () => {
+    const errors = findCrossBudgetDuplicates([
+      { worksheetName: '预算在职', rows: [{ '证件号码*': '32082319700610202X', '姓名*': '马玉英', '变动类型*': '信息删除' }] },
+      { worksheetName: '预算退休', rows: [{ '证件号码*': '32082319700610202X', '姓名*': '马玉英', '变动类型*': '信息新增' }] }
+    ])
+    expect(errors).toEqual([])
+  })
+
+  it('两边都不是删除时，跨表同证件号仍报重复', () => {
+    const errors = findCrossBudgetDuplicates([
+      { worksheetName: '预算在职', rows: [{ '证件号码*': 'DUP', '姓名*': '甲', '变动类型*': '信息调整' }] },
+      { worksheetName: '预算退休', rows: [{ '证件号码*': 'DUP', '姓名*': '甲', '变动类型*': '信息调整' }] }
+    ])
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain('跨预算表重复')
   })
 })

@@ -10,7 +10,15 @@ import type {
 } from '../../shared/types'
 import { fillTemplateViaExcel, psString, resolveBuiltinTemplatePath } from './annualAdjustmentHelpers'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
-import { buildReviewHighlights } from '../../shared/budgetReviewHighlights'
+import {
+  budgetFiscalColumnName as fiscalColumnName,
+  budgetIdColumnName as idColumnName,
+  budgetPersonnelName as personnelName,
+  buildReviewHighlights,
+  findCrossBudgetDuplicates,
+  outputChangeType,
+  validateBudgetRows
+} from '../../shared/budgetReviewHighlights'
 
 type BudgetWorksheetName = BudgetWorkbookExportFileResult['worksheetName']
 type Row = Record<string, unknown>
@@ -59,70 +67,6 @@ function timestamp(now = new Date()): string {
   ].join('')
 }
 
-function idColumnName(worksheetName: BudgetWorksheetName): string {
-  return worksheetName === '预算其他' ? '证件号码' : '证件号码*'
-}
-
-function fiscalColumnName(worksheetName: BudgetWorksheetName): string {
-  return worksheetName === '预算退休' ? '财政生效年月*' : '财政生效年月'
-}
-
-function personnelName(row: Row): string {
-  return text(row['姓名*']) || text(row['姓名']) || `记录ID ${text(row.id)}`
-}
-
-function outputChangeType(value: unknown): string {
-  const current = text(value)
-  return current === '信息新增' ? '信息增加' : current
-}
-
-function validateBudgetRows(
-  worksheetName: BudgetWorksheetName,
-  rows: Row[],
-  columnNames: string[]
-): string[] {
-  const errors: string[] = []
-  if (!rows.length) return [`${worksheetName}没有人员数据`]
-
-  const requiredColumns = columnNames.filter((name) => name.endsWith('*'))
-  const coreColumns = [
-    '单位代码*',
-    '单位名称*',
-    '变动类型*',
-    idColumnName(worksheetName),
-    fiscalColumnName(worksheetName)
-  ].filter((name, index, allNames) => columnNames.includes(name) && allNames.indexOf(name) === index)
-  const columnsToCheck = Array.from(new Set([...requiredColumns, ...coreColumns]))
-  const seenIdCards = new Map<string, string>()
-
-  for (const row of rows) {
-    const name = personnelName(row)
-    for (const columnName of columnsToCheck) {
-      if (!text(row[columnName])) errors.push(`${worksheetName}：${name}的“${columnName}”为空`)
-    }
-
-    const changeType = outputChangeType(row['变动类型*'])
-    if (changeType && !['信息增加', '信息调整', '信息删除'].includes(changeType)) {
-      errors.push(`${worksheetName}：${name}的变动类型“${changeType}”不符合模板要求`)
-    }
-
-    const fiscalValue = text(row[fiscalColumnName(worksheetName)])
-    if (fiscalValue && !/^\d{6}$/.test(fiscalValue)) {
-      errors.push(`${worksheetName}：${name}的财政生效年月“${fiscalValue}”不是6位数字`)
-    }
-
-    const idCard = text(row[idColumnName(worksheetName)]).toUpperCase()
-    if (idCard) {
-      const previousName = seenIdCards.get(idCard)
-      if (previousName) {
-        errors.push(`${worksheetName}：${name}与${previousName}的证件号码重复（${idCard}）`)
-      } else {
-        seenIdCards.set(idCard, name)
-      }
-    }
-  }
-  return errors
-}
 
 function normalizeCellValue(value: unknown, controlType: number, columnName: string): string | number {
   if (columnName === '变动类型*') return outputChangeType(value)
@@ -283,7 +227,7 @@ export async function generateBudgetWorkbookFiles(): Promise<BudgetWorkbookExpor
     templatePath: string
   }> = []
   const validationErrors: string[] = []
-  const allBudgetIdCards = new Map<string, string>()
+  const preparedForDuplicateCheck: Array<{ worksheetName: BudgetWorksheetName; rows: Row[] }> = []
 
   for (const config of budgetTemplateConfigs) {
     const worksheet = getWorksheetByName(config.worksheetName)
@@ -300,15 +244,7 @@ export async function generateBudgetWorkbookFiles(): Promise<BudgetWorkbookExpor
     )
     const columnNames = columns.map((column) => column.columnName)
     validationErrors.push(...validateBudgetRows(config.worksheetName, rows, columnNames))
-
-    for (const row of rows) {
-      const idCard = text(row[idColumnName(config.worksheetName)]).toUpperCase()
-      if (!idCard) continue
-      const current = `${config.worksheetName} ${personnelName(row)}`
-      const previous = allBudgetIdCards.get(idCard)
-      if (previous) validationErrors.push(`${current}与${previous}跨预算表重复（${idCard}）`)
-      else allBudgetIdCards.set(idCard, current)
-    }
+    preparedForDuplicateCheck.push({ worksheetName: config.worksheetName, rows })
 
     const templatePath = resolveBuiltinTemplatePath(config.fileName)
     if (!templatePath) throw new Error(`未找到内置模板：${config.fileName}`)
@@ -329,6 +265,8 @@ export async function generateBudgetWorkbookFiles(): Promise<BudgetWorkbookExpor
       templatePath
     })
   }
+
+  validationErrors.push(...findCrossBudgetDuplicates(preparedForDuplicateCheck))
 
   if (validationErrors.length) {
     const examples = validationErrors.slice(0, 20).join('；')

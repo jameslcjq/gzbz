@@ -3160,10 +3160,12 @@ async function initializeSalaryData(
       return null
     }
     if (!result.files.length) {
+      const currentMonth = new Date().getMonth() + 1
+      const hint = `导出按当前月份(${currentMonth}月)取数。若该月已月结或工资尚未录入，一体化维护区就没有可导的工资——请在一体化确认“工资信息维护”当前是几月、且该月未月结。`
       const message = result.skipped.length
-        ? `本次没有可导出的工资数据（已跳过 ${result.skipped.length} 个无数据组合）`
-        : '没有可导出的工资数据'
-      ElMessage.warning(message)
+        ? `本次没有可导出的工资数据（已跳过 ${result.skipped.length} 个无数据组合）。${hint}`
+        : `没有可导出的工资数据。${hint}`
+      ElMessage.warning({ message, duration: 8000 })
       await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `⊘ ${message}`)).catch(() => undefined)
       return null
     }
@@ -3307,7 +3309,7 @@ async function exportSalaryBack(period: { year: number; month: number }): Promis
       return { ok: false, message: `导出失败：${msg}` }
     }
     if (!result.files.length) {
-      const note = '本次没有可导出的工资数据'
+      const note = `本次没有可导出的工资数据。导出按当前月份(${new Date().getMonth() + 1}月)取数，若该月已月结或工资未录入则维护区无数据，请在一体化确认当前月份且该月未月结。`
       await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `⊘ ${note}`))
       return { ok: false, message: note }
     }
