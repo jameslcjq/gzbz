@@ -815,9 +815,18 @@ async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
     return
   }
 
+  // 核算新房补按月取数：人员明细导出按费款所属期、退休工资按业务年月筛选。
+  // 留空则沿用旧行为（全表取数），保证既有用法不受影响。
+  let effectivePayload = payload
+  if (workflowKey === 'housing-subsidy.prepare-new' && !payload?.housingSubsidy) {
+    const picked = await promptHousingSubsidyPeriod()
+    if (picked === 'cancel') return
+    effectivePayload = picked
+  }
+
   workflowRunningKey.value = workflowKey
   try {
-    const result = await window.salaryApi.runWorkflow(workflowKey, payload)
+    const result = await window.salaryApi.runWorkflow(workflowKey, effectivePayload)
     if (result.budgetExport) {
       const summary = result.budgetExport.files
         .map((file: BudgetWorkbookExportFileResult) => `${file.worksheetName} ${file.rowCount} 人`)
@@ -976,6 +985,35 @@ async function submitAnnualReport() {
 
 function annualReportPeriodLabel(period: HistorySalaryPeriodSummary): string {
   return `${period.year}年${period.month}月（${period.rowCount} 人）`
+}
+
+/**
+ * 询问核算新房补的月份。返回 undefined 表示不限月份（旧行为），'cancel' 表示放弃执行。
+ */
+async function promptHousingSubsidyPeriod(): Promise<WorkflowRunPayload | undefined | 'cancel'> {
+  const now = new Date()
+  const defaultValue = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`
+  try {
+    const { value } = await ElMessageBox.prompt(
+      '按哪个月的数据核算？人员明细导出按“费款所属期”、退休工资按“业务年度+月份”筛选。\n留空则不限月份，使用全部数据。',
+      '核算新房补 · 选择月份',
+      {
+        inputValue: defaultValue,
+        inputPlaceholder: '如 202607；留空＝不限月份',
+        inputPattern: /^$|^20\d{2}(0[1-9]|1[0-2])$/,
+        inputErrorMessage: '请输入 6 位年月（如 202607），或留空表示不限月份',
+        confirmButtonText: '开始核算',
+        cancelButtonText: '取消'
+      }
+    )
+    const picked = String(value ?? '').trim()
+    if (!picked) return undefined
+    return {
+      housingSubsidy: { year: Number(picked.slice(0, 4)), month: Number(picked.slice(4)) }
+    }
+  } catch {
+    return 'cancel'
+  }
 }
 
 async function openAnnualReportDialog(): Promise<void> {
