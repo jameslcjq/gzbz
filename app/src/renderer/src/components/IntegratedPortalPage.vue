@@ -264,8 +264,22 @@ function isBusinessPartition(partition?: string): boolean {
   return partition === portalPartition(businessKeySuffix)
 }
 
-function isBusinessAutomationTab(tab: Tab | undefined): boolean {
-  return Boolean(tab?.fixedKey && tab.keySuffix === businessKeySuffix && isBusinessPartition(tab.partition))
+function isBusinessAutomationTab(tab: Tab | undefined, liveUrl?: string): boolean {
+  if (!tab) return false
+  if (tab.purpose === fundingEducationTabPurpose) return false
+  if (!isBusinessPartition(tab.partition)) return false
+  if (tab.fixedKey && tab.keySuffix === businessKeySuffix) return true
+  if (tab.temporaryBudgetKey) return false
+  // 2026-07-21 门户升级（江苏财政统一门户 apaas 壳）后，点应用卡片会 window.open 弹出业务首页
+  // businessHome_JS.html，弹窗被主进程转成无 fixedKey 的普通页签，工资/凭证/用款计划等业务页
+  // 全部住在这些弹窗页签的 iframe 里。同业务分区且仍在门户站点内的页签必须一并注入，
+  // 否则所有注入按钮都到不了业务页面。
+  const url = liveUrl || tab.url || ''
+  try {
+    return new URL(url).host === PORTAL_HOST
+  } catch {
+    return false
+  }
 }
 
 function findPortalKeyTabId(suffix: PortalKeySuffix): string | null {
@@ -2979,9 +2993,14 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
   const tab = findTabById(tabId)
   // 教育经费页签不注入任何脚本：下载靠用户手动点站点「导出Excel」+ 主进程 will-download 拦截入库。
   if (tab?.purpose === fundingEducationTabPurpose) return
-  if (!isBusinessAutomationTab(tab)) return
   const wv = webviewMap.get(tabId)
   if (!wv) return
+  // 弹窗页签的 tab.url 可能还停在 about:blank，用 webview 实时 URL 判定门户站点。
+  let liveUrl = ''
+  try {
+    liveUrl = wv.getURL()
+  } catch {}
+  if (!isBusinessAutomationTab(tab, liveUrl)) return
 
   let localSummary: SalaryQuotaMatchLocalSummary = {
     ok: false,
