@@ -1,4 +1,4 @@
-// 通用启发式登录框自动填充脚本（在外部站点 webview 内执行，由主进程注入到顶层）。
+// 通用启发式登录框自动填充脚本（由主进程按 frame 注入，脚本只看自己所在 frame 的 document）。
 // 原则：只填不点——填编码/账号/密码，登录按钮、验证码/短信/滑块一律留给用户。
 // 只在字段“可见且为空”时写入，避免覆盖用户输入、避免误填隐藏的其它页签表单；
 // 用元素所在 realm 的原生 setter + input/change 事件，适配 Vue/React/AntD 等受控组件。
@@ -8,8 +8,8 @@
 //     靠“可见性”区分当前页签。单位登录三项：编码 placeholder=统一社会信用代码/单位编号/机构编号、
 //     账号 placeholder=证件号码/移动电话、密码。有编码时以“可见的编码框存在”作为单位登录的判定，
 //     没编码框（还停在个人登录）就不填、继续等用户切到「单位登录 → 账号密码」。
-//   - 公积金 wt.sqzfgjj（登录框在同源 iframe 里）：账号 id=dlyhm、密码 id=dlmm、验证码 id=dxyzm。
-//     顶层没有登录框，必须下探同源子 frame 才能填到。
+//   - 公积金 wt.sqzfgjj（登录框在子 iframe 里）：账号 id=dlyhm、密码 id=dlmm、验证码 id=dxyzm。
+//     主进程会把本脚本直接注入到该 iframe 的 frame，所以脚本只需处理“当前 document”。
 // 政务站点登录框常延迟渲染 / 需用户切页签，故轮询约 120 秒，命中即停。
 
 export function buildExternalSiteAutofillScript(
@@ -71,17 +71,9 @@ export function buildExternalSiteAutofillScript(
     setVal(pw, PASSWORD);
     return true;
   };
-  // 顶层文档 + 所有可访问的同源子 frame（每轮重取，兼容延迟挂载的登录 iframe）。
-  const docs = () => {
-    const list = [document];
-    for (let i = 0; i < window.frames.length; i++) {
-      try { const d = window.frames[i].document; if (d) list.push(d); } catch (e) {}
-    }
-    return list;
-  };
   const tryFill = () => {
     if (done) return true;
-    for (const d of docs()) { if (fillInDoc(d)) { done = true; return true; } }
+    if (fillInDoc(document)) { done = true; return true; }
     return false;
   };
   if (tryFill()) return 'filled';

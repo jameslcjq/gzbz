@@ -1,4 +1,12 @@
-import { app, BrowserWindow, dialog, session, type Session, type DownloadItem } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  session,
+  webFrameMain,
+  type Session,
+  type DownloadItem
+} from 'electron'
 import { mkdirSync, existsSync, renameSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { getDatabase } from './db/connection'
@@ -497,12 +505,18 @@ function createWindow(): void {
     const host = hostWindowFor(mainWindow.webContents) || mainWindow
     installDownloadInterception(guestWebContents.session, host)
 
-    // 外部站点 webview：页面就绪时自动填充已保存的账号密码（只填不点）。
+    // 外部站点 webview：每个 frame 加载完成时自动填充已保存的账号密码（只填不点）。
+    // 按 frame 注入而非只在顶层跑 window.frames 遍历——公积金登录框在 iframe 里，且在 webview 中
+    // 可能跨域，顶层 JS 读不到；主进程按 frame 注入是特权操作，同域/跨域都能填到。
     const siteKey = externalSiteSessions.get(guestWebContents.session)
     if (siteKey) {
-      guestWebContents.on('dom-ready', () => {
-        void autofillExternalSiteCredential(guestWebContents, siteKey)
-      })
+      guestWebContents.on(
+        'did-frame-finish-load',
+        (_event, _isMainFrame, frameProcessId, frameRoutingId) => {
+          const frame = webFrameMain.fromId(frameProcessId, frameRoutingId)
+          if (frame) void autofillExternalSiteCredential(guestWebContents, frame, siteKey)
+        }
+      )
     }
   })
 
@@ -519,17 +533,49 @@ function registerExternalSiteSessions(hostWindow: BrowserWindow): void {
   }
 }
 
-// 外部站点页面就绪时，用主进程解密出的账号密码填充登录框（只填不点）。
-// 明文只在主进程与目标 webview 之间流转，不经过渲染进程。
+function safeHost(url: string | undefined): string {
+  try {
+    return new URL(url || '').host.toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+// 可注册域（registrable domain）：用于判定某 frame 是否属于“本站自己”。
+// 处理 gov.cn / com.cn 等二级公共后缀：rs.jshrss.jiangsu.gov.cn → jiangsu.gov.cn；
+// wt.sqzfgjj.cn → sqzfgjj.cn。第三方（如验证码 gtimg.com）落在不同可注册域，会被排除。
+function registrableDomain(host: string): string {
+  const parts = host.split('.').filter(Boolean)
+  if (parts.length <= 2) return parts.join('.')
+  const twoLevelTlds = new Set([
+    'gov.cn',
+    'com.cn',
+    'org.cn',
+    'net.cn',
+    'edu.cn',
+    'ac.cn',
+    'mil.cn'
+  ])
+  const lastTwo = parts.slice(-2).join('.')
+  return twoLevelTlds.has(lastTwo) ? parts.slice(-3).join('.') : lastTwo
+}
+
+// 外部站点某 frame 加载完成时，用主进程解密出的账号密码填充其登录框（只填不点）。
+// 明文只在主进程与目标 frame 之间流转，不经过渲染进程；且只注入“与顶层同一可注册域”的
+// frame——绝不把密码注入第三方（验证码/统计等）跨域 iframe。
 async function autofillExternalSiteCredential(
   guest: Electron.WebContents,
+  frame: Electron.WebFrameMain,
   siteKey: ExternalSiteKey
 ): Promise<void> {
   try {
+    if (guest.isDestroyed() || !frame) return
+    const topReg = registrableDomain(safeHost(guest.mainFrame.url))
+    const frameReg = registrableDomain(safeHost(frame.url))
+    if (!topReg || !frameReg || frameReg !== topReg) return
     const secret = await readExternalSiteCredentialSecret(siteKey)
     if (!secret || (!secret.code && !secret.username && !secret.password)) return
-    if (guest.isDestroyed()) return
-    await guest.executeJavaScript(
+    await frame.executeJavaScript(
       buildExternalSiteAutofillScript(secret.username, secret.password, secret.code),
       true
     )
