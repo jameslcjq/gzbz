@@ -22,6 +22,10 @@ extraResources:
     to: templates
     filter:
       - "*"
+  - from: public/rules
+    to: rules
+    filter:
+      - "*"
   - from: native
     to: native
     filter:

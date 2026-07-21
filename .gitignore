@@ -74,6 +74,9 @@ app/.codex-dev/
 !app/public/templates/
 !app/public/templates/*.xls
 !app/public/templates/*.xlsx
+# 经费年报校验规则（公式文件属规则资料，随包下发，需留档）
+!app/public/rules/
+!app/public/rules/*.xlsx
 
 # Optional local automation/worktree folders
 .claude/

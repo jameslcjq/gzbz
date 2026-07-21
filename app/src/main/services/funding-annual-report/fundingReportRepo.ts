@@ -3,7 +3,7 @@
 // 复用工资报账统一 SQLite（salary-system.sqlite），不另开 reports.db。
 import { getDatabaseSync } from '../../db/connection'
 import { buildReportSheets } from './reportSheets'
-import type { FundingHistoryRow, FundingReportSheet } from '../../../shared/fundingReport'
+import type { FundingHistoryRow, FundingReportMeta, FundingReportSheet } from '../../../shared/fundingReport'
 
 let tablesReady = false
 
@@ -48,6 +48,8 @@ type SaveInput = {
   bxlx?: string | null
   schoolType?: string | null
   outputPath?: string | null
+  // 校验结论/说明文件/学段记录摘要，JSON 存 meta_json（建表即有的列）。
+  meta?: FundingReportMeta | null
 }
 
 // 保存一条报表（覆盖同校同年旧记录），返回 reportId 与展开后的表数据。
@@ -60,9 +62,16 @@ export function saveFundingReport(input: SaveInput): { reportId: number; sheets:
     db.prepare('DELETE FROM funding_report WHERE unit_name = ? AND year = ?').run(input.unitName, input.year)
     const info = db
       .prepare(
-        'INSERT INTO funding_report (unit_name, year, bxlx, school_type, output_path) VALUES (?, ?, ?, ?, ?)'
+        'INSERT INTO funding_report (unit_name, year, bxlx, school_type, output_path, meta_json) VALUES (?, ?, ?, ?, ?, ?)'
       )
-      .run(input.unitName, input.year, input.bxlx ?? null, input.schoolType ?? null, input.outputPath ?? null)
+      .run(
+        input.unitName,
+        input.year,
+        input.bxlx ?? null,
+        input.schoolType ?? null,
+        input.outputPath ?? null,
+        input.meta ? JSON.stringify(input.meta) : null
+      )
     const reportId = Number(info.lastInsertRowid)
 
     const insertData = db.prepare(
@@ -129,15 +138,24 @@ export function listFundingReportYears(): number[] {
 
 export function getFundingReportDetail(
   reportId: number
-): { row: FundingHistoryRow; sheets: FundingReportSheet[] } | null {
+): { row: FundingHistoryRow; sheets: FundingReportSheet[]; meta: FundingReportMeta | null } | null {
   ensureFundingReportTables()
   const db = getDatabaseSync()
   const meta = db
     .prepare(
-      'SELECT id, unit_name, year, generated_at, bxlx, school_type, output_path FROM funding_report WHERE id = ?'
+      'SELECT id, unit_name, year, generated_at, bxlx, school_type, output_path, meta_json FROM funding_report WHERE id = ?'
     )
-    .get(reportId) as HistoryDbRow | undefined
+    .get(reportId) as (HistoryDbRow & { meta_json: string | null }) | undefined
   if (!meta) return null
+
+  let parsedMeta: FundingReportMeta | null = null
+  if (meta.meta_json) {
+    try {
+      parsedMeta = JSON.parse(meta.meta_json) as FundingReportMeta
+    } catch {
+      parsedMeta = null
+    }
+  }
 
   const dataRows = db
     .prepare(
@@ -165,7 +183,8 @@ export function getFundingReportDetail(
       schoolType: meta.school_type,
       outputPath: meta.output_path
     },
-    sheets: [...sheetMap.values()]
+    sheets: [...sheetMap.values()],
+    meta: parsedMeta
   }
 }
 

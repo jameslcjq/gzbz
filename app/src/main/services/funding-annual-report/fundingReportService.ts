@@ -2,12 +2,13 @@
 // 选择源文件（对话框） → 手工填报人员/学生数 → 调用移植引擎生成 6 张表 → 落库 → 返回预览。
 // 不读教育事业年报、不监听文件夹、不进系统设置。输出走固定业务目录，不弹保存框。
 import { dialog, shell } from 'electron'
-import { existsSync, mkdirSync, copyFileSync } from 'node:fs'
+import { existsSync, mkdirSync, copyFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app } from 'electron'
 import { getDataPath, getOutputPath } from '../../config/paths'
 import { getDatabase } from '../../db/connection'
 import { generateReport } from './reportEngine'
+import { loadSchoolAttributes } from './schoolAttributes'
 import { classifyFundingFiles } from './fundingReportSources'
 import {
   ensureFundingReportTables,
@@ -23,6 +24,7 @@ import type {
   FundingGenerateResponse,
   FundingGenerateResult,
   FundingHistoryRow,
+  FundingReportMeta,
   FundingReportPreview,
   FundingReportSheet,
   FundingSourceClassifyResult,
@@ -58,6 +60,75 @@ function resolveTemplatePath(): string | undefined {
     return cached
   } catch {
     return source
+  }
+}
+
+// 规则资源（校验公式/学校属性/说明库）：首次使用时从打包资源初始化到数据目录「校验规则」，
+// 之后始终读数据目录——县里更新规则时直接替换该文件夹内文件即可，不用发版。
+function resolveRuleFile(name: string): string | undefined {
+  const ruleDir = getDataPath('校验规则')
+  mkdirSync(ruleDir, { recursive: true })
+  const target = join(ruleDir, name)
+  if (existsSync(target)) return target
+
+  const candidates = [
+    join(process.resourcesPath ?? '', 'rules', name),
+    join(app.getAppPath(), 'dist', 'rules', name),
+    join(app.getAppPath(), 'public', 'rules', name),
+    join(process.cwd(), 'dist', 'rules', name),
+    join(process.cwd(), 'public', 'rules', name)
+  ]
+  const source = candidates.find((c) => existsSync(c))
+  if (!source) return undefined
+  try {
+    copyFileSync(source, target)
+    return target
+  } catch {
+    return source
+  }
+}
+
+type FundingRuleOptions = {
+  reportRuleFiles: Array<{ path: string; source: string }>
+  reportRuleContext: Record<string, string>
+  schoolAttributes: Record<string, Record<string, string>>
+  explanationLibrary: unknown
+}
+
+// 组装规则校验资源。公式文件缺失时校验自动关闭（validation.enabled=false），不拦生成；
+// 说明库缺失/损坏回退引擎内置模板文案；学校属性缺失则仅用全局兜底 reportRuleContext。
+function buildRuleOptions(year: number): FundingRuleOptions {
+  // 加载顺序与源项目一致：自定义公式在前、系统公式在后。
+  const reportRuleFiles = [
+    { name: '自定义公式.xlsx', source: '自定义公式' },
+    { name: '系统公式.xlsx', source: '系统公式' }
+  ]
+    .map(({ name, source }) => {
+      const rulePath = resolveRuleFile(name)
+      return rulePath ? { path: rulePath, source } : null
+    })
+    .filter((item): item is { path: string; source: string } => item != null)
+
+  const schoolAttributes = loadSchoolAttributes(resolveRuleFile('学校属性.json')) as Record<
+    string,
+    Record<string, string>
+  >
+
+  let explanationLibrary: unknown = null
+  const libraryPath = resolveRuleFile('说明库.json')
+  if (libraryPath) {
+    try {
+      explanationLibrary = JSON.parse(readFileSync(libraryPath, 'utf8'))
+    } catch {
+      explanationLibrary = null
+    }
+  }
+
+  return {
+    reportRuleFiles,
+    reportRuleContext: { bbnd: String(year) },
+    schoolAttributes,
+    explanationLibrary
   }
 }
 
@@ -102,8 +173,49 @@ function toEduData(input: FundingEduInput, unitName: string): Record<string, unk
     教职工数: input.教职工数,
     专任教师: input.专任教师,
     教职工中在编: 0,
-    专任教师中在编: 0
+    专任教师中在编: 0,
+    年末编制外长期聘用人员: input.年末编制外长期聘用人员,
+    年末离退休人员: input.年末离退休人员,
+    年末学前一年在园儿童人数: input.年末学前一年在园儿童人数,
+    年末托育幼儿人数: input.年末托育幼儿人数,
+    匹配警告: []
   }
+}
+
+// 从引擎返回结果提炼落库/展示用的摘要（校验结论、说明文件、学段记录、变动原因建议）。
+function buildReportMeta(gen: any): FundingReportMeta | null {
+  const meta: FundingReportMeta = {}
+  const validation = gen?.computed?.__meta?.validation
+  if (validation?.enabled) {
+    meta.validationSummary = String(validation.summary ?? '')
+    const failed: Array<{ severity?: string }> = Array.isArray(validation.failed) ? validation.failed : []
+    meta.validationFailedForced = failed.filter((f) => f.severity === '强制').length
+    meta.validationFailedHint = failed.length - meta.validationFailedForced
+    meta.validationAdjusted = Array.isArray(validation.adjusted) ? validation.adjusted.length : 0
+  }
+  if (gen?.preview?.explanationPath) meta.explanationPath = String(gen.preview.explanationPath)
+  if (Array.isArray(gen?.stageReports) && gen.stageReports.length > 0) {
+    meta.stageReports = gen.stageReports.map((s: any) => ({
+      level: String(s.level ?? ''),
+      code: String(s.code ?? ''),
+      ratio: Number(s.ratio) || 0,
+      outputPath: String(s.outputPath ?? ''),
+      explanationPath: s.explanationPath ? String(s.explanationPath) : undefined
+    }))
+  }
+  const suggestions = gen?.preview?.varianceSuggestions
+  if (Array.isArray(suggestions) && suggestions.length > 0) {
+    meta.varianceSuggestions = suggestions.map((s: any) => ({
+      key: String(s.key ?? ''),
+      name: String(s.name ?? ''),
+      prev: Number(s.prev) || 0,
+      cur: Number(s.cur) || 0,
+      pct: s.pct == null ? null : Number(s.pct),
+      dir: String(s.dir ?? ''),
+      reasons: Array.isArray(s.reasons) ? s.reasons.map(String) : []
+    }))
+  }
+  return Object.keys(meta).length > 0 ? meta : null
 }
 
 function buildPreview(
@@ -112,9 +224,10 @@ function buildPreview(
   bxlx: string | null,
   schoolType: string | null,
   sheets: FundingReportSheet[],
-  outputPath?: string
+  outputPath?: string,
+  meta?: FundingReportMeta | null
 ): FundingReportPreview {
-  return { unitName, year, bxlx, schoolType, sheets, outputPath }
+  return { unitName, year, bxlx, schoolType, sheets, outputPath, meta: meta ?? null }
 }
 
 // 生成单所学校的经费年报。filePaths 为已分类的 5 类源文件路径，eduInput 为手工填报数据。
@@ -143,7 +256,13 @@ export async function generateFundingReport(
     return { result: { ok: false, unitName: '', message: `未找到版式模板：${TEMPLATE_FILE_NAME}` }, logs }
   }
 
-  const opts = { heatingFeePerStudent: Number(eduInput.heatingFeePerStudent) || 25 }
+  const ruleOptions = buildRuleOptions(year)
+  if (ruleOptions.reportRuleFiles.length === 0) {
+    pushLog('未找到校验公式文件（自定义公式.xlsx / 系统公式.xlsx），本次生成不执行规则校验', 'warn')
+  } else {
+    pushLog(`已加载校验规则：${ruleOptions.reportRuleFiles.map((f) => f.source).join('、')}`)
+  }
+  const opts = { heatingFeePerStudent: Number(eduInput.heatingFeePerStudent) || 25, ...ruleOptions }
   const onLog = (message: string, type: FundingGenerateLog['type'] = 'log'): void => pushLog(message, type)
   const outputDir = getFundingOutputDir(year)
 
@@ -164,13 +283,15 @@ export async function generateFundingReport(
 
     if (gen.ok && gen.computed) {
       const unitName: string = gen.unitName ?? '本单位'
+      const meta = buildReportMeta(gen)
       const saved = saveFundingReport({
         unitName,
         year,
         computed: gen.computed,
         bxlx: gen.bxlx ?? eduInput.bxlx ?? null,
         schoolType: gen.schoolType ?? null,
-        outputPath: gen.outputPath ?? null
+        outputPath: gen.outputPath ?? null,
+        meta
       })
       pushLog(`已生成并入库 (ID: ${saved.reportId})`, 'success')
       const result: FundingGenerateResult = {
@@ -179,7 +300,7 @@ export async function generateFundingReport(
         message: gen.message ?? '已完成',
         reportId: saved.reportId,
         outputPath: gen.outputPath,
-        preview: buildPreview(unitName, year, gen.bxlx ?? eduInput.bxlx ?? null, gen.schoolType ?? null, saved.sheets, gen.outputPath)
+        preview: buildPreview(unitName, year, gen.bxlx ?? eduInput.bxlx ?? null, gen.schoolType ?? null, saved.sheets, gen.outputPath, meta)
       }
       return { result, logs }
     }
@@ -212,7 +333,7 @@ export async function listFundingYears(): Promise<number[]> {
 
 export async function getFundingDetail(
   reportId: number
-): Promise<{ row: FundingHistoryRow; sheets: FundingReportSheet[] } | null> {
+): Promise<{ row: FundingHistoryRow; sheets: FundingReportSheet[]; meta: FundingReportMeta | null } | null> {
   await getDatabase()
   return getFundingReportDetail(reportId)
 }

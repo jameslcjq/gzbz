@@ -51,6 +51,11 @@ export type FundingEduInput = {
   小学住宿生: number
   初中住宿生: number
   高中住宿生: number
+  // 人员情况表新增行（引擎 J16/J17/J45/J47），不强制填。
+  年末编制外长期聘用人员: number
+  年末离退休人员: number
+  年末学前一年在园儿童人数: number
+  年末托育幼儿人数: number
   // 取暖经费单价（元/生），地区口径，默认 25。
   heatingFeePerStudent: number
 }
@@ -70,6 +75,10 @@ export function createDefaultFundingEduInput(): FundingEduInput {
     小学住宿生: 0,
     初中住宿生: 0,
     高中住宿生: 0,
+    年末编制外长期聘用人员: 0,
+    年末离退休人员: 0,
+    年末学前一年在园儿童人数: 0,
+    年末托育幼儿人数: 0,
     heatingFeePerStudent: 25
   }
 }
@@ -92,6 +101,34 @@ export type FundingReportSheet = {
   rows: FundingReportCell[]
 }
 
+// 多学段学校拆分出的学段记录文件（全校合计之外另存的分学段 Excel）。
+export type FundingStageReport = {
+  level: string
+  code: string
+  ratio: number
+  outputPath: string
+  explanationPath?: string
+}
+
+// 规则校验/说明产物摘要，存 funding_report.meta_json 并随预览返回。
+export type FundingReportMeta = {
+  validationSummary?: string
+  validationFailedForced?: number
+  validationFailedHint?: number
+  validationAdjusted?: number
+  explanationPath?: string
+  stageReports?: FundingStageReport[]
+  varianceSuggestions?: Array<{
+    key: string
+    name: string
+    prev: number
+    cur: number
+    pct: number | null
+    dir: string
+    reasons: string[]
+  }>
+}
+
 export type FundingReportPreview = {
   unitName: string
   year: number
@@ -99,6 +136,7 @@ export type FundingReportPreview = {
   schoolType: string | null
   sheets: FundingReportSheet[]
   outputPath?: string
+  meta?: FundingReportMeta | null
 }
 
 export type FundingGenerateResult = {

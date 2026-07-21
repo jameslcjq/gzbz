@@ -8,6 +8,7 @@ import type {
   FundingEduInput,
   FundingGenerateResponse,
   FundingHistoryRow,
+  FundingReportMeta,
   FundingReportSheet,
   FundingSourceClassifyResult,
   FundingSourceType
@@ -734,7 +735,7 @@ const salaryApi = {
   listFundingReportYears: (): Promise<number[]> => ipcRenderer.invoke('funding-report:years'),
   getFundingReportDetail: (
     reportId: number
-  ): Promise<{ row: FundingHistoryRow; sheets: FundingReportSheet[] } | null> =>
+  ): Promise<{ row: FundingHistoryRow; sheets: FundingReportSheet[]; meta: FundingReportMeta | null } | null> =>
     ipcRenderer.invoke('funding-report:detail', reportId),
   deleteFundingReport: (reportId: number): Promise<void> =>
     ipcRenderer.invoke('funding-report:delete', reportId),

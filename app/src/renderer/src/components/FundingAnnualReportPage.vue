@@ -9,6 +9,7 @@ import {
   type FundingEduInput,
   type FundingGenerateLog,
   type FundingHistoryRow,
+  type FundingReportMeta,
   type FundingReportSheet,
   type FundingSourceClassifyResult,
   type FundingSourceType
@@ -50,6 +51,11 @@ const activeHistoryId = ref<number | null>(null)
 
 const previewTitle = ref('')
 const previewSheets = ref<FundingReportSheet[]>([])
+// 规则校验结论/说明文件/学段记录摘要（生成结果或历史 meta_json）。
+const previewMeta = ref<FundingReportMeta | null>(null)
+const metaAlertType = computed(() =>
+  (previewMeta.value?.validationFailedForced ?? 0) > 0 ? ('warning' as const) : ('success' as const)
+)
 let stopEducationDownloadListener: (() => void) | null = null
 
 // 人员/学生数字段（用于渲染输入表单，键名与 FundingEduInput 对齐；仅数值字段，排除 bxlx）。
@@ -66,7 +72,11 @@ const numberFields: Array<{ key: FundingNumberKey; label: string }> = [
   { key: '高中随班就读', label: '高中随班就读' },
   { key: '小学住宿生', label: '小学住宿生' },
   { key: '初中住宿生', label: '初中住宿生' },
-  { key: '高中住宿生', label: '高中住宿生' }
+  { key: '高中住宿生', label: '高中住宿生' },
+  { key: '年末编制外长期聘用人员', label: '年末编制外长期聘用' },
+  { key: '年末离退休人员', label: '年末离退休人员' },
+  { key: '年末学前一年在园儿童人数', label: '年末学前一年在园儿童' },
+  { key: '年末托育幼儿人数', label: '年末托育幼儿数' }
 ]
 
 const sourceStatus = computed(() =>
@@ -178,6 +188,7 @@ async function confirmGenerate(): Promise<void> {
     if (result.ok && result.preview) {
       previewTitle.value = `${result.preview.unitName}（${result.preview.year}）`
       previewSheets.value = result.preview.sheets
+      previewMeta.value = result.preview.meta ?? null
       activeHistoryId.value = null
       inputVisible.value = false
       ElMessage.success('生成完成')
@@ -215,6 +226,7 @@ async function openHistory(row: FundingHistoryRow): Promise<void> {
     }
     previewTitle.value = `${detail.row.unitName}（${detail.row.year}）`
     previewSheets.value = detail.sheets
+    previewMeta.value = detail.meta ?? null
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '读取报表明细失败')
   }
@@ -231,6 +243,7 @@ async function removeHistory(row: FundingHistoryRow): Promise<void> {
   if (activeHistoryId.value === row.id) {
     previewSheets.value = []
     previewTitle.value = ''
+    previewMeta.value = null
     activeHistoryId.value = null
   }
   await refreshHistory()
@@ -327,6 +340,16 @@ function formatValue(value: number): string {
             <el-icon><Document /></el-icon>
             <span>{{ previewTitle || '报表预览' }}</span>
           </div>
+          <el-alert v-if="previewMeta" :type="metaAlertType" :closable="false" class="preview-meta-alert">
+            <div v-if="previewMeta.validationSummary">{{ previewMeta.validationSummary }}</div>
+            <div v-if="previewMeta.explanationPath">情况说明与变动原因建议：{{ previewMeta.explanationPath }}</div>
+            <div v-for="s in previewMeta.stageReports ?? []" :key="s.code">
+              学段记录 {{ s.level }}({{ s.code }}) 占比 {{ (s.ratio * 100).toFixed(1) }}%：{{ s.outputPath }}
+            </div>
+            <div v-if="(previewMeta.varianceSuggestions?.length ?? 0) > 0">
+              数据变动超阈值指标 {{ previewMeta.varianceSuggestions?.length }} 项，建议原因已写入情况说明文件。
+            </div>
+          </el-alert>
           <el-empty v-if="previewSheets.length === 0" description="生成或选择历史记录后在此预览 6 张表" />
           <div v-else class="preview-sheets">
             <div v-for="sheet in previewSheets" :key="sheet.name" class="preview-sheet">
@@ -611,6 +634,10 @@ function formatValue(value: number): string {
   gap: 6px;
   font-weight: 600;
   margin-bottom: 10px;
+}
+
+.preview-meta-alert {
+  margin-bottom: 12px;
 }
 
 .preview-sheets {
