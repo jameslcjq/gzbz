@@ -257,7 +257,14 @@ describe('冲突判定', () => {
 
 describe('app_settings 同步策略', () => {
   it('业务配置 key 同步', () => {
-    for (const key of ['unit', 'unit_code', 'monthly-payroll', 'voucher-check-rules', 'invoice_config.foo']) {
+    for (const key of [
+      'unit',
+      'unit_code',
+      'monthly-payroll',
+      'voucher-check-rules',
+      'invoice_config.foo',
+      'external-site-urls' // 外部站点网址：共享业务配置，同步
+    ]) {
       expect(isSyncableSettingKey(key)).toBe(true)
     }
   })
@@ -269,6 +276,8 @@ describe('app_settings 同步策略', () => {
       'monthlyPayrollPrintSettings',
       'auto_db_backup_enabled',
       'exchange_outer_media_id',
+      'external-site-cred.renshe', // 外部站点密码：safeStorage 机器绑定加密，绝不同步
+      'external-site-cred.yibao',
       'unknown_future_key'
     ]) {
       expect(isSyncableSettingKey(key)).toBe(false)

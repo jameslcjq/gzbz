@@ -9,7 +9,10 @@ describe('payroll instance paths', () => {
     expect(instance.dataRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata')
     expect(instance.businessImportRoot).toBe('D:\\laojiu\\gzbz\\数据导入')
     expect(instance.importFolder).toBe('D:\\laojiu\\gzbz\\数据导入')
-    expect(instance.outputRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata\\工资数据')
+    // 工资数据/数据输出提升为顶层目录；旧 gzbzdata\工资数据 保留为只读回退。
+    expect(instance.salaryOutputRoot).toBe('D:\\laojiu\\gzbz\\工资数据')
+    expect(instance.dataOutputRoot).toBe('D:\\laojiu\\gzbz\\数据输出')
+    expect(instance.legacySalaryOutputRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata\\工资数据')
     expect(instance.exchangeRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata\\交换包')
   })
 
@@ -42,7 +45,9 @@ describe('payroll instance paths', () => {
     expect(instance.dataRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata')
     expect(instance.businessImportRoot).toBe('D:\\laojiu\\gzbz\\数据导入')
     expect(instance.importFolder).toBe('D:\\laojiu\\gzbz\\数据导入')
-    expect(instance.outputRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata\\工资数据')
+    expect(instance.salaryOutputRoot).toBe('D:\\laojiu\\gzbz\\工资数据')
+    expect(instance.dataOutputRoot).toBe('D:\\laojiu\\gzbz\\数据输出')
+    expect(instance.legacySalaryOutputRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata\\工资数据')
     expect(instance.exchangeRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata\\交换包')
   })
 
@@ -53,7 +58,9 @@ describe('payroll instance paths', () => {
     expect(instance.dataRoot).toBe('D:\\laojiu\\gzbz2\\gzbzdata')
     expect(instance.businessImportRoot).toBe('D:\\laojiu\\gzbz2\\数据导入2')
     expect(instance.importFolder).toBe('D:\\laojiu\\gzbz2\\数据导入2')
-    expect(instance.outputRoot).toBe('D:\\laojiu\\gzbz2\\gzbzdata\\工资数据')
+    expect(instance.salaryOutputRoot).toBe('D:\\laojiu\\gzbz2\\工资数据2')
+    expect(instance.dataOutputRoot).toBe('D:\\laojiu\\gzbz2\\数据输出2')
+    expect(instance.legacySalaryOutputRoot).toBe('D:\\laojiu\\gzbz2\\gzbzdata\\工资数据')
     expect(instance.exchangeRoot).toBe('D:\\laojiu\\gzbz2\\gzbzdata\\交换包')
   })
 

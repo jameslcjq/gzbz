@@ -5,6 +5,7 @@ import path from 'node:path'
 import AdmZip from 'adm-zip'
 import { closeDb, getDb } from '../db/client'
 import { getBusinessImportRootDir, getDataRootDir, getDatabasePath, getWatchDir } from '../paths'
+import { dataOutputRoot, salaryOutputRoot } from '../../config/paths'
 import { isInsideOrEqual } from '../security/paths'
 import { getSetting, setSetting } from './settingsService'
 import { getDatabase } from '../../db/connection'
@@ -408,6 +409,26 @@ export async function createGlobalBackup(): Promise<GlobalBackupResult> {
         zip,
         watchDir,
         path.join('watch', path.basename(watchDir)),
+        { backupDir, skipDataRootRules: false },
+        resultStats,
+      )
+    }
+
+    // 工资数据（月结归档）与数据输出为顶层目录，不在 dataRoot 内，需单独纳入备份。
+    if (fs.existsSync(salaryOutputRoot)) {
+      addPathRecursive(
+        zip,
+        salaryOutputRoot,
+        path.join('salary-output', path.basename(salaryOutputRoot)),
+        { backupDir, skipDataRootRules: false },
+        resultStats,
+      )
+    }
+    if (fs.existsSync(dataOutputRoot)) {
+      addPathRecursive(
+        zip,
+        dataOutputRoot,
+        path.join('data-output', path.basename(dataOutputRoot)),
         { backupDir, skipDataRootRules: false },
         resultStats,
       )

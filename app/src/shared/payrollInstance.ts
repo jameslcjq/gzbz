@@ -8,7 +8,12 @@ export type PayrollInstanceSummary = {
   installRoot: string
   businessImportRoot: string
   importFolder: string
-  outputRoot: string
+  /** 顶层「工资数据」：只放每月工资报账月结归档（保留 YYYY-MM 结构）。 */
+  salaryOutputRoot: string
+  /** 顶层「数据输出」：除工资报账外的一切输出，平铺不建子目录（经费年报按年留史例外）。 */
+  dataOutputRoot: string
+  /** 旧输出位置 gzbzdata\工资数据：只读回退，不再写入。 */
+  legacySalaryOutputRoot: string
   tempRoot: string
   exchangeRoot: string
   userDataRoot: string | null
@@ -35,6 +40,10 @@ const dataRootName = 'gzbzdata'
 const installRootName = 'gongzibaozhang'
 const businessImportRootName = '数据导入'
 const copy2BusinessImportRootName = '数据导入2'
+const salaryOutputRootName = '工资数据'
+const copy2SalaryOutputRootName = '工资数据2'
+const dataOutputRootName = '数据输出'
+const copy2DataOutputRootName = '数据输出2'
 
 export function resolvePayrollInstanceId(input: ResolveInput = {}): PayrollInstanceId {
   const execPath = String(input.execPath || '').toLowerCase()
@@ -68,7 +77,16 @@ export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceS
     isCopy2 ? copy2BusinessImportRootName : businessImportRootName
   )
   const importFolder = businessImportRoot
-  const outputRoot = joinWin(dataRoot, '工资数据')
+  const salaryOutputRoot = joinWin(
+    businessRoot,
+    isCopy2 ? copy2SalaryOutputRootName : salaryOutputRootName
+  )
+  const dataOutputRoot = joinWin(
+    businessRoot,
+    isCopy2 ? copy2DataOutputRootName : dataOutputRootName
+  )
+  // 旧输出位置：gzbzdata\工资数据。改造前的历史文件留在这里，只读回退，不再写入。
+  const legacySalaryOutputRoot = joinWin(dataRoot, '工资数据')
   const tempRoot = joinWin(dataRoot, 'temp')
   const exchangeRoot = joinWin(dataRoot, '交换包')
   const userDataRoot = joinWin(dataRoot, 'userData')
@@ -81,7 +99,9 @@ export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceS
     installRoot,
     businessImportRoot,
     importFolder,
-    outputRoot,
+    salaryOutputRoot,
+    dataOutputRoot,
+    legacySalaryOutputRoot,
     tempRoot,
     exchangeRoot,
     userDataRoot,

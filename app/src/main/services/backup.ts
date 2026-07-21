@@ -14,17 +14,19 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import JSZip from 'jszip'
 import {
   dataRoot,
+  dataOutputRoot,
   exchangeRoot,
   ensureBusinessFolders,
   businessImportRoot,
   importFolder,
-  payrollInstance
+  payrollInstance,
+  salaryOutputRoot
 } from '../config/paths'
 import { closeDatabase, exec, getDatabase, getDatabasePath } from '../db/connection'
 import { getCachedLicenseStatus } from './licenseService'
 import type { BackupSummary, FullBackupSummary } from '../../shared/types'
 
-type BackupRootKey = 'data' | 'import' | 'exchange'
+type BackupRootKey = 'data' | 'import' | 'exchange' | 'salary-output' | 'data-output'
 
 type FullBackupFileEntry = {
   root: BackupRootKey
@@ -47,12 +49,16 @@ type FullBackupManifest = {
     businessImportRoot: string
     importFolder: string
     exchangeRoot: string
+    salaryOutputRoot: string
+    dataOutputRoot: string
   }
   contains: {
     database: boolean
     dataFiles: number
     importFiles: number
     exchangeFiles: number
+    salaryOutputFiles: number
+    dataOutputFiles: number
   }
   excluded: string[]
   files: FullBackupFileEntry[]
@@ -250,6 +256,8 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
   await clearDirectoryContents(dataRoot, DATA_ROOT_EXCLUDED_NAMES)
   await clearDirectoryContents(businessImportRoot)
   await clearDirectoryContents(exchangeRoot)
+  await clearDirectoryContents(salaryOutputRoot)
+  await clearDirectoryContents(dataOutputRoot)
 
   let restoredFiles = 0
   for (const entry of manifest.files) {
@@ -308,7 +316,10 @@ async function buildFullBackupPackage(destinationPath: string): Promise<FullBack
     ...(await appendFolderToZip(zip, 'import', businessImportRoot)),
     ...(await appendFolderToZip(zip, 'exchange', exchangeRoot, {
       excludeRootNames: new Set(['temp'])
-    }))
+    })),
+    // 工资数据（月结归档）与数据输出已移出 gzbzdata，成为顶层目录，必须显式纳入全量备份。
+    ...(await appendFolderToZip(zip, 'salary-output', salaryOutputRoot)),
+    ...(await appendFolderToZip(zip, 'data-output', dataOutputRoot))
   )
 
   const manifest: FullBackupManifest = {
@@ -323,13 +334,17 @@ async function buildFullBackupPackage(destinationPath: string): Promise<FullBack
       dataRoot,
       businessImportRoot,
       importFolder,
-      exchangeRoot
+      exchangeRoot,
+      salaryOutputRoot,
+      dataOutputRoot
     },
     contains: {
       database: files.some((entry) => entry.root === 'data' && entry.relativePath === 'salary-system.sqlite'),
       dataFiles: files.filter((entry) => entry.root === 'data').length,
       importFiles: files.filter((entry) => entry.root === 'import').length,
-      exchangeFiles: files.filter((entry) => entry.root === 'exchange').length
+      exchangeFiles: files.filter((entry) => entry.root === 'exchange').length,
+      salaryOutputFiles: files.filter((entry) => entry.root === 'salary-output').length,
+      dataOutputFiles: files.filter((entry) => entry.root === 'data-output').length
     },
     excluded: ['授权文件', '授权缓存', '备份库', '网页登录缓存', '临时文件', '调试日志'],
     files
@@ -471,7 +486,16 @@ async function clearDirectoryContents(folderPath: string, preserveNames = new Se
 }
 
 function resolveManagedRestorePath(rootKey: BackupRootKey, relativePath: string): string {
-  const rootPath = rootKey === 'data' ? dataRoot : rootKey === 'import' ? businessImportRoot : exchangeRoot
+  const rootPath =
+    rootKey === 'data'
+      ? dataRoot
+      : rootKey === 'import'
+        ? businessImportRoot
+        : rootKey === 'salary-output'
+          ? salaryOutputRoot
+          : rootKey === 'data-output'
+            ? dataOutputRoot
+            : exchangeRoot
   const target = resolve(rootPath, ...relativePath.split('/'))
   const normalizedRoot = resolve(rootPath).toLowerCase()
   const normalizedTarget = target.toLowerCase()
@@ -483,7 +507,14 @@ function resolveManagedRestorePath(rootKey: BackupRootKey, relativePath: string)
 
 function assertManagedFolder(folderPath: string): void {
   const normalized = resolve(folderPath).toLowerCase()
-  const allowed = [dataRoot, businessImportRoot, importFolder, exchangeRoot].map((item) => resolve(item).toLowerCase())
+  const allowed = [
+    dataRoot,
+    businessImportRoot,
+    importFolder,
+    exchangeRoot,
+    salaryOutputRoot,
+    dataOutputRoot
+  ].map((item) => resolve(item).toLowerCase())
   if (!allowed.includes(normalized)) {
     throw new Error(`拒绝清理非业务目录：${folderPath}`)
   }

@@ -77,6 +77,13 @@ import type {
 } from '@shared/types'
 import type { FundingSourceClassifyResult } from '@shared/fundingReport'
 import { isRunnerFlavor } from '@shared/appFlavor'
+import {
+  EXTERNAL_SITE_DEFS,
+  defaultExternalSiteUrls,
+  externalSitePartition,
+  type ExternalSiteDef,
+  type ExternalSiteUrls
+} from '@shared/externalSites'
 import { PORTAL_HOST } from '@shared/portalHost'
 import {
   businessPortalKeySuffix,
@@ -103,6 +110,8 @@ const directPaymentExportEnabled = false
 onMounted(() => {
   // 内网执行端：注册"导出工资表并回传"实现，供 RunnerCockpit 通过信号触发（导出需在本页 webview 内执行）。
   if (isRunnerFlavor) setSalaryExportBack(exportSalaryBack)
+  // 外部站点导航按钮在完整客户端可见（runner 内网端打不开互联网站点，隐藏）。
+  if (!isRunnerFlavor) void loadExternalSiteUrls()
 })
 
 onBeforeUnmount(() => {
@@ -432,6 +441,38 @@ function openFundingEducationTab(): void {
     purpose: fundingEducationTabPurpose,
     keepTitle: true
   })
+}
+
+// 外部政务站点（人社/医保/公积金）：各自独立 persist 分区，重复点击复用已有页签。
+// 站点内手动导出的 Excel 由主进程 will-download 拦截，落「数据导入\下载待识别」。
+const externalSiteDefs = EXTERNAL_SITE_DEFS
+const externalSiteUrls = ref<ExternalSiteUrls>(defaultExternalSiteUrls())
+
+function findExternalSiteTabId(def: ExternalSiteDef): string | null {
+  const partition = externalSitePartition(def.key)
+  return tabs.value.find((tab) => tab.partition === partition)?.id || null
+}
+
+function openExternalSiteTab(def: ExternalSiteDef): void {
+  const existing = findExternalSiteTabId(def)
+  if (existing) {
+    activateTab(existing)
+    return
+  }
+  const url = externalSiteUrls.value[def.key] || def.defaultUrl
+  openNewTab(url, true, {
+    partition: externalSitePartition(def.key),
+    title: def.name,
+    keepTitle: true
+  })
+}
+
+async function loadExternalSiteUrls(): Promise<void> {
+  try {
+    externalSiteUrls.value = await window.salaryApi.getExternalSiteUrls()
+  } catch (error) {
+    console.warn('读取外部站点网址失败，使用默认网址', error)
+  }
 }
 
 function resetToPortalKeyTabs(activeSuffix: PortalKeySuffix = '0101'): void {
@@ -2704,7 +2745,21 @@ onMounted(() => {
     isBudget?: boolean
     reason?: string
     unitName?: string
+    externalSite?: boolean
+    staged?: boolean
   }) => {
+    if (payload.externalSite) {
+      if (!payload.ok) {
+        ElMessage.warning(`外部站点下载未完成（${payload.state}）：${payload.originalName}`)
+      } else if (payload.staged) {
+        ElMessage.info(
+          `已下载到「数据导入\\下载待识别」：${payload.originalName}${payload.reason ? `。${payload.reason}` : ''}`
+        )
+      } else {
+        ElMessage.success(`已自动入库：${payload.originalName} → ${payload.savedPath}（watcher 会自动导入）`)
+      }
+      return
+    }
     if (payload.kind === 'funding-previous-report') {
       if (payload.ok) {
         // 带上单位名，下载到别的学校（比如登录了另一所学校的账号）时一眼能看出来。
@@ -3402,6 +3457,16 @@ void nextTick(() => {
           @click="initializeSalaryData()"
           >初始化工资数据</el-button
         >
+        <!-- 外部政务站点导航：各站独立 persist 分区登录；导出的 Excel 由主进程拦截落「下载待识别」。 -->
+        <template v-if="!isRunnerFlavor">
+          <el-button
+            v-for="site in externalSiteDefs"
+            :key="site.key"
+            :icon="Link"
+            @click="openExternalSiteTab(site)"
+            >{{ site.shortName }}</el-button
+          >
+        </template>
         <!-- 半成品·暂时搁置（2026-06）·勿删，详见 docs/runner-executor-redesign-2026-06.md §5.4 -->
         <el-button
           v-if="directPaymentExportEnabled"

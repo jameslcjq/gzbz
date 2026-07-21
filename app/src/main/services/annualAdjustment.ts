@@ -9,7 +9,7 @@ import { all, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } fro
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readUnitSettings } from './unitSettings'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
-import { getDataPath, getMonthlyOutputPath } from '../config/paths'
+import { getDataPath, getDataOutputPath } from '../config/paths'
 import { parseSalaryWorkbook } from './monthly-payroll/monthlyPayrollParsers'
 import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkbook'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
@@ -206,7 +206,7 @@ export async function applyAnnualAdjustment(
     )
   }
   const integratedPlan = await buildAnnualIntegratedPlan(prepared.people)
-  const outputDir = getMonthlyOutputPath()
+  const outputDir = getDataOutputPath()
   mkdirSync(outputDir, { recursive: true })
   const stamp = timestamp()
 
@@ -310,7 +310,7 @@ export async function generatePersonalTaxImportWorkbook(
   const rows = await buildPersonalTaxRows(input.incomeFields)
   if (rows.length === 0) throw new Error('在职工资没有可导出的人员')
 
-  const outputDir = getMonthlyOutputPath()
+  const outputDir = getDataOutputPath()
   mkdirSync(outputDir, { recursive: true })
   const taxUnitStem = ((await readUnitSettings()).unitFullName || '').replace(/[\\/:*?"<>|\s]/g, '')
   const filePath = join(
@@ -345,7 +345,7 @@ export async function exportSocialInsuranceBaseWorkbook(
 ): Promise<SocialInsuranceBaseExportResult> {
   if (input.baseFields.length === 0) throw new Error('请至少选择一个计入社保基数的工资字段')
 
-  const outputDir = getMonthlyOutputPath()
+  const outputDir = getDataOutputPath()
   mkdirSync(outputDir, { recursive: true })
   const stamp = timestamp()
 
@@ -483,7 +483,7 @@ export async function applySocialInsuranceBase(input: SocialBaseApplyInput): Pro
   if (baseRows.length === 0) throw new Error('没有可导出的人员（数据源中缺少可计算社保基数的工资字段）')
   const unitSettings = await readUnitSettings()
 
-  const outputDir = getMonthlyOutputPath()
+  const outputDir = getDataOutputPath()
   mkdirSync(outputDir, { recursive: true })
   const stamp = timestamp()
   const warnings = [...source.warnings]

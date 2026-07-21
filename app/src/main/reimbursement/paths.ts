@@ -3,6 +3,7 @@ import path from 'node:path'
 import { getDatabasePath as getUnifiedDatabasePath } from '../db/connection'
 import {
   businessImportRoot,
+  dataOutputRoot,
   dataRoot,
   desktopInstallRoot
 } from '../config/paths'
@@ -37,5 +38,6 @@ export function getWatchDir(): string {
 }
 
 export function getReimbursementExportDir(): string {
-  return ensureDir(path.join(getDataRootDir(), 'exports', 'reimbursement'))
+  // 报账业务导出统一落「数据输出」平铺目录（文件名自带业务标签+时间戳）。
+  return ensureDir(path.resolve(dataOutputRoot))
 }

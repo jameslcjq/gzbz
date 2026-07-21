@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as XLSX from 'xlsx'
-import { getMonthlyOutputPath } from '../config/paths'
+import { getDataOutputPath } from '../config/paths'
 import { readUnitSettings } from './unitSettings'
 import { listHistorySalaryRecords } from './historySalary'
 import type {
@@ -151,7 +151,7 @@ export function generatePerformancePayroll(
   }
 
   const unitName = sanitizeFileName(input.unitName || input.first.agencyName || input.second.agencyName || '结果表')
-  const outputDir = getMonthlyOutputPath()
+  const outputDir = getDataOutputPath()
   mkdirSync(outputDir, { recursive: true })
   const filePath = join(
     outputDir,

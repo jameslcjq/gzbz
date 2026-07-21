@@ -90,7 +90,11 @@ import {
   loadTraffic002Total
 } from '../services/monthly-payroll/monthlyPayrollDataLoaders'
 import { computeSalaryQuotaMatchLocalSummary } from '../services/monthly-payroll/quotaMatchLocalSummary'
-import { assertInsideBusinessRoots, payrollInstance } from '../config/paths'
+import {
+  assertInsideBusinessRoots,
+  payrollInstance,
+  resolveSalaryPeriodOutputDirForRead
+} from '../config/paths'
 import type { PayrollInstanceSummary } from '../../shared/payrollInstance'
 import {
   applyAnnualAdjustment,
@@ -508,6 +512,17 @@ export function registerAppIpc(): void {
   ipcMain.handle('app:open-path', async (_event, path: string): Promise<string> => {
     return shell.openPath(path)
   })
+
+  // 打开当月「工资数据」文件夹：新根优先，回退旧位置；目录不存在则先建再打开。
+  ipcMain.handle(
+    'salary-output:open-period-folder',
+    async (_event, year: number, month: number): Promise<string> => {
+      const { existsSync, mkdirSync } = await import('node:fs')
+      const dir = resolveSalaryPeriodOutputDirForRead(Number(year), Number(month))
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+      return shell.openPath(dir)
+    }
+  )
 
   // 渲染层/webview 自动化日志统一落盘到主进程日志文件（R-07/A3）
   ipcMain.handle('app-log:append', (_event, source: string, line: string): void => {

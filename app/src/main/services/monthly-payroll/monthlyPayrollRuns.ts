@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import * as XLSX from 'xlsx'
 import { all, getDatabase, run } from '../../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../../db/schema'
-import { getPeriodOutputPath } from '../../config/paths'
+import { getSalaryPeriodOutputPath } from '../../config/paths'
 import type {
   MonthlyPayrollArchiveResult,
   MonthlyPayrollDataSourceMode,
@@ -1124,7 +1124,7 @@ function parseReportSnapshot(value: unknown): MonthlyPayrollReportResult | null 
 }
 
 function monthlyPayrollArchiveDir(run: MonthlyPayrollRun): string {
-  return getPeriodOutputPath(run.year, run.month)
+  return getSalaryPeriodOutputPath(run.year, run.month)
 }
 
 async function moveArchiveFile(

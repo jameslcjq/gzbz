@@ -245,6 +245,12 @@ async function openHistoryFile(path: string | null) {
   if (err) ElMessage.error(`无法打开：${err}`)
 }
 
+async function openCurrentMonthSalaryFolder(): Promise<void> {
+  const period = selectedPeriod.value
+  const err = await window.salaryApi.openSalaryPeriodFolder(period.year, period.month)
+  if (err) ElMessage.error(`无法打开工资数据文件夹：${err}`)
+}
+
 async function buildExchangePackageForRun(row: MonthlyPayrollRun): Promise<void> {
   if (row.archivedAt || row.isOutdated) {
     ElMessage.warning('已月结或已过期记录不能生成内网业务包')
@@ -1958,6 +1964,12 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             >
               自动复核 {{ reconciliationStatusText(report.reconciliation.status) }}
             </el-tag>
+            <el-button
+              size="small"
+              text
+              type="primary"
+              @click="openCurrentMonthSalaryFolder"
+            >打开当月工资数据文件夹</el-button>
           </div>
           <p v-if="report">{{ report.message }}</p>
           <p

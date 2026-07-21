@@ -5,7 +5,7 @@ import { dialog, shell } from 'electron'
 import { existsSync, mkdirSync, copyFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app } from 'electron'
-import { getDataPath, getOutputPath } from '../../config/paths'
+import { getDataOutputPath, getDataPath } from '../../config/paths'
 import { getDatabase } from '../../db/connection'
 import { generateReport } from './reportEngine'
 import { loadSchoolAttributes } from './schoolAttributes'
@@ -34,7 +34,9 @@ import type {
 const TEMPLATE_FILE_NAME = '经费年报模板.xlsx'
 
 function getFundingOutputDir(year: number): string {
-  const dir = getOutputPath('经费年报', String(year))
+  // 例外：经费年报引擎为逐字移植版，按 unitName 命名并要求「按年留史」。
+  // 平铺会导致跨年同名覆盖，破坏留史契约，故在数据输出下保留唯一的 经费年报\<年> 子目录。
+  const dir = getDataOutputPath('经费年报', String(year))
   mkdirSync(dir, { recursive: true })
   return dir
 }

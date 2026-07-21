@@ -12,7 +12,6 @@ import {
   Setting,
   Tickets,
   Tools,
-  Upload,
   User
 } from '@element-plus/icons-vue'
 import { setSwitchToIntegration, bumpRunnerTasksReload } from './integration/insurancePushQueue'
@@ -1998,11 +1997,6 @@ watch(isLicenseValid, (valid) => {
             <div v-else class="md-import-popover-empty">暂无系统通知</div>
           </div>
         </el-popover>
-        <el-tooltip v-if="canUsePermission('payroll.edit')" content="Excel 导入" placement="bottom">
-          <button class="md-icon-btn" @click="importDialogVisible = true">
-            <el-icon><Upload /></el-icon>
-          </button>
-        </el-tooltip>
         <el-tooltip
           v-if="canUseAnyPermission(['core.write', 'system.admin'])"
           content="两台客户端统一同步"

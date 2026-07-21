@@ -56,12 +56,34 @@ export async function readUnitSettings(): Promise<UnitSettings> {
   }
 }
 
+function assignUnitSettingsKey<K extends keyof UnitSettings>(
+  target: UnitSettings,
+  source: UnitSettings,
+  key: K
+): void {
+  target[key] = source[key]
+}
+
 export async function writeUnitSettings(settings: UnitSettings): Promise<UnitSettings> {
   const database = await getDatabase()
   const lockState = await getUnitSettingsLockState()
   if (lockState.locked) {
     const current = await readUnitSettings()
-    const allowedLockedKeys = new Set<keyof UnitSettings>(['budgetActiveCode', 'budgetRetiredCode'])
+    // 锁定后仍可修改：在职/退休预算项目编码，以及五险/个税/公积金三个缴存账户（银行信息会变更）。
+    const allowedLockedKeys = new Set<keyof UnitSettings>([
+      'budgetActiveCode',
+      'budgetRetiredCode',
+      'socialPayeeName',
+      'socialPayeeBank',
+      'socialPayeeAccount',
+      'taxPayeeSameAsSocial',
+      'taxPayeeName',
+      'taxPayeeBank',
+      'taxPayeeAccount',
+      'housingPayeeName',
+      'housingPayeeBank',
+      'housingPayeeAccount'
+    ])
     const keys = Object.keys(defaultUnitSettings) as Array<keyof UnitSettings>
     const changedLockedKey = keys.find((key) => {
       if (allowedLockedKeys.has(key)) return false
@@ -70,13 +92,14 @@ export async function writeUnitSettings(settings: UnitSettings): Promise<UnitSet
     if (changedLockedKey) {
       const tableNames = lockState.tables.slice(0, 3).map((item) => item.name).join('、')
       const suffix = lockState.tables.length > 3 ? '等' : ''
-      throw new Error(`系统已有业务数据（${tableNames}${suffix}），只能修改在职/退休预算项目编码`)
+      throw new Error(
+        `系统已有业务数据（${tableNames}${suffix}），只能修改预算项目编码和五险/个税/公积金缴存账户`
+      )
     }
-    const merged: UnitSettings = {
-      ...current,
-      budgetActiveCode: settings.budgetActiveCode,
-      budgetRetiredCode: settings.budgetRetiredCode
-    }
+    const merged: UnitSettings = { ...current }
+    allowedLockedKeys.forEach((key) => {
+      assignUnitSettingsKey(merged, settings, key)
+    })
     await run(
       database,
       `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)

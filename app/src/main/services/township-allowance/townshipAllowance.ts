@@ -6,7 +6,7 @@ import * as XLSX from 'xlsx'
 import type { RuleResult } from '../../../shared/types'
 import { failRule, okRule } from '../ruleResult'
 import { findColumnByName, getWorksheetByName, tableNameOf } from '../worksheetTable'
-import { getMonthlyOutputPath } from '../../config/paths'
+import { getDataOutputPath } from '../../config/paths'
 
 const N = {
   integratedActive: '\u5728\u804c\u5de5\u8d44',
@@ -464,7 +464,7 @@ function writeIdCardReport(
     remark: string
   }>
 ): string {
-  const reportFolder = getMonthlyOutputPath()
+  const reportFolder = getDataOutputPath()
   mkdirSync(reportFolder, { recursive: true })
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const filePath = join(reportFolder, `\u4e61\u9547\u8865\u8d34-\u8eab\u4efd\u8bc1\u53f7\u8865\u5168\u63d0\u793a-${stamp}.xlsx`)

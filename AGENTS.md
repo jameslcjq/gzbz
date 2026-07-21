@@ -10,10 +10,33 @@ Project paths:
 - Instance 1 program root: `D:\laojiu\gzbz\gongzibaozhang`
 - Instance 1 data import root: `D:\laojiu\gzbz\数据导入`
 - Instance 1 default import monitor folder: `D:\laojiu\gzbz\数据导入`
+- Instance 1 salary output root (工资数据): `D:\laojiu\gzbz\工资数据`
+- Instance 1 data output root (数据输出): `D:\laojiu\gzbz\数据输出`
 - Instance 2 data root: `D:\laojiu\gzbz2\gzbzdata`
 - Instance 2 program root: `D:\laojiu\gzbz2`
 - Instance 2 data import root: `D:\laojiu\gzbz2\数据导入2`
 - Instance 2 default import monitor folder: `D:\laojiu\gzbz2\数据导入2`
+- Instance 2 salary output root (工资数据2): `D:\laojiu\gzbz2\工资数据2`
+- Instance 2 data output root (数据输出2): `D:\laojiu\gzbz2\数据输出2`
+
+## Output Directories
+
+Three top-level, sibling business folders (do not bury outputs back inside `gzbzdata`):
+
+1. `数据导入` — inputs (monitor root; `下载待识别` staging under it).
+2. `数据输出` — every generated output **except** monthly payroll: 社保个税 / 绩效 / 统计报表 /
+   乡镇补贴 / 预算三张表 / 回传一体化 / 凭证合并 PDF / 报账业务导出. **Flat — no subdirectories**,
+   so producers must embed period/timestamp in the filename and never overwrite (auto `(n)` suffix
+   via `getUniqueDataOutputPath`). The one justified exception is 经费年报, which keeps
+   `经费年报\<年>\` because its verbatim-ported engine names files by unit and must 按年留史.
+3. `工资数据` — only monthly payroll month-close archives, keeping the `YYYY-MM` structure.
+
+Path helpers live in `app/src/main/config/paths.ts` (`getDataOutputPath` / `getUniqueDataOutputPath`
+/ `getSalaryOutputPath` / `getSalaryPeriodOutputPath` / `resolveSalaryPeriodOutputDirForRead`).
+Roots are defined once in `app/src/shared/payrollInstance.ts` (`salaryOutputRoot` / `dataOutputRoot`
+/ `legacySalaryOutputRoot`). The old in-`gzbzdata` `工资数据` remains as `legacySalaryOutputRoot`, a
+read-only fallback (old files are **not** migrated); period-scoped reads fall back to it. Both backup
+systems (`backup.ts` full backup, `globalBackupService.ts`) must include the two new top-level roots.
 
 ## General
 

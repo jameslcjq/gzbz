@@ -16,7 +16,7 @@
 
 import { all, getDatabase } from '../db/connection'
 import { getWorksheetLocalColumns } from '../db/schema'
-import { getOutputPath } from '../config/paths'
+import { getDataOutputPath } from '../config/paths'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { readUnitSettings } from './unitSettings'
 import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkbook'
@@ -122,11 +122,11 @@ export async function exportIntegratedSalaryFile(period: CutoverPeriod): Promise
     warnings.push(`有 ${invalidRows} 行缺姓名或证件号码，一体化导入时可能被拒，请先补全`)
   }
 
-  const outputDir = getOutputPath('回传一体化')
+  const outputDir = getDataOutputPath()
   mkdirSync(outputDir, { recursive: true })
   const stamp = `${period.year}${String(period.month).padStart(2, '0')}`
-  // 沿用既有实现的 .xls 输出格式
-  const filePath = join(outputDir, `工资-${text(unit.unitImportCode) || '单位'}-${stamp}.xls`)
+  // 沿用既有实现的 .xls 输出格式；文件名含单位+期间，重生成同期间视为覆盖当期回传文件。
+  const filePath = join(outputDir, `回传一体化_工资-${text(unit.unitImportCode) || '单位'}-${stamp}.xls`)
   const rowCount = await writeSalaryImportWorkbook(filePath, summary)
   if (!rowCount) {
     throw new Error('没有可写入的人员，回传文件未生成。')

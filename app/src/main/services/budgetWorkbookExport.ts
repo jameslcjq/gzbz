@@ -1,8 +1,8 @@
 import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, extname } from 'node:path'
 import { all, getDatabase } from '../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
-import { getOutputPath } from '../config/paths'
+import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 import type {
   BudgetWorkbookExportFileResult,
   BudgetWorkbookExportResult,
@@ -274,12 +274,16 @@ export async function generateBudgetWorkbookFiles(): Promise<BudgetWorkbookExpor
     throw new Error(`预算三张表尚未满足导入条件，共 ${validationErrors.length} 项：${examples}${more}`)
   }
 
-  const outputDir = getOutputPath('预算三张表', timestamp())
+  const outputDir = getDataOutputPath()
   mkdirSync(outputDir, { recursive: true })
+  const stamp = timestamp()
   const files: BudgetWorkbookExportFileResult[] = []
 
   for (const item of prepared) {
-    const outputPath = join(outputDir, item.config.fileName)
+    // 数据输出平铺：文件名带「预算三张表」前缀 + 时间戳，同名自动加序号绝不覆盖。
+    const ext = extname(item.config.fileName) || '.xlsx'
+    const stem = basename(item.config.fileName, extname(item.config.fileName))
+    const outputPath = getUniqueDataOutputPath(`预算三张表_${stem}_${stamp}${ext}`)
     const matrix = item.rows.map((row) =>
       item.columnNames.map((columnName, index) =>
         normalizeCellValue(row[columnName], item.controlTypes[index], columnName)
@@ -303,7 +307,7 @@ export async function generateBudgetWorkbookFiles(): Promise<BudgetWorkbookExpor
     )
     files.push({
       worksheetName: item.config.worksheetName,
-      fileName: item.config.fileName,
+      fileName: basename(outputPath),
       filePath: outputPath,
       rowCount: item.rows.length
     })

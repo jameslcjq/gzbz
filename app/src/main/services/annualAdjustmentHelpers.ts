@@ -9,7 +9,7 @@ import { all, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } fro
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readUnitSettings } from './unitSettings'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
-import { getDataPath, getMonthlyOutputPath } from '../config/paths'
+import { getDataPath } from '../config/paths'
 import { parseSalaryWorkbook } from './monthly-payroll/monthlyPayrollParsers'
 import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkbook'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'

@@ -146,6 +146,12 @@ import type {
   UnifiedRuleLibraryFileResult
 } from '../shared/ruleLibrary'
 import type { AuthSession } from '../main/core/auth/authService'
+import type {
+  ExternalSiteCredentialInput,
+  ExternalSiteCredentialMeta,
+  ExternalSiteCredentialsMeta,
+  ExternalSiteUrls
+} from '../shared/externalSites'
 
 const appInstance = buildPayrollInstanceSummary({
   id: resolvePayrollInstanceId({
@@ -430,6 +436,14 @@ const salaryApi = {
     ipcRenderer.invoke('unit-settings:resolve-school', budgetUnitCode),
   setUnitSettings: (settings: UnitSettings): Promise<UnitSettings> =>
     ipcRenderer.invoke('unit-settings:set', settings),
+  getExternalSiteUrls: (): Promise<ExternalSiteUrls> => ipcRenderer.invoke('external-sites:get'),
+  setExternalSiteUrls: (urls: ExternalSiteUrls): Promise<ExternalSiteUrls> =>
+    ipcRenderer.invoke('external-sites:set', urls),
+  getExternalSiteCredentials: (): Promise<ExternalSiteCredentialsMeta> =>
+    ipcRenderer.invoke('external-site-cred:get'),
+  setExternalSiteCredential: (
+    input: ExternalSiteCredentialInput
+  ): Promise<ExternalSiteCredentialMeta> => ipcRenderer.invoke('external-site-cred:set', input),
   getVoucherCheckRuleLibrary: (): Promise<VoucherCheckRuleLibrary> =>
     ipcRenderer.invoke('voucher-check-rules:get'),
   setVoucherCheckRuleLibrary: (library: VoucherCheckRuleLibrary): Promise<VoucherCheckRuleLibrary> =>
@@ -534,6 +548,8 @@ const salaryApi = {
   ): Promise<PerformancePayrollGenerateResult> =>
     ipcRenderer.invoke('performance-payroll:generate-from-history', input),
   openLocalPath: (path: string): Promise<string> => ipcRenderer.invoke('app:open-path', path),
+  openSalaryPeriodFolder: (year: number, month: number): Promise<string> =>
+    ipcRenderer.invoke('salary-output:open-period-folder', year, month),
   appendPushLog: (line: string): Promise<void> => ipcRenderer.invoke('push-log:append', line),
   appendAppLog: (source: string, line: string): Promise<void> =>
     ipcRenderer.invoke('app-log:append', source, line),

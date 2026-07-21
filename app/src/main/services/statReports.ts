@@ -13,7 +13,7 @@ import type {
   StatReportResult,
   StatReportRow
 } from '../../shared/types'
-import { getMonthlyOutputPath } from '../config/paths'
+import { getDataOutputPath } from '../config/paths'
 
 const HR_TABLE = '人事信息'
 
@@ -836,7 +836,7 @@ export async function runStatReport(id: string): Promise<StatReportResult> {
 export async function exportStatReport(
   result: StatReportResult
 ): Promise<{ filePath: string; rowCount: number }> {
-  const exportDir = getMonthlyOutputPath()
+  const exportDir = getDataOutputPath()
   mkdirSync(exportDir, { recursive: true })
   const safeName = result.name.replace(/[\\/:*?"<>|]/g, '_')
   const stamp = new Date().toLocaleString('zh-CN', { hour12: false }).replace(/[\/\s:]/g, '').replace(/,/g, '')

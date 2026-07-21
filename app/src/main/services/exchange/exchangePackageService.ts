@@ -10,7 +10,7 @@ import {
   exchangeInboxFolder,
   exchangeOutboxFolder,
   exchangeTempFolder,
-  getPeriodOutputPath,
+  getSalaryPeriodOutputPath,
   importFolder
 } from '../../config/paths'
 import {
@@ -715,7 +715,7 @@ export async function importMonthlyPayrollExchangePackage(filePath: string): Pro
   const sourceRun = payload.run
   if (!sourceRun?.year || !sourceRun?.month) throw new Error('摆渡包中的工资报账记录无效')
 
-  const extractDir = getPeriodOutputPath(
+  const extractDir = getSalaryPeriodOutputPath(
     sourceRun.year,
     sourceRun.month,
     '交换包导入',

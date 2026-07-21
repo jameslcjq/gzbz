@@ -4,8 +4,19 @@ import type { UnifiedRuleLibrary, UnifiedRuleLibraryFileResult } from '../../../
 import type { VoucherCheckRuleFileResult, VoucherCheckRuleLibrary } from '../../../shared/voucherCheckRules'
 import { exportUnifiedRuleLibrary, importUnifiedRuleLibrary, readUnifiedRuleLibrary, resetUnifiedRuleLibrary, writeUnifiedRuleLibrary } from '../../services/ruleLibrary'
 import { exportVoucherCheckRuleLibrary, importVoucherCheckRuleLibrary, readVoucherCheckRuleLibrary, resetVoucherCheckRuleLibrary, writeVoucherCheckRuleLibrary } from '../../services/voucherCheckRules'
+import type {
+  ExternalSiteCredentialInput,
+  ExternalSiteCredentialMeta,
+  ExternalSiteCredentialsMeta,
+  ExternalSiteUrls
+} from '../../../shared/externalSites'
 import { getDatabase } from '../../db/connection'
 import { getUnitSettingsLockState, readUnitSettings, writeUnitSettings } from '../../services/unitSettings'
+import { readExternalSiteUrls, writeExternalSiteUrls } from '../../services/externalSites'
+import {
+  readExternalSiteCredentialsMeta,
+  writeExternalSiteCredential
+} from '../../services/externalSiteCredentials'
 import { readMonthlyPayrollSettings, writeMonthlyPayrollSettings } from '../../services/monthly-payroll/monthlyPayrollSettings'
 import { resolveSchoolUnitSettings } from '../../services/schoolLookup'
 
@@ -28,6 +39,25 @@ export function registerSettingsRulesIpc(ipcMain: Pick<IpcMain, 'handle'>): void
   ipcMain.handle(
     'unit-settings:set',
     (_event, settings: UnitSettings): Promise<UnitSettings> => writeUnitSettings(settings)
+  )
+
+  ipcMain.handle('external-sites:get', (): Promise<ExternalSiteUrls> => readExternalSiteUrls())
+
+  ipcMain.handle(
+    'external-sites:set',
+    (_event, urls: unknown): Promise<ExternalSiteUrls> => writeExternalSiteUrls(urls)
+  )
+
+  // 账号密码：get 只返回用户名与"是否已存密码"，明文密码绝不出主进程。
+  ipcMain.handle(
+    'external-site-cred:get',
+    (): Promise<ExternalSiteCredentialsMeta> => readExternalSiteCredentialsMeta()
+  )
+
+  ipcMain.handle(
+    'external-site-cred:set',
+    (_event, input: ExternalSiteCredentialInput): Promise<ExternalSiteCredentialMeta> =>
+      writeExternalSiteCredential(input)
   )
 
   ipcMain.handle(

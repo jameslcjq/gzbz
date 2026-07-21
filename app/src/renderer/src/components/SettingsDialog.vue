@@ -37,6 +37,12 @@ import {
   UNIFIED_RULE_LIBRARY_VERSION,
   type UnifiedRuleLibrary
 } from '@shared/ruleLibrary'
+import {
+  EXTERNAL_SITE_DEFS,
+  defaultExternalSiteUrls,
+  type ExternalSiteKey,
+  type ExternalSiteUrls
+} from '@shared/externalSites'
 
 type AutoVoucherRulesEditor = {
   applyRuleLibrary: (library: AutoVoucherGenerateRuleLibrary) => void
@@ -123,7 +129,7 @@ const unitLockMessage = computed(() => {
   if (!unitSettingsLock.value.locked) return ''
   const tableNames = unitSettingsLock.value.tables.slice(0, 3).map((item) => item.name).join('、')
   const suffix = unitSettingsLock.value.tables.length > 3 ? '等' : ''
-  return `系统已有业务数据（${tableNames}${suffix}，共 ${unitSettingsLock.value.rowCount} 行），单位基础信息已锁定；在职/退休预算项目编码仍可修改。`
+  return `系统已有业务数据（${tableNames}${suffix}，共 ${unitSettingsLock.value.rowCount} 行），单位基础信息已锁定；预算项目编码和五险/个税/公积金缴存账户仍可修改。`
 })
 
 watch(
@@ -135,6 +141,7 @@ watch(
       void refreshOperationHistory()
       void refreshRecycleBin()
       void loadUnitSettings()
+      void loadExternalSites()
       void loadVoucherRules()
       void loadAppVersion()
     }
@@ -166,6 +173,67 @@ async function loadUnitSettings() {
   syncTaxPayeeWithSocial()
 }
 
+type ExternalSiteCredForm = { username: string; password: string; hasPassword: boolean }
+
+const externalSiteDefs = EXTERNAL_SITE_DEFS
+const externalSiteForm = reactive<ExternalSiteUrls>(defaultExternalSiteUrls())
+const externalSiteSaving = ref(false)
+
+function emptyExternalSiteCreds(): Record<ExternalSiteKey, ExternalSiteCredForm> {
+  return EXTERNAL_SITE_DEFS.reduce((acc, def) => {
+    acc[def.key] = { username: '', password: '', hasPassword: false }
+    return acc
+  }, {} as Record<ExternalSiteKey, ExternalSiteCredForm>)
+}
+
+const externalSiteCreds = reactive<Record<ExternalSiteKey, ExternalSiteCredForm>>(
+  emptyExternalSiteCreds()
+)
+
+async function loadExternalSites() {
+  try {
+    const [urls, creds] = await Promise.all([
+      window.salaryApi.getExternalSiteUrls(),
+      window.salaryApi.getExternalSiteCredentials()
+    ])
+    Object.assign(externalSiteForm, urls)
+    for (const def of externalSiteDefs) {
+      externalSiteCreds[def.key].username = creds[def.key]?.username ?? ''
+      externalSiteCreds[def.key].password = ''
+      externalSiteCreds[def.key].hasPassword = !!creds[def.key]?.hasPassword
+    }
+  } catch (error) {
+    console.warn('读取外部站点配置失败', error)
+  }
+}
+
+async function saveExternalSites() {
+  externalSiteSaving.value = true
+  try {
+    Object.assign(externalSiteForm, await window.salaryApi.setExternalSiteUrls({ ...externalSiteForm }))
+    for (const def of externalSiteDefs) {
+      const cred = externalSiteCreds[def.key]
+      const meta = await window.salaryApi.setExternalSiteCredential({
+        key: def.key,
+        username: cred.username,
+        password: cred.password // 留空＝保持已存密码不变
+      })
+      cred.username = meta.username
+      cred.password = ''
+      cred.hasPassword = meta.hasPassword
+    }
+    ElMessage.success('外部站点已保存，下次打开对应站点生效')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '保存失败')
+  } finally {
+    externalSiteSaving.value = false
+  }
+}
+
+function resetExternalSites() {
+  Object.assign(externalSiteForm, defaultExternalSiteUrls())
+}
+
 async function saveUnitSettings(successMessage?: string): Promise<boolean> {
   unitSaving.value = true
   try {
@@ -177,7 +245,7 @@ async function saveUnitSettings(successMessage?: string): Promise<boolean> {
       (trial
         ? '单位设置已保存，试用授权已自动开通'
         : unitSettingsLock.value.locked
-          ? '预算项目编码已保存'
+          ? '预算项目编码和缴存账户已保存'
           : '单位设置已保存')
     )
     emit('changed')
@@ -943,7 +1011,6 @@ function formatSize(bytes: number): string {
                 <el-form-item label="预算单位编码">
                   <el-input
                     v-model="unitForm.unitImportCode"
-                    placeholder="如：019052"
                     :disabled="unitSettingsLock.locked"
                     @change="applySchoolLookupByCode"
                   >
@@ -961,7 +1028,6 @@ function formatSize(bytes: number): string {
                 <el-form-item label="单位全称">
                   <el-input
                     v-model="unitForm.unitFullName"
-                    placeholder="如：沭阳县扎下中心小学"
                     :disabled="unitSettingsLock.locked"
                   />
                 </el-form-item>
@@ -1056,18 +1122,17 @@ function formatSize(bytes: number): string {
                   <el-input
                     v-model="unitForm.socialPayeeName"
                     placeholder="如：沭阳县会计核算中心代扣代缴专户"
-                    :disabled="unitSettingsLock.locked"
                   />
                 </el-form-item>
               </el-col>
               <el-col :span="12">
                 <el-form-item label="开户行">
-                  <el-input v-model="unitForm.socialPayeeBank" :disabled="unitSettingsLock.locked" />
+                  <el-input v-model="unitForm.socialPayeeBank" />
                 </el-form-item>
               </el-col>
               <el-col :span="12">
                 <el-form-item label="账号">
-                  <el-input v-model="unitForm.socialPayeeAccount" :disabled="unitSettingsLock.locked" />
+                  <el-input v-model="unitForm.socialPayeeAccount" />
                 </el-form-item>
               </el-col>
             </el-row>
@@ -1075,24 +1140,23 @@ function formatSize(bytes: number): string {
             <el-form-item>
               <el-checkbox
                 v-model="unitForm.taxPayeeSameAsSocial"
-                :disabled="unitSettingsLock.locked"
                 @change="syncTaxPayeeWithSocial"
               >与五险缴存账户一致</el-checkbox>
             </el-form-item>
             <el-row v-if="!unitForm.taxPayeeSameAsSocial" :gutter="12">
               <el-col :span="24">
                 <el-form-item label="账户名称">
-                  <el-input v-model="unitForm.taxPayeeName" :disabled="unitSettingsLock.locked" />
+                  <el-input v-model="unitForm.taxPayeeName" />
                 </el-form-item>
               </el-col>
               <el-col :span="12">
                 <el-form-item label="开户行">
-                  <el-input v-model="unitForm.taxPayeeBank" :disabled="unitSettingsLock.locked" />
+                  <el-input v-model="unitForm.taxPayeeBank" />
                 </el-form-item>
               </el-col>
               <el-col :span="12">
                 <el-form-item label="账号">
-                  <el-input v-model="unitForm.taxPayeeAccount" :disabled="unitSettingsLock.locked" />
+                  <el-input v-model="unitForm.taxPayeeAccount" />
                 </el-form-item>
               </el-col>
             </el-row>
@@ -1100,17 +1164,17 @@ function formatSize(bytes: number): string {
             <el-row :gutter="12">
               <el-col :span="24">
                 <el-form-item label="账户名称">
-                  <el-input v-model="unitForm.housingPayeeName" :disabled="unitSettingsLock.locked" />
+                  <el-input v-model="unitForm.housingPayeeName" />
                 </el-form-item>
               </el-col>
               <el-col :span="12">
                 <el-form-item label="开户行">
-                  <el-input v-model="unitForm.housingPayeeBank" :disabled="unitSettingsLock.locked" />
+                  <el-input v-model="unitForm.housingPayeeBank" />
                 </el-form-item>
               </el-col>
               <el-col :span="12">
                 <el-form-item label="账号">
-                  <el-input v-model="unitForm.housingPayeeAccount" :disabled="unitSettingsLock.locked" />
+                  <el-input v-model="unitForm.housingPayeeAccount" />
                 </el-form-item>
               </el-col>
             </el-row>
@@ -1121,6 +1185,55 @@ function formatSize(bytes: number): string {
                 :loading="unitSaving"
                 @click="saveUnitSettings()"
               >保存单位信息</el-button>
+            </div>
+          </el-form>
+        </div>
+      </el-tab-pane>
+
+      <el-tab-pane label="外部站点" name="external-sites">
+        <div class="settings-section">
+          <h4>外部站点</h4>
+          <p>
+            工资流程会用到的人社 / 医保 / 公积金站点。网址可按本地实际情况自定义；在“一体化系统”页工具条点对应按钮打开，
+            各站独立登录、互不串。站点内手动导出的 Excel 会被拦截到「数据导入\下载待识别」。
+          </p>
+          <p class="unit-lock-tip">
+            账号密码在本机加密保存（不参与两端同步、换机需重新录入），打开站点时自动填入登录框——只填不点，
+            验证码 / 短信 / 滑块及“登录”按钮请自行操作。
+          </p>
+          <el-form label-width="72px" label-position="right" size="small">
+            <div
+              v-for="site in externalSiteDefs"
+              :key="site.key"
+              class="external-site-block"
+            >
+              <el-divider content-position="left">{{ site.name }}</el-divider>
+              <el-form-item label="网址">
+                <el-input v-model="externalSiteForm[site.key]" :placeholder="site.defaultUrl" />
+              </el-form-item>
+              <el-row :gutter="12">
+                <el-col :span="12">
+                  <el-form-item label="账号">
+                    <el-input v-model="externalSiteCreds[site.key].username" />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="12">
+                  <el-form-item label="密码">
+                    <el-input
+                      v-model="externalSiteCreds[site.key].password"
+                      type="password"
+                      show-password
+                      :placeholder="externalSiteCreds[site.key].hasPassword ? '已保存，留空则不修改' : ''"
+                    />
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </div>
+            <div>
+              <el-button type="primary" :loading="externalSiteSaving" @click="saveExternalSites()"
+                >保存</el-button
+              >
+              <el-button @click="resetExternalSites()">网址恢复默认</el-button>
             </div>
           </el-form>
         </div>

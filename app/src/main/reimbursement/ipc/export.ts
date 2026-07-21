@@ -73,9 +73,11 @@ export function setupExportIpc() {
         { header: '账务侧总计', key: 'voucher_total', width: 20 },
       ]
       
-      const fileName = `报表_${reportType}_${startDate}_${endDate}.xlsx`
-      const filePath = path.join(app.getPath('downloads'), fileName)
-      
+      const exportDir = getReimbursementExportDir()
+      await mkdir(exportDir, { recursive: true })
+      const fileName = `报表_${reportType}_${startDate}_${endDate}_${timestampForFileName()}.xlsx`
+      const filePath = path.join(exportDir, fileName)
+
       writeObjectRowsWorkbook(filePath, '报表', columns, Array.isArray(data) ? data : [])
       return { success: true, filePath }
     } catch (error: any) {

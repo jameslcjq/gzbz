@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, type Session, type DownloadItem } from 'electron'
+import { app, BrowserWindow, dialog, session, type Session, type DownloadItem } from 'electron'
 import { mkdirSync, existsSync, renameSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { getDatabase } from './db/connection'
@@ -13,9 +13,9 @@ import { getCachedLicenseStatus } from './services/licenseService'
 import {
   appDisplayName,
   budgetExportFolder,
+  dataOutputRoot,
   ensureBusinessFolders,
   ensureImportFolderDesktopShortcut,
-  outputRoot,
   portalDownloadPendingFolder,
   portalDownloadStagingFolder
 } from './config/paths'
@@ -38,6 +38,9 @@ import { ensureSyncTableRegistry } from './services/sync/syncRegistryStore'
 import { ensureSyncSchema } from './services/sync/syncSchema'
 import { initializeUnifiedSyncRuntime } from './services/sync/syncEngine'
 import { classifyPortalDownloadWorkbook } from './services/portalDownloadClassifier'
+import { EXTERNAL_SITE_KEYS, externalSitePartition, type ExternalSiteKey } from '../shared/externalSites'
+import { readExternalSiteCredentialSecret } from './services/externalSiteCredentials'
+import { buildExternalSiteAutofillScript } from './services/externalSiteAutofill'
 import { resolvePortalHost } from '../shared/portalHost'
 import { isRunnerFlavor } from '../shared/appFlavor'
 import { moduleFeatures } from '../shared/moduleFeatures'
@@ -73,6 +76,9 @@ app.on('second-instance', () => {
 
 // 防止给同一个 session 重复挂 will-download 监听
 const hookedSessions = new WeakSet<Session>()
+// 外部政务站点（人社/医保/公积金）的独立分区 session → 站点 key，
+// 用于把其下载与一体化区分处理，并在页面就绪时按站点注入账号密码自动填充。
+const externalSiteSessions = new Map<Session, ExternalSiteKey>()
 
 function normalizeDownloadName(filename: string): string {
   return filename.trim().replace(/\s+/g, '')
@@ -202,10 +208,10 @@ function isMergedVoucherPdf(filename: string): boolean {
   return /^财政凭证合并版.*\.pdf$/i.test(normalizeDownloadName(filename))
 }
 
-// 静默存盘到“工资数据/凭证合并”，绕开“另存为”对话框（项目全程无弹窗约定）。不自动打开。
+// 静默存盘到“数据输出”，绕开“另存为”对话框（项目全程无弹窗约定）。不自动打开。
 function saveMergedVoucherPdf(item: DownloadItem, filename: string): void {
   try {
-    const dir = join(outputRoot, '凭证合并')
+    const dir = dataOutputRoot
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
 
     const safe = filename.replace(/[\\/:*?"<>|]/g, '_')
@@ -287,6 +293,87 @@ function routeCompletedPortalWorkbook(
   }
 }
 
+// 外部站点下载：先落「下载待识别」，再尝试内容识别。识别为可导入日常表则释放到监控根目录交
+// watcher 入库；识别不出（人社/医保/公积金源表格式规则尚未补齐）则留在待识别并通知，等待人工/补规则。
+function routeCompletedExternalSiteDownload(
+  filePath: string,
+  originalName: string,
+  url: string,
+  hostWindow: BrowserWindow
+): void {
+  try {
+    const classified = classifyPortalDownloadWorkbook(filePath)
+    let savedPath = filePath
+    let released = false
+    if (classified.kind === 'budget-personnel') {
+      savedPath = movePortalWorkbook(filePath, budgetExportFolder, '预算_')
+      released = true
+    } else if (classified.kind === 'salary-current' || classified.kind === 'worksheet-import') {
+      savedPath = movePortalWorkbook(filePath, getCachedImportFolder(), '外部站点_')
+      released = true
+    }
+    // kind === 'unknown'：暂不识别，保留在「下载待识别」原地，只通知。
+    if (!hostWindow.isDestroyed()) {
+      hostWindow.webContents.send('integration:webview-download-done', {
+        ok: true,
+        state: 'completed',
+        originalName,
+        savedPath,
+        url,
+        kind: classified.kind,
+        externalSite: true,
+        staged: !released,
+        reason: released ? classified.reason : '已保存到「数据导入\\下载待识别」，暂未匹配到识别规则'
+      })
+    }
+  } catch (error) {
+    console.warn('[will-download] 外部站点工作簿识别/分流失败', error)
+    if (!hostWindow.isDestroyed()) {
+      hostWindow.webContents.send('integration:webview-download-done', {
+        ok: false,
+        state: 'classification-failed',
+        originalName,
+        savedPath: filePath,
+        url,
+        externalSite: true,
+        reason: error instanceof Error ? error.message : String(error)
+      })
+    }
+  }
+}
+
+function stageExternalSiteDownload(item: DownloadItem, hostWindow: BrowserWindow): boolean {
+  const url = item.getURL()
+  const filename = item.getFilename() || 'download.bin'
+  const isImportable = /\.(xls|xlsx|csv)$/i.test(filename)
+  if (!isImportable) return false // 非表格（页面/图片等）不接管，走默认下载
+  try {
+    if (!existsSync(portalDownloadStagingFolder)) mkdirSync(portalDownloadStagingFolder, { recursive: true })
+  } catch (e) {
+    console.warn('[will-download] 建下载待识别目录失败', e)
+  }
+  const safe = filename.replace(/[\\/:*?"<>|]/g, '_')
+  const ts = new Date().toISOString().replace(/[-:]/g, '').replace(/[T.]/g, '_').slice(0, 17)
+  const dotIdx = safe.lastIndexOf('.')
+  const stem = dotIdx > 0 ? safe.slice(0, dotIdx) : safe
+  const ext = dotIdx > 0 ? safe.slice(dotIdx) : '.xls'
+  const fullPath = uniqueDownloadPath(portalDownloadStagingFolder, `${stem}_${ts}${ext}`)
+  item.setSavePath(fullPath)
+  item.once('done', (_e, state) => {
+    if (state === 'completed') routeCompletedExternalSiteDownload(fullPath, filename, url, hostWindow)
+    else if (!hostWindow.isDestroyed())
+      hostWindow.webContents.send('integration:webview-download-done', {
+        ok: false,
+        state,
+        originalName: filename,
+        savedPath: fullPath,
+        url,
+        externalSite: true
+      })
+  })
+  return true
+}
+
 function installDownloadInterception(targetSession: Session, hostWindow: BrowserWindow): void {
   if (hookedSessions.has(targetSession)) return
   hookedSessions.add(targetSession)
@@ -295,6 +382,12 @@ function installDownloadInterception(targetSession: Session, hostWindow: Browser
     try {
       const url = item.getURL()
       const filename = item.getFilename() || 'download.bin'
+
+      // 外部政务站点：按分区 session 识别，所有表格下载先落「下载待识别」。
+      if (externalSiteSessions.has(targetSession)) {
+        stageExternalSiteDownload(item, hostWindow)
+        return
+      }
 
       // 凭证合并 PDF：webview 内 blob 下载落不了盘，这里识别后静默存盘（不自动打开）。
       if (isMergedVoucherPdf(filename)) {
@@ -403,9 +496,46 @@ function createWindow(): void {
     // 给该 webview 的 session 装下载拦截（同一 partition 多次挂载会被 WeakSet 去重）
     const host = hostWindowFor(mainWindow.webContents) || mainWindow
     installDownloadInterception(guestWebContents.session, host)
+
+    // 外部站点 webview：页面就绪时自动填充已保存的账号密码（只填不点）。
+    const siteKey = externalSiteSessions.get(guestWebContents.session)
+    if (siteKey) {
+      guestWebContents.on('dom-ready', () => {
+        void autofillExternalSiteCredential(guestWebContents, siteKey)
+      })
+    }
   })
 
   // 下载拦截在每个 webview attach 后按其独立 partition 安装。
+}
+
+// 预建外部站点分区 session 并挂下载拦截：即便用户尚未打开对应页签，
+// externalSiteSessions 也已登记，之后该分区 webview 的下载会走「下载待识别」分支。
+function registerExternalSiteSessions(hostWindow: BrowserWindow): void {
+  for (const key of EXTERNAL_SITE_KEYS) {
+    const siteSession = session.fromPartition(externalSitePartition(key))
+    externalSiteSessions.set(siteSession, key)
+    installDownloadInterception(siteSession, hostWindow)
+  }
+}
+
+// 外部站点页面就绪时，用主进程解密出的账号密码填充登录框（只填不点）。
+// 明文只在主进程与目标 webview 之间流转，不经过渲染进程。
+async function autofillExternalSiteCredential(
+  guest: Electron.WebContents,
+  siteKey: ExternalSiteKey
+): Promise<void> {
+  try {
+    const secret = await readExternalSiteCredentialSecret(siteKey)
+    if (!secret || (!secret.username && !secret.password)) return
+    if (guest.isDestroyed()) return
+    await guest.executeJavaScript(
+      buildExternalSiteAutofillScript(secret.username, secret.password),
+      true
+    )
+  } catch (error) {
+    console.warn('[autofill] 外部站点填充失败', error)
+  }
 }
 
 app.whenReady().then(async () => {
@@ -422,6 +552,7 @@ app.whenReady().then(async () => {
   // 立刻建窗，消除“等 DB 初始化才出现窗口”的等待（IPC handler 在渲染层数秒后才会被调用，
   // 这里 await dbReady 之后再注册 IPC，时间上仍远早于首个调用）。
   createWindow()
+  if (mainWindowRef) registerExternalSiteSessions(mainWindowRef)
 
   try {
     await dbReady
