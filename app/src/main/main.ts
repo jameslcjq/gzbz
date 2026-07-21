@@ -76,7 +76,7 @@ app.on('second-instance', () => {
 
 // 防止给同一个 session 重复挂 will-download 监听
 const hookedSessions = new WeakSet<Session>()
-// 外部政务站点（人社/医保/公积金）的独立分区 session → 站点 key，
+// 外部政务站点（人社/公积金）的独立分区 session → 站点 key，
 // 用于把其下载与一体化区分处理，并在页面就绪时按站点注入账号密码自动填充。
 const externalSiteSessions = new Map<Session, ExternalSiteKey>()
 
@@ -294,7 +294,7 @@ function routeCompletedPortalWorkbook(
 }
 
 // 外部站点下载：先落「下载待识别」，再尝试内容识别。识别为可导入日常表则释放到监控根目录交
-// watcher 入库；识别不出（人社/医保/公积金源表格式规则尚未补齐）则留在待识别并通知，等待人工/补规则。
+// watcher 入库；识别不出（人社/公积金源表格式规则尚未补齐）则留在待识别并通知，等待人工/补规则。
 function routeCompletedExternalSiteDownload(
   filePath: string,
   originalName: string,
@@ -527,10 +527,10 @@ async function autofillExternalSiteCredential(
 ): Promise<void> {
   try {
     const secret = await readExternalSiteCredentialSecret(siteKey)
-    if (!secret || (!secret.username && !secret.password)) return
+    if (!secret || (!secret.code && !secret.username && !secret.password)) return
     if (guest.isDestroyed()) return
     await guest.executeJavaScript(
-      buildExternalSiteAutofillScript(secret.username, secret.password),
+      buildExternalSiteAutofillScript(secret.username, secret.password, secret.code),
       true
     )
   } catch (error) {

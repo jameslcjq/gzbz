@@ -16,6 +16,8 @@ const KEY_PREFIX = 'external-site-cred.'
 const settingKey = (site: ExternalSiteKey): string => `${KEY_PREFIX}${site}`
 
 type StoredCredential = {
+  /** 编码（统一社会信用代码/单位编号等），非密文明文存储；人社单位登录需要。 */
+  code?: string
   username?: string
   /** safeStorage 加密后的 base64；不存在表示未保存密码。 */
   password?: string
@@ -46,7 +48,11 @@ export async function readExternalSiteCredentialsMeta(): Promise<ExternalSiteCre
   const result = {} as ExternalSiteCredentialsMeta
   for (const key of EXTERNAL_SITE_KEYS) {
     const stored = await readStored(key)
-    result[key] = { username: stored.username ?? '', hasPassword: !!stored.password }
+    result[key] = {
+      code: stored.code ?? '',
+      username: stored.username ?? '',
+      hasPassword: !!stored.password
+    }
   }
   return result
 }
@@ -54,7 +60,7 @@ export async function readExternalSiteCredentialsMeta(): Promise<ExternalSiteCre
 /** 仅主进程调用：解密出明文用于自动填充。换机后 DPAPI 解不开则视为无密码。 */
 export async function readExternalSiteCredentialSecret(
   site: ExternalSiteKey
-): Promise<{ username: string; password: string } | null> {
+): Promise<{ code: string; username: string; password: string } | null> {
   if (!isKnownSite(site)) return null
   const stored = await readStored(site)
   let password = ''
@@ -65,9 +71,10 @@ export async function readExternalSiteCredentialSecret(
       password = ''
     }
   }
+  const code = stored.code ?? ''
   const username = stored.username ?? ''
-  if (!username && !password) return null
-  return { username, password }
+  if (!code && !username && !password) return null
+  return { code, username, password }
 }
 
 export async function writeExternalSiteCredential(
@@ -76,6 +83,7 @@ export async function writeExternalSiteCredential(
   if (!input || !isKnownSite(input.key)) throw new Error('未知的外部站点')
   const database = await getDatabase()
   const existing = await readStored(input.key)
+  const code = typeof input.code === 'string' ? input.code.trim() : existing.code ?? ''
   const username = typeof input.username === 'string' ? input.username.trim() : existing.username ?? ''
 
   let password = existing.password // 默认保持既有密码
@@ -88,6 +96,7 @@ export async function writeExternalSiteCredential(
   }
 
   const stored: StoredCredential = { username }
+  if (code) stored.code = code
   if (password) stored.password = password
   await run(
     database,
@@ -95,5 +104,5 @@ export async function writeExternalSiteCredential(
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
     [settingKey(input.key), JSON.stringify(stored)]
   )
-  return { username, hasPassword: !!password }
+  return { code, username, hasPassword: !!password }
 }

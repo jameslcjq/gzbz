@@ -173,7 +173,7 @@ async function loadUnitSettings() {
   syncTaxPayeeWithSocial()
 }
 
-type ExternalSiteCredForm = { username: string; password: string; hasPassword: boolean }
+type ExternalSiteCredForm = { code: string; username: string; password: string; hasPassword: boolean }
 
 const externalSiteDefs = EXTERNAL_SITE_DEFS
 const externalSiteForm = reactive<ExternalSiteUrls>(defaultExternalSiteUrls())
@@ -181,7 +181,7 @@ const externalSiteSaving = ref(false)
 
 function emptyExternalSiteCreds(): Record<ExternalSiteKey, ExternalSiteCredForm> {
   return EXTERNAL_SITE_DEFS.reduce((acc, def) => {
-    acc[def.key] = { username: '', password: '', hasPassword: false }
+    acc[def.key] = { code: '', username: '', password: '', hasPassword: false }
     return acc
   }, {} as Record<ExternalSiteKey, ExternalSiteCredForm>)
 }
@@ -198,6 +198,7 @@ async function loadExternalSites() {
     ])
     Object.assign(externalSiteForm, urls)
     for (const def of externalSiteDefs) {
+      externalSiteCreds[def.key].code = creds[def.key]?.code ?? ''
       externalSiteCreds[def.key].username = creds[def.key]?.username ?? ''
       externalSiteCreds[def.key].password = ''
       externalSiteCreds[def.key].hasPassword = !!creds[def.key]?.hasPassword
@@ -215,9 +216,11 @@ async function saveExternalSites() {
       const cred = externalSiteCreds[def.key]
       const meta = await window.salaryApi.setExternalSiteCredential({
         key: def.key,
+        code: cred.code,
         username: cred.username,
         password: cred.password // 留空＝保持已存密码不变
       })
+      cred.code = meta.code
       cred.username = meta.username
       cred.password = ''
       cred.hasPassword = meta.hasPassword
@@ -1194,12 +1197,12 @@ function formatSize(bytes: number): string {
         <div class="settings-section">
           <h4>外部站点</h4>
           <p>
-            工资流程会用到的人社 / 医保 / 公积金站点。网址可按本地实际情况自定义；在“一体化系统”页工具条点对应按钮打开，
+            工资流程会用到的人社 / 公积金站点。网址可按本地实际情况自定义；在“一体化系统”页工具条点对应按钮打开，
             各站独立登录、互不串。站点内手动导出的 Excel 会被拦截到「数据导入\下载待识别」。
           </p>
           <p class="unit-lock-tip">
-            账号密码在本机加密保存（不参与两端同步、换机需重新录入），打开站点时自动填入登录框——只填不点，
-            验证码 / 短信 / 滑块及“登录”按钮请自行操作。
+            编码 / 账号 / 密码在本机加密保存（不参与两端同步、换机需重新录入），打开站点时自动填入登录框——只填不点，
+            验证码 / 短信 / 滑块及“登录”按钮请自行操作。人社单位登录需先切到「单位登录 → 账号密码」页签再自动填入。
           </p>
           <el-form label-width="72px" label-position="right" size="small">
             <div
@@ -1210,6 +1213,12 @@ function formatSize(bytes: number): string {
               <el-divider content-position="left">{{ site.name }}</el-divider>
               <el-form-item label="网址">
                 <el-input v-model="externalSiteForm[site.key]" :placeholder="site.defaultUrl" />
+              </el-form-item>
+              <el-form-item v-if="site.hasCode" label="编码">
+                <el-input
+                  v-model="externalSiteCreds[site.key].code"
+                  placeholder="统一社会信用代码 / 单位编号 / 机构编号"
+                />
               </el-form-item>
               <el-row :gutter="12">
                 <el-col :span="12">

@@ -1,9 +1,11 @@
-// 工资流程会用到的三个外部政务站点：人社 / 医保 / 公积金。
+// 工资流程会用到的外部政务站点：人社 / 公积金。
 // 导航按钮打开独立 persist 分区的 webview 页签；站点内手动导出的 Excel 由主进程 will-download
 // 拦截，先落「数据导入\下载待识别」，再按内容识别（识别规则待样本补齐）。
-// 网址可在系统设置「外部站点」页自定义；账号密码在批次④单独加密存本地、不参与同步。
+// 网址可在系统设置「外部站点」页自定义；账号密码单独加密存本地、不参与同步。
+// 人社单位登录（账号密码）需三项：编码（统一社会信用代码/单位编号/机构编号）+ 账号 + 密码；
+// 公积金只需账号 + 密码（短信验证码留给用户）。
 
-export type ExternalSiteKey = 'renshe' | 'yibao' | 'gongjijin'
+export type ExternalSiteKey = 'renshe' | 'gongjijin'
 
 export interface ExternalSiteDef {
   key: ExternalSiteKey
@@ -12,6 +14,8 @@ export interface ExternalSiteDef {
   /** 工具条按钮短标签。 */
   shortName: string
   defaultUrl: string
+  /** 是否有“编码”字段（人社单位登录需要，公积金不需要）。 */
+  hasCode?: boolean
 }
 
 export const EXTERNAL_SITE_DEFS: ExternalSiteDef[] = [
@@ -19,13 +23,8 @@ export const EXTERNAL_SITE_DEFS: ExternalSiteDef[] = [
     key: 'renshe',
     name: '江苏人社',
     shortName: '人社',
-    defaultUrl: 'https://rs.jshrss.jiangsu.gov.cn/index/'
-  },
-  {
-    key: 'yibao',
-    name: '医保系统',
-    shortName: '医保',
-    defaultUrl: 'https://ybj.jszwfw.gov.cn/hsa-local/web/hallEnter/#/Index'
+    defaultUrl: 'https://rs.jshrss.jiangsu.gov.cn/index/',
+    hasCode: true
   },
   {
     key: 'gongjijin',
@@ -37,13 +36,14 @@ export const EXTERNAL_SITE_DEFS: ExternalSiteDef[] = [
 
 export type ExternalSiteUrls = Record<ExternalSiteKey, string>
 
-/** 设置页可见的凭据信息：用户名 + 是否已存密码（明文密码绝不出主进程）。 */
-export type ExternalSiteCredentialMeta = { username: string; hasPassword: boolean }
+/** 设置页可见的凭据信息：编码 + 用户名 + 是否已存密码（明文密码绝不出主进程；编码非密文，直接回显）。 */
+export type ExternalSiteCredentialMeta = { code: string; username: string; hasPassword: boolean }
 export type ExternalSiteCredentialsMeta = Record<ExternalSiteKey, ExternalSiteCredentialMeta>
 
-/** 保存凭据入参：password 留空＝保持已存密码不变，非空＝替换。 */
+/** 保存凭据入参：password 留空＝保持已存密码不变，非空＝替换；code/username 直接覆盖。 */
 export type ExternalSiteCredentialInput = {
   key: ExternalSiteKey
+  code?: string
   username?: string
   password?: string
 }
@@ -56,7 +56,7 @@ export function externalSitePartition(key: ExternalSiteKey): string {
 }
 
 export function isExternalSitePartition(partition: string | undefined): boolean {
-  return !!partition && /^persist:external-(renshe|yibao|gongjijin)$/.test(partition)
+  return !!partition && /^persist:external-(renshe|gongjijin)$/.test(partition)
 }
 
 export function defaultExternalSiteUrls(): ExternalSiteUrls {

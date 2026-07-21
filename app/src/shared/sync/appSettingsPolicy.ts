@@ -14,7 +14,7 @@ export const SYNC_EXACT_KEYS: ReadonlySet<string> = new Set([
   'auto-voucher-generate-rules', // 自动凭证生成规则（业务规则）
   'voucher-check-rules', // 凭证核对规则（业务规则）
   'monthly-payroll', // 月结业务配置（含 dataSourceMode 等，决策 6）
-  'external-site-urls' // 外部政务站点网址（人社/医保/公积金），共享业务配置；账号密码另存本地不同步
+  'external-site-urls' // 外部政务站点网址（人社/公积金），共享业务配置；账号密码另存本地不同步
 ])
 
 /** 前缀匹配即同步的 key 族（业务配置）。 */

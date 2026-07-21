@@ -443,7 +443,7 @@ function openFundingEducationTab(): void {
   })
 }
 
-// 外部政务站点（人社/医保/公积金）：各自独立 persist 分区，重复点击复用已有页签。
+// 外部政务站点（人社/公积金）：各自独立 persist 分区，重复点击复用已有页签。
 // 站点内手动导出的 Excel 由主进程 will-download 拦截，落「数据导入\下载待识别」。
 const externalSiteDefs = EXTERNAL_SITE_DEFS
 const externalSiteUrls = ref<ExternalSiteUrls>(defaultExternalSiteUrls())
