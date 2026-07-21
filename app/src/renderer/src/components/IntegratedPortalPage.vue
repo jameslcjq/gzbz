@@ -461,10 +461,6 @@ function closeTab(id: string): void {
   }
 }
 
-function openHomeTab(): void {
-  openNewTab(portalUrl, true, { partition: activeTab.value?.partition })
-}
-
 function temporaryBudgetPartition(tabId: string): string {
   const unit = portalUnitCode.value || 'unit'
   // 不使用 persist: 前缀。每次都生成新名称，因此 Cookie、localStorage、IndexedDB、Token
@@ -485,14 +481,6 @@ function openTemporaryBudgetKeyTab(): void {
   })
   activeTabId.value = id
   ElMessage.info('已新开独立预算页，请使用预算 Key 登录；关闭该页后，下次打开需要重新登录')
-}
-
-function handleNewTabCommand(command: 'ordinary' | 'budget-key'): void {
-  if (command === 'budget-key') {
-    openTemporaryBudgetKeyTab()
-    return
-  }
-  openHomeTab()
 }
 
 async function loadPortalUnitSettings(): Promise<void> {
@@ -2896,6 +2884,10 @@ function reload(): void {
   activeWebview()?.reload()
 }
 
+function reloadTab(id: string): void {
+  webviewMap.get(id)?.reload()
+}
+
 async function openExternal(): Promise<void> {
   const url = activeTab.value?.url || portalUrl
   try {
@@ -3449,18 +3441,18 @@ void nextTick(() => {
         >
           <el-icon><Close /></el-icon>
         </button>
-      </div>
-      <el-dropdown trigger="click" @command="handleNewTabCommand">
-        <button class="portal-tab-add" title="新建标签">
-          <el-icon><Plus /></el-icon>
+        <button
+          v-else
+          class="portal-tab-close"
+          title="刷新页面"
+          @click.stop="reloadTab(tab.id)"
+        >
+          <el-icon><Refresh /></el-icon>
         </button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="ordinary">新普通页（复用当前登录）</el-dropdown-item>
-            <el-dropdown-item command="budget-key">用预算 Key 新开独立页</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
+      </div>
+      <button class="portal-tab-add" title="用预算 Key 新开独立页" @click="openTemporaryBudgetKeyTab">
+        <el-icon><Plus /></el-icon>
+      </button>
     </div>
 
     <div class="portal-webview-host">
