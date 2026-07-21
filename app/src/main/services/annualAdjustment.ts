@@ -426,6 +426,11 @@ export async function exportSocialInsuranceBaseWorkbook(
     // 公积金导入已生成，grxxlist.xls 归档到已导入目录，避免再次被识别。
     const archived = archiveConsumedImportFile(input.housingAccountWorkbookPath)
     if (archived) warnings.push(`grxxlist.xls 已归档到已导入目录：${archived}`)
+  } else {
+    // 公积金个人账号只能来自 grxxlist；缺此文件则无法生成可导入公积金系统的表，明确提示而非静默跳过。
+    warnings.push(
+      '未检测到公积金账号文件（文件名 grxxlist 开头），本次只生成了社保基数，未生成公积金导入表。请把公积金个人信息列表放进导入文件夹后重试。'
+    )
   }
 
   return {

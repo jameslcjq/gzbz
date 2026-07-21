@@ -313,6 +313,12 @@ async function openOutputFolder(path?: string) {
           ｜ 参保 {{ preview.personCount }} 人 ｜ 五险一金变动 {{ preview.changedPeopleCount }} 人
           ｜ 基数合计 {{ preview.baseTotal }} ｜ 公积金合计 {{ preview.housingAmountTotal }}
         </div>
+        <div v-if="!preview.housingAccountAvailable" class="preview-section">
+          <strong class="warning-line">
+            未检测到公积金账号文件（文件名 grxxlist 开头），本次只会生成社保基数，不会生成公积金导入表。
+            请把公积金个人信息列表放进导入文件夹后重试。
+          </strong>
+        </div>
         <div class="preview-section">
           <strong>自动可写（{{ preview.autoChanges.length }} 项）</strong>
           <small>单批次/清零可直接写，无需选择。</small>
