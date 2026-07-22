@@ -144,7 +144,9 @@ try {
     )
     $formatSource.Copy() | Out-Null
     $target.PasteSpecial(-4122) | Out-Null
-    $xl.CutCopyMode = 0
+    # 清剪贴板“蚂蚁线”仅为清理，纯内网 Excel 版本 XlCutCopyMode 枚举不接受 0/False 会抛异常，
+    # best-effort 吞掉即可（无头 Excel 下这条本就不影响结果）。
+    try { $xl.CutCopyMode = $false } catch {}
     $target.ClearContents() | Out-Null
 
     $textColumnSet = @{}
@@ -215,7 +217,7 @@ try {
 }
 
 export async function generateBudgetWorkbookFiles(): Promise<BudgetWorkbookExportResult> {
-  if (process.platform !== 'win32') throw new Error('生成预算三张表需要 Windows Excel')
+  if (process.platform !== 'win32') throw new Error('生成预算表格需要 Windows Excel')
 
   const database = await getDatabase()
   const prepared: Array<{

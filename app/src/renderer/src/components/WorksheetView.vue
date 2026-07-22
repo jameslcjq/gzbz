@@ -677,7 +677,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
       </div>
 
       <div class="ws-actions">
-        <el-button-group v-if="moduleWorkflows.length" class="ws-workflow-actions">
+        <div v-if="moduleWorkflows.length" class="ws-workflow-actions">
           <el-tooltip
             v-for="workflow in moduleWorkflows"
             :key="workflow.key"
@@ -694,7 +694,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
               {{ workflow.name }}
             </el-button>
           </el-tooltip>
-        </el-button-group>
+        </div>
         <el-dropdown v-if="isIntegratedSalaryWorksheet" trigger="click">
           <el-button :icon="MoreFilled">更多操作</el-button>
           <template #dropdown>
@@ -1245,6 +1245,10 @@ function workflowDisabled(workflow: WorkflowDefinition) {
 .ws-workflow-actions {
   margin-left: auto;
   margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  /* 两个预算按钮（更新预算 / 生成预算表格）之间留约 50px，避免误点 */
+  gap: 50px;
 }
 
 .ws-search {

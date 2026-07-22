@@ -46,7 +46,7 @@ const workflows: WorkflowRegistryItem[] = [
   },
   {
     key: 'budget.export-workbooks',
-    name: '生成预算三张表',
+    name: '生成预算表格',
     module: '预算',
     status: 'ready',
     run: runBudgetWorkbookExportWorkflow
