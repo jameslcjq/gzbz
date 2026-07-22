@@ -25,6 +25,7 @@ export type PortalDownloadWorkbookKind =
   | 'history-salary'
   | 'salary-current'
   | 'worksheet-import'
+  | 'housing-account'
   | 'unknown'
 
 export type PortalDownloadWorkbookClassification = {
@@ -65,6 +66,25 @@ function classifyBudgetWorkbook(workbook: XLSX.WorkBook): boolean {
     const flat = rows.flat().map(normalize).join('|')
     return /姓名/.test(flat) && /(证件号码|身份证)/.test(flat)
   })
+}
+
+// 公积金个人信息表（grxxlist）：证件号码 + 个人账号 + 个人缴存基数。年度调整据此取账号/基数
+// 生成公积金导入表。按内容识别，避免依赖文件名。
+function classifyHousingAccountWorkbook(workbook: XLSX.WorkBook): boolean {
+  const strip = (value: unknown): string => normalize(value).replace(/[（）()]/g, '')
+  for (const sheetName of workbook.SheetNames) {
+    const sheet = workbook.Sheets[sheetName]
+    if (!sheet) continue
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' }).slice(0, 30)
+    for (const row of rows) {
+      const headers = (row ?? []).map(strip)
+      const hasId = headers.some((header) => ['证件号码', '身份证号', '身份证'].includes(header))
+      const hasAccount = headers.includes('个人账号')
+      const hasBase = headers.some((header) => ['个人缴存基数', '缴存基数'].includes(header))
+      if (hasId && hasAccount && hasBase) return true
+    }
+  }
+  return false
 }
 
 function inspectSalaryWorkbook(workbook: XLSX.WorkBook): {
@@ -136,6 +156,14 @@ export function classifyPortalDownloadWorkbook(filePath: string): PortalDownload
     return {
       kind: 'budget-personnel',
       reason: '识别到预算人员信息五张固定业务表及证件/姓名表头',
+      sheetNames: workbook.SheetNames
+    }
+  }
+
+  if (classifyHousingAccountWorkbook(workbook)) {
+    return {
+      kind: 'housing-account',
+      reason: '识别到公积金个人信息表（证件号码/个人账号/个人缴存基数）',
       sheetNames: workbook.SheetNames
     }
   }

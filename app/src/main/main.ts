@@ -247,6 +247,12 @@ function saveMergedVoucherPdf(item: DownloadItem, filename: string): void {
   }
 }
 
+// 公积金个人信息表落地时保证文件名以 grxxlist 开头：年度调整靠该前缀发现它、监控器靠它跳过。
+// 原名已是 grxxlist* 就不再加前缀，避免 grxxlist_grxxlist… 叠加。
+function grxxlistNamePrefix(filePath: string): string {
+  return /^grxxlist/i.test(basename(filePath)) ? '' : 'grxxlist_'
+}
+
 function movePortalWorkbook(filePath: string, targetFolder: string, prefix = ''): string {
   if (!existsSync(targetFolder)) mkdirSync(targetFolder, { recursive: true })
   const targetPath = uniqueDownloadPath(targetFolder, `${prefix}${basename(filePath)}`)
@@ -270,6 +276,8 @@ function routeCompletedPortalWorkbook(
     } else if (classified.kind === 'salary-current' || classified.kind === 'worksheet-import') {
       // 只有已通过内容识别的日常表才释放到监控根目录；历史工资始终留在下载待识别。
       savedPath = movePortalWorkbook(filePath, getCachedImportFolder(), '一体化_')
+    } else if (classified.kind === 'housing-account') {
+      savedPath = movePortalWorkbook(filePath, getCachedImportFolder(), grxxlistNamePrefix(filePath))
     } else if (classified.kind === 'unknown') {
       savedPath = movePortalWorkbook(filePath, portalDownloadPendingFolder, '待确认_')
     }
@@ -318,6 +326,11 @@ function routeCompletedExternalSiteDownload(
       released = true
     } else if (classified.kind === 'salary-current' || classified.kind === 'worksheet-import') {
       savedPath = movePortalWorkbook(filePath, getCachedImportFolder(), '外部站点_')
+      released = true
+    } else if (classified.kind === 'housing-account') {
+      // 公积金个人信息表（grxxlist）：放行到数据导入根目录并保证文件名以 grxxlist 开头，
+      // 监控器按“专项处理文件”跳过、年度调整按 grxxlist 前缀自动拾取生成公积金导入表。
+      savedPath = movePortalWorkbook(filePath, getCachedImportFolder(), grxxlistNamePrefix(filePath))
       released = true
     }
     // kind === 'unknown'：暂不识别，保留在「下载待识别」原地，只通知。
