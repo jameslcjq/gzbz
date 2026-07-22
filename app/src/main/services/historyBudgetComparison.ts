@@ -34,6 +34,14 @@ type BudgetWorksheetName = '预算在职' | '预算退休' | '预算其他'
 type Row = Record<string, unknown>
 type HistorySourceKind = 'integrated-history' | 'pension-detail'
 
+// 民族规整为全称：56 个民族名都以「族」结尾，人事信息里混着「汉」「汉族」等简写，
+// 写进预算时统一补「族」，让预算表里的民族全部是全称（汉→汉族、回→回族…）。
+function toFullEthnicity(value: unknown): string {
+  const normalized = String(value ?? '').trim()
+  if (!normalized) return ''
+  return normalized.endsWith('族') ? normalized : `${normalized}族`
+}
+
 type HistoryRow = {
   idCard: string
   name: string
@@ -874,7 +882,7 @@ export async function applyHistoryBudgetComparison(
         put('性别', genderFromIdCard(idCard))
         put('出生日期', birthDateFromIdCard(idCard))
         if (hr) {
-          put('民族', hr['民族'])
+          put('民族', toFullEthnicity(hr['民族']))
           put('学历', hr['最高学历'])
           put('参加工作时间', hr['参加工作时间'])
           put('工龄（年）', hr['工龄'])
@@ -1129,8 +1137,8 @@ export async function applyHistoryBudgetComparison(
         // ④ 人事信息当前值
         const hr = hrByIdCardForInsert.get(normalizeIdCard(history.idCard))
         if (hr) {
-          builder.put('民族*', hr['民族'], 'hr-info')
-          builder.put('民族', hr['民族'], 'hr-info')
+          builder.put('民族*', toFullEthnicity(hr['民族']), 'hr-info')
+          builder.put('民族', toFullEthnicity(hr['民族']), 'hr-info')
           builder.put('学历*', hr['最高学历'], 'hr-info')
           builder.put('学历', hr['最高学历'], 'hr-info')
           builder.put('参加工作时间*', hr['参加工作时间'], 'hr-info')
