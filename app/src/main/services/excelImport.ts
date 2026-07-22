@@ -16,6 +16,7 @@ import {
   isBudgetFinancialImportField,
   isBudgetWorksheetName
 } from '../../shared/budgetImportPolicy'
+import { budgetInsuranceDefaults } from '../../shared/budgetInsuranceDefaults'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readWorksheetMetadata } from '../db/metadata'
 import {
@@ -145,6 +146,26 @@ function pickRowValueByField(row: Record<string, unknown>, fieldName: string): u
     if (key.trim().replace(/\s+/g, '').toLowerCase() === target) return value
   }
   return undefined
+}
+
+// 预算三张表导入时，按人员属性硬规则覆盖 4 个参保属性字段（唯一权威见 budgetInsuranceDefaults）。
+// 覆盖而非填空：导入文件里这几列的值一律以硬规则为准；非预算三表直接跳过。
+function applyBudgetInsuranceDefaultsToRows(
+  worksheet: WorksheetMeta,
+  rows: Array<Record<string, WorksheetRecordValue>>
+): void {
+  const defaults = budgetInsuranceDefaults(worksheet.name)
+  if (!defaults) return
+  const norm = (name: string): string => name.replace(/\*/g, '').replace(/\s+/g, '')
+  const targets: Array<{ column: string; value: string }> = []
+  for (const column of getWorksheetLocalColumns(worksheet)) {
+    const value = defaults[norm(column.field.name)]
+    if (value !== undefined) targets.push({ column: column.columnName, value })
+  }
+  if (targets.length === 0) return
+  for (const row of rows) {
+    for (const target of targets) row[target.column] = target.value
+  }
 }
 
 type ImportRowPlan = {
@@ -315,6 +336,7 @@ export async function previewExcelFile(
   await applyPersonnelStatusToRows(database, worksheet, sanitizedRows)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   applyIntegratedComputedFieldsToRows(worksheet, sanitizedRows, monthlyPayrollSettings.taxField)
+  applyBudgetInsuranceDefaultsToRows(worksheet, sanitizedRows)
   const diff = await buildImportDiff(database, worksheet, columns, sanitizedRows, uniqueColumnName, partitionColumnNames)
 
   return {
@@ -630,6 +652,7 @@ async function insertRowsAsBatch(
     sanitizedRows,
     monthlyPayrollSettings.taxField
   )
+  applyBudgetInsuranceDefaultsToRows(worksheet, sanitizedRows)
   const importPlan = await buildImportPlan(database, worksheet, columns, sanitizedRows, uniqueColumnName, partitionColumnNames)
   const diff = summarizeImportPlan(worksheet, columns, uniqueColumnName, importPlan)
   if (diff.missingKeyRows > 0 && uniqueColumnName) {

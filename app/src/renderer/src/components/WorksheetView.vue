@@ -56,6 +56,7 @@ const emit = defineEmits<{
   (event: 'edit', record: WorksheetRecord): void
   (event: 'delete', record: WorksheetRecord): void
   (event: 'delete-many', recordIds: number[]): void
+  (event: 'batch-update', payload: { recordIds: number[]; column: string; value: string }): void
   (event: 'retire-active', record: WorksheetRecord): void
   (event: 'clear'): void
   (event: 'initialize-integrated-salary'): void
@@ -310,6 +311,35 @@ function deleteSelected() {
     .filter((id) => Number.isFinite(id) && id > 0)
   if (ids.length === 0) return
   emit('delete-many', ids)
+}
+
+// 批量改值：把选中行的同一个字段改成同一个值（留空＝清空）。
+const batchEditVisible = ref(false)
+const batchFieldId = ref('')
+const batchValue = ref('')
+const batchEditableFields = computed(() =>
+  props.worksheet.fields.filter((field) => field.name && field.name !== 'id')
+)
+const batchFieldLabel = computed(
+  () => batchEditableFields.value.find((field) => field.fieldId === batchFieldId.value)?.name ?? ''
+)
+watch(batchEditVisible, (open) => {
+  if (open) return
+  batchFieldId.value = ''
+  batchValue.value = ''
+})
+function applyBatchUpdate() {
+  if (!batchFieldId.value) return
+  const ids = selectedRows.value
+    .map((row) => (typeof row.id === 'number' ? row.id : Number(row.id)))
+    .filter((id) => Number.isFinite(id) && id > 0)
+  if (ids.length === 0) return
+  emit('batch-update', {
+    recordIds: ids,
+    column: columnNameOf(batchFieldId.value),
+    value: batchValue.value
+  })
+  batchEditVisible.value = false
 }
 
 const localSearch = ref(props.search)
@@ -710,6 +740,57 @@ function workflowDisabled(workflow: WorkflowDefinition) {
         >
           删除选中（{{ selectedRows.length }}）
         </el-button>
+        <el-popover
+          v-if="selectedRows.length > 0"
+          v-model:visible="batchEditVisible"
+          trigger="click"
+          placement="bottom-start"
+          :width="300"
+        >
+          <template #reference>
+            <el-button size="small" type="primary" plain :icon="Edit">
+              批量改值（{{ selectedRows.length }}）
+            </el-button>
+          </template>
+          <div class="ws-batch-edit">
+            <el-select
+              v-model="batchFieldId"
+              placeholder="选择字段"
+              size="small"
+              filterable
+              style="width: 100%"
+            >
+              <el-option
+                v-for="field in batchEditableFields"
+                :key="field.fieldId"
+                :label="field.name"
+                :value="field.fieldId"
+              />
+            </el-select>
+            <el-input
+              v-model="batchValue"
+              placeholder="新值（留空＝清空）"
+              size="small"
+              style="margin-top: 8px"
+            />
+            <div class="ws-batch-edit-hint">
+              将把选中 {{ selectedRows.length }} 行的「{{ batchFieldLabel || '所选字段' }}」改为「{{
+                batchValue || '(空)'
+              }}」
+            </div>
+            <div class="ws-batch-edit-actions">
+              <el-button size="small" @click="batchEditVisible = false">取消</el-button>
+              <el-button
+                size="small"
+                type="primary"
+                :disabled="!batchFieldId"
+                @click="applyBatchUpdate"
+              >
+                应用
+              </el-button>
+            </div>
+          </div>
+        </el-popover>
         <el-button
           v-if="isActiveSalaryWorksheet && selectedRows.length === 1"
           size="small"
@@ -1112,6 +1193,16 @@ function workflowDisabled(workflow: WorkflowDefinition) {
 </template>
 
 <style scoped>
+.ws-batch-edit-hint {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.5;
+}
+.ws-batch-edit-actions {
+  margin-top: 10px;
+  text-align: right;
+}
 .worksheet-view {
   display: flex;
   flex-direction: column;

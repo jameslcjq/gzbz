@@ -3,6 +3,7 @@ import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
 import { loadBudgetColumnModes } from './budgetRowPrefill'
 import { BudgetRowBuilder, inheritableColumns } from '../../shared/budgetRowPrefill'
+import { budgetInsuranceFixedValues } from '../../shared/budgetInsuranceDefaults'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { listHistorySalaryPeriods, listHistorySalaryRecords } from './historySalary'
 import { readUnitSettings } from './unitSettings'
@@ -1045,10 +1046,10 @@ export async function applyHistoryBudgetComparison(
 
     // 各预算表新增时的固定业务规则（业务确认）：
     //   预算退休：只有一项退休费（来自人员明细导出的待遇标准），因此没有薪级概念，
-    //             工资薪级固定填「无」；退休人员不参加工伤保险；
+    //             工资薪级固定填「无」；4 个参保属性由 budgetInsuranceFixedValues 统一硬填；
     //             「在职教职工类型」对退休人员不适用，必须留空（连众数兜底也不填）。
     const newRowFixedValues: Partial<Record<BudgetWorksheetName, Record<string, string>>> = {
-      预算退休: { '工资薪级*': '无', 工资薪级: '无', '是否参加工伤保险*': '否', 是否参加工伤保险: '否' }
+      预算退休: { '工资薪级*': '无', 工资薪级: '无' }
     }
     const newRowKeepEmpty: Partial<Record<BudgetWorksheetName, string[]>> = {
       预算退休: ['在职教职工类型']
@@ -1095,6 +1096,8 @@ export async function applyHistoryBudgetComparison(
         const builder = new BudgetRowBuilder(availableColumns, newRowKeepEmpty[target] ?? [])
         // 固定业务规则优先于一切推导（如预算退休的工资薪级＝无）
         builder.putAll(newRowFixedValues[target] ?? {}, 'fixed')
+        // 4 个参保属性按人员属性硬规则，与预算导入同一权威来源，优先于继承/众数
+        builder.putAll(budgetInsuranceFixedValues(target), 'fixed')
 
         // ① 迁移继承：原预算记录是财政已认可的数据，优先级最高
         if (sourceRecordId && addition.relatedBudgetWorksheet) {

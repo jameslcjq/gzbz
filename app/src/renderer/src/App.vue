@@ -1126,6 +1126,25 @@ async function deleteRecords(recordIds: number[]) {
   }
 }
 
+// 批量改值：把选中行的同一字段改成同一值（留空＝清空）。复用单条更新路径（含字段清洗/计算/状态刷新）。
+async function batchUpdateRecords(payload: { recordIds: number[]; column: string; value: string }) {
+  const worksheetId = selectedWorksheetId.value
+  if (!worksheetId || payload.recordIds.length === 0 || !payload.column) return
+  try {
+    let updated = 0
+    for (const recordId of payload.recordIds) {
+      await window.salaryApi.updateWorksheetRecord(worksheetId, recordId, {
+        [payload.column]: payload.value
+      })
+      updated += 1
+    }
+    ElMessage.success(`已批量更新 ${updated} 行的「${payload.column}」`)
+    await loadRecords()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '批量更新失败')
+  }
+}
+
 async function retireActiveEmployee(record: WorksheetRecord) {
   if (activeRetirementTransferRunning.value) return
   if (selectedWorksheet.value?.name !== '在职工资') return
@@ -2182,6 +2201,7 @@ watch(isLicenseValid, (valid) => {
               @edit="openEditDialog"
               @delete="deleteRecord"
               @delete-many="deleteRecords"
+              @batch-update="batchUpdateRecords"
               @retire-active="retireActiveEmployee"
               @clear="clearCurrentWorksheet"
               @export="exportCurrentWorksheet"
@@ -2247,6 +2267,7 @@ watch(isLicenseValid, (valid) => {
             @edit="openEditDialog"
             @delete="deleteRecord"
             @delete-many="deleteRecords"
+            @batch-update="batchUpdateRecords"
             @retire-active="retireActiveEmployee"
             @clear="clearCurrentWorksheet"
             @export="exportCurrentWorksheet"
