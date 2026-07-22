@@ -213,6 +213,25 @@ async function importExcelFile(filePath: string): Promise<void> {
       return
     }
 
+    // 人员明细导出（退休人员待遇明细）：按证件号码一人一行、按期整体覆盖的权威导出，
+    // 直接落库、免字段确认；由费款所属期护栏挡住旧文件回灌（assertPersonnelDetailAutoImportPeriod）。
+    if (worksheet.name === '人员明细导出') {
+      const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
+        personnelDetailAutoConfirm: true
+      })
+      moveProcessedFile(filePath, 'imported')
+      pushMemoryLog({
+        fileName: basename(filePath),
+        worksheetName: worksheet.name,
+        ok: true,
+        importedRows: summary.rowCount,
+        message: summary.message ?? `退休人员明细已自动导入：${summary.rowCount} 行`,
+        batchId: summary.id,
+        createdAt: new Date().toISOString()
+      })
+      return
+    }
+
     // 其他表维持默认，需人工确认更新。
     const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
       integratedAutoConfirm: false
