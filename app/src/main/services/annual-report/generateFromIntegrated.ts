@@ -195,7 +195,8 @@ function buildAnnualReportRow(args: {
     '姓名': get('姓名'),
     '身份证号': idCard,
     '性别': genderFromIdCard(idCard),
-    '民族': '汉族',
+    // 年报口径民族用简称「汉」（以真实年报上报文件为准，2026-07 核对）。
+    '民族': '汉',
     '出生年月': birthMonthFromIdCard(idCard),
     // 学历取值优先级：人事信息 → 教职工学历 → 预算在职（含带星号的必填列名）
     '学历': normalizeEducationForAnnualReport(

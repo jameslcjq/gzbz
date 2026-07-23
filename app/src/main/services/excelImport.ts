@@ -17,6 +17,8 @@ import {
   isBudgetWorksheetName
 } from '../../shared/budgetImportPolicy'
 import { budgetInsuranceDefaults } from '../../shared/budgetInsuranceDefaults'
+import { normalizeBudgetRowControlledFields } from './controlledFieldNormalize'
+import { loadJobBudgetLookup } from './budgetControlledFieldSweep'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readWorksheetMetadata } from '../db/metadata'
 import {
@@ -166,6 +168,17 @@ function applyBudgetInsuranceDefaultsToRows(
   for (const row of rows) {
     for (const target of targets) row[target.column] = target.value
   }
+}
+
+// 直接导入预算三张表时，把受控字段（民族/学历/薪级/岗位）规整成预算口径（与更新预算收尾同一套逻辑）。
+async function applyBudgetControlledFieldNormalization(
+  database: Awaited<ReturnType<typeof getDatabase>>,
+  worksheet: WorksheetMeta,
+  rows: Array<Record<string, WorksheetRecordValue>>
+): Promise<void> {
+  if (!isBudgetWorksheetName(worksheet.name)) return
+  const jobLookup = await loadJobBudgetLookup(database)
+  for (const row of rows) normalizeBudgetRowControlledFields(row, jobLookup)
 }
 
 type ImportRowPlan = {
@@ -337,6 +350,7 @@ export async function previewExcelFile(
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   applyIntegratedComputedFieldsToRows(worksheet, sanitizedRows, monthlyPayrollSettings.taxField)
   applyBudgetInsuranceDefaultsToRows(worksheet, sanitizedRows)
+  await applyBudgetControlledFieldNormalization(database, worksheet, sanitizedRows)
   const diff = await buildImportDiff(database, worksheet, columns, sanitizedRows, uniqueColumnName, partitionColumnNames)
 
   return {
@@ -653,6 +667,7 @@ async function insertRowsAsBatch(
     monthlyPayrollSettings.taxField
   )
   applyBudgetInsuranceDefaultsToRows(worksheet, sanitizedRows)
+  await applyBudgetControlledFieldNormalization(database, worksheet, sanitizedRows)
   const importPlan = await buildImportPlan(database, worksheet, columns, sanitizedRows, uniqueColumnName, partitionColumnNames)
   const diff = summarizeImportPlan(worksheet, columns, uniqueColumnName, importPlan)
   if (diff.missingKeyRows > 0 && uniqueColumnName) {

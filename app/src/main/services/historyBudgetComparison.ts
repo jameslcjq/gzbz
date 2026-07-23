@@ -4,6 +4,8 @@ import { createOperationBatch, logRecordSnapshots } from './operationLog'
 import { loadBudgetColumnModes } from './budgetRowPrefill'
 import { BudgetRowBuilder, inheritableColumns } from '../../shared/budgetRowPrefill'
 import { budgetInsuranceFixedValues } from '../../shared/budgetInsuranceDefaults'
+import { toFullEthnicity } from './controlledFieldNormalize'
+import { sweepBudgetTablesControlledFields } from './budgetControlledFieldSweep'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { listHistorySalaryPeriods, listHistorySalaryRecords } from './historySalary'
 import { readUnitSettings } from './unitSettings'
@@ -33,14 +35,6 @@ import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 type BudgetWorksheetName = '预算在职' | '预算退休' | '预算其他'
 type Row = Record<string, unknown>
 type HistorySourceKind = 'integrated-history' | 'pension-detail'
-
-// 民族规整为全称：56 个民族名都以「族」结尾，人事信息里混着「汉」「汉族」等简写，
-// 写进预算时统一补「族」，让预算表里的民族全部是全称（汉→汉族、回→回族…）。
-function toFullEthnicity(value: unknown): string {
-  const normalized = String(value ?? '').trim()
-  if (!normalized) return ''
-  return normalized.endsWith('族') ? normalized : `${normalized}族`
-}
 
 type HistoryRow = {
   idCard: string
@@ -478,6 +472,14 @@ export async function runBudgetUpdate(
   if (fiscalEffectivePeriod) {
     base.warnings.push(
       `财政生效年月已按 ${fiscalEffectivePeriod.year}${String(fiscalEffectivePeriod.month).padStart(2, '0')} 写入三张预算表，本次实际更新 ${applied.fiscalEffectiveRows} 人`
+    )
+  }
+  // 收尾：整表把受控字段（民族/学历/薪级/岗位）统一成预算口径，继承来的旧值也一起收口，
+  // 消除「有的汉、有的汉族」这类混写。幂等，认不出保留原值，绝不回写人事。
+  const swept = await sweepBudgetTablesControlledFields(await getDatabase())
+  if (swept.rows > 0) {
+    base.warnings.push(
+      `已统一预算口径：民族/学历/薪级/岗位规整 ${swept.rows} 人 ${swept.fields} 个字段`
     )
   }
   return base
