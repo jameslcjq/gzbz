@@ -8,6 +8,8 @@ const {
   DEFAULT_TENANT_ID
 } = require('./sync-server.cjs')
 
+const ADMIN_TOKEN = 'test-admin-token'
+
 async function request(baseUrl, path, options = {}) {
   const res = await fetch(`${baseUrl}${path}`, {
     method: options.method || 'GET',
@@ -54,7 +56,8 @@ async function main() {
     wechatAppSecret: '',
     mobileDemoUsername: '13800000000',
     mobileDemoPassword: '123456',
-    verifyOnCapture: false
+    verifyOnCapture: false,
+    adminToken: ADMIN_TOKEN
   })
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -192,6 +195,69 @@ async function main() {
       token: DEFAULT_DESKTOP_TOKEN
     })
     assert.equal(offsetPage.items.length, 0)
+
+    // 管理端跨单位只读查询（/admin-portal 扫码发票页依赖）
+    const adminNoToken = await fetch(`${baseUrl}/api/fpgl/admin/invoice-captures`)
+    assert.equal(adminNoToken.status, 401)
+    const adminBadToken = await fetch(`${baseUrl}/api/fpgl/admin/invoice-captures`, {
+      headers: { authorization: 'Bearer wrong-token' }
+    })
+    assert.equal(adminBadToken.status, 401)
+
+    const adminTenants = await request(baseUrl, '/api/fpgl/admin/tenants', { token: ADMIN_TOKEN })
+    const demoTenant = adminTenants.items.find((item) => item.id === DEFAULT_TENANT_ID)
+    assert.equal(demoTenant.capture_count, 1)
+
+    const adminAll = await request(baseUrl, '/api/fpgl/admin/invoice-captures', { token: ADMIN_TOKEN })
+    assert.equal(adminAll.total, 1)
+    assert.equal(adminAll.items[0].tenant_name, demoTenant.name)
+    assert.equal(adminAll.items[0].attachments.length, 2)
+    assert.equal(adminAll.status_counts[0].status, 'imported')
+
+    const adminFiltered = await request(
+      baseUrl,
+      `/api/fpgl/admin/invoice-captures?tenant_id=${DEFAULT_TENANT_ID}&status=imported&keyword=12345678&date_field=issue&from=2026-05-01&to=2026-05-31`,
+      { token: ADMIN_TOKEN }
+    )
+    assert.equal(adminFiltered.total, 1)
+    assert.equal(Number(adminFiltered.total_amount), 128)
+
+    const adminMissed = await request(
+      baseUrl,
+      '/api/fpgl/admin/invoice-captures?date_field=issue&from=2026-06-01',
+      { token: ADMIN_TOKEN }
+    )
+    assert.equal(adminMissed.total, 0)
+
+    const adminDetail = await request(baseUrl, `/api/fpgl/admin/invoice-captures/${created.id}`, {
+      token: ADMIN_TOKEN
+    })
+    assert.equal(adminDetail.capture.id, created.id)
+    assert.equal(adminDetail.capture.attachments.length, 2)
+
+    const adminFile = await fetch(
+      `${baseUrl}/api/fpgl/admin/invoice-captures/${created.id}/attachments/${adminDetail.capture.attachments[0].id}`,
+      { headers: { authorization: `Bearer ${ADMIN_TOKEN}` } }
+    )
+    assert.equal(adminFile.ok, true)
+    assert.equal(await adminFile.text(), 'fake image bytes')
+
+    // 未配置管理口令时，整组管理端接口保持不存在
+    const closedServer = createApp({
+      dbPath: path.join(tmp, 'closed.db'),
+      sessionSecret: 'test-secret',
+      verifyOnCapture: false
+    })
+    await new Promise((resolve) => closedServer.listen(0, '127.0.0.1', resolve))
+    try {
+      const closedUrl = `http://127.0.0.1:${closedServer.address().port}`
+      const closed = await fetch(`${closedUrl}/api/fpgl/admin/invoice-captures`, {
+        headers: { authorization: `Bearer ${ADMIN_TOKEN}` }
+      })
+      assert.equal(closed.status, 404)
+    } finally {
+      await new Promise((resolve) => closedServer.close(resolve))
+    }
 
     console.log('sync server smoke test ok')
   } finally {

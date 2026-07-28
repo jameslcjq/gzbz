@@ -230,25 +230,25 @@
           <div class="reimburse-print-root">
             <section class="print-sheet">
               <h2>{{ batchReportData.unitName }}{{ batchReportPrintMonth }}月份报账明细表</h2>
-              <table class="print-table">
+              <table class="print-table detail-print-table">
                 <thead>
                   <tr>
                     <th style="width: 70px">序号</th>
                     <th>收款人</th>
-                    <th style="width: 180px">记账科目</th>
-                    <th style="width: 130px">金额</th>
+                    <th>记账科目</th>
+                    <th>金额</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
                     <td colspan="3"><b>合计</b></td>
-                    <td class="money"><b>{{ formatCurrency(batchReportData.totalAmount) }}</b></td>
+                    <td class="money"><b>{{ formatAmount(batchReportData.totalAmount) }}</b></td>
                   </tr>
                   <tr v-for="row in batchReportData.detailRows" :key="row.id">
                     <td>{{ row.seq }}</td>
                     <td>{{ row.payeeName }}</td>
                     <td>{{ row.reimbursementSubject }}</td>
-                    <td class="money">{{ formatCurrency(row.amount) }}</td>
+                    <td class="money">{{ formatAmount(row.amount) }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -563,6 +563,12 @@ async function openExternal() {
 function formatCurrency(value: any) {
   const n = Number(value || 0)
   return `¥${Number.isFinite(n) ? n.toFixed(2) : '0.00'}`
+}
+
+// 打印表里的金额：纯数字，不带 ¥。屏幕上的汇总仍用 formatCurrency 带符号。
+function formatAmount(value: any) {
+  const n = Number(value || 0)
+  return Number.isFinite(n) ? n.toFixed(2) : '0.00'
 }
 
 function formatImportCell(row: Record<string, any>, header: string) {
@@ -1078,6 +1084,18 @@ onMounted(async () => {
 .import-print-table {
   min-width: 980px;
   table-layout: auto;
+}
+/* 报账明细表：收款人 / 记账科目 / 金额 按内容自动分配宽度，序号列仍固定窄列。
+   金额不换行，让这一列刚好包住数字，剩余宽度留给前两列。 */
+.detail-print-table {
+  table-layout: auto;
+}
+.detail-print-table .money {
+  white-space: nowrap;
+}
+/* 表头不要底色，打印出来才是干净的白底黑框。 */
+.detail-print-table th {
+  background: transparent;
 }
 .voucher-print-root {
   overflow-x: auto;

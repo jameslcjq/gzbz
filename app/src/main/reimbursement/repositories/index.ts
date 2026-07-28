@@ -66,6 +66,9 @@ function createInvoiceRepo() {
     // 重写 insert：1) 空值规范化，让 UNIQUE 行为正确；2) 软挡查重，疑似重复打 dup_warning_id 标记。
     insert(data: any) {
       const normalized = normalizeBlanksForInsert(data)
+      // sync_uid 归同步基础设施所有，由 AFTER INSERT 触发器生成。
+      // 渲染层表单可能残留上一条记录的值，带进来会撞 uniq_sync_uid_invoice。
+      delete normalized.sync_uid
       if (!normalized.dup_warning_id) {
         const hit = findSoftDuplicate({
           sellerName: normalized.seller_name,

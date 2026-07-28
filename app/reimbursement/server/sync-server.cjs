@@ -203,6 +203,18 @@ function requireDesktopClient(req, ctx) {
   }
 }
 
+function requireAdminClient(req, ctx) {
+  // 未配置 FPGL_ADMIN_TOKEN 时整组管理端接口视为不存在，避免默认口令暴露全租户数据。
+  if (!ctx.adminToken) throw new HttpError(404, 'Not found')
+  const token = getBearer(req)
+  const expected = ctx.adminToken
+  const left = Buffer.from(String(token || ''))
+  const right = Buffer.from(String(expected))
+  const ok = left.length === right.length && crypto.timingSafeEqual(left, right)
+  if (!ok) throw new HttpError(401, 'Invalid admin token')
+  return { kind: 'admin' }
+}
+
 function stringOrNull(value, max = 500) {
   if (value === undefined || value === null) return null
   const text = String(value).trim()
@@ -1386,6 +1398,170 @@ function handleMpListAccountSubjects(req, res, ctx, url, user) {
   jsonResponse(res, 200, { subjects: listAccountSubjects(ctx.db, tenantId) })
 }
 
+// ---------------------------------------------------------------------------
+// 管理端（跨单位只读查询，供 /admin-portal 使用）
+// ---------------------------------------------------------------------------
+
+const ADMIN_LOCAL_DATE = "substr(datetime(c.created_at, '+8 hours'), 1, 10)"
+const ADMIN_ISSUE_DATE = "replace(replace(replace(ifnull(c.issue_date, ''), '-', ''), '/', ''), '.', '')"
+
+function normalizeDateInput(value) {
+  const text = String(value || '').trim()
+  if (!text) return null
+  const digits = text.replace(/[^0-9]/g, '')
+  if (digits.length !== 8) return null
+  return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}`
+}
+
+function buildAdminCaptureFilter(url) {
+  const values = []
+  const clauses = []
+
+  const tenantId = stringOrNull(url.searchParams.get('tenant_id'), 80)
+  if (tenantId) {
+    clauses.push('c.tenant_id = ?')
+    values.push(tenantId)
+  }
+
+  const statusParam = stringOrNull(url.searchParams.get('status'), 200)
+  if (statusParam) {
+    const statuses = statusParam
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((item) => normalizeStatus(item))
+    if (statuses.length) {
+      clauses.push(`c.status IN (${statuses.map(() => '?').join(', ')})`)
+      values.push(...statuses)
+    }
+  }
+
+  const keyword = stringOrNull(url.searchParams.get('keyword'), 80)
+  if (keyword) {
+    const like = `%${keyword.replace(/[%_]/g, (ch) => `\\${ch}`)}%`
+    clauses.push(`(
+      ifnull(c.invoice_no, '') LIKE ? ESCAPE '\\'
+      OR ifnull(c.invoice_code, '') LIKE ? ESCAPE '\\'
+      OR ifnull(c.seller_name, '') LIKE ? ESCAPE '\\'
+      OR ifnull(c.buyer_name, '') LIKE ? ESCAPE '\\'
+      OR ifnull(c.reimburser_name, '') LIKE ? ESCAPE '\\'
+      OR ifnull(c.account_subject, '') LIKE ? ESCAPE '\\'
+      OR ifnull(c.remark, '') LIKE ? ESCAPE '\\'
+    )`)
+    values.push(like, like, like, like, like, like, like)
+  }
+
+  const byIssueDate = url.searchParams.get('date_field') === 'issue'
+  const from = normalizeDateInput(url.searchParams.get('from'))
+  const to = normalizeDateInput(url.searchParams.get('to'))
+  if (from) {
+    clauses.push(byIssueDate ? `${ADMIN_ISSUE_DATE} >= ?` : `${ADMIN_LOCAL_DATE} >= ?`)
+    values.push(byIssueDate ? from.replace(/-/g, '') : from)
+  }
+  if (to) {
+    clauses.push(byIssueDate ? `${ADMIN_ISSUE_DATE} <= ?` : `${ADMIN_LOCAL_DATE} <= ?`)
+    values.push(byIssueDate ? to.replace(/-/g, '') : to)
+  }
+
+  return { where: clauses.length ? clauses.join(' AND ') : '1 = 1', values }
+}
+
+function handleAdminListTenants(_req, res, ctx) {
+  const rows = ctx.db.prepare(`
+    SELECT u.id, u.name, u.code, u.status,
+      (SELECT COUNT(1) FROM invoice_captures c WHERE c.tenant_id = u.id) AS capture_count,
+      (SELECT MAX(c.created_at) FROM invoice_captures c WHERE c.tenant_id = u.id) AS last_capture_at
+    FROM units u
+    ORDER BY capture_count DESC, u.name ASC
+  `).all()
+  jsonResponse(res, 200, { items: rows })
+}
+
+function handleAdminListCaptures(_req, res, ctx, url) {
+  const { where, values } = buildAdminCaptureFilter(url)
+  const limit = Math.max(1, Math.min(500, Number(url.searchParams.get('limit') || 50)))
+  const rawOffset = Number(url.searchParams.get('offset') || 0)
+  const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0
+
+  const summary = ctx.db.prepare(`
+    SELECT COUNT(1) AS total, ifnull(SUM(c.total_amount), 0) AS total_amount
+    FROM invoice_captures c
+    WHERE ${where}
+  `).get(...values)
+
+  const statusRows = ctx.db.prepare(`
+    SELECT c.status, COUNT(1) AS count
+    FROM invoice_captures c
+    WHERE ${where}
+    GROUP BY c.status
+    ORDER BY count DESC
+  `).all(...values)
+
+  const rows = ctx.db.prepare(`
+    SELECT c.*, t.name AS tenant_name, t.code AS tenant_code, u.name AS created_by_name,
+      (SELECT COUNT(1) FROM invoice_attachments a WHERE a.capture_id = c.id) AS attachment_count
+    FROM invoice_captures c
+    LEFT JOIN units t ON t.id = c.tenant_id
+    LEFT JOIN users u ON u.id = c.created_by
+    WHERE ${where}
+    ORDER BY c.created_at DESC, c.id DESC
+    LIMIT ? OFFSET ?
+  `).all(...values, limit, offset)
+
+  jsonResponse(res, 200, {
+    total: Number(summary?.total || 0),
+    total_amount: Number(summary?.total_amount || 0),
+    status_counts: statusRows,
+    limit,
+    offset,
+    items: rows.map((row) => ({
+      ...captureView(row),
+      tenant_name: row.tenant_name,
+      tenant_code: row.tenant_code,
+      created_by_name: row.created_by_name,
+      attachments: listAttachments(ctx.db, row.id)
+    }))
+  })
+}
+
+function handleAdminGetCapture(_req, res, ctx, id) {
+  const row = ctx.db.prepare(`
+    SELECT c.*, t.name AS tenant_name, t.code AS tenant_code, u.name AS created_by_name,
+      (SELECT COUNT(1) FROM invoice_attachments a WHERE a.capture_id = c.id) AS attachment_count
+    FROM invoice_captures c
+    LEFT JOIN units t ON t.id = c.tenant_id
+    LEFT JOIN users u ON u.id = c.created_by
+    WHERE c.id = ?
+  `).get(id)
+  if (!row) throw new HttpError(404, 'Capture not found')
+  jsonResponse(res, 200, {
+    capture: {
+      ...captureView(row),
+      tenant_name: row.tenant_name,
+      tenant_code: row.tenant_code,
+      created_by_name: row.created_by_name,
+      attachments: listAttachments(ctx.db, row.id)
+    }
+  })
+}
+
+function handleAdminDownloadAttachment(_req, res, ctx, captureId, attachmentId) {
+  const row = ctx.db.prepare(`
+    SELECT a.*
+    FROM invoice_attachments a
+    WHERE a.id = ? AND a.capture_id = ?
+  `).get(attachmentId, captureId)
+  if (!row) throw new HttpError(404, '附件不存在')
+  const filePath = attachmentAbsolutePath(ctx, row.storage_key)
+  if (!fs.existsSync(filePath)) throw new HttpError(404, '附件文件不存在')
+  res.writeHead(200, {
+    'content-type': row.mime_type || 'application/octet-stream',
+    'content-length': fs.statSync(filePath).size,
+    'content-disposition': `inline; filename="${encodeURIComponent(row.file_name || row.id)}"`
+  })
+  fs.createReadStream(filePath).pipe(res)
+}
+
 function createApp(options = {}) {
   const dbPath = options.dbPath || process.env.INVOICE_SYNC_DB || path.join(__dirname, 'data', 'invoice-sync.db')
   const db = options.db || openDb(dbPath)
@@ -1397,6 +1573,7 @@ function createApp(options = {}) {
     defaultTenantCode: options.defaultTenantCode || process.env.FPGL_DEFAULT_TENANT_CODE || 'DEMO',
     sessionSecret: options.sessionSecret || process.env.SESSION_SECRET || 'dev-session-secret',
     desktopToken: options.desktopToken || process.env.DESKTOP_SYNC_TOKEN || DEFAULT_DESKTOP_TOKEN,
+    adminToken: options.adminToken || process.env.FPGL_ADMIN_TOKEN || '',
     desktopTenantId: options.desktopTenantId || process.env.DESKTOP_TENANT_ID || defaultTenantId,
     allowDesktopTenantOverride: options.allowDesktopTenantOverride || process.env.ALLOW_DESKTOP_TENANT_OVERRIDE === '1',
     wechatAppId: options.wechatAppId ?? process.env.WECHAT_APP_ID ?? '',
@@ -1510,6 +1687,44 @@ function createApp(options = {}) {
       if (req.method === 'POST' && ackMatch) {
         const desktop = requireDesktopClient(req, ctx)
         await handleDesktopAck(req, res, ctx, desktop, decodeURIComponent(ackMatch[1]))
+        return
+      }
+
+      if (req.method === 'GET' && (url.pathname === '/api/fpgl/admin/tenants' || url.pathname === '/api/admin/tenants')) {
+        requireAdminClient(req, ctx)
+        handleAdminListTenants(req, res, ctx)
+        return
+      }
+
+      if (
+        req.method === 'GET' &&
+        (url.pathname === '/api/fpgl/admin/invoice-captures' || url.pathname === '/api/admin/invoice-captures')
+      ) {
+        requireAdminClient(req, ctx)
+        handleAdminListCaptures(req, res, ctx, url)
+        return
+      }
+
+      const adminAttachmentMatch =
+        url.pathname.match(/^\/api\/fpgl\/admin\/invoice-captures\/([^/]+)\/attachments\/([^/]+)$/) ||
+        url.pathname.match(/^\/api\/admin\/invoice-captures\/([^/]+)\/attachments\/([^/]+)$/)
+      if (req.method === 'GET' && adminAttachmentMatch) {
+        requireAdminClient(req, ctx)
+        handleAdminDownloadAttachment(
+          req,
+          res,
+          ctx,
+          decodeURIComponent(adminAttachmentMatch[1]),
+          decodeURIComponent(adminAttachmentMatch[2])
+        )
+        return
+      }
+
+      const adminCaptureMatch = url.pathname.match(/^\/api\/fpgl\/admin\/invoice-captures\/([^/]+)$/) ||
+        url.pathname.match(/^\/api\/admin\/invoice-captures\/([^/]+)$/)
+      if (req.method === 'GET' && adminCaptureMatch) {
+        requireAdminClient(req, ctx)
+        handleAdminGetCapture(req, res, ctx, decodeURIComponent(adminCaptureMatch[1]))
         return
       }
 
