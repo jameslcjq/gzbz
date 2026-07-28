@@ -1,0 +1,125 @@
+<script setup lang="ts">
+// 报账打印的偏移/页边距调节条。报账弹窗和已报销档案报表共用一份，永不分叉。
+// 数值改动即存（reimbursementPrintSettings 是模块级单例），两处联动。
+import {
+  reimbursementPrintSettings,
+  reimbursementShowA4Frame,
+  resetReimbursementPrintLayout,
+  saveReimbursementPrintLayout,
+  type ReimbursementPrintTab,
+} from './reimbursementPrint'
+
+defineProps<{ tab: ReimbursementPrintTab }>()
+</script>
+
+<template>
+  <div class="reimburse-print-layout-controls">
+    <template v-if="tab === 'voucher'">
+      <label>
+        <span>凭证横向偏移 mm</span>
+        <el-input-number
+          v-model="reimbursementPrintSettings.voucherOffsetX"
+          size="small"
+          :min="-30"
+          :max="30"
+          :step="0.5"
+          :precision="1"
+          controls-position="right"
+          @change="saveReimbursementPrintLayout"
+        />
+      </label>
+      <label>
+        <span>凭证纵向偏移 mm</span>
+        <el-input-number
+          v-model="reimbursementPrintSettings.voucherOffsetY"
+          size="small"
+          :min="-30"
+          :max="30"
+          :step="0.5"
+          :precision="1"
+          controls-position="right"
+          @change="saveReimbursementPrintLayout"
+        />
+      </label>
+    </template>
+    <template v-else>
+      <label>
+        <span>报表横向偏移 mm</span>
+        <el-input-number
+          v-model="reimbursementPrintSettings.reportOffsetX"
+          size="small"
+          :min="-30"
+          :max="30"
+          :step="0.5"
+          :precision="1"
+          controls-position="right"
+          @change="saveReimbursementPrintLayout"
+        />
+      </label>
+      <label>
+        <span>报表纵向偏移 mm</span>
+        <el-input-number
+          v-model="reimbursementPrintSettings.reportOffsetY"
+          size="small"
+          :min="-30"
+          :max="30"
+          :step="0.5"
+          :precision="1"
+          controls-position="right"
+          @change="saveReimbursementPrintLayout"
+        />
+      </label>
+      <label>
+        <span>页边距 mm</span>
+        <el-input-number
+          v-model="reimbursementPrintSettings.reportMargin"
+          size="small"
+          :min="0"
+          :max="30"
+          :step="1"
+          :precision="0"
+          controls-position="right"
+          @change="saveReimbursementPrintLayout"
+        />
+      </label>
+      <label>
+        <span>报表缩放 %</span>
+        <el-input-number
+          v-model="reimbursementPrintSettings.reportScale"
+          size="small"
+          :min="80"
+          :max="100"
+          :step="1"
+          :precision="0"
+          controls-position="right"
+          @change="saveReimbursementPrintLayout"
+        />
+      </label>
+      <label title="屏幕上画一个 A4 参考框并按页边距留白，只用于对位，不会打印出来">
+        <span>A4边框</span>
+        <el-switch v-model="reimbursementShowA4Frame" size="small" />
+      </label>
+    </template>
+    <el-button size="small" text @click="resetReimbursementPrintLayout">重置</el-button>
+  </div>
+</template>
+
+<style scoped>
+.reimburse-print-layout-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.reimburse-print-layout-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
+}
+.reimburse-print-layout-controls :deep(.el-input-number) {
+  width: 96px;
+}
+</style>

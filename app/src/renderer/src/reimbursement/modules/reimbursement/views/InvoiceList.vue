@@ -309,11 +309,12 @@
           </el-select>
           <el-button size="small" @click="printCurrentReimbursementTab">打印当前表（{{ currentPrintPrinterLabel }}）</el-button>
           <el-button size="small" type="success" @click="openGeneratedFile(reimbursePackage.importPath)">打开导入用表</el-button>
+          <ReimbursementPrintControls :tab="reimburseActiveTab" />
         </div>
 
         <el-tabs v-model="reimburseActiveTab" class="reimburse-tabs">
           <el-tab-pane label="报账明细" name="detail">
-            <div class="reimburse-print-root">
+            <div class="reimburse-print-root" :class="{ 'a4-frame': reimbursementShowA4Frame }" :style="reimbursementReportPrintStyle">
               <section class="print-sheet">
                 <h2>{{ reimbursePackage.unitName }}{{ reimbursePrintMonth }}月份报账明细表</h2>
                 <table class="print-table detail-print-table">
@@ -343,7 +344,7 @@
           </el-tab-pane>
 
           <el-tab-pane label="报销凭证" name="voucher">
-            <div class="reimburse-print-root voucher-print-root">
+            <div class="reimburse-print-root voucher-print-root" :style="reimbursementVoucherPrintStyle">
               <section class="print-sheet voucher-print-sheet">
                 <div
                   class="voucher-template-sheet"
@@ -364,7 +365,7 @@
           </el-tab-pane>
 
           <el-tab-pane label="导入用" name="import">
-            <div class="reimburse-print-root">
+            <div class="reimburse-print-root" :class="{ 'a4-frame': reimbursementShowA4Frame }" :style="reimbursementReportPrintStyle">
               <section class="print-sheet">
                 <h2>导入用电子表格</h2>
                 <table class="print-table import-print-table">
@@ -779,7 +780,8 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted, onUnmounted, computed, nextTick } from 'vue'
 import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, UPPER_DIGITS, VOUCHER_TEMPLATE_DPI, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, convertUpperFour, convertUpperInteger, convertVoucherValueByFormat, formatGridAmount, getDateParts, pxToTemplateMm, statusLabel, stepLabel, toAccountingMoney, toUpperMoney, valuesEqualForDisplay } from './invoiceListHelpers'
-import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, saveReimbursementPrinter } from './reimbursementPrint'
+import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
+import ReimbursementPrintControls from './ReimbursementPrintControls.vue'
 import type { CSSProperties } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Document, Loading, User } from '@element-plus/icons-vue'
@@ -3202,6 +3204,8 @@ onUnmounted(() => {
   font-family: SimSun, "宋体", serif;
   line-height: 1.16;
   white-space: nowrap;
+  /* 套打对位：字段整体相对模板挪动，屏幕上看到的位移就是打印出来的位移。 */
+  transform: translate(var(--voucher-offset-x, 0mm), var(--voucher-offset-y, 0mm));
 }
 .voucher-template-field-multiline {
   white-space: pre-wrap;
@@ -3255,6 +3259,25 @@ onUnmounted(() => {
 /* 表头不要底色，打印出来才是干净的白底黑框。 */
 .detail-print-table th {
   background: transparent;
+}
+/* 报表打印偏移：变量由打印根节点按当前设置注入，未设置时为 0。
+   页边距不能走变量（@page 不认 var），打印前在 reimbursementPrint.ts 里注入。 */
+/* A4 参考框只在屏幕上画：虚线是纸边，内缩的留白就是当前页边距。
+   必须限定 @media screen，否则打印时会把框线打出来、页边距还会叠一遍。 */
+@media screen {
+  .reimburse-print-root.a4-frame .print-sheet {
+    width: 210mm;
+    min-height: 297mm;
+    box-sizing: border-box;
+    padding: var(--report-margin, 12mm);
+    outline: 1px dashed #8a8f98;
+    outline-offset: -1px;
+    background: #fff;
+  }
+}
+.reimburse-print-root:not(.voucher-print-root) .print-sheet {
+  transform: translate(var(--report-offset-x, 0mm), var(--report-offset-y, 0mm));
+  transform-origin: top left;
 }
 @media print {
   :global(body *) {

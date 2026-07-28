@@ -1,10 +1,21 @@
-import { nextTick, reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { PrinterSummary, PrintRequest } from '../../../../shared/types/ipc'
-import { REIMBURSE_REPORT_PRINTER_KEY, REIMBURSE_VOUCHER_PRINTER_KEY } from './invoiceListHelpers'
+import {
+  REIMBURSE_REPORT_MARGIN_DEFAULT,
+  REIMBURSE_REPORT_MARGIN_KEY,
+  REIMBURSE_REPORT_OFFSET_X_KEY,
+  REIMBURSE_REPORT_OFFSET_Y_KEY,
+  REIMBURSE_REPORT_PRINTER_KEY,
+  REIMBURSE_REPORT_SCALE_KEY,
+  REIMBURSE_VOUCHER_OFFSET_X_KEY,
+  REIMBURSE_VOUCHER_OFFSET_Y_KEY,
+  REIMBURSE_VOUCHER_PRINTER_KEY,
+} from './invoiceListHelpers'
 
 // 报账报表/凭证打印的共享逻辑：发票登记的报账弹窗和已报销档案的批次报表弹窗共用，永不分叉。
-// 打印机选择持久化在 settings（两个页面读写同两个键），模块级单例状态让两处联动。
+// 打印机选择、打印偏移、页边距都持久化在 settings（两个页面读写同一批键），
+// 模块级单例状态让两处联动：在哪边调好，另一边打开就是同一套参数。
 
 export type ReimbursementPrintTab = 'detail' | 'voucher' | 'import'
 
@@ -13,7 +24,48 @@ const printSettingsLoaded = ref(false)
 export const reimbursementPrintSettings = reactive({
   reportPrinterName: '',
   voucherPrinterName: '',
+  // 毫米。凭证是套打，两个方向都要能挪；报表只在纸上整体挪，配合页边距。
+  voucherOffsetX: 0,
+  voucherOffsetY: 0,
+  reportOffsetX: 0,
+  reportOffsetY: 0,
+  reportMargin: REIMBURSE_REPORT_MARGIN_DEFAULT,
+  // 报表整体缩放百分比，交给 Electron 的 scaleFactor，用来把略超一页的表压回一页。
+  reportScale: 100,
 })
+
+// A4 参考框只是屏幕上的对位辅助（虚线框 + 按页边距留白），不打印、不持久化。
+export const reimbursementShowA4Frame = ref(false)
+
+function toOffset(value: unknown, fallback = 0): number {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return fallback
+  return Math.min(30, Math.max(-30, num))
+}
+
+function toScale(value: unknown): number {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return 100
+  return Math.min(100, Math.max(80, Math.round(num)))
+}
+
+function toMargin(value: unknown): number {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return REIMBURSE_REPORT_MARGIN_DEFAULT
+  return Math.min(30, Math.max(0, num))
+}
+
+/** 绑到打印根节点上的 CSS 变量，屏幕与打印共用同一组值，所见即所打。 */
+export const reimbursementVoucherPrintStyle = computed(() => ({
+  '--voucher-offset-x': `${reimbursementPrintSettings.voucherOffsetX || 0}mm`,
+  '--voucher-offset-y': `${reimbursementPrintSettings.voucherOffsetY || 0}mm`,
+}))
+
+export const reimbursementReportPrintStyle = computed(() => ({
+  '--report-offset-x': `${reimbursementPrintSettings.reportOffsetX || 0}mm`,
+  '--report-offset-y': `${reimbursementPrintSettings.reportOffsetY || 0}mm`,
+  '--report-margin': `${toMargin(reimbursementPrintSettings.reportMargin)}mm`,
+}))
 
 export function reimbursementPrinterLabel(printer: PrinterSummary): string {
   const displayName = printer.displayName && printer.displayName !== printer.name
@@ -30,14 +82,30 @@ export async function loadReimbursementPrintOptions(force = false): Promise<void
   if (printSettingsLoaded.value && !force) return
   const [printerRes, settingsRes] = await Promise.all([
     window.api.print.listPrinters(),
-    window.api.settings.getBatch([REIMBURSE_REPORT_PRINTER_KEY, REIMBURSE_VOUCHER_PRINTER_KEY]),
+    window.api.settings.getBatch([
+      REIMBURSE_REPORT_PRINTER_KEY,
+      REIMBURSE_VOUCHER_PRINTER_KEY,
+      REIMBURSE_VOUCHER_OFFSET_X_KEY,
+      REIMBURSE_VOUCHER_OFFSET_Y_KEY,
+      REIMBURSE_REPORT_OFFSET_X_KEY,
+      REIMBURSE_REPORT_OFFSET_Y_KEY,
+      REIMBURSE_REPORT_MARGIN_KEY,
+      REIMBURSE_REPORT_SCALE_KEY,
+    ]),
   ])
   if (printerRes.success) {
     reimbursementPrinters.value = printerRes.data || []
   }
   if (settingsRes.success) {
-    reimbursementPrintSettings.reportPrinterName = settingsRes.data?.[REIMBURSE_REPORT_PRINTER_KEY] || ''
-    reimbursementPrintSettings.voucherPrinterName = settingsRes.data?.[REIMBURSE_VOUCHER_PRINTER_KEY] || ''
+    const saved = settingsRes.data || {}
+    reimbursementPrintSettings.reportPrinterName = saved[REIMBURSE_REPORT_PRINTER_KEY] || ''
+    reimbursementPrintSettings.voucherPrinterName = saved[REIMBURSE_VOUCHER_PRINTER_KEY] || ''
+    reimbursementPrintSettings.voucherOffsetX = toOffset(saved[REIMBURSE_VOUCHER_OFFSET_X_KEY])
+    reimbursementPrintSettings.voucherOffsetY = toOffset(saved[REIMBURSE_VOUCHER_OFFSET_Y_KEY])
+    reimbursementPrintSettings.reportOffsetX = toOffset(saved[REIMBURSE_REPORT_OFFSET_X_KEY])
+    reimbursementPrintSettings.reportOffsetY = toOffset(saved[REIMBURSE_REPORT_OFFSET_Y_KEY])
+    reimbursementPrintSettings.reportMargin = toMargin(saved[REIMBURSE_REPORT_MARGIN_KEY])
+    reimbursementPrintSettings.reportScale = toScale(saved[REIMBURSE_REPORT_SCALE_KEY])
   }
   const defaultPrinter = reimbursementPrinters.value.find(printer => printer.isDefault)
   if (!reimbursementPrintSettings.reportPrinterName && defaultPrinter) {
@@ -58,6 +126,42 @@ export async function saveReimbursementPrinter(kind: 'report' | 'voucher'): Prom
   if (!res.success) ElMessage.error('保存打印机设置失败: ' + res.error)
 }
 
+/** 偏移/页边距改动即存，两个页面共享同一批设置。 */
+export async function saveReimbursementPrintLayout(): Promise<void> {
+  reimbursementPrintSettings.voucherOffsetX = toOffset(reimbursementPrintSettings.voucherOffsetX)
+  reimbursementPrintSettings.voucherOffsetY = toOffset(reimbursementPrintSettings.voucherOffsetY)
+  reimbursementPrintSettings.reportOffsetX = toOffset(reimbursementPrintSettings.reportOffsetX)
+  reimbursementPrintSettings.reportOffsetY = toOffset(reimbursementPrintSettings.reportOffsetY)
+  reimbursementPrintSettings.reportMargin = toMargin(reimbursementPrintSettings.reportMargin)
+  reimbursementPrintSettings.reportScale = toScale(reimbursementPrintSettings.reportScale)
+  const entries: Array<[string, number]> = [
+    [REIMBURSE_VOUCHER_OFFSET_X_KEY, reimbursementPrintSettings.voucherOffsetX],
+    [REIMBURSE_VOUCHER_OFFSET_Y_KEY, reimbursementPrintSettings.voucherOffsetY],
+    [REIMBURSE_REPORT_OFFSET_X_KEY, reimbursementPrintSettings.reportOffsetX],
+    [REIMBURSE_REPORT_OFFSET_Y_KEY, reimbursementPrintSettings.reportOffsetY],
+    [REIMBURSE_REPORT_MARGIN_KEY, reimbursementPrintSettings.reportMargin],
+    [REIMBURSE_REPORT_SCALE_KEY, reimbursementPrintSettings.reportScale],
+  ]
+  for (const [key, value] of entries) {
+    const res = await window.api.settings.set(key, String(value))
+    if (!res.success) {
+      ElMessage.error('保存打印布局失败: ' + res.error)
+      return
+    }
+  }
+}
+
+/** 恢复出厂：偏移归零、页边距回默认。 */
+export async function resetReimbursementPrintLayout(): Promise<void> {
+  reimbursementPrintSettings.voucherOffsetX = 0
+  reimbursementPrintSettings.voucherOffsetY = 0
+  reimbursementPrintSettings.reportOffsetX = 0
+  reimbursementPrintSettings.reportOffsetY = 0
+  reimbursementPrintSettings.reportMargin = REIMBURSE_REPORT_MARGIN_DEFAULT
+  reimbursementPrintSettings.reportScale = 100
+  await saveReimbursementPrintLayout()
+}
+
 function buildReimbursementPrintRequest(tab: ReimbursementPrintTab): PrintRequest {
   if (tab === 'voucher') {
     return {
@@ -68,18 +172,28 @@ function buildReimbursementPrintRequest(tab: ReimbursementPrintTab): PrintReques
   }
   return {
     printerName: reimbursementPrintSettings.reportPrinterName,
-    scaleFactor: 100,
+    scaleFactor: toScale(reimbursementPrintSettings.reportScale),
   }
 }
 
-function installVoucherPrintPageStyle(): () => void {
+// @page 的 margin 不认 CSS 变量，只能在打印前按当前设置注入一段样式。
+// 追加在 head 末尾，覆盖两个页面里那份静态 @page 兜底规则。
+function installPrintPageStyle(tab: ReimbursementPrintTab): () => void {
   const style = document.createElement('style')
-  style.id = 'reimbursement-voucher-print-page'
-  style.textContent = `
+  style.id = 'reimbursement-print-page'
+  style.textContent = tab === 'voucher'
+    ? `
 @media print {
   @page {
     size: 230mm 132mm;
     margin: 0;
+  }
+}`
+    : `
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: ${toMargin(reimbursementPrintSettings.reportMargin)}mm;
   }
 }`
   document.head.appendChild(style)
@@ -94,10 +208,7 @@ export async function printReimbursementTab(tab: ReimbursementPrintTab): Promise
     ElMessage.warning(`请先选择${reimbursementPrintPrinterLabel(tab)}`)
     return
   }
-  let removeVoucherStyle: (() => void) | undefined
-  if (tab === 'voucher') {
-    removeVoucherStyle = installVoucherPrintPageStyle()
-  }
+  const removePageStyle = installPrintPageStyle(tab)
   try {
     await nextTick()
     const res = await window.api.print.currentView(request)
@@ -107,6 +218,6 @@ export async function printReimbursementTab(tab: ReimbursementPrintTab): Promise
     }
     ElMessage.success('已发送到打印机')
   } finally {
-    removeVoucherStyle?.()
+    removePageStyle()
   }
 }

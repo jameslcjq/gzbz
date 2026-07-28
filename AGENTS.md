@@ -180,6 +180,16 @@ npm.cmd run typecheck
 npm.cmd run build
 ```
 
+Version bumps must go through npm so the lockfile follows:
+
+```powershell
+npm.cmd version <new-version> --no-git-tag-version
+```
+
+Hand-editing `version` in `app/package.json` leaves `app/package-lock.json` behind, and GitHub
+Actions (`.github/workflows/ci.yml`) runs `npm ci`, which refuses to install when the two disagree.
+That is what kept CI red from 2.0.1 through 2.5.1.
+
 For import-classification changes, add or run regression checks with representative workbook samples:
 
 - monthly salary source workbook
