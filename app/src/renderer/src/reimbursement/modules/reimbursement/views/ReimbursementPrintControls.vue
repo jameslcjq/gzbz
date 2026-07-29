@@ -5,6 +5,7 @@ import {
   reimbursementPrintSettings,
   reimbursementShowA4Frame,
   resetReimbursementPrintLayout,
+  saveReimbursementA4Frame,
   saveReimbursementPrintLayout,
   type ReimbursementPrintTab,
 } from './reimbursementPrint'
@@ -108,9 +109,9 @@ defineProps<{ tab: ReimbursementPrintTab }>()
           @change="saveReimbursementPrintLayout"
         />
       </label>
-      <label title="屏幕上画一个 A4 参考框并按页边距留白，只用于对位，不会打印出来">
-        <span>A4边框</span>
-        <el-switch v-model="reimbursementShowA4Frame" size="small" />
+      <label title="按 A4 纸大小显示报账明细，纸外铺灰底、按页边距留白，只影响屏幕，不影响打印">
+        <span>按A4显示</span>
+        <el-switch v-model="reimbursementShowA4Frame" size="small" @change="saveReimbursementA4Frame" />
       </label>
     </template>
     <el-button size="small" text @click="resetReimbursementPrintLayout">重置</el-button>

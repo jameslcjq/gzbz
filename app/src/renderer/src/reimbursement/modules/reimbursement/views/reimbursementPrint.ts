@@ -2,6 +2,7 @@ import { computed, nextTick, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { PrinterSummary, PrintRequest } from '../../../../shared/types/ipc'
 import {
+  REIMBURSE_REPORT_A4_FRAME_KEY,
   REIMBURSE_REPORT_MARGIN_DEFAULT,
   REIMBURSE_REPORT_MARGIN_KEY,
   REIMBURSE_REPORT_OFFSET_X_KEY,
@@ -37,8 +38,15 @@ export const reimbursementPrintSettings = reactive({
   reportScale: 100,
 })
 
-// A4 参考框只是屏幕上的对位辅助（虚线框 + 按页边距留白），不打印、不持久化。
-export const reimbursementShowA4Frame = ref(false)
+// 报账明细默认按 A4 纸显示：弹窗宽度（1120px / 94%）比纸面可用宽度（170mm≈643px）宽得多，
+// 不按纸显示的话列宽比例和字号观感都是假的。只作用于屏幕，打印不受影响。
+// 导入用那张表列太多，塞进 A4 竖版会挤成一团，不套这个框。
+export const reimbursementShowA4Frame = ref(true)
+
+export async function saveReimbursementA4Frame(): Promise<void> {
+  const res = await window.api.settings.set(REIMBURSE_REPORT_A4_FRAME_KEY, reimbursementShowA4Frame.value ? '1' : '0')
+  if (!res.success) ElMessage.error('保存显示设置失败: ' + res.error)
+}
 
 function toOffset(value: unknown, fallback = 0): number {
   const num = Number(value)
@@ -102,6 +110,7 @@ export async function loadReimbursementPrintOptions(force = false): Promise<void
       REIMBURSE_REPORT_MARGIN_KEY,
       REIMBURSE_REPORT_SCALE_KEY,
       REIMBURSE_REPORT_SIDE_MARGIN_KEY,
+      REIMBURSE_REPORT_A4_FRAME_KEY,
     ]),
   ])
   if (printerRes.success) {
@@ -118,6 +127,8 @@ export async function loadReimbursementPrintOptions(force = false): Promise<void
     reimbursementPrintSettings.reportMargin = toMargin(saved[REIMBURSE_REPORT_MARGIN_KEY])
     reimbursementPrintSettings.reportScale = toScale(saved[REIMBURSE_REPORT_SCALE_KEY])
     reimbursementPrintSettings.reportSideMargin = toSideMargin(saved[REIMBURSE_REPORT_SIDE_MARGIN_KEY])
+    // 没存过就按默认开着；只有显式存过 '0' 才关。
+    reimbursementShowA4Frame.value = saved[REIMBURSE_REPORT_A4_FRAME_KEY] !== '0'
   }
   const defaultPrinter = reimbursementPrinters.value.find(printer => printer.isDefault)
   if (!reimbursementPrintSettings.reportPrinterName && defaultPrinter) {

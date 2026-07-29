@@ -279,7 +279,7 @@
         </el-tab-pane>
 
         <el-tab-pane label="导入用" name="import">
-          <div class="reimburse-print-root" :class="{ 'a4-frame': reimbursementShowA4Frame }" :style="reimbursementReportPrintStyle">
+          <div class="reimburse-print-root" :style="reimbursementReportPrintStyle">
             <section class="print-sheet">
               <h2>导入用电子表格</h2>
               <table class="print-table import-print-table">
@@ -1111,13 +1111,23 @@ onMounted(async () => {
 /* A4 参考框只在屏幕上画：虚线是纸边，内缩的留白就是当前页边距。
    必须限定 @media screen，否则打印时会把框线打出来、页边距还会叠一遍。 */
 @media screen {
+  /* 灰底是"桌面"：弹窗底色和纸都是白的，不铺灰就分不清哪里是纸边、
+     页边距留了多少。纸居中摆在上面，横向放不下时可以滚。 */
+  .reimburse-print-root.a4-frame {
+    padding: 16px;
+    overflow-x: auto;
+    background: #7f8288;
+    border-radius: 4px;
+  }
   .reimburse-print-root.a4-frame .print-sheet {
     width: 210mm;
     min-height: 297mm;
+    margin: 0 auto;
     box-sizing: border-box;
     padding: var(--report-margin, 12mm) var(--report-side-margin, 20mm);
-    outline: 1px dashed #8a8f98;
-    outline-offset: -1px;
+    border: 0;
+    border-radius: 0;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
     background: #fff;
   }
 }
