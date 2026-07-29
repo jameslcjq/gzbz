@@ -1108,11 +1108,18 @@ onMounted(async () => {
 .detail-print-table td:first-child {
   text-align: center;
 }
-/* 列宽下限：收款人 8cm，记账科目与金额各 2.5cm，内容超出再自动加宽。
+/* 收款人吃掉大部分宽度后序号列会被挤到"序/号"两行，钉住不换行。 */
+.detail-print-table th:first-child {
+  white-space: nowrap;
+}
+/* 列宽：收款人目标 12cm，记账科目与金额各不少于 2.5cm，内容超出再自动加宽。
    只写在表头单元格上——自动布局按整列取最大值定宽，而合计行是 colspan 合并单元格，
-   写在 td 上会用 nth-child 错位命中金额列。 */
+   写在 td 上会用 nth-child 错位命中金额列。
+   收款人用 width 而不是 min-width：12+2.5+2.5+序号 ≈ 18.1cm 超过纸面可用的 17cm
+   （A4 减左右各 2cm），min-width 是硬下限会把表顶出纸外、打印裁掉一截；
+   width 是软目标，放得下就给 12cm，放不下自动收窄。想真拿到 12cm 就把左右边距调小。 */
 .detail-print-table thead th:nth-child(2) {
-  min-width: 80mm;
+  width: 120mm;
 }
 .detail-print-table thead th:nth-child(3),
 .detail-print-table thead th:nth-child(4) {
