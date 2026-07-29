@@ -8,6 +8,8 @@ import {
   REIMBURSE_REPORT_OFFSET_Y_KEY,
   REIMBURSE_REPORT_PRINTER_KEY,
   REIMBURSE_REPORT_SCALE_KEY,
+  REIMBURSE_REPORT_SIDE_MARGIN_DEFAULT,
+  REIMBURSE_REPORT_SIDE_MARGIN_KEY,
   REIMBURSE_VOUCHER_OFFSET_X_KEY,
   REIMBURSE_VOUCHER_OFFSET_Y_KEY,
   REIMBURSE_VOUCHER_PRINTER_KEY,
@@ -30,6 +32,7 @@ export const reimbursementPrintSettings = reactive({
   reportOffsetX: 0,
   reportOffsetY: 0,
   reportMargin: REIMBURSE_REPORT_MARGIN_DEFAULT,
+  reportSideMargin: REIMBURSE_REPORT_SIDE_MARGIN_DEFAULT,
   // 报表整体缩放百分比，交给 Electron 的 scaleFactor，用来把略超一页的表压回一页。
   reportScale: 100,
 })
@@ -52,7 +55,13 @@ function toScale(value: unknown): number {
 function toMargin(value: unknown): number {
   const num = Number(value)
   if (!Number.isFinite(num)) return REIMBURSE_REPORT_MARGIN_DEFAULT
-  return Math.min(30, Math.max(0, num))
+  return Math.min(40, Math.max(0, num))
+}
+
+function toSideMargin(value: unknown): number {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return REIMBURSE_REPORT_SIDE_MARGIN_DEFAULT
+  return Math.min(40, Math.max(0, num))
 }
 
 /** 绑到打印根节点上的 CSS 变量，屏幕与打印共用同一组值，所见即所打。 */
@@ -65,6 +74,7 @@ export const reimbursementReportPrintStyle = computed(() => ({
   '--report-offset-x': `${reimbursementPrintSettings.reportOffsetX || 0}mm`,
   '--report-offset-y': `${reimbursementPrintSettings.reportOffsetY || 0}mm`,
   '--report-margin': `${toMargin(reimbursementPrintSettings.reportMargin)}mm`,
+  '--report-side-margin': `${toSideMargin(reimbursementPrintSettings.reportSideMargin)}mm`,
 }))
 
 export function reimbursementPrinterLabel(printer: PrinterSummary): string {
@@ -91,6 +101,7 @@ export async function loadReimbursementPrintOptions(force = false): Promise<void
       REIMBURSE_REPORT_OFFSET_Y_KEY,
       REIMBURSE_REPORT_MARGIN_KEY,
       REIMBURSE_REPORT_SCALE_KEY,
+      REIMBURSE_REPORT_SIDE_MARGIN_KEY,
     ]),
   ])
   if (printerRes.success) {
@@ -106,6 +117,7 @@ export async function loadReimbursementPrintOptions(force = false): Promise<void
     reimbursementPrintSettings.reportOffsetY = toOffset(saved[REIMBURSE_REPORT_OFFSET_Y_KEY])
     reimbursementPrintSettings.reportMargin = toMargin(saved[REIMBURSE_REPORT_MARGIN_KEY])
     reimbursementPrintSettings.reportScale = toScale(saved[REIMBURSE_REPORT_SCALE_KEY])
+    reimbursementPrintSettings.reportSideMargin = toSideMargin(saved[REIMBURSE_REPORT_SIDE_MARGIN_KEY])
   }
   const defaultPrinter = reimbursementPrinters.value.find(printer => printer.isDefault)
   if (!reimbursementPrintSettings.reportPrinterName && defaultPrinter) {
@@ -134,6 +146,7 @@ export async function saveReimbursementPrintLayout(): Promise<void> {
   reimbursementPrintSettings.reportOffsetY = toOffset(reimbursementPrintSettings.reportOffsetY)
   reimbursementPrintSettings.reportMargin = toMargin(reimbursementPrintSettings.reportMargin)
   reimbursementPrintSettings.reportScale = toScale(reimbursementPrintSettings.reportScale)
+  reimbursementPrintSettings.reportSideMargin = toSideMargin(reimbursementPrintSettings.reportSideMargin)
   const entries: Array<[string, number]> = [
     [REIMBURSE_VOUCHER_OFFSET_X_KEY, reimbursementPrintSettings.voucherOffsetX],
     [REIMBURSE_VOUCHER_OFFSET_Y_KEY, reimbursementPrintSettings.voucherOffsetY],
@@ -141,6 +154,7 @@ export async function saveReimbursementPrintLayout(): Promise<void> {
     [REIMBURSE_REPORT_OFFSET_Y_KEY, reimbursementPrintSettings.reportOffsetY],
     [REIMBURSE_REPORT_MARGIN_KEY, reimbursementPrintSettings.reportMargin],
     [REIMBURSE_REPORT_SCALE_KEY, reimbursementPrintSettings.reportScale],
+    [REIMBURSE_REPORT_SIDE_MARGIN_KEY, reimbursementPrintSettings.reportSideMargin],
   ]
   for (const [key, value] of entries) {
     const res = await window.api.settings.set(key, String(value))
@@ -159,6 +173,7 @@ export async function resetReimbursementPrintLayout(): Promise<void> {
   reimbursementPrintSettings.reportOffsetY = 0
   reimbursementPrintSettings.reportMargin = REIMBURSE_REPORT_MARGIN_DEFAULT
   reimbursementPrintSettings.reportScale = 100
+  reimbursementPrintSettings.reportSideMargin = REIMBURSE_REPORT_SIDE_MARGIN_DEFAULT
   await saveReimbursementPrintLayout()
 }
 
@@ -193,7 +208,7 @@ function installPrintPageStyle(tab: ReimbursementPrintTab): () => void {
 @media print {
   @page {
     size: A4 portrait;
-    margin: ${toMargin(reimbursementPrintSettings.reportMargin)}mm;
+    margin: ${toMargin(reimbursementPrintSettings.reportMargin)}mm ${toSideMargin(reimbursementPrintSettings.reportSideMargin)}mm;
   }
 }`
   document.head.appendChild(style)

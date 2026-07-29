@@ -103,6 +103,8 @@ export function installTauriApiBridge() {
       openBatchReport: () => unsupported('reimbursement.openBatchReport'),
       prepareBatchImportPush: () => unsupported('reimbursement.prepareBatchImportPush'),
       markBatchImportPushResult: () => unsupported('reimbursement.markBatchImportPushResult'),
+      // 冻结线：Rust 端仍按 password 收参，Electron 侧现在传的是确认串 ok，两边语义已不一致；
+      // 这条桥只在 Tauri 环境安装，实际不会跑到，等 Rust 线解冻再一起改。
       revertBatch: wrap(invoke, 'revert_batch', (batchNo: string, password: string) => ({ batchNo, password })),
       // 内网执行端报账独立交换包：Tauri 兼容桥（已冻结线）不支持，返回未迁移。
       buildPushExchangePackage: () => unsupported('reimbursement.buildPushExchangePackage'),

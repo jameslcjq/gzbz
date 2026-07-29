@@ -3252,6 +3252,8 @@ onUnmounted(() => {
    金额不换行，让这一列刚好包住数字，剩余宽度留给前两列。 */
 .detail-print-table {
   table-layout: auto;
+  /* 这张表是交出去归档的，字号比屏幕表大两档，打出来才清楚。 */
+  font-size: 17px;
 }
 .detail-print-table .money {
   white-space: nowrap;
@@ -3269,7 +3271,7 @@ onUnmounted(() => {
     width: 210mm;
     min-height: 297mm;
     box-sizing: border-box;
-    padding: var(--report-margin, 12mm);
+    padding: var(--report-margin, 12mm) var(--report-side-margin, 20mm);
     outline: 1px dashed #8a8f98;
     outline-offset: -1px;
     background: #fff;

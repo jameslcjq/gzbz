@@ -289,7 +289,8 @@ declare global {
           result?: any;
           logPath?: string;
         }) => Promise<IpcResponse<{ batchNo: string; pushStatus: string }>>;
-        revertBatch: (batchNo: string, password: string) => Promise<IpcResponse<{ affected: number }>>;
+        /** confirmText 必须是 ok（不分大小写），主进程会再校验一次。 */
+        revertBatch: (batchNo: string, confirmText: string) => Promise<IpcResponse<{ affected: number }>>;
         // 内网执行端：报账独立交换包（详见 docs/runner-executor-redesign-2026-06.md §4.5）
         buildPushExchangePackage: (batchNo: string) => Promise<IpcResponse<{
           batchNo: string;

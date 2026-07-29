@@ -70,12 +70,25 @@ defineProps<{ tab: ReimbursementPrintTab }>()
         />
       </label>
       <label>
-        <span>页边距 mm</span>
+        <span>上下边距 mm</span>
         <el-input-number
           v-model="reimbursementPrintSettings.reportMargin"
           size="small"
           :min="0"
-          :max="30"
+          :max="40"
+          :step="1"
+          :precision="0"
+          controls-position="right"
+          @change="saveReimbursementPrintLayout"
+        />
+      </label>
+      <label>
+        <span>左右边距 mm</span>
+        <el-input-number
+          v-model="reimbursementPrintSettings.reportSideMargin"
+          size="small"
+          :min="0"
+          :max="40"
           :step="1"
           :precision="0"
           controls-position="right"

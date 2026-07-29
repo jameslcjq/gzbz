@@ -911,8 +911,8 @@ const reimbursementApi = {
       reimbursementInvoke('reimbursement:prepareBatchImportPush', batchNo),
     markBatchImportPushResult: (payload: unknown) =>
       reimbursementInvoke('reimbursement:markBatchImportPushResult', payload),
-    revertBatch: (batchNo: string, password: string) =>
-      reimbursementInvoke('reimbursement:revertBatch', batchNo, password),
+    revertBatch: (batchNo: string, confirmText: string) =>
+      reimbursementInvoke('reimbursement:revertBatch', batchNo, confirmText),
     // 内网执行端：报账独立交换包（详见 docs/runner-executor-redesign-2026-06.md §4.5）
     buildPushExchangePackage: (batchNo: string) =>
       reimbursementInvoke('reimbursement:buildPushExchangePackage', batchNo),

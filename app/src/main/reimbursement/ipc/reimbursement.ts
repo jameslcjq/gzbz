@@ -714,10 +714,13 @@ export function setupReimbursementIpc() {
     }
   })
 
-  // 撤销报账：需要密码确认（密码硬编码 "1234" 或读 settings；后续可改）
-  ipcMain.handle('reimbursement:revertBatch', async (_event, batchNo: string, password: string) => {
+  // 撤销报账：要求人工输入 ok 确认（原来是硬编码口令 1234，形同虚设，改成明确的确认动作）。
+  // 主进程这道校验是防误调用的兜底，真正的拦截在渲染层的确认框。
+  ipcMain.handle('reimbursement:revertBatch', async (_event, batchNo: string, confirmText: string) => {
     try {
-      if (password !== '1234') return { success: false, error: '密码错误' }
+      if (!/^\s*ok\s*$/i.test(String(confirmText || ''))) {
+        return { success: false, error: '未确认撤销（需要输入 ok）' }
+      }
       const db = getDb()
       const result = db.prepare(
         `UPDATE invoice SET status = '待报销', reimbursement_date = NULL, batch_no = NULL WHERE batch_no = ?`

@@ -54,6 +54,11 @@ export const REIMBURSE_REPORT_MARGIN_KEY = 'reimbursement.print.reportMargin'
 
 export const REIMBURSE_REPORT_SCALE_KEY = 'reimbursement.print.reportScale'
 
+export const REIMBURSE_REPORT_SIDE_MARGIN_KEY = 'reimbursement.print.reportSideMargin'
+
+// 报账明细是交出去归档的表，左右各留 2cm 才压得住页面。
+export const REIMBURSE_REPORT_SIDE_MARGIN_DEFAULT = 20
+
 export const REIMBURSE_REPORT_MARGIN_DEFAULT = 12
 
 export const COMMON_SUBJECT_LIMIT = 8

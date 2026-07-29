@@ -806,12 +806,17 @@ async function buildReimbursementPackage(targetBatchNo: string) {
 async function revertBatch() {
   if (!batchNo.value) return
   try {
-    const { value: password } = await ElMessageBox.prompt(
-      `确认要撤销批次 ${batchNo.value} 吗？此操作会把所有发票退回"待报销"状态。请输入密码：`,
+    const { value: confirmText } = await ElMessageBox.prompt(
+      `确认要撤销批次 ${batchNo.value} 吗？此操作会把所有发票退回"待报销"状态。请输入 ok 确认：`,
       '撤销报账',
-      { confirmButtonText: '确认撤销', cancelButtonText: '取消', inputType: 'password' }
+      {
+        confirmButtonText: '确认撤销',
+        cancelButtonText: '取消',
+        inputPattern: /^\s*ok\s*$/i,
+        inputErrorMessage: '请输入 ok 确认',
+      }
     )
-    const res = await window.api.reimbursement.revertBatch(batchNo.value, password || '')
+    const res = await window.api.reimbursement.revertBatch(batchNo.value, confirmText || '')
     if (!res.success) { ElMessage.error(res.error || '撤销失败'); return }
     ElMessage.success(`已撤销 ${res.data?.affected} 张发票`)
     batchNo.value = ''
@@ -1091,6 +1096,8 @@ onMounted(async () => {
    金额不换行，让这一列刚好包住数字，剩余宽度留给前两列。 */
 .detail-print-table {
   table-layout: auto;
+  /* 这张表是交出去归档的，字号比屏幕表大两档，打出来才清楚。 */
+  font-size: 17px;
 }
 .detail-print-table .money {
   white-space: nowrap;
@@ -1108,7 +1115,7 @@ onMounted(async () => {
     width: 210mm;
     min-height: 297mm;
     box-sizing: border-box;
-    padding: var(--report-margin, 12mm);
+    padding: var(--report-margin, 12mm) var(--report-side-margin, 20mm);
     outline: 1px dashed #8a8f98;
     outline-offset: -1px;
     background: #fff;
