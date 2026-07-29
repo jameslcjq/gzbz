@@ -3264,6 +3264,16 @@ onUnmounted(() => {
 .detail-print-table td:first-child {
   text-align: center;
 }
+/* 列宽下限：收款人 8cm，记账科目与金额各 2.5cm，内容超出再自动加宽。
+   只写在表头单元格上——自动布局按整列取最大值定宽，而合计行是 colspan 合并单元格，
+   写在 td 上会用 nth-child 错位命中金额列。 */
+.detail-print-table thead th:nth-child(2) {
+  min-width: 80mm;
+}
+.detail-print-table thead th:nth-child(3),
+.detail-print-table thead th:nth-child(4) {
+  min-width: 25mm;
+}
 /* 表头不要底色，打印出来才是干净的白底黑框。 */
 .detail-print-table th {
   background: transparent;
