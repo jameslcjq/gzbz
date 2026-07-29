@@ -48,25 +48,36 @@ export async function saveReimbursementA4Frame(): Promise<void> {
   if (!res.success) ElMessage.error('保存显示设置失败: ' + res.error)
 }
 
+// settings.getBatch 对没存过的键返回空字符串，而 Number('') === 0 且 isFinite(0) 为真，
+// 直接 Number() 会把"没设置过"读成 0：页边距塌成 0、缩放被夹到下限 80，默认值永远不生效。
+// 所以先判空，再转数字。
+function isUnset(value: unknown): boolean {
+  return value === null || value === undefined || String(value).trim() === ''
+}
+
 function toOffset(value: unknown, fallback = 0): number {
+  if (isUnset(value)) return fallback
   const num = Number(value)
   if (!Number.isFinite(num)) return fallback
   return Math.min(30, Math.max(-30, num))
 }
 
 function toScale(value: unknown): number {
+  if (isUnset(value)) return 100
   const num = Number(value)
   if (!Number.isFinite(num)) return 100
   return Math.min(100, Math.max(80, Math.round(num)))
 }
 
 function toMargin(value: unknown): number {
+  if (isUnset(value)) return REIMBURSE_REPORT_MARGIN_DEFAULT
   const num = Number(value)
   if (!Number.isFinite(num)) return REIMBURSE_REPORT_MARGIN_DEFAULT
   return Math.min(40, Math.max(0, num))
 }
 
 function toSideMargin(value: unknown): number {
+  if (isUnset(value)) return REIMBURSE_REPORT_SIDE_MARGIN_DEFAULT
   const num = Number(value)
   if (!Number.isFinite(num)) return REIMBURSE_REPORT_SIDE_MARGIN_DEFAULT
   return Math.min(40, Math.max(0, num))
