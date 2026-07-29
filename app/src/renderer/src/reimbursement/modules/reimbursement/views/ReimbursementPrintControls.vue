@@ -26,7 +26,7 @@ defineProps<{ tab: ReimbursementPrintTab }>()
           :step="0.5"
           :precision="1"
           controls-position="right"
-          @change="saveReimbursementPrintLayout"
+          @change="saveReimbursementPrintLayout(tab)"
         />
       </label>
       <label>
@@ -39,7 +39,7 @@ defineProps<{ tab: ReimbursementPrintTab }>()
           :step="0.5"
           :precision="1"
           controls-position="right"
-          @change="saveReimbursementPrintLayout"
+          @change="saveReimbursementPrintLayout(tab)"
         />
       </label>
     </template>
@@ -54,7 +54,7 @@ defineProps<{ tab: ReimbursementPrintTab }>()
           :step="0.5"
           :precision="1"
           controls-position="right"
-          @change="saveReimbursementPrintLayout"
+          @change="saveReimbursementPrintLayout(tab)"
         />
       </label>
       <label>
@@ -67,7 +67,7 @@ defineProps<{ tab: ReimbursementPrintTab }>()
           :step="0.5"
           :precision="1"
           controls-position="right"
-          @change="saveReimbursementPrintLayout"
+          @change="saveReimbursementPrintLayout(tab)"
         />
       </label>
       <label>
@@ -80,7 +80,7 @@ defineProps<{ tab: ReimbursementPrintTab }>()
           :step="1"
           :precision="0"
           controls-position="right"
-          @change="saveReimbursementPrintLayout"
+          @change="saveReimbursementPrintLayout(tab)"
         />
       </label>
       <label>
@@ -93,7 +93,7 @@ defineProps<{ tab: ReimbursementPrintTab }>()
           :step="1"
           :precision="0"
           controls-position="right"
-          @change="saveReimbursementPrintLayout"
+          @change="saveReimbursementPrintLayout(tab)"
         />
       </label>
       <label>
@@ -106,7 +106,7 @@ defineProps<{ tab: ReimbursementPrintTab }>()
           :step="1"
           :precision="0"
           controls-position="right"
-          @change="saveReimbursementPrintLayout"
+          @change="saveReimbursementPrintLayout(tab)"
         />
       </label>
       <label title="按 A4 纸大小显示报账明细，纸外铺灰底、按页边距留白，只影响屏幕，不影响打印">
@@ -114,7 +114,7 @@ defineProps<{ tab: ReimbursementPrintTab }>()
         <el-switch v-model="reimbursementShowA4Frame" size="small" @change="saveReimbursementA4Frame" />
       </label>
     </template>
-    <el-button size="small" text @click="resetReimbursementPrintLayout">重置</el-button>
+    <el-button size="small" text @click="resetReimbursementPrintLayout(tab)">重置</el-button>
   </div>
 </template>
 

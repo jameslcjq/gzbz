@@ -320,22 +320,22 @@
                 <table class="print-table detail-print-table">
                   <thead>
                     <tr>
-                      <th style="width: 70px">序号</th>
+                      <th>序号</th>
                       <th>收款人</th>
                       <th>记账科目</th>
                       <th>金额</th>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr>
-                      <td colspan="3"><b>合计</b></td>
-                      <td class="money"><b>{{ formatAmount(reimbursePackage.totalAmount) }}</b></td>
-                    </tr>
                     <tr v-for="row in reimbursePackage.detailRows" :key="row.id">
                       <td>{{ row.seq }}</td>
                       <td>{{ row.payeeName }}</td>
                       <td>{{ row.reimbursementSubject }}</td>
                       <td class="money">{{ formatAmount(row.amount) }}</td>
+                    </tr>
+                    <tr>
+                      <td colspan="3"><b>合计</b></td>
+                      <td class="money"><b>{{ formatAmount(reimbursePackage.totalAmount) }}</b></td>
                     </tr>
                   </tbody>
                 </table>
@@ -3248,14 +3248,21 @@ onUnmounted(() => {
   min-width: 980px;
   table-layout: auto;
 }
-/* 报账明细表：收款人 / 记账科目 / 金额 按内容自动分配宽度，序号列仍固定窄列。
-   金额不换行，让这一列刚好包住数字，剩余宽度留给前两列。 */
+/* 报账明细表：整张表按内容收缩后居中，不再撑满纸面。
+   撑满时富余宽度会摊给各列，内容短的时候列就显得空。 */
 .detail-print-table {
   table-layout: auto;
+  width: auto;
+  max-width: 100%;
+  margin: 0 auto;
   font-size: 12px;
 }
 .detail-print-table .money {
   white-space: nowrap;
+}
+/* 序号列表头本来就居中，单元格走默认左对齐，两边对不齐。 */
+.detail-print-table td:first-child {
+  text-align: center;
 }
 /* 表头不要底色，打印出来才是干净的白底黑框。 */
 .detail-print-table th {

@@ -160,24 +160,36 @@ export async function saveReimbursementPrinter(kind: 'report' | 'voucher'): Prom
   if (!res.success) ElMessage.error('保存打印机设置失败: ' + res.error)
 }
 
-/** 偏移/页边距改动即存，两个页面共享同一批设置。 */
-export async function saveReimbursementPrintLayout(): Promise<void> {
-  reimbursementPrintSettings.voucherOffsetX = toOffset(reimbursementPrintSettings.voucherOffsetX)
-  reimbursementPrintSettings.voucherOffsetY = toOffset(reimbursementPrintSettings.voucherOffsetY)
+// 按页签分组落库：凭证页只写凭证的键，报表页只写报表的键。
+// 一次写全部键是上一版坏值扩散的根因——调凭证偏移会把报表那几个值一起写进去，
+// 于是加载时读错的 0/0/80 被永久固化。
+function reportLayoutEntries(): Array<[string, number]> {
   reimbursementPrintSettings.reportOffsetX = toOffset(reimbursementPrintSettings.reportOffsetX)
   reimbursementPrintSettings.reportOffsetY = toOffset(reimbursementPrintSettings.reportOffsetY)
   reimbursementPrintSettings.reportMargin = toMargin(reimbursementPrintSettings.reportMargin)
-  reimbursementPrintSettings.reportScale = toScale(reimbursementPrintSettings.reportScale)
   reimbursementPrintSettings.reportSideMargin = toSideMargin(reimbursementPrintSettings.reportSideMargin)
-  const entries: Array<[string, number]> = [
-    [REIMBURSE_VOUCHER_OFFSET_X_KEY, reimbursementPrintSettings.voucherOffsetX],
-    [REIMBURSE_VOUCHER_OFFSET_Y_KEY, reimbursementPrintSettings.voucherOffsetY],
+  reimbursementPrintSettings.reportScale = toScale(reimbursementPrintSettings.reportScale)
+  return [
     [REIMBURSE_REPORT_OFFSET_X_KEY, reimbursementPrintSettings.reportOffsetX],
     [REIMBURSE_REPORT_OFFSET_Y_KEY, reimbursementPrintSettings.reportOffsetY],
     [REIMBURSE_REPORT_MARGIN_KEY, reimbursementPrintSettings.reportMargin],
-    [REIMBURSE_REPORT_SCALE_KEY, reimbursementPrintSettings.reportScale],
     [REIMBURSE_REPORT_SIDE_MARGIN_KEY, reimbursementPrintSettings.reportSideMargin],
+    [REIMBURSE_REPORT_SCALE_KEY, reimbursementPrintSettings.reportScale],
   ]
+}
+
+function voucherLayoutEntries(): Array<[string, number]> {
+  reimbursementPrintSettings.voucherOffsetX = toOffset(reimbursementPrintSettings.voucherOffsetX)
+  reimbursementPrintSettings.voucherOffsetY = toOffset(reimbursementPrintSettings.voucherOffsetY)
+  return [
+    [REIMBURSE_VOUCHER_OFFSET_X_KEY, reimbursementPrintSettings.voucherOffsetX],
+    [REIMBURSE_VOUCHER_OFFSET_Y_KEY, reimbursementPrintSettings.voucherOffsetY],
+  ]
+}
+
+/** 偏移/页边距改动即存，只写当前页签那一组键。 */
+export async function saveReimbursementPrintLayout(tab: ReimbursementPrintTab = 'detail'): Promise<void> {
+  const entries = tab === 'voucher' ? voucherLayoutEntries() : reportLayoutEntries()
   for (const [key, value] of entries) {
     const res = await window.api.settings.set(key, String(value))
     if (!res.success) {
@@ -187,16 +199,19 @@ export async function saveReimbursementPrintLayout(): Promise<void> {
   }
 }
 
-/** 恢复出厂：偏移归零、页边距回默认。 */
-export async function resetReimbursementPrintLayout(): Promise<void> {
-  reimbursementPrintSettings.voucherOffsetX = 0
-  reimbursementPrintSettings.voucherOffsetY = 0
-  reimbursementPrintSettings.reportOffsetX = 0
-  reimbursementPrintSettings.reportOffsetY = 0
-  reimbursementPrintSettings.reportMargin = REIMBURSE_REPORT_MARGIN_DEFAULT
-  reimbursementPrintSettings.reportScale = 100
-  reimbursementPrintSettings.reportSideMargin = REIMBURSE_REPORT_SIDE_MARGIN_DEFAULT
-  await saveReimbursementPrintLayout()
+/** 恢复出厂：只重置当前页签那一组，别误伤另一组调好的参数。 */
+export async function resetReimbursementPrintLayout(tab: ReimbursementPrintTab = 'detail'): Promise<void> {
+  if (tab === 'voucher') {
+    reimbursementPrintSettings.voucherOffsetX = 0
+    reimbursementPrintSettings.voucherOffsetY = 0
+  } else {
+    reimbursementPrintSettings.reportOffsetX = 0
+    reimbursementPrintSettings.reportOffsetY = 0
+    reimbursementPrintSettings.reportMargin = REIMBURSE_REPORT_MARGIN_DEFAULT
+    reimbursementPrintSettings.reportSideMargin = REIMBURSE_REPORT_SIDE_MARGIN_DEFAULT
+    reimbursementPrintSettings.reportScale = 100
+  }
+  await saveReimbursementPrintLayout(tab)
 }
 
 function buildReimbursementPrintRequest(tab: ReimbursementPrintTab): PrintRequest {
