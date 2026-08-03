@@ -2,6 +2,8 @@ import pdfLibBundle from 'pdf-lib/dist/pdf-lib.min.js?raw'
 
 type VoucherMergeScriptOptions = {
   autoStart?: boolean
+  /** pending=待登记（合并后自动收尾登记）；registered=已登记（筛选人工做，只合并下载） */
+  mode?: 'pending' | 'registered'
   unit?: {
     unitFullName?: string
     unitImportCode?: string
@@ -10,6 +12,7 @@ type VoucherMergeScriptOptions = {
 
 export function buildVoucherMergeScript(options: VoucherMergeScriptOptions = {}): string {
   const autoStart = options.autoStart ?? true
+  const mode = options.mode === 'registered' ? 'registered' : 'pending'
   const targetUnit = {
     unitFullName: options.unit?.unitFullName || '',
     unitImportCode: options.unit?.unitImportCode || ''
@@ -20,11 +23,12 @@ ${pdfLibBundle}
 
 ;(async function installVoucherMerge() {
   const AUTO_START = ${autoStart ? 'true' : 'false'}
+  const AUTO_START_MODE = '${mode}'
   // 合并下载全部成功后，自动收尾登记（关闭预览 → 回列表全选 → 登记 → 确定）。
   // 只在 0 失败时触发；有失败则停在合并结果，绝不自动登记。
   const AUTO_REGISTER = true
   const TARGET_UNIT = ${JSON.stringify(targetUnit)}
-  const SCRIPT_VERSION = '20260625-voucher-merge-autoregister'
+  const SCRIPT_VERSION = '20260803-voucher-merge-registered'
 
   // 诊断日志：让宿主能在 webview devtools 里看到注入到了哪个 frame
   try {
@@ -39,7 +43,7 @@ ${pdfLibBundle}
   if (window.__salaryVoucherMerge && window.__salaryVoucherMerge.version === SCRIPT_VERSION) {
     if (window.__salaryVoucherMerge.configure) window.__salaryVoucherMerge.configure(TARGET_UNIT)
     window.__salaryVoucherMerge.injectButton()
-    if (AUTO_START) return window.__salaryVoucherMerge.startBatchProcess()
+    if (AUTO_START) return window.__salaryVoucherMerge.startBatchProcess(AUTO_START_MODE)
     return { ok: true, message: 'installed' }
   }
 
@@ -166,6 +170,49 @@ ${pdfLibBundle}
     } catch (error) {}
     const match = url.match(/[?&]menuid=([^&]+)/)
     return match ? decodeURIComponent(match[1]) : ''
+  }
+
+  function getViewCode(doc) {
+    const url = docUrl(doc)
+    try {
+      const parsed = new URL(url)
+      return parsed.searchParams.get('viewCode') || ''
+    } catch (error) {}
+    const match = url.match(/[?&]viewCode=([^&]+)/i)
+    return match ? decodeURIComponent(match[1]) : ''
+  }
+
+  // 待登记/已登记是外层壳 frame 顶栏的两个 span，span 的 id 就是内容帧 URL 上的 viewCode
+  // （录制实测：span#zfm621104001=待登记、span#zfm621104002=已登记）。
+  // 不写死编码，靠“文字 → span id”反查，换部署也不会失效。
+  function tabViewCodeByLabel(label) {
+    const docs = getAllDocs(window.top || window)
+    for (let i = 0; i < docs.length; i++) {
+      let spans = []
+      try { spans = Array.from(docs[i].querySelectorAll('span[id]')) } catch (error) { continue }
+      for (let j = 0; j < spans.length; j++) {
+        if (spans[j].id && compactText(spans[j]) === label) return String(spans[j].id)
+      }
+    }
+    return ''
+  }
+
+  function assertNoticeTab(noticeDoc, mode) {
+    const current = getViewCode(noticeDoc)
+    if (!current) return
+    const registeredCode = tabViewCodeByLabel('已登记')
+    const pendingCode = tabViewCodeByLabel('待登记')
+    trace('检查入账通知书页签', { mode: mode, current: current, pendingCode: pendingCode, registeredCode: registeredCode })
+    if (mode === 'registered') {
+      if (registeredCode && current !== registeredCode) {
+        throw new Error('当前不是“已登记”页签，请先点顶部“已登记”，筛选出要合并的记录后再点“已登记合并”。')
+      }
+      if (!registeredCode && pendingCode && current === pendingCode) {
+        throw new Error('当前是“待登记”页签，请先切到“已登记”再点“已登记合并”。')
+      }
+    } else if (registeredCode && current === registeredCode) {
+      throw new Error('当前是“已登记”页签，这些记录已登记过。要合并已登记凭证请点“已登记合并”。')
+    }
   }
 
   function isNoticeListDoc(doc) {
@@ -783,6 +830,21 @@ ${pdfLibBundle}
     return 0
   }
 
+  function currentSelectionCount(doc) {
+    try {
+      const grid = getNoticeDatagrid(doc)
+      if (grid) {
+        const selections = grid.jq(grid.el).datagrid('getSelections')
+        if (Array.isArray(selections)) return selections.length
+      }
+    } catch (error) {}
+    try {
+      return doc.querySelectorAll('tr.datagrid-row-selected, tr.datagrid-row-checked').length
+    } catch (error) {
+      return 0
+    }
+  }
+
   function selectionDebugInfo(doc) {
     return {
       rowCount: noticeListRowCount(doc),
@@ -894,34 +956,68 @@ ${pdfLibBundle}
     return (info.selectedClassCount || 0) + (info.checkedClassCount || 0) + (info.checkedInputCount || 0)
   }
 
-  async function prepareNoticeListAndOpenVoucher() {
+  async function prepareNoticeListAndOpenVoucher(mode) {
+    const registered = mode === 'registered'
     const noticeDoc = findNoticeListDoc(window) || findNoticeListDoc(window.top)
     if (!noticeDoc) return null
-    trace('定位到入账通知书登记页面', { url: docUrl(noticeDoc), menuid: getMenuId(noticeDoc) })
+    trace('定位到入账通知书登记页面', { mode: mode, url: docUrl(noticeDoc), menuid: getMenuId(noticeDoc) })
 
-    await selectAgencyIfNeeded(noticeDoc)
-    await setPageSize(noticeDoc)
+    assertNoticeTab(noticeDoc, mode)
 
-    ensureStatus().innerHTML = '正在等待本单位记录加载...'
-    const rowCount = await waitForNoticeRows(noticeDoc, CONFIG.noticeRowsTimeout)
-    trace('本单位记录加载完成', { rowCount: rowCount })
-    if (!rowCount) {
-      throw new Error('当前单位没有待登记记录，或记录加载超时。')
-    }
+    if (registered) {
+      // 已登记模式：单位、日期等筛选条件由人工在页面上完成，脚本不再自动选单位，
+      // 也不覆盖人工已经勾好的行，只负责“把当前筛选结果的凭证合并下来”。
+      const preSelected = currentSelectionCount(noticeDoc)
+      if (preSelected > 0) {
+        ensureStatus().innerHTML = '沿用手工勾选的 ' + preSelected + ' 条记录...'
+        trace('已登记模式：沿用人工勾选', { selected: preSelected })
+        await sleep(400)
+      } else {
+        await setPageSize(noticeDoc)
+        ensureStatus().innerHTML = '正在等待筛选结果加载...'
+        const filteredCount = await waitForNoticeRows(noticeDoc, CONFIG.noticeRowsTimeout)
+        trace('已登记模式：筛选结果加载完成', { rowCount: filteredCount })
+        if (!filteredCount) {
+          throw new Error('当前筛选结果为空，或记录加载超时。请先在页面上筛选出要合并的已登记记录。')
+        }
+        ensureStatus().innerHTML = '正在全选筛选结果的全部记录...'
+        let filteredSelect = selectAllRows(noticeDoc)
+        if (filteredSelect.ok && selectedRowCount(filteredSelect.after) === 0 && noticeListRowCount(noticeDoc) > 0) {
+          trace('已登记模式：首次全选未选中，稍候重试', { after: filteredSelect.after })
+          await sleep(800)
+          filteredSelect = selectAllRows(noticeDoc)
+        }
+        if (!filteredSelect.ok) {
+          throw new Error('未找到全选框，无法全选筛选结果。')
+        }
+        trace('已登记模式：全选完成，准备打开凭证', { selectedCount: selectedRowCount(filteredSelect.after) })
+        await sleep(600)
+      }
+    } else {
+      await selectAgencyIfNeeded(noticeDoc)
+      await setPageSize(noticeDoc)
 
-    ensureStatus().innerHTML = '正在全选当前单位的全部记录...'
-    let selectResult = selectAllRows(noticeDoc)
-    // 列表偶发逐行渲染，首次全选可能选中 0 行，稍等再补一次。
-    if (selectResult.ok && selectedRowCount(selectResult.after) === 0 && noticeListRowCount(noticeDoc) > 0) {
-      trace('首次全选未选中，稍候重试', { after: selectResult.after })
-      await sleep(800)
-      selectResult = selectAllRows(noticeDoc)
+      ensureStatus().innerHTML = '正在等待本单位记录加载...'
+      const rowCount = await waitForNoticeRows(noticeDoc, CONFIG.noticeRowsTimeout)
+      trace('本单位记录加载完成', { rowCount: rowCount })
+      if (!rowCount) {
+        throw new Error('当前单位没有待登记记录，或记录加载超时。')
+      }
+
+      ensureStatus().innerHTML = '正在全选当前单位的全部记录...'
+      let selectResult = selectAllRows(noticeDoc)
+      // 列表偶发逐行渲染，首次全选可能选中 0 行，稍等再补一次。
+      if (selectResult.ok && selectedRowCount(selectResult.after) === 0 && noticeListRowCount(noticeDoc) > 0) {
+        trace('首次全选未选中，稍候重试', { after: selectResult.after })
+        await sleep(800)
+        selectResult = selectAllRows(noticeDoc)
+      }
+      if (!selectResult.ok) {
+        throw new Error('未找到全选框，无法全选待登记记录。')
+      }
+      trace('全选完成，准备打开凭证', { selectedCount: selectedRowCount(selectResult.after) })
+      await sleep(600)
     }
-    if (!selectResult.ok) {
-      throw new Error('未找到全选框，无法全选待登记记录。')
-    }
-    trace('全选完成，准备打开凭证', { selectedCount: selectedRowCount(selectResult.after) })
-    await sleep(600)
 
     ensureStatus().innerHTML = '正在打开凭证...'
     clickVoucherButton(noticeDoc)
@@ -1206,7 +1302,11 @@ ${pdfLibBundle}
     return { ok: true }
   }
 
-  async function startBatchProcess() {
+  async function startBatchProcess(mode) {
+    // mode: 'pending'（默认，待登记：自动选单位 + 合并后收尾登记）
+    //       'registered'（已登记：筛选人工做，只合并下载，绝不登记）
+    const currentMode = mode === 'registered' ? 'registered' : 'pending'
+    const registered = currentMode === 'registered'
     const stateHost = mergeStateHost()
     if (stateHost.__voucherMergeRunning) {
       alert('凭证合并任务正在运行，请等待当前任务完成。')
@@ -1215,6 +1315,7 @@ ${pdfLibBundle}
 
     stateHost.__voucherMergeRunning = true
     trace('开始自动合并任务', {
+      mode: currentMode,
       autoStart: AUTO_START,
       targetUnit: targetUnitLabel(),
       url: location.href
@@ -1238,7 +1339,7 @@ ${pdfLibBundle}
       trace('检查当前是否已打开凭证列表', { count: targetRows ? targetRows.length : 0 })
       if (!targetRows || targetRows.length === 0) {
         trace('未找到已打开凭证列表，准备从入账通知书登记页面自动打开')
-        targetRows = await prepareNoticeListAndOpenVoucher()
+        targetRows = await prepareNoticeListAndOpenVoucher(currentMode)
       }
       if (!targetRows || targetRows.length === 0) {
         trace('凭证列表仍为空，尝试按普通数据行兜底查找')
@@ -1246,7 +1347,11 @@ ${pdfLibBundle}
       }
       if (!targetRows || targetRows.length === 0) {
         trace('自动合并中止：未找到凭证数据行')
-        alert('未找到凭证数据行。请先进入直接支付入账通知书登记页面或凭证列表页面，再点击“自动合并”。')
+        alert(
+          registered
+            ? '未找到凭证数据行。请先在“已登记”页签筛选出要合并的记录，再点击“已登记合并”。'
+            : '未找到凭证数据行。请先进入直接支付入账通知书登记页面或凭证列表页面，再点击“自动合并”。'
+        )
         return { ok: false, message: 'rows missing' }
       }
 
@@ -1313,7 +1418,8 @@ ${pdfLibBundle}
       const objectUrl = URL.createObjectURL(blob)
       const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '')
       link.href = objectUrl
-      link.download = '财政凭证合并版_' + dateStr + '_(总' + successCount + '张).pdf'
+      link.download =
+        '财政凭证合并版_' + (registered ? '已登记_' : '') + dateStr + '_(总' + successCount + '张).pdf'
       link.click()
       setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
 
@@ -1338,7 +1444,13 @@ ${pdfLibBundle}
           '人工恢复：可先手工点红色行，确认右侧 PDF 可以打开，再重新点击“自动合并”补跑。'
         )
       } else {
-        trace('凭证合并全部成功', { successCount: successCount })
+        trace('凭证合并全部成功', { mode: currentMode, successCount: successCount })
+        if (registered) {
+          // 已登记的记录不能再点“登记”，这里只提示合并完成。
+          status.innerHTML = '已登记凭证全部下载合并成功。'
+          setTimeout(() => status.remove(), 3000)
+          return { ok: true, successCount, failedCount, registered: false, mode: currentMode }
+        }
         if (!AUTO_REGISTER) {
           status.innerHTML = '全部下载合并成功。'
           setTimeout(() => status.remove(), 3000)
@@ -1444,11 +1556,16 @@ ${pdfLibBundle}
     return null
   }
 
+  const MERGE_BUTTONS = [
+    { id: 'my-merge-btn', text: '自动合并', color: '#6610f2', mode: 'pending' },
+    { id: 'my-merge-registered-btn', text: '已登记合并', color: '#0f766e', mode: 'registered' }
+  ]
+
   function findButtonMount(win) {
     try {
       const doc = win.document
-      const existing = doc.getElementById('my-merge-btn')
-      if (existing) return { existing }
+      const existing = doc.getElementById(MERGE_BUTTONS[0].id)
+      if (existing) return { existing, doc }
 
       const voucherRegisteredTabMount = findVoucherRegisteredTabMount(doc)
       if (voucherRegisteredTabMount) return voucherRegisteredTabMount
@@ -1466,31 +1583,54 @@ ${pdfLibBundle}
     return null
   }
 
+  function createMergeButton(doc, spec, marginLeft) {
+    const btn = doc.createElement('span')
+    btn.id = spec.id
+    btn.innerText = spec.text
+    btn.style.cssText =
+      'display:inline-block;margin-left:' +
+      marginLeft +
+      ';padding:5px 15px;background-color:' +
+      spec.color +
+      ';color:white;border-radius:4px;cursor:pointer;font-size:14px;font-weight:bold;vertical-align:middle;line-height:20px;box-shadow:0 2px 4px rgba(0,0,0,0.1);'
+    btn.onclick = function (event) {
+      event.stopPropagation()
+      startBatchProcess(spec.mode)
+    }
+    return btn
+  }
+
   function injectButton() {
     // 脚本会被注入到每一个 frame；从当前 frame 自己的 window 开始扫，
     // 跨域 frame 不会互相打扰（油猴脚本就是这个行为）。
     const mount = findButtonMount(window) || findButtonMount(window.top)
-    if (!mount || mount.existing || !mount.doc || !mount.targetElement) return
+    if (!mount || !mount.doc) return
 
-    const btn = mount.doc.createElement('span')
-    btn.id = 'my-merge-btn'
-    btn.innerText = '自动合并'
-    btn.style.cssText =
-      'display:inline-block;margin-left:' +
-      CONFIG.leftMargin +
-      ';padding:5px 15px;background-color:#6610f2;color:white;border-radius:4px;cursor:pointer;font-size:14px;font-weight:bold;vertical-align:middle;line-height:20px;box-shadow:0 2px 4px rgba(0,0,0,0.1);'
-    btn.onclick = function (event) {
-      event.stopPropagation()
-      startBatchProcess()
-    }
+    // 顶栏挂两个按钮：待登记走原来的“自动合并（含收尾登记）”，
+    // 已登记走“已登记合并”（筛选人工做，只合并下载）。
+    // 老版本可能只注入过第一个按钮，这里按钮各自补齐。
+    const doc = mount.doc
+    let anchor = mount.existing || mount.targetElement
+    if (!anchor) return
 
-    const target = mount.targetElement
-    if (target.tagName === 'TD' && target.parentNode && target.parentNode.tagName === 'TR') {
-      const cell = mount.doc.createElement('td')
-      cell.appendChild(btn)
-      target.parentNode.insertBefore(cell, target.nextSibling)
-    } else if (target.parentNode) {
-      target.parentNode.insertBefore(btn, target.nextSibling)
+    for (let i = 0; i < MERGE_BUTTONS.length; i++) {
+      const spec = MERGE_BUTTONS[i]
+      const existing = doc.getElementById(spec.id)
+      if (existing) {
+        anchor = existing
+        continue
+      }
+      // 第一个按钮和页签之间留出录制里那段间距，后续按钮之间只留小间距。
+      const btn = createMergeButton(doc, spec, i === 0 ? CONFIG.leftMargin : '8px')
+      if (anchor.tagName === 'TD' && anchor.parentNode && anchor.parentNode.tagName === 'TR') {
+        const cell = doc.createElement('td')
+        cell.appendChild(btn)
+        anchor.parentNode.insertBefore(cell, anchor.nextSibling)
+        anchor = cell
+      } else if (anchor.parentNode) {
+        anchor.parentNode.insertBefore(btn, anchor.nextSibling)
+        anchor = btn
+      }
     }
   }
 
@@ -1501,6 +1641,7 @@ ${pdfLibBundle}
   window.__salaryVoucherMerge = {
     version: SCRIPT_VERSION,
     startBatchProcess,
+    startRegisteredMerge: function () { return startBatchProcess('registered') },
     injectButton,
     configure,
     getTrace: function () { return traceLog.slice() }
@@ -1509,7 +1650,7 @@ ${pdfLibBundle}
   window.__salaryVoucherMergeTimer = window.__salaryVoucherMergeTimer || setInterval(injectButton, 1000)
   injectButton()
 
-  if (AUTO_START) return startBatchProcess()
+  if (AUTO_START) return startBatchProcess(AUTO_START_MODE)
   return { ok: true, message: 'installed' }
 })()
 `

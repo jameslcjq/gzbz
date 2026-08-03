@@ -305,7 +305,7 @@ async function installPortalAutomationScripts() {
     }
     if (injected && !automationInstalledOnce) {
       automationInstalledOnce = true
-      appendPushLogLine('[一体化页面脚本] 已安装：直接支付外部数据自动录入、直接支付自动生成凭证、入账通知书自动合并')
+      appendPushLogLine('[一体化页面脚本] 已安装：直接支付外部数据自动录入、直接支付自动生成凭证、入账通知书自动合并（待登记/已登记）')
     }
   } finally {
     automationInstalling = false
