@@ -23,7 +23,7 @@ export function buildVoucherMergeScript(options: VoucherMergeScriptOptions = {})
   const AUTO_START = ${autoStart ? 'true' : 'false'}
   const AUTO_START_MODE = '${mode}'
   const TARGET_UNIT = ${JSON.stringify(targetUnit)}
-  const SCRIPT_VERSION = '20260803-voucher-merge-registered'
+  const SCRIPT_VERSION = '20260803-voucher-merge-notice-doc-crossframe'
 
   // 诊断日志：让宿主能在 webview devtools 里看到注入到了哪个 frame
   try {
@@ -253,20 +253,63 @@ ${pdfLibBundle}
     return score
   }
 
-  function findNoticeListDoc(win) {
-    const docs = getAllDocs(win)
-    let best = null
-    let bestScore = -1
-    for (let i = 0; i < docs.length; i++) {
-      if (!isNoticeListDoc(docs[i])) continue
-      const score = noticeDocScore(docs[i])
-      trace('入账通知书候选帧', { url: docUrl(docs[i]), menuid: getMenuId(docs[i]), score: score })
-      if (score > bestScore) {
-        bestScore = score
-        best = docs[i]
+  // 候选帧必须跨整棵树收集，不能只从当前帧往下找。
+  // 按钮挂在外层壳帧（待登记/已登记那排页签所在的 templateslist?v=25），
+  // 点按钮时代码就跑在壳帧里；而壳帧自己也能通过 isNoticeListDoc 的文字判断。
+  // 老写法从当前帧往下找、一命中壳帧就返回，压根轮不到顶层，
+  // 于是后面在壳帧上等记录、点凭证全落空——表现就是“得先手工点一下凭证才能合并”。
+  function collectNoticeListDocs() {
+    const roots = []
+    try {
+      if (window.top) roots.push(window.top)
+    } catch (error) {}
+    roots.push(window)
+
+    const seen = []
+    const candidates = []
+    for (let i = 0; i < roots.length; i++) {
+      const docs = getAllDocs(roots[i])
+      for (let j = 0; j < docs.length; j++) {
+        if (seen.indexOf(docs[j]) >= 0) continue
+        seen.push(docs[j])
+        if (isNoticeListDoc(docs[j])) candidates.push(docs[j])
       }
     }
-    if (best) trace('选定入账通知书内容帧', { url: docUrl(best), menuid: getMenuId(best), score: bestScore })
+    return candidates
+  }
+
+  function findNoticeListDoc() {
+    const candidates = collectNoticeListDocs()
+    let best = null
+    let bestScore = -1
+    for (let i = 0; i < candidates.length; i++) {
+      const doc = candidates[i]
+      const rowCount = noticeListRowCount(doc)
+      // 真正装着记录的内容帧，必须压过只有文字的外层壳帧。
+      const score = noticeDocScore(doc) + (rowCount > 0 ? 10 : 0)
+      trace('入账通知书候选帧', {
+        url: docUrl(doc),
+        menuid: getMenuId(doc),
+        viewCode: getViewCode(doc),
+        rowCount: rowCount,
+        score: score
+      })
+      if (score > bestScore) {
+        bestScore = score
+        best = doc
+      }
+    }
+    if (best) {
+      trace('选定入账通知书内容帧', {
+        url: docUrl(best),
+        menuid: getMenuId(best),
+        viewCode: getViewCode(best),
+        rowCount: noticeListRowCount(best),
+        score: bestScore
+      })
+    } else {
+      trace('未找到入账通知书候选帧', { candidates: candidates.length })
+    }
     return best
   }
 
@@ -962,7 +1005,7 @@ ${pdfLibBundle}
 
   async function prepareNoticeListAndOpenVoucher(mode) {
     const registered = mode === 'registered'
-    const noticeDoc = findNoticeListDoc(window) || findNoticeListDoc(window.top)
+    const noticeDoc = findNoticeListDoc()
     if (!noticeDoc) return null
     trace('定位到入账通知书登记页面', { mode: mode, url: docUrl(noticeDoc), menuid: getMenuId(noticeDoc) })
 
@@ -1267,7 +1310,7 @@ ${pdfLibBundle}
     trace('收尾：关闭预览结果', { closed: closed })
     await sleep(1800)
 
-    const noticeDoc = findNoticeListDoc(window) || findNoticeListDoc(window.top)
+    const noticeDoc = findNoticeListDoc()
     if (!noticeDoc) {
       trace('收尾中止：未找到入账通知书列表')
       return { ok: false, reason: '未回到入账通知书列表' }

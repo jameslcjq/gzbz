@@ -60,6 +60,17 @@ describe('automation script reuse', () => {
     }
   })
 
+  it('入账通知书内容帧跨整棵 frame 树评分选取，不会停在外层壳帧', () => {
+    // 按钮挂在外层壳帧，点按钮时代码就跑在壳帧里；壳帧自己也能通过文字判断，
+    // 老写法 findNoticeListDoc(window) 一命中就返回，导致后续等记录/点凭证全落空。
+    const script = buildVoucherMergeScript({ autoStart: false })
+
+    expect(script).toContain('function collectNoticeListDocs()')
+    expect(script).toContain('noticeDocScore(doc) + (rowCount > 0 ? 10 : 0)')
+    expect(script).not.toContain('findNoticeListDoc(window)')
+    expect(script).not.toContain('findNoticeListDoc(window.top)')
+  })
+
   it('每秒级的挂载点探测不使用 innerText，避免强制整篇重排', () => {
     const merge = buildVoucherMergeScript({ autoStart: false })
     const generate = buildAutoVoucherGenerateScript()
