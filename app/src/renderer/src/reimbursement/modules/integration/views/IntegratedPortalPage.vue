@@ -79,9 +79,15 @@ function currentPortalPartition(): string {
 let unmountRecorder: (() => void) | null = null
 let offOpenTab: (() => void) | null = null
 let lastDirectPayPushId = ''
-let automationInstallTimer: number | undefined
-let automationInstalling = false
 let automationInstalledOnce = false
+
+type AutomationInstallState = {
+  timer?: number
+  running: boolean
+  rerun: boolean
+  task?: Promise<void>
+}
+const automationInstallStates = new Map<string, AutomationInstallState>()
 
 const PUSH_SCRIPT_TIMEOUT_MS = 180000
 const SYNC_SCRIPT_TIMEOUT_MS = 120000
@@ -152,7 +158,9 @@ function webContentsId(): number | null {
 }
 
 function activateTab(id: string) {
-  if (findTabById(id)) activeTabId.value = id
+  if (!findTabById(id)) return
+  activeTabId.value = id
+  schedulePortalAutomationInstall(250, id)
 }
 
 function openNewTab(url: string, makeActive = true, options: { partition?: string; title?: string } = {}): string {
@@ -169,6 +177,9 @@ function openNewTab(url: string, makeActive = true, options: { partition?: strin
 function closeTab(id: string) {
   const index = tabs.value.findIndex((tab) => tab.id === id)
   if (index < 0) return
+  const installState = automationInstallStates.get(id)
+  if (installState?.timer !== undefined) window.clearTimeout(installState.timer)
+  automationInstallStates.delete(id)
   webviewMap.delete(id)
 
   if (tabs.value.length === 1) {
@@ -250,19 +261,50 @@ async function inject(code: string, label: string): Promise<boolean> {
   }
 }
 
-function schedulePortalAutomationInstall(delayMs = 800) {
-  if (automationInstallTimer !== undefined) window.clearTimeout(automationInstallTimer)
-  automationInstallTimer = window.setTimeout(() => {
-    automationInstallTimer = undefined
-    void installPortalAutomationScripts()
+function automationInstallState(tabId: string): AutomationInstallState {
+  let state = automationInstallStates.get(tabId)
+  if (!state) {
+    state = { running: false, rerun: false }
+    automationInstallStates.set(tabId, state)
+  }
+  return state
+}
+
+function schedulePortalAutomationInstall(delayMs = 800, tabId = activeTabId.value) {
+  if (!findTabById(tabId)) return
+  const state = automationInstallState(tabId)
+  if (state.timer !== undefined) window.clearTimeout(state.timer)
+  state.timer = window.setTimeout(() => {
+    state.timer = undefined
+    void installPortalAutomationScripts(tabId)
   }, delayMs)
 }
 
-async function installPortalAutomationScripts() {
-  if (automationInstalling) return
-  const webviews = Array.from(webviewMap.values())
-  if (!webviews.length) return
-  automationInstalling = true
+async function installPortalAutomationScripts(tabId = activeTabId.value) {
+  const state = automationInstallState(tabId)
+  if (state.running) {
+    state.rerun = true
+    await state.task
+    return
+  }
+  const wv = webviewMap.get(tabId)
+  if (!wv) return
+  state.running = true
+  const task = installPortalAutomationScriptsNow(wv)
+  state.task = task
+  try {
+    await task
+  } finally {
+    state.running = false
+    state.task = undefined
+    if (state.rerun && findTabById(tabId)) {
+      state.rerun = false
+      schedulePortalAutomationInstall(500, tabId)
+    }
+  }
+}
+
+async function installPortalAutomationScriptsNow(wv: PortalWebview) {
   await loadUnit()
   let autoVoucherGenerateRuleLibrary = createDefaultAutoVoucherGenerateRuleLibrary()
   try {
@@ -276,39 +318,37 @@ async function installPortalAutomationScripts() {
     { name: '自动生成凭证', code: buildAutoVoucherGenerateScript({ autoStart: false, ruleLibrary: autoVoucherGenerateRuleLibrary }) },
     { name: '自动录入', code: buildAutoVoucherEntryScript({ autoStart: false }) }
   ]
+  let injected = false
+  let id: number | null = null
   try {
-    let injected = false
-    for (const wv of webviews) {
-      let id: number | null = null
+    id = wv.getWebContentsId()
+  } catch (error) {
+    console.warn('获取 webview webContentsId 失败，回退到顶层注入', error)
+  }
+  for (const script of scripts) {
+    let needsTopLevelFallback = id == null
+    if (id != null) {
       try {
-        id = wv.getWebContentsId()
+        const res = await window.api.integration.execInAllFrames(id, script.code)
+        injected = injected || res.ok
+        needsTopLevelFallback = !res.ok
+        if (!res.ok) console.warn(`${script.name}跨 frame 注入失败，回退到顶层注入：`, res.reason)
       } catch (error) {
-        console.warn('获取 webview webContentsId 失败，回退到顶层注入', error)
-      }
-      for (const script of scripts) {
-        if (id != null) {
-          try {
-            const res = await window.api.integration.execInAllFrames(id, script.code)
-            injected = injected || res.ok
-            if (!res.ok) console.warn(`${script.name}跨 frame 注入失败：`, res.reason)
-          } catch (error) {
-            console.warn(`${script.name}跨 frame 注入异常：`, error)
-          }
-        }
-        try {
-          await wv.executeJavaScript(script.code)
-          injected = true
-        } catch (error) {
-          console.warn(`${script.name}顶层注入失败：`, error)
-        }
+        needsTopLevelFallback = true
+        console.warn(`${script.name}跨 frame 注入异常，回退到顶层注入：`, error)
       }
     }
-    if (injected && !automationInstalledOnce) {
-      automationInstalledOnce = true
-      appendPushLogLine('[一体化页面脚本] 已安装：直接支付外部数据自动录入、直接支付自动生成凭证、入账通知书自动合并（待登记/已登记）')
+    if (!needsTopLevelFallback) continue
+    try {
+      await wv.executeJavaScript(script.code)
+      injected = true
+    } catch (error) {
+      console.warn(`${script.name}顶层注入失败：`, error)
     }
-  } finally {
-    automationInstalling = false
+  }
+  if (injected && !automationInstalledOnce) {
+    automationInstalledOnce = true
+    appendPushLogLine('[一体化页面脚本] 已安装：直接支付外部数据自动录入、直接支付自动生成凭证、入账通知书自动合并（待登记/已登记）')
   }
 }
 
@@ -621,7 +661,7 @@ function onDomReady(tabId: string) {
   const tab = findTabById(tabId)
   if (tab) tab.loading = false
   refreshTabFromWebview(tabId)
-  schedulePortalAutomationInstall(500)
+  schedulePortalAutomationInstall(500, tabId)
 }
 
 function onStartLoading(tabId: string) {
@@ -633,11 +673,11 @@ function onFinishLoad(tabId: string) {
   const tab = findTabById(tabId)
   if (tab) tab.loading = false
   refreshTabFromWebview(tabId)
-  schedulePortalAutomationInstall(700)
+  schedulePortalAutomationInstall(700, tabId)
 }
 
-function onFrameFinishLoad() {
-  schedulePortalAutomationInstall(900)
+function onFrameFinishLoad(tabId: string) {
+  schedulePortalAutomationInstall(900, tabId)
 }
 
 function handleDidNavigate(tabId: string, event: unknown) {
@@ -646,7 +686,7 @@ function handleDidNavigate(tabId: string, event: unknown) {
   const url = eventValue(event, 'url')
   if (url) tab.url = url
   refreshTabFromWebview(tabId)
-  schedulePortalAutomationInstall(1000)
+  schedulePortalAutomationInstall(1000, tabId)
 }
 
 function handlePageTitle(tabId: string, event: unknown) {
@@ -708,15 +748,15 @@ watch(
 watch(
   () => route.path,
   (path) => {
-    if (path === '/reimbursement/integration') schedulePortalAutomationInstall(300)
+    if (path === '/reimbursement/integration') schedulePortalAutomationInstall(300, activeTabId.value)
   }
 )
 
 onBeforeUnmount(() => {
-  if (automationInstallTimer !== undefined) {
-    window.clearTimeout(automationInstallTimer)
-    automationInstallTimer = undefined
+  for (const state of automationInstallStates.values()) {
+    if (state.timer !== undefined) window.clearTimeout(state.timer)
   }
+  automationInstallStates.clear()
   unmountRecorder?.()
   offOpenTab?.()
 })
@@ -780,7 +820,7 @@ onBeforeUnmount(() => {
         @dom-ready="onDomReady(tab.id)"
         @did-start-loading="onStartLoading(tab.id)"
         @did-finish-load="onFinishLoad(tab.id)"
-        @did-frame-finish-load="onFrameFinishLoad"
+        @did-frame-finish-load="onFrameFinishLoad(tab.id)"
         @did-navigate="handleDidNavigate(tab.id, $event)"
         @did-navigate-in-page="handleDidNavigate(tab.id, $event)"
         @page-title-updated="handlePageTitle(tab.id, $event)"

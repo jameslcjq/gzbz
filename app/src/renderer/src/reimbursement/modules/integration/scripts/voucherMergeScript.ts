@@ -19,14 +19,9 @@ export function buildVoucherMergeScript(options: VoucherMergeScriptOptions = {})
   }
 
   return `
-${pdfLibBundle}
-
 ;(async function installVoucherMerge() {
   const AUTO_START = ${autoStart ? 'true' : 'false'}
   const AUTO_START_MODE = '${mode}'
-  // 合并下载全部成功后，自动收尾登记（关闭预览 → 回列表全选 → 登记 → 确定）。
-  // 只在 0 失败时触发；有失败则停在合并结果，绝不自动登记。
-  const AUTO_REGISTER = true
   const TARGET_UNIT = ${JSON.stringify(targetUnit)}
   const SCRIPT_VERSION = '20260803-voucher-merge-registered'
 
@@ -46,6 +41,15 @@ ${pdfLibBundle}
     if (AUTO_START) return window.__salaryVoucherMerge.startBatchProcess(AUTO_START_MODE)
     return { ok: true, message: 'installed' }
   }
+
+  // PDFLib 体积约 525KB。只有当前 frame 第一次安装此版本时才解析执行；
+  // 后续 frame-load 触发的重复安装会在上面的版本判断直接返回。
+  return (async function installVoucherMergeRuntime() {
+${pdfLibBundle}
+
+  // 合并下载全部成功后，自动收尾登记（关闭预览 → 回列表全选 → 登记 → 确定）。
+  // 只在 0 失败时触发；有失败则停在合并结果，绝不自动登记。
+  const AUTO_REGISTER = true
 
   if (window.__salaryVoucherMergeTimer) {
     clearInterval(window.__salaryVoucherMergeTimer)
@@ -1652,6 +1656,7 @@ ${pdfLibBundle}
 
   if (AUTO_START) return startBatchProcess(AUTO_START_MODE)
   return { ok: true, message: 'installed' }
+  })()
 })()
 `
 }

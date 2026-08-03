@@ -221,6 +221,29 @@ function portalKeyTitle(suffix: PortalKeySuffix): string {
 }
 
 const webviewMap = new Map<string, PortalWebview>()
+type PortalAutomationInstallState = {
+  timer?: number
+  running: boolean
+  rerun: boolean
+  task?: Promise<void>
+}
+const portalAutomationInstallStates = new Map<string, PortalAutomationInstallState>()
+
+function portalAutomationInstallState(tabId: string): PortalAutomationInstallState {
+  let state = portalAutomationInstallStates.get(tabId)
+  if (!state) {
+    state = { running: false, rerun: false }
+    portalAutomationInstallStates.set(tabId, state)
+  }
+  return state
+}
+
+function clearPortalAutomationInstallState(tabId: string): void {
+  const state = portalAutomationInstallStates.get(tabId)
+  if (state?.timer !== undefined) window.clearTimeout(state.timer)
+  portalAutomationInstallStates.delete(tabId)
+}
+
 function bindWebview(id: string) {
   return (el: unknown): void => {
     if (el) webviewMap.set(id, el as PortalWebview)
@@ -374,7 +397,9 @@ function findTabByWebContentsId(webContentsId: number): Tab | undefined {
 }
 
 function activateTab(id: string): void {
-  if (findTabById(id)) activeTabId.value = id
+  if (!findTabById(id)) return
+  activeTabId.value = id
+  schedulePortalAutomationInstall(id, 250)
 }
 
 function openNewTab(
@@ -486,6 +511,7 @@ function closeTab(id: string): void {
   const idx = tabs.value.findIndex((t) => t.id === id)
   if (idx < 0) return
   if (tabs.value[idx].fixedKey) return
+  clearPortalAutomationInstallState(id)
   webviewMap.delete(id)
   for (const target of ['budget', 'accounting'] as const) {
     if (pushTabIds[target] === id) delete pushTabIds[target]
@@ -2808,6 +2834,9 @@ onMounted(() => {
   })
 })
 onBeforeUnmount(() => {
+  for (const tabId of portalAutomationInstallStates.keys()) {
+    clearPortalAutomationInstallState(tabId)
+  }
   if (stopOpenTabListener) {
     stopOpenTabListener()
     stopOpenTabListener = null
@@ -2835,7 +2864,7 @@ function onDomReady(tabId: string): void {
       if (title && !t.fixedKey && !t.keepTitle) t.title = title
     } catch {}
   }
-  void installPortalAutomationScripts(tabId)
+  schedulePortalAutomationInstall(tabId, 350)
 }
 
 function onStartLoading(tabId: string): void {
@@ -2900,7 +2929,9 @@ function onConsoleMessage(event: { message?: string; level?: number } | undefine
 }
 
 function onFinishLoad(tabId: string): void {
-  onDomReady(tabId)
+  const t = findTabById(tabId)
+  if (t) t.loading = false
+  schedulePortalAutomationInstall(tabId, 500)
 }
 
 function onPageTitleUpdated(
@@ -2929,7 +2960,9 @@ function handleNewWindow(tabId: string, event: unknown): void {
 }
 
 function onFrameFinishLoad(tabId: string): void {
-  void installPortalAutomationScripts(tabId)
+  // 新门户会连续加载多层 iframe；等待这一波 frame 安静后只安装一次，
+  // 避免每个 frame 完成都把全部自动化脚本重新铺一遍。
+  schedulePortalAutomationInstall(tabId, 900)
 }
 
 // ---------------------------------------------------------------------------
@@ -3036,7 +3069,39 @@ type SalarySendReviewResult =
 // ---------------------------------------------------------------------------
 // 一体化页面脚本注入（跨 frame）
 // ---------------------------------------------------------------------------
+function schedulePortalAutomationInstall(tabId: string, delayMs = 600): void {
+  if (!findTabById(tabId)) return
+  const state = portalAutomationInstallState(tabId)
+  if (state.timer !== undefined) window.clearTimeout(state.timer)
+  state.timer = window.setTimeout(() => {
+    state.timer = undefined
+    void installPortalAutomationScripts(tabId)
+  }, delayMs)
+}
+
 async function installPortalAutomationScripts(tabId: string): Promise<void> {
+  const installState = portalAutomationInstallState(tabId)
+  if (installState.running) {
+    installState.rerun = true
+    await installState.task
+    return
+  }
+  installState.running = true
+  const task = installPortalAutomationScriptsNow(tabId)
+  installState.task = task
+  try {
+    await task
+  } finally {
+    installState.running = false
+    installState.task = undefined
+    if (installState.rerun && findTabById(tabId)) {
+      installState.rerun = false
+      schedulePortalAutomationInstall(tabId, 500)
+    }
+  }
+}
+
+async function installPortalAutomationScriptsNow(tabId: string): Promise<void> {
   const tab = findTabById(tabId)
   // 教育经费页签不注入任何脚本：下载靠用户手动点站点「导出Excel」+ 主进程 will-download 拦截入库。
   if (tab?.purpose === fundingEducationTabPurpose) return
@@ -3161,12 +3226,13 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
   for (const script of scripts) {
     try {
       const res = await window.salaryApi.execInAllPortalFrames(webContentsId, script.code)
-      if (!res.ok) {
-        console.warn(`${script.name}跨 frame 注入失败：`, res.reason)
-      }
+      if (res.ok) continue
+      console.warn(`${script.name}跨 frame 注入失败，回退到顶层注入：`, res.reason)
     } catch (error) {
-      console.warn(`${script.name}注入失败`, error)
+      console.warn(`${script.name}跨 frame 注入异常，回退到顶层注入`, error)
     }
+    // mainFrame.framesInSubtree 已包含顶层 frame；只有跨 frame 通道失败时才回退，
+    // 正常路径不再把同一段大脚本向顶层重复执行第二次。
     try {
       await wv.executeJavaScript(script.code)
     } catch (error) {
