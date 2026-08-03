@@ -1536,11 +1536,33 @@ ${pdfLibBundle}
     return element.closest('li,a,button,td') || element
   }
 
-  function findVoucherRegisteredTabMount(doc) {
-    const pageText = compactText(doc.body)
-    if (!pageText.includes('直接支付入账通知书')) return null
+  // 挂载点探测每秒跑一次、且要扫遍所有 frame，所以一律用 textContent：
+  // innerText 会强制整篇文档重排，是之前 webview 卡顿的主因之一。
+  function rawText(element) {
+    try {
+      return String((element && element.textContent) || '').replace(/\\s+/g, '').trim()
+    } catch (error) {
+      return ''
+    }
+  }
 
-    const textElement = findTextElement(doc, ['已登记'])
+  function findRawTextElement(doc, label, selector) {
+    let nodes = []
+    try {
+      nodes = doc.querySelectorAll(selector)
+    } catch (error) {
+      return null
+    }
+    for (let i = 0; i < nodes.length; i++) {
+      if (rawText(nodes[i]) === label) return nodes[i]
+    }
+    return null
+  }
+
+  function findVoucherRegisteredTabMount(doc) {
+    if (rawText(doc.body).indexOf('直接支付入账通知书') < 0) return null
+
+    const textElement = findRawTextElement(doc, '已登记', 'span,a,li,td')
     if (!textElement) return null
 
     const targetElement = getTabInsertTarget(textElement)
@@ -1553,7 +1575,7 @@ ${pdfLibBundle}
 
     const spans = topNav.querySelectorAll('span')
     for (let i = 0; i < spans.length; i++) {
-      if (spans[i].innerText && spans[i].innerText.includes('已登记')) {
+      if (rawText(spans[i]).indexOf('已登记') >= 0) {
         return { doc, targetElement: spans[i] }
       }
     }
@@ -1650,8 +1672,21 @@ ${pdfLibBundle}
     configure,
     getTrace: function () { return traceLog.slice() }
   }
+  // injectButton 本身就是从 window.top 扫全树的，顶层那份定时器已经覆盖所有同源子 frame。
+  // 每个 frame 各跑一个定时器 = N 个 frame × 扫 N 篇文档，白白放大 N 倍。
+  function shouldRunInjectTimer() {
+    try {
+      if (window.top === window) return true
+      return !(window.top && window.top.document)
+    } catch (error) {
+      return true
+    }
+  }
+
   window.addEventListener('load', injectButton)
-  window.__salaryVoucherMergeTimer = window.__salaryVoucherMergeTimer || setInterval(injectButton, 1000)
+  if (shouldRunInjectTimer()) {
+    window.__salaryVoucherMergeTimer = window.__salaryVoucherMergeTimer || setInterval(injectButton, 1000)
+  }
   injectButton()
 
   if (AUTO_START) return startBatchProcess(AUTO_START_MODE)

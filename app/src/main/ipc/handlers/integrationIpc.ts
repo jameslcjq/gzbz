@@ -3,6 +3,8 @@ import type { NativeRecorderEvent } from '../nativeRecorder'
 import { attachNativeRecorderToWebContents, attachNetworkRecorderToSession, drainNativeRecorderSession, ensureWebContentsCreatedHook, nativeRecorderSessions, sanitizeRecordingPathSegment, stopNativeRecorderSession } from '../nativeRecorder'
 import { getImportWatcherStatus } from '../../services/excelImportWatcher'
 import { shell } from 'electron'
+import { executeInAllPortalFrames } from '../../services/automation/portalFrameExecution'
+import type { PortalFrameExecutionResult } from '../../../shared/portalAutomationInstall'
 
 // 一体化门户自动化：外链、原生录制、门户 token、跨帧执行（从 appApi.ts 抽出）
 export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
@@ -263,28 +265,28 @@ export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     async (
       _event,
       payload: { webContentsId: number; code: string }
-    ): Promise<{ ok: true; count: number } | { ok: false; reason: string }> => {
+    ): Promise<PortalFrameExecutionResult> => {
       try {
         const { webContents } = await import('electron')
         const wc = webContents.fromId(payload.webContentsId)
-        if (!wc) return { ok: false, reason: '找不到 webContents' }
-
-        const frames = wc.mainFrame.framesInSubtree
-        let count = 0
-        await Promise.all(
-          frames.map(async (frame) => {
-            try {
-              await frame.executeJavaScript(payload.code, false)
-              count += 1
-            } catch (error) {
-              // 跨域 / 已销毁的 frame 会抛错，单个 frame 失败不影响其他
-            }
-          })
-        )
-        return { ok: true, count }
+        if (!wc) {
+          return {
+            ok: false,
+            count: 0,
+            totalCount: 0,
+            failedCount: 0,
+            mainFrameOk: false,
+            reason: '找不到 webContents'
+          }
+        }
+        return executeInAllPortalFrames(wc, payload.code)
       } catch (error) {
         return {
           ok: false,
+          count: 0,
+          totalCount: 0,
+          failedCount: 0,
+          mainFrameOk: false,
           reason: error instanceof Error ? error.message : String(error)
         }
       }

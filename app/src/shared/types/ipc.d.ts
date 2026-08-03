@@ -1,3 +1,5 @@
+import type { PortalFrameExecutionResult } from '../portalAutomationInstall';
+
 export interface IpcResponse<T = any> {
   success: boolean;
   data?: T;
@@ -392,7 +394,7 @@ declare global {
         execInAllFrames: (
           webContentsId: number,
           code: string
-        ) => Promise<{ ok: true; count: number } | { ok: false; reason: string }>;
+        ) => Promise<PortalFrameExecutionResult>;
         drainAllFrames: (
           webContentsId: number,
           code: string

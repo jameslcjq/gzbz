@@ -26,6 +26,12 @@ import { mountPortalRecorderDevTools } from '../scripts/recorderDevTools'
 import { appendPushLogLine, openPushLogFolder } from '../scripts/pushLogger'
 import { takePendingDirectPayPush, type PendingDirectPayPush } from '../pendingDirectPayPush'
 import { buildPortalPartition } from '../../../../integration/portalSession'
+import {
+  boundedPortalAutomationDelay,
+  decidePortalAutomationRecovery,
+  PORTAL_AUTOMATION_RETRY_DELAYS_MS,
+  PORTAL_AUTOMATION_SAFETY_DELAY_MS
+} from '~/portalAutomationInstall'
 
 type PortalWebview = HTMLElement & {
   executeJavaScript: (code: string) => Promise<unknown>
@@ -81,11 +87,19 @@ let offOpenTab: (() => void) | null = null
 let lastDirectPayPushId = ''
 let automationInstalledOnce = false
 
+type AutomationScript = { name: string; code: string }
 type AutomationInstallState = {
   timer?: number
+  firstQueuedAt?: number
+  retryAttempt: number
+  safetyPassPending: boolean
   running: boolean
   rerun: boolean
-  task?: Promise<void>
+  task?: Promise<boolean>
+  // 脚本载荷（含 500KB+ 的 pdf-lib）按“导航代”缓存：同一次导航引发的重试、
+  // safety pass 直接复用，不再重复读设置库、重复拼串。
+  payloadToken: number
+  payload?: { token: number; scripts: AutomationScript[] }
 }
 const automationInstallStates = new Map<string, AutomationInstallState>()
 
@@ -264,47 +278,87 @@ async function inject(code: string, label: string): Promise<boolean> {
 function automationInstallState(tabId: string): AutomationInstallState {
   let state = automationInstallStates.get(tabId)
   if (!state) {
-    state = { running: false, rerun: false }
+    state = { retryAttempt: 0, safetyPassPending: false, running: false, rerun: false, payloadToken: 0 }
     automationInstallStates.set(tabId, state)
   }
   return state
 }
 
-function schedulePortalAutomationInstall(delayMs = 800, tabId = activeTabId.value) {
+function schedulePortalAutomationInstall(
+  delayMs = 800,
+  tabId = activeTabId.value,
+  resetRetryBudget = true
+) {
   if (!findTabById(tabId)) return
   const state = automationInstallState(tabId)
+  if (resetRetryBudget) {
+    state.retryAttempt = 0
+    state.safetyPassPending = true
+    // 外部事件（导航/加载/切页签）才算新的一代，重试与 safety pass 复用上一代载荷。
+    state.payloadToken += 1
+  }
+  const now = Date.now()
+  if (state.firstQueuedAt === undefined) state.firstQueuedAt = now
+  const boundedDelayMs = boundedPortalAutomationDelay(delayMs, state.firstQueuedAt, now)
   if (state.timer !== undefined) window.clearTimeout(state.timer)
   state.timer = window.setTimeout(() => {
     state.timer = undefined
+    state.firstQueuedAt = undefined
     void installPortalAutomationScripts(tabId)
-  }, delayMs)
+  }, boundedDelayMs)
 }
 
 async function installPortalAutomationScripts(tabId = activeTabId.value) {
   const state = automationInstallState(tabId)
   if (state.running) {
     state.rerun = true
-    await state.task
+    // 持有 task 的那一方已经 try/catch 过了；这里再 await 一次裸 promise 会让
+    // 安装失败变成渲染进程的 unhandled rejection（调用点是 void 调用，接不住）。
+    await state.task?.catch(() => {})
     return
   }
   const wv = webviewMap.get(tabId)
   if (!wv) return
   state.running = true
-  const task = installPortalAutomationScriptsNow(wv)
+  const task = installPortalAutomationScriptsNow(tabId, wv)
   state.task = task
+  let retryNeeded = false
   try {
-    await task
+    retryNeeded = await task
+  } catch (error) {
+    retryNeeded = true
+    console.warn('一体化页面脚本安装异常，将延迟重试', error)
   } finally {
     state.running = false
     state.task = undefined
     if (state.rerun && findTabById(tabId)) {
       state.rerun = false
-      schedulePortalAutomationInstall(500, tabId)
+      schedulePortalAutomationInstall(500, tabId, false)
+    } else if (retryNeeded) {
+      if (
+        state.retryAttempt < PORTAL_AUTOMATION_RETRY_DELAYS_MS.length &&
+        findTabById(tabId)
+      ) {
+        const delayMs = PORTAL_AUTOMATION_RETRY_DELAYS_MS[state.retryAttempt]
+        state.retryAttempt += 1
+        schedulePortalAutomationInstall(delayMs, tabId, false)
+      } else {
+        state.safetyPassPending = false
+      }
+    } else if (state.safetyPassPending && findTabById(tabId)) {
+      state.safetyPassPending = false
+      schedulePortalAutomationInstall(PORTAL_AUTOMATION_SAFETY_DELAY_MS, tabId, false)
+    } else {
+      state.retryAttempt = 0
     }
   }
 }
 
-async function installPortalAutomationScriptsNow(wv: PortalWebview) {
+async function buildPortalAutomationScripts(tabId: string): Promise<AutomationScript[]> {
+  const state = automationInstallState(tabId)
+  if (state.payload && state.payload.token === state.payloadToken) return state.payload.scripts
+
+  const token = state.payloadToken
   await loadUnit()
   let autoVoucherGenerateRuleLibrary = createDefaultAutoVoucherGenerateRuleLibrary()
   try {
@@ -313,12 +367,41 @@ async function installPortalAutomationScriptsNow(wv: PortalWebview) {
   } catch (error) {
     console.warn('读取自动生成凭证规则失败，使用内置默认规则', error)
   }
-  const scripts = [
+  const scripts: AutomationScript[] = [
     { name: '凭证按钮', code: buildVoucherMergeScript({ autoStart: false, unit: unit.value }) },
     { name: '自动生成凭证', code: buildAutoVoucherGenerateScript({ autoStart: false, ruleLibrary: autoVoucherGenerateRuleLibrary }) },
     { name: '自动录入', code: buildAutoVoucherEntryScript({ autoStart: false }) }
   ]
+  // 期间可能又来了新一代事件，那就不要用旧 token 覆盖缓存。
+  if (state.payloadToken === token) state.payload = { token, scripts }
+  return scripts
+}
+
+// 只往一体化门户站点的页签注入。登录页之外的站点、about:blank 弹窗过渡态都直接跳过，
+// 否则每次事件都要把 500KB+ 的 pdf-lib 塞进一个根本用不上的页面的每个 frame。
+function isPortalAutomationTab(tabId: string, wv: PortalWebview): boolean {
+  let liveUrl = ''
+  try {
+    liveUrl = wv.getURL?.() || ''
+  } catch {
+    liveUrl = ''
+  }
+  const url = liveUrl || findTabById(tabId)?.url || ''
+  try {
+    return new URL(url).host === PORTAL_HOST
+  } catch {
+    return false
+  }
+}
+
+async function installPortalAutomationScriptsNow(
+  tabId: string,
+  wv: PortalWebview
+): Promise<boolean> {
+  if (!isPortalAutomationTab(tabId, wv)) return false
+  const scripts = await buildPortalAutomationScripts(tabId)
   let injected = false
+  let retryNeeded = false
   let id: number | null = null
   try {
     id = wv.getWebContentsId()
@@ -327,29 +410,43 @@ async function installPortalAutomationScriptsNow(wv: PortalWebview) {
   }
   for (const script of scripts) {
     let needsTopLevelFallback = id == null
+    let installedThisScript = false
     if (id != null) {
       try {
         const res = await window.api.integration.execInAllFrames(id, script.code)
-        injected = injected || res.ok
-        needsTopLevelFallback = !res.ok
-        if (!res.ok) console.warn(`${script.name}跨 frame 注入失败，回退到顶层注入：`, res.reason)
+        const recovery = decidePortalAutomationRecovery(res)
+        installedThisScript = !recovery.retry
+        needsTopLevelFallback = recovery.fallbackTopLevel
+        if (res.failedCount > 0) {
+          console.warn(
+            `${script.name}仅注入成功 ${res.count}/${res.totalCount} 个 frame，交给 safety pass 补装`
+          )
+        }
+        if (needsTopLevelFallback) {
+          console.warn(`${script.name}顶层 frame 未注入，执行顶层兜底：`, res.reason || '顶层执行失败')
+        }
       } catch (error) {
         needsTopLevelFallback = true
         console.warn(`${script.name}跨 frame 注入异常，回退到顶层注入：`, error)
       }
     }
-    if (!needsTopLevelFallback) continue
-    try {
-      await wv.executeJavaScript(script.code)
-      injected = true
-    } catch (error) {
-      console.warn(`${script.name}顶层注入失败：`, error)
+    if (needsTopLevelFallback) {
+      try {
+        await wv.executeJavaScript(script.code)
+        installedThisScript = true
+      } catch (error) {
+        console.warn(`${script.name}顶层注入失败：`, error)
+      }
     }
+    // 只有“这一遍一个 frame 都没进去”才值得快速重试；零星子 frame 缺失由 safety pass 兜。
+    if (installedThisScript) injected = true
+    else retryNeeded = true
   }
   if (injected && !automationInstalledOnce) {
     automationInstalledOnce = true
     appendPushLogLine('[一体化页面脚本] 已安装：直接支付外部数据自动录入、直接支付自动生成凭证、入账通知书自动合并（待登记/已登记）')
   }
+  return retryNeeded
 }
 
 // ── 推凭证：选 xlsx → base64 → 注入 pushVoucherScript ──

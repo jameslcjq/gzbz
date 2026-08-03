@@ -34,6 +34,9 @@ type RecorderApi = {
   execInAllPortalFrames: (webContentsId: number, code: string) => Promise<{
     ok: boolean
     count?: number
+    totalCount?: number
+    failedCount?: number
+    mainFrameOk?: boolean
     reason?: string
   }>
   drainAllPortalFrames: (webContentsId: number, code: string) => Promise<{

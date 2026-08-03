@@ -116,12 +116,14 @@ export function buildAutoVoucherGenerateScript(options: AutoVoucherGenerateScrip
     try {
       if (isVoucherGeneratedUrl(doc.location && doc.location.href)) return true
     } catch (error) {}
-    var generateButton = doc.getElementById('credGen') || findButton(doc, '生成')
-    if (!generateButton) return false
-    var text = normalize(doc.body && (doc.body.innerText || doc.body.textContent || ''))
-    return text.indexOf('凭证') >= 0 &&
-      text.indexOf('查询') >= 0 &&
-      (text.indexOf('单据') >= 0 || text.indexOf('直接支付') >= 0)
+    // 这条判断每 1.2 秒对每篇文档跑一次，顺序很重要：
+    // 先做便宜的 textContent 文本闸门（innerText 会强制整篇重排），
+    // 绝大多数 frame 在这里就出局，不必再走 findButton（每个候选节点一次
+    // getComputedStyle + getBoundingClientRect）。
+    var text = normalize(doc.body && doc.body.textContent)
+    if (text.indexOf('凭证') < 0 || text.indexOf('查询') < 0) return false
+    if (text.indexOf('单据') < 0 && text.indexOf('直接支付') < 0) return false
+    return !!(doc.getElementById('credGen') || findButton(doc, '生成'))
   }
 
   function findTargetPageDoc() {
@@ -982,8 +984,21 @@ export function buildAutoVoucherGenerateScript(options: AutoVoucherGenerateScrip
     startAutoGenerate: startAutoGenerate
   }
 
+  // injectButton 走的是 getAllDocs()（含 window.top 全树），顶层那份定时器已经覆盖
+  // 所有同源子 frame；每帧各跑一个 = N 帧 × N 篇文档，白白放大 N 倍。
+  function shouldRunInjectTimer() {
+    try {
+      if (window.top === window) return true
+      return !(window.top && window.top.document)
+    } catch (error) {
+      return true
+    }
+  }
+
   window.addEventListener('load', injectButton)
-  window.__zhangwuAutoVoucherGenerateTimer = setInterval(injectButton, 1200)
+  if (shouldRunInjectTimer()) {
+    window.__zhangwuAutoVoucherGenerateTimer = setInterval(injectButton, 1200)
+  }
   injectButton()
 
   if (AUTO_START) return startAutoGenerate()

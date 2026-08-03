@@ -408,7 +408,8 @@ export function buildAutoVoucherEntryScript(
       var href = doc.location && doc.location.href ? doc.location.href : ''
       if (href.indexOf('/pay-voucher-web/record/templateslist.html') >= 0) return true
     } catch (error) {}
-    var text = normalizeText(doc.body ? (doc.body.innerText || doc.body.textContent || '') : '')
+    // 每 1.5 秒对每篇文档跑一次，用 textContent 而不是 innerText：后者会强制整篇重排。
+    var text = normalizeText(doc.body ? doc.body.textContent : '')
     return text.indexOf('导入批次号') >= 0 &&
       text.indexOf('预算单位') >= 0 &&
       text.indexOf('预算项目') >= 0 &&
@@ -495,9 +496,10 @@ export function buildAutoVoucherEntryScript(
 
   function getListPageFromDoc(doc) {
     if (!doc) return null
+    // 便宜的 CSS 选择器先行：大多数 frame 在这里出局，省掉后面的整篇取文本 + 可见性测量。
+    if (!doc.querySelector('.datagrid-view1')) return null
     if (!isDirectPayExternalListDoc(doc)) return null
     if (isSalaryPaymentPage(doc)) return null
-    if (!doc.querySelector('.datagrid-view1')) return null
     var generateBtn = findExactButton(doc, '生成')
     if (!generateBtn) return null
     var returnBtn = findButton(doc, '返回')
@@ -1105,8 +1107,21 @@ export function buildAutoVoucherEntryScript(
     startBatchProcess: startBatchProcess
   }
 
+  // injectButton 走的是 getReachableDocs()（含 window.top 全树），顶层那份定时器已经覆盖
+  // 所有同源子 frame；每帧各跑一个 = N 帧 × N 篇文档，白白放大 N 倍。
+  function shouldRunInjectTimer() {
+    try {
+      if (window.top === window) return true
+      return !(window.top && window.top.document)
+    } catch (error) {
+      return true
+    }
+  }
+
   window.addEventListener('load', injectButton)
-  window.__autoVoucherEntryTimer = setInterval(injectButton, 1500)
+  if (shouldRunInjectTimer()) {
+    window.__autoVoucherEntryTimer = setInterval(injectButton, 1500)
+  }
   injectButton()
 
   if (AUTO_START) {

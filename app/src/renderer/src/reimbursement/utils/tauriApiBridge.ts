@@ -190,7 +190,14 @@ export function installTauriApiBridge() {
     },
     integration: {
       openExternal: async () => {},
-      execInAllFrames: async () => ({ ok: false as const, reason: 'tauri 不支持一体化对接' }),
+      execInAllFrames: async () => ({
+        ok: false,
+        count: 0,
+        totalCount: 0,
+        failedCount: 0,
+        mainFrameOk: false,
+        reason: 'tauri 不支持一体化对接'
+      }),
       drainAllFrames: async () => ({ ok: false as const, reason: 'tauri 不支持一体化对接' }),
       getPortalToken: async () => ({ ok: false as const, reason: 'tauri 不支持一体化对接' }),
       saveRecording: async () => ({ ok: false as const, reason: 'tauri 不支持一体化对接' }),

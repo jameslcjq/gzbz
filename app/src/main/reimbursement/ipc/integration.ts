@@ -7,6 +7,8 @@ import {
   saveIntegratedDirectPaymentSync,
   type IntegratedDirectPaymentSyncPayload,
 } from '../services/integratedDirectPaymentSyncService'
+import { executeInAllPortalFrames } from '../../services/automation/portalFrameExecution'
+import type { PortalFrameExecutionResult } from '../../../shared/portalAutomationInstall'
 
 // 一体化对接：把脚本注入到门户 webview 的各 frame、取门户 token、外开链接、录制落盘。
 // 注入核心来自工资系统 appApi.ts 的同名 handler，逻辑不变。
@@ -54,25 +56,29 @@ export function setupIntegrationIpc(): void {
     async (
       _event,
       payload: { webContentsId: number; code: string }
-    ): Promise<{ ok: true; count: number } | { ok: false; reason: string }> => {
+    ): Promise<PortalFrameExecutionResult> => {
       try {
         const wc = webContents.fromId(payload.webContentsId)
-        if (!wc) return { ok: false, reason: '找不到 webContents' }
-        const frames = wc.mainFrame.framesInSubtree
-        let count = 0
-        await Promise.all(
-          frames.map(async (frame) => {
-            try {
-              await frame.executeJavaScript(payload.code, false)
-              count += 1
-            } catch {
-              /* 单个 frame 注入失败不影响其它 frame */
-            }
-          })
-        )
-        return { ok: true, count }
+        if (!wc) {
+          return {
+            ok: false,
+            count: 0,
+            totalCount: 0,
+            failedCount: 0,
+            mainFrameOk: false,
+            reason: '找不到 webContents'
+          }
+        }
+        return executeInAllPortalFrames(wc, payload.code)
       } catch (error) {
-        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+        return {
+          ok: false,
+          count: 0,
+          totalCount: 0,
+          failedCount: 0,
+          mainFrameOk: false,
+          reason: error instanceof Error ? error.message : String(error)
+        }
       }
     }
   )

@@ -40,4 +40,33 @@ describe('automation script reuse', () => {
     expect(versionGuardIndex).toBeGreaterThan(0)
     expect(pdfLibIndex).toBeGreaterThan(versionGuardIndex)
   })
+
+  it('挂按钮的轮询只在最顶层可达 frame 起定时器，不按 frame 数放大', () => {
+    // 三个脚本的 injectButton 本来就从 window.top 扫全树；每个 frame 各起一个定时器
+    // 会变成 N 帧 × N 篇文档的重复扫描，是 webview 卡顿的主因之一。
+    const scripts = [
+      buildVoucherMergeScript({ autoStart: false }),
+      buildAutoVoucherGenerateScript(),
+      buildSharedAutoVoucherEntryScript({ autoStart: false })
+    ]
+
+    for (const script of scripts) {
+      const guardIndex = script.indexOf('function shouldRunInjectTimer()')
+      const timerIndex = script.indexOf('setInterval(injectButton')
+
+      expect(guardIndex).toBeGreaterThan(0)
+      expect(timerIndex).toBeGreaterThan(guardIndex)
+      expect(script.slice(guardIndex, timerIndex)).toContain('if (shouldRunInjectTimer())')
+    }
+  })
+
+  it('每秒级的挂载点探测不使用 innerText，避免强制整篇重排', () => {
+    const merge = buildVoucherMergeScript({ autoStart: false })
+    const generate = buildAutoVoucherGenerateScript()
+    const entry = buildSharedAutoVoucherEntryScript({ autoStart: false })
+
+    expect(merge).toContain('rawText(doc.body).indexOf')
+    expect(generate).toContain('normalize(doc.body && doc.body.textContent)')
+    expect(entry).toContain('normalizeText(doc.body ? doc.body.textContent : ')
+  })
 })

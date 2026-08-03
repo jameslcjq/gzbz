@@ -86,6 +86,12 @@ import {
 } from '@shared/externalSites'
 import { PORTAL_HOST } from '@shared/portalHost'
 import {
+  boundedPortalAutomationDelay,
+  decidePortalAutomationRecovery,
+  PORTAL_AUTOMATION_RETRY_DELAYS_MS,
+  PORTAL_AUTOMATION_SAFETY_DELAY_MS
+} from '@shared/portalAutomationInstall'
+import {
   businessPortalKeySuffix,
   buildPortalPartition,
   normalizePortalUnitCode,
@@ -221,18 +227,24 @@ function portalKeyTitle(suffix: PortalKeySuffix): string {
 }
 
 const webviewMap = new Map<string, PortalWebview>()
+type PortalAutomationScript = { name: string; code: string }
 type PortalAutomationInstallState = {
   timer?: number
+  firstQueuedAt?: number
+  retryAttempt: number
+  safetyPassPending: boolean
   running: boolean
   rerun: boolean
-  task?: Promise<void>
+  task?: Promise<boolean>
+  payloadToken: number
+  payload?: { token: number; scripts: PortalAutomationScript[] }
 }
 const portalAutomationInstallStates = new Map<string, PortalAutomationInstallState>()
 
 function portalAutomationInstallState(tabId: string): PortalAutomationInstallState {
   let state = portalAutomationInstallStates.get(tabId)
   if (!state) {
-    state = { running: false, rerun: false }
+    state = { retryAttempt: 0, safetyPassPending: false, running: false, rerun: false, payloadToken: 0 }
     portalAutomationInstallStates.set(tabId, state)
   }
   return state
@@ -3069,51 +3081,142 @@ type SalarySendReviewResult =
 // ---------------------------------------------------------------------------
 // 一体化页面脚本注入（跨 frame）
 // ---------------------------------------------------------------------------
-function schedulePortalAutomationInstall(tabId: string, delayMs = 600): void {
+function schedulePortalAutomationInstall(
+  tabId: string,
+  delayMs = 600,
+  resetRetryBudget = true
+): void {
   if (!findTabById(tabId)) return
   const state = portalAutomationInstallState(tabId)
+  if (resetRetryBudget) {
+    state.retryAttempt = 0
+    state.safetyPassPending = true
+    // 外部事件（导航/加载/切页签）才算新的一代，重试与 safety pass 复用上一代载荷。
+    state.payloadToken += 1
+  }
+  const now = Date.now()
+  if (state.firstQueuedAt === undefined) state.firstQueuedAt = now
+  const boundedDelayMs = boundedPortalAutomationDelay(delayMs, state.firstQueuedAt, now)
   if (state.timer !== undefined) window.clearTimeout(state.timer)
   state.timer = window.setTimeout(() => {
     state.timer = undefined
+    state.firstQueuedAt = undefined
     void installPortalAutomationScripts(tabId)
-  }, delayMs)
+  }, boundedDelayMs)
 }
 
 async function installPortalAutomationScripts(tabId: string): Promise<void> {
   const installState = portalAutomationInstallState(tabId)
   if (installState.running) {
     installState.rerun = true
-    await installState.task
+    // 持有 task 的那一方已经 try/catch 过了；这里再 await 一次裸 promise 会让
+    // 安装失败变成渲染进程的 unhandled rejection（调用点是 void 调用，接不住）。
+    await installState.task?.catch(() => {})
     return
   }
   installState.running = true
   const task = installPortalAutomationScriptsNow(tabId)
   installState.task = task
+  let retryNeeded = false
   try {
-    await task
+    retryNeeded = await task
+  } catch (error) {
+    retryNeeded = true
+    console.warn('一体化页面脚本安装异常，将延迟重试', error)
   } finally {
     installState.running = false
     installState.task = undefined
     if (installState.rerun && findTabById(tabId)) {
       installState.rerun = false
-      schedulePortalAutomationInstall(tabId, 500)
+      schedulePortalAutomationInstall(tabId, 500, false)
+    } else if (retryNeeded) {
+      if (
+        installState.retryAttempt < PORTAL_AUTOMATION_RETRY_DELAYS_MS.length &&
+        findTabById(tabId)
+      ) {
+        const delayMs = PORTAL_AUTOMATION_RETRY_DELAYS_MS[installState.retryAttempt]
+        installState.retryAttempt += 1
+        schedulePortalAutomationInstall(tabId, delayMs, false)
+      } else {
+        installState.safetyPassPending = false
+      }
+    } else if (installState.safetyPassPending && findTabById(tabId)) {
+      installState.safetyPassPending = false
+      schedulePortalAutomationInstall(tabId, PORTAL_AUTOMATION_SAFETY_DELAY_MS, false)
+    } else {
+      installState.retryAttempt = 0
     }
   }
 }
 
-async function installPortalAutomationScriptsNow(tabId: string): Promise<void> {
+async function installPortalAutomationScriptsNow(tabId: string): Promise<boolean> {
   const tab = findTabById(tabId)
   // 教育经费页签不注入任何脚本：下载靠用户手动点站点「导出Excel」+ 主进程 will-download 拦截入库。
-  if (tab?.purpose === fundingEducationTabPurpose) return
+  if (tab?.purpose === fundingEducationTabPurpose) return false
   const wv = webviewMap.get(tabId)
-  if (!wv) return
+  if (!wv) return false
   // 弹窗页签的 tab.url 可能还停在 about:blank，用 webview 实时 URL 判定门户站点。
   let liveUrl = ''
   try {
     liveUrl = wv.getURL()
   } catch {}
-  if (!isBusinessAutomationTab(tab, liveUrl)) return
+  if (!isBusinessAutomationTab(tab, liveUrl)) return false
 
+  const scripts = await buildPortalAutomationScripts(tabId)
+
+  let webContentsId: number
+  try {
+    webContentsId = wv.getWebContentsId()
+  } catch (error) {
+    console.warn('获取 webview webContentsId 失败，回退到顶层注入', error)
+    for (const script of scripts) {
+      try {
+        await wv.executeJavaScript(script.code)
+      } catch (e) {
+        console.warn(`${script.name}注入失败`, e)
+      }
+    }
+    return true
+  }
+
+  let retryNeeded = false
+  for (const script of scripts) {
+    let needsTopLevelFallback = false
+    let installedThisScript = false
+    try {
+      const res = await window.salaryApi.execInAllPortalFrames(webContentsId, script.code)
+      const recovery = decidePortalAutomationRecovery(res)
+      installedThisScript = !recovery.retry
+      needsTopLevelFallback = recovery.fallbackTopLevel
+      if (res.failedCount > 0) {
+        console.warn(
+          `${script.name}仅注入成功 ${res.count}/${res.totalCount} 个 frame，交给 safety pass 补装`
+        )
+      }
+      if (needsTopLevelFallback) {
+        console.warn(`${script.name}顶层 frame 未注入，执行顶层兜底：`, res.reason || '顶层执行失败')
+      }
+    } catch (error) {
+      needsTopLevelFallback = true
+      console.warn(`${script.name}跨 frame 注入异常，回退到顶层注入`, error)
+    }
+    if (needsTopLevelFallback) {
+      try {
+        await wv.executeJavaScript(script.code)
+        installedThisScript = true
+      } catch (error) {
+        console.warn(`${script.name}顶层注入失败`, error)
+      }
+    }
+    // 只有“这一遍一个 frame 都没进去”才值得快速重试；零星子 frame 缺失由 safety pass 兜。
+    if (!installedThisScript) retryNeeded = true
+  }
+  return retryNeeded
+}
+
+// 脚本载荷（pdf-lib 525KB + 凭证检查/额度匹配等，合计约 800KB，另含 6 次设置/汇总读取）
+// 按“导航代”缓存：同一次导航引发的重试与 safety pass 直接复用，不再重复读库重复拼串。
+async function buildPortalAutomationScriptsUncached(): Promise<PortalAutomationScript[]> {
   let localSummary: SalaryQuotaMatchLocalSummary = {
     ok: false,
     activeOtherOneTotal: 0,
@@ -3207,38 +3310,18 @@ async function installPortalAutomationScriptsNow(tabId: string): Promise<void> {
     { name: '自动送审', code: salarySendReviewScript },
     { name: '人员经费录入', code: salaryPlanInputScript }
   ]
+  return scripts
+}
 
-  let webContentsId: number
-  try {
-    webContentsId = wv.getWebContentsId()
-  } catch (error) {
-    console.warn('获取 webview webContentsId 失败，回退到顶层注入', error)
-    for (const script of scripts) {
-      try {
-        await wv.executeJavaScript(script.code)
-      } catch (e) {
-        console.warn(`${script.name}注入失败`, e)
-      }
-    }
-    return
-  }
+async function buildPortalAutomationScripts(tabId: string): Promise<PortalAutomationScript[]> {
+  const state = portalAutomationInstallState(tabId)
+  if (state.payload && state.payload.token === state.payloadToken) return state.payload.scripts
 
-  for (const script of scripts) {
-    try {
-      const res = await window.salaryApi.execInAllPortalFrames(webContentsId, script.code)
-      if (res.ok) continue
-      console.warn(`${script.name}跨 frame 注入失败，回退到顶层注入：`, res.reason)
-    } catch (error) {
-      console.warn(`${script.name}跨 frame 注入异常，回退到顶层注入`, error)
-    }
-    // mainFrame.framesInSubtree 已包含顶层 frame；只有跨 frame 通道失败时才回退，
-    // 正常路径不再把同一段大脚本向顶层重复执行第二次。
-    try {
-      await wv.executeJavaScript(script.code)
-    } catch (error) {
-      console.warn(`${script.name}顶层注入失败`, error)
-    }
-  }
+  const token = state.payloadToken
+  const scripts = await buildPortalAutomationScriptsUncached()
+  // 期间可能又来了新一代事件，那就不要用旧 token 覆盖缓存。
+  if (state.payloadToken === token) state.payload = { token, scripts }
+  return scripts
 }
 
 // ---------------------------------------------------------------------------

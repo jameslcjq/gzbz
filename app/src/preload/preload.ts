@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { PortalFrameExecutionResult } from '../shared/portalAutomationInstall'
 import {
   buildPayrollInstanceSummary,
   resolvePayrollInstanceId,
@@ -320,7 +321,7 @@ const salaryApi = {
   execInAllPortalFrames: (
     webContentsId: number,
     code: string
-  ): Promise<{ ok: true; count: number } | { ok: false; reason: string }> =>
+  ): Promise<PortalFrameExecutionResult> =>
     ipcRenderer.invoke('integration:exec-in-all-frames', { webContentsId, code }),
   getPortalToken: (
     webContentsId: number
