@@ -48,6 +48,38 @@ systems (`backup.ts` full backup, `globalBackupService.ts`) must include the two
 4. Enforce current-month-only processing in both renderer and main-process/backend paths when this business rule applies.
 5. Preserve user-refined Chinese labels and history table column order unless the user asks for a wording or layout change.
 
+## Clean-Build Splittability (干净版可拆性)
+
+Plan: `docs/待实现计划-干净版拆分（对外推广版）.md`.
+
+A portal-automation-free "clean" build (for selling to other schools) is **planned but not yet
+implemented**. The injection build stays for in-house use. These rules exist so that ordinary
+feature work and bug fixes never quietly make the split impossible — they apply **now**, to
+every change, not only when the split is built.
+
+1. **Flavor must never affect data structure.** Build flavors may only change UI visibility and
+   feature entry points. They must never change table creation, migrations, or
+   `app/src/shared/syncTableRegistry.ts`. Tables behind removed features (e.g.
+   `reimbursement_push_inbox`) still get created in every flavor — `syncEngine.ts` compares
+   `schemaVersion` and `appVersion` between the two clients and rejects a mismatched package.
+2. **New business features default to the clean side** — no webview, no injected script, no portal
+   API. Portal-dependent code lives under `renderer/src/integration/` or
+   `reimbursement/modules/integration/`, is reachable only from the 「一体化系统」 module, and must
+   stay an *optional accelerator*. Acceptance test for any new feature: **with the portal automation
+   deleted, does the workflow still close via 导出文件 → 导入 → 生成一体化回传文件?** It must.
+3. **Portal dependencies must not leak into main-process business services.** `main/services/**`
+   must not reference the portal host, portal tokens, or injection results; take portal data as an
+   imported file, or have the renderer pass the result down.
+4. **Keep import classification hard-coded, not user-configurable.** Same city ⇒ same 财政局 ⇒ same
+   export formats. The content-based worksheet inference rules are an asset here; making them
+   user-mapped would destroy both determinism and supportability.
+5. **License checks stay at the write layer** (`main/ipc/ipcSecurity.ts` channel table), never in
+   the UI. New IPC channels are license-checked by default; mark `licenseFree` only for channels
+   genuinely unrelated to business data.
+6. **App version stays monotonic and shared.** `syncEngine.ts` compares `appVersion` by exact string
+   equality, so the version must never go backwards and both flavors must ship the same version from
+   the same commit.
+
 ## Unified Sync Rules
 
 These rules are mandatory for all future database and worksheet development.
