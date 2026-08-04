@@ -414,13 +414,18 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     assert.deepEqual(receiver.prepare(
       `SELECT business_key, amount, file_path FROM business_records`
     ).all(), [{ business_key: 'salary-202607', amount: 100, file_path: '' }])
+    // 扫码发票捕获：处理状态过机器，指向本机发票的行号不过。
+    // 业务用法是"一台扫码+登记、另一台做后续处理"——状态若不同步，接收端会把
+    // 已登记的记录按默认值显示成 pending，既误导人，误点还会重复建发票。
+    // local_invoice_id 必须留在本机：两台机器上同一张发票行号不同，且这张表没有
+    // 声明外键、引擎无法按 sync_uid 映射，搬过去会指向错误的发票。
     assert.deepEqual(receiver.prepare(
       `SELECT id, raw_json, sync_state, local_invoice_id
        FROM mobile_invoice_captures`
     ).all(), [{
       id: 'capture-business-id',
       raw_json: '{"invoice":"001"}',
-      sync_state: 'pending',
+      sync_state: 'imported',
       local_invoice_id: null
     }])
 

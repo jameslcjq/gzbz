@@ -6,6 +6,10 @@ import {
   isInfraOrInternalTable,
   listStaticSyncTableRules
 } from '../../src/shared/syncTableRegistry'
+import {
+  isSynchronizedBusinessColumn,
+  type SyncColumnDescriptor
+} from '../../src/shared/sync/columnPolicy'
 
 // 当前系统中实际存在的工作表业务表（docs/data/worksheets-retained.json 的表名）。
 const WORKSHEET_TABLES = new Set<string>([
@@ -120,6 +124,37 @@ describe('同步表分类登记', () => {
   it('每条静态规则的 note 非空，便于界面展示与审阅', () => {
     for (const rule of listStaticSyncTableRules()) {
       expect(rule.note.length).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe('扫码发票捕获的列同步策略', () => {
+  const policy = { tableName: 'mobile_invoice_captures', hasFilePathColumns: true }
+  const column = (name: string): SyncColumnDescriptor => ({
+    name,
+    type: 'TEXT',
+    notnull: 0,
+    dflt_value: null,
+    pk: 0
+  })
+  const syncs = (name: string): boolean => isSynchronizedBusinessColumn(column(name), policy)
+
+  // 业务用法：一台扫码+登记、另一台做后续处理。状态不过机器的话，另一台会把
+  // 已登记/已忽略的记录按默认值显示成待处理，既误导人，误点还会重复建发票。
+  it('处理状态与登记时间要同步', () => {
+    expect(syncs('sync_state')).toBe(true)
+    expect(syncs('imported_at')).toBe(true)
+  })
+
+  // local_invoice_id 是"对应本机哪张发票"的行号，两台机器同一张发票行号不同；
+  // 这张表没有声明外键，同步引擎无法按 sync_uid 映射，搬过去会指向错误的发票。
+  it('指向本机发票的行号不能同步', () => {
+    expect(syncs('local_invoice_id')).toBe(false)
+  })
+
+  it('发票业务字段照常同步', () => {
+    for (const name of ['invoice_no', 'total_amount', 'seller_name', 'qr_raw', 'attachments_json']) {
+      expect(syncs(name)).toBe(true)
     }
   })
 })
