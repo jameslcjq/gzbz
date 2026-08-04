@@ -944,19 +944,16 @@ function buildReportSheets(
   const survivorTotal = num(survivor['合计'])
   const retiredHousing = roundMoney(retired.payable || retired.housing)
   const retiredActualPay = roundMoney(retired.actualPay || retiredHousing)
-  const activeInsurance = num(active['五险一金'])
   const activeTax = num(active['个税'])
-  const activeInsuranceWithoutTax = roundMoney(
-    num(active['养老保险']) +
-      num(active['职业年金']) +
-      num(active['医保大病统筹']) +
-      num(active['失业保险']) +
-      num(active['住房公积金'])
-  )
-  const basicActual = roundMoney(num(active['应发基础工资']) - activeInsuranceWithoutTax)
+  // 个人代扣合计（含个税）。个税是随保险凭证一起付出去的，工资凭证的平行预算会计和报销凭证用途栏
+  // 都必须按含税口径把它从基本工资里扣掉，否则个税会在工资凭证、保险凭证里各记一次。
+  // 用「应发−实发」而不是 active['五险一金']：工资表口径该字段已含个税，一体化口径不含，
+  // 这个差值两种数据源都成立，也保证报销凭证「报销金额 − 未报销金额 = 实际付款金额」恒等。
+  const activeWithholdingTotal = roundMoney(salaryTotal - num(active['实发工资合计']))
+  const basicActual = roundMoney(num(active['应发基础工资']) - activeWithholdingTotal)
   const salaryReimburseTotal = roundMoney(salaryTotal + survivorTotal + retiredHousing)
   const actualPay = roundMoney(num(active['实发工资合计']) + survivorTotal + retiredActualPay)
-  const withholdingTotal = activeInsurance
+  const withholdingTotal = activeWithholdingTotal
   const useIntegrated = Boolean(integratedAggregates)
   const integratedActive = integratedAggregates?.active
   const integratedRetired = integratedAggregates?.retired
@@ -1009,29 +1006,29 @@ function buildReportSheets(
   const ruralTotal = useIntegrated
     ? integratedActive!.其他一
     : roundMoney(num(active['乡镇补贴']) + num(active['边远乡镇补贴']))
-  // 自动生成中的"基本工资"=在职工资(岗位+薪级) - 个人代扣(不含个税)；其它项保持原口径
-  const autoActiveInsuranceWithoutTax = useIntegrated
+  // 自动生成中的"基本工资"=在职工资(岗位+薪级) - 个人代扣(含个税)；其它项保持原口径
+  const autoActiveWithholding = useIntegrated
     ? roundMoney(
         integratedActive!.养老保险 +
           integratedActive!.职业年金 +
           integratedActive!.医疗保险 +
           integratedActive!.失业保险 +
-          integratedActive!.公积金
+          integratedActive!.公积金 +
+          integratedActive!.个税
       )
-    : activeInsuranceWithoutTax
+    : activeWithholdingTotal
   const autoBasicActual = useIntegrated
-    ? roundMoney(integratedActive!.基本工资 - autoActiveInsuranceWithoutTax)
+    ? roundMoney(integratedActive!.基本工资 - autoActiveWithholding)
     : basicActual
   const autoSurvivorTotal = useIntegrated ? integratedOther!.应发工资小计 : survivorTotal
   const autoRetiredHousing = useIntegrated ? integratedRetired!.应发工资小计 : retiredHousing
-  const autoActiveInsurance = useIntegrated ? integratedActive!.五险一金合计 : activeInsurance
   const autoActiveTax = useIntegrated ? integratedActive!.个税 : activeTax
   const autoPension = useIntegrated ? integratedActive!.养老保险 : num(active['养老保险'])
   const autoAnnuity = useIntegrated ? integratedActive!.职业年金 : num(active['职业年金'])
   const autoMedical = useIntegrated ? integratedActive!.医疗保险 : num(active['医保大病统筹'])
   const autoUnemployment = useIntegrated ? integratedActive!.失业保险 : num(active['失业保险'])
   const autoHousingFund = useIntegrated ? integratedActive!.公积金 : num(active['住房公积金'])
-  const middlePayBasicEtc = roundMoney(autoBasicActual + teachingAge + housing + performance + autoActiveInsurance)
+  const middlePayBasicEtc = roundMoney(autoBasicActual + teachingAge + housing + performance + autoActiveWithholding)
   const middleBorrowTotal = roundMoney(
     middlePayBasicEtc + traffic + ruralTotal + autoSurvivorTotal + autoRetiredHousing
   )
@@ -1124,9 +1121,9 @@ function buildReportSheets(
 
   // 报销凭证 C1 行：useIntegrated 时全部用本地工资数据口径
   const voucherReimburseTotal = useIntegrated ? salaryBudgetGrandTotal : salaryReimburseTotal
-  const voucherWithholding = useIntegrated ? autoActiveInsurance : activeInsurance
+  const voucherWithholding = useIntegrated ? autoActiveWithholding : activeWithholdingTotal
   const voucherActualPay = useIntegrated
-    ? roundMoney(salaryBudgetGrandTotal - autoActiveInsurance - autoActiveTax)
+    ? roundMoney(salaryBudgetGrandTotal - autoActiveWithholding)
     : actualPay
 
   const sheets: MonthlyPayrollReportSheet[] = [
@@ -1271,7 +1268,7 @@ function buildReportSheets(
         salaryReimburseTotal,
         insuranceVoucherTotal,
         withholdingTotal,
-        salaryVoucherInsurance: activeInsuranceWithoutTax
+        salaryVoucherInsurance: activeWithholdingTotal
       },
       { includeSalaryVoucher: true, includeInsuranceVoucher: true }
     )
@@ -1497,17 +1494,11 @@ function buildSocialOnlyReportSheets(
   const survivorTotal = salary ? num(salary.survivor['合计']) : 0
   const retiredHousing = salary ? roundMoney(retired.payable || retired.housing) : 0
   const retiredActualPay = salary ? roundMoney(retired.actualPay || retiredHousing) : 0
-  const activeInsurance = salary ? num(active['五险一金']) : 0
-  const activeInsuranceWithoutTax = salary
-    ? roundMoney(
-        num(active['养老保险']) +
-          num(active['职业年金']) +
-          num(active['医保大病统筹']) +
-          num(active['失业保险']) +
-          num(active['住房公积金'])
-      )
+  // 口径同 buildReportSheets：个人代扣合计含个税，见那里的说明。
+  const activeWithholdingTotal = salary
+    ? roundMoney(num(active['应发工资合计']) - num(active['实发工资合计']))
     : 0
-  const basicActual = salary ? roundMoney(num(active['应发基础工资']) - activeInsuranceWithoutTax) : 0
+  const basicActual = salary ? roundMoney(num(active['应发基础工资']) - activeWithholdingTotal) : 0
   const salaryReimburseTotal = salary
     ? roundMoney(num(active['应发工资合计']) + survivorTotal + retiredHousing)
     : 0
@@ -1599,8 +1590,8 @@ function buildSocialOnlyReportSheets(
       retiredHousing,
       salaryReimburseTotal,
       insuranceVoucherTotal,
-      withholdingTotal: activeInsurance,
-      salaryVoucherInsurance: activeInsuranceWithoutTax
+      withholdingTotal: activeWithholdingTotal,
+      salaryVoucherInsurance: activeWithholdingTotal
     },
     { includeSalaryVoucher: Boolean(salary), includeInsuranceVoucher: true }
   )

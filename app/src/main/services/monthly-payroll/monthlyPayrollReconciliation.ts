@@ -111,6 +111,9 @@ export async function reconcileMonthlyPayrollReport(
   )
   pushCheck(socialTotal.check, socialTotal.issues)
 
+  const voucherPrint = reconcileVoucherPrintConsistency(input.sheets)
+  pushCheck(voucherPrint.check, voucherPrint.issues)
+
   const errorCount = issues.filter((issue) => issue.severity === 'error').length
   const warningCount = issues.filter((issue) => issue.severity === 'warning').length
   const status = errorCount > 0 ? 'failed' : warningCount > 0 ? 'warning' : 'passed'
@@ -325,6 +328,73 @@ function findSheet(
   name: string
 ): MonthlyPayrollReportSheet | undefined {
   return sheets.find((sheet) => sheet.name === name)
+}
+
+/**
+ * 报销凭证自身的勾稽关系，与任何外部数据源无关：
+ * 1) 报销金额 − 未报销金额 = 实际付款金额；
+ * 2) 用途栏的明细相加 = 用途栏的合计。
+ * 2026-07 的个税重复计入（工资凭证预算段与用途栏各多一个个税）就是从这两条漏出去的。
+ */
+function reconcileVoucherPrintConsistency(
+  sheets: MonthlyPayrollReportSheet[]
+): { check: CheckResult; issues: MonthlyPayrollReconciliationIssue[] } {
+  const checkName = '报销凭证自洽核对'
+  const checkKey = 'voucher-print-consistency'
+  const issues: MonthlyPayrollReconciliationIssue[] = []
+  const rows = findSheet(sheets, '报销凭证')?.rows ?? []
+  if (!rows.length) {
+    return {
+      check: {
+        key: checkKey,
+        name: checkName,
+        checkedCount: 0,
+        summary: '未生成报销凭证，跳过报销凭证自洽核对'
+      },
+      issues
+    }
+  }
+  for (const row of rows) {
+    const label = text(row[0]) || '报销凭证'
+    pushDifferenceIssue(issues, {
+      checkKey,
+      checkName,
+      category: '报销凭证',
+      fieldName: `${label}-报销金额减未报销金额`,
+      sourceValue: roundMoney(num(row[2]) - num(row[3])),
+      reportValue: roundMoney(num(row[4]))
+    })
+    const usageLines = text(row[8]).split('\n').filter(Boolean)
+    const totalLine = usageLines.find((line) => line.startsWith('合计'))
+    if (!totalLine) continue
+    pushDifferenceIssue(issues, {
+      checkKey,
+      checkName,
+      category: '报销凭证',
+      fieldName: `${label}-用途明细合计`,
+      sourceValue: roundMoney(
+        usageLines
+          .filter((line) => line !== totalLine)
+          .reduce((sum, line) => sum + usageLineAmount(line), 0)
+      ),
+      reportValue: roundMoney(usageLineAmount(totalLine))
+    })
+  }
+  return {
+    check: {
+      key: checkKey,
+      name: checkName,
+      checkedCount: rows.length,
+      summary: `已核对 ${rows.length} 行报销凭证的金额勾稽与用途明细合计`
+    },
+    issues
+  }
+}
+
+/** 用途栏每行形如「基本工资160197.97」，金额永远在行尾。 */
+function usageLineAmount(line: string): number {
+  const matched = line.match(/-?\d+(?:\.\d+)?$/)
+  return matched ? Number(matched[0]) : 0
 }
 
 function findVoucherPrintRow(

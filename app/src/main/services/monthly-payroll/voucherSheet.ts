@@ -266,7 +266,8 @@ export function buildSalaryVoucherUsage(
   activeInsurance: number,
   total: number
 ): string {
-  return [
+  // basicActual 已是扣完个人代扣（含个税）的净额，加回「五险一金、个税」后恰好等于合计。
+  const rows: Array<[string, number]> = [
     ['退休房补', retiredHousing],
     ['遗属补助', survivorTotal],
     ['基本工资', basicActual],
@@ -278,7 +279,11 @@ export function buildSalaryVoucherUsage(
     ['住房补贴', num(active['住房补贴'])],
     ['五险一金、个税', activeInsurance],
     ['合计', total]
-  ].map(([label, amount]) => `${label}${formatVoucherAmount(Number(amount))}`).join('\n')
+  ]
+  return rows
+    .filter(([label, amount]) => label === '合计' || amount !== 0)
+    .map(([label, amount]) => `${label}${formatVoucherAmount(amount)}`)
+    .join('\n')
 }
 
 export function formatVoucherAmount(value: number): string {
@@ -300,8 +305,9 @@ export function toChineseRmb(value: number): string {
   const integerText = integerToChinese(integer, digits, units, bigUnits)
   const jiao = Math.floor(cents / 10)
   const fen = cents % 10
+  // 角位为 0、分位不为 0 时，财务大写要补「零」：142619.03 → 壹拾肆万贰仟陆佰壹拾玖元零叁分。
   const decimalText = jiao || fen
-    ? `${jiao ? `${digits[jiao]}角` : ''}${fen ? `${digits[fen]}分` : ''}`
+    ? `${jiao ? `${digits[jiao]}角` : digits[0]}${fen ? `${digits[fen]}分` : ''}`
     : '整'
   return `${value < 0 ? '负' : ''}${integerText}元${decimalText}`
 }
@@ -329,7 +335,10 @@ function integerToChinese(
     }
     if (pendingZero || (result && group < 1000)) result += digits[0]
     result += smallIntegerToChinese(group, digits, units) + bigUnits[index]
-    pendingZero = group < 1000
+    // 「零」只在两组之间真有空位时补：本组个位为 0（如 110万 → 壹佰壹拾万零伍仟…），
+    // 或下一组千位为 0（由上面的 group < 1000 判据负责）。
+    // 原来写成 group < 1000 是拿高位组做了低位组的判据，134万9704 会多出一个零。
+    pendingZero = group % 10 === 0
   }
   return result.replace(/零+/g, '零').replace(/零$/g, '')
 }
