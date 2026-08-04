@@ -1,7 +1,8 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { MonthlyPayrollArchiveResult, MonthlyPayrollPrintSettings, MonthlyPayrollPushGuardResult, MonthlyPayrollPushStatus, MonthlyPayrollPushTarget, MonthlyPayrollReportResult, MonthlyPayrollReviewStatus, MonthlyPayrollRun, MonthlyPayrollSalaryPrintPageSummary, MonthlyPayrollSourceVersion, PrintRequest, PrinterSummary } from '../../../shared/types'
 import { archiveMonthlyPayrollRun, assertMonthlyPayrollRunPushable, cancelMonthlyPayrollMonthClose, deleteMonthlyPayrollRun, getMonthlyPayrollRunReport, updateMonthlyPayrollPushStatus, updateMonthlyPayrollReviewStatus } from '../../services/monthly-payroll/monthlyPayroll'
-import { listMonthlyPayrollRunListItems } from '../../services/monthly-payroll/monthlyPayrollRuns'
+import { ensureMonthlyPayrollImportFiles, listMonthlyPayrollRunListItems } from '../../services/monthly-payroll/monthlyPayrollRuns'
+import type { MonthlyPayrollImportFileResult } from '../../services/monthly-payroll/importFileRebuild'
 import { prewarmSalaryPrintSummary } from '../../services/monthly-payroll/salaryPrintPageCache'
 import { getSalaryWorkbookPrintPageSummary, printSalaryWorkbookViaExcel } from '../../services/monthly-payroll/printSalaryViaExcel'
 import { listMonthlyPayrollSourceVersions, setMonthlyPayrollSourceVersionCurrent } from '../../services/monthly-payroll/monthlyPayrollSources'
@@ -134,6 +135,13 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
     'monthly-payroll:get-run-report',
     (_event, id: number): Promise<MonthlyPayrollReportResult | null> =>
       getMonthlyPayrollRunReport(id)
+  )
+
+  // 通道名带 export：ipcSecurity 的 monthly-payroll 规则据此打开审计。
+  ipcMain.handle(
+    'monthly-payroll:export-import-files',
+    (_event, id: number): Promise<MonthlyPayrollImportFileResult> =>
+      ensureMonthlyPayrollImportFiles(id)
   )
 
   ipcMain.handle(

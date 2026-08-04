@@ -62,6 +62,7 @@ import type {
   PivotConfig,
   PivotResult,
   WorkflowDefinition,
+  MonthlyPayrollImportFileResult,
   MonthlyPayrollReportResult,
   MonthlyPayrollArchiveResult,
   WorkflowRunResult,
@@ -503,6 +504,9 @@ const salaryApi = {
     ipcRenderer.invoke('monthly-payroll:cancel-month-close', id),
   getMonthlyPayrollRunReport: (id: number): Promise<MonthlyPayrollReportResult | null> =>
     ipcRenderer.invoke('monthly-payroll:get-run-report', id),
+  /** 从月结快照把四个一体化导入文件重出到本机（同步过来的记录没有文件，推送前先调它）。 */
+  exportMonthlyPayrollImportFiles: (id: number): Promise<MonthlyPayrollImportFileResult> =>
+    ipcRenderer.invoke('monthly-payroll:export-import-files', id),
   printSalaryWorkbookViaExcel: (request: {
     salaryWorkbookPath: string
     salaryWorkbookFallbackPaths?: string[]

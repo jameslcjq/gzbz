@@ -57,6 +57,7 @@ import type {
   MonthlyPayrollReportResult,
   MonthlyPayrollReportSheet,
   MonthlyPayrollPrintSettings,
+  MonthlyPayrollImportFileResult,
   MonthlyPayrollRun,
   MonthlyPayrollSalaryPrintPageSummary,
   MonthlyPayrollSourcePeriodInspection,
@@ -301,8 +302,63 @@ const pushingInsuranceRunId = ref<number | null>(null)
 const pushingVoucherRunId = ref<number | null>(null)
 const pushingSalaryRunId = ref<number | null>(null)
 const pushingAllRunId = ref<number | null>(null)
+const rebuildingImportFilesRunId = ref<number | null>(null)
+
+/**
+ * 推送一体化前确保本机有导入文件。
+ *
+ * 统一同步只搬数据库：另一台机器拿到的月结记录带着完整报表快照，但四个路径列不同步、
+ * 文件也不在同步包里，于是推送按钮会误判成"没有文件可推送"。这里在真正判空之前，
+ * 先让主进程从快照把文件重出到本机 工资数据\<YYYY-MM>\，再把路径回填到当前行。
+ * 本机自己生成的记录文件都在，主进程会直接复用，不会重复写盘。
+ */
+async function ensureImportFilesReady(row: MonthlyPayrollRun): Promise<void> {
+  const hasAll = row.insuranceImportPath && row.voucherImportPath && row.salaryImportPath
+  if (hasAll) return
+  try {
+    const result: MonthlyPayrollImportFileResult = await window.salaryApi.exportMonthlyPayrollImportFiles(row.id)
+    row.insuranceImportPath = result.insuranceImportPath ?? row.insuranceImportPath
+    row.voucherImportPath = result.voucherImportPath ?? row.voucherImportPath
+    row.salaryImportPath = result.salaryImportPath ?? row.salaryImportPath
+    row.payrollBackpayPath = result.payrollBackpayPath ?? row.payrollBackpayPath
+    if (result.items.some((item) => item.outcome === 'rebuilt')) {
+      ElMessage.success(`已从报表快照重出导入文件：${result.message}`)
+    }
+  } catch (error) {
+    // 重出失败不该挡住本机文件齐全的正常推送，交给后面的判空给出原有提示。
+    console.warn('重出一体化导入文件失败', error)
+  }
+}
+
+/** 有快照但四个导入文件在本机一个都没有——同步过来的记录就长这样。 */
+function canRebuildImportFiles(row: MonthlyPayrollRun): boolean {
+  if (!row.hasReportSnapshot) return false
+  return !row.insuranceImportPath && !row.voucherImportPath && !row.salaryImportPath && !row.payrollBackpayPath
+}
+
+async function rebuildImportFiles(row: MonthlyPayrollRun): Promise<void> {
+  rebuildingImportFilesRunId.value = row.id
+  try {
+    const result: MonthlyPayrollImportFileResult = await window.salaryApi.exportMonthlyPayrollImportFiles(row.id)
+    row.insuranceImportPath = result.insuranceImportPath ?? row.insuranceImportPath
+    row.voucherImportPath = result.voucherImportPath ?? row.voucherImportPath
+    row.salaryImportPath = result.salaryImportPath ?? row.salaryImportPath
+    row.payrollBackpayPath = result.payrollBackpayPath ?? row.payrollBackpayPath
+    const unavailable = result.items.filter((item) => item.outcome === 'unavailable')
+    if (unavailable.length) {
+      ElMessage.warning(`${result.message}。${unavailable.map((item) => `${item.label}：${item.reason}`).join('；')}`)
+    } else {
+      ElMessage.success(`${result.message}，输出目录 ${result.outputDir}`)
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    rebuildingImportFilesRunId.value = null
+  }
+}
 
 async function pushAllToIntegrated(row: MonthlyPayrollRun): Promise<void> {
+  await ensureImportFilesReady(row)
   const label = historyPushLabel(row)
   // 全部推送 = 把这条记录推到完成：已推送成功的目标和已完成的工资送审自动跳过
   //（分两次报时第二次只补推凭证/保险），重推某一项请用单项推送按钮。
@@ -333,6 +389,7 @@ async function pushAllToIntegrated(row: MonthlyPayrollRun): Promise<void> {
 }
 
 async function pushInsuranceToIntegrated(row: MonthlyPayrollRun): Promise<void> {
+  await ensureImportFilesReady(row)
   if (!row.insuranceImportPath) {
     ElMessage.warning('该记录没有保险导入文件可推送')
     return
@@ -355,6 +412,7 @@ async function pushInsuranceToIntegrated(row: MonthlyPayrollRun): Promise<void> 
 }
 
 async function pushVoucherToIntegrated(row: MonthlyPayrollRun): Promise<void> {
+  await ensureImportFilesReady(row)
   if (!row.voucherImportPath) {
     ElMessage.warning('该记录没有凭证文件可推送')
     return
@@ -377,6 +435,7 @@ async function pushVoucherToIntegrated(row: MonthlyPayrollRun): Promise<void> {
 }
 
 async function pushSalaryImportsToIntegrated(row: MonthlyPayrollRun): Promise<void> {
+  await ensureImportFilesReady(row)
   if (!row.salaryImportPath && !row.payrollBackpayPath) {
     ElMessage.warning('该记录没有工资导入/补发工资文件可推送')
     return
@@ -1819,6 +1878,14 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                   :loading="pushingSalaryRunId === row.id"
                   @click="pushSalaryImportsToIntegrated(row)"
                 >推送工资</el-button>
+                <el-button
+                  v-if="canRebuildImportFiles(row)"
+                  size="small"
+                  text
+                  type="warning"
+                  :loading="rebuildingImportFilesRunId === row.id"
+                  @click="rebuildImportFiles(row)"
+                >重出导入文件</el-button>
                 <el-button
                   v-if="legacyExchangeEnabled && !row.archivedAt && !row.isOutdated"
                   size="small"

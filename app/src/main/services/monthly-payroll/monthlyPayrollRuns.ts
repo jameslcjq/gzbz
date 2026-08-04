@@ -5,6 +5,10 @@ import * as XLSX from 'xlsx'
 import { all, getDatabase, run } from '../../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../../db/schema'
 import { getSalaryPeriodOutputPath } from '../../config/paths'
+import {
+  rebuildMonthlyPayrollImportFiles,
+  type MonthlyPayrollImportFileResult
+} from './importFileRebuild'
 import type {
   MonthlyPayrollArchiveResult,
   MonthlyPayrollDataSourceMode,
@@ -357,6 +361,7 @@ export async function listMonthlyPayrollRunListItems(): Promise<MonthlyPayrollRu
       exchange_package_id, exchange_package_status, exchange_receipt_id,
       exchange_receipt_at, exchange_receipt_path,
       CASE WHEN json_valid(report_snapshot) THEN json_extract(report_snapshot, '$.reconciliation') END AS reconciliation_json,
+      CASE WHEN report_snapshot IS NULL THEN 0 ELSE 1 END AS has_report_snapshot,
       quota_match_local_summary,
       created_at
      FROM monthly_payroll_runs ORDER BY created_at DESC`
@@ -364,6 +369,9 @@ export async function listMonthlyPayrollRunListItems(): Promise<MonthlyPayrollRu
   const items = rows.map((row) => {
     const item = mapRunRow(row)
     item.reconciliation = parseReconciliationLite(row.reconciliation_json)
+    // 列表不取体积巨大的 report_snapshot，只带一个"有没有快照"的标志：
+    // 同步过来的记录路径列为空但快照在，界面据此提供「重出导入文件」。
+    item.hasReportSnapshot = Number(row.has_report_snapshot ?? 0) === 1
     return item
   })
   appendMainLog('info', 'perf:list-runs', `lite ${items.length} 条，耗时 ${Date.now() - startedAt}ms`)
@@ -770,6 +778,25 @@ export async function assertMonthlyPayrollRunPushable(
     }
   }
   return { ok: true }
+}
+
+/**
+ * 按需把一条月结记录的四个一体化导入文件落到本机。
+ * 主要场景：另一台机器通过统一同步拿到了这条记录（report_snapshot 会同步、路径列不会），
+ * 推送一体化前先用这个把文件重出来，推送链路就不用改。
+ */
+export async function ensureMonthlyPayrollImportFiles(
+  id: number
+): Promise<MonthlyPayrollImportFileResult> {
+  const database = await getDatabase()
+  const rows = await all<Record<string, unknown>>(
+    database,
+    `SELECT * FROM monthly_payroll_runs WHERE id = ? LIMIT 1`,
+    [id]
+  )
+  const payrollRun = rows[0] ? mapRunRow(rows[0]) : null
+  if (!payrollRun) throw new Error('未找到该工资报账记录')
+  return rebuildMonthlyPayrollImportFiles(payrollRun, payrollRun.reportSnapshot ?? null)
 }
 
 export async function getMonthlyPayrollRunReport(

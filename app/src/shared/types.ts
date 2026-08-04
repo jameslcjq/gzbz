@@ -851,6 +851,8 @@ export type MonthlyPayrollRun = {
   reportSnapshot?: MonthlyPayrollReportResult | null
   /** 历史列表精简版只带对账摘要（不带完整 reportSnapshot），点开某条报表时再懒加载完整快照。 */
   reconciliation?: MonthlyPayrollReconciliationResult | null
+  /** 列表精简版专用：这条记录有没有报表快照。有快照就能重出一体化导入文件。 */
+  hasReportSnapshot?: boolean
   isOutdated: boolean
   outdatedAt: string | null
   outdatedReason: string | null
@@ -1034,6 +1036,41 @@ export type MonthlyPayrollReportResult = {
   voucherPageCounts?: MonthlyPayrollVoucherPageCounts
   reconciliation?: MonthlyPayrollReconciliationResult
   sheets: MonthlyPayrollReportSheet[]
+  /**
+   * 工资导入 .xls 的落盘素材。保险导入/凭证/补发工资都能直接从 sheets 重出，
+   * 只有工资导入是从原始工资表解析结果生成的、sheets 里没有，所以单独留一份，
+   * 让快照自足——另一台机器同步到这条记录后可以一比一重出四个导入文件。
+   */
+  salaryImportSheets?: SalaryImportWorkbookSheetPayload[]
+}
+
+export type SalaryImportWorkbookSheetPayload = {
+  name: string
+  aoa: Array<Array<string | number>>
+}
+
+export type MonthlyPayrollImportFileKind = 'insurance' | 'voucher' | 'backpay' | 'salary'
+
+export type MonthlyPayrollImportFileOutcome = 'reused' | 'rebuilt' | 'unavailable'
+
+export type MonthlyPayrollImportFileItem = {
+  kind: MonthlyPayrollImportFileKind
+  label: string
+  outcome: MonthlyPayrollImportFileOutcome
+  path?: string
+  reason?: string
+}
+
+/** 「重出一体化导入文件」的结果：哪几个复用了本机已有、哪几个从快照重建、哪几个建不出来。 */
+export type MonthlyPayrollImportFileResult = {
+  runId: number
+  outputDir: string
+  items: MonthlyPayrollImportFileItem[]
+  insuranceImportPath?: string
+  voucherImportPath?: string
+  payrollBackpayPath?: string
+  salaryImportPath?: string
+  message: string
 }
 
 export type MonthlyPayrollVoucherPageCounts = {

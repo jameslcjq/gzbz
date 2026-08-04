@@ -46,12 +46,44 @@ export type SalaryImportWorkbookOptions = {
   resolveIdCard?: (idCard: string, name: string) => string
 }
 
+/**
+ * 工资导入工作簿的落盘素材：每张表的名字 + 原始二维数组。
+ * 存进月结快照后，另一台机器同步到记录就能一比一重出同一个 .xls，
+ * 不必依赖原始工资表（activePeople 不进同步）。
+ */
+export type SalaryImportWorkbookSheet = {
+  name: string
+  aoa: Array<Array<string | number>>
+}
+
 export async function writeSalaryImportWorkbook(
   filePath: string,
   salary: SalarySummary,
   options: SalaryImportWorkbookOptions = {}
 ): Promise<number> {
-  if (!salary.activePeople.length) return 0
+  const sheets = await buildSalaryImportWorkbookSheets(salary, options)
+  return writeSalaryImportWorkbookSheets(filePath, sheets)
+}
+
+/** 把素材写成 .xls，返回数据行数（不含表头）。重出与首次生成走的是同一段代码。 */
+export function writeSalaryImportWorkbookSheets(
+  filePath: string,
+  sheets: SalaryImportWorkbookSheet[]
+): number {
+  if (!sheets.length) return 0
+  const workbook = XLSX.utils.book_new()
+  for (const sheet of sheets) {
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(sheet.aoa), safeSheetName(sheet.name))
+  }
+  writeFileSync(filePath, XLSX.write(workbook, { bookType: 'xls', type: 'buffer' }))
+  return Math.max(0, (sheets[0]?.aoa.length ?? 0) - 1)
+}
+
+export async function buildSalaryImportWorkbookSheets(
+  salary: SalarySummary,
+  options: SalaryImportWorkbookOptions = {}
+): Promise<SalaryImportWorkbookSheet[]> {
+  if (!salary.activePeople.length) return []
 
   const template = await loadIntegratedActiveTemplate()
   const includedFields = options.includedFields ? new Set(options.includedFields) : undefined
@@ -68,7 +100,7 @@ export async function writeSalaryImportWorkbook(
         return includedIdCards.has(sourceIdCard) || includedIdCards.has(outputIdCard)
       })
     : salary.activePeople
-  if (!people.length) return 0
+  if (!people.length) return []
 
   const rows = people.map((person, index) => {
     const row = new Array<string | number>(template.headers.length).fill('')
@@ -116,16 +148,14 @@ export async function writeSalaryImportWorkbook(
     return row
   })
 
-  const workbook = XLSX.utils.book_new()
   const columnIndexes = outputColumnIndexes(template.headers, includedColumns)
   const worksheetRows = [template.headers, ...rows].map((row) =>
     columnIndexes.map((columnIndex) => row[columnIndex] ?? '')
   )
-  const worksheet = XLSX.utils.aoa_to_sheet(worksheetRows)
-  XLSX.utils.book_append_sheet(workbook, worksheet, safeSheetName(text(template.values[2]) || '002'))
-  appendLookupSheets(workbook, template.values)
-  writeFileSync(filePath, XLSX.write(workbook, { bookType: 'xls', type: 'buffer' }))
-  return rows.length
+  return [
+    { name: text(template.values[2]) || '002', aoa: worksheetRows },
+    ...buildLookupSheets(template.values)
+  ]
 }
 
 async function loadIntegratedActiveTemplate(): Promise<{
@@ -205,10 +235,7 @@ function copyCells(
   }
 }
 
-function appendLookupSheets(workbook: XLSX.WorkBook, templateValues: Array<string | number>): void {
-  appendSingleColumnSheet(workbook, '单位', [text(templateValues[1])].filter(Boolean))
-  appendSingleColumnSheet(workbook, '工资类别', ['行政', '事业', '行政离休', '行政退休', '事业离休', '事业退休', '司法'])
-  appendSingleColumnSheet(workbook, '工资批次', ['工资', '数币'])
+function buildLookupSheets(templateValues: Array<string | number>): SalaryImportWorkbookSheet[] {
   const remarks = [
     '车补',
     '取暖补助',
@@ -222,14 +249,19 @@ function appendLookupSheets(workbook: XLSX.WorkBook, templateValues: Array<strin
     '临时补助',
     '其他'
   ]
-  appendSingleColumnSheet(workbook, '备注二', remarks)
-  appendSingleColumnSheet(workbook, '备注三', remarks)
-  appendSingleColumnSheet(workbook, '备注一', remarks)
+  // 顺序即 sheet 顺序，与拆分前的 appendLookupSheets 保持一致。
+  return [
+    singleColumnSheet('单位', [text(templateValues[1])].filter(Boolean)),
+    singleColumnSheet('工资类别', ['行政', '事业', '行政离休', '行政退休', '事业离休', '事业退休', '司法']),
+    singleColumnSheet('工资批次', ['工资', '数币']),
+    singleColumnSheet('备注二', remarks),
+    singleColumnSheet('备注三', remarks),
+    singleColumnSheet('备注一', remarks)
+  ]
 }
 
-function appendSingleColumnSheet(workbook: XLSX.WorkBook, name: string, values: string[]): void {
-  const worksheet = XLSX.utils.aoa_to_sheet(values.map((value) => [value]))
-  XLSX.utils.book_append_sheet(workbook, worksheet, safeSheetName(name))
+function singleColumnSheet(name: string, values: string[]): SalaryImportWorkbookSheet {
+  return { name, aoa: values.map((value) => [value]) }
 }
 
 function safeSheetName(name: string): string {

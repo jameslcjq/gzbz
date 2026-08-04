@@ -77,7 +77,11 @@ import {
 import { sumSocialByCanonicalName, sumSocialByKeyword } from './socialSecuritySummary'
 import { resolveInsuranceImportPayee } from './insuranceImportPayee'
 import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
-import { writeSalaryImportWorkbook } from './salaryImportWorkbook'
+import {
+  buildSalaryImportWorkbookSheets,
+  writeSalaryImportWorkbookSheets,
+  type SalaryImportWorkbookSheet
+} from './salaryImportWorkbook'
 import {
   addBackpayAdjustment,
   addSignedBackpayAdjustment,
@@ -795,12 +799,15 @@ export async function generateMonthlyPayrollReportView(
   if (voucherImportPath && voucherSheet) {
     writeWorkbook(voucherImportPath, [voucherSheet])
   }
+  // 素材先建后写：同一份素材既落盘，也进快照，供另一台机器同步后原样重出。
+  let salaryImportSheets: SalaryImportWorkbookSheet[] = []
   if (salaryImportPath && salary) {
-    await writeSalaryImportWorkbook(salaryImportPath, salary, {
+    salaryImportSheets = await buildSalaryImportWorkbookSheets(salary, {
       includedFields: salaryImportFields,
       includedIdCards: salaryImportIdCards,
       resolveIdCard: activeIdCardResolver
     })
+    writeSalaryImportWorkbookSheets(salaryImportPath, salaryImportSheets)
   }
   if (payrollBackpayPath) {
     if (backpaySheet) {
@@ -883,7 +890,8 @@ export async function generateMonthlyPayrollReportView(
       dataSourceMode,
       voucherPageCounts,
       reconciliation,
-      sheets
+      sheets,
+      salaryImportSheets: salaryImportSheets.length ? salaryImportSheets : undefined
     }
   })
 
@@ -902,7 +910,8 @@ export async function generateMonthlyPayrollReportView(
     dataSourceMode,
     voucherPageCounts,
     reconciliation,
-    sheets
+    sheets,
+    salaryImportSheets: salaryImportSheets.length ? salaryImportSheets : undefined
   }
 }
 
