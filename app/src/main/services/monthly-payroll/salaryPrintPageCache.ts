@@ -12,6 +12,16 @@ const KV_PREFIX = 'print-page-summary:'
 const memoryCache = new Map<string, MonthlyPayrollSalaryPrintPageSummary>()
 const inFlight = new Map<string, Promise<MonthlyPayrollSalaryPrintPageSummary>>()
 
+/**
+ * 页数口径版本。缓存没有过期时间，钥匙只有"文件 + 打印机"，所以只要工资表没被改动，
+ * 升级后照样命中旧结果——改了统计口径却不动这个数，等于改了个寂寞。
+ * 凡是会影响 Excel 分页的改动（页边距、缩放、重复标题行、纸张选择）都要 +1。
+ *
+ * v2：每页内容高度限制在 130mm，下边距按实际纸高反算（此前按 A4 写死，
+ *     遇到矮纸会把 56 行的工资表统计成 65 页）。
+ */
+const PAGE_SUMMARY_RULE_VERSION = 'v2'
+
 export function salaryPrintSummaryCacheKey(
   salaryWorkbookPath: string | undefined,
   printerName: string | undefined
@@ -19,7 +29,13 @@ export function salaryPrintSummaryCacheKey(
   if (!salaryWorkbookPath) return null
   try {
     const stat = statSync(salaryWorkbookPath)
-    return [salaryWorkbookPath, stat.size, stat.mtimeMs, printerName ?? ''].join('|')
+    return [
+      salaryWorkbookPath,
+      stat.size,
+      stat.mtimeMs,
+      printerName ?? '',
+      PAGE_SUMMARY_RULE_VERSION
+    ].join('|')
   } catch {
     return null
   }

@@ -125,6 +125,8 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 function buildExcelPrinterHelpersScript(): string {
   return `
 $DefaultPrinterToRestore = $null
+# 工资表每页可用的内容高度（mm）。改这个数就改每页装多少行。
+$SalaryPageContentMm = 130.0
 
 function Get-CurrentDefaultPrinterName {
   try {
@@ -163,10 +165,16 @@ function Select-ExcelDefaultPrinter {
     throw "Excel 无法切换到软件选择的报表打印机「$Name」：$($_.Exception.Message)"
   }
 
-  Start-Sleep -Milliseconds 300
-  $current = Get-CurrentDefaultPrinterName
+  # 改默认打印机后，WMI（Win32_Printer.Default）不是立刻刷新的，机器慢的时候
+  # 300ms 死等会读到旧值，报"切换失败"，再点一次却又好了。改成轮询到超时。
+  $current = ''
+  for ($i = 0; $i -lt 15; $i++) {
+    Start-Sleep -Milliseconds 200
+    $current = Get-CurrentDefaultPrinterName
+    if ($current -eq $Name) { break }
+  }
   if ($current -ne $Name) {
-    throw "Excel 无法切换到软件选择的报表打印机「$Name」，当前默认打印机是「$current」"
+    throw "Excel 无法切换到软件选择的报表打印机「$Name」，当前默认打印机是「$current」。若反复出现，请到「设置 → 蓝牙和其他设备 → 打印机和扫描仪」关闭「让 Windows 管理默认打印机」。"
   }
 
   return $previous
@@ -359,6 +367,9 @@ try {
 } catch {}
 
 $PaperId = 9
+# 纸高要跟着实际纸张走：下边距是按"纸高 - 上边距 - 内容高度"反算的，
+# 按 A4 写死的话，一旦选中的是矮纸就会算出负值。A4 = 297mm 作默认。
+$PaperHeightMm = 297.0
 try {
   Add-Type -AssemblyName System.Drawing
   if ($PrinterName -and $PrinterName.Length -gt 0) {
@@ -367,6 +378,8 @@ try {
     foreach ($p in $prSet.PaperSizes) {
       if ($p.PaperName -match $InvoicePaperName -and $p.RawKind -ge 256) {
         $PaperId = [int]$p.RawKind
+        # PaperSize.Height 的单位是百分之一英寸。
+        $PaperHeightMm = [double]$p.Height * 0.254
         break
       }
     }
@@ -438,11 +451,20 @@ try {
     } catch {
       $pageSetup.PaperSize = 9
     }
-    # 下边距 165mm：A4 高 297mm，分页点算的是"纸高 - 上边距 - 下边距"，
-    # 把下边距撑大就能让每页内容压在纸的上段（业务要求，与其它报表版式统一）。
-    # PageSetup 的单位是磅，用 Excel 自带的换算，别自己乘 2.8346。
-    # 上边距不动，沿用工作簿自带的设置。
-    try { $pageSetup.BottomMargin = $xl.Application.CentimetersToPoints(16.5) } catch {}
+    # 每页内容高度压在 130mm 以内（业务要求，与其它报表版式统一）。
+    # 分页点算的是"纸高 - 上边距 - 下边距"，所以下边距按实际纸高反算，上边距不动。
+    #
+    # 不能按 A4 写死成固定值：纸比 130mm 矮时会算出负的下边距，Excel 钳制后
+    # 每页放不下一行，页数会暴涨——曾在 210x130mm 的纸上把 56 行的工资表统计成 65 页，
+    # 直接写进报销凭证的附件数。所以算出来不为正就干脆不设，让 Excel 用纸张原样。
+    # PageSetup 单位是磅，用 Excel 自带换算，别自己乘 2.8346。
+    try {
+      $topMm = [double]$pageSetup.TopMargin / 72.0 * 25.4
+      $bottomMm = $PaperHeightMm - $topMm - $SalaryPageContentMm
+      if ($bottomMm -gt 0) {
+        $pageSetup.BottomMargin = $xl.Application.CentimetersToPoints($bottomMm / 10.0)
+      }
+    } catch {}
     # 表头四行逐页重复，否则第二页起只有数字没有列名。
     try { $pageSetup.PrintTitleRows = '$1:$4' } catch {}
 
@@ -488,6 +510,9 @@ $SheetNames = @(${sheetsLit})
 ${buildExcelPrinterHelpersScript()}
 
 $PaperId = 9
+# 纸高要跟着实际纸张走：下边距是按"纸高 - 上边距 - 内容高度"反算的，
+# 按 A4 写死的话，一旦选中的是矮纸就会算出负值。A4 = 297mm 作默认。
+$PaperHeightMm = 297.0
 try {
   Add-Type -AssemblyName System.Drawing
   if ($PrinterName -and $PrinterName.Length -gt 0) {
@@ -496,6 +521,8 @@ try {
     foreach ($p in $prSet.PaperSizes) {
       if ($p.PaperName -match $InvoicePaperName -and $p.RawKind -ge 256) {
         $PaperId = [int]$p.RawKind
+        # PaperSize.Height 的单位是百分之一英寸。
+        $PaperHeightMm = [double]$p.Height * 0.254
         break
       }
     }
@@ -535,11 +562,20 @@ try {
     } catch {
       $pageSetup.PaperSize = 9
     }
-    # 下边距 165mm：A4 高 297mm，分页点算的是"纸高 - 上边距 - 下边距"，
-    # 把下边距撑大就能让每页内容压在纸的上段（业务要求，与其它报表版式统一）。
-    # PageSetup 的单位是磅，用 Excel 自带的换算，别自己乘 2.8346。
-    # 上边距不动，沿用工作簿自带的设置。
-    try { $pageSetup.BottomMargin = $xl.Application.CentimetersToPoints(16.5) } catch {}
+    # 每页内容高度压在 130mm 以内（业务要求，与其它报表版式统一）。
+    # 分页点算的是"纸高 - 上边距 - 下边距"，所以下边距按实际纸高反算，上边距不动。
+    #
+    # 不能按 A4 写死成固定值：纸比 130mm 矮时会算出负的下边距，Excel 钳制后
+    # 每页放不下一行，页数会暴涨——曾在 210x130mm 的纸上把 56 行的工资表统计成 65 页，
+    # 直接写进报销凭证的附件数。所以算出来不为正就干脆不设，让 Excel 用纸张原样。
+    # PageSetup 单位是磅，用 Excel 自带换算，别自己乘 2.8346。
+    try {
+      $topMm = [double]$pageSetup.TopMargin / 72.0 * 25.4
+      $bottomMm = $PaperHeightMm - $topMm - $SalaryPageContentMm
+      if ($bottomMm -gt 0) {
+        $pageSetup.BottomMargin = $xl.Application.CentimetersToPoints($bottomMm / 10.0)
+      }
+    } catch {}
     # 表头四行逐页重复，否则第二页起只有数字没有列名。
     try { $pageSetup.PrintTitleRows = '$1:$4' } catch {}
 
