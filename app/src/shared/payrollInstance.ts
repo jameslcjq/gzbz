@@ -38,6 +38,7 @@ const mainRoot = 'D:\\laojiu\\gzbz'
 const copy2Root = 'D:\\laojiu\\gzbz2'
 const dataRootName = 'gzbzdata'
 const installRootName = 'gongzibaozhang'
+const copy2InstallRootName = 'gongzibaozhang2'
 const businessImportRootName = '数据导入'
 const copy2BusinessImportRootName = '数据导入2'
 const salaryOutputRootName = '工资数据'
@@ -71,7 +72,12 @@ export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceS
   const isCopy2 = input.id === 'copy2'
   const businessRoot = isCopy2 ? copy2Root : mainRoot
   const dataRoot = joinWin(businessRoot, dataRootName)
-  const installRoot = isCopy2 ? businessRoot : joinWin(businessRoot, installRootName)
+  // 两个实例的目录结构完全对称，只差一个「2」：程序都装在业务根下的子目录，
+  // 数据目录（gzbzdata / 数据导入 / 工资数据 / 数据输出）与它同级。
+  // 实例2 早期误装在业务根本身，导致程序文件和数据目录混在一层——
+  // 卸载脚本的"只删程序、保留数据"白名单一旦漏项就会连数据一起递归删掉，
+  // 已经因此漏掉过工资数据2/数据输出2。改回子目录后，数据目录在上一级、根本扫不到。
+  const installRoot = joinWin(businessRoot, isCopy2 ? copy2InstallRootName : installRootName)
   const businessImportRoot = joinWin(
     businessRoot,
     isCopy2 ? copy2BusinessImportRootName : businessImportRootName

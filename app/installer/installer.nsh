@@ -56,6 +56,10 @@
     StrCmp $R1 "gzbz" remove_next
     StrCmp $R1 "gzbzdata" remove_next
     StrCmp $R1 "数据导入" remove_next
+    ; 实例1 装在 gongzibaozhang 子目录，数据目录在上一级、本来就扫不到；
+    ; 这几条是防御性的，万一将来改成装在 D:\laojiu\gzbz 根下也不会删数据。
+    StrCmp $R1 "工资数据" remove_next
+    StrCmp $R1 "数据输出" remove_next
 
     IfFileExists "$INSTDIR\$R1\*.*" remove_dir remove_file
     remove_dir:

@@ -54,7 +54,9 @@ describe('payroll instance paths', () => {
   it('keeps copy2 under its own gzbz2 root', () => {
     const instance = buildPayrollInstanceSummary({ id: 'copy2', isDevelopment: false })
 
-    expect(instance.installRoot).toBe('D:\\laojiu\\gzbz2')
+    // 与实例1 对称：程序装在业务根下的子目录，数据目录与它同级、在上一级目录里。
+    // 2.5.15 及以前误装在业务根本身，卸载白名单漏项就会连数据一起递归删掉。
+    expect(instance.installRoot).toBe('D:\\laojiu\\gzbz2\\gongzibaozhang2')
     expect(instance.dataRoot).toBe('D:\\laojiu\\gzbz2\\gzbzdata')
     expect(instance.businessImportRoot).toBe('D:\\laojiu\\gzbz2\\数据导入2')
     expect(instance.importFolder).toBe('D:\\laojiu\\gzbz2\\数据导入2')
@@ -74,6 +76,13 @@ describe('payroll instance paths', () => {
   })
 
   it('detects copy2 only from the fixed installation path or app name', () => {
+    // 新装法：程序在 gzbz2\gongzibaozhang2 子目录下，仍必须判定为实例2，
+    // 否则会连到实例1 的数据库。
+    expect(resolvePayrollInstanceId({
+      execPath: 'D:\\laojiu\\gzbz2\\gongzibaozhang2\\老九工资报账系统2.exe',
+      appName: '老九工资报账系统2',
+    })).toBe('copy2')
+    // 旧装法（2.5.15 及以前直接装在业务根）也要继续认，升级过渡期两种都可能存在。
     expect(resolvePayrollInstanceId({
       execPath: 'D:\\laojiu\\gzbz2\\老九工资报账系统2.exe',
       appName: '老九工资报账系统2',

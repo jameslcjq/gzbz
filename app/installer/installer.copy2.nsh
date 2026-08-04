@@ -1,22 +1,27 @@
 !macro preInit
   SetRegView 64
-  WriteRegExpandStr HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation "D:\laojiu\gzbz2"
-  WriteRegExpandStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "D:\laojiu\gzbz2"
+  WriteRegExpandStr HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation "D:\laojiu\gzbz2\gongzibaozhang2"
+  WriteRegExpandStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "D:\laojiu\gzbz2\gongzibaozhang2"
   SetRegView 32
-  WriteRegExpandStr HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation "D:\laojiu\gzbz2"
-  WriteRegExpandStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "D:\laojiu\gzbz2"
+  WriteRegExpandStr HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation "D:\laojiu\gzbz2\gongzibaozhang2"
+  WriteRegExpandStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "D:\laojiu\gzbz2\gongzibaozhang2"
 !macroend
 
 !macro customInit
   CreateDirectory "D:\laojiu"
   CreateDirectory "D:\laojiu\gzbz2"
 
+  ; 2.5.15 及以前实例2 误装在业务根 D:\laojiu\gzbz2 本身，程序文件与数据目录混在一层。
+  ; 升级时 NSIS 会从注册表带出旧的 $INSTDIR，这里必须把它重定向到子目录，
+  ; 否则又装回根下，白名单漏项时会连数据一起删。
   ${If} $INSTDIR == ""
-    StrCpy $INSTDIR "D:\laojiu\gzbz2"
-  ${ElseIf} $INSTDIR == "D:\laojiu\gzbz2\desktop"
-    StrCpy $INSTDIR "D:\laojiu\gzbz2"
+    StrCpy $INSTDIR "D:\laojiu\gzbz2\gongzibaozhang2"
   ${ElseIf} $INSTDIR == "D:\laojiu\gzbz2"
-    StrCpy $INSTDIR "D:\laojiu\gzbz2"
+    StrCpy $INSTDIR "D:\laojiu\gzbz2\gongzibaozhang2"
+  ${ElseIf} $INSTDIR == "D:\laojiu\gzbz2\desktop"
+    StrCpy $INSTDIR "D:\laojiu\gzbz2\gongzibaozhang2"
+  ${ElseIf} $INSTDIR == "D:\laojiu\gzbz2\gongzibaozhang2"
+    StrCpy $INSTDIR "D:\laojiu\gzbz2\gongzibaozhang2"
   ${EndIf}
 !macroend
 
@@ -46,7 +51,12 @@
 !macroend
 
 !macro customRemoveFiles
-  ; 卸载或升级时只删除程序文件，保留数据目录和数据导入目录。
+  ; 卸载或升级时只删除程序文件，保留数据目录、导入目录和两个输出根。
+  ;
+  ; 实例2 的 $INSTDIR 就是 D:\laojiu\gzbz2 本身（不像实例1 装在 gongzibaozhang 子目录），
+  ; 程序文件和数据目录是同级的，所以这份白名单是数据目录唯一的保护。
+  ; 漏一个就会被下面的 RMDir /r 整个递归删掉——工资数据2（月结归档）和
+  ; 数据输出2 是输出目录改造后新增的顶层根，务必跟着一起加，别再漏。
   FindFirst $R0 $R1 "$INSTDIR\*.*"
   remove_loop:
     StrCmp $R1 "" remove_done
@@ -56,6 +66,10 @@
     StrCmp $R1 "gzbzdata" remove_next
     StrCmp $R1 "数据导入" remove_next
     StrCmp $R1 "数据导入2" remove_next
+    StrCmp $R1 "工资数据" remove_next
+    StrCmp $R1 "工资数据2" remove_next
+    StrCmp $R1 "数据输出" remove_next
+    StrCmp $R1 "数据输出2" remove_next
 
     IfFileExists "$INSTDIR\$R1\*.*" remove_dir remove_file
     remove_dir:

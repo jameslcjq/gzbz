@@ -13,7 +13,7 @@ Project paths:
 - Instance 1 salary output root (工资数据): `D:\laojiu\gzbz\工资数据`
 - Instance 1 data output root (数据输出): `D:\laojiu\gzbz\数据输出`
 - Instance 2 data root: `D:\laojiu\gzbz2\gzbzdata`
-- Instance 2 program root: `D:\laojiu\gzbz2`
+- Instance 2 program root: `D:\laojiu\gzbz2\gongzibaozhang2`
 - Instance 2 data import root: `D:\laojiu\gzbz2\数据导入2`
 - Instance 2 default import monitor folder: `D:\laojiu\gzbz2\数据导入2`
 - Instance 2 salary output root (工资数据2): `D:\laojiu\gzbz2\工资数据2`
