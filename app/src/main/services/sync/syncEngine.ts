@@ -1,7 +1,7 @@
 import { app, dialog } from 'electron'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
   all,
@@ -829,6 +829,43 @@ async function buildIncrementalPackage(
   return { packages: 1, changes: changes.length }
 }
 
+const REJECTED_PACKAGE_FOLDER = '已拒收'
+
+/**
+ * 把一个明确不可用的外来包挪进「已拒收」子目录。
+ *
+ * 不挪的话，同步扫的是整个摆渡目录，坏包每次都会被重新读到、重新报同一个错。
+ * 2026-08 就踩过：两端都升到 2.5.13 之后，目录里三个升级前生成的 2.5.12 旧包
+ * 每次同步都弹"应用版本不一致（对端 2.5.12）"——报的是包里写死的版本，
+ * 跟两端当前装的版本无关，人会以为是没升级成功。
+ *
+ * 只挪走判定为坏的包；loopback / wrong-target 那种"不归我处理"的包由调用方提前跳过，
+ * 对端还要读，绝不能动。挪不动（占用、只读盘）不算失败，照常返回提示。
+ */
+async function quarantineNote(folder: string, fileName: string): Promise<string> {
+  const target = join(folder, REJECTED_PACKAGE_FOLDER)
+  try {
+    await mkdir(target, { recursive: true })
+    await rename(join(folder, fileName), await availableQuarantinePath(target, fileName))
+    return `，已移入「${REJECTED_PACKAGE_FOLDER}」`
+  } catch {
+    return ''
+  }
+}
+
+async function availableQuarantinePath(target: string, fileName: string): Promise<string> {
+  const first = join(target, fileName)
+  if (!existsSync(first)) return first
+  const dot = fileName.lastIndexOf('.')
+  const stem = dot > 0 ? fileName.slice(0, dot) : fileName
+  const extension = dot > 0 ? fileName.slice(dot) : ''
+  for (let index = 1; index < 1000; index += 1) {
+    const candidate = join(target, `${stem}(${index})${extension}`)
+    if (!existsSync(candidate)) return candidate
+  }
+  return join(target, `${stem}(${Date.now()})${extension}`)
+}
+
 async function cleanupAcknowledgedOwnPackages(
   database: DatabaseConnection,
   folder: string
@@ -1109,14 +1146,19 @@ export async function performUnifiedSync(
       if (await isSyncInitialPackage(fileBytes)) continue
       const read = await readSyncPackage(fileBytes, key, identity)
       if (!read.ok) {
+        // loopback / wrong-target 是"这个包不归我处理"，对端还要用，必须原样留着。
         if (read.decision.reason === 'loopback' || read.decision.reason === 'wrong-target') continue
         result.failedPackages++
-        result.warnings.push(`${fileName}：${read.decision.message || '同步包校验失败'}`)
+        result.warnings.push(
+          `${fileName}：${read.decision.message || '同步包校验失败'}${await quarantineNote(folder, fileName)}`
+        )
         continue
       }
       if (read.manifest.fromNodeId !== peer.node_id) {
         result.failedPackages++
-        result.warnings.push(`${fileName}：发送节点不是已配对的对端，已拒收`)
+        result.warnings.push(
+          `${fileName}：发送节点不是已配对的对端，已拒收${await quarantineNote(folder, fileName)}`
+        )
         continue
       }
       const payload = read.payload as unknown as UnifiedSyncPayload

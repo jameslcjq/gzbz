@@ -438,6 +438,13 @@ try {
     } catch {
       $pageSetup.PaperSize = 9
     }
+    # 下边距 165mm：A4 高 297mm，分页点算的是"纸高 - 上边距 - 下边距"，
+    # 把下边距撑大就能让每页内容压在纸的上段（业务要求，与其它报表版式统一）。
+    # PageSetup 的单位是磅，用 Excel 自带的换算，别自己乘 2.8346。
+    # 上边距不动，沿用工作簿自带的设置。
+    try { $pageSetup.BottomMargin = $xl.Application.CentimetersToPoints(16.5) } catch {}
+    # 表头四行逐页重复，否则第二页起只有数字没有列名。
+    try { $pageSetup.PrintTitleRows = '$1:$4' } catch {}
 
     $ws.PrintOut()
     $printed += 1
@@ -528,6 +535,13 @@ try {
     } catch {
       $pageSetup.PaperSize = 9
     }
+    # 下边距 165mm：A4 高 297mm，分页点算的是"纸高 - 上边距 - 下边距"，
+    # 把下边距撑大就能让每页内容压在纸的上段（业务要求，与其它报表版式统一）。
+    # PageSetup 的单位是磅，用 Excel 自带的换算，别自己乘 2.8346。
+    # 上边距不动，沿用工作簿自带的设置。
+    try { $pageSetup.BottomMargin = $xl.Application.CentimetersToPoints(16.5) } catch {}
+    # 表头四行逐页重复，否则第二页起只有数字没有列名。
+    try { $pageSetup.PrintTitleRows = '$1:$4' } catch {}
 
     $ws.Activate()
     try { $xl.ActiveWindow.View = 2 } catch {}

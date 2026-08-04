@@ -1426,9 +1426,34 @@ const currentPrinterLabel = computed(() =>
   isVoucherPrintSheet(activeSheet.value?.name) ? '票据打印机' : '报表打印机'
 )
 
+/**
+ * 报销凭证套打字体候选。
+ *
+ * 选型的硬约束是笔画绝对宽度要大于打印机最小成像点（针打约 0.2mm），
+ * 低于这个宽度的笔画整笔打不出来——就是"断笔画"，数字比汉字更早出现，
+ * 因为数字的横画更短更细。所以宋体/仿宋这类横细竖粗的一律不列入，
+ * 候选只收笔画等粗的黑体系；字重太轻（如雅黑 Light）同样会断，故按字重从轻到重排。
+ */
+const voucherFontOptions = [
+  { label: '微软雅黑 Light（最细）', value: "'Microsoft YaHei Light', 'Microsoft YaHei', SimHei, sans-serif" },
+  { label: '等线 Light', value: "'DengXian Light', 'DengXian', 'Microsoft YaHei', sans-serif" },
+  { label: '等线', value: "'DengXian', 'Microsoft YaHei', SimHei, sans-serif" },
+  { label: '微软雅黑', value: "'Microsoft YaHei', 'Microsoft YaHei UI', SimHei, sans-serif" },
+  { label: '思源黑体 / 更纱黑体', value: "'Source Han Sans SC', 'Noto Sans CJK SC', 'Sarasa Gothic SC', 'Microsoft YaHei', sans-serif" },
+  { label: '黑体 SimHei（最重）', value: "SimHei, 'Microsoft YaHei', sans-serif" }
+]
+
+// 默认值＝实机试出来的组合：等线 + 1.1 倍。控件保留，换打印机时可现场重调。
+// 这两个默认值必须和 CSS 里 --voucher-print-font / --voucher-font-scale 的默认值一致。
+const voucherFont = ref(voucherFontOptions[2].value)
+const voucherFontScale = ref(1.1)
+
 const voucherPageStyle = computed(() => ({
   '--voucher-offset-x': `${Number(printSettings.value.voucherOffsetX || 0)}mm`,
-  '--voucher-offset-y': `${Number(printSettings.value.voucherOffsetY || 0)}mm`
+  '--voucher-offset-y': `${Number(printSettings.value.voucherOffsetY || 0)}mm`,
+  '--voucher-print-font': voucherFont.value,
+  // 基准 12pt；调号是整体倍率，套打坐标不动，只有字大小跟着变。
+  '--voucher-font-scale': String(voucherFontScale.value)
 }))
 
 const reportPageStyle = computed(() => ({
@@ -2119,6 +2144,29 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                 :precision="1"
                 controls-position="right"
                 @change="savePrintSettings"
+              />
+            </label>
+            <label>
+              <span>套打字体</span>
+              <el-select v-model="voucherFont" size="small">
+                <el-option
+                  v-for="option in voucherFontOptions"
+                  :key="option.label"
+                  :label="option.label"
+                  :value="option.value"
+                />
+              </el-select>
+            </label>
+            <label>
+              <span>字号倍率</span>
+              <el-input-number
+                v-model="voucherFontScale"
+                size="small"
+                :min="0.8"
+                :max="1.5"
+                :step="0.05"
+                :precision="2"
+                controls-position="right"
               />
             </label>
           </div>
@@ -3234,6 +3282,23 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   background: #fff;
 }
 
+/*
+ * 报销凭证打印字体，全表只有这一处定义（另外四处都写成 var）。
+ *
+ * 报销凭证打在预印单上，一般走针式打印机，最小成像点约 0.2mm。
+ * 选字体的硬约束是"笔画等粗"：宋体那种横细竖粗的，细横低于最小点径会整笔打不出来，
+ * 也就是之前遇到的缺笔画；等粗字体不会丢笔画，代价是看着偏重。
+ * 现用微软雅黑（等粗、常规字重，没有任何 font-weight 声明，粗是字体本身的分量）。
+ * 备选：'Microsoft YaHei Light'（字形不变、细一档，预印单坐标不用重调）、
+ *      'DengXian'（等线，Win10 起自带，更清秀且略窄）。
+ * 调试时 npm run dev 起开发版，改这一行存盘即时生效。
+ */
+.voucher-stack,
+.voucher-page {
+  --voucher-print-font: 'DengXian', 'Microsoft YaHei', SimHei, sans-serif;
+  --voucher-font-scale: 1.1;
+}
+
 .voucher-page {
   position: relative;
   width: 230mm;
@@ -3242,8 +3307,8 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   overflow: visible;
   background: #fff;
   color: #000;
-  font-family: 'Microsoft YaHei', 'Microsoft YaHei UI', SimHei, sans-serif;
-  font-size: 15pt;
+  font-family: var(--voucher-print-font);
+  font-size: calc(15pt * var(--voucher-font-scale, 1));
   page-break-after: always;
   --voucher-offset-x: 0mm;
   --voucher-offset-y: 0mm;
@@ -3253,8 +3318,8 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   position: absolute;
   display: block;
   color: #000;
-  font-family: 'Microsoft YaHei', 'Microsoft YaHei UI', SimHei, sans-serif;
-  font-size: 12pt;
+  font-family: var(--voucher-print-font);
+  font-size: calc(12pt * var(--voucher-font-scale, 1));
   line-height: 1.1;
   white-space: nowrap;
   overflow: visible;
@@ -3262,7 +3327,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 }
 
 .voucher-label {
-  font-size: 12pt;
+  font-size: calc(12pt * var(--voucher-font-scale, 1));
 }
 
 .pay-method-label {
@@ -3289,21 +3354,21 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   left: 164.84mm;
   top: 10.32mm;
   width: 22.49mm;
-  font-size: 12pt;
+  font-size: calc(12pt * var(--voucher-font-scale, 1));
 }
 
 .pay-amount-top {
   left: 189.44mm;
   top: 9.79mm;
   width: 22.49mm;
-  font-size: 12pt;
+  font-size: calc(12pt * var(--voucher-font-scale, 1));
 }
 
 .transfer-top {
   left: 189.44mm;
   top: 16.67mm;
   width: 22.49mm;
-  font-size: 12pt;
+  font-size: calc(12pt * var(--voucher-font-scale, 1));
 }
 
 .unit-name {
@@ -3370,8 +3435,8 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   top: 70.35mm;
   width: 88mm;
   height: 59.53mm;
-  font-family: 'Microsoft YaHei', 'Microsoft YaHei UI', SimHei, sans-serif;
-  font-size: 10.5pt;
+  font-family: var(--voucher-print-font);
+  font-size: calc(10.5pt * var(--voucher-font-scale, 1));
   line-height: 1.08;
   white-space: pre-line;
   overflow: visible;
@@ -3381,20 +3446,20 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   left: 215.34mm;
   top: 51.35mm;
   width: 45mm;
-  font-size: 10.5pt;
-  font-family: 'Microsoft YaHei', 'Microsoft YaHei UI', SimHei, sans-serif;
+  font-size: calc(10.5pt * var(--voucher-font-scale, 1));
+  font-family: var(--voucher-print-font);
   line-height: 1;
   z-index: 2;
 }
 
 .salary-voucher .amount-upper {
   width: 62mm;
-  font-size: 12pt;
+  font-size: calc(12pt * var(--voucher-font-scale, 1));
   line-height: 1;
 }
 
 .salary-voucher .amount-number {
-  font-size: 12pt;
+  font-size: calc(12pt * var(--voucher-font-scale, 1));
 }
 
 .salary-voucher .voucher-usage-print {
@@ -3488,12 +3553,33 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
     page-break-after: auto;
   }
 
+  /*
+   * 打印内容宽度统一到 182mm。
+   *
+   * @page 的 margin 是 0，但打印机有物理不可打印区（激光机每边约 4~5mm）。
+   * 原先自动生成 206mm、工退遗汇总/退休房补 200mm，居中后每边只剩 2~5mm，
+   * 正好落进打不出来的边里，左右被裁；只有五险一金的 182mm（每边 14mm）能完整打出。
+   *
+   * 这里不改各表的设计宽度（改了会重新折行、版面全变），而是打印时等比缩放到
+   * 182mm 的实际宽度：版面一模一样，只是整体小一号。
+   * 缩放比 = 182 / 设计宽度，设计宽度变了这里要跟着改。
+   * translateX 写在 scale 左边，位移量不被缩放，微调偏移仍是真实毫米。
+   */
   .print-area {
     border: 0;
     overflow: visible;
     box-sizing: border-box;
-    transform: translateX(var(--report-offset-x, 0mm));
+    transform: translateX(var(--report-offset-x, 0mm)) scale(var(--report-print-scale, 1));
     transform-origin: top center;
+  }
+
+  .print-page.sheet-auto .print-area {
+    --report-print-scale: 0.883; /* 182 / 206 */
+  }
+
+  .print-page.sheet-summary .print-area,
+  .print-page.sheet-retired-housing .print-area {
+    --report-print-scale: 0.91; /* 182 / 200 */
   }
 
   .report-table th,
