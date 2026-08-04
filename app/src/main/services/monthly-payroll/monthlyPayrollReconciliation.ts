@@ -114,6 +114,9 @@ export async function reconcileMonthlyPayrollReport(
   const voucherPrint = reconcileVoucherPrintConsistency(input.sheets)
   pushCheck(voucherPrint.check, voucherPrint.issues)
 
+  const summaryFooter = reconcilePayrollSummaryFooter(input.sheets)
+  pushCheck(summaryFooter.check, summaryFooter.issues)
+
   const errorCount = issues.filter((issue) => issue.severity === 'error').length
   const warningCount = issues.filter((issue) => issue.severity === 'warning').length
   const status = errorCount > 0 ? 'failed' : warningCount > 0 ? 'warning' : 'passed'
@@ -386,6 +389,66 @@ function reconcileVoucherPrintConsistency(
       name: checkName,
       checkedCount: rows.length,
       summary: `已核对 ${rows.length} 行报销凭证的金额勾稽与用途明细合计`
+    },
+    issues
+  }
+}
+
+/**
+ * 工退遗汇总的页脚「本月应发／代扣未发／实发」，必须与报销凭证 C1「工资遗补房补」那一行
+ * 的报销金额／未报销金额／实际付款金额逐个对上——两处描述的是同一笔工资报账。
+ * 2026-07 之前工资表模式下页脚漏了退休房补，就是从这条漏出去的。
+ */
+function reconcilePayrollSummaryFooter(
+  sheets: MonthlyPayrollReportSheet[]
+): { check: CheckResult; issues: MonthlyPayrollReconciliationIssue[] } {
+  const checkName = '工退遗汇总页脚核对'
+  const checkKey = 'payroll-summary-footer'
+  const issues: MonthlyPayrollReconciliationIssue[] = []
+  const footer = (findSheet(sheets, '工退遗汇总')?.rows ?? [])
+    .map((row) => text(row[0]))
+    .find((value) => value.includes('本月应发'))
+  const voucherRow = findVoucherPrintRow(sheets, 'C1')
+  if (!footer || !voucherRow) {
+    return {
+      check: {
+        key: checkKey,
+        name: checkName,
+        checkedCount: 0,
+        summary: '未生成工退遗汇总或工资报销凭证行，跳过页脚核对'
+      },
+      issues
+    }
+  }
+  const footerAmount = (label: string): number | undefined => {
+    // 用 [0-9.] 而不是 \d：这里是模板字符串拼正则，反斜杠转义一旦写错会静默匹配不到。
+    const matched = footer.match(new RegExp(`${label}：(-?[0-9.]+)`))
+    return matched ? Number(matched[1]) : undefined
+  }
+  const pairs: Array<[string, number | undefined, number]> = [
+    ['本月应发', footerAmount('本月应发'), roundMoney(num(voucherRow[2]))],
+    ['代扣未发', footerAmount('代扣未发'), roundMoney(num(voucherRow[3]))],
+    ['实发', footerAmount('实发'), roundMoney(num(voucherRow[4]))]
+  ]
+  let checkedCount = 0
+  for (const [fieldName, footerValue, voucherValue] of pairs) {
+    if (footerValue === undefined) continue
+    checkedCount += 1
+    pushDifferenceIssue(issues, {
+      checkKey,
+      checkName,
+      category: '工退遗汇总',
+      fieldName: `${fieldName}（页脚与报销凭证C1）`,
+      sourceValue: voucherValue,
+      reportValue: roundMoney(footerValue)
+    })
+  }
+  return {
+    check: {
+      key: checkKey,
+      name: checkName,
+      checkedCount,
+      summary: '已核对工退遗汇总页脚与工资报销凭证 C1 的应发、代扣、实发'
     },
     issues
   }

@@ -966,8 +966,14 @@ function buildReportSheets(
   const summaryHousing = useIntegrated ? integratedActive!.住房补贴 : num(active['住房补贴'])
   const summaryPerformance = useIntegrated ? integratedActive!.基础性绩效 : num(active['基础性绩效'])
   const summaryTraffic = useIntegrated ? integratedActive!.交通补贴 : num(active['交通补贴'])
-  const summaryActiveBackpay = useIntegrated ? integratedActive!.补发工资 : 0
-  const summarySurvivorCount = useIntegrated ? integratedOther!.count : salary.survivorPeople.length
+  const summaryActiveBackpay = useIntegrated
+    ? integratedActive!.补发工资
+    : roundMoney(num(active['基本补发']) + num(active['绩效补发']))
+  // 遗补人数看工资表遗补页的"人数"列（一个遗属代表可能对应多人），不是明细行数；
+  // 工资表自己的"汇总"页也是取这一列。取不到时才退回行数。
+  const summarySurvivorCount = useIntegrated
+    ? integratedOther!.count
+    : num(salary.survivor['人数']) || salary.survivorPeople.length
   const summarySurvivorTotal = useIntegrated ? integratedOther!.应发工资小计 : survivorTotal
   const summaryRetiredHousingTotal = useIntegrated ? integratedRetired!.应发工资小计 : retiredHousing
   const summaryActivePayable = useIntegrated
@@ -984,9 +990,13 @@ function buildReportSheets(
   const salaryBudgetTotal = roundMoney(
     summaryBasic + summaryTeachingAge + summaryRural + summaryRemote + summaryHousing + summaryPerformance
   )
+  // 工退遗汇总页脚的「本月应发/实发」口径：在职 + 遗补 + 退休房补，与表内"财政补助支出"那一行
+  // 逐格相加、与报销凭证 C1「工资遗补房补」都一致。工资表模式原来漏了退休房补，两种数据源含义不同。
   const salaryBudgetGrandTotal = useIntegrated
     ? roundMoney(summaryActivePayable + summarySurvivorTotal + summaryRetiredHousingTotal)
-    : roundMoney(salaryBudgetTotal + summaryTraffic + summarySurvivorTotal)
+    : roundMoney(
+        salaryBudgetTotal + summaryTraffic + summarySurvivorTotal + summaryRetiredHousingTotal
+      )
   const salaryBudgetActual = roundMoney(salaryBudgetGrandTotal - withholdingTotal)
   const insuranceVoucherTotal = roundMoney(socialTotal + activeTax + num(active['住房公积金']) * 2)
   const payrollMonth = `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`
