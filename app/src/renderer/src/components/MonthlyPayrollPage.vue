@@ -1053,9 +1053,12 @@ async function runGenerate(writeBack?: MonthlyPayrollWriteBackPreview): Promise<
   }
 }
 
+// 「工退遗汇总」是 2.5.17 及以前的老表名，旧记录的报表快照里存的是它。
+// 两个都列上，下面会按当前报表实际有哪张来过滤，只会命中其中一个。
 const PRINT_ALL_SHEETS = [
   '自动生成',
   '五险一金',
+  '工资发放汇总',
   '工退遗汇总',
   '报销凭证',
   '退休房补'
@@ -3518,6 +3521,14 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
     justify-content: center;
     align-items: flex-start;
     page-break-after: always;
+  }
+
+  /*
+   * 最后一页不再强制分页，否则每次报表打印都会在末尾多吐一张全白的纸。
+   * 报销凭证那条路一直有这条（.voucher-page:last-child），报表这条路漏了。
+   */
+  .print-page:last-child {
+    page-break-after: auto;
   }
 
   .print-page.a4-debug {

@@ -12,6 +12,7 @@ import type {
   UnitSettings,
   WorkflowMessageTooltip
 } from '../../../shared/types'
+import { PAYROLL_SUMMARY_SHEET_NAME } from '../../../shared/reportSheetNames'
 import { readUnitSettings } from '../unitSettings'
 import { readMonthlyPayrollPrintSettings } from '../printSettings'
 import { appendMainLog } from '../mainLog'
@@ -999,7 +1000,7 @@ function buildReportSheets(
   const salaryBudgetTotal = roundMoney(
     summaryBasic + summaryTeachingAge + summaryRural + summaryRemote + summaryHousing + summaryPerformance
   )
-  // 工退遗汇总页脚的「本月应发/实发」口径：在职 + 遗补 + 退休房补，与表内"财政补助支出"那一行
+  // 工资发放汇总页脚的「本月应发/实发」口径：在职 + 遗补 + 退休房补，与表内"财政补助支出"那一行
   // 逐格相加、与报销凭证 C1「工资遗补房补」都一致。工资表模式原来漏了退休房补，两种数据源含义不同。
   const salaryBudgetGrandTotal = useIntegrated
     ? roundMoney(summaryActivePayable + summarySurvivorTotal + summaryRetiredHousingTotal)
@@ -1176,7 +1177,7 @@ function buildReportSheets(
       ]
     },
     {
-      name: '工退遗汇总',
+      name: PAYROLL_SUMMARY_SHEET_NAME,
       columns: gridColumns(summaryColumnCount),
       showColumnHeader: false,
       columnWidths: summaryColumnWidths,

@@ -1,7 +1,8 @@
+import { isPayrollSummarySheetName } from '@shared/reportSheetNames'
 export function reportSheetClass(name: string): string {
   if (name === '自动生成') return 'sheet-auto'
   if (name === '五险一金') return 'sheet-insurance'
-  if (name === '工退遗汇总') return 'sheet-summary'
+  if (isPayrollSummarySheetName(name)) return 'sheet-summary'
   if (name === '报销凭证') return 'sheet-voucher'
   if (isRetiredHousingSheetName(name)) return 'sheet-retired-housing sheet-integrated-retired'
   if (name === '补发工资') return 'sheet-wide sheet-backpay'
@@ -139,7 +140,7 @@ export function isCustomStyledSheet(name: string): boolean {
   return (
     name === '自动生成' ||
     name === '五险一金' ||
-    name === '工退遗汇总' ||
+    isPayrollSummarySheetName(name) ||
     isRetiredHousingSheetName(name)
   )
 }
