@@ -17,12 +17,6 @@ import {
   buildSalaryExportFeedbackScript
 } from '../integration/salaryExportScript'
 import {
-  buildFundingReportExportScript,
-  buildFundingReportYearSwitchScript,
-  type FundingReportExportResult,
-  type FundingReportYearSwitchResult
-} from '../integration/fundingReportExportScript'
-import {
   buildOpenSalaryPlanInputScript,
   buildSalaryPlanInputScript
 } from '../integration/salaryPlanInputScript'
@@ -48,12 +42,9 @@ import {
   pendingPushAutomation,
   pendingPushQueue,
   pushInProgress,
-  runnerActiveQuotaSummary,
-  setSalaryExportBack,
   type DirectPayPushStep,
   type PushQueueAutomation,
-  type PushStep,
-  type SalaryExportBackResult
+  type PushStep
 } from '../integration/insurancePushQueue'
 import { appendPushLogLine, openPushLogFolder } from '../integration/pushLogger'
 import { internalToolsEnabled } from '../internalToolsMode'
@@ -75,8 +66,6 @@ import type {
   SalaryQuotaMatchLocalSummary,
   UnitSettings
 } from '@shared/types'
-import type { FundingSourceClassifyResult } from '@shared/fundingReport'
-import { isRunnerFlavor } from '@shared/appFlavor'
 import {
   EXTERNAL_SITE_DEFS,
   defaultExternalSiteUrls,
@@ -100,28 +89,15 @@ import {
 } from '../integration/portalSession'
 
 const portalUrl = `http://${PORTAL_HOST}/portal/login`
-const fundingEducationPortalUrl = 'https://jyjjxx.moe.edu.cn/index/login_toIndex'
-const fundingEducationPartition = 'persist:funding-education-report'
-const fundingEducationTabPurpose = 'funding-education' as const
 const showInternalTools = internalToolsEnabled
 
-// 内网执行端的导入/选任务/推送/月结逻辑已迁至独立的 RunnerCockpit.vue（执行台页）。
-// 本页在 runner 下只作门户 webview 宿主 + 推送队列消费方 + 导出回传信号实现。
 const directPaymentSyncing = ref(false)
 // 半成品·暂时搁置（2026-06）·勿删 —— 直接支付导出（余额表/入账通知书）。
 // 入口隐藏，脚本 syncDirectPaymentExportsScript 与服务保留备用。
-// 详见 docs/runner-executor-redesign-2026-06.md §1.3 / §5.4
 const directPaymentExportEnabled = false
 
 onMounted(() => {
-  // 内网执行端：注册"导出工资表并回传"实现，供 RunnerCockpit 通过信号触发（导出需在本页 webview 内执行）。
-  if (isRunnerFlavor) setSalaryExportBack(exportSalaryBack)
-  // 外部站点导航按钮在完整客户端可见（runner 内网端打不开互联网站点，隐藏）。
-  if (!isRunnerFlavor) void loadExternalSiteUrls()
-})
-
-onBeforeUnmount(() => {
-  if (isRunnerFlavor) setSalaryExportBack(null)
+  void loadExternalSiteUrls()
 })
 
 type SalaryExportFile = {
@@ -146,30 +122,6 @@ type SalaryExportScriptResult =
 type SalaryPlanInputOpenResult = {
   ok: boolean
   message?: string
-}
-
-type FundingPortalSessionProbeResult = {
-  ok: boolean
-  href?: string
-  title?: string
-  reason?: string
-  source?: string
-  session?: {
-    userId?: string
-    acctSetName?: string
-  }
-  newSession?: {
-    ok: boolean
-    status?: number
-    statusCode?: string
-    error?: string
-  }
-  oldSession?: {
-    ok: boolean
-    status?: number
-    statusCode?: string
-    error?: string
-  }
 }
 
 type PortalWebview = HTMLElement & {
@@ -201,7 +153,6 @@ type Tab = {
   fixedKey?: boolean
   /** 非持久化分区：关闭标签后，下一次新开不会复用此登录态。 */
   temporaryBudgetKey?: boolean
-  purpose?: typeof fundingEducationTabPurpose
   keepTitle?: boolean
 }
 
@@ -292,7 +243,6 @@ function buildPortalKeyTabs(activeSuffix: PortalKeySuffix = businessKeySuffix): 
 const tabs = ref<Tab[]>(buildPortalKeyTabs())
 const activeTabId = ref<string>(tabs.value[0].id)
 const salaryExporting = ref(false)
-const reportExporting = ref(false)
 // 预算 xls 改成被动模式：不再有 toolbar 按钮、不模拟点击、不自动跳转。
 // 用户在内网手动点系统的导出按钮 → main 进程 will-download 按文件名 "人员信息"
 // 判定为预算文件 → 落入 预算导出/ 子目录 → 立即调 budgetExcelImport 入库。
@@ -310,7 +260,6 @@ function isBusinessPartition(partition?: string): boolean {
 
 function isBusinessAutomationTab(tab: Tab | undefined, liveUrl?: string): boolean {
   if (!tab) return false
-  if (tab.purpose === fundingEducationTabPurpose) return false
   if (!isBusinessPartition(tab.partition)) return false
   if (tab.fixedKey && tab.keySuffix === businessKeySuffix) return true
   if (tab.temporaryBudgetKey) return false
@@ -422,7 +371,6 @@ function openNewTab(
     title?: string
     fixedKey?: boolean
     temporaryBudgetKey?: boolean
-    purpose?: Tab['purpose']
     keepTitle?: boolean
   } = {}
 ): string {
@@ -435,49 +383,10 @@ function openNewTab(
     partition: options.partition || activeTab.value?.partition || portalPartition('0101'),
     fixedKey: options.fixedKey,
     temporaryBudgetKey: options.temporaryBudgetKey,
-    purpose: options.purpose,
     keepTitle: options.keepTitle
   })
   if (makeActive) activeTabId.value = id
   return id
-}
-
-function findFundingEducationTabId(): string | null {
-  return tabs.value.find((tab) => tab.purpose === fundingEducationTabPurpose)?.id || null
-}
-
-// 教育经费站点走「用户手动导出 + 主进程拦截入库」：用户在基表页面点站点自带的「导出Excel」，
-// will-download 按域名/接口特征拦下、校验内容后静默存入经费年报源目录（见 main.ts）。
-// 不再注入自动下载按钮——仿造导出请求要从页面抓单位/地区代码，抓错字段会导出乱码空模板，不稳定。
-function showFundingEducationGuide(): void {
-  ElMessage({
-    type: 'info',
-    duration: 12000,
-    showClose: true,
-    message: '登录后进入「基表录入与查询」，切换到上一年度，点击「导出Excel」按钮'
-  })
-}
-
-function openFundingEducationTab(): void {
-  showFundingEducationGuide()
-  const existing = findFundingEducationTabId()
-  if (existing) {
-    activateTab(existing)
-    const tab = findTabById(existing)
-    const wv = webviewMap.get(existing)
-    if (tab && !/jyjjxx\.moe\.edu\.cn/i.test(tab.url)) {
-      tab.url = fundingEducationPortalUrl
-      void wv?.loadURL(fundingEducationPortalUrl).catch(() => {})
-    }
-    return
-  }
-
-  openNewTab(fundingEducationPortalUrl, true, {
-    partition: fundingEducationPartition,
-    title: '经费年报',
-    purpose: fundingEducationTabPurpose,
-    keepTitle: true
-  })
 }
 
 // 外部政务站点（人社/公积金）：各自独立 persist 分区，重复点击复用已有页签。
@@ -908,236 +817,6 @@ function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> 
   })
 }
 
-function escapeDiagnosticHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
-function buildFundingReportDiagnostic(
-  result: Pick<FundingReportExportResult, 'error' | 'logs'> | null | undefined,
-  wv?: PortalWebview
-): string {
-  let webContentsId = ''
-  const webviewState = wv ? describeWebviewState(wv) : null
-  try {
-    webContentsId = wv ? String(wv.getWebContentsId()) : ''
-  } catch {
-    webContentsId = '(读取失败)'
-  }
-  const tab = activeTab.value
-  const lines = [
-    '导出报表诊断日志',
-    '',
-    '宿主页面：',
-    `- 当前页签：${tab?.title || '(无)'}`,
-    `- 页签 URL：${tab?.url || '(无)'}`,
-    `- 页签分区：${tab?.partition || '(无)'}`,
-    `- WebView URL：${webviewState?.url || '(无)'}`,
-    `- WebView 标题：${webviewState?.title || '(无)'}`,
-    `- webContentsId：${webContentsId || '(无)'}`,
-    '',
-    `错误：${result?.error || '未知错误'}`,
-    '',
-    '脚本日志：'
-  ]
-  const logs = result?.logs ?? []
-  if (!logs.length) {
-    lines.push('(没有收到脚本日志，可能脚本未开始执行或 webview 上下文已销毁)')
-  } else {
-    logs.forEach((entry, index) => {
-      lines.push(`${String(index + 1).padStart(2, '0')}. [${entry.type || 'log'}] ${entry.message}`)
-    })
-  }
-  const text = lines.join('\n')
-  return text.length > 20000 ? text.slice(0, 20000) + '\n\n...(日志过长，已截断)' : text
-}
-
-async function showFundingReportFailureDiagnostic(
-  result: Pick<FundingReportExportResult, 'error' | 'logs'> | null | undefined,
-  wv?: PortalWebview
-): Promise<void> {
-  const diagnostic = buildFundingReportDiagnostic(result, wv)
-  console.warn('[funding-report-export] diagnostic\n' + diagnostic)
-  await ElMessageBox.alert(
-    `<pre style="white-space:pre-wrap;max-height:62vh;overflow:auto;margin:0;font-size:12px;line-height:1.45;font-family:Consolas, 'Microsoft YaHei', monospace;">${escapeDiagnosticHtml(diagnostic)}</pre>`,
-    '导出报表诊断日志',
-    {
-      dangerouslyUseHTMLString: true,
-      confirmButtonText: '关闭'
-    }
-  ).catch(() => {})
-}
-
-async function ensureFundingReportPortalYear(
-  wv: PortalWebview,
-  targetYear: number
-): Promise<FundingReportYearSwitchResult> {
-  let last: FundingReportYearSwitchResult | null = null
-  let logs: NonNullable<FundingReportYearSwitchResult['logs']> = []
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    try {
-      const result = (await withTimeout(
-        wv.executeJavaScript(buildFundingReportYearSwitchScript({ year: targetYear })),
-        20000,
-        `切换门户年度到 ${targetYear} 年超时`
-      )) as FundingReportYearSwitchResult
-      logs = [
-        ...logs,
-        { message: `年度切换检查第 ${attempt} 次`, type: 'log' },
-        ...(result.logs ?? [])
-      ]
-      last = {
-        ...result,
-        logs
-      }
-      if (result.ok) return last
-      if (result.reloadRequired || result.switched) {
-        await sleep(2500)
-        await waitForWebviewReady(wv, 45000)
-        await sleep(1500)
-        continue
-      }
-      return last
-    } catch (error) {
-      logs = [
-        ...logs,
-        {
-          message: `年度切换第 ${attempt} 次执行异常：${error instanceof Error ? error.message : String(error)}`,
-          type: 'warn'
-        }
-      ]
-      last = {
-        ok: false,
-        targetYear,
-        switched: true,
-        reloadRequired: true,
-        error: error instanceof Error ? error.message : String(error),
-        logs
-      }
-      await sleep(2500)
-      await waitForWebviewReady(wv, 45000)
-      await sleep(1500)
-    }
-  }
-  return (
-    last ?? {
-      ok: false,
-      targetYear,
-      error: `未能确认门户年度已切换到 ${targetYear} 年`,
-      logs: []
-    }
-  )
-}
-
-function buildFundingPortalSessionProbeScript(): string {
-  return `;(async function () {
-    var href = String(location.href || '');
-    var title = String(document.title || '');
-    var loginLike = /\\/login|\\/sso|passport|signin/i.test(href) || !!document.querySelector('input[type="password"]');
-    if (/^chrome-error:/i.test(href) || /^about:blank$/i.test(href)) {
-      return { ok: false, reason: 'error-page', href: href, title: title };
-    }
-    if (loginLike) {
-      return { ok: false, reason: 'login-page', href: href, title: title };
-    }
-    async function readSession(base) {
-      try {
-        var resp = await fetch(base + '/userSession/user?time=' + Date.now(), { credentials: 'include' });
-        var text = await resp.text();
-        var json = null;
-        try { json = JSON.parse(text); } catch (e) {}
-        var data = json && String(json.status_code) === '0000' ? json.data : null;
-        return {
-          ok: !!(data && data.userId),
-          status: resp.status,
-          statusCode: json && json.status_code ? String(json.status_code) : '',
-          userId: data && data.userId ? String(data.userId) : '',
-          acctSetName: data && data.acctSetName ? String(data.acctSetName) : ''
-        };
-      } catch (e) {
-        return { ok: false, error: e && e.message ? String(e.message) : String(e) };
-      }
-    }
-    var newSession = await readSession('/new-framework-engin2');
-    if (newSession.ok) return { ok: true, href: href, title: title, source: 'new', session: newSession };
-    var oldSession = await readSession('/framework-engin2');
-    if (oldSession.ok) return { ok: true, href: href, title: title, source: 'old', session: oldSession };
-    return {
-      ok: false,
-      reason: 'no-session',
-      href: href,
-      title: title,
-      newSession: newSession,
-      oldSession: oldSession
-    };
-  })()`
-}
-
-async function showFundingPortalLoginPrompt(
-  title: string,
-  detailLines: string[]
-): Promise<void> {
-  await ElMessageBox.alert(
-    detailLines.filter(Boolean).join('\n'),
-    title,
-    { type: 'warning', confirmButtonText: '知道了' }
-  ).catch(() => {})
-}
-
-async function ensureFundingPortalReadyForExport(wv: PortalWebview): Promise<boolean> {
-  const state = describeWebviewState(wv)
-  if (state.looksLikeError) {
-    await showFundingPortalLoginPrompt('一体化系统未就绪', [
-      '当前一体化页面未正常打开，不能从一体化载入经费年报数据。',
-      '请先确认内网一体化地址可以访问，并在“一体化系统”页签完成登录后再重试。',
-      `当前 WebView：${state.url || '(未知)'}`
-    ])
-    return false
-  }
-  if (state.looksLikeLogin) {
-    await showFundingPortalLoginPrompt('请先登录一体化系统', [
-      '当前页面疑似一体化登录页，尚未读取到业务会话。',
-      '请先登录一体化系统，进入 0101 业务操作页面后再点“从一体化载入”。',
-      `当前 WebView：${state.url || '(未知)'}`
-    ])
-    return false
-  }
-
-  try {
-    const probe = (await withTimeout(
-      wv.executeJavaScript(buildFundingPortalSessionProbeScript()),
-      12000,
-      '读取一体化登录会话超时'
-    )) as FundingPortalSessionProbeResult
-    if (probe?.ok) return true
-
-    const sessionErrors = [
-      probe?.newSession?.error ? `new：${probe.newSession.error}` : '',
-      probe?.oldSession?.error ? `old：${probe.oldSession.error}` : ''
-    ].filter(Boolean)
-    await showFundingPortalLoginPrompt('请先登录一体化系统', [
-      probe?.reason === 'error-page'
-        ? '当前一体化页面停在错误页，不能从一体化载入经费年报数据。'
-        : '未读取到有效的一体化登录会话，不能从一体化载入经费年报数据。',
-      '请先打开“一体化系统”页签，确认内网地址可访问并完成登录后再重试。',
-      `当前页面：${probe?.href || state.url || '(未知)'}`,
-      sessionErrors.length ? `会话探测：${sessionErrors.join('；')}` : ''
-    ])
-    return false
-  } catch (error) {
-    await showFundingPortalLoginPrompt('请先登录一体化系统', [
-      `读取一体化登录会话失败：${error instanceof Error ? error.message : String(error)}`,
-      '请先打开“一体化系统”页签，确认内网地址可访问并完成登录后再重试。',
-      `当前 WebView：${state.url || '(未知)'}`
-    ])
-    return false
-  }
-}
-
 // 轮询一句无害脚本，直到 webview 真正挂载且 dom-ready，注入才不会报
 // "The WebView must be attached to the DOM and the dom-ready event emitted..."。
 // 页面跳转/重定向期间 executeJavaScript 会抛错或卡住，这里逐次重试直到就绪或超时。
@@ -1192,8 +871,6 @@ async function markDirectPaymentPushResult(
         `报账批次 ${step.batchNo} 推送状态回写失败：${res.error || '未知错误'}`
       )
     }
-    // 内网执行端：同时回写收件表状态（外网无该行则静默无影响）。审查 F9。
-    await window.api.reimbursement.markPushInboxResult({ batchNo: step.batchNo, success }).catch(() => undefined)
   } catch (error) {
     logPush(
       currentPushRunId,
@@ -2412,7 +2089,7 @@ async function processPushQueue(): Promise<void> {
     let stoppedMessage = ''
     // 用开工时的快照 queuedSteps 迭代，而不是边推边 shift 实时队列：
     // 推送途中 pendingPushQueue 若被响应式改动（页面切换/enqueue setTimeout/watcher 时序），
-    // 实时 shift 会把最后一步吞掉——曾致内网执行端「全部推送」最后一步「凭证」整步不推、
+    // 实时 shift 会把最后一步吞掉——曾致「全部推送」最后一步「凭证」整步不推、
     // 状态停在待推送。先清空实时队列避免 onMounted/watcher 重复触发，再按快照逐步推。
     pendingPushQueue.value = []
     for (const step of queuedSteps) {
@@ -2798,16 +2475,6 @@ onMounted(() => {
       }
       return
     }
-    if (payload.kind === 'funding-previous-report') {
-      if (payload.ok) {
-        // 带上单位名，下载到别的学校（比如登录了另一所学校的账号）时一眼能看出来。
-        const unit = payload.unitName ? `（${payload.unitName}）` : ''
-        ElMessage.success(`上年经费年报已保存${unit}：${payload.savedPath}`)
-      } else {
-        ElMessage.warning(`上年经费年报下载有问题：${payload.reason || payload.state}（${payload.originalName}）`)
-      }
-      return
-    }
     if (payload.ok) {
       if (payload.isBudget) {
         ElMessage.success(`预算 xls 已存档：${payload.savedPath}；等待确认入库`)
@@ -2897,8 +2564,7 @@ const automationLogPrefixes = [
   '[direct-pay-recorded-menu]',
   '[salary-send-review]',
   '[salary-export]',
-  '[voucher-merge]',
-  '[funding-education-report]'
+  '[voucher-merge]'
 ]
 let webviewLogWindowStart = 0
 let webviewLogWindowCount = 0
@@ -3151,8 +2817,6 @@ async function installPortalAutomationScripts(tabId: string): Promise<void> {
 
 async function installPortalAutomationScriptsNow(tabId: string): Promise<boolean> {
   const tab = findTabById(tabId)
-  // 教育经费页签不注入任何脚本：下载靠用户手动点站点「导出Excel」+ 主进程 will-download 拦截入库。
-  if (tab?.purpose === fundingEducationTabPurpose) return false
   const wv = webviewMap.get(tabId)
   if (!wv) return false
   // 弹窗页签的 tab.url 可能还停在 about:blank，用 webview 实时 URL 判定门户站点。
@@ -3231,20 +2895,13 @@ async function buildPortalAutomationScriptsUncached(): Promise<PortalAutomationS
     traffic002Total: 0,
     message: '尚未读取本地工资汇总'
   }
-  // 内网执行端：明细表不在本机，改用执行台当前选中任务交换包里打包带来的本地工资汇总。
-  // 在"执行台"选好工资任务即写入共享 runnerActiveQuotaSummary；页面导航会自然重注入刷新。
-  const runnerBundledSummary = isRunnerFlavor ? runnerActiveQuotaSummary.value : null
-  if (runnerBundledSummary) {
-    localSummary = runnerBundledSummary
-  } else {
-    try {
-      localSummary = await window.salaryApi.getSalaryQuotaMatchLocalSummary()
-    } catch (error) {
-      console.warn('本地工资汇总读取失败，使用默认脚本配置', error)
-      localSummary = {
-        ...localSummary,
-        message: error instanceof Error ? error.message : String(error)
-      }
+  try {
+    localSummary = await window.salaryApi.getSalaryQuotaMatchLocalSummary()
+  } catch (error) {
+    console.warn('本地工资汇总读取失败，使用默认脚本配置', error)
+    localSummary = {
+      ...localSummary,
+      message: error instanceof Error ? error.message : String(error)
     }
   }
   let planUnit = { name: '', code: '' }
@@ -3415,147 +3072,6 @@ async function initializeSalaryData(
   }
 }
 
-// 经费年报「导出报表」：复用一体化登录态，一键取回 4 张当年源表（3 张财务报表走 reportData 接口 +
-// 科目余额表走账簿 creatNodeFile），落盘到经费年报专用源目录，供经费年报模块自动载入生成。
-async function exportFundingReports(): Promise<FundingSourceClassifyResult | null> {
-  const wv = await preferredBusinessWebview(15000)
-  if (!wv) {
-    ElMessage.warning('一体化业务页面尚未就绪')
-    return null
-  }
-  if (reportExporting.value) return null
-  reportExporting.value = true
-  let portalResult: FundingReportExportResult | null = null
-  try {
-    if (!(await waitForWebviewReady(wv, 10000))) {
-      ElMessage.warning('一体化业务页面还在加载，请稍后重试')
-      return null
-    }
-    if (!(await ensureFundingPortalReadyForExport(wv))) {
-      return null
-    }
-    const targetYear = new Date().getFullYear() - 1
-    const yearSwitch = await ensureFundingReportPortalYear(wv, targetYear)
-    if (!yearSwitch.ok) {
-      const message = yearSwitch.error || `未能自动切换到 ${targetYear} 年`
-      ElMessage.error(`导出报表失败：${message}`)
-      await showFundingReportFailureDiagnostic({ error: message, logs: yearSwitch.logs ?? [] }, wv)
-      return null
-    }
-    const balanceTemplate = await window.salaryApi.getFundingBalanceTemplate()
-    if (!balanceTemplate) {
-      ElMessage.warning('未找到科目余额表请求模板，仅导出 3 张财务报表')
-    }
-    // 多账套时按系统设置的单位自动切到目标校账套
-    let unit: { unitImportCode?: string; unitFullName?: string } | undefined
-    try {
-      const u = await window.salaryApi.getUnitSettings()
-      unit = { unitImportCode: (u.unitImportCode || '').trim(), unitFullName: (u.unitFullName || '').trim() }
-    } catch {
-      unit = undefined
-    }
-    const script = buildFundingReportExportScript({
-      year: targetYear,
-      unit,
-      balanceTemplate: balanceTemplate ?? undefined
-    })
-    const result = (await wv.executeJavaScript(script)) as FundingReportExportResult
-    portalResult = result
-    if (!result || !result.ok) {
-      ElMessage.error(`导出报表失败：${result?.error || '未知错误'}`)
-      await showFundingReportFailureDiagnostic(result, wv)
-      return null
-    }
-    const saved = await window.salaryApi.savePortalFundingExport({
-      reports: result.reports ?? [],
-      balanceBase64: result.balanceBase64 ?? null,
-      year: result.year ?? targetYear,
-      unitName: result.unitName
-    })
-    if (saved.ready) {
-      ElMessage.success(`已导出 ${saved.present.length} 张报表（${saved.unitName || ''}），可到「经费年报」生成`)
-    } else {
-      ElMessage.warning(`已导出 ${saved.present.length} 张，仍缺：${saved.missing.join('、')}（上年经费年报需手动导入）`)
-    }
-    return saved
-  } catch (error) {
-    const message = error instanceof Error ? error.message : '导出报表执行失败'
-    ElMessage.error(message)
-    await showFundingReportFailureDiagnostic(
-      { error: message, logs: portalResult?.logs ?? [] },
-      wv
-    )
-    return null
-  } finally {
-    reportExporting.value = false
-  }
-}
-
-// 内网执行端：导出工资表并打成回传包（不在本地入库；薄库本地入库无意义）。
-// 由 cockpit 通过 setSalaryExportBack 信号触发，导出动作必须在门户 webview 内执行。
-// 详见 docs/runner-executor-redesign-2026-06.md §4.2 / §5.3。
-async function exportSalaryBack(period: { year: number; month: number }): Promise<SalaryExportBackResult> {
-  const wv = await ensureBusinessWebview(15000)
-  if (!wv) return { ok: false, message: '0101 业务操作页面尚未就绪' }
-  if (salaryExporting.value) return { ok: false, message: '正在导出中，请稍候' }
-  salaryExporting.value = true
-  try {
-    let filterUnitName = ''
-    let filterUnitCode = ''
-    try {
-      const unit = await window.salaryApi.getUnitSettings()
-      filterUnitName = (unit.unitFullName || '').trim()
-      filterUnitCode = (unit.unitImportCode || '').trim()
-    } catch (error) {
-      return { ok: false, message: `读取单位设置失败：${error instanceof Error ? error.message : String(error)}` }
-    }
-
-    let result: SalaryExportScriptResult | null = null
-    try {
-      result = (await wv.executeJavaScript(
-        buildSalaryExportScript({ filterUnitName, filterUnitCode })
-      )) as SalaryExportScriptResult
-    } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : '导出脚本执行失败' }
-    }
-    if (!result || !result.ok) {
-      const msg = (result && !result.ok && result.error) || '未知错误'
-      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `✗ 导出失败：${msg}`))
-      return { ok: false, message: `导出失败：${msg}` }
-    }
-    if (!result.files.length) {
-      const note = `本次没有可导出的工资数据。导出按当前月份(${new Date().getMonth() + 1}月)取数，若该月已月结或工资未录入则维护区无数据，请在一体化确认当前月份且该月未月结。`
-      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `⊘ ${note}`))
-      return { ok: false, message: note }
-    }
-
-    const files = result.files.map((file) => ({
-      filename: file.filename,
-      base64: file.base64,
-      agency: file.agency,
-      saltype: file.saltype,
-      salbatch: file.salbatch
-    }))
-    try {
-      const built = await window.salaryApi.buildSalaryExportBackPackage({
-        year: period.year,
-        month: period.month,
-        files
-      })
-      const mediaText = built.copiedToMedia ? '，已复制到摆渡盘' : '，已存到本机交换 outbox（摆渡盘未连接）'
-      const summary = `✅ 已打包 ${built.fileCount} 个工资表为回传包${mediaText}`
-      await wv.executeJavaScript(buildSalaryExportFeedbackScript(true, summary))
-      return { ok: true, message: summary }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `✗ 打包回传失败：${msg}`))
-      return { ok: false, message: `打包回传失败：${msg}` }
-    }
-  } finally {
-    salaryExporting.value = false
-  }
-}
-
 async function resolveBudgetProjectCodesFromPortal(
   unitOverride?: BudgetProjectCodeTargetUnit
 ): Promise<BudgetProjectCodeResult> {
@@ -3583,8 +3099,6 @@ async function resolveBudgetProjectCodesFromPortal(
 
 defineExpose({
   resolveBudgetProjectCodesFromPortal,
-  openFundingEducationTab,
-  exportFundingReports,
   initializeSalaryData
 })
 
@@ -3607,16 +3121,13 @@ void nextTick(() => {
           >初始化工资数据</el-button
         >
         <!-- 外部政务站点导航：各站独立 persist 分区登录；导出的 Excel 由主进程拦截落「下载待识别」。 -->
-        <template v-if="!isRunnerFlavor">
-          <el-button
-            v-for="site in externalSiteDefs"
-            :key="site.key"
-            :icon="Link"
-            @click="openExternalSiteTab(site)"
-            >{{ site.shortName }}</el-button
-          >
-        </template>
-        <!-- 半成品·暂时搁置（2026-06）·勿删，详见 docs/runner-executor-redesign-2026-06.md §5.4 -->
+        <el-button
+          v-for="site in externalSiteDefs"
+          :key="site.key"
+          :icon="Link"
+          @click="openExternalSiteTab(site)"
+          >{{ site.shortName }}</el-button
+        >
         <el-button
           v-if="directPaymentExportEnabled"
           :icon="Download"
@@ -3628,12 +3139,6 @@ void nextTick(() => {
         <el-button v-if="showInternalTools" @click="revealPushLogFolder">推送日志</el-button>
       </div>
     </header>
-
-    <!--
-      内网执行端工具条已由独立的 RunnerCockpit.vue 取代（接收→选任务→执行→导出→回传）。
-      月结移到外网完整客户端、导出改为回传。详见 docs/runner-executor-redesign-2026-06.md §6。
-      本页在 runner 下仅作为门户 webview 宿主 + 推送队列消费方；导出回传由 setSalaryExportBack 信号驱动。
-    -->
 
     <div class="portal-tabbar">
       <div
@@ -3770,33 +3275,6 @@ void nextTick(() => {
 .portal-actions {
   display: flex;
   gap: 8px;
-}
-
-.portal-runner-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-2, #f4f4f5);
-}
-
-.portal-runner-label {
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.portal-runner-select {
-  min-width: 280px;
-}
-
-.portal-runner-sep {
-  flex: 0 0 1px;
-  align-self: stretch;
-  margin: 2px 6px;
-  background: var(--border);
 }
 
 .portal-tabbar {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, exchangeStatusTagType, exchangeStatusText, firstVisibleSheetName, formatMoney, isReportPrintSheet, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, sourceKindText } from './monthlyPayrollPageHelpers'
+import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, firstVisibleSheetName, formatMoney, isReportPrintSheet, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, sourceKindText } from './monthlyPayrollPageHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Clock, DocumentChecked, FolderOpened, Printer, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import { pushInProgress, type PushStep } from '../integration/insurancePushQueue'
@@ -20,11 +20,8 @@ import {
   reconciliationGuardMessage,
   warnSalaryStageOnlyIfNoInsurance
 } from '../integration/integratedPushController'
-import { importExchangePackageInteractive } from '../integration/exchangePackageImport'
-import type { UnifiedSyncStatus } from '@shared/sync/runtime'
 import {
   archiveRunInteractive,
-  buildReceiptInteractive,
   canArchiveRun
 } from '../integration/monthlyRunLifecycle'
 import {
@@ -50,7 +47,6 @@ import {
 import type {
   ImportWatcherStatus,
   MonthlyPayrollDataSourceMode,
-  MonthlyPayrollExchangeStatus,
   MonthlyPayrollSettings,
   MonthlyPayrollPushGuardResult,
   MonthlyPayrollReconciliationResult,
@@ -67,11 +63,10 @@ import type {
   MonthlyPayrollWriteBackPreview,
   PrintRequest,
   PrinterSummary,
-  UnitSettings,
   WorkflowRunPayload,
   WorkflowRunResult
 } from '@shared/types'
-import { isLocalMasterPeriod, parseCutoverPeriod } from '@shared/localMasterCutover'
+import { isMonthlyPayrollArchivedFileForLabel } from '@shared/monthlyPayrollArchiveNaming'
 
 const props = defineProps<{
   importWatcher?: ImportWatcherStatus | null
@@ -100,10 +95,6 @@ const selectedDataSourceMode = ref<MonthlyPayrollDataSourceMode>('salary-workboo
 const selectedReportRunId = ref<number | null>(null)
 const archivingId = ref<number | null>(null)
 const cancelingMonthCloseId = ref<number | null>(null)
-const buildingExchangePackageId = ref<number | null>(null)
-const buildingExchangeReceiptId = ref<number | null>(null)
-const importingExchangePackage = ref(false)
-const legacyExchangeEnabled = ref(true)
 const printers = ref<PrinterSummary[]>([])
 const printSettings = ref<MonthlyPayrollPrintSettings>({
   reportPrinterName: '',
@@ -121,38 +112,19 @@ const payrollSettingsSaving = ref(false)
 const printing = ref(false)
 const voucherPrintTotalPages = ref<number | null>(null)
 const voucherPrintTotalPagesLoading = ref(false)
-const unitSettings = ref<UnitSettings | null>(null)
-const localMasterRunningKey = ref('')
 
 onMounted(() => {
-  void window.salaryApi.getUnifiedSyncStatus()
-    .then((status: UnifiedSyncStatus) => {
-      legacyExchangeEnabled.value = !status.paired
-    })
-    .catch(() => {
-      legacyExchangeEnabled.value = true
-    })
   void refreshHistory({ autoOpenCurrentMonth: true })
   void loadPrintOptions()
   void loadMonthlyPayrollSettings()
-  void loadUnitSettings()
 })
 
 watch(
   () => props.refreshKey,
   () => {
     void refreshHistory()
-    void loadUnitSettings()
   }
 )
-
-async function loadUnitSettings(): Promise<void> {
-  try {
-    unitSettings.value = await window.salaryApi.getUnitSettings()
-  } catch {
-    unitSettings.value = null
-  }
-}
 
 // 推送在"一体化"页执行并把状态写入数据库；推送结束（pushInProgress 由真转假）后
 // 自动刷新历史，确保报表里的"凭证/保险/工资 推送状态"及时反映出来。
@@ -264,52 +236,6 @@ async function openCurrentMonthSalaryFolder(): Promise<void> {
   const period = selectedPeriod.value
   const err = await window.salaryApi.openSalaryPeriodFolder(period.year, period.month)
   if (err) ElMessage.error(`无法打开工资数据文件夹：${err}`)
-}
-
-async function buildExchangePackageForRun(row: MonthlyPayrollRun): Promise<void> {
-  if (row.archivedAt || row.isOutdated) {
-    ElMessage.warning('已月结或已过期记录不能生成内网业务包')
-    return
-  }
-  buildingExchangePackageId.value = row.id
-  try {
-    const result = await window.salaryApi.buildMonthlyPayrollExchangePackage(row.id)
-    ElMessage.success(result.copiedToMedia ? `已生成并复制到摆渡目录：${result.packageId}` : `已生成内网业务包：${result.packageId}`)
-    if (result.warnings.length > 0) {
-      await ElMessageBox.alert(result.warnings.join('\n'), '业务包生成提醒', {
-        type: 'warning',
-        confirmButtonText: '知道了'
-      })
-    }
-    await refreshHistory({ autoOpenCurrentMonth: true })
-    await window.salaryApi.openLocalPath((result.mediaPath || result.packagePath).replace(/[\\/][^\\/]*$/, ''))
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '生成内网业务包失败')
-  } finally {
-    buildingExchangePackageId.value = null
-  }
-}
-
-async function buildExchangeReceiptForRun(row: MonthlyPayrollRun): Promise<void> {
-  buildingExchangeReceiptId.value = row.id
-  try {
-    if (await buildReceiptInteractive(row)) {
-      await refreshHistory({ autoOpenCurrentMonth: true })
-    }
-  } finally {
-    buildingExchangeReceiptId.value = null
-  }
-}
-
-async function chooseAndImportExchangePackage(): Promise<void> {
-  importingExchangePackage.value = true
-  try {
-    if (await importExchangePackageInteractive()) {
-      await refreshHistory({ autoOpenCurrentMonth: true })
-    }
-  } finally {
-    importingExchangePackage.value = false
-  }
 }
 
 const pushingInsuranceRunId = ref<number | null>(null)
@@ -543,16 +469,6 @@ const selectedMonth = ref<string>(currentPeriodKey.value)
 const selectedPeriod = computed(() => parsePeriodKey(selectedMonth.value || currentPeriodKey.value))
 const selectedMonthLabel = computed(() => periodKey(selectedPeriod.value.year, selectedPeriod.value.month))
 const selectedMonthDisplay = computed(() => `${selectedPeriod.value.year}年${selectedPeriod.value.month}月`)
-const localMasterCutover = computed(() =>
-  parseCutoverPeriod(unitSettings.value?.localMasterCutoverPeriod)
-)
-const isSelectedLocalMasterPeriod = computed(() =>
-  isLocalMasterPeriod(selectedPeriod.value, localMasterCutover.value)
-)
-const localMasterCutoverDisplay = computed(() => {
-  const cutover = localMasterCutover.value
-  return cutover ? `${cutover.year}年${cutover.month}月` : '尚未设置'
-})
 watch(selectedMonth, () => {
   void refreshSourceVersions()
 })
@@ -888,87 +804,6 @@ async function confirmMonthlyPayrollIdentityFallback(
   } catch {
     return false
   }
-}
-
-type LocalMasterWorkflowKey =
-  | 'history-salary.local-snapshot'
-  | 'local-master.reconcile'
-  | 'local-master.confirm-reconciled'
-  | 'local-master.append-new-people'
-  | 'local-master.reverse-month-close'
-  | 'local-master.export-integrated'
-  | 'local-master.hr-writeback'
-
-async function runLocalMasterWorkflow(
-  workflowKey: LocalMasterWorkflowKey,
-  label: string,
-  payload?: WorkflowRunPayload
-): Promise<void> {
-  // 反月结是回退动作，不能要求切换月还在：清空切换月正是回退改造的手段，
-  // 此时三张表可能已经被推进过，得留一条把月份还原回去的路。
-  if (!localMasterCutover.value && workflowKey !== 'local-master.reverse-month-close') {
-    ElMessage.warning('请先在设置中填写“本地主本切换月”')
-    return
-  }
-  if (workflowKey !== 'local-master.reverse-month-close' && !isSelectedLocalMasterPeriod.value) {
-    ElMessage.warning(`${selectedMonthDisplay.value}早于本地主本切换月，不能执行${label}`)
-    return
-  }
-
-  localMasterRunningKey.value = workflowKey
-  try {
-    const next = await window.salaryApi.runWorkflow(workflowKey, payload)
-    emit('workflowNotice', next)
-    if (!next.ok) {
-      ElMessage.error(next.warnings[0] ?? `${label}失败`)
-    } else if (next.warnings.length > 0) {
-      ElMessage.warning(next.warnings[0])
-    } else {
-      ElMessage.success(next.messages[0] ?? `${label}完成`)
-    }
-    await refreshHistory()
-    emit('refresh')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : `${label}失败`)
-  } finally {
-    localMasterRunningKey.value = ''
-  }
-}
-
-async function runLocalMasterSnapshot(): Promise<void> {
-  try {
-    await ElMessageBox.confirm(
-      `将封存${selectedMonthDisplay.value}工资，并在封存成功后把三张工资表推进到下月。验收比对不是强制门槛，请确认当前工资已经可以月结。`,
-      '月结快照',
-      {
-        confirmButtonText: '确认月结',
-        cancelButtonText: '暂不月结',
-        type: 'warning'
-      }
-    )
-  } catch {
-    return
-  }
-  await runLocalMasterWorkflow('history-salary.local-snapshot', '月结快照', {
-    localSnapshot: selectedPeriod.value
-  })
-}
-
-async function runLocalMasterReverse(): Promise<void> {
-  try {
-    await ElMessageBox.confirm(
-      '将撤销最近一次尚未撤销的本地主本月结。若推进后的工资已经修改，系统会拒绝撤销。',
-      '反月结',
-      {
-        confirmButtonText: '确认反月结',
-        cancelButtonText: '取消',
-        type: 'warning'
-      }
-    )
-  } catch {
-    return
-  }
-  await runLocalMasterWorkflow('local-master.reverse-month-close', '反月结')
 }
 
 async function runPreprocess(): Promise<void> {
@@ -1502,11 +1337,7 @@ function getArchivedSalaryWorkbookPaths(run: MonthlyPayrollRun | null): string[]
 }
 
 function isArchivedFileForLabel(name: string, label: string, originalName: string): boolean {
-  return (
-    name === `${label}_${originalName}` ||
-    (name.startsWith(`${label}_`) && name.endsWith(`_${originalName}`)) ||
-    (name.startsWith(`工资报账月结_${label}_`) && name.endsWith(`_${originalName}`))
-  )
+  return isMonthlyPayrollArchivedFileForLabel(name, label, originalName)
 }
 
 function fileNameOf(filePath: string): string {
@@ -1698,12 +1529,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         <el-tag v-if="isSelectedMonthArchived" type="info" effect="plain">{{ selectedMonthDisplay }}已月结</el-tag>
         <el-button :icon="Refresh" :loading="loading" @click="emit('refresh')">刷新检测</el-button>
         <el-button
-          v-if="legacyExchangeEnabled"
-          :icon="FolderOpened"
-          :loading="importingExchangePackage"
-          @click="chooseAndImportExchangePackage"
-        >导入内网业务包</el-button>
-        <el-button
           type="primary"
           :icon="VideoPlay"
           :loading="running"
@@ -1784,69 +1609,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             保存
           </el-button>
         </div>
-      </div>
-    </section>
-
-    <section class="local-master-panel">
-      <div class="local-master-copy">
-        <div class="local-master-title">
-          <strong>本地主本月度闭环</strong>
-          <el-tag
-            :type="isSelectedLocalMasterPeriod ? 'success' : 'info'"
-            effect="plain"
-            size="small"
-          >
-            切换月：{{ localMasterCutoverDisplay }}
-          </el-tag>
-        </div>
-        <p v-if="isSelectedLocalMasterPeriod">
-          当前处理 {{ selectedMonthDisplay }}：本地工资为主，先生成回传文件，导入一体化后做验收比对，再按需要月结。
-          月结前必须完成验收——有导出文件就用「月结验收比对」，拿不到文件（如内外网隔离）就用「人工核对确认」。
-        </p>
-        <p v-else>
-          当前月份尚未进入本地主本模式；如需启用，请先在设置中填写“本地主本切换月”。
-        </p>
-      </div>
-      <div class="local-master-actions">
-        <el-button
-          :disabled="!isSelectedLocalMasterPeriod"
-          :loading="localMasterRunningKey === 'local-master.export-integrated'"
-          @click="runLocalMasterWorkflow('local-master.export-integrated', '生成一体化回传文件', { localSnapshot: selectedPeriod })"
-        >生成一体化回传文件</el-button>
-        <el-button
-          :disabled="!isSelectedLocalMasterPeriod"
-          :loading="localMasterRunningKey === 'local-master.reconcile'"
-          @click="runLocalMasterWorkflow('local-master.reconcile', '月结验收比对', { localReconcile: { ...selectedPeriod } })"
-        >月结验收比对</el-button>
-        <el-button
-          :disabled="!isSelectedLocalMasterPeriod"
-          :loading="localMasterRunningKey === 'local-master.confirm-reconciled'"
-          title="拿不到一体化导出文件时用：在一体化界面核对无误后，把结论记下来，让月结放行"
-          @click="runLocalMasterWorkflow('local-master.confirm-reconciled', '人工核对确认', { localReconcile: { ...selectedPeriod } })"
-        >人工核对确认</el-button>
-        <el-button
-          :disabled="!isSelectedLocalMasterPeriod"
-          :loading="localMasterRunningKey === 'local-master.append-new-people'"
-          @click="runLocalMasterWorkflow('local-master.append-new-people', '补入新增人员')"
-        >从一体化补入新增人员</el-button>
-        <el-button
-          :disabled="!isSelectedLocalMasterPeriod"
-          :loading="localMasterRunningKey === 'local-master.hr-writeback'"
-          @click="runLocalMasterWorkflow('local-master.hr-writeback', '更新人事信息', { localSnapshot: selectedPeriod })"
-        >按当月工资更新人事信息</el-button>
-        <el-button
-          type="primary"
-          :disabled="!isSelectedLocalMasterPeriod"
-          :loading="localMasterRunningKey === 'history-salary.local-snapshot'"
-          @click="runLocalMasterSnapshot"
-        >月结快照</el-button>
-        <el-button
-          type="danger"
-          plain
-          title="撤销最近一次月结的月份推进；清空切换月回退改造后仍可使用"
-          :loading="localMasterRunningKey === 'local-master.reverse-month-close'"
-          @click="runLocalMasterReverse"
-        >反月结</el-button>
       </div>
     </section>
 
@@ -2083,22 +1845,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                   @click="rebuildImportFiles(row)"
                 >重出导入文件</el-button>
                 <el-button
-                  v-if="legacyExchangeEnabled && !row.archivedAt && !row.isOutdated"
-                  size="small"
-                  text
-                  type="warning"
-                  :loading="buildingExchangePackageId === row.id"
-                  @click="buildExchangePackageForRun(row)"
-                >生成内网包</el-button>
-                <el-button
-                  v-if="legacyExchangeEnabled && row.archivedAt"
-                  size="small"
-                  text
-                  type="warning"
-                  :loading="buildingExchangeReceiptId === row.id"
-                  @click="buildExchangeReceiptForRun(row)"
-                >生成回执</el-button>
-                <el-button
                   v-if="row.archiveDir"
                   size="small"
                   text
@@ -2170,13 +1916,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                 effect="plain"
               >
                 复核 {{ reconciliationStatusText(reconciliationOfRun(row)?.status) }}
-              </el-tag>
-              <el-tag
-                v-if="legacyExchangeEnabled && row.exchangePackageStatus"
-                :type="exchangeStatusTagType(row.exchangePackageStatus)"
-                effect="plain"
-              >
-                {{ exchangeStatusText(row.exchangePackageStatus) }}
               </el-tag>
             </div>
           </template>
@@ -2565,41 +2304,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   justify-content: flex-end;
 }
 
-.local-master-panel {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 16px;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-}
-
-.local-master-copy {
-  min-width: 260px;
-}
-
-.local-master-title,
-.local-master-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.local-master-copy p {
-  margin: 6px 0 0;
-  color: var(--text-3);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.local-master-actions {
-  justify-content: flex-end;
-}
-
 .month-overview {
   display: grid;
   grid-template-columns: minmax(300px, 0.8fr) minmax(360px, 1fr) minmax(360px, 1fr);
@@ -2716,14 +2420,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
     align-items: flex-start;
   }
 
-  .local-master-panel {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .local-master-actions {
-    justify-content: flex-start;
-  }
 }
 
 @media (max-width: 720px) {

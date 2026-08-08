@@ -12,8 +12,6 @@
     "build": "npm run clean:build && npm run build:helper && vue-tsc --noEmit && vite build && node scripts/patch-reimbursement-worker-imports.mjs",
     "dist": "npm run build && electron-builder --win nsis",
     "dist:copy2": "npm run build && electron-builder --win nsis --config installer/electron-builder.copy2.yml",
-    "dist:runner": "set APP_FLAVOR=runner&& npm run build && electron-builder --win nsis --config installer/electron-builder.runner.yml",
-    "dist:runner:copy2": "set APP_FLAVOR=runner&& npm run build && electron-builder --win nsis --config installer/electron-builder.runner.copy2.yml",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",

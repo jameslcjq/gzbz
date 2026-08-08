@@ -1,9 +1,7 @@
-// 工资报账记录的"月结 / 生成回执"共享逻辑。
+// 工资报账记录的月结共享逻辑。
 //
-// 原本内嵌在 MonthlyPayrollPage.vue，现抽出供两处复用：
-//   - 工资业务页历史记录的月结/回执按钮（完整版）。
-//   - 一体化系统页工具栏（内网执行端，隐藏工资业务后由工具栏完成闭环）。
-// 均为本地 DB + 文件操作，与一体化 webview 登录状态无关。
+// 原本内嵌在 MonthlyPayrollPage.vue，现抽出供工资业务页复用。
+// 逻辑只涉及本地 DB 与文件操作，与一体化 webview 登录状态无关。
 
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { MonthlyPayrollRun, MonthlyPayrollWorksheetPeriodAdvance } from '@shared/types'
@@ -43,33 +41,4 @@ function periodAdvanceMessage(periodAdvance: MonthlyPayrollWorksheetPeriodAdvanc
     .map((item) => `${item.worksheetName}${item.rowCount}行`)
     .join('、')
   return `；工资数据已前滚至${periodAdvance.to.year}年${periodAdvance.to.month}月（${rows}）`
-}
-
-/** 生成内网执行回执：要求已月结。成功返回 true（并打开回执所在目录）。 */
-export async function buildReceiptInteractive(row: MonthlyPayrollRun): Promise<boolean> {
-  if (!row.archivedAt) {
-    ElMessage.warning('请先完成月结后再生成回执')
-    return false
-  }
-  try {
-    const result = await window.salaryApi.buildMonthlyPayrollExchangeReceipt(row.id)
-    ElMessage.success(
-      result.copiedToMedia
-        ? `已生成并复制回执到摆渡目录：${result.receiptId}`
-        : `已生成内网执行回执：${result.receiptId}`
-    )
-    if (result.warnings.length > 0) {
-      await ElMessageBox.alert(result.warnings.join('\n'), '回执生成提醒', {
-        type: 'warning',
-        confirmButtonText: '知道了'
-      })
-    }
-    await window.salaryApi.openLocalPath(
-      (result.mediaPath || result.receiptPath).replace(/[\\/][^\\/]*$/, '')
-    )
-    return true
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '生成内网执行回执失败')
-    return false
-  }
 }

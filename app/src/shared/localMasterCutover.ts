@@ -23,6 +23,20 @@ export function formatCutoverPeriod(period: CutoverPeriod): string {
   return `${period.year}${String(period.month).padStart(2, '0')}`
 }
 
+/**
+ * 保存设置时统一切换月格式。空值表示关闭本地主本；非空但不是 YYYYMM 时明确拒绝，
+ * 避免界面看起来已经填写、实际却被当作“未设置”。
+ */
+export function normalizeCutoverPeriodSetting(value: string | undefined | null): string {
+  const trimmed = String(value ?? '').trim()
+  if (!trimmed) return ''
+  const period = parseCutoverPeriod(trimmed)
+  if (!period) {
+    throw new Error('本地主本切换月必须填写为6位年月，例如 202608；如需关闭请清空。')
+  }
+  return formatCutoverPeriod(period)
+}
+
 function periodValue(period: CutoverPeriod): number {
   return period.year * 12 + (period.month - 1)
 }

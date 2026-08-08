@@ -84,8 +84,6 @@ describe('installer fixed paths', () => {
   it('uses the original reimbursement icon for exe, installer, and runtime resources', () => {
     const packageJson = JSON.parse(readProjectFile('package.json'))
     const copy2Config = readProjectFile('installer/electron-builder.copy2.yml')
-    const runnerConfig = readProjectFile('installer/electron-builder.runner.yml')
-    const runnerCopy2Config = readProjectFile('installer/electron-builder.runner.copy2.yml')
 
     expect(sha256File('installer/assets/app-icon.ico')).toBe(
       'EA1C117D3C09363A7DCD1D4733952B3708CCE83D53E7890050D084228FF5910D'
@@ -97,7 +95,7 @@ describe('installer fixed paths', () => {
       from: 'installer/assets/app-icon.ico',
       to: 'app-icon.ico',
     })
-    for (const config of [copy2Config, runnerConfig, runnerCopy2Config]) {
+    for (const config of [copy2Config]) {
       expect(config).toContain('icon: installer/assets/app-icon.ico')
       expect(config).toContain('installerIcon: installer/assets/app-icon.ico')
       expect(config).toContain('uninstallerIcon: installer/assets/app-icon.ico')

@@ -4,6 +4,7 @@ import {
   integratedImportRole,
   isLocalMasterPeriod,
   nextPeriod,
+  normalizeCutoverPeriodSetting,
   parseCutoverPeriod
 } from '../../src/shared/localMasterCutover'
 import {
@@ -29,6 +30,14 @@ describe('切换月开关', () => {
     for (const bad of ['2026', '202613', '202600', 'abc', '19991', '2026-08']) {
       expect(parseCutoverPeriod(bad), bad).toBeUndefined()
     }
+  })
+
+  it('保存设置时只接受6位年月，空值仍可关闭开关', () => {
+    expect(normalizeCutoverPeriodSetting(' 202608 ')).toBe('202608')
+    expect(normalizeCutoverPeriodSetting('')).toBe('')
+    expect(normalizeCutoverPeriodSetting(undefined)).toBe('')
+    expect(() => normalizeCutoverPeriodSetting('2026-08')).toThrow('6位年月')
+    expect(() => normalizeCutoverPeriodSetting('202613')).toThrow('6位年月')
   })
 
   it('切换月当月及以后进入本地主本，之前保持旧行为', () => {

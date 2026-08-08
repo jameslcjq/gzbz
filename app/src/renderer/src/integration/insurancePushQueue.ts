@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import type { InsuranceRecord } from './pushInsuranceScript'
-import type { MonthlyPayrollPushTarget, MonthlyPayrollRun } from '@shared/types'
+import type { MonthlyPayrollPushTarget } from '@shared/types'
 import type { DirectPayRawRecord } from '@shared/types/ipc'
 
 /**
@@ -91,41 +91,3 @@ export function requestSwitchToIntegration(): void {
   if (switchToIntegrationFn) switchToIntegrationFn()
   else console.warn('[push-queue] 切换函数未注册')
 }
-
-/**
- * 内网执行端：cockpit 请求"导出工资表并回传"。导出必须在一体化门户 webview 内执行，
- * 所以由持有 webview 的 IntegratedPortalPage 注册实现，cockpit 通过本信号触发。
- * 详见 docs/runner-executor-redesign-2026-06.md §4.2 / §6。
- */
-export type SalaryExportBackResult = { ok: boolean; message: string }
-type SalaryExportBackFn = (period: { year: number; month: number }) => Promise<SalaryExportBackResult>
-let salaryExportBackFn: SalaryExportBackFn | null = null
-
-export function setSalaryExportBack(fn: SalaryExportBackFn | null): void {
-  salaryExportBackFn = fn
-}
-
-export async function requestSalaryExportBack(period: {
-  year: number
-  month: number
-}): Promise<SalaryExportBackResult> {
-  if (salaryExportBackFn) return salaryExportBackFn(period)
-  return { ok: false, message: '工资导出功能未就绪，请确认"一体化系统"页已打开' }
-}
-
-/**
- * 内网执行端：自动接收（App.vue 后台扫描入库）后，通知"执行台"页刷新任务/批次列表。
- * 用一个自增计数 ref 作信号，执行台 watch 它即可，解耦不直接相互引用。
- */
-export const runnerTasksReloadSignal = ref(0)
-
-export function bumpRunnerTasksReload(): void {
-  runnerTasksReloadSignal.value++
-}
-
-/**
- * 内网执行端：执行台当前选中工资任务的"额度匹配本地汇总"（交换包打包带来）。
- * 由执行台在选任务时写入，门户注入额度匹配脚本时读取（内网薄库无明细表，只能用打包汇总）。
- * 详见 docs/runner-executor-redesign-2026-06.md §4.1。
- */
-export const runnerActiveQuotaSummary = ref<MonthlyPayrollRun['quotaMatchLocalSummary']>(null)

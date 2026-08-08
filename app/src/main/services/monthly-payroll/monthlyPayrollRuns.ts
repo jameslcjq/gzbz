@@ -12,7 +12,6 @@ import {
 import type {
   MonthlyPayrollArchiveResult,
   MonthlyPayrollDataSourceMode,
-  MonthlyPayrollExchangeStatus,
   MonthlyPayrollPushGuardResult,
   MonthlyPayrollPushStatus,
   MonthlyPayrollPushTarget,
@@ -39,7 +38,16 @@ import {
   isSocialAppendToPreviousRun,
   normalizeMonthlyPayrollDataSourceMode
 } from './payrollRunFingerprint'
-import { nextPayrollPeriod, toPayrollPeriod } from './payrollPeriod'
+import {
+  decideMonthCloseWorksheetState,
+  nextPayrollPeriod,
+  toPayrollPeriod,
+  type MonthCloseWorksheetPeriodState
+} from './payrollPeriod'
+import {
+  buildMonthlyPayrollArchiveFileName,
+  isMonthlyPayrollArchivedFileForLabel
+} from '../../../shared/monthlyPayrollArchiveNaming'
 
 // 纯逻辑抽到 payrollRunFingerprint.ts（可单测），这里转出口保持既有引用不变。
 export { fingerprintReportSheets, fingerprintSalaryScopeSheets, normalizeMonthlyPayrollDataSourceMode }
@@ -62,11 +70,6 @@ export type MonthlyPayrollRunInput = Omit<
   | 'salaryPushedAt'
   | 'salaryReviewStatus'
   | 'salaryReviewedAt'
-  | 'exchangePackageId'
-  | 'exchangePackageStatus'
-  | 'exchangeReceiptId'
-  | 'exchangeReceiptAt'
-  | 'exchangeReceiptPath'
 >
 
 const monthCloseAdjustmentWorksheetNames = ['在职工资', '退休工资', '其他工资'] as const
@@ -330,8 +333,6 @@ export async function listMonthlyPayrollRuns(): Promise<MonthlyPayrollRun[]> {
       insurance_push_status, voucher_push_status, salary_push_status,
       insurance_pushed_at, voucher_pushed_at, salary_pushed_at,
       salary_review_status, salary_reviewed_at,
-      exchange_package_id, exchange_package_status, exchange_receipt_id,
-      exchange_receipt_at, exchange_receipt_path,
       report_snapshot,
       quota_match_local_summary,
       created_at
@@ -358,8 +359,6 @@ export async function listMonthlyPayrollRunListItems(): Promise<MonthlyPayrollRu
       insurance_push_status, voucher_push_status, salary_push_status,
       insurance_pushed_at, voucher_pushed_at, salary_pushed_at,
       salary_review_status, salary_reviewed_at,
-      exchange_package_id, exchange_package_status, exchange_receipt_id,
-      exchange_receipt_at, exchange_receipt_path,
       CASE WHEN json_valid(report_snapshot) THEN json_extract(report_snapshot, '$.reconciliation') END AS reconciliation_json,
       CASE WHEN report_snapshot IS NULL THEN 0 ELSE 1 END AS has_report_snapshot,
       quota_match_local_summary,
@@ -433,6 +432,16 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
     // 社保每月必办；只有工资阶段结果时不允许月结，避免把半成品锁成最终档案。
     throw new Error(`${finalRun.year}年${finalRun.month}月社保文件未补齐，当前只是工资阶段结果，不能月结。`)
   }
+  const closingPeriod = { year: finalRun.year, month: finalRun.month }
+  // 普通工资月结不要求“验收比对”或额外按钮。只核对三张工资表没有混月；
+  // 切换月及以后，会在推进月份之前自动把本月三张表结转到历史工资信息表。
+  const worksheetPeriodState = await inspectMonthCloseWorksheetPeriods(database, closingPeriod)
+  const worksheetPeriodDecision = assertMonthCloseWorksheetState(worksheetPeriodState, closingPeriod)
+  const { saveAutomaticMonthCloseHistory } = await import('../localSalarySnapshot')
+  const automaticHistory = await saveAutomaticMonthCloseHistory(
+    closingPeriod,
+    worksheetPeriodDecision === 'to'
+  )
   const archiveDir = monthlyPayrollArchiveDir(finalRun)
   mkdirSync(archiveDir, { recursive: true })
   const archiveDate = dateStamp()
@@ -449,7 +458,19 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
     targetType: 'monthly-payroll',
     targetName: `${finalRun.year}-${String(finalRun.month).padStart(2, '0')}`,
     reason: '工资报账月结归档',
-    meta: { id: finalRun.id, requestedId: id, year: finalRun.year, month: finalRun.month, archiveDir }
+    meta: {
+      id: finalRun.id,
+      requestedId: id,
+      year: finalRun.year,
+      month: finalRun.month,
+      archiveDir,
+      automaticHistory: {
+        enabled: automaticHistory.enabled,
+        created: automaticHistory.created,
+        alreadySealed: automaticHistory.alreadySealed,
+        rowCount: automaticHistory.result?.rowCount ?? 0
+      }
+    }
   })
   await logRecordSnapshots(database, {
     batchId: operationBatchId,
@@ -512,14 +533,21 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
   }
 
   const archivedAt = new Date().toISOString()
-  // 三张工资数据表是当前业务期的中转工作区：月结完成后，清理本月调整项并把
-  // 正在处理的记录前滚到下一自然月，为下月生成一体化导入数据做初始化。
-  // 这里不区分本次报账取数模式，避免工资表模式月结后留下旧期间的中转数据。
-  await clearMonthCloseAdjustmentFields(database, operationBatchId)
-  const periodAdvance = await advanceMonthCloseWorksheetPeriods(database, operationBatchId, {
-    year: finalRun.year,
-    month: finalRun.month
-  })
+  // 若三张表已经在上一次中途执行中推进到下月，本次只补做文件归档，不能再次清理下月数据。
+  let periodAdvance: MonthlyPayrollWorksheetPeriodAdvance
+  if (worksheetPeriodDecision === 'to') {
+    periodAdvance = {
+      from: closingPeriod,
+      to: nextPayrollPeriod(closingPeriod),
+      worksheetRows: worksheetPeriodState.map((item) => ({
+        worksheetName: item.worksheetName,
+        rowCount: 0
+      }))
+    }
+  } else {
+    await clearMonthCloseAdjustmentFields(database, operationBatchId)
+    periodAdvance = await advanceMonthCloseWorksheetPeriods(database, operationBatchId, closingPeriod)
+  }
 
   const manifestPath = uniqueArchivePath(archiveDir, `工资报账月结_清单_${archiveDate}.json`)
   const manifestFiles = [...archivedFiles, manifestPath]
@@ -534,6 +562,7 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
         archiveDir,
         files: manifestFiles,
         periodAdvance,
+        automaticHistory,
         totals: {
           activeCount: finalRun.activeCount,
           survivorCount: finalRun.survivorCount,
@@ -612,6 +641,7 @@ export async function cancelMonthlyPayrollMonthClose(id: number): Promise<Monthl
   )
   if (!rows[0]) throw new Error('未找到要取消月结的工资报账记录')
   const targetRun = mapRunRow(rows[0])
+  const archiveBatch = await latestArchiveOperationBatch(database, targetRun.year, targetRun.month)
   const monthRows = await all<Record<string, unknown>>(
     database,
     `SELECT * FROM monthly_payroll_runs
@@ -638,6 +668,10 @@ export async function cancelMonthlyPayrollMonthClose(id: number): Promise<Monthl
   // 重算刷新 md_updated_at 后把所有期间恢复都误判成冲突。
   await restoreMonthCloseWorksheetPeriods(database, operationBatchId, targetRun.year, targetRun.month)
   await restoreMonthCloseAdjustmentFields(database, operationBatchId, targetRun.year, targetRun.month)
+  if (archiveBatchManagesAutomaticHistory(archiveBatch)) {
+    const { removeAutomaticMonthCloseHistory } = await import('../localSalarySnapshot')
+    await removeAutomaticMonthCloseHistory({ year: targetRun.year, month: targetRun.month })
+  }
 
   await run(
     database,
@@ -1087,11 +1121,6 @@ function mapRunRow(row: Record<string, unknown>): MonthlyPayrollRun {
     salaryPushedAt: (row.salary_pushed_at as string) ?? null,
     salaryReviewStatus: normalizeMonthlyPayrollReviewStatus(row.salary_review_status),
     salaryReviewedAt: (row.salary_reviewed_at as string) ?? null,
-    exchangePackageId: (row.exchange_package_id as string) ?? null,
-    exchangePackageStatus: normalizeMonthlyPayrollExchangeStatus(row.exchange_package_status),
-    exchangeReceiptId: (row.exchange_receipt_id as string) ?? null,
-    exchangeReceiptAt: (row.exchange_receipt_at as string) ?? null,
-    exchangeReceiptPath: (row.exchange_receipt_path as string) ?? null,
     quotaMatchLocalSummary: parseQuotaMatchLocalSummary(row.quota_match_local_summary),
     createdAt: String(row.created_at ?? '')
   }
@@ -1104,18 +1133,6 @@ function parseQuotaMatchLocalSummary(value: unknown): SalaryQuotaMatchLocalSumma
   } catch {
     return null
   }
-}
-
-function normalizeMonthlyPayrollExchangeStatus(value: unknown): MonthlyPayrollExchangeStatus | null {
-  if (
-    value === 'package-built' ||
-    value === 'copied-to-media' ||
-    value === 'receipt-received' ||
-    value === 'receipt-error'
-  ) {
-    return value
-  }
-  return null
 }
 
 function normalizeMonthlyPayrollReviewStatus(value: unknown): MonthlyPayrollReviewStatus {
@@ -1167,7 +1184,11 @@ async function moveArchiveFile(
   mkdirSync(targetDir, { recursive: true })
   const targetPath = uniqueArchivePath(
     targetDir,
-    archiveFileName(label, archiveDate, archiveNameSourcePath ?? sourcePath)
+    buildMonthlyPayrollArchiveFileName(
+      label,
+      archiveDate,
+      basename(archiveNameSourcePath ?? sourcePath)
+    )
   )
   await logFileOperation(database, {
     batchId,
@@ -1182,10 +1203,6 @@ async function moveArchiveFile(
     await unlink(sourcePath)
   }
   return targetPath
-}
-
-function archiveFileName(label: string, archiveDate: string, sourcePath: string): string {
-  return `工资报账月结_${label}_${archiveDate}_${basename(sourcePath)}`
 }
 
 function stringifyReportSnapshotWithArchivePaths(
@@ -1354,6 +1371,63 @@ async function advanceMonthCloseWorksheetPeriods(
   }
 
   return { from, to, worksheetRows }
+}
+
+type InspectedMonthCloseWorksheetPeriod = Omit<MonthCloseWorksheetPeriodState, 'worksheetName'> & {
+  worksheetName: (typeof monthCloseAdjustmentWorksheetNames)[number]
+  periodSummary: string
+}
+
+async function inspectMonthCloseWorksheetPeriods(
+  database: Awaited<ReturnType<typeof getDatabase>>,
+  from: { year: number; month: number }
+): Promise<InspectedMonthCloseWorksheetPeriod[]> {
+  const to = nextPayrollPeriod(from)
+  const inspected: InspectedMonthCloseWorksheetPeriod[] = []
+
+  for (const worksheetName of monthCloseAdjustmentWorksheetNames) {
+    const target = resolveMonthClosePeriodTarget(worksheetName)
+    if (!target) {
+      throw new Error(`${worksheetName} 缺少业务年度或月份，不能执行本地主本月结。`)
+    }
+    const rows = await all<Record<string, unknown>>(database, `SELECT * FROM ${target.tableName}`)
+    let fromRows = 0
+    let toRows = 0
+    const periodCounts = new Map<string, number>()
+    for (const row of rows) {
+      const period = toPayrollPeriod(row[target.yearColumn], row[target.monthColumn])
+      if (period?.year === from.year && period.month === from.month) fromRows += 1
+      if (period?.year === to.year && period.month === to.month) toRows += 1
+      const label = period ? `${period.year}年${period.month}月` : '月份为空或无效'
+      periodCounts.set(label, (periodCounts.get(label) ?? 0) + 1)
+    }
+    inspected.push({
+      worksheetName,
+      totalRows: rows.length,
+      fromRows,
+      toRows,
+      periodSummary:
+        rows.length === 0
+          ? '无数据'
+          : Array.from(periodCounts.entries())
+              .map(([label, count]) => `${label}${count}行`)
+              .join('、')
+    })
+  }
+  return inspected
+}
+
+function assertMonthCloseWorksheetState(
+  state: InspectedMonthCloseWorksheetPeriod[],
+  from: { year: number; month: number }
+): ReturnType<typeof decideMonthCloseWorksheetState> {
+  const decision = decideMonthCloseWorksheetState(state)
+  if (decision !== 'mixed') return decision
+  const detail = state.map((item) => `${item.worksheetName}：${item.periodSummary}`).join('；')
+  throw new Error(
+    `三张工资表的月份与本次月结不一致，不能继续。当前为：${detail}；` +
+      `本次应处理 ${from.year}年${from.month}月。请先把三张表统一到本月后再月结。`
+  )
 }
 
 async function restoreMonthCloseWorksheetPeriods(
@@ -1669,10 +1743,10 @@ async function latestArchiveOperationBatch(
   database: Awaited<ReturnType<typeof getDatabase>>,
   year: number,
   month: number
-): Promise<{ id: number } | null> {
-  const rows = await all<{ id: number }>(
+): Promise<{ id: number; metaJson: string | null } | null> {
+  const rows = await all<{ id: number; metaJson: string | null }>(
     database,
-    `SELECT id
+    `SELECT id, meta_json AS metaJson
        FROM operation_batches
       WHERE kind = 'monthly-payroll.archive-month'
         AND target_name = ?
@@ -1681,6 +1755,20 @@ async function latestArchiveOperationBatch(
     [monthlyPayrollOperationTargetName(year, month)]
   )
   return rows[0] ?? null
+}
+
+function archiveBatchManagesAutomaticHistory(
+  batch: { id: number; metaJson: string | null } | null
+): boolean {
+  if (!batch) return false
+  const meta = parseJsonObject(batch.metaJson)
+  const automaticHistory = meta.automaticHistory
+  return Boolean(
+    automaticHistory &&
+      typeof automaticHistory === 'object' &&
+      !Array.isArray(automaticHistory) &&
+      (automaticHistory as Record<string, unknown>).enabled === true
+  )
 }
 
 function monthlyPayrollOperationTargetName(year: number, month: number): string {
@@ -1761,11 +1849,7 @@ function findArchivedSourcePath(
 }
 
 function isArchivedFileForLabel(name: string, label: string, originalName: string): boolean {
-  return (
-    name === `${label}_${originalName}` ||
-    (name.startsWith(`${label}_`) && name.endsWith(`_${originalName}`)) ||
-    (name.startsWith(`工资报账月结_${label}_`) && name.endsWith(`_${originalName}`))
-  )
+  return isMonthlyPayrollArchivedFileForLabel(name, label, originalName)
 }
 
 function uniqueArchivePath(targetDir: string, fileName: string): string {

@@ -6,6 +6,7 @@ import type {
   UnitSettings,
   UnitSettingsLockState
 } from '../../shared/types'
+import { normalizeCutoverPeriodSetting } from '../../shared/localMasterCutover'
 import { ensureSchoolLookupSeed } from './schoolLookup'
 
 const STORAGE_KEY = 'unit'
@@ -36,6 +37,7 @@ export const defaultUnitSettings: UnitSettings = {
   housingPayeeName: '',
   housingPayeeBank: '',
   housingPayeeAccount: '',
+  localMasterCutoverPeriod: '',
   salaryExportSaltypes: defaultSalaryExportSaltypes.map((t) => ({ ...t }))
 }
 
@@ -66,10 +68,15 @@ function assignUnitSettingsKey<K extends keyof UnitSettings>(
 
 export async function writeUnitSettings(settings: UnitSettings): Promise<UnitSettings> {
   const database = await getDatabase()
+  const normalizedSettings: UnitSettings = {
+    ...settings,
+    localMasterCutoverPeriod: normalizeCutoverPeriodSetting(settings.localMasterCutoverPeriod)
+  }
   const lockState = await getUnitSettingsLockState()
   if (lockState.locked) {
     const current = await readUnitSettings()
-    // 锁定后仍可修改：在职/退休预算项目编码，以及五险/个税/公积金三个缴存账户（银行信息会变更）。
+    // 锁定后仍可修改：预算项目编码、缴存账户，以及本地主本切换月。
+    // 切换月必须允许在已有业务数据时启用/清空，否则这个回退开关实际无法使用。
     const allowedLockedKeys = new Set<keyof UnitSettings>([
       'budgetActiveCode',
       'budgetRetiredCode',
@@ -82,23 +89,24 @@ export async function writeUnitSettings(settings: UnitSettings): Promise<UnitSet
       'taxPayeeAccount',
       'housingPayeeName',
       'housingPayeeBank',
-      'housingPayeeAccount'
+      'housingPayeeAccount',
+      'localMasterCutoverPeriod'
     ])
     const keys = Object.keys(defaultUnitSettings) as Array<keyof UnitSettings>
     const changedLockedKey = keys.find((key) => {
       if (allowedLockedKeys.has(key)) return false
-      return JSON.stringify(current[key] ?? '') !== JSON.stringify(settings[key] ?? '')
+      return JSON.stringify(current[key] ?? '') !== JSON.stringify(normalizedSettings[key] ?? '')
     })
     if (changedLockedKey) {
       const tableNames = lockState.tables.slice(0, 3).map((item) => item.name).join('、')
       const suffix = lockState.tables.length > 3 ? '等' : ''
       throw new Error(
-        `系统已有业务数据（${tableNames}${suffix}），只能修改预算项目编码和五险/个税/公积金缴存账户`
+        `系统已有业务数据（${tableNames}${suffix}），只能修改预算项目编码、五险/个税/公积金缴存账户和本地主本切换月`
       )
     }
     const merged: UnitSettings = { ...current }
     allowedLockedKeys.forEach((key) => {
-      assignUnitSettingsKey(merged, settings, key)
+      assignUnitSettingsKey(merged, normalizedSettings, key)
     })
     await run(
       database,
@@ -108,7 +116,7 @@ export async function writeUnitSettings(settings: UnitSettings): Promise<UnitSet
     )
     return merged
   }
-  const merged: UnitSettings = { ...defaultUnitSettings, ...settings }
+  const merged: UnitSettings = { ...defaultUnitSettings, ...normalizedSettings }
   await run(
     database,
     `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)

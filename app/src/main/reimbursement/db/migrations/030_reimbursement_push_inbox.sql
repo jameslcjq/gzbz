@@ -1,7 +1,5 @@
--- 内网执行端：报账推送收件箱。
--- 外网把已报销批次的"直接支付推送数据"封成独立报账交换包(.ljbzpkg)，
--- 内网导入后落到这张表，供内网执行端 cockpit 列出并推送到一体化"直接支付外部数据"。
--- 详见 docs/runner-executor-redesign-2026-06.md §4.5 / §5.1。
+-- 历史兼容表：旧报账推送收件箱功能已移除。
+-- 迁移仍保留，确保升级库与全新库结构一致；程序不再向该表写入新业务。
 CREATE TABLE IF NOT EXISTS reimbursement_push_inbox (
   batch_no TEXT PRIMARY KEY,
   unit_code TEXT,

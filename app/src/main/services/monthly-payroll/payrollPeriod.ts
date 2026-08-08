@@ -36,6 +36,29 @@ export function toPayrollPeriod(yearValue: unknown, monthValue: unknown): Payrol
   return { year, month }
 }
 
+export type MonthCloseWorksheetPeriodState = {
+  worksheetName: string
+  totalRows: number
+  fromRows: number
+  toRows: number
+}
+
+/**
+ * 判断月结时三张表整体处在哪个期间。
+ * 本地主本只允许“全部仍在本月”或“已经全部推进到下月”，混月和空表都不能假装月结成功。
+ */
+export function decideMonthCloseWorksheetState(
+  states: MonthCloseWorksheetPeriodState[]
+): 'empty' | 'from' | 'to' | 'mixed' {
+  const totalRows = states.reduce((sum, item) => sum + item.totalRows, 0)
+  if (totalRows === 0) return 'empty'
+  const fromRows = states.reduce((sum, item) => sum + item.fromRows, 0)
+  if (fromRows === totalRows) return 'from'
+  const toRows = states.reduce((sum, item) => sum + item.toRows, 0)
+  if (toRows === totalRows) return 'to'
+  return 'mixed'
+}
+
 export type IntegratedAutoImportDecision =
   | { status: 'ok'; period: PayrollPeriod }
   | { status: 'no-period' }

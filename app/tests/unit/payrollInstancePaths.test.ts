@@ -13,7 +13,6 @@ describe('payroll instance paths', () => {
     expect(instance.salaryOutputRoot).toBe('D:\\laojiu\\gzbz\\工资数据')
     expect(instance.dataOutputRoot).toBe('D:\\laojiu\\gzbz\\数据输出')
     expect(instance.legacySalaryOutputRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata\\工资数据')
-    expect(instance.exchangeRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata\\交换包')
   })
 
   it('uses the same fixed paths in development', () => {
@@ -48,7 +47,6 @@ describe('payroll instance paths', () => {
     expect(instance.salaryOutputRoot).toBe('D:\\laojiu\\gzbz\\工资数据')
     expect(instance.dataOutputRoot).toBe('D:\\laojiu\\gzbz\\数据输出')
     expect(instance.legacySalaryOutputRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata\\工资数据')
-    expect(instance.exchangeRoot).toBe('D:\\laojiu\\gzbz\\gzbzdata\\交换包')
   })
 
   it('keeps copy2 under its own gzbz2 root', () => {
@@ -63,7 +61,6 @@ describe('payroll instance paths', () => {
     expect(instance.salaryOutputRoot).toBe('D:\\laojiu\\gzbz2\\工资数据2')
     expect(instance.dataOutputRoot).toBe('D:\\laojiu\\gzbz2\\数据输出2')
     expect(instance.legacySalaryOutputRoot).toBe('D:\\laojiu\\gzbz2\\gzbzdata\\工资数据')
-    expect(instance.exchangeRoot).toBe('D:\\laojiu\\gzbz2\\gzbzdata\\交换包')
   })
 
   it('does not let environment variables or arguments switch instances', () => {

@@ -15,7 +15,6 @@ import JSZip from 'jszip'
 import {
   dataRoot,
   dataOutputRoot,
-  exchangeRoot,
   ensureBusinessFolders,
   businessImportRoot,
   importFolder,
@@ -27,6 +26,9 @@ import { getCachedLicenseStatus } from './licenseService'
 import type { BackupSummary, FullBackupSummary } from '../../shared/types'
 
 type BackupRootKey = 'data' | 'import' | 'exchange' | 'salary-output' | 'data-output'
+
+// 只用于读取旧版全量备份。新版本不再创建、清理或备份旧交换包目录。
+const legacyExchangeRoot = join(dataRoot, '交换包')
 
 type FullBackupFileEntry = {
   root: BackupRootKey
@@ -255,7 +257,9 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
   await closeDatabase()
   await clearDirectoryContents(dataRoot, DATA_ROOT_EXCLUDED_NAMES)
   await clearDirectoryContents(businessImportRoot)
-  await clearDirectoryContents(exchangeRoot)
+  if (manifest.contains.exchangeFiles > 0) {
+    await clearDirectoryContents(legacyExchangeRoot)
+  }
   await clearDirectoryContents(salaryOutputRoot)
   await clearDirectoryContents(dataOutputRoot)
 
@@ -314,9 +318,6 @@ async function buildFullBackupPackage(destinationPath: string): Promise<FullBack
       excludeFileNames: SQLITE_VOLATILE_FILES
     })),
     ...(await appendFolderToZip(zip, 'import', businessImportRoot)),
-    ...(await appendFolderToZip(zip, 'exchange', exchangeRoot, {
-      excludeRootNames: new Set(['temp'])
-    })),
     // 工资数据（月结归档）与数据输出已移出 gzbzdata，成为顶层目录，必须显式纳入全量备份。
     ...(await appendFolderToZip(zip, 'salary-output', salaryOutputRoot)),
     ...(await appendFolderToZip(zip, 'data-output', dataOutputRoot))
@@ -334,7 +335,7 @@ async function buildFullBackupPackage(destinationPath: string): Promise<FullBack
       dataRoot,
       businessImportRoot,
       importFolder,
-      exchangeRoot,
+      exchangeRoot: legacyExchangeRoot,
       salaryOutputRoot,
       dataOutputRoot
     },
@@ -495,7 +496,7 @@ function resolveManagedRestorePath(rootKey: BackupRootKey, relativePath: string)
           ? salaryOutputRoot
           : rootKey === 'data-output'
             ? dataOutputRoot
-            : exchangeRoot
+            : legacyExchangeRoot
   const target = resolve(rootPath, ...relativePath.split('/'))
   const normalizedRoot = resolve(rootPath).toLowerCase()
   const normalizedTarget = target.toLowerCase()
@@ -511,7 +512,7 @@ function assertManagedFolder(folderPath: string): void {
     dataRoot,
     businessImportRoot,
     importFolder,
-    exchangeRoot,
+    legacyExchangeRoot,
     salaryOutputRoot,
     dataOutputRoot
   ].map((item) => resolve(item).toLowerCase())

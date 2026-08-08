@@ -12,10 +12,11 @@
  *     预算归类的 resolveHistoryBudgetCategoryLabel 回退链可直接接住。
  *
  * 写入门禁由 historySalary.savePeriod → assertHistoryPeriodWritable 统一把守：
- * 已封存月份只读；本地快照月份不会被一体化同步覆盖。
+ * 已封存月份只读；本地快照月份不会被一体化同步覆盖。普通工资月结另有自动结转入口，
+ * 按已确认的业务规则不要求一体化验收，但仍保留切换月和重复执行保护。
  */
 
-import { all, getDatabase } from '../db/connection'
+import { all, getDatabase, run } from '../db/connection'
 import { getWorksheetLocalColumns } from '../db/schema'
 import { readUnitSettings } from './unitSettings'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
@@ -35,6 +36,8 @@ import {
   readLatestReconcileMeta
 } from './localSalaryCycle'
 import { reconcileMethodLabel } from '../../shared/localReconcileState'
+import { computeLocalReconcileFingerprint } from '../../shared/localReconcileState'
+import { isLocalMasterPeriod, parseCutoverPeriod } from '../../shared/localMasterCutover'
 
 type Row = Record<string, unknown>
 
@@ -80,7 +83,13 @@ export type LocalSalarySnapshotResult = {
   warnings: string[]
 }
 
+export type EnsuredLocalSalarySnapshot = {
+  result: LocalSalarySnapshotResult
+  alreadySealed: boolean
+}
+
 type StoredLocalSnapshotState = {
+  id: number
   snapshot_source: string
   sealed: number
   row_count: number
@@ -93,7 +102,7 @@ async function readStoredLocalSnapshotState(
   const database = await getDatabase()
   const rows = await all<StoredLocalSnapshotState>(
     database,
-    `SELECT snapshot_source, sealed, row_count
+    `SELECT id, snapshot_source, sealed, row_count
        FROM history_salary_periods
       WHERE unit_key = ? AND year = ? AND month = ?
       ORDER BY id DESC
@@ -101,6 +110,150 @@ async function readStoredLocalSnapshotState(
     [unitKey, period.year, period.month]
   )
   return rows[0]
+}
+
+function snapshotFingerprint(
+  records: Array<{ idCard: string; values: Record<string, unknown> }>
+): string {
+  return computeLocalReconcileFingerprint(
+    records.map((record) => ({
+      idCard: record.idCard,
+      name: String(record.values['姓名'] ?? record.values['姓名*'] ?? ''),
+      values: record.values
+    }))
+  )
+}
+
+async function readStoredSnapshotFingerprint(periodId: number): Promise<string> {
+  const database = await getDatabase()
+  const rows = await all<{ id_card: string; values_json: string }>(
+    database,
+    `SELECT id_card, values_json
+       FROM history_salary_records
+      WHERE period_id = ?`,
+    [periodId]
+  )
+  return snapshotFingerprint(
+    rows.map((row) => {
+      let values: Record<string, unknown> = {}
+      try {
+        const parsed = JSON.parse(row.values_json)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          values = parsed as Record<string, unknown>
+        }
+      } catch {
+        values = {}
+      }
+      return { idCard: row.id_card, values }
+    })
+  )
+}
+
+export type AutomaticMonthCloseHistoryResult = {
+  enabled: boolean
+  created: boolean
+  alreadySealed: boolean
+  result?: LocalSalarySnapshotResult
+}
+
+/**
+ * 普通工资月结的自动历史结转。
+ *
+ * 切换月之前（或未设置切换月）完全不介入；切换月及以后在三张表推进前自动封存。
+ * 这里按用户确认的普通月结规则执行，不要求一体化验收比对，也不恢复额外界面按钮。
+ */
+export async function saveAutomaticMonthCloseHistory(
+  period: HistorySalaryPeriod,
+  worksheetsAlreadyAdvanced = false
+): Promise<AutomaticMonthCloseHistoryResult> {
+  const unit = await readUnitSettings()
+  const cutover = parseCutoverPeriod(unit.localMasterCutoverPeriod)
+  if (!isLocalMasterPeriod(period, cutover)) {
+    return { enabled: false, created: false, alreadySealed: false }
+  }
+
+  const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
+  const stored = await readStoredLocalSnapshotState(unitKey, period)
+  const storedLocalSealed = stored?.snapshot_source === 'local' && Number(stored.sealed) === 1
+
+  if (storedLocalSealed) {
+    if (!worksheetsAlreadyAdvanced) {
+      const current = await collectLocalSnapshot(period)
+      if (current.records.length === 0) {
+        throw new Error(
+          `三张工资表中没有 ${period.year}年${period.month}月 的数据，不能确认已保存的历史工资与当前数据一致。`
+        )
+      }
+      const storedFingerprint = await readStoredSnapshotFingerprint(stored.id)
+      const currentFingerprint = snapshotFingerprint(current.records)
+      if (storedFingerprint !== currentFingerprint) {
+        throw new Error(
+          `${period.year}年${period.month}月 的历史工资已经保存，但三张工资表后来又被修改，不能直接月结。` +
+            '请先取消该月月结记录或删除该月本地历史后，再重新月结。'
+        )
+      }
+    }
+    return {
+      enabled: true,
+      created: false,
+      alreadySealed: true,
+      result: {
+        period,
+        rowCount: Number(stored.row_count) || 0,
+        perWorksheet: [],
+        warnings: []
+      }
+    }
+  }
+
+  if (worksheetsAlreadyAdvanced) {
+    throw new Error(
+      `三张工资表已经推进到下月，但 ${period.year}年${period.month}月 的历史工资没有成功保存。` +
+        '为避免丢失本月历史，不能继续月结，请从月结前备份恢复后重试。'
+    )
+  }
+
+  if (stored && Number(stored.sealed) === 1) {
+    throw new Error(
+      `${period.year}年${period.month}月 已有封存的历史工资，不能用本次月结自动覆盖。`
+    )
+  }
+
+  const { perWorksheet, warnings, records, fieldConfigs } = await collectLocalSnapshot(period)
+  if (records.length === 0) {
+    throw new Error(
+      `三张工资表中没有 ${period.year}年${period.month}月 的数据，无法自动结转到历史工资信息表。`
+    )
+  }
+  await savePeriod(unitKey, period, records, fieldConfigs, 'local', true)
+  return {
+    enabled: true,
+    created: true,
+    alreadySealed: false,
+    result: { period, rowCount: records.length, perWorksheet, warnings }
+  }
+}
+
+/** 取消普通月结时，只撤回该月由本地月结管理的历史工资。 */
+export async function removeAutomaticMonthCloseHistory(
+  period: HistorySalaryPeriod
+): Promise<boolean> {
+  const unit = await readUnitSettings()
+  const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
+  const stored = await readStoredLocalSnapshotState(unitKey, period)
+  if (!stored || stored.snapshot_source !== 'local') return false
+
+  const database = await getDatabase()
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [stored.id])
+    await run(database, 'DELETE FROM history_salary_periods WHERE id = ?', [stored.id])
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
+  return true
 }
 
 /** 预览：只统计各表在该月的行数，不写库。 */
@@ -134,6 +287,28 @@ export async function saveLocalSalarySnapshot(
   return { period, rowCount: records.length, perWorksheet, warnings }
 }
 
+/**
+ * 确保该月已经生成经过验收的本地封存快照；可重复调用。
+ * 这是旧的显式快照工作流入口，普通工资月结使用上面的自动历史结转入口。
+ */
+export async function ensureLocalSalarySnapshot(
+  period: HistorySalaryPeriod
+): Promise<EnsuredLocalSalarySnapshot> {
+  const unit = await readUnitSettings()
+  const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
+  const stored = await readStoredLocalSnapshotState(unitKey, period)
+  const alreadySealed = stored?.snapshot_source === 'local' && Number(stored.sealed) === 1
+  const result = alreadySealed
+    ? {
+        period,
+        rowCount: Number(stored.row_count) || 0,
+        perWorksheet: [],
+        warnings: []
+      }
+    : await saveLocalSalarySnapshot(period)
+  return { result, alreadySealed }
+}
+
 /** 工作流入口：工资报账模块「月结快照」按钮。 */
 export async function runLocalSalarySnapshotWorkflow(
   payload?: WorkflowRunPayload
@@ -144,18 +319,7 @@ export async function runLocalSalarySnapshotWorkflow(
       throw new Error('请先选择要生成月结快照的月份')
     }
     const period = { year: input.year, month: input.month }
-    const unit = await readUnitSettings()
-    const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
-    const stored = await readStoredLocalSnapshotState(unitKey, period)
-    const alreadySealed = stored?.snapshot_source === 'local' && Number(stored.sealed) === 1
-    const result = alreadySealed
-      ? {
-          period,
-          rowCount: Number(stored.row_count) || 0,
-          perWorksheet: [],
-          warnings: []
-        }
-      : await saveLocalSalarySnapshot(period)
+    const { result, alreadySealed } = await ensureLocalSalarySnapshot(period)
     const detail = result.perWorksheet
       .filter((item) => item.rowCount > 0)
       .map((item) => `${item.worksheetName} ${item.rowCount} 行`)

@@ -81,7 +81,6 @@
             <el-button size="small" type="success" :loading="openingBatchReport" @click="viewBatchReport(selectedBatch.batch_no)">查看报表</el-button>
             <el-button size="small" :loading="openingBatchReport" @click="openBatchImport(selectedBatch.batch_no)">打开导入表</el-button>
             <el-button size="small" type="primary" :loading="preparingBatchPush" @click="prepareBatchPush(selectedBatch.batch_no)">推送报账</el-button>
-            <el-button v-if="legacyExchangeEnabled" size="small" type="primary" plain :loading="buildingReimbursementPackage" @click="buildReimbursementPackage(selectedBatch.batch_no)">生成报账交换包</el-button>
             <el-button size="small" type="danger" @click="revertBatch">撤销该批</el-button>
           </div>
         </div>
@@ -384,9 +383,6 @@ const selectedRow = ref<any>(null)
 const previewDialogVisible = ref(false)
 const openingBatchReport = ref(false)
 const preparingBatchPush = ref(false)
-const legacyExchangeEnabled = ref(true)
-// 内网执行端：生成报账独立交换包（外网封包 → 摆渡 → 内网导入推送）。详见 docs/runner-executor-redesign-2026-06.md §4.5。
-const buildingReimbursementPackage = ref(false)
 const batchReportDialogVisible = ref(false)
 const batchReportData = ref<any | null>(null)
 const activeBatchReportNo = ref('')
@@ -783,26 +779,6 @@ async function prepareBatchPush(targetBatchNo: string) {
   }
 }
 
-// 外网：把该批次封成独立报账交换包，输出到交换 outbox 并复制到摆渡盘，供内网执行端导入推送。
-async function buildReimbursementPackage(targetBatchNo: string) {
-  if (!targetBatchNo) return
-  buildingReimbursementPackage.value = true
-  try {
-    const res = await window.api.reimbursement.buildPushExchangePackage(targetBatchNo)
-    if (!res.success || !res.data) {
-      ElMessage.error('生成报账交换包失败: ' + (res.error || '未知错误'))
-      return
-    }
-    const data = res.data
-    const mediaText = data.copiedToMedia ? '，已复制到摆渡盘' : '，已存到本机交换 outbox（摆渡盘未连接）'
-    ElMessage.success(`已生成报账交换包（${data.recordCount} 条）${mediaText}`)
-  } catch (error: any) {
-    ElMessage.error('生成报账交换包失败: ' + (error?.message || String(error || '未知错误')))
-  } finally {
-    buildingReimbursementPackage.value = false
-  }
-}
-
 async function revertBatch() {
   if (!batchNo.value) return
   try {
@@ -828,11 +804,6 @@ async function revertBatch() {
 }
 
 onMounted(async () => {
-  try {
-    legacyExchangeEnabled.value = !(await window.salaryApi.getUnifiedSyncStatus()).paired
-  } catch {
-    legacyExchangeEnabled.value = true
-  }
   yearMonth.value = defaultMonth()
   await loadBatches(true)
   await loadData()

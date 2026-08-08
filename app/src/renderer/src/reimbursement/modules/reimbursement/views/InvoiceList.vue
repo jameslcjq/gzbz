@@ -1282,8 +1282,6 @@ async function confirmBatchReimburse() {
     )
     if (!res.success) { ElMessage.error('报账入库失败: ' + res.error); return }
     ElMessage.success(`批次 ${res.data?.batchNo} 已入库，${res.data?.count} 张发票已报销`)
-    // 确认报账后自动生成报账交换包，运回内网执行端推送（后台进行，不阻塞关闭对话框）。
-    void autoBuildReimbursementPackage(String(res.data?.batchNo || pkg.batchNo || ''))
     reimburseDialogVisible.value = false
     reimbursePackage.value = null
     reimburseDraftRows.value = []
@@ -1294,28 +1292,6 @@ async function confirmBatchReimburse() {
     ElMessage.error('报账入库失败: ' + (error?.message || String(error || '未知错误')))
   } finally {
     reimburseSubmitting.value = false
-  }
-}
-
-// 确认报账后自动生成报账交换包（详见 docs/runner-executor-redesign-2026-06.md §4.5）。
-// 后台触发、失败不影响报账入库；摆渡盘未连接时会落本机 outbox，连接后由自动补送送出。
-async function autoBuildReimbursementPackage(batchNo: string) {
-  if (!batchNo) return
-  try {
-    if ((await window.salaryApi.getUnifiedSyncStatus()).paired) return
-    const res = await window.api.reimbursement.buildPushExchangePackage(batchNo)
-    if (res.success && res.data) {
-      const mediaText = res.data.copiedToMedia
-        ? '已送摆渡盘'
-        : '已存本机 outbox（摆渡盘未连接，连接后自动补送）'
-      ElMessage.success(`报账交换包已自动生成（${res.data.recordCount} 条），${mediaText}`)
-    } else {
-      ElMessage.warning('报账交换包自动生成失败：' + (res.error || '未知错误') + '（可在已报销档案手动生成）')
-    }
-  } catch (error: any) {
-    ElMessage.warning(
-      '报账交换包自动生成失败：' + (error?.message || String(error || '未知错误')) + '（可在已报销档案手动生成）'
-    )
   }
 }
 

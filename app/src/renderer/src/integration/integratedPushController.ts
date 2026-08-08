@@ -1,9 +1,7 @@
 // 一体化推送组装与入队的共享逻辑。
 //
-// 原本内嵌在 MonthlyPayrollPage.vue 里，现抽出为独立模块，供两处复用：
-//   - 工资业务页（MonthlyPayrollPage）的历史记录推送按钮（完整版）。
-//   - 一体化系统页（IntegratedPortalPage）工具栏的推送按钮（内网执行端）。
-// 同一份组装逻辑，永不分叉。
+// 原本内嵌在 MonthlyPayrollPage.vue 里，现抽出为独立模块，供工资业务页和
+// 一体化系统页共用，保证两处推送逻辑一致。
 
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -67,7 +65,7 @@ export function canPushAll(row: MonthlyPayrollRun): boolean {
 /**
  * 无社保时，"全部推送"只做工资送审，属于工资阶段结果，不能月结。
  * 与月结按钮的护栏（monthlyRunLifecycle.canArchiveRun）口径一致：缺社保 = 工资阶段结果。
- * 界面 toast + 落盘日志双提示，两处"全部推送"入口（工资业务页 / 内网执行端）共用，永不分叉。
+ * 界面提示和落盘日志双提示，两处“全部推送”入口共用同一逻辑。
  */
 export function warnSalaryStageOnlyIfNoInsurance(row: MonthlyPayrollRun, label: string): void {
   if (row.insuranceImportPath) return
@@ -251,7 +249,7 @@ export type PushAllPlan = {
  * 已推送成功的目标自动跳过（分两次报时第二次只补推凭证/保险，不重推工资），
  * 已完成的工资送审也跳过；“需重推”（数据变了）仍照常重推。
  * 单项推送按钮不走本计划，保留手动重推能力。
- * 两处“全部推送”入口（工资业务页 / 内网执行端）共用，永不分叉。
+ * 工资业务页和一体化系统页的“全部推送”入口共用。
  * 返回 null = 用户取消或没有任何要做的事。
  */
 export async function planPushAll(

@@ -1,6 +1,6 @@
 # 应用开发说明
 
-`app/` 是老九工资报账系统的 Electron 应用工程。它包含工资系统、报账业务、一体化门户自动化、内网执行端和打包安装器配置。
+`app/` 是老九工资报账系统的 Electron 应用工程。它包含工资系统、报账业务、一体化门户自动化和打包安装器配置。
 
 ## 技术栈
 
@@ -31,8 +31,6 @@ npm.cmd run test
 npm.cmd run build
 npm.cmd run dist
 npm.cmd run dist:copy2
-npm.cmd run dist:runner
-npm.cmd run dist:runner:copy2
 ```
 
 说明：
@@ -54,11 +52,9 @@ npm.cmd run dist:runner:copy2
 - `预算`
 - `统计分析`
 - `人事管理`
-- 内网执行端使用 `runner` 变体，只保留执行台相关入口。
 
 构建期特性开关在 `vite.config.mts` 注入：
 
-- `APP_FLAVOR=runner` 切换为内网执行端。
 - `PAYROLL_MODULE_ENABLED`
 - `REIMBURSEMENT_MODULE_ENABLED`
 - `PAYROLL_AUTOMATION_ENABLED`

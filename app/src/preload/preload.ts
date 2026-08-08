@@ -6,15 +6,6 @@ import {
   type PayrollInstanceSummary
 } from '../shared/payrollInstance'
 import type {
-  FundingEduInput,
-  FundingGenerateResponse,
-  FundingHistoryRow,
-  FundingReportMeta,
-  FundingReportSheet,
-  FundingSourceClassifyResult,
-  FundingSourceType
-} from '../shared/fundingReport'
-import type {
   TravelApplication,
   TravelApplicationListResult,
   TravelIntegrationStatus,
@@ -27,15 +18,6 @@ import type {
   ConsistencyAuditApplyResult,
   ConsistencyAuditIssue,
   ConsistencyAuditResult,
-  ExchangePackageBuildResult,
-  ExchangePackageImportResult,
-  ExchangePackagePreview,
-  ExchangeReceiptBuildResult,
-  ExchangeReceiptImportResult,
-  SalaryExportBackBuildResult,
-  SalaryExportBackFileInput,
-  SalaryExportBackImportResult,
-  ExchangeStatus,
   AutomationCaptureResult,
   AutomationHelperStatus,
   AutomationKeySwitchResult,
@@ -265,40 +247,6 @@ const salaryApi = {
     decision: 'keep-local' | 'take-peer'
   ): Promise<UnifiedSyncStatus> =>
     ipcRenderer.invoke('sync:resolve-conflict', conflictId, decision),
-  getExchangeStatus: (): Promise<ExchangeStatus> =>
-    ipcRenderer.invoke('exchange:get-status'),
-  scanExchangeMedia: (): Promise<ExchangeStatus> =>
-    ipcRenderer.invoke('exchange:scan-media'),
-  openExchangeInbox: (): Promise<string> =>
-    ipcRenderer.invoke('exchange:open-inbox'),
-  openExchangeOutbox: (): Promise<string> =>
-    ipcRenderer.invoke('exchange:open-outbox'),
-  chooseExchangePackage: (): Promise<{ filePath: string; fileName: string } | null> =>
-    ipcRenderer.invoke('exchange:choose-package'),
-  previewExchangePackage: (filePath: string): Promise<ExchangePackagePreview> =>
-    ipcRenderer.invoke('exchange:preview-package', filePath),
-  previewExchangeReceipt: (filePath: string): Promise<ExchangePackagePreview> =>
-    ipcRenderer.invoke('exchange:preview-receipt', filePath),
-  buildMonthlyPayrollExchangePackage: (runId: number): Promise<ExchangePackageBuildResult> =>
-    ipcRenderer.invoke('exchange:build-monthly-package', runId),
-  importMonthlyPayrollExchangePackage: (filePath: string): Promise<ExchangePackageImportResult> =>
-    ipcRenderer.invoke('exchange:import-monthly-package', filePath),
-  buildMonthlyPayrollExchangeReceipt: (runId: number): Promise<ExchangeReceiptBuildResult> =>
-    ipcRenderer.invoke('exchange:build-receipt', runId),
-  importMonthlyPayrollExchangeReceipt: (filePath: string): Promise<ExchangeReceiptImportResult> =>
-    ipcRenderer.invoke('exchange:import-receipt', filePath),
-  // 自动补送摆渡盘（详见 docs/runner-executor-redesign-2026-06.md §4.5）
-  resendBuiltExchangePackagesToMedia: (): Promise<{ sent: number }> =>
-    ipcRenderer.invoke('exchange:resend-built-to-media'),
-  // 内网执行端：工资表回传包打包（详见 docs/runner-executor-redesign-2026-06.md §4.2）
-  buildSalaryExportBackPackage: (input: {
-    year: number
-    month: number
-    files: SalaryExportBackFileInput[]
-  }): Promise<SalaryExportBackBuildResult> =>
-    ipcRenderer.invoke('exchange:build-salary-export-back', input),
-  importSalaryExportBackPackage: (filePath: string): Promise<SalaryExportBackImportResult> =>
-    ipcRenderer.invoke('exchange:import-salary-export-back', filePath),
   getPersonnelExpensePlanPrefill: (options?: { archive?: boolean }): Promise<PersonnelExpensePlanPrefillResult> =>
     ipcRenderer.invoke('personnel-expense-plan:prefill', options),
   getSalaryQuotaMatchLocalSummary: (): Promise<SalaryQuotaMatchLocalSummary> =>
@@ -725,45 +673,6 @@ const salaryApi = {
   ): Promise<StatReportDrillResult> =>
     ipcRenderer.invoke('stat-report:drill', filters, filterDesc, columnKey, columnLabel),
 
-  // === 经费年报 ===
-  pickFundingSources: (): Promise<FundingSourceClassifyResult> =>
-    ipcRenderer.invoke('funding-report:pick-sources'),
-  generateFundingReport: (
-    filePaths: Partial<Record<FundingSourceType, string>>,
-    eduInput: FundingEduInput,
-    year?: number
-  ): Promise<FundingGenerateResponse> =>
-    ipcRenderer.invoke('funding-report:generate', filePaths, eduInput, year),
-  openFundingReportFile: (reportId: number): Promise<string> =>
-    ipcRenderer.invoke('funding-report:open-file', reportId),
-  getFundingBalanceTemplate: (): Promise<unknown | null> =>
-    ipcRenderer.invoke('funding-report:balance-template'),
-  savePortalFundingExport: (input: {
-    reports: unknown[]
-    balanceBase64?: string | null
-    year: number
-    unitName?: string
-  }): Promise<FundingSourceClassifyResult> =>
-    ipcRenderer.invoke('funding-report:save-portal-export', input),
-  saveFundingPreviousReport: (input: {
-    base64: string
-    filename?: string
-    sourceUrl?: string
-    contentType?: string
-  }): Promise<FundingSourceClassifyResult> =>
-    ipcRenderer.invoke('funding-report:save-previous-report', input),
-  scanFundingSourceDir: (): Promise<FundingSourceClassifyResult> =>
-    ipcRenderer.invoke('funding-report:scan-source-dir'),
-  listFundingReports: (year?: number): Promise<FundingHistoryRow[]> =>
-    ipcRenderer.invoke('funding-report:list', year),
-  listFundingReportYears: (): Promise<number[]> => ipcRenderer.invoke('funding-report:years'),
-  getFundingReportDetail: (
-    reportId: number
-  ): Promise<{ row: FundingHistoryRow; sheets: FundingReportSheet[]; meta: FundingReportMeta | null } | null> =>
-    ipcRenderer.invoke('funding-report:detail', reportId),
-  deleteFundingReport: (reportId: number): Promise<void> =>
-    ipcRenderer.invoke('funding-report:delete', reportId),
-
   // === 报账业务 · 差旅审批集成（走授权中心中转，凭已有授权拉取）===
   getTravelIntegrationStatus: (): Promise<TravelIntegrationStatus> =>
     ipcRenderer.invoke('travel-reimb:status'),
@@ -920,18 +829,7 @@ const reimbursementApi = {
     markBatchImportPushResult: (payload: unknown) =>
       reimbursementInvoke('reimbursement:markBatchImportPushResult', payload),
     revertBatch: (batchNo: string, confirmText: string) =>
-      reimbursementInvoke('reimbursement:revertBatch', batchNo, confirmText),
-    // 内网执行端：报账独立交换包（详见 docs/runner-executor-redesign-2026-06.md §4.5）
-    buildPushExchangePackage: (batchNo: string) =>
-      reimbursementInvoke('reimbursement:buildPushExchangePackage', batchNo),
-    importPushExchangePackage: (filePath: string) =>
-      reimbursementInvoke('reimbursement:importPushExchangePackage', filePath),
-    choosePushExchangePackage: () => reimbursementInvoke('reimbursement:choosePushExchangePackage'),
-    listPushInboxTasks: () => reimbursementInvoke('reimbursement:listPushInboxTasks'),
-    getPushInboxRecords: (batchNo: string) =>
-      reimbursementInvoke('reimbursement:getPushInboxRecords', batchNo),
-    markPushInboxResult: (payload: { batchNo: string; success: boolean }) =>
-      reimbursementInvoke('reimbursement:markPushInboxResult', payload)
+      reimbursementInvoke('reimbursement:revertBatch', batchNo, confirmText)
   },
   mobileSync: {
     serverStatus: () => reimbursementInvoke('mobileSync:serverStatus'),

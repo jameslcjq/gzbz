@@ -40,10 +40,15 @@ import {
   parseReconcileBatchMeta,
   type ReconcileBatchMeta
 } from '../../shared/localReconcileState'
+import {
+  applyTaxAndRecomputeIntegratedActive,
+  recomputeIntegratedOtherLikeWorksheet
+} from './monthly-payroll/integratedPayroll'
 
 type Row = Record<string, unknown>
 
 const salaryWorksheetNames = ['在职工资', '退休工资', '其他工资'] as const
+const carriedAdjustmentFieldNames = ['补发工资', '补扣工资'] as const
 
 const yearFieldNames = ['业务年度', '年度']
 const monthFieldNames = ['月份']
@@ -103,7 +108,10 @@ function assertLocalMaster(period: CutoverPeriod, cutover: CutoverPeriod): void 
 export type AdvanceMonthResult = {
   from: CutoverPeriod
   to: CutoverPeriod
-  perWorksheet: Array<{ worksheetName: string; moved: number }>
+  perWorksheet: Array<{
+    worksheetName: (typeof salaryWorksheetNames)[number]
+    moved: number
+  }>
   totalMoved: number
 }
 
@@ -125,7 +133,7 @@ export async function advanceSalaryMonth(from: CutoverPeriod): Promise<AdvanceMo
   await assertPeriodSealed(from)
 
   const database = await getDatabase()
-  const perWorksheet: Array<{ worksheetName: string; moved: number }> = []
+  const perWorksheet: AdvanceMonthResult['perWorksheet'] = []
   let totalMoved = 0
 
   await run(database, 'BEGIN TRANSACTION')
@@ -239,6 +247,68 @@ async function periodHasSalaryRows(period: CutoverPeriod): Promise<boolean> {
     }
   }
   return false
+}
+
+/**
+ * 月结快照已经保留了本月完整金额；推进到下月后，补发/补扣属于上月临时调整，必须清零。
+ * 这个步骤可重复执行，推进中途失败后重新点“月结快照”也能补做。
+ */
+async function clearAdvancedMonthAdjustments(period: CutoverPeriod): Promise<void> {
+  const database = await getDatabase()
+  let touched = false
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    for (const worksheetName of salaryWorksheetNames) {
+      let worksheet: ReturnType<typeof getWorksheetByName>
+      try {
+        worksheet = getWorksheetByName(worksheetName)
+      } catch {
+        continue
+      }
+      const columns = getWorksheetLocalColumns(worksheet)
+      const columnNames = columns.map((column) => column.columnName)
+      const yearColumn = pickColumn(columnNames, yearFieldNames)
+      const monthColumn = pickColumn(columnNames, monthFieldNames)
+      if (!yearColumn || !monthColumn) continue
+      const adjustmentColumns = carriedAdjustmentFieldNames
+        .map((fieldName) => columns.find((column) => column.field.name === fieldName)?.columnName)
+        .filter((column): column is string => Boolean(column))
+      if (adjustmentColumns.length === 0) continue
+      const table = tableNameOf(worksheet)
+      const whereAdjustment = adjustmentColumns
+        .map((column) => `CAST(COALESCE(${quoteIdentifier(column)}, 0) AS REAL) <> 0`)
+        .join(' OR ')
+      const affected = await get<{ total: number }>(
+        database,
+        `SELECT COUNT(*) AS total FROM ${table}
+          WHERE ${quoteIdentifier(yearColumn)} = ?
+            AND ${quoteIdentifier(monthColumn)} = ?
+            AND (${whereAdjustment})`,
+        [String(period.year), String(period.month)]
+      )
+      if (Number(affected?.total ?? 0) === 0) continue
+      await run(
+        database,
+        `UPDATE ${table}
+            SET ${adjustmentColumns.map((column) => `${quoteIdentifier(column)} = 0`).join(', ')},
+                "md_updated_at" = CURRENT_TIMESTAMP
+          WHERE ${quoteIdentifier(yearColumn)} = ?
+            AND ${quoteIdentifier(monthColumn)} = ?
+            AND (${whereAdjustment})`,
+        [String(period.year), String(period.month)]
+      )
+      touched = true
+    }
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
+
+  if (!touched) return
+  await applyTaxAndRecomputeIntegratedActive({})
+  await recomputeIntegratedOtherLikeWorksheet('退休工资')
+  await recomputeIntegratedOtherLikeWorksheet('其他工资')
 }
 
 // ---------------------------------------------------------------- 月结验收比对
@@ -496,8 +566,11 @@ export async function assertReconcilePassedBeforeSeal(period: CutoverPeriod): Pr
 export async function advanceMonthAfterSeal(sealed: CutoverPeriod): Promise<AdvanceMonthResult | null> {
   const cutover = await tryReadCutover()
   if (!cutover || !isLocalMasterPeriod(sealed, cutover)) return null
-  if (!(await periodHasSalaryRows(sealed))) return null
-  return advanceSalaryMonth(sealed)
+  const advanced = (await periodHasSalaryRows(sealed)) ? await advanceSalaryMonth(sealed) : null
+  // 即使月份已在上一次尝试中推进成功，也要重试下月临时调整项清理和金额重算；
+  // 这样“封存成功、后续步骤失败”不会留下只能手工修的数据。
+  await clearAdvancedMonthAdjustments(nextPeriod(sealed))
+  return advanced
 }
 
 /**

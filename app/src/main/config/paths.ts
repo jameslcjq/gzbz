@@ -37,19 +37,12 @@ export const portalDownloadPendingFolder = join(importFolder, '待确认')
 export const budgetExportFolder = join(importFolder, '预算导出')
 // 顶层「工资数据」：只放每月工资报账月结归档（YYYY-MM）。与「数据导入」平级。
 export const salaryOutputRoot = payrollInstance.salaryOutputRoot
-// 顶层「数据输出」：除工资报账外的一切输出，平铺不建子目录（经费年报按年留史例外）。
+// 顶层「数据输出」：除工资报账外的一切输出，平铺不建子目录。
 export const dataOutputRoot = payrollInstance.dataOutputRoot
 // 旧输出位置 gzbzdata\工资数据：只读回退，历史文件不迁移。
 export const legacySalaryOutputRoot = payrollInstance.legacySalaryOutputRoot
 export const tempRoot = payrollInstance.tempRoot
-export const exchangeRoot = payrollInstance.exchangeRoot
 export const portalPartitionPrefix = payrollInstance.portalPartitionPrefix
-export const exchangeInboxFolder = join(exchangeRoot, 'inbox')
-export const exchangeImportedFolder = join(exchangeRoot, 'imported')
-export const exchangeFailedFolder = join(exchangeRoot, 'failed')
-export const exchangeQuarantineFolder = join(exchangeRoot, 'quarantine')
-export const exchangeOutboxFolder = join(exchangeRoot, 'outbox')
-export const exchangeTempFolder = join(exchangeRoot, 'temp')
 export const automationDebugRoot = join(dataRoot, 'debug', 'automation')
 
 // 文件读取类 IPC 的路径白名单：只允许读业务目录树内的文件，
@@ -61,8 +54,7 @@ const businessReadRoots = [
   salaryOutputRoot,
   dataOutputRoot,
   legacySalaryOutputRoot,
-  tempRoot,
-  exchangeRoot
+  tempRoot
 ]
 
 export function assertInsideBusinessRoots(filePath: string, label = '文件'): void {
@@ -73,7 +65,7 @@ export function assertInsideBusinessRoots(filePath: string, label = '文件'): v
   })
   if (!ok) {
     throw new Error(
-      `${label}路径不在业务目录内，已拒绝读取：${filePath}。允许的根目录：数据目录、数据导入、工资数据、数据输出、temp、交换目录`
+      `${label}路径不在业务目录内，已拒绝读取：${filePath}。允许的根目录：数据目录、数据导入、工资数据、数据输出、temp`
     )
   }
 }
@@ -94,7 +86,7 @@ export function outputMonthKey(year = new Date().getFullYear(), month = new Date
   return `${year}-${String(month).padStart(2, '0')}`
 }
 
-// 「数据输出」根：平铺放置。调用方应只传文件名，不传子目录（经费年报按年留史除外）。
+// 「数据输出」根：平铺放置。调用方应只传文件名，不传子目录。
 export function getDataOutputPath(...segments: string[]): string {
   return join(dataOutputRoot, ...segments)
 }
@@ -120,10 +112,6 @@ function uniquePath(fullPath: string): string {
 
 export function getTempPath(...segments: string[]): string {
   return join(tempRoot, ...segments)
-}
-
-export function getExchangePath(...segments: string[]): string {
-  return join(exchangeRoot, ...segments)
 }
 
 // 「工资数据」根：每月工资报账归档，保留 YYYY-MM 结构。
@@ -170,13 +158,6 @@ export function ensureBusinessFolders(): void {
     salaryOutputRoot,
     dataOutputRoot,
     tempRoot,
-    exchangeRoot,
-    exchangeInboxFolder,
-    exchangeImportedFolder,
-    exchangeFailedFolder,
-    exchangeQuarantineFolder,
-    exchangeOutboxFolder,
-    exchangeTempFolder,
     automationDebugRoot
   ]) {
     mkdirSync(folder, { recursive: true })

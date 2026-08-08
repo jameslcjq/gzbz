@@ -27,7 +27,7 @@ const EMPTY_SUMMARY: SalaryQuotaMatchLocalSummary = {
  * 数据来源是本机明细表（在职/退休/其他工资 + 002 交通费）与当月最新报账记录，
  * 因此只能在持有这些明细的外网主程序上算。供两处复用：
  *   - IPC `salary-quota-match:local-summary`（完整模式注入额度匹配脚本时取）。
- *   - 生成内网交换包时算好打包带给内网执行端（内网无明细表，无法现算）。
+ *   - 保存到月度记录，供额度匹配流程直接使用。
  */
 export async function computeSalaryQuotaMatchLocalSummary(): Promise<SalaryQuotaMatchLocalSummary> {
   try {

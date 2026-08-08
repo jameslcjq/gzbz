@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   comparePayrollPeriod,
+  decideMonthCloseWorksheetState,
   decideIntegratedAutoImport,
   nextPayrollPeriod,
   nextNaturalMonth,
@@ -51,6 +52,46 @@ describe('toPayrollPeriod：容错解析业务年度/月份', () => {
     expect(toPayrollPeriod('2026', '')).toBeUndefined()
     expect(toPayrollPeriod('2026', '13')).toBeUndefined()
     expect(toPayrollPeriod('', '6')).toBeUndefined()
+  })
+})
+
+describe('本地主本月结：三张表期间必须整体一致', () => {
+  const state = (worksheetName: string, totalRows: number, fromRows: number, toRows: number) => ({
+    worksheetName,
+    totalRows,
+    fromRows,
+    toRows
+  })
+
+  it('全部是月结月份时可执行封存和推进', () => {
+    expect(
+      decideMonthCloseWorksheetState([
+        state('在职工资', 188, 188, 0),
+        state('退休工资', 175, 175, 0),
+        state('其他工资', 35, 35, 0)
+      ])
+    ).toBe('from')
+  })
+
+  it('已经全部推进到下月时允许重复归档，不会再推进一次', () => {
+    expect(
+      decideMonthCloseWorksheetState([
+        state('在职工资', 188, 0, 188),
+        state('退休工资', 175, 0, 175),
+        state('其他工资', 35, 0, 35)
+      ])
+    ).toBe('to')
+  })
+
+  it('三张表还是上月、混月或完全为空时都不能冒充当前月', () => {
+    expect(decideMonthCloseWorksheetState([state('在职工资', 188, 0, 0)])).toBe('mixed')
+    expect(
+      decideMonthCloseWorksheetState([
+        state('在职工资', 188, 188, 0),
+        state('退休工资', 175, 0, 175)
+      ])
+    ).toBe('mixed')
+    expect(decideMonthCloseWorksheetState([])).toBe('empty')
   })
 })
 

@@ -14,8 +14,7 @@ import {
   Tools,
   User
 } from '@element-plus/icons-vue'
-import { setSwitchToIntegration, bumpRunnerTasksReload } from './integration/insurancePushQueue'
-import { getExchangePackageUnitMismatch } from './integration/exchangePackageImport'
+import { setSwitchToIntegration } from './integration/insurancePushQueue'
 import FieldStructureDialog from './components/FieldStructureDialog.vue'
 import ImportDialog from './components/ImportDialog.vue'
 import RecordFormDialog from './components/RecordFormDialog.vue'
@@ -25,8 +24,6 @@ import WorksheetView from './components/WorksheetView.vue'
 // 重页面改为懒加载：各自只在所属模块/子页首次打开时再拉取自己的 chunk，
 // 不再压进首屏主包。IntegratedPortalPage 还带着 ~520KB 的内联 pdf-lib，单独切出收益最大。
 const IntegratedPortalPage = defineAsyncComponent(() => import('./components/IntegratedPortalPage.vue'))
-// 内网执行端操作台（仅 runner 渲染）。详见 docs/runner-executor-redesign-2026-06.md §6。
-const RunnerCockpit = defineAsyncComponent(() => import('./components/RunnerCockpit.vue'))
 const AnnualAdjustmentPage = defineAsyncComponent(() => import('./components/AnnualAdjustmentPage.vue'))
 const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/MonthlyPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
@@ -35,7 +32,6 @@ const BudgetUpdateDialog = defineAsyncComponent(() => import('./components/Budge
 const PivotPage = defineAsyncComponent(() => import('./components/PivotPage.vue'))
 const ReimbursementWorkspace = defineAsyncComponent(() => import('./components/ReimbursementWorkspace.vue'))
 const StatReportPage = defineAsyncComponent(() => import('./components/StatReportPage.vue'))
-const FundingAnnualReportPage = defineAsyncComponent(() => import('./components/FundingAnnualReportPage.vue'))
 import { internalToolsEnabled } from './internalToolsMode'
 import type {
   BudgetProjectCodeResult,
@@ -47,9 +43,7 @@ import {
   visibleModules,
   nonWorksheetModuleKeys
 } from './appModules'
-import { isRunnerFlavor } from '@shared/appFlavor'
 import type { PermissionId } from '@shared/permissions'
-import type { FundingGenerateLog, FundingSourceClassifyResult } from '@shared/fundingReport'
 import {
   appendSyncSummaryWarnings,
   buildBudgetActiveMasterSyncWarnings,
@@ -64,8 +58,6 @@ import type {
   AppSummary,
   BudgetWorkbookExportFileResult,
   ExcelImportLog,
-  ExchangePackagePreview,
-  ExchangeStatus,
   ImportBatchSummary,
   ImportWatcherStatus,
   IntegratedSalaryInitializationResult,
@@ -146,12 +138,9 @@ const licenseLoading = ref(false)
 const appVersion = ref('dev')
 const activeModuleKey = ref((visibleModules[0] ?? modules[0]).key)
 const hasVisitedPayrollModule = ref(activeModuleKey.value === 'payroll')
-// 内网执行端：门户 webview 常驻挂载（即使默认停在"执行台"页），
-// 这样推送队列消费方和"导出回传"信号在执行台触发时已就绪。
-const hasVisitedIntegrationModule = ref(activeModuleKey.value === 'integration' || isRunnerFlavor)
+const hasVisitedIntegrationModule = ref(activeModuleKey.value === 'integration')
 const hasVisitedPivotModule = ref(activeModuleKey.value === 'pivot')
 const hasVisitedReimbursementModule = ref(activeModuleKey.value === 'reimbursement')
-const hasVisitedFundingModule = ref(activeModuleKey.value === 'funding')
 // 工资表格大块（工资数据/预算/年报/乡镇/房补/人事）共用一个 WorksheetView；
 // 一体化、工资业务、统计分析这三个模块没有自己的工作表侧栏。
 const showWorksheetGroup = computed(() => !nonWorksheetModuleKeys.has(activeModuleKey.value))
@@ -181,15 +170,8 @@ const importWatcher = ref<ImportWatcherStatus | null>(null)
 const importWatcherLoading = ref(false)
 const workflowNoticeLogs = ref<ExcelImportLog[]>([])
 const seenImportLogKeys = new Set<string>()
-const exchangeStatus = ref<ExchangeStatus | null>(null)
-const exchangeStatusLoading = ref(false)
-const seenExchangePackageKeys = new Set<string>()
-const seenExchangeSyncMessages = new Set<string>()
-const salaryBackRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
-const salaryBackAutoRetryKeys = new Set<string>()
 let importWatcherInitialized = false
 let importWatcherTimer: ReturnType<typeof setInterval> | undefined
-let exchangeStatusTimer: ReturnType<typeof setInterval> | undefined
 let hrMasterSyncPrompting = false
 let townshipSyncPrompting = false
 let budgetActiveSyncPrompting = false
@@ -238,8 +220,6 @@ const payrollSubTab = ref<PayrollSubTab>('monthly')
 const monthlyPayrollRefreshKey = ref(0)
 const integratedPortalPageRef = ref<{
   resolveBudgetProjectCodesFromPortal: (unit?: BudgetProjectCodeTargetUnit) => Promise<BudgetProjectCodeResult>
-  openFundingEducationTab: () => void
-  exportFundingReports: () => Promise<FundingSourceClassifyResult | null>
   initializeSalaryData: (skipConfirmation?: boolean) => Promise<IntegratedSalaryInitializationResult | null>
 } | null>(null)
 
@@ -369,9 +349,6 @@ watch(activeModuleKey, () => {
   }
   if (activeModuleKey.value === 'reimbursement') {
     hasVisitedReimbursementModule.value = true
-  }
-  if (activeModuleKey.value === 'funding') {
-    hasVisitedFundingModule.value = true
   }
   if (showWorksheetGroup.value) {
     hasVisitedWorksheetGroup.value = true
@@ -564,203 +541,6 @@ async function clearImportNotifications() {
   }
 }
 
-async function refreshExchangeStatus() {
-  if (!isLicenseValid.value || exchangeStatusLoading.value) return
-
-  exchangeStatusLoading.value = true
-  try {
-    const unifiedStatus = await window.salaryApi.getUnifiedSyncStatus()
-    if (unifiedStatus.paired) return
-    // 自动补送：把"生成时摆渡盘未连接"的交换包重试送出（外网工资/报账包、内网回传包）。
-    void window.salaryApi.resendBuiltExchangePackagesToMedia().catch(() => undefined)
-    const next = await window.salaryApi.scanExchangeMedia()
-    exchangeStatus.value = next
-    handleExchangeSyncMessages(next)
-    if (isRunnerFlavor) {
-      // 内网执行端：静默全自动接收（工资包 + 报账包），入暂存库，不弹确认。
-      await handleRunnerAutoReceive(next)
-    } else {
-      // 外网完整客户端：工资包确认式导入 + 工资表回传自动入库。
-      await handleExchangePackageNotifications(next)
-      await handleSalaryExportBackPackages(next)
-    }
-  } catch {
-    // 授权、盘符或临时介质状态异常时不打扰主流程；用户进入交换包界面时再显示细节。
-  } finally {
-    exchangeStatusLoading.value = false
-  }
-}
-
-async function handleExchangePackageNotifications(next: ExchangeStatus) {
-  const pendingPackages = [
-    ...next.localInboxPackages,
-    ...(isRunnerFlavor ? next.localOutboxPackages : [])
-  ].filter((file) => file.kind === 'monthly-package' && file.stable)
-
-  const freshPackages = pendingPackages.filter((file) => !seenExchangePackageKeys.has(getExchangePackageKey(file)))
-  if (freshPackages.length === 0) return
-
-  const first = freshPackages[0]
-  seenExchangePackageKeys.add(getExchangePackageKey(first))
-  const sourceText = first.location === 'local-outbox' ? '本机输出箱' : '本机收件箱'
-  const countText = freshPackages.length > 1 ? `等 ${freshPackages.length} 个` : ''
-
-  try {
-    const preview = await window.salaryApi.previewExchangePackage(first.filePath)
-    const unitMismatch = await getExchangePackageUnitMismatch(preview)
-    if (unitMismatch) {
-      return
-    }
-
-    const previewMessage = formatExchangePackagePreview(preview)
-    await ElMessageBox.confirm(
-      `发现${sourceText}里有待导入的工资业务包：${first.fileName}${countText}。\n${previewMessage}\n\n确认导入后，会把包内文件解压到本机工资数据目录，并生成一条待一体化执行的工资报账记录。`,
-      '发现内网业务包',
-      {
-        type: preview.ok ? 'warning' : 'error',
-        confirmButtonText: preview.ok ? '确认导入' : '关闭',
-        cancelButtonText: '稍后处理',
-        showCancelButton: preview.ok
-      }
-    )
-    if (!preview.ok) return
-    const imported = await window.salaryApi.importMonthlyPayrollExchangePackage(first.filePath)
-    ElMessage.success(imported.message)
-    void refreshExchangeStatus()
-  } catch (error) {
-    if (error === 'cancel' || error === 'close') return
-    ElMessage.error(error instanceof Error ? error.message : '导入内网业务包失败')
-  }
-}
-
-// 外网完整客户端：自动导入内网回传的工资表（静默入库，不弹确认框）。
-// 仅外网（full）执行——内网会产出回传包并放到摆渡盘，若内网也自动导入会把自己产的包导回去。
-// 详见 docs/runner-executor-redesign-2026-06.md §4.3。
-// 内网执行端：静默全自动接收。工资包(.ljgzpkg)入暂存薄库；报账包(.ljbzpkg)入收件表。
-// 真正动一体化的推送仍由执行台人工触发（也避开"一体化可能未登录"的问题）。
-// 详见 docs/runner-executor-redesign-2026-06.md §6（B 档：自动入暂存 + 人工推送）。
-async function handleRunnerAutoReceive(next: ExchangeStatus) {
-  if (!isRunnerFlavor) return
-  let changed = false
-
-  // 工资包：本机 inbox/outbox（syncExchangeMedia 已取回）+ 摆渡盘
-  const salaryPkgs = [
-    ...next.localInboxPackages,
-    ...next.localOutboxPackages,
-    ...next.mediaPackages
-  ].filter((file) => file.kind === 'monthly-package' && file.stable)
-  for (const file of salaryPkgs) {
-    const key = getExchangePackageKey(file)
-    if (seenExchangePackageKeys.has(key)) continue
-    seenExchangePackageKeys.add(key)
-    try {
-      const result = await window.salaryApi.importMonthlyPayrollExchangePackage(file.filePath)
-      ElMessage.success(result.message)
-      changed = true
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      if (!msg.includes('已导入')) ElMessage.error(msg) // 重复包静默跳过
-    }
-  }
-
-  // 报账包：摆渡盘 + 本机（直接从文件读，导入到收件表）
-  const reimbPkgs = [
-    ...next.localInboxPackages,
-    ...next.localOutboxPackages,
-    ...next.mediaPackages
-  ].filter((file) => file.kind === 'reimbursement-push' && file.stable)
-  for (const file of reimbPkgs) {
-    const key = getExchangePackageKey(file)
-    if (seenExchangePackageKeys.has(key)) continue
-    seenExchangePackageKeys.add(key)
-    try {
-      const result = await window.api.reimbursement.importPushExchangePackage(file.filePath)
-      if (result.success && result.data) {
-        ElMessage.success(`已接收报账批次 ${result.data.batchNo}（${result.data.recordCount} 条）`)
-        changed = true
-      } else {
-        ElMessage.error('接收报账包失败：' + (result.error || '未知错误'))
-      }
-    } catch (error) {
-      ElMessage.error(error instanceof Error ? error.message : String(error))
-    }
-  }
-
-  if (changed) bumpRunnerTasksReload() // 通知执行台刷新任务/批次列表
-}
-
-async function handleSalaryExportBackPackages(next: ExchangeStatus) {
-  if (isRunnerFlavor) return
-  const backPackages = next.mediaPackages.filter(
-    (file) => file.kind === 'salary-export-back' && file.stable
-  )
-  const fresh = backPackages.filter((file) => !seenExchangePackageKeys.has(getExchangePackageKey(file)))
-  for (const file of fresh) {
-    const key = getExchangePackageKey(file)
-    const isAutoRetry = salaryBackAutoRetryKeys.delete(key)
-    seenExchangePackageKeys.add(key)
-    try {
-      const result = await window.salaryApi.importSalaryExportBackPackage(file.filePath)
-      if (result.skipped && result.state !== 'completed' && !isAutoRetry) {
-        ElMessage.warning(result.message)
-      } else if (result.ok) {
-        ElMessage.success(result.message)
-      } else if (!isAutoRetry) {
-        ElMessage.error(result.message)
-      }
-      // 完成的包才永久去重。失败/部分成功自动延后重试；pending 则在后端十分钟
-      // 并发窗口结束后再试，避免扫描器每十秒重复投递同一个回传包。
-      if (!result.skipped && (result.state === 'partial' || result.state === 'failed')) {
-        scheduleSalaryBackPackageRetry(key, 30_000)
-      } else if (result.state === 'pending') {
-        scheduleSalaryBackPackageRetry(key, 10 * 60 * 1000)
-      }
-    } catch (error) {
-      scheduleSalaryBackPackageRetry(key, 30_000)
-      if (!isAutoRetry) {
-        ElMessage.error(error instanceof Error ? error.message : '导入工资表回传包失败')
-      }
-    }
-  }
-}
-
-function scheduleSalaryBackPackageRetry(key: string, delayMs: number): void {
-  if (salaryBackRetryTimers.has(key)) return
-  const timer = setTimeout(() => {
-    salaryBackRetryTimers.delete(key)
-    seenExchangePackageKeys.delete(key)
-    salaryBackAutoRetryKeys.add(key)
-    void refreshExchangeStatus()
-  }, delayMs)
-  salaryBackRetryTimers.set(key, timer)
-}
-
-function handleExchangeSyncMessages(next: ExchangeStatus) {
-  for (const message of next.syncMessages || []) {
-    if (!message || seenExchangeSyncMessages.has(message)) continue
-    seenExchangeSyncMessages.add(message)
-    ElMessage.success(message)
-  }
-}
-
-function formatExchangePackagePreview(preview: ExchangePackagePreview): string {
-  const manifest = preview.manifest
-  const unit = [manifest?.unitCode, manifest?.unitName].filter(Boolean).join(' ')
-  const period = manifest?.year && manifest?.month
-    ? `${manifest.year}年${manifest.month}月`
-    : '年月未知'
-  const packageId = manifest?.packageId ? `包号：${manifest.packageId}` : '包号未知'
-  const checksum = preview.ok
-    ? `校验通过：${preview.checksumSummary.matched}/${preview.checksumSummary.declared}`
-    : `校验异常：缺失 ${preview.checksumSummary.missing}，不一致 ${preview.checksumSummary.mismatched}，未声明 ${preview.checksumSummary.unchecked}`
-  const problems = [...preview.errors, ...preview.warnings].slice(0, 2).join('；')
-  return [unit || '单位未知', period, packageId, checksum, problems].filter(Boolean).join('；')
-}
-
-function getExchangePackageKey(file: ExchangeStatus['localInboxPackages'][number]): string {
-  return `${file.location}|${file.filePath}|${file.size}|${file.modifiedAt}`
-}
-
 function getImportLogKey(log: ExcelImportLog): string {
   return `${log.createdAt}|${log.fileName}|${log.ok ? '1' : '0'}|${log.message}`
 }
@@ -885,33 +665,11 @@ function pushWorkflowNotice(result: WorkflowRunResult) {
   })
 }
 
-function pushFundingGenerateLogs(logs: FundingGenerateLog[]) {
-  if (logs.length === 0) return
-  const createdAt = Date.now()
-  const notices = logs.map((log, index): ExcelImportLog => ({
-    fileName: '经费年报生成日志',
-    worksheetName: '经费年报',
-    ok: log.type !== 'warn' && log.type !== 'error',
-    importedRows: 0,
-    message: log.message,
-    createdAt: new Date(createdAt + index).toISOString()
-  }))
-  workflowNoticeLogs.value = [...notices.reverse(), ...workflowNoticeLogs.value].slice(0, 20)
-}
-
 function canOpenNotificationDetails(log: ExcelImportLog): boolean {
-  return !log.ok || log.worksheetName === '经费年报'
+  return !log.ok
 }
 
 async function showLookupFailureDetails(log: ExcelImportLog) {
-  if (log.worksheetName === '经费年报') {
-    await ElMessageBox.alert(
-      formatNotificationDetails(log.message || '无详细日志内容'),
-      `${log.fileName}详情`,
-      { type: log.ok ? 'info' : 'warning', confirmButtonText: '关闭', customClass: 'import-error-dialog' }
-    )
-    return
-  }
   if (!log.ok) {
     if (log.worksheetName === '工作流') {
       await ElMessageBox.alert(
@@ -1613,7 +1371,6 @@ function clearSignedOutState() {
   workflows.value = []
   workflowNoticeLogs.value = []
   importWatcher.value = null
-  exchangeStatus.value = null
 }
 
 function startBackgroundTimers() {
@@ -1623,22 +1380,12 @@ function startBackgroundTimers() {
       if (!importWatcherLoading.value) void refreshImportWatcher()
     }, 5000)
   }
-  if (!exchangeStatusTimer) {
-    exchangeStatusTimer = setInterval(() => {
-      if (!isLoggedIn.value || document.visibilityState === 'hidden') return
-      void refreshExchangeStatus()
-    }, 10000)
-  }
 }
 
 function stopBackgroundTimers() {
   if (importWatcherTimer) {
     clearInterval(importWatcherTimer)
     importWatcherTimer = undefined
-  }
-  if (exchangeStatusTimer) {
-    clearInterval(exchangeStatusTimer)
-    exchangeStatusTimer = undefined
   }
 }
 
@@ -1650,7 +1397,6 @@ async function bootstrapSignedInApp() {
   await loadSummary()
   await loadWorkflows()
   await refreshImportWatcher().then(() => promptPendingMasterSyncs())
-  await refreshExchangeStatus()
 }
 
 async function bootstrapAuth() {
@@ -1779,33 +1525,6 @@ function openIntegrationModule(): void {
   hasVisitedIntegrationModule.value = true
 }
 
-async function openFundingEducationPortal(): Promise<void> {
-  openIntegrationModule()
-  await nextTick()
-  const page = integratedPortalPageRef.value
-  if (!page) {
-    ElMessage.warning('一体化系统页面尚未加载，请稍后再试')
-    return
-  }
-  page.openFundingEducationTab()
-}
-
-async function exportFundingReportsFromPortal(): Promise<FundingSourceClassifyResult | null> {
-  openIntegrationModule()
-  await nextTick()
-  const page = integratedPortalPageRef.value
-  if (!page) {
-    ElMessage.warning('一体化系统页面尚未加载，请稍后再试')
-    return null
-  }
-  const result = await page.exportFundingReports()
-  if (result) {
-    activeModuleKey.value = 'funding'
-    hasVisitedFundingModule.value = true
-  }
-  return result
-}
-
 async function resolveBudgetProjectCodesFromPortal(
   unit?: BudgetProjectCodeTargetUnit
 ): Promise<BudgetProjectCodeResult> {
@@ -1870,15 +1589,9 @@ onMounted(() => {
 onUnmounted(() => {
   setSwitchToIntegration(null)
   if (importWatcherTimer) clearInterval(importWatcherTimer)
-  if (exchangeStatusTimer) clearInterval(exchangeStatusTimer)
-  salaryBackRetryTimers.forEach((timer) => clearTimeout(timer))
-  salaryBackRetryTimers.clear()
   clearRecordsLoadingTimer()
 })
 
-watch(isLicenseValid, (valid) => {
-  if (valid) void refreshExchangeStatus()
-})
 </script>
 
 <template>
@@ -2062,9 +1775,6 @@ watch(isLicenseValid, (valid) => {
         <PivotPage v-else :summary="summary" source-worksheet-id="local-hr-info" />
       </div>
 
-      <!-- 内网执行端控制台：独立页（接收/选任务/触发推送导出/台账）。点推送/导出会自动切到"一体化系统"页执行。 -->
-      <RunnerCockpit v-if="isRunnerFlavor" v-show="activeModuleKey === 'runner'" />
-
       <IntegratedPortalPage
         ref="integratedPortalPageRef"
         v-if="hasVisitedIntegrationModule"
@@ -2074,14 +1784,6 @@ watch(isLicenseValid, (valid) => {
       <ReimbursementWorkspace
         v-if="hasVisitedReimbursementModule"
         v-show="activeModuleKey === 'reimbursement'"
-      />
-
-      <FundingAnnualReportPage
-        v-if="hasVisitedFundingModule"
-        v-show="activeModuleKey === 'funding'"
-        :export-funding-reports-from-portal="exportFundingReportsFromPortal"
-        @funding-generate-logs="pushFundingGenerateLogs"
-        @open-funding-portal="openFundingEducationPortal"
       />
 
       <template v-if="hasVisitedPayrollModule">
@@ -3024,7 +2726,6 @@ watch(isLicenseValid, (valid) => {
   min-width: 0;
 }
 
-/* 内网执行端：cockpit 在上、一体化门户在下，门户填满剩余空间 */
 .md-integration-wrapper {
   display: flex;
   flex-direction: column;

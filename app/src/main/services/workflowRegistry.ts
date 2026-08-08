@@ -10,15 +10,6 @@ import {
 } from './annual-report/annualReport'
 import { runBudgetWorkbookExportWorkflow } from './budgetWorkbookExport'
 import { runBudgetUpdateWorkflow } from './historyBudgetComparison'
-import { runLocalSalarySnapshotWorkflow } from './localSalarySnapshot'
-import { runHrSalaryWritebackWorkflow } from './hrSalaryWriteback'
-import {
-  runAppendNewPeopleWorkflow,
-  runConfirmReconciledWorkflow,
-  runReverseMonthCloseWorkflow,
-  runSalaryReconcileWorkflow
-} from './localSalaryCycle'
-import { runIntegratedExportWorkflow } from './integratedSalaryExportFile'
 import {
   prepareNewHousingSubsidy,
   writeBackNewHousingSubsidyToRetired
@@ -69,55 +60,6 @@ const workflows: WorkflowRegistryItem[] = [
     module: '退休房补',
     status: 'ready',
     run: writeBackNewHousingSubsidyToRetired
-  },
-  {
-    key: 'history-salary.local-snapshot',
-    name: '月结快照',
-    module: '工资报账',
-    status: 'ready',
-    run: runLocalSalarySnapshotWorkflow
-  },
-  {
-    key: 'local-master.reconcile',
-    name: '月结验收比对',
-    module: '工资报账',
-    status: 'ready',
-    run: runSalaryReconcileWorkflow
-  },
-  {
-    key: 'local-master.confirm-reconciled',
-    name: '人工核对确认',
-    module: '工资报账',
-    status: 'ready',
-    run: runConfirmReconciledWorkflow
-  },
-  {
-    key: 'local-master.append-new-people',
-    name: '从一体化补入新增人员',
-    module: '工资报账',
-    status: 'ready',
-    run: runAppendNewPeopleWorkflow
-  },
-  {
-    key: 'local-master.reverse-month-close',
-    name: '反月结',
-    module: '工资报账',
-    status: 'ready',
-    run: runReverseMonthCloseWorkflow
-  },
-  {
-    key: 'local-master.export-integrated',
-    name: '生成一体化回传文件',
-    module: '工资报账',
-    status: 'ready',
-    run: runIntegratedExportWorkflow
-  },
-  {
-    key: 'local-master.hr-writeback',
-    name: '按当月工资更新人事信息',
-    module: '人事管理',
-    status: 'ready',
-    run: runHrSalaryWritebackWorkflow
   },
   {
     key: 'monthly-payroll.preprocess',

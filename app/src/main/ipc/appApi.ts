@@ -9,7 +9,6 @@ import { registerPrintAndRunsIpc } from './handlers/printAndRunsIpc'
 import { registerPushImportIpc } from './handlers/pushImportIpc'
 import { registerIntegrationIpc } from './handlers/integrationIpc'
 import { registerHistoryBudgetCompareIpc } from './handlers/historyBudgetCompareIpc'
-import { registerExchangeIpc } from './handlers/exchangeIpc'
 import { registerUnifiedSyncIpc } from './handlers/unifiedSyncIpc'
 import {
   attachNativeRecorderToWebContents,
@@ -267,16 +266,7 @@ import type {
   SocialBasePreview,
   SocialBaseApplyInput,
   SocialBaseApplyResult,
-  ExchangeStatus,
   FullBackupSummary,
-  ExchangePackagePreview,
-  ExchangePackageBuildResult,
-  ExchangePackageImportResult,
-  ExchangeReceiptBuildResult,
-  ExchangeReceiptImportResult,
-  SalaryExportBackBuildResult,
-  SalaryExportBackFileInput,
-  SalaryExportBackImportResult,
   AutomationCaptureResult,
   AutomationHelperStatus,
   PerformancePayrollGenerateInput,
@@ -416,7 +406,6 @@ export function registerAppIpc(): void {
     return clearImportWatcherLogs()
   })
 
-  registerExchangeIpc(ipcMain)
   registerUnifiedSyncIpc(ipcMain)
 
   ipcMain.handle(

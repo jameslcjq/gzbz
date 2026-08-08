@@ -758,6 +758,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
               placeholder="选择字段"
               size="small"
               filterable
+              :teleported="false"
               style="width: 100%"
             >
               <el-option

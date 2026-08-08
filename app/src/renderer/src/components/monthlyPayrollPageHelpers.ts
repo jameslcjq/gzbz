@@ -1,5 +1,5 @@
 import { isPayrollSummarySheetName } from '@shared/reportSheetNames'
-import type { MonthlyPayrollDataSourceMode, MonthlyPayrollExchangeStatus, MonthlyPayrollReconciliationResult, MonthlyPayrollReportSheet, MonthlyPayrollRun, MonthlyPayrollSourceKind } from '@shared/types'
+import type { MonthlyPayrollDataSourceMode, MonthlyPayrollReconciliationResult, MonthlyPayrollReportSheet, MonthlyPayrollRun, MonthlyPayrollSourceKind } from '@shared/types'
 import { isRetiredHousingSheetName } from '../monthly-payroll/reportPresentation'
 
 // monthlyPayrollPageHelpers：从组件抽出的纯工具/常量/类型（无响应式依赖）。
@@ -81,23 +81,6 @@ export function pushStatusTagType(
   if (status === 'success') return 'success'
   if (status === 'queued' || status === 'needs-repush') return 'warning'
   if (status === 'failed') return 'danger'
-  return 'info'
-}
-
-export function exchangeStatusText(status: MonthlyPayrollExchangeStatus | null): string {
-  if (status === 'package-built') return '包已生成'
-  if (status === 'copied-to-media') return '包已摆渡'
-  if (status === 'receipt-received') return '内网已归档'
-  if (status === 'receipt-error') return '回执异常'
-  return ''
-}
-
-export function exchangeStatusTagType(
-  status: MonthlyPayrollExchangeStatus | null
-): 'success' | 'warning' | 'danger' | 'info' {
-  if (status === 'receipt-received') return 'success'
-  if (status === 'copied-to-media') return 'warning'
-  if (status === 'receipt-error') return 'danger'
   return 'info'
 }
 

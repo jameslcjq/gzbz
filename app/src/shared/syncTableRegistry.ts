@@ -118,9 +118,10 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
     table: 'funding_report',
     syncClass: 'sync',
     hasFilePathColumns: true,
-    note: '经费年报业务记录；本机输出文件路径不跨机同步。'
+    deprecated: true,
+    note: '历史经费年报记录；功能已移除，旧数据继续保留且本机输出路径不跨机同步。'
   },
-  { table: 'funding_report_data', syncClass: 'sync', note: '经费年报数据业务记录。' },
+  { table: 'funding_report_data', syncClass: 'sync', deprecated: true, note: '历史经费年报明细；功能已移除，旧数据继续保留。' },
 
   // ── 报账表（reimbursement/db/migrations，同库）──────────────────────
   { table: 'payment_voucher', syncClass: 'sync', note: '付款凭证业务数据。' },

@@ -5,13 +5,11 @@ import type { ExcelImportLog } from '@shared/types'
 export const ALL_PAGE_SIZE = 100000
 
 export function noticeKindText(log: ExcelImportLog): string {
-  if (log.worksheetName === '经费年报') return log.ok ? '经费年报日志' : '年报提醒'
   if (log.worksheetName === '工作流') return log.ok ? '工作流完成' : '系统提醒'
   return log.ok ? '导入成功' : '导入失败'
 }
 
 export function notificationStatusText(log: ExcelImportLog): string {
-  if (log.worksheetName === '经费年报') return log.ok ? '日志' : '提醒'
   if (log.worksheetName === '工作流') return log.ok ? '完成' : '提示'
   return log.ok ? '成功' : '失败'
 }

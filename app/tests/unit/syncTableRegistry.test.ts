@@ -177,3 +177,27 @@ describe('扫码发票捕获的列同步策略', () => {
     }
   })
 })
+
+describe('报账执行状态的同步边界', () => {
+  const policy = { tableName: 'reimbursement_batch', hasFilePathColumns: true }
+  const column = (name: string): SyncColumnDescriptor => ({
+    name,
+    type: 'TEXT',
+    notnull: 0,
+    dflt_value: null,
+    pk: 0
+  })
+  const syncs = (name: string): boolean => isSynchronizedBusinessColumn(column(name), policy)
+
+  it('本机文件准备状态、路径和原始日志不跨机器', () => {
+    expect(syncs('import_status')).toBe(false)
+    expect(syncs('import_path')).toBe(false)
+    expect(syncs('push_log_path')).toBe(false)
+  })
+
+  it('业务执行结果和完成时间跨机器', () => {
+    for (const name of ['push_status', 'push_started_at', 'push_finished_at', 'push_message', 'push_result_json', 'last_error']) {
+      expect(syncs(name)).toBe(true)
+    }
+  })
+})
