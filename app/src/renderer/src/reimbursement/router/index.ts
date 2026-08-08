@@ -22,16 +22,9 @@ const router = createRouter({
         { path: 'archived', component: () => import('@/modules/reimbursement/views/ArchivedInvoiceList.vue') },
         { path: 'travel', component: () => import('@/modules/reimbursement/views/TravelReimbursementList.vue') },
         { path: 'integration', component: IntegrationRoutePlaceholder },
-        {
-          path: 'integration-data/entry',
-          component: () => import('@/modules/integration/views/IntegratedDirectPaymentDataPage.vue'),
-          props: { kind: 'entry' },
-        },
-        {
-          path: 'integration-data/notice',
-          component: () => import('@/modules/integration/views/IntegratedDirectPaymentDataPage.vue'),
-          props: { kind: 'notice' },
-        },
+        // 直接支付录入、入账通知书暂时隐藏；保留底层数据和服务，旧链接统一回到发票登记。
+        { path: 'integration-data/entry', redirect: '/reimbursement/invoice' },
+        { path: 'integration-data/notice', redirect: '/reimbursement/invoice' },
         { path: 'balance', redirect: '/reimbursement/invoice' },
         { path: 'bank', component: () => import('@/modules/reimbursement/views/BankAccountList.vue') },
         { path: 'subject', component: () => import('@/modules/reimbursement/views/AccountSubjectList.vue') },

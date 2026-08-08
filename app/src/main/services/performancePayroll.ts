@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx'
 import { getDataOutputPath } from '../config/paths'
 import { readUnitSettings } from './unitSettings'
 import { listHistorySalaryRecords } from './historySalary'
+import { isEligiblePerformanceSalaryRecord } from '../../shared/performancePayrollEligibility'
 import type {
   IntegratedHistorySalaryDataset,
   IntegratedHistorySalaryPeriod,
@@ -62,6 +63,15 @@ export async function generatePerformancePayrollFromHistory(
   if (missingPeriods.length) {
     throw new Error(`本地历史工资信息表中没有 ${missingPeriods.join('、')} 数据，请先同步本地历史数据`)
   }
+  const emptyEligiblePeriods = [
+    localFirst && localFirst.people.length === 0 ? periodLabel(input.firstPeriod) : '',
+    localSecond && localSecond.people.length === 0 ? periodLabel(input.secondPeriod) : ''
+  ].filter(Boolean)
+  if (emptyEligiblePeriods.length) {
+    throw new Error(
+      `${emptyEligiblePeriods.join('、')} 的历史工资信息表中没有工资类别为“事业”的人员，不能生成绩效工资`
+    )
+  }
   const unit = await readUnitSettings()
   return generatePerformancePayroll({ unitName: unit.unitFullName, first: localFirst!, second: localSecond! })
 }
@@ -71,9 +81,9 @@ async function loadLocalHistoryDataset(
   period: IntegratedHistorySalaryPeriod
 ): Promise<IntegratedHistorySalaryDataset | undefined> {
   const records = await listHistorySalaryRecords(period)
-  const activeRecords = records.filter((record) => !/退休|离休|遗属|遗补|其他/.test(record.salaryCategory))
-  if (!activeRecords.length) return undefined
-  const first = activeRecords[0]
+  if (!records.length) return undefined
+  const eligibleRecords = records.filter((record) => isEligiblePerformanceSalaryRecord(record))
+  const first = eligibleRecords[0] ?? records[0]
   return {
     ...period,
     agencyId: '',
@@ -83,7 +93,7 @@ async function loadLocalHistoryDataset(
     saltypeName: first.salaryCategory,
     salbatchId: first.batchId,
     salbatchName: first.batchName,
-    people: activeRecords.map((record, index) => ({
+    people: eligibleRecords.map((record, index) => ({
       name: record.name,
       idCard: record.idCard,
       jobSalary: roundMoney(num(record.values['岗位工资'])),
@@ -92,7 +102,10 @@ async function loadLocalHistoryDataset(
       livingAllowance: roundMoney(num(record.values['生活补贴'])),
       rowNumber: index + 1
     })),
-    warnings: [`${periodLabel(period)} 已使用本地历史工资信息表`]
+    sourceRecordCount: records.length,
+    warnings: [
+      `${periodLabel(period)} 已使用本地历史工资信息表：工资类别为“事业” ${eligibleRecords.length} 人，排除 ${records.length - eligibleRecords.length} 人`
+    ]
   }
 }
 
@@ -118,6 +131,8 @@ export function generatePerformancePayroll(
   const warnings = [...input.first.warnings, ...input.second.warnings]
   const firstPeople = normalizeDataset(input.first, `${periodLabel(input.first)} 第一份`, warnings)
   const secondPeople = normalizeDataset(input.second, `${periodLabel(input.second)} 第二份`, warnings)
+  const firstSourceRecordCount = input.first.sourceRecordCount ?? firstPeople.length
+  const secondSourceRecordCount = input.second.sourceRecordCount ?? secondPeople.length
   const secondById = new Map(secondPeople.map((person) => [person.idCard, person]))
 
   const outputRows: OutputRow[] = []
@@ -129,7 +144,7 @@ export function generatePerformancePayroll(
     const second = secondById.get(first.idCard)
     if (!second) {
       secondMissingCount += 1
-      outputRows.push(toOutputRow(first, '', '退休/调出'))
+      outputRows.push(toOutputRow(first, '', '后月缺失'))
       continue
     }
 
@@ -168,6 +183,10 @@ export function generatePerformancePayroll(
     changedCount,
     firstMissingCount,
     secondMissingCount,
+    firstEligibleCount: firstPeople.length,
+    secondEligibleCount: secondPeople.length,
+    firstExcludedCount: Math.max(0, firstSourceRecordCount - firstPeople.length),
+    secondExcludedCount: Math.max(0, secondSourceRecordCount - secondPeople.length),
     warnings
   }
 }
@@ -194,6 +213,7 @@ function readLocalHistoryWorkbook(
     salbatchId: '',
     salbatchName: '',
     people,
+    sourceRecordCount: people.length,
     warnings: []
   }
 }

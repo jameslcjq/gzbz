@@ -785,13 +785,13 @@ export async function generateMonthlyPayrollReportView(
   const outputDir = getMonthlyPayrollTempPath(period.year, period.month)
   mkdirSync(outputDir, { recursive: true })
   const sourceSalaryPath = input.salaryWorkbookPath ?? null
-  const insuranceImportPath = socialSecurity ? join(outputDir, `工资报账_保险导入_${stamp}.xlsx`) : undefined
-  const salaryImportPath = shouldGenerateSalaryImport ? join(outputDir, `工资报账_工资导入_${stamp}.xls`) : undefined
+  const insuranceImportPath = socialSecurity ? join(outputDir, `保险导入_${stamp}.xlsx`) : undefined
+  const salaryImportPath = shouldGenerateSalaryImport ? join(outputDir, `工资导入_${stamp}.xls`) : undefined
   const backpaySheet = sheets.find((sheet) => sheet.name === '补发工资')
   const hasBackpayRows = Boolean(backpaySheet?.rows.length)
-  const payrollBackpayPath = hasBackpayRows ? join(outputDir, `工资报账_补发工资_${stamp}.xls`) : undefined
+  const payrollBackpayPath = hasBackpayRows ? join(outputDir, `补发工资_${stamp}.xls`) : undefined
   const voucherSheet = sheets.find((sheet) => sheet.name === '凭证')
-  const voucherImportPath = voucherSheet ? join(outputDir, `工资报账_凭证_${stamp}.xlsx`) : undefined
+  const voucherImportPath = voucherSheet ? join(outputDir, `凭证_${stamp}.xlsx`) : undefined
 
   if (insuranceImportPath) {
     const insuranceSheet = sheets.find((sheet) => sheet.name === '保险导入')

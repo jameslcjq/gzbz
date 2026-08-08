@@ -557,6 +557,8 @@ export type IntegratedHistorySalaryDataset = IntegratedHistorySalaryPeriod & {
   salbatchId: string
   salbatchName: string
   people: IntegratedHistorySalaryPerson[]
+  /** 筛选前的历史工资记录数；绩效工资结果用它说明排除了多少人。 */
+  sourceRecordCount?: number
   warnings: string[]
 }
 
@@ -584,6 +586,10 @@ export type PerformancePayrollGenerateResult = {
   changedCount: number
   firstMissingCount: number
   secondMissingCount: number
+  firstEligibleCount: number
+  secondEligibleCount: number
+  firstExcludedCount: number
+  secondExcludedCount: number
   warnings: string[]
 }
 

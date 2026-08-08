@@ -99,12 +99,6 @@ const moduleTabs = [
     paths: ['/reimbursement/integration'],
   },
   {
-    key: 'integrationData',
-    label: '一体化数据',
-    path: '/reimbursement/integration-data/entry',
-    paths: ['/reimbursement/integration-data/entry', '/reimbursement/integration-data/notice'],
-  },
-  {
     key: 'foundation',
     label: '基础资料',
     path: '/reimbursement/bank',
@@ -128,10 +122,6 @@ const sidebarItemsByModule = {
     { label: '记账科目', path: '/reimbursement/subject', icon: Tickets },
   ],
   integration: [],
-  integrationData: [
-    { label: '直接支付录入', path: '/reimbursement/integration-data/entry', icon: Tickets },
-    { label: '入账通知书待登记', path: '/reimbursement/integration-data/notice', icon: Tickets },
-  ],
   settings: [
     { label: '系统设置', path: '/reimbursement/settings', icon: Setting },
   ],

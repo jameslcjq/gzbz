@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest'
+import {
+  isEligiblePerformanceSalaryRecord,
+  isPublicInstitutionSalaryCategory
+} from '../../src/shared/performancePayrollEligibility'
+
+describe('绩效工资人员范围', () => {
+  it('只接受工资类别为事业的记录', () => {
+    expect(isPublicInstitutionSalaryCategory('事业')).toBe(true)
+    expect(isPublicInstitutionSalaryCategory('006事业')).toBe(true)
+    expect(isPublicInstitutionSalaryCategory(' 事业 ')).toBe(true)
+    expect(isPublicInstitutionSalaryCategory('事业退休')).toBe(false)
+    expect(isPublicInstitutionSalaryCategory('行政')).toBe(false)
+    expect(isPublicInstitutionSalaryCategory('其他')).toBe(false)
+    expect(isPublicInstitutionSalaryCategory('')).toBe(false)
+  })
+
+  it('只依据对应月份历史记录中的工资类别，不读取当前人员状态', () => {
+    const record = {
+      salaryCategory: '事业',
+      values: {},
+      rawValues: {}
+    }
+    expect(isEligiblePerformanceSalaryRecord(record)).toBe(true)
+    expect(
+      isEligiblePerformanceSalaryRecord({ ...record, values: { 工资类别名称: '事业退休' } })
+    ).toBe(false)
+    expect(
+      isEligiblePerformanceSalaryRecord({ ...record, values: { 工资类别名称: '事业' } })
+    ).toBe(true)
+  })
+})

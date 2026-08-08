@@ -71,7 +71,7 @@ async function openResult(): Promise<void> {
     <header class="performance-header">
       <div>
         <h1>绩效工资</h1>
-        <p class="performance-warning">起始月份之前 退休/调出 人员请手动增加</p>
+        <p class="performance-warning">只生成所选月份“历史工资信息表”中工资类别为“事业”的人员</p>
       </div>
     </header>
 
@@ -109,7 +109,7 @@ async function openResult(): Promise<void> {
         </el-button>
       </div>
       <p class="note">
-        数据源为“历史工资信息表”。如提示缺少月份，请先到该页面同步本地历史数据。
+        数据源为“历史工资信息表”，分别按所选月份的工资类别筛选。如提示缺少月份，请先到历史工资信息表同步本地数据。
       </p>
     </section>
 
@@ -117,6 +117,10 @@ async function openResult(): Promise<void> {
       <div>
         <strong>已生成绩效工资表</strong>
         <p>输出 {{ result.rowCount }} 行，匹配 {{ result.matchedCount }} 人，晋级/小档 {{ result.changedCount }} 人。</p>
+        <p>
+          前月符合条件 {{ result.firstEligibleCount }} 人、排除 {{ result.firstExcludedCount }} 人；
+          后月符合条件 {{ result.secondEligibleCount }} 人、排除 {{ result.secondExcludedCount }} 人。
+        </p>
         <p v-if="result.firstMissingCount || result.secondMissingCount">
           前月缺 {{ result.firstMissingCount }} 人，后月缺 {{ result.secondMissingCount }} 人。
         </p>

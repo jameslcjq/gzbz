@@ -549,7 +549,7 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
     periodAdvance = await advanceMonthCloseWorksheetPeriods(database, operationBatchId, closingPeriod)
   }
 
-  const manifestPath = uniqueArchivePath(archiveDir, `工资报账月结_清单_${archiveDate}.json`)
+  const manifestPath = uniqueArchivePath(archiveDir, `清单_${archiveDate}.json`)
   const manifestFiles = [...archivedFiles, manifestPath]
   await writeFile(
     manifestPath,

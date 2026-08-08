@@ -87,7 +87,7 @@ export async function rebuildMonthlyPayrollImportFiles(
     }
     ensureDir()
     const extension = existingPath ? extname(existingPath) : defaultExtension(kind)
-    const filePath = uniquePath(outputDir, `工资报账_${label}_${stamp}`, extension || defaultExtension(kind))
+    const filePath = uniquePath(outputDir, `${label}_${stamp}`, extension || defaultExtension(kind))
     write(filePath)
     rebuiltPaths[kind] = filePath
     items.push({ kind, label, outcome: 'rebuilt', path: filePath })

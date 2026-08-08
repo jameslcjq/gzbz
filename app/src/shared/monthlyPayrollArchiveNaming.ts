@@ -1,10 +1,20 @@
-/** 月结归档文件命名：保留用途、归档日期和原文件名，不再加“工资报账月结_”前缀。 */
+/** 去掉旧版本加在工资输出文件名里的“工资报账”标记。 */
+export function stripMonthlyPayrollFileNameMarker(sourceName: string): string {
+  const cleaned = sourceName
+    .replace(/工资报账月结[_-]?/g, '')
+    .replace(/工资报账[_-]?/g, '')
+    .replace(/_{2,}/g, '_')
+    .replace(/^[_-]+/, '')
+  return /^\.[^.]+$/.test(cleaned) ? `文件${cleaned}` : (cleaned || '文件')
+}
+
+/** 月结归档文件命名：保留用途、归档日期和原文件名，不保留“工资报账”字样。 */
 export function buildMonthlyPayrollArchiveFileName(
   label: string,
   archiveDate: string,
   sourceName: string
 ): string {
-  return `${label}_${archiveDate}_${sourceName}`
+  return `${label}_${archiveDate}_${stripMonthlyPayrollFileNameMarker(sourceName)}`
 }
 
 /**
@@ -15,9 +25,12 @@ export function isMonthlyPayrollArchivedFileForLabel(
   label: string,
   originalName: string
 ): boolean {
+  const cleanedOriginalName = stripMonthlyPayrollFileNameMarker(originalName)
   return (
     name === `${label}_${originalName}` ||
     (name.startsWith(`${label}_`) && name.endsWith(`_${originalName}`)) ||
+    name === `${label}_${cleanedOriginalName}` ||
+    (name.startsWith(`${label}_`) && name.endsWith(`_${cleanedOriginalName}`)) ||
     (name.startsWith(`工资报账月结_${label}_`) && name.endsWith(`_${originalName}`))
   )
 }
