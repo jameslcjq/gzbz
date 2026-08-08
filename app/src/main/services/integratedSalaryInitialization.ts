@@ -35,6 +35,23 @@ export async function initializeIntegratedSalaryData(
     throw new Error('没有可用于初始化的一体化工资导出文件')
   }
 
+  // 初始化只允许在三张表为空时执行——它是首次建账的动作，不是月度更新手段。
+  // 三张表成为本地主本后更是如此：这里放行等于允许一键清空核心数据。
+  // 确需重置的正规路径是「先清空三张表，再初始化」：清空是独立动作，自带操作日志
+  // 和回收站，破坏性一步单独承担，不藏在导入里被顺手触发。
+  const existingRows = await countIntegratedSalaryRows()
+  const existingTotal = existingRows.reduce((sum, item) => sum + item.rowCount, 0)
+  if (existingTotal > 0) {
+    const detail = existingRows
+      .filter((item) => item.rowCount > 0)
+      .map((item) => `${item.worksheetName} ${item.rowCount} 行`)
+      .join('、')
+    throw new Error(
+      `本地工资数据已存在（${detail}），不能重新初始化。` +
+        '日常更新请用导入或界面编辑；确需整体重置，请先在工资数据页面逐张清空这三张表，再执行初始化。'
+    )
+  }
+
   const activeRuns = (await listMonthlyPayrollRuns()).filter((item) => !item.archivedAt && !item.isOutdated)
   if (activeRuns.length > 0) {
     const periods = activeRuns
@@ -233,4 +250,30 @@ function summarizeWorksheets(
 function sanitizeFileName(value: string): string {
   const cleaned = value.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_').slice(0, 120)
   return cleaned || 'salary-export.xls'
+}
+
+/** 三张表当前各有多少行——用于判断是不是首次初始化。 */
+async function countIntegratedSalaryRows(): Promise<
+  Array<{ worksheetName: IntegratedSalaryWorksheetName; rowCount: number }>
+> {
+  const database = await getDatabase()
+  const worksheets = readWorksheetMetadata()
+  const result: Array<{ worksheetName: IntegratedSalaryWorksheetName; rowCount: number }> = []
+  for (const worksheetName of integratedSalaryWorksheetNames) {
+    const worksheet = worksheets.find((item) => item.name === worksheetName)
+    if (!worksheet) {
+      result.push({ worksheetName, rowCount: 0 })
+      continue
+    }
+    try {
+      const rows = await all<{ total: number }>(
+        database,
+        `SELECT COUNT(*) AS total FROM ${tableNameOf(worksheet)}`
+      )
+      result.push({ worksheetName, rowCount: Number(rows[0]?.total ?? 0) })
+    } catch {
+      result.push({ worksheetName, rowCount: 0 })
+    }
+  }
+  return result
 }

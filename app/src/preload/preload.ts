@@ -427,6 +427,7 @@ const salaryApi = {
     ipcRenderer.invoke('budget-import:preview', filePath),
   commitBudgetImport: (filePath: string): Promise<BudgetImportResult> =>
     ipcRenderer.invoke('budget-import:commit', filePath),
+  /** 只能在三张表为空时初始化；确需重置请先清空三张表。 */
   initializeIntegratedSalaryData: (
     files: import('@shared/types').IntegratedSalaryInitializationFile[]
   ): Promise<import('@shared/types').IntegratedSalaryInitializationResult> =>

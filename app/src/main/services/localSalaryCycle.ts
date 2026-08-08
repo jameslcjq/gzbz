@@ -1,13 +1,13 @@
 /**
  * 本地主本改造 · 阶段 2：月度闭环。
  *
- * 月初滚动：把三张工资表的上月数据复制为新月份，作为本月工作起点。
+ * 月份推进：把三张工资表的月份就地改到下月，作为本月工作起点（三张表只放当月）。
  * 月结验收：从一体化导出当月工资，与本地三张表逐人逐字段比对，出报告不覆盖本地。
  *
  * 两者都受切换月开关约束：未设置切换月时拒绝执行，保证改造前行为不受影响。
  */
 
-import { all, getDatabase, run } from '../db/connection'
+import { all, get, getDatabase, run } from '../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readUnitSettings } from './unitSettings'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
@@ -26,6 +26,7 @@ import {
   type ReconcileRow
 } from '../../shared/salaryReconcile'
 import { failRule, okRule } from './ruleResult'
+import { chooseExcelFile } from './excelImport'
 import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 
 type Row = Record<string, unknown>
@@ -39,6 +40,11 @@ const nameFieldNames = ['姓名', '姓名*']
 
 function text(value: unknown): string {
   return String(value ?? '').trim()
+}
+
+/** 证件号码比对前统一去空格、转大写（末位 X 大小写不一致很常见）。 */
+function normalizeIdCard(value: unknown): string {
+  return text(value).replace(/\s+/g, '').toUpperCase()
 }
 
 function samePeriodValue(value: unknown, expected: number): boolean {
@@ -68,30 +74,41 @@ function assertLocalMaster(period: CutoverPeriod, cutover: CutoverPeriod): void 
   )
 }
 
-// ---------------------------------------------------------------- 月份滚动
+// ---------------------------------------------------------------- 月份推进
 
-export type RollForwardResult = {
+export type AdvanceMonthResult = {
   from: CutoverPeriod
   to: CutoverPeriod
-  perWorksheet: Array<{ worksheetName: string; copied: number }>
-  totalCopied: number
+  perWorksheet: Array<{ worksheetName: string; moved: number }>
+  totalMoved: number
 }
 
-/** 把 from 月的三张表复制为下一个月，作为新月份的工作起点。 */
-export async function rollForwardSalaryMonth(from: CutoverPeriod): Promise<RollForwardResult> {
+/**
+ * 把三张表的月份就地推进到下一个月，作为新月份的工作起点。
+ *
+ * 三张表只放当月（历史在「历史工资信息表」和一体化里），所以推进是改月份、
+ * 不是复制加删除：全程不会出现两个月并存，匹配键（证件号码+工资批次编码）始终唯一；
+ * 行的 sync_uid 不变，对端同步看到的是"这些行的月份变了"，
+ * 而不是"删了 N 行又加了 N 行"，冲突面小得多。
+ *
+ * 前置：源月必须已封存进历史工资信息表。推进之后三张表里就没有源月了，
+ * 没封存就推进等于把这个月的档案弄丢，也没法再跟一体化导出做验收比对。
+ */
+export async function advanceSalaryMonth(from: CutoverPeriod): Promise<AdvanceMonthResult> {
   const cutover = await readCutover()
   const to = nextPeriod(from)
   assertLocalMaster(to, cutover)
+  await assertPeriodSealed(from)
 
   const database = await getDatabase()
-  const perWorksheet: Array<{ worksheetName: string; copied: number }> = []
-  let totalCopied = 0
+  const perWorksheet: Array<{ worksheetName: string; moved: number }> = []
+  let totalMoved = 0
 
   const batchId = await createOperationBatch(database, {
-    kind: 'local-master.roll-forward',
+    kind: 'local-master.advance-month',
     targetType: 'salary-worksheets',
     targetName: `${to.year}-${String(to.month).padStart(2, '0')}`,
-    reason: `月份滚动：${from.year}年${from.month}月 → ${to.year}年${to.month}月`,
+    reason: `月份推进：${from.year}年${from.month}月 → ${to.year}年${to.month}月`,
     meta: { from, to }
   })
 
@@ -119,46 +136,34 @@ export async function rollForwardSalaryMonth(from: CutoverPeriod): Promise<RollF
       )
       if (Number(existing[0]?.total ?? 0) > 0) {
         throw new Error(
-          `${worksheetName} 已存在 ${to.year}年${to.month}月 的数据，滚动已取消；如需重做请先清理该月数据。`
+          `${worksheetName} 已存在 ${to.year}年${to.month}月 的数据，推进已取消；如需重做请先清理该月数据。`
         )
       }
 
-      const sourceRows = await all<Row>(database, `SELECT * FROM ${table}`)
-      const rows = sourceRows.filter(
+      const sourceRows = (await all<Row>(database, `SELECT * FROM ${table}`)).filter(
         (row) => samePeriodValue(row[yearColumn], from.year) && samePeriodValue(row[monthColumn], from.month)
       )
-      const writable = columnNames.filter((name) => name !== 'id')
-      for (const source of rows) {
-        const values = writable.map((name) => {
-          if (name === yearColumn) return String(to.year)
-          if (name === monthColumn) return String(to.month)
-          return source[name] ?? null
-        })
-        await run(
-          database,
-          `INSERT INTO ${table} (${writable.map(quoteIdentifier).join(', ')}, "md_created_at", "md_updated_at")
-           VALUES (${writable.map(() => '?').join(', ')}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-          values
-        )
-      }
-      if (rows.length) {
-        // 记录新月份的行，滚动错了可整批回滚
-        const created = await all<Row>(
-          database,
-          `SELECT * FROM ${table}
-            WHERE ${quoteIdentifier(yearColumn)} = ? AND ${quoteIdentifier(monthColumn)} = ?`,
-          [String(to.year), String(to.month)]
-        )
+      if (sourceRows.length) {
+        // 先记改动前的行，推错了可整批还原
+        // 用预留的 period-advance 动作，反月结要按它回捞改动前的整行
         await logRecordSnapshots(database, {
           batchId,
           tableName: worksheetName,
           worksheetName,
-          action: 'insert',
-          rows: created
+          action: 'period-advance',
+          rows: sourceRows
         })
+        await run(
+          database,
+          `UPDATE ${table}
+              SET ${quoteIdentifier(yearColumn)} = ?, ${quoteIdentifier(monthColumn)} = ?,
+                  "md_updated_at" = CURRENT_TIMESTAMP
+            WHERE ${quoteIdentifier(yearColumn)} = ? AND ${quoteIdentifier(monthColumn)} = ?`,
+          [String(to.year), String(to.month), String(from.year), String(from.month)]
+        )
       }
-      perWorksheet.push({ worksheetName, copied: rows.length })
-      totalCopied += rows.length
+      perWorksheet.push({ worksheetName, moved: sourceRows.length })
+      totalMoved += sourceRows.length
     }
     await run(database, 'COMMIT')
   } catch (error) {
@@ -166,7 +171,49 @@ export async function rollForwardSalaryMonth(from: CutoverPeriod): Promise<RollF
     throw error
   }
 
-  return { from, to, perWorksheet, totalCopied }
+  return { from, to, perWorksheet, totalMoved }
+}
+
+
+/** 推进前置：该月必须已封存进历史工资信息表，否则档案会随推进丢失。 */
+async function assertPeriodSealed(period: CutoverPeriod): Promise<void> {
+  const database = await getDatabase()
+  const rows = await all<{ sealed: number }>(
+    database,
+    'SELECT sealed FROM history_salary_periods WHERE year = ? AND month = ?',
+    [period.year, period.month]
+  )
+  if (!rows.length) {
+    throw new Error(
+      `${period.year}年${period.month}月 还没有月结快照，不能推进月份：` +
+        '三张表只放当月，推进后该月数据就不在表里了，必须先封存进历史工资信息表。'
+    )
+  }
+  if (Number(rows[0].sealed) !== 1) {
+    throw new Error(`${period.year}年${period.month}月 的月结快照尚未封存，不能推进月份。`)
+  }
+}
+
+/** 三张表里还有没有该月的行（用于判断是否已经推进过）。 */
+async function periodHasSalaryRows(period: CutoverPeriod): Promise<boolean> {
+  const database = await getDatabase()
+  for (const worksheetName of salaryWorksheetNames) {
+    let worksheet: ReturnType<typeof getWorksheetByName>
+    try {
+      worksheet = getWorksheetByName(worksheetName)
+    } catch {
+      continue
+    }
+    const columns = getWorksheetLocalColumns(worksheet).map((column) => column.columnName)
+    const yearColumn = pickColumn(columns, yearFieldNames)
+    const monthColumn = pickColumn(columns, monthFieldNames)
+    if (!yearColumn || !monthColumn) continue
+    const rows = await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)
+    if (rows.some((row) => samePeriodValue(row[yearColumn], period.year) && samePeriodValue(row[monthColumn], period.month))) {
+      return true
+    }
+  }
+  return false
 }
 
 // ---------------------------------------------------------------- 月结验收比对
@@ -278,22 +325,431 @@ export async function reconcileMonthFromWorkbook(
 
 // ---------------------------------------------------------------- 工作流入口
 
-export async function runRollForwardWorkflow(payload?: WorkflowRunPayload): Promise<RuleResult> {
+/**
+ * 月结时调用：若该月已封存且三张表仍停在该月，就把月份推进到下月。
+ *
+ * 做成幂等的而不是塞进封存的事务里——历史表的写入自带事务，SQLite 不能嵌套；
+ * 而且文件归档是文件系统操作，本来也进不了事务。所以拆成两个各自原子的步骤，
+ * 中途失败重跑月结即可：已封存的跳过封存，已推进的跳过推进。
+ */
+export async function advanceMonthAfterSeal(sealed: CutoverPeriod): Promise<AdvanceMonthResult | null> {
+  const cutover = await readCutover()
+  if (!cutover || !isLocalMasterPeriod(sealed, cutover)) return null
+  if (!(await periodHasSalaryRows(sealed))) return null
+  return advanceSalaryMonth(sealed)
+}
+
+/**
+ * 工作流入口：工资报账模块「月结验收比对」。
+ *
+ * 拿一体化当月工资导出与本地三张表逐人逐字段比对，**只出报告、不覆盖本地**——
+ * 本地是主本，差异一律由人裁决。比对通过才应该去做月结封存。
+ */
+export async function runSalaryReconcileWorkflow(payload?: WorkflowRunPayload): Promise<RuleResult> {
   try {
-    const input = payload?.localSnapshot
+    const input = payload?.localReconcile
     if (!input?.year || !input?.month) {
-      throw new Error('请先选择要滚动的起始月份（把该月复制为下一个月）')
+      throw new Error('请先选择要做月结验收比对的月份')
     }
-    const result = await rollForwardSalaryMonth({ year: input.year, month: input.month })
-    const detail = result.perWorksheet
-      .filter((item) => item.copied > 0)
-      .map((item) => `${item.worksheetName} ${item.copied} 行`)
-      .join('、')
-    return okRule('月份滚动', result.totalCopied, [
-      `已把 ${result.from.year}年${result.from.month}月 复制为 ${result.to.year}年${result.to.month}月`,
-      detail ? `明细：${detail}` : '明细：无'
+    let filePath = (input.filePath ?? '').trim()
+    if (!filePath) {
+      const chosen = await chooseExcelFile()
+      if (!chosen) return failRule('月结验收比对', new Error('未选择一体化导出文件，已取消'))
+      filePath = chosen.filePath
+    }
+
+    const report = await reconcileMonthFromWorkbook({ year: input.year, month: input.month }, filePath)
+    const head =
+      `${report.period.year}年${report.period.month}月：` +
+      `本地 ${report.localRows} 人、一体化 ${report.integratedRows} 人，` +
+      `一致 ${report.matched} 人`
+    const lines = [head]
+
+    if (report.consistent) {
+      lines.push('两边完全一致，可以进行月结封存。')
+      return okRule('月结验收比对', report.matched, lines)
+    }
+
+    lines.push(
+      `差异：金额不符 ${report.valueDiff} 人、本地有一体化没有 ${report.localOnly} 人、` +
+        `一体化有本地没有 ${report.integratedOnly} 人`
+    )
+    // 差异明细直接列出来，人才好裁决；太多时只列前若干条，避免刷屏。
+    const shown = report.diffs.slice(0, 20)
+    for (const diff of shown) {
+      const label =
+        diff.kind === 'local-only'
+          ? '本地有、一体化没有'
+          : diff.kind === 'integrated-only'
+            ? '一体化有、本地没有'
+            : diff.fields
+                .slice(0, 6)
+                .map((field) => `${field.field} 本地${field.localValue}/一体化${field.integratedValue}`)
+                .join('；')
+      lines.push(`  ${diff.name || diff.idCard}：${label}`)
+    }
+    if (report.diffs.length > shown.length) {
+      lines.push(`  …另有 ${report.diffs.length - shown.length} 人存在差异，未全部列出`)
+    }
+
+    // 比对不通过不是"执行失败"，是业务结论：报告已经出来了，等人裁决。
+    return {
+      ok: true,
+      affectedRows: report.matched,
+      messages: lines,
+      warnings: [
+        `${report.period.year}年${report.period.month}月 验收比对未通过，共 ${report.diffs.length} 人存在差异，` +
+          '请逐条裁决后重新比对；比对不一致时不要做月结封存。'
+      ]
+    }
+  } catch (error) {
+    return failRule('月结验收比对', error)
+  }
+}
+
+// ---------------------------------------------------------------- 补入新增人员
+
+export type AppendNewPeopleResult = {
+  period: CutoverPeriod
+  perWorksheet: Array<{ worksheetName: string; appended: number; skipped: number }>
+  totalAppended: number
+  totalSkipped: number
+  appendedNames: string[]
+}
+
+/**
+ * 从一体化导出文件把**新增人员**补进当月三张表。
+ *
+ * 切换后一体化导出的自动入库被整体拒绝，防的是"一份导出把本地当月改过的金额整个盖回去"。
+ * 但新人得先在一体化人员表建档才能发工资，建完之后本地也要有这一行——于是留这条窄通道。
+ *
+ * 硬约束：**只增不改**。证件号码在当月已存在的行一律跳过，绝不更新既有金额。
+ * 所以就算误选了整月全量导出，也只会补进真正缺的人，一个已有的人都动不了。
+ */
+export async function appendNewPeopleFromWorkbook(filePath: string): Promise<AppendNewPeopleResult> {
+  const cutover = await readCutover()
+  const period = await resolveCurrentSalaryPeriod()
+  assertLocalMaster(period, cutover)
+
+  const database = await getDatabase()
+  const perWorksheet: AppendNewPeopleResult['perWorksheet'] = []
+  const appendedNames: string[] = []
+  let totalAppended = 0
+  let totalSkipped = 0
+
+  const batchId = await createOperationBatch(database, {
+    kind: 'local-master.append-new-people',
+    targetType: 'salary-worksheets',
+    targetName: `${period.year}-${String(period.month).padStart(2, '0')}`,
+    reason: `从一体化补入新增人员：${period.year}年${period.month}月`,
+    meta: { period, filePath }
+  })
+
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    for (const worksheetName of salaryWorksheetNames) {
+      let worksheet: ReturnType<typeof getWorksheetByName>
+      try {
+        worksheet = getWorksheetByName(worksheetName)
+      } catch {
+        continue
+      }
+      let fileRows: Array<Record<string, unknown>>
+      try {
+        fileRows = await readWorkbookRows(filePath, worksheet, { allowUnknownHeaders: true })
+      } catch {
+        continue
+      }
+      if (!fileRows.length) continue
+
+      const columnNames = getWorksheetLocalColumns(worksheet).map((column) => column.columnName)
+      const idCardColumn = pickColumn(columnNames, idCardFieldNames)
+      const nameColumn = pickColumn(columnNames, nameFieldNames)
+      const yearColumn = pickColumn(columnNames, yearFieldNames)
+      const monthColumn = pickColumn(columnNames, monthFieldNames)
+      if (!idCardColumn || !yearColumn || !monthColumn) continue
+
+      const table = tableNameOf(worksheet)
+      const existing = new Set(
+        (await all<Row>(database, `SELECT ${quoteIdentifier(idCardColumn)} AS k FROM ${table}`))
+          .map((row) => normalizeIdCard(row.k))
+          .filter(Boolean)
+      )
+
+      const writable = columnNames.filter((name) => name !== 'id')
+      let appended = 0
+      let skipped = 0
+      for (const fileRow of fileRows) {
+        const idCard = normalizeIdCard(fileRow[idCardColumn])
+        if (!idCard) continue
+        // 已存在就跳过——这是本通道的硬约束，绝不更新既有行
+        if (existing.has(idCard)) {
+          skipped += 1
+          continue
+        }
+        const values = writable.map((name) => {
+          if (name === yearColumn) return String(period.year)
+          if (name === monthColumn) return String(period.month)
+          const value = fileRow[name]
+          return value === undefined ? null : (value as string | number | null)
+        })
+        await run(
+          database,
+          `INSERT INTO ${table} (${writable.map(quoteIdentifier).join(', ')}, "md_created_at", "md_updated_at")
+           VALUES (${writable.map(() => '?').join(', ')}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+          values
+        )
+        existing.add(idCard)
+        appended += 1
+        const personName = text(nameColumn ? fileRow[nameColumn] : '')
+        appendedNames.push(personName ? `${personName}（${worksheetName}）` : `${idCard}（${worksheetName}）`)
+      }
+
+      if (appended) {
+        const created = await all<Row>(
+          database,
+          `SELECT * FROM ${table} ORDER BY "id" DESC LIMIT ?`,
+          [appended]
+        )
+        await logRecordSnapshots(database, {
+          batchId,
+          tableName: worksheetName,
+          worksheetName,
+          action: 'insert',
+          rows: created
+        })
+      }
+      perWorksheet.push({ worksheetName, appended, skipped })
+      totalAppended += appended
+      totalSkipped += skipped
+    }
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK')
+    throw error
+  }
+
+  return { period, perWorksheet, totalAppended, totalSkipped, appendedNames }
+}
+
+/** 三张表只放当月，所以"当前月份"是唯一的；取不到或不唯一都说明状态不对，直接报错。 */
+async function resolveCurrentSalaryPeriod(): Promise<CutoverPeriod> {
+  const database = await getDatabase()
+  const found = new Map<string, CutoverPeriod>()
+  for (const worksheetName of salaryWorksheetNames) {
+    let worksheet: ReturnType<typeof getWorksheetByName>
+    try {
+      worksheet = getWorksheetByName(worksheetName)
+    } catch {
+      continue
+    }
+    const columns = getWorksheetLocalColumns(worksheet).map((column) => column.columnName)
+    const yearColumn = pickColumn(columns, yearFieldNames)
+    const monthColumn = pickColumn(columns, monthFieldNames)
+    if (!yearColumn || !monthColumn) continue
+    for (const row of await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)) {
+      const year = Number(text(row[yearColumn]))
+      const month = Number(text(row[monthColumn]))
+      if (!Number.isFinite(year) || !Number.isFinite(month)) continue
+      found.set(`${year}-${month}`, { year, month })
+    }
+  }
+  const periods = Array.from(found.values())
+  if (periods.length === 0) throw new Error('三张工资表里没有数据，无法判断当前月份。')
+  if (periods.length > 1) {
+    const list = periods.map((item) => `${item.year}年${item.month}月`).join('、')
+    throw new Error(`三张工资表里同时存在多个月份（${list}），状态异常，请先处理后再补入人员。`)
+  }
+  return periods[0]
+}
+
+/** 工作流入口：工资报账模块「从一体化补入新增人员」。 */
+export async function runAppendNewPeopleWorkflow(payload?: WorkflowRunPayload): Promise<RuleResult> {
+  try {
+    let filePath = (payload?.localReconcile?.filePath ?? '').trim()
+    if (!filePath) {
+      const chosen = await chooseExcelFile()
+      if (!chosen) return failRule('补入新增人员', new Error('未选择一体化导出文件，已取消'))
+      filePath = chosen.filePath
+    }
+    const result = await appendNewPeopleFromWorkbook(filePath)
+    const lines = [
+      `${result.period.year}年${result.period.month}月：补入 ${result.totalAppended} 人，` +
+        `跳过 ${result.totalSkipped} 人（当月已存在，未做任何修改）`
+    ]
+    if (result.appendedNames.length) {
+      lines.push(`补入名单：${result.appendedNames.slice(0, 30).join('、')}`)
+      if (result.appendedNames.length > 30) {
+        lines.push(`  …另有 ${result.appendedNames.length - 30} 人未全部列出`)
+      }
+    } else {
+      lines.push('没有需要补入的人员——文件中的人当月都已存在。')
+    }
+    return okRule('补入新增人员', result.totalAppended, lines)
+  } catch (error) {
+    return failRule('补入新增人员', error)
+  }
+}
+
+// ---------------------------------------------------------------- 反月结
+
+export type ReverseMonthCloseResult = {
+  from: CutoverPeriod
+  to: CutoverPeriod
+  restoredRows: number
+  unsealedPeriod: CutoverPeriod
+}
+
+/**
+ * 反月结：把最近一次月结撤回——三张表的月份退回上月，并删掉那个月的封存快照。
+ *
+ * 前提是**推进之后没动过新月份的数据**。推进是就地改月份、行还是那批行，
+ * 如果已经在新月份加人调钱再往回退，那些改动会被算成上个月的，数据就串了。
+ *
+ * 判断"动没动过"不用时间戳（推进本身也会刷 md_updated_at，分不清），
+ * 而是拿推进时记下的整行快照跟当前行逐字段比：除了年月，有一个字段不一样就拒绝。
+ */
+export async function reverseMonthClose(): Promise<ReverseMonthCloseResult> {
+  const database = await getDatabase()
+  const batch = await get<{ id: number; meta_json: string | null }>(
+    database,
+    `SELECT id, meta_json FROM operation_batches
+      WHERE kind = 'local-master.advance-month'
+      ORDER BY id DESC LIMIT 1`
+  )
+  if (!batch) throw new Error('没有找到可撤销的月结记录。')
+
+  let meta: { from?: CutoverPeriod; to?: CutoverPeriod }
+  try {
+    meta = JSON.parse(batch.meta_json ?? '{}')
+  } catch {
+    meta = {}
+  }
+  const from = meta.from
+  const to = meta.to
+  if (!from?.year || !from?.month || !to?.year || !to?.month) {
+    throw new Error('最近一次月结的记录不完整，无法自动撤销，请从备份恢复。')
+  }
+
+  const logs = await all<{ table_name: string; record_id: number; before_values: string }>(
+    database,
+    `SELECT table_name, record_id, before_values
+       FROM record_change_logs
+      WHERE batch_id = ? AND action = 'period-advance'`,
+    [batch.id]
+  )
+  if (!logs.length) throw new Error('最近一次月结没有留下可还原的行快照，无法自动撤销。')
+
+  // 先全部校验，一行不合格就整体拒绝——不做"改一半"
+  const touched: string[] = []
+  const restore: Array<{ table: string; id: number; before: Record<string, unknown> }> = []
+  for (const log of logs) {
+    let before: Record<string, unknown>
+    try {
+      before = JSON.parse(log.before_values) as Record<string, unknown>
+    } catch {
+      throw new Error('月结记录里的行快照已损坏，无法自动撤销，请从备份恢复。')
+    }
+    const worksheet = getWorksheetByName(log.table_name)
+    const table = tableNameOf(worksheet)
+    const current = await get<Row>(database, `SELECT * FROM ${table} WHERE "id" = ?`, [log.record_id])
+    if (!current) {
+      touched.push(`${log.table_name}：有行已被删除`)
+      continue
+    }
+    const columns = getWorksheetLocalColumns(worksheet).map((column) => column.columnName)
+    const yearColumn = pickColumn(columns, yearFieldNames)
+    const monthColumn = pickColumn(columns, monthFieldNames)
+    for (const column of columns) {
+      // 年月是推进本身改的，不算"被动过"
+      if (column === yearColumn || column === monthColumn) continue
+      if (text(current[column]) !== text(before[column])) {
+        const name = text(current[pickColumn(columns, nameFieldNames) ?? ''])
+        touched.push(`${log.table_name}·${name || log.record_id}：${column}`)
+        break
+      }
+    }
+    restore.push({ table, id: log.record_id, before })
+  }
+
+  if (touched.length) {
+    throw new Error(
+      `${to.year}年${to.month}月 的数据在月结之后已被修改，不能自动反月结（否则这些改动会变成上月的）。` +
+        `涉及：${touched.slice(0, 10).join('、')}${touched.length > 10 ? ` 等 ${touched.length} 处` : ''}。` +
+        '请手工处理，或从月结前的备份恢复。'
+    )
+  }
+
+  const reverseBatchId = await createOperationBatch(database, {
+    kind: 'local-master.reverse-month-close',
+    targetType: 'salary-worksheets',
+    targetName: `${from.year}-${String(from.month).padStart(2, '0')}`,
+    reason: `反月结：${to.year}年${to.month}月 退回 ${from.year}年${from.month}月`,
+    meta: { from, to, sourceBatchId: batch.id }
+  })
+
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    for (const item of restore) {
+      const current = await get<Row>(database, `SELECT * FROM ${item.table} WHERE "id" = ?`, [item.id])
+      if (current) {
+        await logRecordSnapshots(database, {
+          batchId: reverseBatchId,
+          tableName: item.table.replace(/"/g, ''),
+          action: 'period-restore',
+          rows: [current]
+        })
+      }
+    }
+    // 年月整体退回
+    for (const worksheetName of salaryWorksheetNames) {
+      let worksheet: ReturnType<typeof getWorksheetByName>
+      try {
+        worksheet = getWorksheetByName(worksheetName)
+      } catch {
+        continue
+      }
+      const columns = getWorksheetLocalColumns(worksheet).map((column) => column.columnName)
+      const yearColumn = pickColumn(columns, yearFieldNames)
+      const monthColumn = pickColumn(columns, monthFieldNames)
+      if (!yearColumn || !monthColumn) continue
+      await run(
+        database,
+        `UPDATE ${tableNameOf(worksheet)}
+            SET ${quoteIdentifier(yearColumn)} = ?, ${quoteIdentifier(monthColumn)} = ?,
+                "md_updated_at" = CURRENT_TIMESTAMP
+          WHERE ${quoteIdentifier(yearColumn)} = ? AND ${quoteIdentifier(monthColumn)} = ?`,
+        [String(from.year), String(from.month), String(to.year), String(to.month)]
+      )
+    }
+    // 删掉该月封存快照，回到"可以重新月结"的状态
+    const period = await get<{ id: number }>(
+      database,
+      'SELECT id FROM history_salary_periods WHERE year = ? AND month = ?',
+      [from.year, from.month]
+    )
+    if (period) {
+      await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [period.id])
+      await run(database, 'DELETE FROM history_salary_periods WHERE id = ?', [period.id])
+    }
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK')
+    throw error
+  }
+
+  return { from, to, restoredRows: restore.length, unsealedPeriod: from }
+}
+
+/** 工作流入口：工资报账模块「反月结」。 */
+export async function runReverseMonthCloseWorkflow(): Promise<RuleResult> {
+  try {
+    const result = await reverseMonthClose()
+    return okRule('反月结', result.restoredRows, [
+      `三张工资表已从 ${result.to.year}年${result.to.month}月 退回 ${result.from.year}年${result.from.month}月（${result.restoredRows} 行）`,
+      `${result.unsealedPeriod.year}年${result.unsealedPeriod.month}月 的月结快照已删除，可以重新月结`
     ])
   } catch (error) {
-    return failRule('月份滚动', error)
+    return failRule('反月结', error)
   }
 }

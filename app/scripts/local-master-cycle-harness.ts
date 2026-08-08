@@ -3,7 +3,7 @@
  *
  * 在内存库里造一个月的三张表数据，跑通：
  *   月结快照 → 门禁（本地主本不被一体化覆盖 / 封存只读）
- *   → 月份滚动 → 验收比对（一致 / 金额差 / 缺人 / 多人）
+ *   → 月份推进 → 验收比对（一致 / 金额差 / 缺人 / 多人）
  *
  * 不触碰任何真实数据库。
  */
@@ -123,21 +123,80 @@ function savePeriod(
   for (const r of records) ins.run(pid, r.salaryCategory, r.name, r.idCard, JSON.stringify(r.values), JSON.stringify(r.rawValues))
 }
 
-/** 复刻 rollForwardSalaryMonth */
-function rollForward(db: BetterSqliteDatabase, from: { year: number; month: number }): number {
+/**
+ * 复刻 advanceSalaryMonth：三张表只放当月，推进是**就地改月份**，不是复制。
+ * 推进后源月在三张表里必须消失——档案只存在于历史工资信息表。
+ */
+function advanceMonth(db: BetterSqliteDatabase, from: { year: number; month: number }): number {
   const to = nextPeriod(from)
-  let copied = 0
-  for (const [table, columns] of [['在职工资', ACTIVE_COLUMNS], ['退休工资', RETIRED_COLUMNS], ['其他工资', RETIRED_COLUMNS]] as const) {
+  let moved = 0
+  for (const table of ['在职工资', '退休工资', '其他工资'] as const) {
     const exists = db.prepare(`SELECT COUNT(*) c FROM "${table}" WHERE "业务年度"=? AND "月份"=?`).get(String(to.year), String(to.month)) as { c: number }
-    assert.equal(exists.c, 0, `${table} 目标月已有数据，滚动应被拒绝`)
-    const rows = db.prepare(`SELECT * FROM "${table}" WHERE "业务年度"=? AND "月份"=?`).all(String(from.year), String(from.month)) as Row[]
-    const ins = db.prepare(`INSERT INTO "${table}" (${columns.map((c) => `"${c}"`).join(',')}) VALUES (${columns.map(() => '?').join(',')})`)
-    for (const row of rows) {
-      ins.run(...columns.map((c) => (c === '业务年度' ? String(to.year) : c === '月份' ? String(to.month) : (row[c] ?? null))))
-      copied += 1
+    assert.equal(exists.c, 0, `${table} 目标月已有数据，推进应被拒绝`)
+    const info = db.prepare(`UPDATE "${table}" SET "业务年度"=?, "月份"=? WHERE "业务年度"=? AND "月份"=?`)
+      .run(String(to.year), String(to.month), String(from.year), String(from.month))
+    moved += info.changes
+  }
+  return moved
+}
+
+
+/**
+ * 复刻 appendNewPeopleFromWorkbook 的核心约束：**只增不改**。
+ * 证件号码在当月已存在的一律跳过，绝不更新既有行——这是这条通道存在的全部理由，
+ * 否则误选一份整月全量导出就会把本地改过的金额悄悄盖回去。
+ */
+function appendNewPeople(
+  db: BetterSqliteDatabase,
+  period: { year: number; month: number },
+  incoming: Array<{ idCard: string; name: string; 岗位工资: string }>
+): { appended: number; skipped: number } {
+  let appended = 0
+  let skipped = 0
+  const table = '在职工资'
+  const existing = new Set(
+    (db.prepare(`SELECT "证件号码" k FROM "${table}"`).all() as Array<{ k: string }>)
+      .map((row) => String(row.k ?? '').toUpperCase())
+  )
+  for (const person of incoming) {
+    if (existing.has(person.idCard.toUpperCase())) {
+      skipped += 1
+      continue
+    }
+    db.prepare(`INSERT INTO "${table}" ("业务年度","月份","证件号码","姓名","岗位工资") VALUES (?,?,?,?,?)`)
+      .run(String(period.year), String(period.month), person.idCard, person.name, person.岗位工资)
+    existing.add(person.idCard.toUpperCase())
+    appended += 1
+  }
+  return { appended, skipped }
+}
+
+
+/**
+ * 复刻 reverseMonthClose 的核心判断：**推进后动过新月份数据就拒绝回退**。
+ * 判断不靠时间戳（推进本身也刷 md_updated_at），而是拿推进时记的整行快照
+ * 跟当前行逐字段比，除年月外有一处不同即视为动过。
+ */
+function canReverse(
+  db: BetterSqliteDatabase,
+  snapshots: Array<{ id: number; row: Row }>
+): { ok: boolean; touched: string[] } {
+  const touched: string[] = []
+  for (const snap of snapshots) {
+    const current = db.prepare(`SELECT * FROM "在职工资" WHERE "id"=?`).get(snap.id) as Row | undefined
+    if (!current) {
+      touched.push(`id=${snap.id} 已删除`)
+      continue
+    }
+    for (const column of ACTIVE_COLUMNS) {
+      if (column === '业务年度' || column === '月份') continue
+      if (String(current[column] ?? '') !== String(snap.row[column] ?? '')) {
+        touched.push(`id=${snap.id} 的 ${column}`)
+        break
+      }
     }
   }
-  return copied
+  return { ok: touched.length === 0, touched }
 }
 
 function toReconcileRows(db: BetterSqliteDatabase, year: number, month: number): ReconcileRow[] {
@@ -191,12 +250,44 @@ async function runLocalMasterCycleHarness(): Promise<void> {
   db.prepare(`UPDATE history_salary_periods SET sealed=1 WHERE year=2026 AND month=7`).run()
   assert.throws(() => savePeriod(db, 2026, 7, snapshot.records, 'local'), /sealed/, '封存后一律只读')
 
-  // ---------- 月份滚动 ----------
-  const copied = rollForward(db, july)
-  assert.equal(copied, 3, '应把 3 人滚动到 8 月')
-  assert.equal(toReconcileRows(db, 2026, 8).length, 3)
-  assert.equal(toReconcileRows(db, 2026, 7).length, 3, '滚动不得影响原月份')
-  assert.throws(() => rollForward(db, july), /目标月已有数据/, '重复滚动必须被拒绝')
+  // ---------- 月份推进 ----------
+  const moved = advanceMonth(db, july)
+  assert.equal(moved, 3, '应把 3 人推进到 8 月')
+  assert.equal(toReconcileRows(db, 2026, 8).length, 3, '推进后 8 月应有 3 人')
+  // 关键契约：三张表只放当月，推进后源月必须为空（档案已在历史工资信息表里）
+  assert.equal(toReconcileRows(db, 2026, 7).length, 0, '推进后源月必须从三张表消失')
+  assert.throws(() => advanceMonth(db, july), /目标月已有数据/, '重复推进必须被拒绝')
+
+  // ---------- 补入新增人员：只增不改 ----------
+  const before = db.prepare(`SELECT "岗位工资" v FROM "在职工资" WHERE "证件号码"=?`).get('321322198903100085') as { v: string }
+  const appendResult = appendNewPeople(db, { year: 2026, month: 8 }, [
+    // 已存在的人，且金额跟本地不同：必须原样跳过，不得覆盖本地
+    { idCard: '321322198903100085', name: '金玲', 岗位工资: '99999' },
+    { idCard: '320000199001010099', name: '新来的', 岗位工资: '3000' }
+  ])
+  assert.equal(appendResult.appended, 1, '只应补入 1 个新人')
+  assert.equal(appendResult.skipped, 1, '已存在的人必须跳过')
+  const after = db.prepare(`SELECT "岗位工资" v FROM "在职工资" WHERE "证件号码"=?`).get('321322198903100085') as { v: string }
+  assert.equal(after.v, before.v, '★已存在人员的金额绝不能被导出文件覆盖')
+  assert.equal(toReconcileRows(db, 2026, 8).length, 4, '补入后 8 月应有 4 人')
+  // 清掉测试补入的人，让后面的比对用例回到 3 人的现场
+  db.prepare(`DELETE FROM "在职工资" WHERE "证件号码"=?`).run('320000199001010099')
+  assert.equal(toReconcileRows(db, 2026, 8).length, 3, '清理后回到 3 人')
+
+  // ---------- 反月结：动过就必须拒绝 ----------
+  const advSnapshots = (db.prepare(`SELECT * FROM "在职工资" WHERE "业务年度"='2026' AND "月份"='8'`).all() as Row[])
+    .map((row) => ({ id: Number(row.id), row: { ...row } }))
+  assert.equal(canReverse(db, advSnapshots).ok, true, '没动过时应允许反月结')
+
+  // 在新月份改一笔金额——这正是"改动会被算成上月"的危险场景
+  db.prepare(`UPDATE "在职工资" SET "岗位工资"='8888' WHERE "证件号码"=?`).run('321322198903100085')
+  const blocked = canReverse(db, advSnapshots)
+  assert.equal(blocked.ok, false, '★新月份被改过时必须拒绝反月结')
+  assert.ok(blocked.touched.some((item) => item.includes('岗位工资')), '拒绝理由要指出被改的字段')
+
+  // 改回去，后面的比对用例继续用干净现场
+  db.prepare(`UPDATE "在职工资" SET "岗位工资"='2669' WHERE "证件号码"=?`).run('321322198903100085')
+  assert.equal(canReverse(db, advSnapshots).ok, true, '改回原值后应重新允许')
 
   // ---------- 验收比对 ----------
   const local = toReconcileRows(db, 2026, 8)
@@ -221,7 +312,7 @@ async function runLocalMasterCycleHarness(): Promise<void> {
   assert.equal(extra.integratedOnly, 1, '一体化多人应被识别')
 
   db.close()
-  console.log('[local-master-cycle] 全部断言通过：造数 → 快照 → 门禁 → 滚动 → 比对四态')
+  console.log('[local-master-cycle] 全部断言通过：造数 → 快照 → 门禁 → 推进 → 补入只增不改 → 反月结门禁 → 比对四态')
 }
 
 app.whenReady().then(async () => {

@@ -28,6 +28,7 @@ import type {
 import type { HistorySalarySnapshotRecord } from './historySalarySnapshot'
 import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 import { failRule, okRule } from './ruleResult'
+import { advanceMonthAfterSeal } from './localSalaryCycle'
 
 type Row = Record<string, unknown>
 
@@ -111,15 +112,25 @@ export async function runLocalSalarySnapshotWorkflow(
       .filter((item) => item.rowCount > 0)
       .map((item) => `${item.worksheetName} ${item.rowCount} 行`)
       .join('、')
-    return okRule(
-      '月结快照',
-      result.rowCount,
-      [
-        `已把 ${result.period.year}年${result.period.month}月 的三张工资表写入历史工资信息表（来源标记：本地快照）`,
-        detail ? `明细：${detail}` : '明细：无'
-      ],
-      result.warnings
-    )
+    const lines = [
+      `已把 ${result.period.year}年${result.period.month}月 的三张工资表写入历史工资信息表（来源标记：本地快照）`,
+      detail ? `明细：${detail}` : '明细：无'
+    ]
+    // 封存完立刻把三张表推进到下月：三张表只放当月，封存是推进的前置，
+    // 两步各自原子、可重跑（已封存跳过封存，已推进跳过推进）。切换月未设置时返回 null，不做任何事。
+    const advanced = await advanceMonthAfterSeal(result.period)
+    if (advanced) {
+      lines.push(
+        `三张工资表已推进到 ${advanced.to.year}年${advanced.to.month}月（${advanced.totalMoved} 行），可以开始下月工作`
+      )
+      // 推进是就地改月份，人员原样带过来。新人不会自己出现、离职的也不会自己消失，
+      // 这里明确提醒一句，避免直接拿上月的人头回传一体化。
+      lines.push(
+        `本月人员 ${advanced.totalMoved} 人，与上月相同；` +
+          '如有新增人员，请先在一体化建档后用「从一体化补入新增人员」补进来；如有减少请直接删除对应行。'
+      )
+    }
+    return okRule('月结快照', result.rowCount, lines, result.warnings)
   } catch (error) {
     return failRule('月结快照', error)
   }

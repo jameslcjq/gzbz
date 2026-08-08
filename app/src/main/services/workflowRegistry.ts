@@ -11,8 +11,12 @@ import {
 import { runBudgetWorkbookExportWorkflow } from './budgetWorkbookExport'
 import { runBudgetUpdateWorkflow } from './historyBudgetComparison'
 import { runLocalSalarySnapshotWorkflow } from './localSalarySnapshot'
-import { runRollForwardWorkflow } from './localSalaryCycle'
 import { runHrSalaryWritebackWorkflow } from './hrSalaryWriteback'
+import {
+  runAppendNewPeopleWorkflow,
+  runReverseMonthCloseWorkflow,
+  runSalaryReconcileWorkflow
+} from './localSalaryCycle'
 import { runIntegratedExportWorkflow } from './integratedSalaryExportFile'
 import {
   prepareNewHousingSubsidy,
@@ -73,11 +77,25 @@ const workflows: WorkflowRegistryItem[] = [
     run: runLocalSalarySnapshotWorkflow
   },
   {
-    key: 'local-master.roll-forward',
-    name: '月份滚动',
+    key: 'local-master.reconcile',
+    name: '月结验收比对',
     module: '工资报账',
     status: 'ready',
-    run: runRollForwardWorkflow
+    run: runSalaryReconcileWorkflow
+  },
+  {
+    key: 'local-master.append-new-people',
+    name: '从一体化补入新增人员',
+    module: '工资报账',
+    status: 'ready',
+    run: runAppendNewPeopleWorkflow
+  },
+  {
+    key: 'local-master.reverse-month-close',
+    name: '反月结',
+    module: '工资报账',
+    status: 'ready',
+    run: runReverseMonthCloseWorkflow
   },
   {
     key: 'local-master.export-integrated',
