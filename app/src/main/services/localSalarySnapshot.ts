@@ -28,7 +28,12 @@ import type {
 import type { HistorySalarySnapshotRecord } from './historySalarySnapshot'
 import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 import { failRule, okRule } from './ruleResult'
-import { advanceMonthAfterSeal, assertReconcilePassedBeforeSeal } from './localSalaryCycle'
+import {
+  advanceMonthAfterSeal,
+  assertReconcilePassedBeforeSeal,
+  readLatestReconcileMeta
+} from './localSalaryCycle'
+import { reconcileMethodLabel } from '../../shared/localReconcileState'
 
 type Row = Record<string, unknown>
 
@@ -156,6 +161,11 @@ export async function runLocalSalarySnapshotWorkflow(
         : `已把 ${result.period.year}年${result.period.month}月 的三张工资表写入历史工资信息表并封存（来源标记：本地快照）`,
       ...(alreadySealed ? [] : [detail ? `明细：${detail}` : '明细：无'])
     ]
+    // 验收方式写进结果里：人工核对确认比机器逐字段比对弱，事后要分得清这个月验到什么程度。
+    if (!alreadySealed) {
+      const reconciled = await readLatestReconcileMeta(result.period)
+      if (reconciled) lines.push(`本月验收方式：${reconcileMethodLabel(reconciled)}`)
+    }
     // 封存完立刻把三张表推进到下月：三张表只放当月，封存是推进的前置，
     // 两步各自原子、可重跑（已封存跳过封存，已推进跳过推进）。切换月未设置时返回 null，不做任何事。
     let advanced: Awaited<ReturnType<typeof advanceMonthAfterSeal>>

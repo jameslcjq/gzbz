@@ -273,6 +273,30 @@ async function runLocalMasterCycleHarness(): Promise<void> {
     julyFingerprint,
     '改回原值后指纹应恢复，验收重新有效'
   )
+  // 人工核对确认：内外网隔离时外网拿不到导出文件，签字与机器比对同等放行；
+  // 但指纹作废这条对两者一视同仁，签完再改照样得重新确认。
+  const signoff: ReconcileBatchMeta = {
+    consistent: true,
+    diffCount: 0,
+    fingerprint: julyFingerprint,
+    bySignoff: true
+  }
+  assert.equal(evaluateSealReconcileGate(signoff, julyFingerprint), null, '人工核对确认应放行封存')
+  db.prepare(`UPDATE "在职工资" SET "岗位工资"='1' WHERE "证件号码"=?`).run('321322198903100085')
+  assert.equal(
+    evaluateSealReconcileGate(signoff, computeLocalReconcileFingerprint(toReconcileRows(db, 2026, 7)))?.reason,
+    'stale',
+    '★人工确认之后改了数据，同样必须重新确认'
+  )
+  db.prepare(`UPDATE "在职工资" SET "岗位工资"=? WHERE "证件号码"=?`).run(
+    String(julyRows.find((row) => row.idCard === '321322198903100085')?.values['岗位工资'] ?? ''),
+    '321322198903100085'
+  )
+  assert.equal(
+    computeLocalReconcileFingerprint(toReconcileRows(db, 2026, 7)),
+    julyFingerprint,
+    '改回原值后人工确认重新有效'
+  )
 
   // ---------- 月结快照 ----------
   const snapshot = collectSnapshot(db, 2026, 7)

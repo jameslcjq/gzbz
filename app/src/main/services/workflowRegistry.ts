@@ -14,6 +14,7 @@ import { runLocalSalarySnapshotWorkflow } from './localSalarySnapshot'
 import { runHrSalaryWritebackWorkflow } from './hrSalaryWriteback'
 import {
   runAppendNewPeopleWorkflow,
+  runConfirmReconciledWorkflow,
   runReverseMonthCloseWorkflow,
   runSalaryReconcileWorkflow
 } from './localSalaryCycle'
@@ -82,6 +83,13 @@ const workflows: WorkflowRegistryItem[] = [
     module: '工资报账',
     status: 'ready',
     run: runSalaryReconcileWorkflow
+  },
+  {
+    key: 'local-master.confirm-reconciled',
+    name: '人工核对确认',
+    module: '工资报账',
+    status: 'ready',
+    run: runConfirmReconciledWorkflow
   },
   {
     key: 'local-master.append-new-people',

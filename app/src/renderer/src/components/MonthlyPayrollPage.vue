@@ -893,6 +893,7 @@ async function confirmMonthlyPayrollIdentityFallback(
 type LocalMasterWorkflowKey =
   | 'history-salary.local-snapshot'
   | 'local-master.reconcile'
+  | 'local-master.confirm-reconciled'
   | 'local-master.append-new-people'
   | 'local-master.reverse-month-close'
   | 'local-master.export-integrated'
@@ -1798,6 +1799,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         </div>
         <p v-if="isSelectedLocalMasterPeriod">
           当前处理 {{ selectedMonthDisplay }}：本地工资为主，先生成回传文件，导入一体化后做验收比对，再按需要月结。
+          月结前必须完成验收——有导出文件就用「月结验收比对」，拿不到文件（如内外网隔离）就用「人工核对确认」。
         </p>
         <p v-else>
           当前月份尚未进入本地主本模式；如需启用，请先在设置中填写“本地主本切换月”。
@@ -1814,6 +1816,12 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           :loading="localMasterRunningKey === 'local-master.reconcile'"
           @click="runLocalMasterWorkflow('local-master.reconcile', '月结验收比对', { localReconcile: { ...selectedPeriod } })"
         >月结验收比对</el-button>
+        <el-button
+          :disabled="!isSelectedLocalMasterPeriod"
+          :loading="localMasterRunningKey === 'local-master.confirm-reconciled'"
+          title="拿不到一体化导出文件时用：在一体化界面核对无误后，把结论记下来，让月结放行"
+          @click="runLocalMasterWorkflow('local-master.confirm-reconciled', '人工核对确认', { localReconcile: { ...selectedPeriod } })"
+        >人工核对确认</el-button>
         <el-button
           :disabled="!isSelectedLocalMasterPeriod"
           :loading="localMasterRunningKey === 'local-master.append-new-people'"

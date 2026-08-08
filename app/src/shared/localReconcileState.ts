@@ -9,6 +9,13 @@
  * 一枚**当时三张表内容的指纹**，封存时重算一遍比对：不一致说明验收之后又动过数据，
  * 必须重新比对。
  *
+ * 「验收通过」有两条成立路径，写的是同一种记录：
+ *   - 机器逐字段比对：选一体化导出文件跑 diff，能查到分；
+ *   - 人工核对确认：在一体化界面上核对无误后签字，内外网隔离部署下外网拿不到
+ *     导出文件，这是唯一诚实的记法。
+ * 强度不同，`bySignoff` 分得清；但指纹作废这一条对两者一视同仁——**签完字再改数据，
+ * 那次签字同样作废**，这是门禁里最值钱的一半。
+ *
  * 指纹用 FNV-1a 64 位，不是密码学哈希：这里防的是"改了没重新比对"，不是防篡改。
  * 放在 shared 里、不引 node:crypto，是为了渲染层和测试都能直接用。
  */
@@ -26,6 +33,22 @@ export type ReconcileBatchMeta = {
   diffCount?: number
   /** 比对时间（ISO 字符串），仅用于提示文案 */
   checkedAt?: string
+  /**
+   * 人工核对确认，而非机器逐字段比对。
+   *
+   * 内外网隔离部署时外网拿不到一体化导出文件（拿得到就说明反向回传通道还在），
+   * 核对是内网那个人在一体化界面上做的。此时唯一诚实的记法就是记下"某人签了字"，
+   * 而不是假装跑过 diff。留痕里必须分得清，否则事后无从判断这个月验到什么程度。
+   */
+  bySignoff?: boolean
+  /** 人工核对时填的说明，例如核对了哪些口径 */
+  signoffNote?: string
+}
+
+/** 验收方式的中文说法，供提示与留痕使用。 */
+export function reconcileMethodLabel(meta: ReconcileBatchMeta | undefined): string {
+  if (!meta) return '未验收'
+  return meta.bySignoff ? '人工核对确认' : '机器逐字段比对'
 }
 
 export type SealGateRejection = {
@@ -90,7 +113,9 @@ export function parseReconcileBatchMeta(value: string | null | undefined): Recon
       consistent: parsed.consistent === true,
       fingerprint: typeof parsed.fingerprint === 'string' ? parsed.fingerprint : undefined,
       diffCount: Number(parsed.diffCount) || 0,
-      checkedAt: typeof parsed.checkedAt === 'string' ? parsed.checkedAt : undefined
+      checkedAt: typeof parsed.checkedAt === 'string' ? parsed.checkedAt : undefined,
+      bySignoff: parsed.bySignoff === true,
+      signoffNote: typeof parsed.signoffNote === 'string' ? parsed.signoffNote : undefined
     }
   } catch {
     // 记录读不出来就当"没通过"，绝不因为字段缺失而放行封存。

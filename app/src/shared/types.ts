@@ -72,7 +72,7 @@ export type WorkflowRunPayload = {
    * 只出报告、绝不覆盖本地——本地是主本，比对结果由人裁决。
    * filePath 省略时弹文件选择框。
    */
-  localReconcile?: { year: number; month: number; filePath?: string }
+  localReconcile?: { year: number; month: number; filePath?: string; signoffNote?: string }
   /** 核算新房补所依据的月份（人员明细导出的费款所属期 + 退休工资的业务年月） */
   housingSubsidy?: { year: number; month: number }
 }

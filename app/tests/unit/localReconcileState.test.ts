@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   computeLocalReconcileFingerprint,
   evaluateSealReconcileGate,
-  parseReconcileBatchMeta
+  parseReconcileBatchMeta,
+  reconcileMethodLabel
 } from '../../src/shared/localReconcileState'
 import type { ReconcileRow } from '../../src/shared/salaryReconcile'
 
@@ -99,6 +100,48 @@ describe('封存门禁', () => {
 
   it('通过且数据未变：放行', () => {
     expect(evaluateSealReconcileGate({ consistent: true, diffCount: 0, fingerprint }, fingerprint)).toBeNull()
+  })
+})
+
+/**
+ * 人工核对确认：内外网隔离时外网拿不到一体化导出文件，核对是在一体化界面上做的。
+ * 它比机器比对弱，但**指纹作废这条对两者一视同仁**——这是门禁最值钱的一半。
+ */
+describe('人工核对确认', () => {
+  const fingerprint = computeLocalReconcileFingerprint(baseRows)
+
+  it('签字即放行封存，与机器比对同等效力', () => {
+    expect(
+      evaluateSealReconcileGate({ consistent: true, diffCount: 0, fingerprint, bySignoff: true }, fingerprint)
+    ).toBeNull()
+  })
+
+  it('★签完字再改工资，这次签字照样作废', () => {
+    const afterEdit = computeLocalReconcileFingerprint([
+      row('321322198903100085', { 实发工资合计: 5201, 岗位工资: 1800 }),
+      baseRows[1]
+    ])
+    expect(
+      evaluateSealReconcileGate(
+        { consistent: true, diffCount: 0, fingerprint, bySignoff: true },
+        afterEdit
+      )?.reason
+    ).toBe('stale')
+  })
+
+  it('留痕必须分得清两种验收方式，事后才知道这个月验到什么程度', () => {
+    expect(reconcileMethodLabel({ consistent: true, bySignoff: true })).toBe('人工核对确认')
+    expect(reconcileMethodLabel({ consistent: true })).toBe('机器逐字段比对')
+    expect(reconcileMethodLabel(undefined)).toBe('未验收')
+  })
+
+  it('bySignoff 能从 meta_json 原样读回', () => {
+    const meta = parseReconcileBatchMeta(
+      JSON.stringify({ consistent: true, fingerprint, bySignoff: true, signoffNote: '总额与人数已核' })
+    )
+    expect(meta.bySignoff).toBe(true)
+    expect(meta.signoffNote).toBe('总额与人数已核')
+    expect(reconcileMethodLabel(meta)).toBe('人工核对确认')
   })
 })
 

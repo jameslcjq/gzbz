@@ -157,8 +157,20 @@ net. Never make local-master behaviour unconditional.
    demoted to a reconciliation report (`integratedAutoImportGuard.ts` rejects auto-import and
    points at 月结验收比对). Rule 8 above still governs pre-cutover periods.
 3. Monthly cycle: 月份滚动 → edit locally → 生成一体化回传文件 → import into the integrated
-   system → payment → **月结验收比对** (full diff of export vs local) → 月结快照 sealed.
-   Reconciliation passing is the gate for sealing.
+   system → payment → **月结验收 → 月结快照 sealed**.
+   Reconciliation passing is an *enforced* gate, not a convention: every 验收 writes a
+   `local-master.reconcile` operation batch carrying the period, the verdict, and a
+   **fingerprint of the three tables at that moment** (`app/src/shared/localReconcileState.ts`).
+   `saveLocalSalarySnapshot` refuses to seal when there is no record, the record failed, or the
+   fingerprint no longer matches (i.e. the data changed after it passed). Inert when the cutover
+   is unset. Two ways to satisfy the gate, both writing the same record:
+   - **月结验收比对** — machine diff against the integrated export file (default; 0.005 tolerance);
+   - **人工核对确认** — a human signs off after checking in the integrated UI, for deployments
+     that cannot get the export file back (内外网隔离). Weaker, so `bySignoff` marks it and the
+     seal result states which method was used — but the fingerprint invalidation applies equally.
+   Under local-master the inbound 工资表回传包 (`.ljgzback`) is rejected outright and is **not**
+   repurposed as reconciliation material; see the 2026-08-08 decision in
+   `docs/待审核方案-工资本地主本改造.md` before "fixing" that rejection.
 4. History archive is a single timeline in `历史工资信息表`, tagged by
    `history_salary_periods.snapshot_source` (`integrated` = 回补, `local` = 本地快照) and
    `sealed`. Two invariants, enforced by `historyPeriodWriteRejection`:
@@ -195,10 +207,11 @@ Local-master cutover code:
 
 - `app/src/shared/localMasterCutover.ts` (cutover parsing + `isLocalMasterPeriod` / `integratedImportRole`; unset = legacy behaviour)
 - `app/src/shared/salaryReconcile.ts` (pure月结验收比对: pairing, 0.005 tolerance, four diff states)
+- `app/src/shared/localReconcileState.ts` (验收留痕 + 封存门禁: 内容指纹、三种拦截、人工核对确认)
 - `app/src/shared/historySalary.ts` (`historyPeriodWriteRejection` — sealed / local-owned write gate)
 - `app/src/shared/hrSalaryDerivation.ts` (③区字段推导; empty lookup result must write nothing)
 - `app/src/main/services/localSalarySnapshot.ts` (三张表 → 历史工资档案的映射)
-- `app/src/main/services/localSalaryCycle.ts` (月份滚动 + 从导出文件做验收比对)
+- `app/src/main/services/localSalaryCycle.ts` (月份滚动 + 验收比对 + 人工核对确认 + 封存门禁)
 - `app/src/main/services/hrSalaryWriteback.ts` (当月工资 → 人事信息③区)
 - `app/src/main/services/integratedSalaryExportFile.ts` (生成一体化回传文件)
 - `app/scripts/local-master-cycle-harness.ts` (`npm run test:local-master-cycle` 端到端回归)

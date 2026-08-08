@@ -354,25 +354,68 @@ function periodTag(period: CutoverPeriod): string {
 async function recordReconcileOutcome(
   period: CutoverPeriod,
   filePath: string,
-  outcome: { consistent: boolean; diffCount: number; fingerprint: string }
+  outcome: {
+    consistent: boolean
+    diffCount: number
+    fingerprint: string
+    bySignoff?: boolean
+    signoffNote?: string
+  }
 ): Promise<void> {
   const database = await getDatabase()
+  const how = outcome.bySignoff ? '人工核对确认' : '机器逐字段比对'
   await createOperationBatch(database, {
     kind: RECONCILE_BATCH_KIND,
     targetType: 'salary-worksheets',
     targetName: periodTag(period),
     reason:
-      `月结验收比对：${period.year}年${period.month}月 ` +
-      (outcome.consistent ? '完全一致' : `${outcome.diffCount} 人存在差异`),
+      `月结验收（${how}）：${period.year}年${period.month}月 ` +
+      (outcome.consistent ? '通过' : `${outcome.diffCount} 人存在差异`),
     meta: {
       period,
       filePath,
       consistent: outcome.consistent,
       diffCount: outcome.diffCount,
       fingerprint: outcome.fingerprint,
-      checkedAt: new Date().toISOString()
+      checkedAt: new Date().toISOString(),
+      bySignoff: outcome.bySignoff === true,
+      signoffNote: outcome.signoffNote
     }
   })
+}
+
+/**
+ * 人工核对确认：不跑机器比对，直接把"已在一体化核对无误"记为该月的验收通过。
+ *
+ * 为什么需要这条路：内外网隔离部署下，外网根本拿不到一体化导出文件——拿得到就说明
+ * 反向回传通道还在。核对是内网那个人在一体化界面上做的，事后没有文件可比。
+ * 这时候要么承认人工核对算数，要么外网永远封不了月。
+ *
+ * 它比机器比对弱：整表漏导、人数不符、总额差一截，人眼看得见；三百人里某人某字段
+ * 差几毛钱，人眼看不见。所以 `bySignoff` 必须留痕，事后要分得清这个月验到什么程度。
+ *
+ * 但**指纹照记**：签完字再改工资，这次签字一样作废——门禁最值钱的那一半对两条路
+ * 一视同仁。
+ */
+export async function confirmReconciledBySignoff(
+  period: CutoverPeriod,
+  note?: string
+): Promise<{ period: CutoverPeriod; rowCount: number }> {
+  const cutover = await readCutover()
+  assertLocalMaster(period, cutover)
+
+  const localRows = await loadLocalReconcileRows(period)
+  if (localRows.length === 0) {
+    throw new Error(`三张工资表中没有 ${period.year}年${period.month}月 的数据，无从确认。`)
+  }
+  await recordReconcileOutcome(period, '', {
+    consistent: true,
+    diffCount: 0,
+    fingerprint: computeLocalReconcileFingerprint(localRows),
+    bySignoff: true,
+    signoffNote: (note ?? '').trim() || undefined
+  })
+  return { period, rowCount: localRows.length }
 }
 
 /** 该月最近一次验收比对记录。 */
@@ -424,6 +467,30 @@ export async function advanceMonthAfterSeal(sealed: CutoverPeriod): Promise<Adva
   if (!cutover || !isLocalMasterPeriod(sealed, cutover)) return null
   if (!(await periodHasSalaryRows(sealed))) return null
   return advanceSalaryMonth(sealed)
+}
+
+/**
+ * 工作流入口：工资报账模块「人工核对确认」。
+ *
+ * 用在拿不到一体化导出文件的场合（内外网隔离部署）：核对在一体化界面上已经做过，
+ * 这里只是把结论记下来，让月结门禁认账。留痕明确标注是人工确认而非机器比对。
+ */
+export async function runConfirmReconciledWorkflow(payload?: WorkflowRunPayload): Promise<RuleResult> {
+  try {
+    const input = payload?.localReconcile
+    if (!input?.year || !input?.month) {
+      throw new Error('请先选择要确认的月份')
+    }
+    const period = { year: input.year, month: input.month }
+    const result = await confirmReconciledBySignoff(period, input.signoffNote)
+    return okRule('人工核对确认', result.rowCount, [
+      `已记下 ${period.year}年${period.month}月 的人工核对结论：已在一体化核对无误（${result.rowCount} 人），可以进行月结封存。`,
+      '留痕方式记为「人工核对确认」，与机器逐字段比对区分。',
+      '注意：确认之后如果再修改三张工资表，这次确认自动作废，需要重新确认或改用月结验收比对。'
+    ])
+  } catch (error) {
+    return failRule('人工核对确认', error)
+  }
 }
 
 /**
