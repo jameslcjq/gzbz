@@ -27,8 +27,9 @@ Three top-level, sibling business folders (do not bury outputs back inside `gzbz
 2. `数据输出` — every generated output **except** monthly payroll: 社保个税 / 绩效 / 统计报表 /
    乡镇补贴 / 预算三张表 / 回传一体化 / 凭证合并 PDF / 报账业务导出. **Flat — no subdirectories**,
    so producers must embed period/timestamp in the filename and never overwrite (auto `(n)` suffix
-   via `getUniqueDataOutputPath`). The one justified exception is 经费年报, which keeps
-   `经费年报\<年>\` because its verbatim-ported engine names files by unit and must 按年留史.
+   via `getUniqueDataOutputPath`). **No exceptions.** (经费年报 used to be the one exception, keeping
+   `经费年报\<年>\`; that whole module was deleted on 2026-08-08 — only the two `funding_report*`
+   tables remain, registered as `deprecated` so old data and startup validation stay intact.)
 3. `工资数据` — only monthly payroll month-close archives, keeping the `YYYY-MM` structure.
 
 Path helpers live in `app/src/main/config/paths.ts` (`getDataOutputPath` / `getUniqueDataOutputPath`
@@ -57,10 +58,16 @@ implemented**. The injection build stays for in-house use. These rules exist so 
 feature work and bug fixes never quietly make the split impossible — they apply **now**, to
 every change, not only when the split is built.
 
-1. **Flavor must never affect data structure.** Build flavors may only change UI visibility and
+> **There is no build-flavor mechanism any more.** The runner flavor was deleted on 2026-08-08
+> (`APP_FLAVOR`, `shared/appFlavor.ts`, `RunnerCockpit.vue`, both `electron-builder.runner*.yml`,
+> and the whole `services/exchange/` ferry subsystem). Today one build ships to both machines and
+> they exchange data through 「同步数据」. The clean build, when it happens, will be gated by the
+> `__*_AUTOMATION_ENABLED__` compile flags — not by a flavor.
+
+1. **Build-time switches must never affect data structure.** They may only change UI visibility and
    feature entry points. They must never change table creation, migrations, or
    `app/src/shared/syncTableRegistry.ts`. Tables behind removed features (e.g.
-   `reimbursement_push_inbox`) still get created in every flavor — `syncEngine.ts` compares
+   `reimbursement_push_inbox`) still get created in every build — `syncEngine.ts` compares
    `schemaVersion` and `appVersion` between the two clients and rejects a mismatched package.
 2. **New business features default to the clean side** — no webview, no injected script, no portal
    API. Portal-dependent code lives under `renderer/src/integration/` or
@@ -77,8 +84,8 @@ every change, not only when the split is built.
    the UI. New IPC channels are license-checked by default; mark `licenseFree` only for channels
    genuinely unrelated to business data.
 6. **App version stays monotonic and shared.** `syncEngine.ts` compares `appVersion` by exact string
-   equality, so the version must never go backwards and both flavors must ship the same version from
-   the same commit.
+   equality, so the version must never go backwards and both instances must ship the same version
+   from the same commit.
 
 ## Unified Sync Rules
 
@@ -150,6 +157,18 @@ The switch is `UnitSettings.localMasterCutoverPeriod` (`YYYYMM`). **When it is u
 rule below is inert and the system behaves exactly as before** — this is the rollback safety
 net. Never make local-master behaviour unconditional.
 
+> **⚠ Current state (2026-08-08): the code is live, the UI entries are not.** The seven
+> local-master workflows (月结快照 / 月结验收比对 / 人工核对确认 / 从一体化补入新增人员 /
+> 反月结 / 生成一体化回传文件 / 按当月工资更新人事信息) were **intentionally removed** from
+> `workflowRegistry.ts` and from the MonthlyPayrollPage panel. The services, the gates and the
+> cutover switch in 单位设置 all still exist and still fire.
+>
+> **This makes the cutover field a trap: setting it stops integrated auto-import
+> (`assertNotLocalMasterPeriod` is still active) while offering no local workflow to replace it,
+> and 月结快照 cannot be reached to satisfy the seal gate.** Leave the field empty until the
+> entries come back. Before re-exposing them, re-read rule 3 — the seal gate needs at least one
+> of its two satisfaction paths wired, or the month can never be closed.
+
 1. Periods `>=` the cutover month are **local-master**: the three salary tables are the working
    master for that month. Decide with `isLocalMasterPeriod` / `integratedImportRole`
    (`app/src/shared/localMasterCutover.ts`) — never re-implement the comparison.
@@ -168,9 +187,8 @@ net. Never make local-master behaviour unconditional.
    - **人工核对确认** — a human signs off after checking in the integrated UI, for deployments
      that cannot get the export file back (内外网隔离). Weaker, so `bySignoff` marks it and the
      seal result states which method was used — but the fingerprint invalidation applies equally.
-   Under local-master the inbound 工资表回传包 (`.ljgzback`) is rejected outright and is **not**
-   repurposed as reconciliation material; see the 2026-08-08 decision in
-   `docs/待审核方案-工资本地主本改造.md` before "fixing" that rejection.
+   (The inbound 工资表回传包 `.ljgzback` used to be rejected here by an explicit guard. That guard
+   and the whole ferry subsystem were deleted on 2026-08-08 — there is no回传包 to reject any more.)
 4. History archive is a single timeline in `历史工资信息表`, tagged by
    `history_salary_periods.snapshot_source` (`integrated` = 回补, `local` = 本地快照) and
    `sealed`. Two invariants, enforced by `historyPeriodWriteRejection`:

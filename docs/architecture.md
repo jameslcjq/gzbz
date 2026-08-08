@@ -22,7 +22,7 @@ E:\工资报账
 - `app/src/main/main.ts`：创建窗口、初始化路径、注册工资 IPC、授权 IPC、邮件 IPC、报账模块、导入监控和自动备份。
 - `app/src/preload/preload.ts`：暴露 `window.salaryApi` 和 `window.api`。
 - `app/src/renderer/src/App.vue`：顶层页面、模块切换、授权态、工资和报账模块承载。
-- `app/src/renderer/src/appModules.ts`：模块列表和内网执行端隐藏规则。
+- `app/src/renderer/src/appModules.ts`：模块列表（内网执行端的隐藏规则已随 runner 一并删除）。
 
 ## 实例路径
 
@@ -172,7 +172,8 @@ IPC 安全入口：
 
 - 完整主实例：`npm.cmd run dist`
 - 完整实例2：`npm.cmd run dist:copy2`
-- 内网执行端：`npm.cmd run dist:runner`
-- 内网执行端实例2：`npm.cmd run dist:runner:copy2`
 
-`APP_FLAVOR=runner` 会让渲染端隐藏数据/报表管理类入口，只保留执行台相关能力。
+只有这两个构建目标。内网执行端（runner flavor）已于 2026-08-08 整体下线：
+打包配置、`RunnerCockpit.vue`、`shared/appFlavor.ts`、`APP_FLAVOR` 开关以及
+`services/exchange/` 摆渡交换包子系统全部删除。内外网现在装同一个客户端，
+靠「同步数据」交换。

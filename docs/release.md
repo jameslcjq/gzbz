@@ -24,7 +24,7 @@ npm.cmd run dist:copy2
 | `dist` | 主实例完整版 | `package.json` 内置 build 配置 |
 | `dist:copy2` | 实例2完整版 | `installer/electron-builder.copy2.yml` |
 
-当前发布固定只构建以上两个完整客户端实例。`dist:runner`、`dist:runner:copy2` 及对应配置仅作为历史回退材料保留，不再构建或发布内网执行端安装包。
+当前发布固定只构建以上两个完整客户端实例。内网执行端（`dist:runner` 系列）已于 2026-08-08 连同打包配置一并删除，不再存在该构建目标。
 
 安装包输出目录：`app/release/`。
 
