@@ -158,11 +158,11 @@ checksums.json
 
 ### 4.5 报账交换包（新，独立于工资包 — 决策1）
 
-报账与工资**分开封包**。报账交换包携带"已报销档案批次"的推送所需数据，让内网能选中该批次并推到一体化"直接支付外部数据"。
+报账与工资**分开封包**。报账交换包携带"已报发票批次"的推送所需数据，让内网能选中该批次并推到一体化"直接支付外部数据"。
 
 - 扩展名：建议 `.ljbzpkg`（报账业务包），或沿用 `.ljgzpkg` 但 `businessType` 区分（实现时定，倾向独立扩展名以便人工辨识）。
 - 内容（建议）：`manifest.json`（单位/期间/批次号/businessType=`reimbursement`）+ `payload/reimbursement-batch.json`（批次记录、推送用导入表）+ `checksums.json`。
-- 外网生成：报账业务模块封包（数据来源 = 已报销档案批次 `prepareBatchPush` 现有的"导入表准备/重建"逻辑产物）。
+- 外网生成：报账业务模块封包（数据来源 = 已报发票批次 `prepareBatchPush` 现有的"导入表准备/重建"逻辑产物）。
 - 内网导入：写入报账薄库的批次表，runner 任务列表据此列出"报账批次"任务；执行时组装 `direct-pay` 步骤推送。
 - 复用现有摆渡管线（扫描/校验/去重/取回）。
 
@@ -174,9 +174,9 @@ checksums.json
 
 ### 5.1 缺口① 报账推送在 runner 不可达 🔴（必修）
 
-- 现象：唯一触发点"已报销档案"在 runner 隐藏（[appModules.ts:14](../app/src/renderer/src/appModules.ts) 把 `reimbursement` 列入 `runnerHiddenModuleKeys`）；runner-bar 无"报账"按钮；`pushTargetsForRow` 不含 `direct-pay`（[integratedPushController.ts:58](../app/src/renderer/src/integration/integratedPushController.ts)）。
+- 现象：唯一触发点"已报发票"在 runner 隐藏（[appModules.ts:14](../app/src/renderer/src/appModules.ts) 把 `reimbursement` 列入 `runnerHiddenModuleKeys`）；runner-bar 无"报账"按钮；`pushTargetsForRow` 不含 `direct-pay`（[integratedPushController.ts:58](../app/src/renderer/src/integration/integratedPushController.ts)）。
 - 事实：工资侧门户 `runOneStep` **本就支持** `direct-pay` 步骤（[IntegratedPortalPage.vue:800](../app/src/renderer/src/components/IntegratedPortalPage.vue)）——只是没人喂它步骤。
-- 修复：① runner cockpit 增加"报账"动作并组装 `direct-pay` 步骤；② 报账任务（已报销档案批次）需能在 runner 选择并执行——**经独立报账交换包带入**（决策1，见 §4.5），runner 任务选择器同时列"工资 run / 报账批次"。
+- 修复：① runner cockpit 增加"报账"动作并组装 `direct-pay` 步骤；② 报账任务（已报发票批次）需能在 runner 选择并执行——**经独立报账交换包带入**（决策1，见 §4.5），runner 任务选择器同时列"工资 run / 报账批次"。
 
 ### 5.2 缺口② 月结按钮焊在 runner 工具条（必修）
 

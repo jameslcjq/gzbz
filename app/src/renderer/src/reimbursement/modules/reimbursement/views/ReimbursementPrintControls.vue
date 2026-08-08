@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 报账打印的偏移/页边距调节条。报账弹窗和已报销档案报表共用一份，永不分叉。
+// 报账打印的偏移/页边距调节条。报账弹窗和已报发票报表共用一份，永不分叉。
 // 数值改动即存（reimbursementPrintSettings 是模块级单例），两处联动。
 import {
   reimbursementPrintSettings,

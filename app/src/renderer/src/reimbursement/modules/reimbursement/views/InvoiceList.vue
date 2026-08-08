@@ -1025,7 +1025,7 @@ const reimbursePackage = ref<any | null>(null)
 const reimburseDraftRows = ref<ReimburseDraftRow[]>([])
 const reimburseDate = ref('')
 const reimburseActiveTab = ref<'detail' | 'voucher' | 'import'>('detail')
-// 打印机与打印逻辑与"已报销档案"的批次报表弹窗共享（reimbursementPrint.ts），模板沿用原名。
+// 打印机与打印逻辑与"已报发票"的批次报表弹窗共享（reimbursementPrint.ts），模板沿用原名。
 const printers = reimbursementPrinters
 const printerLabel = reimbursementPrinterLabel
 

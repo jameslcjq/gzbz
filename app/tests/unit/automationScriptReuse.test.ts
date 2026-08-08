@@ -1,24 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { buildAutoVoucherEntryScript as buildSharedAutoVoucherEntryScript } from '../../src/renderer/src/integration/autoVoucherEntryScript'
 import { buildAutoVoucherGenerateScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/autoVoucherGenerateScript'
-import { buildAutoVoucherEntryScript as buildReimbursementAutoVoucherEntryScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/autoVoucherEntryScript'
 import { buildVoucherMergeScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/voucherMergeScript'
 
+// 原先这里还有一条断言：报账侧的 autoVoucherEntryScript 与公共入口产出必须逐字相同，
+// 防的是"复制一份改着改着就分叉"。那个文件是 2 行的 re-export 转发壳，随独立报账版
+// 外壳一起删掉了——没有第二份实现，也就没有分叉的余地，断言随之失去对象。
+// 现在全系统只有 src/renderer/src/integration/autoVoucherEntryScript.ts 一处实现。
+
 describe('automation script reuse', () => {
-  it('报账自动录入脚本复用公共入口，避免复制分叉', () => {
-    const options = {
-      autoStart: true,
-      autoStartTargetOnly: true,
-      showPageButton: false,
-      requireRows: true,
-      maxWaitTime: 12000
-    }
-
-    expect(buildReimbursementAutoVoucherEntryScript(options)).toBe(
-      buildSharedAutoVoucherEntryScript(options)
-    )
-  })
-
   it('自动生成凭证先排除支付退款及匹配的直接支付原单，再生成分组', () => {
     const script = buildAutoVoucherGenerateScript()
     const filterIndex = script.indexOf('filterRefundPaymentRows(gridInfo.rows)')
