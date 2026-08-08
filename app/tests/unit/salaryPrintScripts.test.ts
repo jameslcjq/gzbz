@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_SALARY_PAPER_NAME,
   buildPrintSalaryScript,
   buildSalaryPageSummaryScript,
   type SalaryScriptInput
@@ -12,8 +13,9 @@ import {
  *     两边版式差一点，报出去的页数就是错的。以前这两段是各抄一份的，2.5.14 加 130mm、
  *     2.5.17 改下边距反算，两次都要改两处——改漏一处不报错，只是页数悄悄错掉。
  *
- * 二、**工资表不套用「发票」纸型**。那个默认值是从独立报账版的凭证套打抄来的，
- *     导致任何定义过「发票」自定义纸型的打印机都把工资表打到发票纸上。
+ * 二、**纸型规则：打印机有「发票」自定义纸型就用它，没有就退回 A4**。这是业务要的
+ *     （本单位常见 210x130mm 的窄纸），不是遗留缺陷——曾按"遗留缺陷"改成固定 A4，
+ *     业务确认后回退。"退回 A4"靠 $PaperId/$PaperHeightMm 的初值实现，别把初值挪走。
  */
 
 const baseInput: SalaryScriptInput = {
@@ -39,32 +41,30 @@ describe('工资表打印脚本', () => {
     expect(pageSetupBlock(countScript)).toBe(pageSetupBlock(printScript))
   })
 
-  it('★不传纸张名时不查自定义纸型，用 A4', () => {
+  it('★默认按「发票」自定义纸型找，且两个脚本用同一个默认值', () => {
     for (const script of [printScript, countScript]) {
-      expect(script).toContain("$PaperName = ''")
-      expect(script).toContain('$PaperId = 9')
+      expect(script).toContain(`$PaperName = '${DEFAULT_SALARY_PAPER_NAME}'`)
+      expect(script).toContain('$p.PaperName -match $PaperName')
+      // RawKind >= 256 才是用户自定义纸型，系统内置纸型不参与匹配
+      expect(script).toContain('$p.RawKind -ge 256')
+    }
+  })
+
+  it('★打印机没有该自定义纸型时退回 A4——靠的是这两个初值，不能挪走', () => {
+    for (const script of [printScript, countScript]) {
+      const paperId = script.indexOf('$PaperId = 9')
+      const lookup = script.indexOf('$p.PaperName -match $PaperName')
+      expect(paperId, '应有 A4 初值').toBeGreaterThan(-1)
       expect(script).toContain('$PaperHeightMm = 297.0')
+      // 初值必须在查找之前，否则查不到时就没有兜底值了
+      expect(paperId).toBeLessThan(lookup)
     }
   })
 
-  // 脚本里保留了一句「别再把凭证套打的发票纸默认到工资表上」的注释——那是给下一个人的
-  // 警告，应当留着。所以这里剥掉注释行再断言，卡的是**可执行代码**里不许出现发票纸。
-  it('★可执行代码里不许再出现「发票」纸型', () => {
-    const stripComments = (script: string): string =>
-      script
-        .split('\n')
-        .filter((line) => !line.trimStart().startsWith('#'))
-        .join('\n')
-    for (const script of [printScript, countScript]) {
-      expect(stripComments(script)).not.toContain('发票')
-      expect(stripComments(script)).not.toContain('InvoicePaperName')
-    }
-  })
-
-  it('显式传纸张名时才按名字查打印机的自定义纸型', () => {
+  it('可以显式指定别的纸型名', () => {
     const script = buildSalaryPageSummaryScript({ ...baseInput, paperName: '工资专用纸' })
     expect(script).toContain("$PaperName = '工资专用纸'")
-    expect(script).toContain('$p.PaperName -match $PaperName')
+    expect(script).not.toContain(`$PaperName = '${DEFAULT_SALARY_PAPER_NAME}'`)
   })
 
   it('两个脚本都保留 130mm 内容高度与逐页重复表头', () => {

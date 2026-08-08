@@ -6,8 +6,8 @@
  * 写进报销凭证的。2.5.14 加 130mm、2.5.17 改下边距反算，两次都得改两处；改漏一处
  * 不会报错，只会让页数悄悄错掉。
  *
- * 所以这里把那两块合成**唯一一份** `buildSalaryPageSetupScript()`，两个脚本共用。
- * 以后再动分页口径，只有一个地方可改。
+ * 所以这里把那两块合成**唯一一份** `buildSalaryPaperResolveScript()` + `buildSalaryPageSetupScript()`，
+ * 两个脚本共用。以后再动分页口径，只有一个地方可改。
  *
  * 注意：凡改动影响 Excel 分页的东西（页边距、缩放、重复标题行、纸张选择），
  * 必须同步递增 salaryPrintPageCache.ts 的 PAGE_SUMMARY_RULE_VERSION，
@@ -16,19 +16,25 @@
 
 import { buildExcelPrinterHelpersScript, psString } from './salaryPrintPowerShell'
 
+/**
+ * 工资表默认纸型名。报表打印机上有名字含它的自定义纸型就用（本单位常见 210x130mm），
+ * 没有就退回 A4。名字叫「发票」是历史沿用的纸型名，与报账发票业务无关。
+ */
+export const DEFAULT_SALARY_PAPER_NAME = '发票'
+
 export type SalaryScriptInput = {
   salaryWorkbookPath: string
   printerName: string
   /**
-   * 指定纸张名（在打印机的自定义纸型里按名字匹配）。**留空表示用 A4**。
+   * 工资表用的纸张名，默认「发票」——**这是业务要的，不是遗留 bug**。
    *
-   * 历史坑：这个参数原名 `invoicePaperName`，默认值写死 '发票'——那是从独立报账版
-   * 的凭证套打抄过来的，工资表根本不该用。结果任何定义过「发票」自定义纸型的打印机，
-   * 工资表都被塞到发票纸上打。2.5.17 只修了由此引出的页数暴涨（在 210x130mm 的纸上
-   * 56 行统计成 65 页），没有动纸张本身，所以症状一直在。
+   * 规则：报表打印机上如果定义了名字含「发票」的自定义纸型（本单位常见 210x130mm），
+   * 工资表就打在这种纸上；没定义就退回 A4。所以脚本里 `$PaperId` 先置 9（A4），
+   * 查到了才覆盖 —— "查不到就 A4"是靠这个初值实现的，别把初值挪走。
    *
-   * 现在默认空 = 不查自定义纸型 = A4，与 2.5.14 设计「每页内容压在 A4 上段 130mm」
-   * 的口径一致。要用特殊纸张必须显式传名字。
+   * 曾经因为这个默认值踩过一次坑，但根因不在纸张：下边距原本按 A4 的 297mm 反推
+   * 写死 165mm，换到 130mm 的发票纸上算出负值，Excel 钳制后每页装不下一行，
+   * 56 行的工资表被统计成 65 页。2.5.17 改成按实际纸高反算后已经解决。
    */
   paperName?: string
   salarySheetNames: string[]
@@ -42,13 +48,12 @@ export type SalaryScriptInput = {
  */
 function buildSalaryPaperResolveScript(): string {
   return `
+# A4 是兜底：报表打印机上没有名字含 $PaperName 的自定义纸型时，就用这两个初值。
 $PaperId = 9
 $PaperHeightMm = 297.0
-# 只有显式传了纸张名才去打印机的自定义纸型里找；不传就是 A4。
-# 别再把凭证套打的「发票」纸默认到工资表上——那是两套版式。
 try {
-  if ($PaperName -and $PaperName.Length -gt 0 -and $PrinterName -and $PrinterName.Length -gt 0) {
-    Add-Type -AssemblyName System.Drawing
+  Add-Type -AssemblyName System.Drawing
+  if ($PrinterName -and $PrinterName.Length -gt 0) {
     $prSet = New-Object System.Drawing.Printing.PrinterSettings
     $prSet.PrinterName = $PrinterName
     foreach ($p in $prSet.PaperSizes) {
@@ -103,7 +108,7 @@ function buildSalaryScriptHeader(input: SalaryScriptInput, extraVars = ''): stri
 $ErrorActionPreference = 'Stop'
 $Path = ${psString(input.salaryWorkbookPath)}
 $PrinterName = ${psString(input.printerName)}
-$PaperName = ${psString(input.paperName ?? '')}
+$PaperName = ${psString(input.paperName ?? DEFAULT_SALARY_PAPER_NAME)}
 $SheetNames = @(${input.salarySheetNames.map(psString).join(', ')})
 ${extraVars}${buildExcelPrinterHelpersScript()}
 ${buildSalaryPaperResolveScript()}`

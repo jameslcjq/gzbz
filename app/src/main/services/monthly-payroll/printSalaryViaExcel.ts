@@ -22,10 +22,8 @@ export type PrintSalaryViaExcelRequest = {
   taxWorkbookPath?: string
   printerName?: string
   /**
-   * 纸张名，留空 = A4。
-   *
-   * 曾经叫 `invoicePaperName` 且默认 '发票'，把凭证套打的纸型带到了工资表上；
-   * 详见 salaryPrintScripts.ts 里 `paperName` 的说明。调用方目前一律不传。
+   * 工资表纸型名，不传则用 `DEFAULT_SALARY_PAPER_NAME`（「发票」，本单位常见 210x130mm）。
+   * 报表打印机上没有这种自定义纸型时自动退回 A4。调用方目前一律不传。
    */
   paperName?: string
 }
