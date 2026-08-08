@@ -904,7 +904,9 @@ async function runLocalMasterWorkflow(
   label: string,
   payload?: WorkflowRunPayload
 ): Promise<void> {
-  if (!localMasterCutover.value) {
+  // 反月结是回退动作，不能要求切换月还在：清空切换月正是回退改造的手段，
+  // 此时三张表可能已经被推进过，得留一条把月份还原回去的路。
+  if (!localMasterCutover.value && workflowKey !== 'local-master.reverse-month-close') {
     ElMessage.warning('请先在设置中填写“本地主本切换月”')
     return
   }
@@ -1841,7 +1843,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         <el-button
           type="danger"
           plain
-          :disabled="!localMasterCutover"
+          title="撤销最近一次月结的月份推进；清空切换月回退改造后仍可使用"
           :loading="localMasterRunningKey === 'local-master.reverse-month-close'"
           @click="runLocalMasterReverse"
         >反月结</el-button>

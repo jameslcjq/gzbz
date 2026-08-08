@@ -30,6 +30,7 @@ import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 import { failRule, okRule } from './ruleResult'
 import {
   advanceMonthAfterSeal,
+  assertLocalMasterEnabledForSeal,
   assertReconcilePassedBeforeSeal,
   readLatestReconcileMeta
 } from './localSalaryCycle'
@@ -120,6 +121,10 @@ export async function saveLocalSalarySnapshot(
       `三张工资表中没有 ${period.year}年${period.month}月 的数据，无法生成月结快照。`
     )
   }
+  // 月结快照本身就是本地主本的动作，切换月没设就不该做：它会把该月档案标成 local，
+  // 而 local 月份**永远拒绝一体化同步覆盖**（historyPeriodWriteRejection）。
+  // 在改造未启用时封一个 local 月份，等于凭空造出一个再也回补不了的黑洞。
+  await assertLocalMasterEnabledForSeal(period)
   // 封存是不可逆的（往回只能走反月结），所以「验收通过」必须是硬前置而不是口头约定：
   // 没比对过、比对没通过、或通过后又改过数据，一律拦在这里。切换月未设置时不生效。
   await assertReconcilePassedBeforeSeal(period)

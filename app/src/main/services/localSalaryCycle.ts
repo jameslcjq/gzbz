@@ -68,15 +68,27 @@ function pickColumn(columnNames: string[], candidates: string[]): string | undef
   return candidates.find((candidate) => columnNames.includes(candidate))
 }
 
+/** 读切换月；未设置直接报错。用于那些"没有切换月就无从谈起"的主动动作。 */
 async function readCutover(): Promise<CutoverPeriod> {
-  const unit = await readUnitSettings()
-  const cutover = parseCutoverPeriod(unit.localMasterCutoverPeriod)
+  const cutover = await tryReadCutover()
   if (!cutover) {
     throw new Error(
       '尚未设置「本地主本切换月」。请先在单位设置中填写切换月（YYYYMM）后再使用月度闭环功能。'
     )
   }
   return cutover
+}
+
+/**
+ * 读切换月，未设置返回 undefined。
+ *
+ * 供**门禁类**函数使用：门禁挂在通用路径上，未设切换月时必须彻底不生效
+ * （"未设置 = 旧行为"这条铁律）。用 readCutover 会变成"未设切换月反而报错"，
+ * 那是把回退保险变成了绊脚石。
+ */
+async function tryReadCutover(): Promise<CutoverPeriod | undefined> {
+  const unit = await readUnitSettings()
+  return parseCutoverPeriod(unit.localMasterCutoverPeriod)
 }
 
 function assertLocalMaster(period: CutoverPeriod, cutover: CutoverPeriod): void {
@@ -441,8 +453,27 @@ export async function readLatestReconcileMeta(
  * 切换月未设置、或该月不属于本地主本期间时**完全不生效**——改造前的历史回补路径
  * 不受影响，这是"未设置切换月 = 旧行为"这条铁律的一部分。
  */
+/**
+ * 月结封存的前置：该月必须已进入本地主本模式。
+ *
+ * 封存会把该月档案标成 `local`，而 local 月份**永远拒绝一体化同步覆盖**
+ * （`historyPeriodWriteRejection`）。改造未启用时封一个 local 月份，就是凭空造出
+ * 一个再也回补不了的黑洞——所以这里不是"门禁不生效"，而是"这个动作压根不该发生"。
+ */
+export async function assertLocalMasterEnabledForSeal(period: CutoverPeriod): Promise<void> {
+  const cutover = await tryReadCutover()
+  if (!cutover) {
+    throw new Error(
+      '尚未设置「本地主本切换月」，不能生成月结快照。' +
+        '月结快照会把该月档案标记为本地来源，此后一体化同步不再覆盖该月；' +
+        '改造未启用时封存会造成该月无法回补。请先在单位设置中填写切换月。'
+    )
+  }
+  assertLocalMaster(period, cutover)
+}
+
 export async function assertReconcilePassedBeforeSeal(period: CutoverPeriod): Promise<void> {
-  const cutover = await readCutover()
+  const cutover = await tryReadCutover()
   if (!cutover || !isLocalMasterPeriod(period, cutover)) return
 
   const localRows = await loadLocalReconcileRows(period)
@@ -463,7 +494,7 @@ export async function assertReconcilePassedBeforeSeal(period: CutoverPeriod): Pr
  * 中途失败重跑月结即可：已封存的跳过封存，已推进的跳过推进。
  */
 export async function advanceMonthAfterSeal(sealed: CutoverPeriod): Promise<AdvanceMonthResult | null> {
-  const cutover = await readCutover()
+  const cutover = await tryReadCutover()
   if (!cutover || !isLocalMasterPeriod(sealed, cutover)) return null
   if (!(await periodHasSalaryRows(sealed))) return null
   return advanceSalaryMonth(sealed)
