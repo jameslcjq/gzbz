@@ -4,10 +4,10 @@ import {
   clearAllHistorySalary,
   listHistorySalaryPeriods,
   listHistorySalaryRecords,
-  queryHistorySalaryRecords,
-  resyncHistorySalaryPeriod,
-  syncMissingHistorySalary
+  queryHistorySalaryRecords
 } from '../../services/historySalary'
+import { resyncHistorySalaryPeriod, syncMissingHistorySalary } from '../../integration/historySalaryPortal'
+import { importHistorySalaryFiles } from '../../services/historySalaryFileImport'
 import type { HistorySalaryPeriod, HistorySalaryRecordQuery } from '../../../shared/historySalary'
 
 // “更新预算”走指定历史月份核对工作流（budget.update，经 app:run-workflow 执行）。
@@ -18,6 +18,7 @@ export function registerHistoryBudgetCompareIpc(ipcMain: Pick<IpcMain, 'handle'>
   ipcMain.handle('history-salary:list-records', (_event, period: HistorySalaryPeriod) => listHistorySalaryRecords(period))
   ipcMain.handle('history-salary:query-records', (_event, query: HistorySalaryRecordQuery) => queryHistorySalaryRecords(query))
   ipcMain.handle('history-salary:sync-missing', () => syncMissingHistorySalary())
+  ipcMain.handle('history-salary:import-files', () => importHistorySalaryFiles())
   ipcMain.handle('history-salary:resync-period', (_event, period: HistorySalaryPeriod) => resyncHistorySalaryPeriod(period))
   ipcMain.handle('history-salary:clear-all', () => clearAllHistorySalary())
 }

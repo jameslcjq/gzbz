@@ -48,9 +48,10 @@ function registerWithReimbursementPrefix(register: () => void): void {
 }
 
 export function initializeReimbursementModule(): void {
-  if (!moduleFeatures.reimbursement) return
+  // 所有构建版本必须保持完全相同的数据结构；构建口味只能隐藏入口，不能跳过建表。
   runMigrations()
   runSeed()
+  if (!moduleFeatures.reimbursement) return
 
   registerWithReimbursementPrefix(() => {
     ipcMain.handle('db:runMigrations', async () => {

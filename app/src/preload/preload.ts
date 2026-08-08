@@ -240,6 +240,8 @@ const salaryApi = {
     ipcRenderer.invoke('history-salary:query-records', query),
   syncMissingHistorySalary: (): Promise<HistorySalarySyncResult> =>
     ipcRenderer.invoke('history-salary:sync-missing'),
+  importHistorySalaryFiles: (): Promise<HistorySalarySyncResult> =>
+    ipcRenderer.invoke('history-salary:import-files'),
   resyncHistorySalaryPeriod: (period: HistorySalaryPeriod): Promise<HistorySalarySyncResult> =>
     ipcRenderer.invoke('history-salary:resync-period', period),
   clearAllHistorySalary: (): Promise<HistorySalaryClearResult> =>

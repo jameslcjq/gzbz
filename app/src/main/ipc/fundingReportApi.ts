@@ -1,6 +1,6 @@
 // 经费年报模块 IPC 注册。频道前缀 funding-report:（与项目 stat-report: / pivot: 风格一致）。
-import { ipcMain } from 'electron'
 import type { FundingEduInput, FundingSourceType } from '../../shared/fundingReport'
+import { createLicensedIpcMain } from './appApi'
 import {
   pickFundingSources,
   generateFundingReport,
@@ -20,6 +20,7 @@ import {
 } from '../services/funding-annual-report/fundingPortalImport'
 
 export function registerFundingReportIpc(): void {
+  const ipcMain = createLicensedIpcMain()
   ipcMain.handle('funding-report:pick-sources', () => pickFundingSources())
   ipcMain.handle(
     'funding-report:generate',

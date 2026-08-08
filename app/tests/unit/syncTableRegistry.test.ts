@@ -41,10 +41,29 @@ const NON_WORKSHEET_TABLES = [
   'reimbursement_migrations'
 ]
 
+// 升级上来的旧库里真实存在、但本版本已不再创建的表（两台实例机的库都有这 10 张）。
+// 启动校验是严格模式：这些表一旦从登记表里掉出去，所有老库都开不了机。
+const LEGACY_TABLES_IN_LIVE_DATABASES = [
+  'invoice_captures', 'invoice_attachments', 'sync_events',
+  'mobile_accounts', 'mobile_account_units', 'desktop_clients',
+  'users', 'units', 'unit_members', 'account_subjects'
+]
+
 describe('同步表分类登记', () => {
   it('全部已知表都已登记分类，无遗漏', () => {
     const live = [...WORKSHEET_TABLES, ...NON_WORKSHEET_TABLES]
     expect(findUnclassifiedTables(live, WORKSHEET_TABLES)).toEqual([])
+  })
+
+  // ★启动校验已改为严格模式（未登记表直接阻断启动）。老库里这 10 张历史遗留表
+  // 代码已不再创建，看着"没用"，但删掉登记等于让所有升级用户开不了机。
+  it('老库里的历史遗留表必须保持已登记，且归为本机不同步', () => {
+    expect(findUnclassifiedTables(LEGACY_TABLES_IN_LIVE_DATABASES, WORKSHEET_TABLES)).toEqual([])
+    for (const table of LEGACY_TABLES_IN_LIVE_DATABASES) {
+      const rule = classifySyncTable(table, WORKSHEET_TABLES)
+      expect(rule?.syncClass, `${table} 不应参与同步`).toBe('local')
+      expect(rule?.deprecated, `${table} 应标记为历史遗留`).toBe(true)
+    }
   })
 
   it('未登记的新表会被检出', () => {

@@ -154,7 +154,25 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   { table: 'ocr_quota_log', syncClass: 'local', note: 'OCR 配额记录，按节点计量。' },
   { table: 'pending_files', syncClass: 'local', note: '待处理文件暂存台账，本机。' },
   { table: 'reimbursement_push_inbox', syncClass: 'local', deprecated: true, note: '旧报账推送收件箱，随下线（第 2.1 节）。' },
-  { table: 'reimbursement_migrations', syncClass: 'local', note: '报账迁移追踪表，基础设施。' }
+  { table: 'reimbursement_migrations', syncClass: 'local', note: '报账迁移追踪表，基础设施。' },
+
+  // ── 历史遗留表（本版本已不再创建，只存在于升级上来的旧库）──────────────
+  //
+  // 独立报账版时期的本机手机同步服务端 + 旧同步方案 + 旧科目表命名，代码里已无任何
+  // CREATE / INSERT 路径。全部登记为 local：不同步、不清理（一键清空里仍会清），
+  // 留着只是让启动校验能通过。全新安装的库里没有这些表，登记多余也无害。
+  //
+  // 不要因为"看着没用"就从这里删掉——删掉等于让所有老库在严格校验下开不了机。
+  { table: 'invoice_captures', syncClass: 'local', deprecated: true, note: '历史遗留：旧手机扫码服务记录，已由 mobile_invoice_captures 取代。' },
+  { table: 'invoice_attachments', syncClass: 'local', deprecated: true, note: '历史遗留：旧手机扫码附件表，附件已并入 mobile_invoice_captures.attachments_json。' },
+  { table: 'sync_events', syncClass: 'local', deprecated: true, note: '历史遗留：旧手机同步事件表，与现统一同步无关。' },
+  { table: 'mobile_accounts', syncClass: 'local', deprecated: true, note: '历史遗留：旧本机手机服务端账号表。' },
+  { table: 'mobile_account_units', syncClass: 'local', deprecated: true, note: '历史遗留：旧本机手机服务端账号—单位关联表。' },
+  { table: 'desktop_clients', syncClass: 'local', deprecated: true, note: '历史遗留：旧本机手机服务端的桌面客户端登记表，机器绑定。' },
+  { table: 'users', syncClass: 'local', deprecated: true, note: '历史遗留：旧本机手机服务端用户表，与现登录账户无关。' },
+  { table: 'units', syncClass: 'local', deprecated: true, note: '历史遗留：旧本机手机服务端单位表。' },
+  { table: 'unit_members', syncClass: 'local', deprecated: true, note: '历史遗留：旧本机手机服务端单位成员表。' },
+  { table: 'account_subjects', syncClass: 'local', deprecated: true, note: '历史遗留：旧科目表复数命名，现用 account_subject。' }
 ]
 
 const STATIC_RULE_BY_TABLE = new Map(STATIC_TABLE_RULES.map((rule) => [rule.table, rule]))

@@ -17,6 +17,7 @@ const defaultVisibleFields = ['岗位工资', '薪级工资', '岗位津贴', '�
 
 const loading = ref(false)
 const syncing = ref(false)
+const importingFiles = ref(false)
 const resyncing = ref(false)
 const clearing = ref(false)
 const periods = ref<HistorySalaryPeriodSummary[]>([])
@@ -224,6 +225,22 @@ async function syncMissing(): Promise<void> {
   }
 }
 
+async function importHistorySalaryFromFiles(): Promise<void> {
+  importingFiles.value = true
+  try {
+    const result = await window.salaryApi.importHistorySalaryFiles()
+    await loadPeriods()
+    if (result.syncedPeriods[0]) selectedPeriodKey.value = periodKey(result.syncedPeriods[0])
+    await loadRecords()
+    ElMessage.success(`已从文件导入 ${result.syncedPeriods.length} 个月、${result.syncedRows} 条历史工资`)
+    if (result.warnings.length) ElMessage.warning(result.warnings[0])
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '导入历史工资文件失败')
+  } finally {
+    importingFiles.value = false
+  }
+}
+
 async function resyncCurrentPeriod(): Promise<void> {
   const period = selectedPeriod.value
   if (!period) {
@@ -302,7 +319,7 @@ onMounted(load)
     <header>
       <div>
         <h1>历史工资信息表</h1>
-        <p>完整保存一体化接口原始明细；默认查看当前月份，清空年月可查看全部月份。</p>
+        <p>可从一体化在线同步，也可手工导出工资文件后导入；默认查看当前月份，清空年月可查看全部月份。</p>
       </div>
       <div class="header-actions">
         <el-button type="danger" plain :loading="clearing" @click="clearAllHistorySalary">
@@ -310,6 +327,9 @@ onMounted(load)
         </el-button>
         <el-button :icon="Refresh" :loading="resyncing" :disabled="!selectedPeriod" @click="resyncCurrentPeriod">
           重新同步当前月份
+        </el-button>
+        <el-button :loading="importingFiles" @click="importHistorySalaryFromFiles">
+          从文件导入历史工资
         </el-button>
         <el-button type="primary" :icon="Refresh" :loading="syncing" @click="syncMissing">
           同步缺少月份

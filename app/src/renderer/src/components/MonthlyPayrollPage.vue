@@ -67,9 +67,11 @@ import type {
   MonthlyPayrollWriteBackPreview,
   PrintRequest,
   PrinterSummary,
+  UnitSettings,
   WorkflowRunPayload,
   WorkflowRunResult
 } from '@shared/types'
+import { isLocalMasterPeriod, parseCutoverPeriod } from '@shared/localMasterCutover'
 
 const props = defineProps<{
   importWatcher?: ImportWatcherStatus | null
@@ -119,6 +121,8 @@ const payrollSettingsSaving = ref(false)
 const printing = ref(false)
 const voucherPrintTotalPages = ref<number | null>(null)
 const voucherPrintTotalPagesLoading = ref(false)
+const unitSettings = ref<UnitSettings | null>(null)
+const localMasterRunningKey = ref('')
 
 onMounted(() => {
   void window.salaryApi.getUnifiedSyncStatus()
@@ -131,14 +135,24 @@ onMounted(() => {
   void refreshHistory({ autoOpenCurrentMonth: true })
   void loadPrintOptions()
   void loadMonthlyPayrollSettings()
+  void loadUnitSettings()
 })
 
 watch(
   () => props.refreshKey,
   () => {
     void refreshHistory()
+    void loadUnitSettings()
   }
 )
+
+async function loadUnitSettings(): Promise<void> {
+  try {
+    unitSettings.value = await window.salaryApi.getUnitSettings()
+  } catch {
+    unitSettings.value = null
+  }
+}
 
 // 推送在"一体化"页执行并把状态写入数据库；推送结束（pushInProgress 由真转假）后
 // 自动刷新历史，确保报表里的"凭证/保险/工资 推送状态"及时反映出来。
@@ -529,6 +543,16 @@ const selectedMonth = ref<string>(currentPeriodKey.value)
 const selectedPeriod = computed(() => parsePeriodKey(selectedMonth.value || currentPeriodKey.value))
 const selectedMonthLabel = computed(() => periodKey(selectedPeriod.value.year, selectedPeriod.value.month))
 const selectedMonthDisplay = computed(() => `${selectedPeriod.value.year}年${selectedPeriod.value.month}月`)
+const localMasterCutover = computed(() =>
+  parseCutoverPeriod(unitSettings.value?.localMasterCutoverPeriod)
+)
+const isSelectedLocalMasterPeriod = computed(() =>
+  isLocalMasterPeriod(selectedPeriod.value, localMasterCutover.value)
+)
+const localMasterCutoverDisplay = computed(() => {
+  const cutover = localMasterCutover.value
+  return cutover ? `${cutover.year}年${cutover.month}月` : '尚未设置'
+})
 watch(selectedMonth, () => {
   void refreshSourceVersions()
 })
@@ -864,6 +888,84 @@ async function confirmMonthlyPayrollIdentityFallback(
   } catch {
     return false
   }
+}
+
+type LocalMasterWorkflowKey =
+  | 'history-salary.local-snapshot'
+  | 'local-master.reconcile'
+  | 'local-master.append-new-people'
+  | 'local-master.reverse-month-close'
+  | 'local-master.export-integrated'
+  | 'local-master.hr-writeback'
+
+async function runLocalMasterWorkflow(
+  workflowKey: LocalMasterWorkflowKey,
+  label: string,
+  payload?: WorkflowRunPayload
+): Promise<void> {
+  if (!localMasterCutover.value) {
+    ElMessage.warning('请先在设置中填写“本地主本切换月”')
+    return
+  }
+  if (workflowKey !== 'local-master.reverse-month-close' && !isSelectedLocalMasterPeriod.value) {
+    ElMessage.warning(`${selectedMonthDisplay.value}早于本地主本切换月，不能执行${label}`)
+    return
+  }
+
+  localMasterRunningKey.value = workflowKey
+  try {
+    const next = await window.salaryApi.runWorkflow(workflowKey, payload)
+    emit('workflowNotice', next)
+    if (!next.ok) {
+      ElMessage.error(next.warnings[0] ?? `${label}失败`)
+    } else if (next.warnings.length > 0) {
+      ElMessage.warning(next.warnings[0])
+    } else {
+      ElMessage.success(next.messages[0] ?? `${label}完成`)
+    }
+    await refreshHistory()
+    emit('refresh')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : `${label}失败`)
+  } finally {
+    localMasterRunningKey.value = ''
+  }
+}
+
+async function runLocalMasterSnapshot(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `将封存${selectedMonthDisplay.value}工资，并在封存成功后把三张工资表推进到下月。验收比对不是强制门槛，请确认当前工资已经可以月结。`,
+      '月结快照',
+      {
+        confirmButtonText: '确认月结',
+        cancelButtonText: '暂不月结',
+        type: 'warning'
+      }
+    )
+  } catch {
+    return
+  }
+  await runLocalMasterWorkflow('history-salary.local-snapshot', '月结快照', {
+    localSnapshot: selectedPeriod.value
+  })
+}
+
+async function runLocalMasterReverse(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '将撤销最近一次尚未撤销的本地主本月结。若推进后的工资已经修改，系统会拒绝撤销。',
+      '反月结',
+      {
+        confirmButtonText: '确认反月结',
+        cancelButtonText: '取消',
+        type: 'warning'
+      }
+    )
+  } catch {
+    return
+  }
+  await runLocalMasterWorkflow('local-master.reverse-month-close', '反月结')
 }
 
 async function runPreprocess(): Promise<void> {
@@ -1682,6 +1784,62 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
       </div>
     </section>
 
+    <section class="local-master-panel">
+      <div class="local-master-copy">
+        <div class="local-master-title">
+          <strong>本地主本月度闭环</strong>
+          <el-tag
+            :type="isSelectedLocalMasterPeriod ? 'success' : 'info'"
+            effect="plain"
+            size="small"
+          >
+            切换月：{{ localMasterCutoverDisplay }}
+          </el-tag>
+        </div>
+        <p v-if="isSelectedLocalMasterPeriod">
+          当前处理 {{ selectedMonthDisplay }}：本地工资为主，先生成回传文件，导入一体化后做验收比对，再按需要月结。
+        </p>
+        <p v-else>
+          当前月份尚未进入本地主本模式；如需启用，请先在设置中填写“本地主本切换月”。
+        </p>
+      </div>
+      <div class="local-master-actions">
+        <el-button
+          :disabled="!isSelectedLocalMasterPeriod"
+          :loading="localMasterRunningKey === 'local-master.export-integrated'"
+          @click="runLocalMasterWorkflow('local-master.export-integrated', '生成一体化回传文件', { localSnapshot: selectedPeriod })"
+        >生成一体化回传文件</el-button>
+        <el-button
+          :disabled="!isSelectedLocalMasterPeriod"
+          :loading="localMasterRunningKey === 'local-master.reconcile'"
+          @click="runLocalMasterWorkflow('local-master.reconcile', '月结验收比对', { localReconcile: { ...selectedPeriod } })"
+        >月结验收比对</el-button>
+        <el-button
+          :disabled="!isSelectedLocalMasterPeriod"
+          :loading="localMasterRunningKey === 'local-master.append-new-people'"
+          @click="runLocalMasterWorkflow('local-master.append-new-people', '补入新增人员')"
+        >从一体化补入新增人员</el-button>
+        <el-button
+          :disabled="!isSelectedLocalMasterPeriod"
+          :loading="localMasterRunningKey === 'local-master.hr-writeback'"
+          @click="runLocalMasterWorkflow('local-master.hr-writeback', '更新人事信息', { localSnapshot: selectedPeriod })"
+        >按当月工资更新人事信息</el-button>
+        <el-button
+          type="primary"
+          :disabled="!isSelectedLocalMasterPeriod"
+          :loading="localMasterRunningKey === 'history-salary.local-snapshot'"
+          @click="runLocalMasterSnapshot"
+        >月结快照</el-button>
+        <el-button
+          type="danger"
+          plain
+          :disabled="!localMasterCutover"
+          :loading="localMasterRunningKey === 'local-master.reverse-month-close'"
+          @click="runLocalMasterReverse"
+        >反月结</el-button>
+      </div>
+    </section>
+
     <div class="monthly-grid">
       <div v-for="slot in fileRows" :key="slot.label" class="file-row" :class="{ missing: !slot.path }">
         <div class="file-icon">
@@ -2397,6 +2555,41 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   justify-content: flex-end;
 }
 
+.local-master-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.local-master-copy {
+  min-width: 260px;
+}
+
+.local-master-title,
+.local-master-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.local-master-copy p {
+  margin: 6px 0 0;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.local-master-actions {
+  justify-content: flex-end;
+}
+
 .month-overview {
   display: grid;
   grid-template-columns: minmax(300px, 0.8fr) minmax(360px, 1fr) minmax(360px, 1fr);
@@ -2511,6 +2704,15 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 
   .tax-rule-settings {
     align-items: flex-start;
+  }
+
+  .local-master-panel {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .local-master-actions {
+    justify-content: flex-start;
   }
 }
 

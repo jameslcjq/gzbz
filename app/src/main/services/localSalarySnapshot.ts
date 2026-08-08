@@ -28,7 +28,7 @@ import type {
 import type { HistorySalarySnapshotRecord } from './historySalarySnapshot'
 import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 import { failRule, okRule } from './ruleResult'
-import { advanceMonthAfterSeal } from './localSalaryCycle'
+import { advanceMonthAfterSeal, assertReconcilePassedBeforeSeal } from './localSalaryCycle'
 
 type Row = Record<string, unknown>
 
@@ -74,6 +74,29 @@ export type LocalSalarySnapshotResult = {
   warnings: string[]
 }
 
+type StoredLocalSnapshotState = {
+  snapshot_source: string
+  sealed: number
+  row_count: number
+}
+
+async function readStoredLocalSnapshotState(
+  unitKey: string,
+  period: HistorySalaryPeriod
+): Promise<StoredLocalSnapshotState | undefined> {
+  const database = await getDatabase()
+  const rows = await all<StoredLocalSnapshotState>(
+    database,
+    `SELECT snapshot_source, sealed, row_count
+       FROM history_salary_periods
+      WHERE unit_key = ? AND year = ? AND month = ?
+      ORDER BY id DESC
+      LIMIT 1`,
+    [unitKey, period.year, period.month]
+  )
+  return rows[0]
+}
+
 /** 预览：只统计各表在该月的行数，不写库。 */
 export async function previewLocalSalarySnapshot(
   period: HistorySalaryPeriod
@@ -92,9 +115,12 @@ export async function saveLocalSalarySnapshot(
       `三张工资表中没有 ${period.year}年${period.month}月 的数据，无法生成月结快照。`
     )
   }
+  // 封存是不可逆的（往回只能走反月结），所以「验收通过」必须是硬前置而不是口头约定：
+  // 没比对过、比对没通过、或通过后又改过数据，一律拦在这里。切换月未设置时不生效。
+  await assertReconcilePassedBeforeSeal(period)
   const unit = await readUnitSettings()
   const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
-  await savePeriod(unitKey, period, records, fieldConfigs, 'local')
+  await savePeriod(unitKey, period, records, fieldConfigs, 'local', true)
   return { period, rowCount: records.length, perWorksheet, warnings }
 }
 
@@ -107,18 +133,46 @@ export async function runLocalSalarySnapshotWorkflow(
     if (!input?.year || !input?.month) {
       throw new Error('请先选择要生成月结快照的月份')
     }
-    const result = await saveLocalSalarySnapshot({ year: input.year, month: input.month })
+    const period = { year: input.year, month: input.month }
+    const unit = await readUnitSettings()
+    const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
+    const stored = await readStoredLocalSnapshotState(unitKey, period)
+    const alreadySealed = stored?.snapshot_source === 'local' && Number(stored.sealed) === 1
+    const result = alreadySealed
+      ? {
+          period,
+          rowCount: Number(stored.row_count) || 0,
+          perWorksheet: [],
+          warnings: []
+        }
+      : await saveLocalSalarySnapshot(period)
     const detail = result.perWorksheet
       .filter((item) => item.rowCount > 0)
       .map((item) => `${item.worksheetName} ${item.rowCount} 行`)
       .join('、')
     const lines = [
-      `已把 ${result.period.year}年${result.period.month}月 的三张工资表写入历史工资信息表（来源标记：本地快照）`,
-      detail ? `明细：${detail}` : '明细：无'
+      alreadySealed
+        ? `${result.period.year}年${result.period.month}月 的历史工资已经封存，本次只检查并重试月份推进`
+        : `已把 ${result.period.year}年${result.period.month}月 的三张工资表写入历史工资信息表并封存（来源标记：本地快照）`,
+      ...(alreadySealed ? [] : [detail ? `明细：${detail}` : '明细：无'])
     ]
     // 封存完立刻把三张表推进到下月：三张表只放当月，封存是推进的前置，
     // 两步各自原子、可重跑（已封存跳过封存，已推进跳过推进）。切换月未设置时返回 null，不做任何事。
-    const advanced = await advanceMonthAfterSeal(result.period)
+    let advanced: Awaited<ReturnType<typeof advanceMonthAfterSeal>>
+    try {
+      advanced = await advanceMonthAfterSeal(result.period)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return {
+        ok: true,
+        affectedRows: result.rowCount,
+        messages: lines,
+        warnings: [
+          `${result.period.year}年${result.period.month}月 的历史工资已经封存，但月份推进失败：${message}`,
+          '请处理提示原因后重新执行“月结快照”；系统只会重试月份推进，不会重复保存历史工资。'
+        ]
+      }
+    }
     if (advanced) {
       lines.push(
         `三张工资表已推进到 ${advanced.to.year}年${advanced.to.month}月（${advanced.totalMoved} 行），可以开始下月工作`
@@ -129,6 +183,8 @@ export async function runLocalSalarySnapshotWorkflow(
         `本月人员 ${advanced.totalMoved} 人，与上月相同；` +
           '如有新增人员，请先在一体化建档后用「从一体化补入新增人员」补进来；如有减少请直接删除对应行。'
       )
+    } else if (alreadySealed) {
+      lines.push('三张工资表已经不在该月份，无需再次推进。')
     }
     return okRule('月结快照', result.rowCount, lines, result.warnings)
   } catch (error) {

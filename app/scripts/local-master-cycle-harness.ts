@@ -20,6 +20,11 @@ import {
   parseCutoverPeriod
 } from '../src/shared/localMasterCutover'
 import { reconcileSalaryRows, type ReconcileRow } from '../src/shared/salaryReconcile'
+import {
+  computeLocalReconcileFingerprint,
+  evaluateSealReconcileGate,
+  type ReconcileBatchMeta
+} from '../src/shared/localReconcileState'
 
 const require = createRequire(import.meta.url)
 const BetterSqlite = require('better-sqlite3') as new (path: string) => BetterSqliteDatabase
@@ -113,10 +118,14 @@ function savePeriod(
   if (rejection) throw new Error(rejection)
 
   db.prepare(
-    `INSERT INTO history_salary_periods (unit_key, year, month, row_count, raw_complete, snapshot_source)
-     VALUES (?,?,?,?,1,?)
-     ON CONFLICT(unit_key, year, month) DO UPDATE SET row_count=excluded.row_count, snapshot_source=excluded.snapshot_source, raw_complete=1`
-  ).run('u', year, month, records.length, source)
+    `INSERT INTO history_salary_periods (unit_key, year, month, row_count, raw_complete, snapshot_source, sealed)
+     VALUES (?,?,?,?,1,?,?)
+     ON CONFLICT(unit_key, year, month) DO UPDATE SET
+       row_count=excluded.row_count,
+       snapshot_source=excluded.snapshot_source,
+       raw_complete=1,
+       sealed=excluded.sealed`
+  ).run('u', year, month, records.length, source, source === 'local' ? 1 : 0)
   const pid = (db.prepare(`SELECT id FROM history_salary_periods WHERE year=? AND month=?`).get(year, month) as { id: number }).id
   db.prepare(`DELETE FROM history_salary_records WHERE period_id=?`).run(pid)
   const ins = db.prepare(`INSERT INTO history_salary_records (period_id, salary_category, name, id_card, values_json, raw_json) VALUES (?,?,?,?,?,?)`)
@@ -228,6 +237,43 @@ async function runLocalMasterCycleHarness(): Promise<void> {
   assert.equal(integratedImportRole(july, cutover), 'reconcile', '切换后导出降级为比对')
   assert.equal(integratedImportRole({ year: 2026, month: 6 }, cutover), 'import', '切换月之前仍直落')
 
+  // ---------- 封存前的验收门禁 ----------
+  // 「一体化与本地一致后才能封存」必须是硬门禁：没比对过 / 没通过 / 通过后又改过，都得拦下。
+  const julyRows = toReconcileRows(db, 2026, 7)
+  const julyFingerprint = computeLocalReconcileFingerprint(julyRows)
+  assert.equal(
+    evaluateSealReconcileGate(undefined, julyFingerprint)?.reason,
+    'never-reconciled',
+    '★没做过验收比对就不能封存'
+  )
+  assert.equal(
+    evaluateSealReconcileGate({ consistent: false, diffCount: 2, fingerprint: julyFingerprint }, julyFingerprint)?.reason,
+    'not-consistent',
+    '★验收比对没通过不能封存'
+  )
+  const passedReconcile: ReconcileBatchMeta = {
+    consistent: true,
+    diffCount: 0,
+    fingerprint: julyFingerprint
+  }
+  assert.equal(evaluateSealReconcileGate(passedReconcile, julyFingerprint), null, '验收通过应放行封存')
+  // 验收通过之后改一笔工资，那次验收即作废
+  db.prepare(`UPDATE "在职工资" SET "实发合计"='9999' WHERE "证件号码"=?`).run('321322198903100085')
+  assert.equal(
+    evaluateSealReconcileGate(passedReconcile, computeLocalReconcileFingerprint(toReconcileRows(db, 2026, 7)))?.reason,
+    'stale',
+    '★验收通过后又改了数据，必须要求重新比对'
+  )
+  db.prepare(`UPDATE "在职工资" SET "实发合计"=? WHERE "证件号码"=?`).run(
+    String(julyRows.find((row) => row.idCard === '321322198903100085')?.values['实发合计'] ?? ''),
+    '321322198903100085'
+  )
+  assert.equal(
+    computeLocalReconcileFingerprint(toReconcileRows(db, 2026, 7)),
+    julyFingerprint,
+    '改回原值后指纹应恢复，验收重新有效'
+  )
+
   // ---------- 月结快照 ----------
   const snapshot = collectSnapshot(db, 2026, 7)
   assert.equal(snapshot.records.length, 3)
@@ -235,6 +281,7 @@ async function runLocalMasterCycleHarness(): Promise<void> {
   const period = db.prepare(`SELECT snapshot_source, sealed, row_count FROM history_salary_periods WHERE year=2026 AND month=7`).get() as
     { snapshot_source: string; sealed: number; row_count: number }
   assert.equal(period.snapshot_source, 'local')
+  assert.equal(period.sealed, 1, '本地月结快照写入时必须同时封存')
   assert.equal(period.row_count, 3)
   // 归类关键字必须保留，预算归类靠它
   const retired = db.prepare(`SELECT salary_category FROM history_salary_records WHERE name='鲍俊峰'`).get() as { salary_category: string }
@@ -243,11 +290,9 @@ async function runLocalMasterCycleHarness(): Promise<void> {
   // ---------- 门禁：核心陷阱 ----------
   assert.throws(
     () => savePeriod(db, 2026, 7, snapshot.records, 'integrated'),
-    /local-owned/,
-    '★本地快照月份必须拒绝一体化覆盖'
+    /sealed|local-owned/,
+    '★本地快照月份必须拒绝一体化覆盖，无论是否已封存'
   )
-  savePeriod(db, 2026, 7, snapshot.records, 'local') // 本地重做允许
-  db.prepare(`UPDATE history_salary_periods SET sealed=1 WHERE year=2026 AND month=7`).run()
   assert.throws(() => savePeriod(db, 2026, 7, snapshot.records, 'local'), /sealed/, '封存后一律只读')
 
   // ---------- 月份推进 ----------
@@ -312,7 +357,7 @@ async function runLocalMasterCycleHarness(): Promise<void> {
   assert.equal(extra.integratedOnly, 1, '一体化多人应被识别')
 
   db.close()
-  console.log('[local-master-cycle] 全部断言通过：造数 → 快照 → 门禁 → 推进 → 补入只增不改 → 反月结门禁 → 比对四态')
+  console.log('[local-master-cycle] 全部断言通过：造数 → 验收门禁 → 快照 → 门禁 → 推进 → 补入只增不改 → 反月结门禁 → 比对四态')
 }
 
 app.whenReady().then(async () => {

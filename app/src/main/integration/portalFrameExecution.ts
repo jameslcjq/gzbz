@@ -1,4 +1,4 @@
-import type { PortalFrameExecutionResult } from '../../../shared/portalAutomationInstall'
+import type { PortalFrameExecutionResult } from '../../shared/portalAutomationInstall'
 
 export interface ExecutablePortalFrame {
   framesInSubtree?: ExecutablePortalFrame[]
@@ -15,8 +15,6 @@ export async function executeInAllPortalFrames(
 ): Promise<PortalFrameExecutionResult> {
   const mainFrame = webContents.mainFrame
   const subtreeFrames = mainFrame.framesInSubtree ?? []
-  // Electron 当前会把 mainFrame 放进 framesInSubtree；这里显式去重补入，
-  // 避免版本差异导致“跨 frame 成功、顶层实际没执行”。
   const frames = Array.from(new Set<ExecutablePortalFrame>([mainFrame, ...subtreeFrames]))
   let count = 0
   let mainFrameOk = false

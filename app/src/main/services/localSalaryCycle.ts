@@ -10,6 +10,7 @@
 import { all, get, getDatabase, run } from '../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readUnitSettings } from './unitSettings'
+import { historyUnitKey } from './historySalary'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { readWorkbookRows } from './excelWorkbookRows'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
@@ -28,6 +29,17 @@ import {
 import { failRule, okRule } from './ruleResult'
 import { chooseExcelFile } from './excelImport'
 import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
+import {
+  parseLocalMonthCloseBatchMeta,
+  selectLatestUnreversedAdvanceBatch,
+  type LocalMonthCloseBatch
+} from '../../shared/localMonthCloseState'
+import {
+  computeLocalReconcileFingerprint,
+  evaluateSealReconcileGate,
+  parseReconcileBatchMeta,
+  type ReconcileBatchMeta
+} from '../../shared/localReconcileState'
 
 type Row = Record<string, unknown>
 
@@ -104,16 +116,15 @@ export async function advanceSalaryMonth(from: CutoverPeriod): Promise<AdvanceMo
   const perWorksheet: Array<{ worksheetName: string; moved: number }> = []
   let totalMoved = 0
 
-  const batchId = await createOperationBatch(database, {
-    kind: 'local-master.advance-month',
-    targetType: 'salary-worksheets',
-    targetName: `${to.year}-${String(to.month).padStart(2, '0')}`,
-    reason: `月份推进：${from.year}年${from.month}月 → ${to.year}年${to.month}月`,
-    meta: { from, to }
-  })
-
   await run(database, 'BEGIN TRANSACTION')
   try {
+    const batchId = await createOperationBatch(database, {
+      kind: 'local-master.advance-month',
+      targetType: 'salary-worksheets',
+      targetName: `${to.year}-${String(to.month).padStart(2, '0')}`,
+      reason: `月份推进：${from.year}年${from.month}月 → ${to.year}年${to.month}月`,
+      meta: { from, to }
+    })
     for (const worksheetName of salaryWorksheetNames) {
       let worksheet: ReturnType<typeof getWorksheetByName>
       try {
@@ -178,10 +189,12 @@ export async function advanceSalaryMonth(from: CutoverPeriod): Promise<AdvanceMo
 /** 推进前置：该月必须已封存进历史工资信息表，否则档案会随推进丢失。 */
 async function assertPeriodSealed(period: CutoverPeriod): Promise<void> {
   const database = await getDatabase()
+  const unit = await readUnitSettings()
+  const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
   const rows = await all<{ sealed: number }>(
     database,
-    'SELECT sealed FROM history_salary_periods WHERE year = ? AND month = ?',
-    [period.year, period.month]
+    'SELECT sealed FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ?',
+    [unitKey, period.year, period.month]
   )
   if (!rows.length) {
     throw new Error(
@@ -314,6 +327,12 @@ export async function reconcileMonthFromWorkbook(
   }
 
   const result = reconcileSalaryRows(localRows, integratedRows)
+  // 结果必须落库：关掉页面就没了的话，月结时无从判断"验收过没有"。
+  await recordReconcileOutcome(period, filePath, {
+    consistent: result.consistent,
+    diffCount: result.diffs.length,
+    fingerprint: computeLocalReconcileFingerprint(localRows)
+  })
   return {
     ...result,
     period,
@@ -321,6 +340,74 @@ export async function reconcileMonthFromWorkbook(
     localRows: localRows.length,
     integratedRows: integratedRows.length
   }
+}
+
+// ------------------------------------------------ 验收留痕 + 封存门禁
+
+const RECONCILE_BATCH_KIND = 'local-master.reconcile'
+
+function periodTag(period: CutoverPeriod): string {
+  return `${period.year}-${String(period.month).padStart(2, '0')}`
+}
+
+/** 把一次验收比对的结论写进操作日志——既是留痕，也是月结门禁的依据。 */
+async function recordReconcileOutcome(
+  period: CutoverPeriod,
+  filePath: string,
+  outcome: { consistent: boolean; diffCount: number; fingerprint: string }
+): Promise<void> {
+  const database = await getDatabase()
+  await createOperationBatch(database, {
+    kind: RECONCILE_BATCH_KIND,
+    targetType: 'salary-worksheets',
+    targetName: periodTag(period),
+    reason:
+      `月结验收比对：${period.year}年${period.month}月 ` +
+      (outcome.consistent ? '完全一致' : `${outcome.diffCount} 人存在差异`),
+    meta: {
+      period,
+      filePath,
+      consistent: outcome.consistent,
+      diffCount: outcome.diffCount,
+      fingerprint: outcome.fingerprint,
+      checkedAt: new Date().toISOString()
+    }
+  })
+}
+
+/** 该月最近一次验收比对记录。 */
+export async function readLatestReconcileMeta(
+  period: CutoverPeriod
+): Promise<ReconcileBatchMeta | undefined> {
+  const database = await getDatabase()
+  const row = await get<{ meta_json: string | null }>(
+    database,
+    `SELECT meta_json FROM operation_batches
+      WHERE kind = ? AND target_name = ?
+      ORDER BY id DESC
+      LIMIT 1`,
+    [RECONCILE_BATCH_KIND, periodTag(period)]
+  )
+  if (!row) return undefined
+  return parseReconcileBatchMeta(row.meta_json)
+}
+
+/**
+ * 封存前的验收门禁：没比对过、比对没通过、或比对之后又改过数据，一律拦下。
+ *
+ * 切换月未设置、或该月不属于本地主本期间时**完全不生效**——改造前的历史回补路径
+ * 不受影响，这是"未设置切换月 = 旧行为"这条铁律的一部分。
+ */
+export async function assertReconcilePassedBeforeSeal(period: CutoverPeriod): Promise<void> {
+  const cutover = await readCutover()
+  if (!cutover || !isLocalMasterPeriod(period, cutover)) return
+
+  const localRows = await loadLocalReconcileRows(period)
+  const rejection = evaluateSealReconcileGate(
+    await readLatestReconcileMeta(period),
+    computeLocalReconcileFingerprint(localRows)
+  )
+  if (rejection) throw new Error(rejection.message)
 }
 
 // ---------------------------------------------------------------- 工作流入口
@@ -600,6 +687,19 @@ export type ReverseMonthCloseResult = {
   unsealedPeriod: CutoverPeriod
 }
 
+/** 最近一次尚未被反月结的月份推进。 */
+async function findLatestUnreversedAdvanceBatch(): Promise<LocalMonthCloseBatch | undefined> {
+  const database = await getDatabase()
+  const batches = await all<LocalMonthCloseBatch>(
+    database,
+    `SELECT id, kind, meta_json
+       FROM operation_batches
+      WHERE kind IN ('local-master.advance-month', 'local-master.reverse-month-close')
+      ORDER BY id DESC`
+  )
+  return selectLatestUnreversedAdvanceBatch(batches)
+}
+
 /**
  * 反月结：把最近一次月结撤回——三张表的月份退回上月，并删掉那个月的封存快照。
  *
@@ -611,20 +711,10 @@ export type ReverseMonthCloseResult = {
  */
 export async function reverseMonthClose(): Promise<ReverseMonthCloseResult> {
   const database = await getDatabase()
-  const batch = await get<{ id: number; meta_json: string | null }>(
-    database,
-    `SELECT id, meta_json FROM operation_batches
-      WHERE kind = 'local-master.advance-month'
-      ORDER BY id DESC LIMIT 1`
-  )
-  if (!batch) throw new Error('没有找到可撤销的月结记录。')
+  const batch = await findLatestUnreversedAdvanceBatch()
+  if (!batch) throw new Error('没有找到尚未撤销的月结记录；最近一次月结可能已经反月结。')
 
-  let meta: { from?: CutoverPeriod; to?: CutoverPeriod }
-  try {
-    meta = JSON.parse(batch.meta_json ?? '{}')
-  } catch {
-    meta = {}
-  }
+  const meta = parseLocalMonthCloseBatchMeta(batch.meta_json)
   const from = meta.from
   const to = meta.to
   if (!from?.year || !from?.month || !to?.year || !to?.month) {
@@ -643,6 +733,7 @@ export async function reverseMonthClose(): Promise<ReverseMonthCloseResult> {
   // 先全部校验，一行不合格就整体拒绝——不做"改一半"
   const touched: string[] = []
   const restore: Array<{ table: string; id: number; before: Record<string, unknown> }> = []
+  const expectedRowIds = new Map<string, Set<number>>()
   for (const log of logs) {
     let before: Record<string, unknown>
     try {
@@ -660,6 +751,15 @@ export async function reverseMonthClose(): Promise<ReverseMonthCloseResult> {
     const columns = getWorksheetLocalColumns(worksheet).map((column) => column.columnName)
     const yearColumn = pickColumn(columns, yearFieldNames)
     const monthColumn = pickColumn(columns, monthFieldNames)
+    if (
+      !yearColumn ||
+      !monthColumn ||
+      !samePeriodValue(current[yearColumn], to.year) ||
+      !samePeriodValue(current[monthColumn], to.month)
+    ) {
+      touched.push(`${log.table_name}：有行已不在 ${to.year}年${to.month}月，可能已经反月结`)
+      continue
+    }
     for (const column of columns) {
       // 年月是推进本身改的，不算"被动过"
       if (column === yearColumn || column === monthColumn) continue
@@ -670,6 +770,24 @@ export async function reverseMonthClose(): Promise<ReverseMonthCloseResult> {
       }
     }
     restore.push({ table, id: log.record_id, before })
+    const ids = expectedRowIds.get(log.table_name) ?? new Set<number>()
+    ids.add(log.record_id)
+    expectedRowIds.set(log.table_name, ids)
+  }
+
+  // 推进后新加的行不在原批次快照里，也属于“已经动过新月份”，不能被退回上月。
+  for (const worksheetName of salaryWorksheetNames) {
+    const worksheet = getWorksheetByName(worksheetName)
+    const columns = getWorksheetLocalColumns(worksheet).map((column) => column.columnName)
+    const yearColumn = pickColumn(columns, yearFieldNames)
+    const monthColumn = pickColumn(columns, monthFieldNames)
+    if (!yearColumn || !monthColumn) continue
+    const currentRows = (await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)}`)).filter(
+      (row) => samePeriodValue(row[yearColumn], to.year) && samePeriodValue(row[monthColumn], to.month)
+    )
+    const expected = expectedRowIds.get(worksheetName) ?? new Set<number>()
+    const added = currentRows.filter((row) => !expected.has(Number(row.id)))
+    if (added.length) touched.push(`${worksheetName}：月结后新增 ${added.length} 行`)
   }
 
   if (touched.length) {
@@ -680,16 +798,15 @@ export async function reverseMonthClose(): Promise<ReverseMonthCloseResult> {
     )
   }
 
-  const reverseBatchId = await createOperationBatch(database, {
-    kind: 'local-master.reverse-month-close',
-    targetType: 'salary-worksheets',
-    targetName: `${from.year}-${String(from.month).padStart(2, '0')}`,
-    reason: `反月结：${to.year}年${to.month}月 退回 ${from.year}年${from.month}月`,
-    meta: { from, to, sourceBatchId: batch.id }
-  })
-
   await run(database, 'BEGIN TRANSACTION')
   try {
+    const reverseBatchId = await createOperationBatch(database, {
+      kind: 'local-master.reverse-month-close',
+      targetType: 'salary-worksheets',
+      targetName: `${from.year}-${String(from.month).padStart(2, '0')}`,
+      reason: `反月结：${to.year}年${to.month}月 退回 ${from.year}年${from.month}月`,
+      meta: { from, to, sourceBatchId: batch.id }
+    })
     for (const item of restore) {
       const current = await get<Row>(database, `SELECT * FROM ${item.table} WHERE "id" = ?`, [item.id])
       if (current) {
@@ -723,10 +840,12 @@ export async function reverseMonthClose(): Promise<ReverseMonthCloseResult> {
       )
     }
     // 删掉该月封存快照，回到"可以重新月结"的状态
+    const unit = await readUnitSettings()
+    const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
     const period = await get<{ id: number }>(
       database,
-      'SELECT id FROM history_salary_periods WHERE year = ? AND month = ?',
-      [from.year, from.month]
+      'SELECT id FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ?',
+      [unitKey, from.year, from.month]
     )
     if (period) {
       await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [period.id])

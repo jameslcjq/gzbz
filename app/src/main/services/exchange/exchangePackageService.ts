@@ -31,6 +31,7 @@ import {
   verifySalaryExportBackPackage
 } from './salaryExportBackValidation'
 import { isRecentSalaryBackPending } from './salaryExportBackState'
+import { isLocalMasterPeriod, parseCutoverPeriod } from '../../../shared/localMasterCutover'
 import type {
   ExchangePackageBuildResult,
   ExchangePackageFileSummary,
@@ -416,7 +417,62 @@ export async function importSalaryExportBackPackage(filePath: string): Promise<S
         warnings
       }
     }
-    // TODO（§4.3）：检测"已改未执行"的本地修改时也应跳过；当前仅实现"已月结禁止"这一条关键护栏。
+
+    const cutover = parseCutoverPeriod(settings.localMasterCutoverPeriod)
+    if (isLocalMasterPeriod({ year, month }, cutover)) {
+      const errorMessage =
+        `${year}年${month}月已进入本地主本模式，工资回传包不再覆盖本地工资；` +
+        '请使用“生成一体化回传文件 → 月结验收比对”流程。'
+      await recordSalaryExportBackStatus({
+        backId,
+        packageSha256,
+        manifest,
+        filePath,
+        year,
+        month,
+        status: 'salary-back-failed',
+        errorMessage
+      })
+      return {
+        ok: false,
+        backId,
+        importedFiles: 0,
+        skipped: true,
+        state: 'failed',
+        message: errorMessage,
+        warnings
+      }
+    }
+
+    const pendingLocalChange = runs.find(
+      (runInfo) =>
+        runInfo.year === year &&
+        runInfo.month === month &&
+        !runInfo.archivedAt &&
+        (runInfo.isOutdated || runInfo.salaryPushStatus === 'needs-repush')
+    )
+    if (pendingLocalChange) {
+      const errorMessage = `${year}年${month}月存在已修改但尚未重新执行的本地工资，回传包已暂停，未覆盖本地数据。`
+      await recordSalaryExportBackStatus({
+        backId,
+        packageSha256,
+        manifest,
+        filePath,
+        year,
+        month,
+        status: 'salary-back-pending',
+        errorMessage
+      })
+      return {
+        ok: false,
+        backId,
+        importedFiles: 0,
+        skipped: true,
+        state: 'pending',
+        message: errorMessage,
+        warnings
+      }
+    }
   }
 
   // 确保导入监视器运行（外网把工资表丢进监控文件夹，由现有按内容入库流程消费）

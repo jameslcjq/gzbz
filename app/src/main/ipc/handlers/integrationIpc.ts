@@ -3,7 +3,7 @@ import type { NativeRecorderEvent } from '../nativeRecorder'
 import { attachNativeRecorderToWebContents, attachNetworkRecorderToSession, drainNativeRecorderSession, ensureWebContentsCreatedHook, nativeRecorderSessions, sanitizeRecordingPathSegment, stopNativeRecorderSession } from '../nativeRecorder'
 import { getImportWatcherStatus } from '../../services/excelImportWatcher'
 import { shell } from 'electron'
-import { executeInAllPortalFrames } from '../../services/automation/portalFrameExecution'
+import { executeInAllPortalFrames } from '../../integration/portalFrameExecution'
 import type { PortalFrameExecutionResult } from '../../../shared/portalAutomationInstall'
 
 // 一体化门户自动化：外链、原生录制、门户 token、跨帧执行（从 appApi.ts 抽出）

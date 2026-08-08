@@ -9,7 +9,7 @@ import {
 import {
   executeInAllPortalFrames,
   type ExecutablePortalFrame
-} from '../../src/main/services/automation/portalFrameExecution'
+} from '../../src/main/integration/portalFrameExecution'
 
 function frame(result: 'success' | 'failure'): ExecutablePortalFrame {
   return {

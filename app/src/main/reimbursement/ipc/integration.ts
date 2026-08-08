@@ -7,7 +7,7 @@ import {
   saveIntegratedDirectPaymentSync,
   type IntegratedDirectPaymentSyncPayload,
 } from '../services/integratedDirectPaymentSyncService'
-import { executeInAllPortalFrames } from '../../services/automation/portalFrameExecution'
+import { executeInAllPortalFrames } from '../../integration/portalFrameExecution'
 import type { PortalFrameExecutionResult } from '../../../shared/portalAutomationInstall'
 
 // 一体化对接：把脚本注入到门户 webview 的各 frame、取门户 token、外开链接、录制落盘。

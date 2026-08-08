@@ -16,6 +16,7 @@ import { registerMailIpc } from './ipc/mailApi'
 import { registerFundingReportIpc } from './ipc/fundingReportApi'
 import { registerTravelReimbursementIpc } from './ipc/travelReimbursementApi'
 import { initializeReimbursementModule } from './reimbursement/register'
+import { registerSafeFileProtocol } from './reimbursement/safeFileProtocol'
 import { startAutoCheck } from './services/mail/mailImapService'
 import { getCachedLicenseStatus } from './services/licenseService'
 import {
@@ -603,6 +604,7 @@ app.whenReady().then(async () => {
   appendMainLog('info', 'startup', `应用启动 ${appDisplayName} v${app.getVersion()}`)
   ensureBusinessFolders()
   ensureImportFolderDesktopShortcut()
+  registerSafeFileProtocol()
 
   // DB 初始化在后台启动，不阻塞建窗：渲染层加载本就要数秒，DB 在这期间并行初始化即可。
   // getDatabase 已做在途 Promise 记忆化，后续 IPC handler 再 await 同一个 Promise，不会重复初始化。
@@ -651,17 +653,28 @@ app.whenReady().then(async () => {
   initializeReimbursementModule()
 
   // 同步表分类登记与校验（方案阶段 A）。放在报账迁移之后，确保系统表、工作表业务表、
-  // 服务表与报账表都已建好，校验可覆盖全部实际存在的表。非严格模式：发现未登记表只
-  // 大声告警、不阻塞启动。
+  // 服务表与报账表都已建好，校验可覆盖全部实际存在的表。任何未登记业务表都属于
+  // 发布阻断问题，不能带着“只告警”的未知同步边界继续运行。
+  const database = await dbReady
   try {
-    const database = await dbReady
-    const registry = await ensureSyncTableRegistry(database)
+    const registry = await ensureSyncTableRegistry(database, { strict: true })
     appendMainLog(
       registry.unclassified.length > 0 ? 'warn' : 'info',
       'sync-registry',
       `同步表登记校验完成：同步 ${registry.counts.sync}、本地 ${registry.counts.local}、派生 ${registry.counts.derived}` +
         (registry.unclassified.length > 0 ? `；未登记 ${registry.unclassified.length} 张：${registry.unclassified.join('、')}` : '')
     )
+  } catch (error) {
+    appendMainLog('fatal', 'sync-registry', '同步表登记校验失败，程序已停止', error)
+    dialog.showErrorBox(
+      '数据同步登记不完整',
+      `发现数据库中有尚未明确同步规则的数据表，程序已停止，避免两台电脑的数据出现遗漏。\n\n${error instanceof Error ? error.message : String(error)}\n\n请升级到修复版本后重试。`
+    )
+    app.quit()
+    return
+  }
+
+  try {
     // 同步基础表 + sync_uid 列（全部新增，不改业务行为）。
     const schema = await ensureSyncSchema(database)
     if (schema.addedSyncUidTables.length > 0) {
@@ -673,7 +686,7 @@ app.whenReady().then(async () => {
     }
     await initializeUnifiedSyncRuntime(database)
   } catch (error) {
-    appendMainLog('error', 'sync-registry', '同步基础设施初始化失败', error)
+    appendMainLog('error', 'sync-runtime', '同步基础设施初始化失败', error)
     console.error('同步基础设施初始化失败', error)
   }
 
