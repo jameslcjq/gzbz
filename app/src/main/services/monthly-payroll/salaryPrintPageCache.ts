@@ -19,8 +19,10 @@ const inFlight = new Map<string, Promise<MonthlyPayrollSalaryPrintPageSummary>>(
  *
  * v2：每页内容高度限制在 130mm，下边距按实际纸高反算（此前按 A4 写死，
  *     遇到矮纸会把 56 行的工资表统计成 65 页）。
+ * v3：工资表不再默认套用「发票」自定义纸型，改为 A4。v2 的缓存是在发票纸
+ *     （常见 210x130mm）上算出来的，页数和 A4 完全不同，必须整体作废。
  */
-const PAGE_SUMMARY_RULE_VERSION = 'v2'
+const PAGE_SUMMARY_RULE_VERSION = 'v3'
 
 export function salaryPrintSummaryCacheKey(
   salaryWorkbookPath: string | undefined,

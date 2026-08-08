@@ -218,6 +218,9 @@ const salaryApi = {
     ipcRenderer.invoke('history-salary:list-periods'),
   listHistorySalaryRecords: (period: HistorySalaryPeriod): Promise<HistorySalaryRecord[]> =>
     ipcRenderer.invoke('history-salary:list-records', period),
+  /** 单条记录的「原始字段」——分页列表不带它，点开详情时才取。 */
+  getHistorySalaryRecordRaw: (recordId: number): Promise<Record<string, unknown>> =>
+    ipcRenderer.invoke('history-salary:get-record-raw', recordId),
   queryHistorySalaryRecords: (query: HistorySalaryRecordQuery): Promise<HistorySalaryRecordPage> =>
     ipcRenderer.invoke('history-salary:query-records', query),
   syncMissingHistorySalary: (): Promise<HistorySalarySyncResult> =>
@@ -463,14 +466,14 @@ const salaryApi = {
     salaryWorkbookFallbackPaths?: string[]
     taxWorkbookPath?: string
     printerName?: string
-    invoicePaperName?: string
+    paperName?: string
   }): Promise<void> => ipcRenderer.invoke('monthly-payroll:print-salary-via-excel', request),
   getSalaryWorkbookPrintPageSummary: (request: {
     salaryWorkbookPath: string
     salaryWorkbookFallbackPaths?: string[]
     taxWorkbookPath?: string
     printerName?: string
-    invoicePaperName?: string
+    paperName?: string
   }): Promise<MonthlyPayrollSalaryPrintPageSummary> =>
     ipcRenderer.invoke('monthly-payroll:salary-print-page-summary', request),
   chooseAnnualAdjustmentFiles: (

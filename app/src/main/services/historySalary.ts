@@ -132,10 +132,14 @@ export async function queryHistorySalaryRecords(
      WHERE ${whereSql}`,
     params
   )
+  // 这里**不取 raw_json**：它平均 6.9 KB/行，一页 100 行就是 ~700 KB，解析完还要经 IPC
+  // 序列化给渲染层——而界面上只有「原始字段」面板会用它，且只用当前点开的那一条。
+  // 需要时由 readHistorySalaryRawValues 按 id 单条取。
+  // （不分页的 listHistorySalaryRecords 不能这么改：年报、预算比对、绩效资格都要读 rawValues。）
   const rows = await all<StoredRecordRow>(
     database,
     `SELECT r.id, p.year, p.month, r.salary_type_id, r.salary_category, r.batch_id, r.batch_name,
-            r.unit_code, r.unit_name, r.name, r.id_card, r.values_json, r.raw_json,
+            r.unit_code, r.unit_name, r.name, r.id_card, r.values_json, '{}' AS raw_json,
             p.field_configs_json, p.raw_complete
      FROM history_salary_records r
      JOIN history_salary_periods p ON p.id = r.period_id
@@ -422,6 +426,24 @@ function numberValue(value: unknown): number | undefined {
 
 export function historyUnitKey(unitCode: string, unitName: string): string {
   return `${String(unitCode || '').replace(/\s+/g, '')}|${normalize(unitName)}`
+}
+
+/**
+ * 单条记录的「原始字段」。分页列表不再带 raw_json（一页 100 行约 700 KB，
+ * 而界面只看点开的那一条），点开详情时按 id 单独取。
+ */
+export async function readHistorySalaryRawValues(
+  recordId: number
+): Promise<Record<string, unknown>> {
+  if (!Number.isInteger(recordId) || recordId <= 0) return {}
+  const database = await getDatabase()
+  await ensureHistorySalaryTables()
+  const rows = await all<{ raw_json: string }>(
+    database,
+    `SELECT raw_json FROM history_salary_records WHERE id = ? LIMIT 1`,
+    [recordId]
+  )
+  return parseObject(rows[0]?.raw_json ?? '{}')
 }
 
 function toHistorySalaryRecord(row: StoredRecordRow): HistorySalaryRecord {

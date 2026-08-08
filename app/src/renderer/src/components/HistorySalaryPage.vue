@@ -31,6 +31,7 @@ const pageSize = ref(100)
 const fieldColumns = ref<HistorySalaryFieldColumn[]>([])
 const visibleFields = ref<string[]>([...defaultVisibleFields])
 const selectedRecord = ref<HistorySalaryRecord | null>(null)
+const rawLoading = ref(false)
 const detailVisible = ref(false)
 
 const selectedPeriod = computed<HistorySalaryPeriod | undefined>(() => parsePeriodKey(selectedPeriodKey.value))
@@ -306,9 +307,22 @@ async function clearAllHistorySalary(): Promise<void> {
   }
 }
 
-function showRecord(record: HistorySalaryRecord): void {
+// 「原始字段」按需取：分页列表不带 raw_json（平均 6.9 KB/行，一页 100 行约 700 KB，
+// 而这里只看点开的这一条）。取回后写进该条记录，同一条再打开就不用重取。
+async function showRecord(record: HistorySalaryRecord): Promise<void> {
   selectedRecord.value = record
   detailVisible.value = true
+  if (Object.keys(record.rawValues).length > 0) return
+  rawLoading.value = true
+  try {
+    // 写回列表里的这条记录：selectedRecord 持的是同一个对象，ref 深层响应会带动详情刷新，
+    // 同一条再打开也不必重取。
+    record.rawValues = await window.salaryApi.getHistorySalaryRecordRaw(record.id)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '读取原始字段失败')
+  } finally {
+    rawLoading.value = false
+  }
 }
 
 onMounted(load)
@@ -483,8 +497,17 @@ onMounted(load)
           title="该记录来自旧版同步，原始字段尚未完整保存，请重新同步该月份。"
           class="drawer-alert"
         />
-        <el-empty v-if="!rawDetails.length" description="没有已保存的原始字段" />
-        <el-table v-else :data="rawDetails" border max-height="calc(100vh - 230px)">
+        <el-empty
+          v-if="!rawDetails.length && !rawLoading"
+          description="没有已保存的原始字段"
+        />
+        <el-table
+          v-else
+          v-loading="rawLoading"
+          :data="rawDetails"
+          border
+          max-height="calc(100vh - 230px)"
+        >
           <el-table-column prop="name" label="字段名称" min-width="180" />
           <el-table-column prop="code" label="接口字段编码" min-width="180" />
           <el-table-column prop="value" label="原始值" min-width="220" show-overflow-tooltip />

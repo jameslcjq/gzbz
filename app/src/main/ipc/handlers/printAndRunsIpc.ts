@@ -153,7 +153,7 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
         salaryWorkbookFallbackPaths?: string[]
         taxWorkbookPath?: string
         printerName?: string
-        invoicePaperName?: string
+        paperName?: string
       }
     ): Promise<void> => {
       await printSalaryWorkbookViaExcel(request)
@@ -169,7 +169,7 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
         salaryWorkbookFallbackPaths?: string[]
         taxWorkbookPath?: string
         printerName?: string
-        invoicePaperName?: string
+        paperName?: string
       }
     ): Promise<MonthlyPayrollSalaryPrintPageSummary> => {
       return getSalaryWorkbookPrintPageSummary(request)
