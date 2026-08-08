@@ -17,6 +17,11 @@ import {
   isBudgetWorksheetName
 } from '../../shared/budgetImportPolicy'
 import { budgetInsuranceDefaults } from '../../shared/budgetInsuranceDefaults'
+import {
+  decideIntegratedSalaryImportMode,
+  describeAppendOnlyResult,
+  isIntegratedSalaryWorksheet
+} from '../../shared/integratedSalaryImportMode'
 import { normalizeBudgetRowControlledFields } from './controlledFieldNormalize'
 import { loadJobBudgetLookup } from './budgetControlledFieldSweep'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
@@ -668,7 +673,14 @@ async function insertRowsAsBatch(
   )
   applyBudgetInsuranceDefaultsToRows(worksheet, sanitizedRows)
   await applyBudgetControlledFieldNormalization(database, worksheet, sanitizedRows)
-  const importPlan = await buildImportPlan(database, worksheet, columns, sanitizedRows, uniqueColumnName, partitionColumnNames)
+  const rawImportPlan = await buildImportPlan(database, worksheet, columns, sanitizedRows, uniqueColumnName, partitionColumnNames)
+  // 三张工资表是本地权威来源：非空时导入只增不改，已有行一律不动。
+  // 整体换数据的正规路径是「先清空该表，再导入」。详见 integratedSalaryImportMode.ts。
+  const salaryAppendOnly = await resolveIntegratedSalaryAppendOnly(database, worksheet.name)
+  const importPlan = salaryAppendOnly
+    ? rawImportPlan.filter((item) => item.action === 'insert')
+    : rawImportPlan
+  const salarySkippedRows = rawImportPlan.length - importPlan.length
   const diff = summarizeImportPlan(worksheet, columns, uniqueColumnName, importPlan)
   if (diff.missingKeyRows > 0 && uniqueColumnName) {
     const fieldName = columns.find((column) => column.columnName === uniqueColumnName)?.field.name ?? uniqueColumnName
@@ -818,6 +830,15 @@ async function insertRowsAsBatch(
   const finalMessage = [
     message,
     `新增 ${insertedRows} 行，更新 ${updatedRows} 行，未变化跳过 ${unchangedRows} 行`
+    ,
+    // \u53ea\u589e\u4e0d\u6539\u65f6\u5fc5\u987b\u8bf4\u6e05\u695a"\u8df3\u8fc7\u4e86\u591a\u5c11\u3001\u60f3\u6574\u4f53\u66ff\u6362\u8be5\u600e\u4e48\u505a"\uff0c\u5426\u5219\u7528\u6237\u4f1a\u4ee5\u4e3a\u5bfc\u5165\u6ca1\u751f\u6548\u3002
+    salaryAppendOnly
+      ? describeAppendOnlyResult({
+          worksheetName: worksheet.name,
+          inserted: insertedRows,
+          skipped: salarySkippedRows
+        })
+      : ''
   ].filter(Boolean).join('\uff1b')
 
   await run(
@@ -1565,6 +1586,29 @@ function mapRow(
     result[columnName] = coerceValue(value)
   }
   return result
+}
+
+/**
+ * 三张工资表非空时导入只增不改。返回 true 表示本次要过滤掉所有 update。
+ *
+ * 计数失败时**按 append-only 处理**（保守方向）：宁可少改，不可误盖。
+ */
+async function resolveIntegratedSalaryAppendOnly(
+  database: Awaited<ReturnType<typeof getDatabase>>,
+  worksheetName: string
+): Promise<boolean> {
+  if (!isIntegratedSalaryWorksheet(worksheetName)) return false
+  let existing = 1
+  try {
+    const rows = await all<{ total: number }>(
+      database,
+      `SELECT COUNT(*) AS total FROM ${quoteIdentifier(worksheetName)}`
+    )
+    existing = Number(rows[0]?.total ?? 0)
+  } catch {
+    existing = 1
+  }
+  return decideIntegratedSalaryImportMode(worksheetName, existing) === 'append-only'
 }
 
 function findUniqueColumnName(

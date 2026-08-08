@@ -141,10 +141,23 @@ These rules are critical. Do not undo them during refactors.
 7. File-name aliases (`fileNameAliases` in `worksheetInference.ts`) are candidates only, never final decisions.
    - After a name alias hits, confirm the workbook content before routing (the multi-row title row must contain the config's `titleKeyword`).
    - If content verification fails, fall through to normal content inference. This keeps broad keywords such as `其他人员` from hijacking integrated salary detail into a budget worksheet.
-8. Integrated salary tables (`在职工资`, `退休工资`, `其他工资`) auto-import directly; do not gate the monitor path behind the "field changed, needs manual confirm" prompt.
-   - **This rule applies only to periods before the local-master cutover month.** See "Local-Master Cutover" below — after the cutover the direction reverses.
-   - Before the cutover this system is downstream of the integrated system, which is the authoritative source of these three tables. Periodic re-import of the authoritative source must land directly (`integratedAutoConfirm` in `excelImport.ts`).
-   - Only the manual `ImportDialog` path (other channels writing back) keeps the diff-confirm prompt.
+8. **The three salary tables (`在职工资`, `退休工资`, `其他工资`) are the local authoritative source.
+   Import never modifies an existing row: empty table ⇒ full import, non-empty ⇒ append-only.**
+   (`app/src/shared/integratedSalaryImportMode.ts`, applied in `insertRowsAsBatch`; the plan is
+   filtered to `action === 'insert'` before the diff summary, so the confirm prompt never fires.)
+   - Salary changes are made here first and then fed to the integrated system. Letting an
+     integrated export rewrite existing rows lets the downstream overwrite the upstream — one
+     mis-dropped file wipes a month of manual adjustments.
+   - **To replace the data wholesale, clear the table first, then import.** Clearing is a separate
+     action with its own operation log and recycle bin: the destructive step is taken on its own,
+     never smuggled inside an import. 初始化工资数据 enforces the same thing by refusing to run
+     while any of the three tables is non-empty.
+   - Row identity is 证件号码 partitioned by 工资批次编码, so the same person in a new batch is a
+     genuine insert. Rows missing the identity column still abort the import as before.
+   - This replaced the earlier "auto-import lands directly, gated by the local-master cutover
+     month" rule. A period switch was the wrong tool for a fixed set of write paths — and a switch
+     that only half works is worse than none. The count query failing is treated as non-empty
+     (append-only): better to under-write than to overwrite.
    - A period guardrail (`integratedAutoImportGuard.ts` / `payrollPeriod.ts`) protects auto-import: the file must carry a single business period, no older than any target table's newest period (blocks stale-file rollback) and no later than the next natural month (allows post-month-close forward roll; blocks abnormal future data).
    - Business order is fixed: finish the current month's payroll first, then run the integrated month-close. The report generator cross-checks this (`assertIntegratedTablesMatchPeriod`): if the three tables were already advanced past the report month, generation is blocked rather than silently computing a wrong month.
    - After a direct integrated import, the file's period marks that month's unarchived runs outdated + `needs-repush` (`markIntegratedPeriodRunsOutdated`).
