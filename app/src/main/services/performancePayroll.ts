@@ -2,8 +2,18 @@ import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as XLSX from 'xlsx'
 import { getDataOutputPath } from '../config/paths'
+import { all, getDatabase } from '../db/connection'
+import { quoteIdentifier } from '../db/schema'
 import { readUnitSettings } from './unitSettings'
 import { listHistorySalaryRecords } from './historySalary'
+import {
+  getIdentityColumnName,
+  getPersonnelStatusColumnName,
+  normalizeIdentityValue,
+  retiredPersonnelStatus,
+  transferredPersonnelStatus
+} from './personnelStatus'
+import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { isEligiblePerformanceSalaryRecord } from '../../shared/performancePayrollEligibility'
 import type {
   IntegratedHistorySalaryDataset,
@@ -29,6 +39,15 @@ type OutputRow = {
   months: number | ''
   annualAmount: number | ''
   remark: string
+}
+
+type PerformancePayrollOptions = {
+  personnelStatusByIdCard?: ReadonlyMap<string, string>
+}
+
+type PersonnelStatusRow = {
+  id_card: unknown
+  personnel_status: unknown
 }
 
 const headers = [
@@ -75,7 +94,11 @@ export async function generatePerformancePayrollFromHistory(
     )
   }
   const unit = await readUnitSettings()
-  return generatePerformancePayroll({ unitName: unit.unitFullName, first: localFirst!, second: localSecond! })
+  const personnelStatusByIdCard = await loadPersonnelStatusByIdCard()
+  return generatePerformancePayroll(
+    { unitName: unit.unitFullName, first: localFirst!, second: localSecond! },
+    { personnelStatusByIdCard }
+  )
 }
 
 /** 绩效工资只读取已经同步的本地历史工资信息表。 */
@@ -120,15 +143,27 @@ export async function generatePerformancePayrollFromLocal(
   const unit = await readUnitSettings()
   const first = readLocalHistoryWorkbook(input.firstWorkbookPath, input.firstPeriod)
   const second = readLocalHistoryWorkbook(input.secondWorkbookPath, input.secondPeriod)
-  return generatePerformancePayroll({
-    unitName: unit.unitFullName,
-    first,
-    second
-  })
+  const personnelStatusByIdCard = await loadPersonnelStatusByIdCard()
+  return generatePerformancePayroll(
+    {
+      unitName: unit.unitFullName,
+      first,
+      second
+    },
+    { personnelStatusByIdCard }
+  )
+}
+
+export async function generatePerformancePayrollWithPersonnelStatus(
+  input: PerformancePayrollGenerateInput
+): Promise<PerformancePayrollGenerateResult> {
+  const personnelStatusByIdCard = await loadPersonnelStatusByIdCard()
+  return generatePerformancePayroll(input, { personnelStatusByIdCard })
 }
 
 export function generatePerformancePayroll(
-  input: PerformancePayrollGenerateInput
+  input: PerformancePayrollGenerateInput,
+  options: PerformancePayrollOptions = {}
 ): PerformancePayrollGenerateResult {
   const warnings = [...input.first.warnings, ...input.second.warnings]
   const firstPeople = normalizeDataset(input.first, `${periodLabel(input.first)} 第一份`, warnings)
@@ -146,7 +181,11 @@ export function generatePerformancePayroll(
     const second = secondById.get(first.idCard)
     if (!second) {
       secondMissingCount += 1
-      outputRows.push(toOutputRow(first, '', '后月缺失'))
+      outputRows.push(toOutputRow(
+        first,
+        '',
+        secondMissingRemark(first.idCard, options.personnelStatusByIdCard)
+      ))
       continue
     }
 
@@ -170,6 +209,8 @@ export function generatePerformancePayroll(
     firstMissingCount += 1
     outputRows.push(toSpecialOutputRow(second, 4, '新进/调入'))
   }
+
+  sortOutputRowsBySequence(outputRows)
 
   const unitName = sanitizeFileName(input.unitName || input.first.agencyName || input.second.agencyName || '结果表')
   const outputDir = getDataOutputPath()
@@ -195,6 +236,51 @@ export function generatePerformancePayroll(
     secondExcludedCount: Math.max(0, secondSourceRecordCount - secondPeople.length),
     warnings
   }
+}
+
+async function loadPersonnelStatusByIdCard(): Promise<Map<string, string>> {
+  const worksheet = getWorksheetByName('人事信息')
+  const idColumn = getIdentityColumnName(worksheet)
+  const statusColumn = getPersonnelStatusColumnName(worksheet)
+  if (!idColumn || !statusColumn) {
+    throw new Error('人事信息缺少身份证号码或人员状态字段，无法判断后月缺失人员的去向')
+  }
+
+  const database = await getDatabase()
+  const rows = await all<PersonnelStatusRow>(
+    database,
+    `SELECT ${quoteIdentifier(idColumn)} AS id_card,
+            ${quoteIdentifier(statusColumn)} AS personnel_status
+     FROM ${tableNameOf(worksheet)}
+     ORDER BY "id"`
+  )
+  const result = new Map<string, string>()
+  for (const row of rows) {
+    const idCard = normalizeIdentityValue(row.id_card)
+    if (idCard) result.set(idCard, text(row.personnel_status))
+  }
+  return result
+}
+
+function secondMissingRemark(
+  idCard: string,
+  personnelStatusByIdCard: ReadonlyMap<string, string> | undefined
+): string {
+  const status = text(personnelStatusByIdCard?.get(normalizeIdCard(idCard)))
+  if (status.includes(retiredPersonnelStatus)) return retiredPersonnelStatus
+  if (status.includes(transferredPersonnelStatus)) return transferredPersonnelStatus
+  return '缺失'
+}
+
+function sortOutputRowsBySequence(rows: OutputRow[]): void {
+  rows.sort((left, right) => {
+    if (typeof left.sequence === 'number' && typeof right.sequence === 'number') {
+      return left.sequence - right.sequence
+    }
+    if (typeof left.sequence === 'number') return -1
+    if (typeof right.sequence === 'number') return 1
+    return 0
+  })
 }
 
 function readLocalHistoryWorkbook(

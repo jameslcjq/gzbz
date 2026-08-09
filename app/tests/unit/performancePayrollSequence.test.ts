@@ -110,4 +110,51 @@ describe('绩效工资表序号列', () => {
     expect(rows.map((row) => row[3])).toEqual([2000, 2400])
     expect(rows.map((row) => row[row.length - 1])).toEqual(['晋级/小档', '晋级/小档'])
   })
+
+  it('后月缺失时按身份证查询人事状态，分别标注退休、调出和缺失', () => {
+    const first = dataset(2026, 1, [
+      { name: '退休人员', idCard: '320000199001010011', jobSalary: 2000, salaryLevel: 1000, postAllowance: 300, livingAllowance: 200, departmentSequence: 1 },
+      { name: '调出人员', idCard: '320000199001010022', jobSalary: 2100, salaryLevel: 1100, postAllowance: 300, livingAllowance: 200, departmentSequence: 2 },
+      { name: '未查到人员', idCard: '320000199001010033', jobSalary: 2200, salaryLevel: 1200, postAllowance: 300, livingAllowance: 200, departmentSequence: 3 }
+    ])
+    const second = dataset(2026, 7, [])
+    const personnelStatusByIdCard = new Map([
+      ['320000199001010011', '退休'],
+      ['320000199001010022', '调出']
+    ])
+
+    const result = generatePerformancePayroll(
+      { unitName: '测试单位', first, second },
+      { personnelStatusByIdCard }
+    )
+    const rows = readSheet(result.filePath).slice(1)
+
+    expect(rows.map((row) => [row[1], row[row.length - 1]])).toEqual([
+      ['退休人员', '退休'],
+      ['调出人员', '调出'],
+      ['未查到人员', '缺失']
+    ])
+  })
+
+  it('生成结果按序号从小到大排序，空序号排在最后', () => {
+    const first = dataset(2026, 1, [
+      { name: '十二号', idCard: '320000199001010012', jobSalary: 2000, salaryLevel: 1000, postAllowance: 300, livingAllowance: 200, departmentSequence: 12 },
+      { name: '无序号', idCard: '320000199001010099', jobSalary: 2000, salaryLevel: 1000, postAllowance: 300, livingAllowance: 200 },
+      { name: '二号', idCard: '320000199001010002', jobSalary: 2000, salaryLevel: 1000, postAllowance: 300, livingAllowance: 200, departmentSequence: 2 }
+    ])
+    const second = dataset(2026, 7, [
+      { name: '十二号', idCard: '320000199001010012', jobSalary: 2000, salaryLevel: 1000, postAllowance: 300, livingAllowance: 200, departmentSequence: 12 },
+      { name: '无序号', idCard: '320000199001010099', jobSalary: 2000, salaryLevel: 1000, postAllowance: 300, livingAllowance: 200 },
+      { name: '二号', idCard: '320000199001010002', jobSalary: 2000, salaryLevel: 1000, postAllowance: 300, livingAllowance: 200, departmentSequence: 2 }
+    ])
+
+    const result = generatePerformancePayroll({ unitName: '测试单位', first, second })
+    const rows = readSheet(result.filePath).slice(1)
+
+    expect(rows.map((row) => [row[0], row[1]])).toEqual([
+      [2, '二号'],
+      [12, '十二号'],
+      ['', '无序号']
+    ])
+  })
 })
