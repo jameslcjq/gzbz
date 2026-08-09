@@ -16,6 +16,7 @@ import type {
 } from '../../shared/types'
 
 type OutputRow = {
+  sequence: number | ''
   name: string
   idCard: string
   jobSalary: number | ''
@@ -31,6 +32,7 @@ type OutputRow = {
 }
 
 const headers = [
+  '序号',
   '姓名',
   '证件号码',
   '岗位工资',
@@ -93,14 +95,14 @@ async function loadLocalHistoryDataset(
     saltypeName: first.salaryCategory,
     salbatchId: first.batchId,
     salbatchName: first.batchName,
-    people: eligibleRecords.map((record, index) => ({
+    people: eligibleRecords.map((record) => ({
       name: record.name,
       idCard: record.idCard,
       jobSalary: roundMoney(num(record.values['岗位工资'])),
       salaryLevel: roundMoney(num(record.values['薪级工资'])),
       postAllowance: roundMoney(num(record.values['岗位津贴'])),
       livingAllowance: roundMoney(num(record.values['生活补贴'])),
-      rowNumber: index + 1
+      departmentSequence: sequenceNumber(record.values['部门内序号'])
     })),
     sourceRecordCount: records.length,
     warnings: [
@@ -151,8 +153,12 @@ export function generatePerformancePayroll(
     matchedCount += 1
     if (roundMoney(first.jobSalary - second.jobSalary) !== 0) {
       changedCount += 1
+      // 晋级/小档仍按前、后月各出一行，但两行序号统一取前月的部门内序号。
       outputRows.push(toOutputRow(first, '', '晋级/小档'))
-      outputRows.push(toOutputRow(second, '', '晋级/小档'))
+      outputRows.push(toOutputRow({
+        ...second,
+        departmentSequence: first.departmentSequence
+      }, '', '晋级/小档'))
     } else {
       outputRows.push(toOutputRow(first, 12, ''))
     }
@@ -224,7 +230,7 @@ function parseLocalSalaryRows(rows: Array<Array<string | number | null>>): Integ
   const startIndex = headerIndex >= 0 ? headerIndex + 1 : 1
   const indexes = headerIndex >= 0
     ? buildLocalHeaderIndexes(rows[headerIndex].map((cell) => text(cell)))
-    : { name: 6, idCard: 7, jobSalary: 12, salaryLevel: 13, postAllowance: 14, livingAllowance: 15 }
+    : { name: 6, idCard: 7, jobSalary: 12, salaryLevel: 13, postAllowance: 14, livingAllowance: 15, sequence: -1 }
 
   for (let index = startIndex; index < rows.length; index += 1) {
     const row = rows[index]
@@ -237,7 +243,7 @@ function parseLocalSalaryRows(rows: Array<Array<string | number | null>>): Integ
       salaryLevel: roundMoney(num(row[indexes.salaryLevel])),
       postAllowance: roundMoney(num(row[indexes.postAllowance])),
       livingAllowance: roundMoney(num(row[indexes.livingAllowance])),
-      rowNumber: index + 1
+      departmentSequence: indexes.sequence >= 0 ? sequenceNumber(row[indexes.sequence]) : undefined
     })
   }
   return people
@@ -259,6 +265,7 @@ function buildLocalHeaderIndexes(headers: string[]): {
   salaryLevel: number
   postAllowance: number
   livingAllowance: number
+  sequence: number
 } {
   return {
     name: findHeaderIndex(headers, ['姓名', '人员姓名', '职工姓名']),
@@ -266,8 +273,24 @@ function buildLocalHeaderIndexes(headers: string[]): {
     jobSalary: findHeaderIndex(headers, ['岗位工资']),
     salaryLevel: findHeaderIndex(headers, ['薪级工资']),
     postAllowance: findHeaderIndex(headers, ['岗位津贴']),
-    livingAllowance: findHeaderIndex(headers, ['生活补贴'])
+    livingAllowance: findHeaderIndex(headers, ['生活补贴']),
+    // 序号是可选列：老工资表没有这一列时留空，不能因此让整表读不进来。
+    sequence: findOptionalHeaderIndex(headers, ['部门内序号', '序号'])
   }
+}
+
+function findOptionalHeaderIndex(headers: string[], labels: string[]): number {
+  try {
+    return findHeaderIndex(headers, labels)
+  } catch {
+    return -1
+  }
+}
+
+/** 「部门内序号」原样带出，不做重新编号；空值或非数字一律留空。 */
+function sequenceNumber(value: unknown): number | undefined {
+  const parsed = Number(text(value))
+  return Number.isFinite(parsed) && text(value) !== '' ? parsed : undefined
 }
 
 function findHeaderIndex(headers: string[], labels: string[]): number {
@@ -317,6 +340,7 @@ function toOutputRow(
     : Math.ceil(((person.jobSalary + person.salaryLevel) / 12) * months)
   const monthlyStandardSubtotal = roundMoney(person.postAllowance + person.livingAllowance)
   return {
+    sequence: person.departmentSequence ?? '',
     name: person.name,
     idCard: person.idCard,
     jobSalary: person.jobSalary,
@@ -339,6 +363,7 @@ function toSpecialOutputRow(
 ): OutputRow {
   const monthlyStandardSubtotal = roundMoney(person.postAllowance + person.livingAllowance)
   return {
+    sequence: person.departmentSequence ?? '',
     name: person.name,
     idCard: person.idCard,
     jobSalary: '',
@@ -358,6 +383,7 @@ function writePerformanceWorkbook(filePath: string, rows: OutputRow[]): void {
   const data = [
     headers,
     ...rows.map((row) => [
+      row.sequence,
       row.name,
       row.idCard,
       row.jobSalary,
@@ -374,7 +400,7 @@ function writePerformanceWorkbook(filePath: string, rows: OutputRow[]): void {
   ]
   const workbook = XLSX.utils.book_new()
   const sheet = XLSX.utils.aoa_to_sheet(data)
-  sheet['!cols'] = [12, 24, 12, 12, 12, 12, 12, 20, 14, 10, 12, 16].map((wch) => ({ wch }))
+  sheet['!cols'] = [8, 12, 24, 12, 12, 12, 12, 12, 20, 14, 10, 12, 16].map((wch) => ({ wch }))
   XLSX.utils.book_append_sheet(workbook, sheet, '绩效工资')
   writeFileSync(filePath, XLSX.write(workbook, { bookType: 'xlsx', type: 'buffer' }))
 }

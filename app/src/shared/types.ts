@@ -545,7 +545,8 @@ export type IntegratedHistorySalaryPerson = {
   salaryLevel: number
   postAllowance: number
   livingAllowance: number
-  rowNumber?: number
+  /** 历史工资信息表的「部门内序号」，绩效工资表的序号列直接取它，不另行编号。 */
+  departmentSequence?: number
 }
 
 export type IntegratedHistorySalaryDataset = IntegratedHistorySalaryPeriod & {
