@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, firstVisibleSheetName, formatMoney, isReportPrintSheet, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, sourceKindText } from './monthlyPayrollPageHelpers'
+import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, firstVisibleSheetName, formatMoney, historySocialTaxTotal, isReportPrintSheet, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, sourceKindText } from './monthlyPayrollPageHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Clock, DocumentChecked, FolderOpened, Printer, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import { pushInProgress, type PushStep } from '../integration/insurancePushQueue'
@@ -1878,14 +1878,15 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="年月" width="110">
-          <template #default="{ row }">{{ row.year }}-{{ String(row.month).padStart(2, '0') }}</template>
-        </el-table-column>
-        <el-table-column label="生成时间" prop="createdAt" min-width="160" />
-        <el-table-column label="单位" prop="unitFullName" min-width="180" show-overflow-tooltip />
         <el-table-column label="在职" prop="activeCount" width="70" align="right" />
         <el-table-column label="遗补" prop="survivorCount" width="70" align="right" />
         <el-table-column label="退休房补" prop="retiredHousingCount" width="90" align="right" />
+        <el-table-column label="应发工资" width="120" align="right">
+          <template #default="{ row }">{{ formatMoney(row.salaryTotal) }}</template>
+        </el-table-column>
+        <el-table-column label="社保个税" width="120" align="right">
+          <template #default="{ row }">{{ formatMoney(historySocialTaxTotal(row)) }}</template>
+        </el-table-column>
         <el-table-column label="实发合计" width="120" align="right">
           <!-- 实发合计 = 在职实发 + 遗补实发 + 退休房补实发；额度匹配前置总额校验基准（网页工资项总额 = 实发合计 - 002交通费） -->
           <template #default="{ row }">{{
@@ -1942,6 +1943,10 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             </el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="年月" width="110">
+          <template #default="{ row }">{{ row.year }}-{{ String(row.month).padStart(2, '0') }}</template>
+        </el-table-column>
+        <el-table-column label="生成时间" prop="createdAt" min-width="160" />
       </el-table>
     </section>
 

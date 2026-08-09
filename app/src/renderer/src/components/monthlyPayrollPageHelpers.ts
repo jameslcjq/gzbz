@@ -16,6 +16,19 @@ export function formatMoney(value: number): string {
   return value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
+/**
+ * 历史记录里的 withholdingTotal 在两种来源下口径不同：
+ * 工资表模式已经把个税计入“五险一金”，本地工资数据模式则将个税单独保存。
+ */
+export function historySocialTaxTotal(
+  row: Pick<MonthlyPayrollRun, 'dataSourceMode' | 'withholdingTotal' | 'taxTotal'>
+): number {
+  const withholding = Number(row.withholdingTotal) || 0
+  const tax = Number(row.taxTotal) || 0
+  const total = row.dataSourceMode === 'integrated' ? withholding + tax : withholding
+  return Math.round((total + Number.EPSILON) * 100) / 100
+}
+
 export type ProcessMode = 'salary' | 'salary-social'
 
 export function periodKey(year: number, month: number): string {
