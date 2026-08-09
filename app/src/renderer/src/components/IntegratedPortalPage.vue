@@ -73,7 +73,7 @@ import {
   type ExternalSiteDef,
   type ExternalSiteUrls
 } from '@shared/externalSites'
-import { PORTAL_HOST } from '@shared/portalHost'
+import { isAllowedPortalUrl, PORTAL_HOST } from '@shared/portalHost'
 import {
   boundedPortalAutomationDelay,
   decidePortalAutomationRecovery,
@@ -261,18 +261,15 @@ function isBusinessPartition(partition?: string): boolean {
 function isBusinessAutomationTab(tab: Tab | undefined, liveUrl?: string): boolean {
   if (!tab) return false
   if (!isBusinessPartition(tab.partition)) return false
+  const url = liveUrl || tab.url || ''
+  if (!isAllowedPortalUrl(url)) return false
   if (tab.fixedKey && tab.keySuffix === businessKeySuffix) return true
   if (tab.temporaryBudgetKey) return false
   // 2026-07-21 门户升级（江苏财政统一门户 apaas 壳）后，点应用卡片会 window.open 弹出业务首页
   // businessHome_JS.html，弹窗被主进程转成无 fixedKey 的普通页签，工资/凭证/用款计划等业务页
   // 全部住在这些弹窗页签的 iframe 里。同业务分区且仍在门户站点内的页签必须一并注入，
   // 否则所有注入按钮都到不了业务页面。
-  const url = liveUrl || tab.url || ''
-  try {
-    return new URL(url).host === PORTAL_HOST
-  } catch {
-    return false
-  }
+  return true
 }
 
 function findPortalKeyTabId(suffix: PortalKeySuffix): string | null {
@@ -2623,6 +2620,9 @@ function onPageTitleUpdated(
 function onDidNavigate(tabId: string, event: { url?: string } | undefined): void {
   const t = findTabById(tabId)
   if (t && event?.url) t.url = event.url
+  if (event?.url && !isAllowedPortalUrl(event.url)) {
+    clearPortalAutomationInstallState(tabId)
+  }
 }
 
 function handleDidNavigate(tabId: string, event: unknown): void {
@@ -2835,6 +2835,7 @@ async function installPortalAutomationScriptsNow(tabId: string): Promise<boolean
     console.warn('获取 webview webContentsId 失败，回退到顶层注入', error)
     for (const script of scripts) {
       try {
+        if (!isBusinessAutomationTab(tab, wv.getURL())) return false
         await wv.executeJavaScript(script.code)
       } catch (e) {
         console.warn(`${script.name}注入失败`, e)
@@ -2866,6 +2867,7 @@ async function installPortalAutomationScriptsNow(tabId: string): Promise<boolean
     }
     if (needsTopLevelFallback) {
       try {
+        if (!isBusinessAutomationTab(tab, wv.getURL())) return false
         await wv.executeJavaScript(script.code)
         installedThisScript = true
       } catch (error) {
@@ -2984,25 +2986,7 @@ async function buildPortalAutomationScripts(tabId: string): Promise<PortalAutoma
 // ---------------------------------------------------------------------------
 // 工资数据初始化
 // ---------------------------------------------------------------------------
-async function initializeSalaryData(
-  skipConfirmation = false
-): Promise<IntegratedSalaryInitializationResult | null> {
-  if (!skipConfirmation) {
-    try {
-      await ElMessageBox.confirm(
-        '将从一体化导出工资数据，先自动备份，再整体替换本地“在职工资、退休工资、其他工资”三张中转表。仅用于首次使用或需要重新初始化时。',
-        '从一体化重新初始化工资数据',
-        {
-          confirmButtonText: '导出并重新初始化',
-          cancelButtonText: '取消',
-          type: 'warning'
-        }
-      )
-    } catch {
-      return null
-    }
-  }
-
+async function initializeSalaryData(): Promise<IntegratedSalaryInitializationResult | null> {
   const wv = await ensureBusinessWebview(15000)
   if (!wv) {
     ElMessage.warning('0101 业务操作页面尚未就绪')
@@ -3049,8 +3033,8 @@ async function initializeSalaryData(
       )
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      ElMessage.error(`重新初始化失败：${message}`)
-      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `✗ 重新初始化失败：${message}`)).catch(() => undefined)
+      ElMessage.error(`初始化失败：${message}`)
+      await wv.executeJavaScript(buildSalaryExportFeedbackScript(false, `✗ 初始化失败：${message}`)).catch(() => undefined)
       return null
     }
 
@@ -3058,7 +3042,7 @@ async function initializeSalaryData(
       .filter((item) => item.importedRows > 0)
       .map((item) => `${item.worksheetName} ${item.importedRows} 行`)
       .join('；')
-    const message = `已重新初始化工资数据：导入 ${initialized.importedRows} 行，替换旧数据 ${initialized.clearedRows} 行${worksheetSummary ? `（${worksheetSummary}）` : ''}`
+    const message = `已初始化工资数据：导入 ${initialized.importedRows} 行${worksheetSummary ? `（${worksheetSummary}）` : ''}`
     ElMessage.success(message)
     await wv.executeJavaScript(
       buildSalaryExportFeedbackScript(true, `✅ ${message}\n备份：${initialized.backupPath}`)

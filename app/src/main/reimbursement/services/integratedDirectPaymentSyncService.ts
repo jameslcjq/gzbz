@@ -4,6 +4,10 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { XMLParser } from 'fast-xml-parser'
 import { getDataRootDir } from '../paths'
+import {
+  assertExternalBufferSize,
+  assertExternalProcessingDeadline
+} from '../../security/externalFileGuard'
 
 export type IntegratedDirectPaymentSyncPayload = {
   entryRows?: unknown[]
@@ -211,7 +215,9 @@ function stripDataUrlPrefix(base64: string): string {
 
 function decodeExportFile(file: IntegratedDirectPaymentExportFile): Buffer {
   if (!file?.base64) throw new Error(`导出文件 ${file?.fileName || ''} 内容为空`)
-  return Buffer.from(stripDataUrlPrefix(file.base64), 'base64')
+  const buffer = Buffer.from(stripDataUrlPrefix(file.base64), 'base64')
+  assertExternalBufferSize(buffer, file.fileName || '一体化 XML 文件')
+  return buffer
 }
 
 function saveExportFile(kind: 'entry' | 'notice', file: IntegratedDirectPaymentExportFile, batchId: string): string {
@@ -246,6 +252,7 @@ function xmlRowToArray(row: any): string[] {
 }
 
 function parseSpreadsheetXmlRows(buffer: Buffer, label: string): RowObject[] {
+  assertExternalBufferSize(buffer, label)
   const xml = buffer.toString('utf8').replace(/^\uFEFF/, '').trim()
   if (!xml) return []
   const parser = new XMLParser({
@@ -255,7 +262,9 @@ function parseSpreadsheetXmlRows(buffer: Buffer, label: string): RowObject[] {
     parseAttributeValue: false,
     trimValues: false,
   })
+  const startedAt = Date.now()
   const workbook = parser.parse(xml)
+  assertExternalProcessingDeadline(startedAt, label)
   const worksheets = asArray(workbook?.Workbook?.Worksheet)
   const firstTable = worksheets
     .map((sheet: any) => sheet?.Table)

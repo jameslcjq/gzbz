@@ -113,20 +113,23 @@ export async function logFileOperation(
     batchId: number
     action: string
     filePath: string
+    targetPath?: string
+    snapshotPath?: string
     fileLabel?: string
     error?: unknown
   }
 ): Promise<void> {
-  const snapshot = await safeFileSnapshot(input.filePath)
+  const snapshot = await safeFileSnapshot(input.snapshotPath ?? input.filePath)
   await run(
     database,
     `INSERT INTO file_operation_logs
-      (batch_id, action, file_path, file_label, existed, file_size, sha256, error)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      (batch_id, action, file_path, target_path, file_label, existed, file_size, sha256, error)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.batchId,
       input.action,
       input.filePath,
+      input.targetPath ?? null,
       input.fileLabel ?? null,
       snapshot.existed ? 1 : 0,
       snapshot.size ?? null,

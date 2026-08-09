@@ -50,6 +50,10 @@ export function normalizeText(input: string): string {
     .replace(/\n[ ]+/g, '\n')
     .replace(/[ ]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
+    // 数电票 PDF 常把“购买方信息/销售方信息”按竖排字逐行抽出；先还原标签，
+    // 否则通用分段会把第一处“名称”误当成销售方，导致收款对象写成购买单位。
+    .replace(/购\s*买\s*方\s*信\s*息/g, '购买方信息')
+    .replace(/销\s*售\s*方\s*信\s*息/g, '销售方信息')
     .trim());
 }
 

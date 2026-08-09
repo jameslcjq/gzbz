@@ -677,6 +677,7 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
       batch_id INTEGER NOT NULL,
       action TEXT NOT NULL,
       file_path TEXT NOT NULL,
+      target_path TEXT,
       file_label TEXT,
       existed INTEGER NOT NULL DEFAULT 0,
       file_size INTEGER,
@@ -701,6 +702,9 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
     { name: 'previous_values', definition: 'TEXT' }
   ])
   await ensureColumns(database, 'import_logs', [{ name: 'batch_id', definition: 'INTEGER' }])
+  await ensureColumns(database, 'file_operation_logs', [
+    { name: 'target_path', definition: 'TEXT' }
+  ])
   const addedMonthlyPayrollColumns = await ensureColumns(database, 'monthly_payroll_runs', [
     { name: 'retired_housing_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
     { name: 'active_actual_pay', definition: 'REAL NOT NULL DEFAULT 0' },

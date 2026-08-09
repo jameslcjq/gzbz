@@ -11,7 +11,12 @@ import { EventEmitter } from 'node:events'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { getDataRootDir } from '../paths'
+import {
+  completeParsedInvoiceFile,
+  lookupCachedInvoiceResult,
+} from './invoiceProcessingCore'
+import type { InvoiceParseBundle } from './invoiceParsingWorkerCore'
+import { processInvoiceWithCache } from './invoiceProcessorFlow'
 
 export type ItemStatus =
   | 'queued'        // 等待处理
@@ -131,12 +136,16 @@ class InvoiceProcessor extends EventEmitter {
 
   // 单张处理完整流程
   private async processOne(filePath: string): Promise<ItemResult> {
-    return this.worker.process(filePath)
+    return processInvoiceWithCache(filePath, {
+      lookupCached: lookupCachedInvoiceResult,
+      parse: (targetPath) => this.worker.process(targetPath),
+      complete: completeParsedInvoiceFile,
+    })
   }
 }
 
 interface WorkerJob {
-  resolve: (result: ItemResult) => void
+  resolve: (result: InvoiceParseBundle) => void
   reject: (error: Error) => void
 }
 
@@ -147,10 +156,10 @@ class InvoiceProcessorWorkerClient {
   private nextId = 1
   private pending = new Map<string, WorkerJob>()
 
-  async process(filePath: string): Promise<ItemResult> {
+  async process(filePath: string): Promise<InvoiceParseBundle> {
     await this.start()
     const id = String(this.nextId++)
-    return new Promise<ItemResult>((resolve, reject) => {
+    return new Promise<InvoiceParseBundle>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         this.restartAfterTimeout()
@@ -204,8 +213,6 @@ class InvoiceProcessorWorkerClient {
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: '1',
-          APP_DATA_DIR: getDataRootDir(),
-          APP_USER_DATA_PATH: getDataRootDir(),
         },
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],

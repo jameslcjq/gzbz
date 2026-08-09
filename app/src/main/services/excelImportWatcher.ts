@@ -18,7 +18,7 @@ import { isValidIdCard, normalizeHeader, text } from './monthly-payroll/monthlyP
 
 const importableExtensions = new Set(['.xlsx', '.xls', '.csv'])
 const memoryLogs: ExcelImportLog[] = []
-type MonthlyPayrollFileKind = 'salary' | 'social' | 'tax'
+export type MonthlyPayrollFileKind = 'salary' | 'social' | 'tax'
 const directImportMonthlyPayrollWorksheetNames = new Set(['在职工资', '退休工资', '其他工资'])
 const importQueueCooldownMs = 2500
 const processedImportFolders = [importSucceededFolder, importFailedFolder]
@@ -585,7 +585,7 @@ function isAnnualAdjustmentFile(filePath: string): boolean {
   )
 }
 
-function classifyMonthlyPayrollFile(filePath: string): MonthlyPayrollFileKind | undefined {
+export function classifyMonthlyPayrollFile(filePath: string): MonthlyPayrollFileKind | undefined {
   if (isAnnualAdjustmentFile(filePath)) return undefined
   const facts = getWorkbookFacts(filePath)
   if (facts.looksLikeSalary) return 'salary'

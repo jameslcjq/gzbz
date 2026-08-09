@@ -1,0 +1,65 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as XLSX from 'xlsx'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+
+vi.mock('electron', () => ({ shell: { openPath: async () => '' } }))
+vi.mock('../../src/main/db/connection', () => ({
+  all: async () => [],
+  getDatabase: async () => ({}),
+  run: async () => undefined
+}))
+vi.mock('../../src/main/services/excelImport', () => ({ commitExcelImport: async () => ({}) }))
+vi.mock('../../src/main/services/budget/personnelExpensePlanPrefill', () => ({
+  isPersonnelExpensePlanWorkbook: () => false
+}))
+vi.mock('../../src/main/config/paths', () => ({
+  importFolder: '',
+  importSucceededFolder: '',
+  importFailedFolder: ''
+}))
+
+import { classifyMonthlyPayrollFile } from '../../src/main/services/excelImportWatcher'
+
+describe('工资报账来源文件按真实工作簿内容分类', () => {
+  let root = ''
+
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'monthly-payroll-classify-'))
+  })
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }))
+
+  function workbook(fileName: string, sheetName: string, rows: unknown[][]): string {
+    const book = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), sheetName)
+    const path = join(root, fileName)
+    XLSX.writeFile(book, path)
+    return path
+  }
+
+  it('工资源表、个税表、社保表分别进入正确流程', () => {
+    const salary = workbook('中性文件A.xlsx', '公办在职', [
+      ['身份证号', '姓名', '岗位工资', '薪级工资', '实发工资合计'],
+      ['320101199001010011', '张三', 1000, 500, 3000]
+    ])
+    const tax = workbook('中性文件B.xlsx', 'Sheet1', [
+      ['姓名', '证件号码', '应补（退）税额', '税款所属期起'],
+      ['张三', '320101199001010011', 30, '2025-12-01']
+    ])
+    const social = workbook('中性文件C.xlsx', 'Sheet1', [
+      ['征收项目', '应缴费额(元)', '费款所属期起'],
+      ['养老保险', 300, '2025-12-01']
+    ])
+
+    expect(classifyMonthlyPayrollFile(salary)).toBe('salary')
+    expect(classifyMonthlyPayrollFile(tax)).toBe('tax')
+    expect(classifyMonthlyPayrollFile(social)).toBe('social')
+  })
+
+  it('只改文件名不会把普通表格误判成工资、个税或社保', () => {
+    const unrelated = workbook('工资个税社保.xlsx', 'Sheet1', [['姓名', '金额'], ['张三', 100]])
+    expect(classifyMonthlyPayrollFile(unrelated)).toBeUndefined()
+  })
+})

@@ -9,6 +9,7 @@ import {
 } from '../services/integratedDirectPaymentSyncService'
 import { executeInAllPortalFrames } from '../../integration/portalFrameExecution'
 import type { PortalFrameExecutionResult } from '../../../shared/portalAutomationInstall'
+import { isAllowedPortalUrl } from '../../../shared/portalHost'
 
 // 一体化对接：把脚本注入到门户 webview 的各 frame、取门户 token、外开链接、录制落盘。
 // 注入核心来自工资系统 appApi.ts 的同名 handler，逻辑不变。
@@ -69,6 +70,16 @@ export function setupIntegrationIpc(): void {
             reason: '找不到 webContents'
           }
         }
+        if (!isAllowedPortalUrl(wc.getURL(), process.env)) {
+          return {
+            ok: false,
+            count: 0,
+            totalCount: 0,
+            failedCount: 0,
+            mainFrameOk: false,
+            reason: '当前页面不是允许的一体化门户，已拒绝执行脚本'
+          }
+        }
         return executeInAllPortalFrames(wc, payload.code)
       } catch (error) {
         return {
@@ -96,6 +107,9 @@ export function setupIntegrationIpc(): void {
       try {
         const wc = webContents.fromId(payload.webContentsId)
         if (!wc) return { ok: false, reason: '找不到 webContents' }
+        if (!isAllowedPortalUrl(wc.getURL(), process.env)) {
+          return { ok: false, reason: '当前页面不是允许的一体化门户，已拒绝执行脚本' }
+        }
         const frames = wc.mainFrame.framesInSubtree
         const results: Array<{ frameUrl: string; value: unknown }> = []
         await Promise.all(

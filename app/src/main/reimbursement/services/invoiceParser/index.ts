@@ -5,6 +5,7 @@ import { ofdParser } from './ofdParser';
 import { qrParser } from './qrParser';
 import { mergeAndValidate } from './validator';
 import type { FileSniffResult, MergedResult, ParseInvoiceOptions, ParseResult } from './types';
+import { assertExternalFileForRead } from '../../../security/externalFileGuard';
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff']);
 
@@ -50,6 +51,7 @@ export async function parseInvoiceFiles(filePaths: string[], options: ParseInvoi
 }
 
 export async function sniffFile(filePath: string): Promise<FileSniffResult> {
+  assertExternalFileForRead(filePath, '发票文件');
   const ext = path.extname(filePath).toLowerCase();
   const fd = await fs.open(filePath, 'r');
   try {
@@ -69,8 +71,10 @@ export async function sniffFile(filePath: string): Promise<FileSniffResult> {
 
 async function zipLooksLikeOfd(filePath: string): Promise<boolean> {
   // 避免在 index.ts 强依赖 adm-zip 的类型。真正解析仍在 ofdParser。
+  const AdmZip = (await import('adm-zip')).default;
+  // 安全限制的拒绝原因必须向上返回，不能被“不是 OFD”的兼容分支吞掉。
+  assertExternalFileForRead(filePath, '发票压缩包', { inspectArchive: true });
   try {
-    const AdmZip = (await import('adm-zip')).default;
     const zip = new AdmZip(filePath);
     return zip.getEntries().some((entry) => /(^|\/)OFD\.xml$/i.test(entry.entryName) || /Doc_\d+\//i.test(entry.entryName));
   } catch {

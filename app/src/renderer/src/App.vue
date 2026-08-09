@@ -220,7 +220,7 @@ const payrollSubTab = ref<PayrollSubTab>('monthly')
 const monthlyPayrollRefreshKey = ref(0)
 const integratedPortalPageRef = ref<{
   resolveBudgetProjectCodesFromPortal: (unit?: BudgetProjectCodeTargetUnit) => Promise<BudgetProjectCodeResult>
-  initializeSalaryData: (skipConfirmation?: boolean) => Promise<IntegratedSalaryInitializationResult | null>
+  initializeSalaryData: () => Promise<IntegratedSalaryInitializationResult | null>
 } | null>(null)
 
 const modulePermissionMap: Record<string, PermissionId[]> = {
@@ -1538,20 +1538,6 @@ async function resolveBudgetProjectCodesFromPortal(
 }
 
 async function initializeIntegratedSalaryFromPortal(): Promise<void> {
-  try {
-    await ElMessageBox.confirm(
-      '将从一体化重新导出工资数据；系统会先备份，再清空并整体替换“在职工资、退休工资、其他工资”三张中转表。未月结的工资报账记录不能执行此操作。',
-      '从一体化重新初始化工资数据',
-      {
-        confirmButtonText: '继续初始化',
-        cancelButtonText: '取消',
-        type: 'warning'
-      }
-    )
-  } catch {
-    return
-  }
-
   openIntegrationModule()
   await nextTick()
   const page = integratedPortalPageRef.value
@@ -1559,7 +1545,7 @@ async function initializeIntegratedSalaryFromPortal(): Promise<void> {
     ElMessage.warning('一体化系统页面尚未加载，请稍后再试')
     return
   }
-  const result = await page.initializeSalaryData(true)
+  const result = await page.initializeSalaryData()
   if (!result) return
 
   activeModuleKey.value = 'integrated'

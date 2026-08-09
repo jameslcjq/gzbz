@@ -480,6 +480,43 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
   })
   await cleanupMonthlyPayrollGeneratedFiles(database, operationBatchId, outdatedRuns)
 
+  const completedArchiveMoves = await readCompletedArchiveMoves(
+    database,
+    finalRun.year,
+    finalRun.month
+  )
+  const moveSpecs = [
+    {
+      sourcePath: finalRun.reportSnapshot?.sourceSalaryOriginalPath ?? null,
+      label: '原始工资表',
+      archiveNameSourcePath: finalRun.sourceSalaryPath ?? undefined
+    },
+    {
+      sourcePath: finalRun.sourceSalaryPath,
+      label: finalRun.reportSnapshot?.sourceSalaryOriginalPath ? '写入个税工资表' : '工资表'
+    },
+    { sourcePath: finalRun.sourceSocialPath, label: '社保' },
+    { sourcePath: finalRun.sourceTaxPath, label: '个税' },
+    { sourcePath: finalRun.insuranceImportPath, label: '保险导入' },
+    { sourcePath: finalRun.salaryImportPath, label: '工资导入' },
+    { sourcePath: finalRun.payrollBackpayPath, label: '补发工资' },
+    { sourcePath: finalRun.voucherImportPath, label: '凭证' }
+  ]
+  const movedPaths: Array<string | null> = []
+  for (const spec of moveSpecs) {
+    movedPaths.push(
+      await moveArchiveFile(
+        database,
+        operationBatchId,
+        spec.sourcePath,
+        archiveDir,
+        spec.label,
+        archiveDate,
+        spec.archiveNameSourcePath,
+        findCompletedArchiveTarget(completedArchiveMoves, spec.sourcePath, spec.label)
+      )
+    )
+  }
   const [
     archivedOriginalSalaryPath,
     archivedSalaryPath,
@@ -489,31 +526,7 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
     archivedSalaryImportPath,
     archivedPayrollBackpayPath,
     archivedVoucherImportPath
-  ] = await Promise.all([
-    moveArchiveFile(
-      database,
-      operationBatchId,
-      finalRun.reportSnapshot?.sourceSalaryOriginalPath ?? null,
-      archiveDir,
-      '原始工资表',
-      archiveDate,
-      finalRun.sourceSalaryPath ?? undefined
-    ),
-    moveArchiveFile(
-      database,
-      operationBatchId,
-      finalRun.sourceSalaryPath,
-      archiveDir,
-      finalRun.reportSnapshot?.sourceSalaryOriginalPath ? '写入个税工资表' : '工资表',
-      archiveDate
-    ),
-    moveArchiveFile(database, operationBatchId, finalRun.sourceSocialPath, archiveDir, '社保', archiveDate),
-    moveArchiveFile(database, operationBatchId, finalRun.sourceTaxPath, archiveDir, '个税', archiveDate),
-    moveArchiveFile(database, operationBatchId, finalRun.insuranceImportPath, archiveDir, '保险导入', archiveDate),
-    moveArchiveFile(database, operationBatchId, finalRun.salaryImportPath, archiveDir, '工资导入', archiveDate),
-    moveArchiveFile(database, operationBatchId, finalRun.payrollBackpayPath, archiveDir, '补发工资', archiveDate),
-    moveArchiveFile(database, operationBatchId, finalRun.voucherImportPath, archiveDir, '凭证', archiveDate)
-  ])
+  ] = movedPaths
   const archivedFiles = [
     archivedOriginalSalaryPath,
     archivedSalaryPath,
@@ -662,8 +675,14 @@ export async function cancelMonthlyPayrollMonthClose(id: number): Promise<Monthl
     action: 'cancel-archive',
     rows: monthRows
   })
-  await restoreMonthlyPayrollSourceFiles(monthRunList)
+  const completedArchiveMoves = await readCompletedArchiveMoves(
+    database,
+    targetRun.year,
+    targetRun.month
+  )
+  await restoreMonthlyPayrollSourceFiles(monthRunList, completedArchiveMoves)
   await cleanupMonthlyPayrollGeneratedFiles(database, operationBatchId, monthRunList)
+  await cleanupPartiallyArchivedGeneratedFiles(database, operationBatchId, completedArchiveMoves)
   // 先恢复月结时前滚过且未被后续导入修改的期间；随后恢复补发/补扣并重算，避免
   // 重算刷新 md_updated_at 后把所有期间恢复都误判成冲突。
   await restoreMonthCloseWorksheetPeriods(database, operationBatchId, targetRun.year, targetRun.month)
@@ -1171,16 +1190,70 @@ function monthlyPayrollArchiveDir(run: MonthlyPayrollRun): string {
   return getSalaryPeriodOutputPath(run.year, run.month)
 }
 
-async function moveArchiveFile(
+export interface CompletedArchiveMove {
+  sourcePath: string
+  targetPath: string
+  label: string
+}
+
+async function readCompletedArchiveMoves(
+  database: Awaited<ReturnType<typeof getDatabase>>,
+  year: number,
+  month: number
+): Promise<CompletedArchiveMove[]> {
+  const targetName = `${year}-${String(month).padStart(2, '0')}`
+  const rows = await all<{
+    sourcePath: string
+    targetPath: string
+    label: string | null
+  }>(
+    database,
+    `SELECT file_log.file_path AS sourcePath,
+            file_log.target_path AS targetPath,
+            file_log.file_label AS label
+       FROM file_operation_logs file_log
+       JOIN operation_batches batch_log ON batch_log.id = file_log.batch_id
+      WHERE batch_log.kind = 'monthly-payroll.archive-month'
+        AND batch_log.target_name = ?
+        AND file_log.action = 'move-to-archive'
+        AND file_log.target_path IS NOT NULL
+      ORDER BY file_log.id DESC`,
+    [targetName]
+  )
+  const seen = new Set<string>()
+  const result: CompletedArchiveMove[] = []
+  for (const row of rows) {
+    const key = `${row.sourcePath}\u0000${row.label ?? ''}`
+    if (!row.sourcePath || !row.targetPath || seen.has(key)) continue
+    seen.add(key)
+    result.push({ sourcePath: row.sourcePath, targetPath: row.targetPath, label: row.label ?? '' })
+  }
+  return result
+}
+
+export function findCompletedArchiveTarget(
+  moves: CompletedArchiveMove[],
+  sourcePath: string | null,
+  label: string
+): string | null {
+  if (!sourcePath) return null
+  return moves.find((move) => move.sourcePath === sourcePath && move.label === label)?.targetPath ?? null
+}
+
+export async function moveArchiveFile(
   database: Awaited<ReturnType<typeof getDatabase>>,
   batchId: number,
   sourcePath: string | null,
   targetDir: string,
   label: string,
   archiveDate: string,
-  archiveNameSourcePath?: string
+  archiveNameSourcePath?: string,
+  completedTargetPath?: string | null
 ): Promise<string | null> {
-  if (!sourcePath || !existsSync(sourcePath)) return null
+  if (!sourcePath) return null
+  if (!existsSync(sourcePath)) {
+    return completedTargetPath && existsSync(completedTargetPath) ? completedTargetPath : null
+  }
   mkdirSync(targetDir, { recursive: true })
   const targetPath = uniqueArchivePath(
     targetDir,
@@ -1190,17 +1263,31 @@ async function moveArchiveFile(
       basename(archiveNameSourcePath ?? sourcePath)
     )
   )
-  await logFileOperation(database, {
-    batchId,
-    action: 'move-to-archive',
-    filePath: sourcePath,
-    fileLabel: label
-  })
   try {
     await rename(sourcePath, targetPath)
   } catch {
     await copyFile(sourcePath, targetPath)
     await unlink(sourcePath)
+  }
+  try {
+    await logFileOperation(database, {
+      batchId,
+      action: 'move-to-archive',
+      filePath: sourcePath,
+      targetPath,
+      snapshotPath: targetPath,
+      fileLabel: label
+    })
+  } catch (error) {
+    // 记录没有写成就不允许留下“无记录的已搬文件”，尽力退回原位后再报错。
+    try {
+      mkdirSync(dirname(sourcePath), { recursive: true })
+      await rename(targetPath, sourcePath)
+    } catch {
+      await copyFile(targetPath, sourcePath)
+      await unlink(targetPath)
+    }
+    throw error
   }
   return targetPath
 }
@@ -1805,12 +1892,59 @@ async function isFileReferencedByOtherRuns(
   return rows.some((row) => !currentRunIds.has(Number(row.id)))
 }
 
-async function restoreMonthlyPayrollSourceFiles(runs: MonthlyPayrollRun[]): Promise<void> {
+async function restoreMonthlyPayrollSourceFiles(
+  runs: MonthlyPayrollRun[],
+  completedMoves: CompletedArchiveMove[] = []
+): Promise<void> {
   const restoredTargets = new Set<string>()
+  const sourceLabels = new Set(['原始工资表', '工资表', '写入个税工资表', '社保', '个税'])
+  for (const move of completedMoves) {
+    if (!sourceLabels.has(move.label)) continue
+    await restoreCompletedArchiveMove(move, restoredTargets)
+  }
   for (const run of runs) {
     await restoreArchiveSourceFile(run, run.sourceSalaryPath, ['原始工资表', '工资表', '写入个税工资表'], restoredTargets)
     await restoreArchiveSourceFile(run, run.sourceSocialPath, '社保', restoredTargets)
     await restoreArchiveSourceFile(run, run.sourceTaxPath, '个税', restoredTargets)
+  }
+}
+
+export async function restoreCompletedArchiveMove(
+  move: CompletedArchiveMove,
+  restoredTargets: Set<string>
+): Promise<void> {
+  if (
+    restoredTargets.has(move.sourcePath) ||
+    existsSync(move.sourcePath) ||
+    !existsSync(move.targetPath)
+  ) {
+    return
+  }
+  mkdirSync(dirname(move.sourcePath), { recursive: true })
+  try {
+    await rename(move.targetPath, move.sourcePath)
+  } catch {
+    await copyFile(move.targetPath, move.sourcePath)
+    await unlink(move.targetPath)
+  }
+  restoredTargets.add(move.sourcePath)
+}
+
+export async function cleanupPartiallyArchivedGeneratedFiles(
+  database: Awaited<ReturnType<typeof getDatabase>>,
+  batchId: number,
+  completedMoves: CompletedArchiveMove[]
+): Promise<void> {
+  const generatedLabels = new Set(['保险导入', '工资导入', '补发工资', '凭证'])
+  for (const move of completedMoves) {
+    if (!generatedLabels.has(move.label) || !existsSync(move.targetPath)) continue
+    await logFileOperation(database, {
+      batchId,
+      action: 'delete-partial-archive',
+      filePath: move.targetPath,
+      fileLabel: move.label
+    })
+    await unlink(move.targetPath)
   }
 }
 

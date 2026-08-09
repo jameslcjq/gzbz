@@ -1,5 +1,5 @@
 import readline from 'node:readline'
-import { processInvoiceFile } from '../services/invoiceProcessingCore'
+import { parseInvoiceFileInWorker } from '../services/invoiceParsingWorkerCore'
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
 
@@ -37,7 +37,7 @@ rl.on('line', async (line) => {
 
   const id = String(message.id || '')
   try {
-    const result = await processInvoiceFile(String(message.filePath || ''))
+    const result = await parseInvoiceFileInWorker(String(message.filePath || ''))
     send({ id, ok: true, result })
   } catch (error: any) {
     send({ id, ok: false, error: error?.message || String(error) })

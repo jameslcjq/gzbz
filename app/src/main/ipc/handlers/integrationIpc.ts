@@ -5,6 +5,7 @@ import { getImportWatcherStatus } from '../../services/excelImportWatcher'
 import { shell } from 'electron'
 import { executeInAllPortalFrames } from '../../integration/portalFrameExecution'
 import type { PortalFrameExecutionResult } from '../../../shared/portalAutomationInstall'
+import { isAllowedPortalUrl } from '../../../shared/portalHost'
 
 // 一体化门户自动化：外链、原生录制、门户 token、跨帧执行（从 appApi.ts 抽出）
 export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
@@ -201,6 +202,9 @@ export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
         const { webContents } = await import('electron')
         const wc = webContents.fromId(payload.webContentsId)
         if (!wc) return { ok: false, reason: '找不到 webContents' }
+        if (!isAllowedPortalUrl(wc.getURL(), process.env)) {
+          return { ok: false, reason: '当前页面不是允许的一体化门户，已拒绝执行脚本' }
+        }
         const frames = wc.mainFrame.framesInSubtree
         const results: Array<{ frameUrl: string; value: unknown }> = []
         await Promise.all(
@@ -277,6 +281,16 @@ export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
             failedCount: 0,
             mainFrameOk: false,
             reason: '找不到 webContents'
+          }
+        }
+        if (!isAllowedPortalUrl(wc.getURL(), process.env)) {
+          return {
+            ok: false,
+            count: 0,
+            totalCount: 0,
+            failedCount: 0,
+            mainFrameOk: false,
+            reason: '当前页面不是允许的一体化门户，已拒绝执行脚本'
           }
         }
         return executeInAllPortalFrames(wc, payload.code)

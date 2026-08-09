@@ -25,8 +25,8 @@ type WorksheetSnapshot = {
 }
 
 /**
- * 一体化工资表只在首次使用或用户显式重置时进入本地三张中转表。
- * 全部源文件先完成解析校验，再备份、清空、导入；若导入任一文件失败，自动还原清空前快照。
+ * 只在本地三张工资表全部为空时，用一体化导出文件建立初始数据。
+ * 日常导入不得借此入口覆盖已有数据；确需整体重建时，必须先逐张执行独立的清空操作。
  */
 export async function initializeIntegratedSalaryData(
   files: IntegratedSalaryInitializationFile[]
@@ -163,7 +163,7 @@ async function clearIntegratedSalaryWorksheets(
       kind: 'integrated-salary.initialize',
       targetType: 'integrated-salary',
       targetName: integratedSalaryWorksheetNames.join('、'),
-      reason: '从一体化重新初始化工资数据三表',
+      reason: '从一体化初始化工资数据三表',
       meta
     })
     for (const snapshot of snapshots) {
@@ -208,7 +208,7 @@ async function restoreIntegratedSalarySnapshots(
       await run(database, `DELETE FROM import_batch_rows WHERE batch_id IN (${placeholders})`, importedBatchIds)
       await run(
         database,
-        `UPDATE import_batches SET status = 'rolled-back', message = '重新初始化失败，已自动还原原工资数据' WHERE id IN (${placeholders})`,
+        `UPDATE import_batches SET status = 'rolled-back', message = '初始化失败，已自动还原原工资数据' WHERE id IN (${placeholders})`,
         importedBatchIds
       )
       await run(database, `DELETE FROM import_logs WHERE batch_id IN (${placeholders})`, importedBatchIds)
@@ -216,7 +216,7 @@ async function restoreIntegratedSalarySnapshots(
     await run(database, 'COMMIT')
   } catch (error) {
     await run(database, 'ROLLBACK').catch(() => undefined)
-    throw new Error(`重新初始化失败且自动还原失败，请使用备份恢复：${error instanceof Error ? error.message : String(error)}`)
+    throw new Error(`初始化失败且自动还原失败，请使用备份恢复：${error instanceof Error ? error.message : String(error)}`)
   }
   await refreshAllPersonnelStatuses(database)
 }
@@ -232,7 +232,7 @@ async function markInitializationRollback(
   await run(
     database,
     `UPDATE operation_batches SET reason = ? WHERE id = ?`,
-    [`从一体化重新初始化工资数据失败，已自动还原：${message}`, operationBatchId]
+    [`从一体化初始化工资数据失败，已自动还原：${message}`, operationBatchId]
   )
 }
 
@@ -262,8 +262,7 @@ async function countIntegratedSalaryRows(): Promise<
   for (const worksheetName of integratedSalaryWorksheetNames) {
     const worksheet = worksheets.find((item) => item.name === worksheetName)
     if (!worksheet) {
-      result.push({ worksheetName, rowCount: 0 })
-      continue
+      throw new Error('无法确认三张工资表是否为空，请关闭占用程序后重试')
     }
     try {
       const rows = await all<{ total: number }>(
@@ -272,7 +271,7 @@ async function countIntegratedSalaryRows(): Promise<
       )
       result.push({ worksheetName, rowCount: Number(rows[0]?.total ?? 0) })
     } catch {
-      result.push({ worksheetName, rowCount: 0 })
+      throw new Error('无法确认三张工资表是否为空，请关闭占用程序后重试')
     }
   }
   return result

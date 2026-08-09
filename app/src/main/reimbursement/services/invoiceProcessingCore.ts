@@ -1,7 +1,5 @@
 import path from 'path'
 import fs from 'node:fs'
-import crypto from 'node:crypto'
-import { parseInvoiceFile } from './invoiceParser'
 import { findHardDuplicate, findSoftDuplicate, normalizeBlanksForInsert } from './invoiceDedup'
 import { archiveAndRename, quarantineFile, removeFromWatchDir } from './invoiceFileUtils'
 import { repos } from '../repositories'
@@ -18,9 +16,15 @@ import { OCR_ENGINE_VERSION, RULE_VERSION } from './invoiceRecognitionVersions'
 import type { ItemResult } from './invoiceProcessor'
 import {
   applyParsedInvoiceDefaults,
-  mapParserFieldName as sharedMapParserFieldName,
   mapParserFieldsToInvoice as sharedMapParserFieldsToInvoice,
 } from '../../../shared/invoiceRules'
+import {
+  buildOcrRaw,
+  calculateInvoiceFileHash,
+  parseInvoiceFileInWorker,
+  type InvoiceParseBundle,
+  type RecognitionStep,
+} from './invoiceParsingWorkerCore'
 
 // ── 识别缓存：同一文件（路径+大小+修改时间）已识别过就直接返回 ──
 
@@ -32,15 +36,6 @@ function isAmountPresent(invoiceData: any): boolean {
 }
 function shouldAutoSave(importStatus: any, invoiceData: any): boolean {
   return AUTO_SAVE_IMPORT_STATUSES.includes(importStatus) && isAmountPresent(invoiceData)
-}
-
-function getOcrCacheKey(filePath: string): string | null {
-  try {
-    const stat = fs.statSync(filePath)
-    return `${filePath}|${stat.size}|${stat.mtimeMs}`
-  } catch {
-    return null
-  }
 }
 
 async function lookupOcrCache(filePath: string, currentFileHash: string | null): Promise<ItemResult | null> {
@@ -73,16 +68,6 @@ async function lookupOcrCache(filePath: string, currentFileHash: string | null):
       parsedData,
       mismatchFields: row.mismatch_fields ? JSON.parse(row.mismatch_fields) : [],
     }
-  } catch {
-    return null
-  }
-}
-
-function hashFileSync(filePath: string): string | null {
-  try {
-    const h = crypto.createHash('sha256')
-    h.update(fs.readFileSync(filePath))
-    return h.digest('hex')
   } catch {
     return null
   }
@@ -265,53 +250,33 @@ function convertLegacyOcrRaw(raw: any): any {
   return { steps, merged: raw.merged || {}, classification: null }
 }
 
+export async function lookupCachedInvoiceResult(filePath: string): Promise<ItemResult | null> {
+  const fileHash = calculateInvoiceFileHash(filePath)
+  return (await lookupOcrCache(filePath, fileHash)) || (await lookupGlobalOcrCache(filePath, fileHash))
+}
+
+/** 主进程兼容入口：先查缓存，未命中时才解析，再完成查重、归档和保存。 */
 export async function processInvoiceFile(filePath: string): Promise<ItemResult> {
-  const fileHash = hashFileSync(filePath)
+  const cached = await lookupCachedInvoiceResult(filePath)
+  if (cached) return cached
+  return completeParsedInvoiceFile(await parseInvoiceFileInWorker(filePath))
+}
 
-  // 缓存命中：已识别过且文件未变动 → 直接返回上次识别结果
-  const cached = await lookupOcrCache(filePath, fileHash) || await lookupGlobalOcrCache(filePath, fileHash)
-  if (cached) {
-    return cached
-  }
-
-  // 本地解析（QR + PDF/OFD 文本）。OCR 已移除。
-  const merged = await parseInvoiceFile(filePath, { enableQrDecode: true })
-
-  const parsedFields = merged.fields || {}
-  const mismatch = Array.isArray(merged.mismatch) ? merged.mismatch : []
-  const mismatchFields = mismatch.map((m: any) => mapParserFieldName(m.field)).filter(Boolean)
-  const results = Array.isArray(merged.results) ? merged.results : []
-
-  // ── 构建结构化识别步骤日志 ──
-  const steps: RecognitionStep[] = []
-
-  // QR 步骤
-  const qrRes = results.find((r: any) => r.source === 'qr')
-  if (qrRes) {
-    steps.push(buildStepFromParseResult(qrRes))
-  } else {
-    steps.push({ step: 'qr', status: 'not_called', reason: '非图片文件或未启用QR解码', fields: {} })
-  }
-
-  // PDF/OFD 步骤
-  const pdfRes = results.find((r: any) => r.source === 'pdf')
-  if (pdfRes) steps.push(buildStepFromParseResult(pdfRes))
-  const ofdRes = results.find((r: any) => r.source === 'ofd')
-  if (ofdRes) steps.push(buildStepFromParseResult(ofdRes))
-
-  const invoiceData = mapParserFieldsToInvoice(parsedFields, merged)
+/** 接收后台进程的纯解析结果；所有数据库和文件归档动作都从这里开始。 */
+export async function completeParsedInvoiceFile(parsed: InvoiceParseBundle): Promise<ItemResult> {
+  const {
+    filePath,
+    fileHash,
+    parsedFields,
+    mismatchFields,
+    steps,
+    invoiceData,
+    qrFields,
+    qrSuccess,
+    qrAmount,
+    structuredParseSucceeded,
+  } = parsed
   applyBusinessDefaults(invoiceData, parsedFields)
-
-  const qrFields = qrRes?.fields || {}
-  const qrSuccess = Boolean(qrRes && qrRes.confidence > 0 && qrFields.invoiceNo)
-  const qrAmount = qrFields.totalAmount ? Number(qrFields.totalAmount) : undefined
-
-  const ofdOrPdfOk = results.some((r: any) =>
-    (r.source === 'ofd' || r.source === 'pdf') && r.confidence >= 0.3 && r.fields?.sellerName)
-
-  // QR 原始文本
-  const qrResult = results.find((r: any) => r.source === 'qr' && r.rawText)
-  if (qrResult?.rawText && !invoiceData.qr_raw) invoiceData.qr_raw = qrResult.rawText
 
   // 查重（先查硬重复 via 归档，这里查软重复）
   const softDup = findSoftDuplicate({
@@ -335,7 +300,7 @@ export async function processInvoiceFile(filePath: string): Promise<ItemResult> 
   // OFD/PDF 结构化解析成功 → 直接入库
   // 金额闸（审查 F1/F2）：结构化解析仅凭 sellerName 不足以自动入库，必须有正金额；
   // 缺金额则落到下方分类路径按规则走人工（避免金额=0 的票自动入账）。
-  if (ofdOrPdfOk && isAmountPresent(invoiceData)) {
+  if (structuredParseSucceeded && isAmountPresent(invoiceData)) {
     const payee = matchPayee(invoiceData.seller_name)
     invoiceData.ocr_level = 'L1'
     // 金额来自结构化解析(PDF/OFD)，按实际来源标注，不再硬编码 'qr'（审查 F3）。
@@ -468,88 +433,8 @@ function applyBusinessDefaults(target: any, parsedFields: any) {
   applyParsedInvoiceDefaults(target, parsedFields, matches)
 }
 
-function mapParserFieldName(field: string): string {
-  return sharedMapParserFieldName(field)
-}
 function dupLabel(layer: string): string {
   return { qr_raw: '二维码', file_hash: '文件指纹', invoice_no: '发票号码' }[layer] || '重复'
-}
-
-// ── 结构化识别日志 ──
-// steps 数组按顺序记录每一步识别情况。local_ocr/baidu_ocr 仅为读取旧缓存保留，已不再产生。
-export type RecognitionStepType = 'qr' | 'local_ocr' | 'baidu_ocr' | 'platform_verify' | 'pdf' | 'ofd'
-export type RecognitionStepStatus = 'success' | 'partial' | 'fail' | 'not_called' | 'quota_exhausted'
-
-export interface RecognitionStep {
-  step: RecognitionStepType
-  status: RecognitionStepStatus
-  fields?: Record<string, any>
-  confidence?: number
-  errors?: string[]
-  reason?: string                // not_called 时的跳过原因
-  rawText?: string
-  engine?: string
-  timeMs?: number
-}
-
-export interface OcrRawData {
-  versions: {
-    ocrEngineVersion: string
-    ruleVersion: string
-  }
-  steps: RecognitionStep[]
-  merged: Record<string, any>
-  classification?: {
-    ocrLevel: string
-    importStatus: string
-    amountSource: string
-    amountKind?: string
-    payeeMatchStatus: string
-  }
-}
-
-function stepStatusFromResult(r: any): RecognitionStepStatus {
-  const hasFields = r.fields && Object.keys(r.fields).length > 0
-  const hasErrors = Array.isArray(r.errors) && r.errors.length > 0
-  if (hasFields && !hasErrors) return 'success'
-  if (hasFields && hasErrors) return 'partial'
-  return 'fail'
-}
-
-function buildStepFromParseResult(r: any): RecognitionStep {
-  const sourceMap: Record<string, RecognitionStepType> = {
-    qr: 'qr', pdf: 'pdf', ofd: 'ofd', ocr: 'local_ocr', api: 'platform_verify',
-  }
-  const stepType: RecognitionStepType = sourceMap[r.source] || 'qr'
-  return {
-    step: stepType,
-    status: stepStatusFromResult(r),
-    fields: r.fields || {},
-    confidence: r.confidence,
-    errors: r.errors || [],
-    rawText: r.rawText,
-    engine: r.meta?.engine,
-    timeMs: r.meta?.timeMs,
-  }
-}
-
-function buildOcrRaw(steps: RecognitionStep[], mergedFields: any, classification?: any): string {
-  const data: OcrRawData = {
-    versions: {
-      ocrEngineVersion: OCR_ENGINE_VERSION,
-      ruleVersion: RULE_VERSION,
-    },
-    steps,
-    merged: mergedFields,
-    classification: classification ? {
-      ocrLevel: classification.ocrLevel,
-      importStatus: classification.importStatus,
-      amountSource: classification.amountSource,
-      amountKind: classification.amountKind,
-      payeeMatchStatus: classification.payeeMatchStatus,
-    } : undefined,
-  }
-  return JSON.stringify(data)
 }
 
 async function doAutoSave(filePath: string, invoiceData: any, sourceNote: string): Promise<ItemResult> {

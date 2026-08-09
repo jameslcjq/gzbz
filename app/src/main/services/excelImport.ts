@@ -47,6 +47,10 @@ import {
 } from './rankResumeImport'
 import { readUnitSettings } from './unitSettings'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
+import {
+  assertExternalFileForRead,
+  withExternalReadTimeout
+} from '../security/externalFileGuard'
 import { applyIntegratedComputedFieldsToRows } from './monthly-payroll/integratedPayrollRules'
 import { markIntegratedPeriodRunsOutdated } from './monthly-payroll/monthlyPayrollRuns'
 import { assertIntegratedAutoImportPeriod } from './monthly-payroll/integratedAutoImportGuard'
@@ -1887,7 +1891,8 @@ async function extractAndInsertHrDetailChildRows(
   worksheet: WorksheetMeta,
   batchId: number
 ): Promise<void> {
-  const buffer = await readFile(filePath)
+  assertExternalFileForRead(filePath, 'Excel 文件', { inspectArchive: true })
+  const buffer = await withExternalReadTimeout(() => readFile(filePath), 'Excel 文件')
   const workbook = XLSX.read(buffer, { cellDates: false, type: 'buffer' })
   const sheet = findSheetForWorksheet(workbook, worksheet)
   if (!sheet) return

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * 初始化工资数据的准入规则：**只允许在三张表为空时执行**。
@@ -10,17 +10,25 @@ import { describe, expect, it, vi } from 'vitest'
  * 这里锁的是"非空必拒、且没有绕过参数"这条规则本身。
  */
 
-const rowCounts = { 在职工资: 0, 退休工资: 0, 其他工资: 0 }
+const mockState = vi.hoisted(() => ({
+  rowCounts: { 在职工资: 0, 退休工资: 0, 其他工资: 0 },
+  countQueryShouldFail: false,
+  runSqlStatements: [] as string[]
+}))
 
 vi.mock('../../src/main/db/connection', () => ({
   getDatabase: async () => ({}),
   all: async (_db: unknown, sql: string) => {
-    const name = (Object.keys(rowCounts) as Array<keyof typeof rowCounts>).find((key) =>
+    if (mockState.countQueryShouldFail) throw new Error('database is busy')
+    const name = (Object.keys(mockState.rowCounts) as Array<keyof typeof mockState.rowCounts>).find((key) =>
       sql.includes(key)
     )
-    return [{ total: name ? rowCounts[name] : 0 }]
+    return [{ total: name ? mockState.rowCounts[name] : 0 }]
   },
-  run: async () => undefined,
+  run: async (_db: unknown, sql: string) => {
+    mockState.runSqlStatements.push(sql)
+    return undefined
+  },
   refreshAllPersonnelStatuses: async () => undefined
 }))
 vi.mock('../../src/main/db/schema', () => ({ quoteIdentifier: (v: string) => `"${v}"` }))
@@ -52,26 +60,30 @@ import { initializeIntegratedSalaryData } from '../../src/main/services/integrat
 const someFile = [{ filename: 'x.xls', base64: 'AA==' }]
 
 describe('初始化工资数据的准入', () => {
+  beforeEach(() => {
+    mockState.rowCounts.在职工资 = 0
+    mockState.rowCounts.退休工资 = 0
+    mockState.rowCounts.其他工资 = 0
+    mockState.countQueryShouldFail = false
+    mockState.runSqlStatements.length = 0
+  })
+
   it('三张表非空时必须拒绝，并说明重置要先清空', async () => {
-    rowCounts.在职工资 = 188
-    rowCounts.退休工资 = 175
-    rowCounts.其他工资 = 35
+    mockState.rowCounts.在职工资 = 188
+    mockState.rowCounts.退休工资 = 175
+    mockState.rowCounts.其他工资 = 35
     await expect(initializeIntegratedSalaryData(someFile)).rejects.toThrow(/不能重新初始化/)
     await expect(initializeIntegratedSalaryData(someFile)).rejects.toThrow(/先在工资数据页面逐张清空/)
   })
 
   it('只要有一张表非空就拒绝', async () => {
-    rowCounts.在职工资 = 0
-    rowCounts.退休工资 = 0
-    rowCounts.其他工资 = 3
+    mockState.rowCounts.其他工资 = 3
     await expect(initializeIntegratedSalaryData(someFile)).rejects.toThrow(/不能重新初始化/)
   })
 
   // 关键：不能有"传个参数就放行"的后门——破坏性重置必须走清空那条独立路径
   it('没有任何绕过参数：多传参数照样被拒', async () => {
-    rowCounts.在职工资 = 1
-    rowCounts.退休工资 = 0
-    rowCounts.其他工资 = 0
+    mockState.rowCounts.在职工资 = 1
     const withExtraArg = initializeIntegratedSalaryData as unknown as (
       files: unknown,
       options?: unknown
@@ -80,5 +92,14 @@ describe('初始化工资数据的准入', () => {
       /不能重新初始化/
     )
     expect(initializeIntegratedSalaryData.length).toBe(1)
+  })
+
+  it('无法确认表是否为空时必须停止，且不能执行任何清空语句', async () => {
+    mockState.countQueryShouldFail = true
+
+    await expect(initializeIntegratedSalaryData(someFile)).rejects.toThrow(
+      '无法确认三张工资表是否为空，请关闭占用程序后重试'
+    )
+    expect(mockState.runSqlStatements.some((sql) => /\bDELETE\s+FROM\b/i.test(sql))).toBe(false)
   })
 })

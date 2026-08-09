@@ -18,3 +18,21 @@ export function resolvePortalHost(env?: Record<string, string | undefined>): str
 export function portalBaseUrl(env?: Record<string, string | undefined>): string {
   return `http://${resolvePortalHost(env)}`
 }
+
+/** 只允许当前配置的一体化门户地址；相似域名、外部站点和空白页都不放行。 */
+export function isAllowedPortalUrl(
+  value: string,
+  env?: Record<string, string | undefined>
+): boolean {
+  try {
+    const target = new URL(String(value || ''))
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') return false
+    const configured = resolvePortalHost(env)
+    const allowed = new URL(
+      /^[a-z][a-z\d+.-]*:\/\//i.test(configured) ? configured : `http://${configured}`
+    )
+    return target.host.toLowerCase() === allowed.host.toLowerCase()
+  } catch {
+    return false
+  }
+}

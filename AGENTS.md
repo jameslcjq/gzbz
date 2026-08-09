@@ -204,7 +204,7 @@ only half of a behaviour turned out to be worse than no switch at all — it mad
 look meaningful while pointing users at buttons that no longer existed.
 
 1. 月结 (`archiveMonthlyPayrollRun`) always does the same three things, in this order:
-   **归档报账文件 → 把当月三张表结转进历史工资信息表 → 把三张表推进到下月.**
+   **把当月三张表结转进历史工资信息表 → 归档报账文件 → 把三张表推进到下月.**
    Order matters: the advance rewrites 业务年度/月份 in place, so after it the source month is no
    longer in the three tables — archiving after advancing would lose the month.
    - 结转 is `saveAutomaticMonthCloseHistory` (`localSalarySnapshot.ts`); 推进 is
