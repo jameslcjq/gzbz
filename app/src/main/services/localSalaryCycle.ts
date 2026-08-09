@@ -14,12 +14,7 @@ import { historyUnitKey } from './historySalary'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { readWorkbookRows } from './excelWorkbookRows'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
-import {
-  isLocalMasterPeriod,
-  nextPeriod,
-  parseCutoverPeriod,
-  type CutoverPeriod
-} from '../../shared/localMasterCutover'
+import { nextPeriod, type SalaryPeriod } from '../../shared/salaryPeriod'
 import {
   reconcileSalaryRows,
   summarizeReconcile,
@@ -73,41 +68,25 @@ function pickColumn(columnNames: string[], candidates: string[]): string | undef
   return candidates.find((candidate) => columnNames.includes(candidate))
 }
 
-/** 读切换月；未设置直接报错。用于那些"没有切换月就无从谈起"的主动动作。 */
-async function readCutover(): Promise<CutoverPeriod> {
-  const cutover = await tryReadCutover()
-  if (!cutover) {
-    throw new Error(
-      '尚未设置「本地主本切换月」。请先在单位设置中填写切换月（YYYYMM）后再使用月度闭环功能。'
-    )
-  }
-  return cutover
-}
-
 /**
- * 读切换月，未设置返回 undefined。
- *
- * 供**门禁类**函数使用：门禁挂在通用路径上，未设切换月时必须彻底不生效
- * （"未设置 = 旧行为"这条铁律）。用 readCutover 会变成"未设切换月反而报错"，
- * 那是把回退保险变成了绊脚石。
+ * 这些动作只对「三张表当前所在的那个月」有意义——三张表只放当月，历史在历史工资
+ * 信息表里。原先用「本地主本切换月」判断期间归属，开关已于 2026-08-09 删除，
+ * 这里改为直接跟当前月份比对，更直白，也少一个要维护的配置。
  */
-async function tryReadCutover(): Promise<CutoverPeriod | undefined> {
-  const unit = await readUnitSettings()
-  return parseCutoverPeriod(unit.localMasterCutoverPeriod)
-}
-
-function assertLocalMaster(period: CutoverPeriod, cutover: CutoverPeriod): void {
-  if (isLocalMasterPeriod(period, cutover)) return
+async function assertIsCurrentSalaryPeriod(period: SalaryPeriod): Promise<void> {
+  const current = await resolveCurrentSalaryPeriod()
+  if (current.year === period.year && current.month === period.month) return
   throw new Error(
-    `${period.year}年${period.month}月 早于切换月 ${cutover.year}年${cutover.month}月，仍按一体化为准，不能使用本地主本流程。`
+    `三张工资表当前在 ${current.year}年${current.month}月，` +
+      `不能对 ${period.year}年${period.month}月 执行本操作。`
   )
 }
 
 // ---------------------------------------------------------------- 月份推进
 
 export type AdvanceMonthResult = {
-  from: CutoverPeriod
-  to: CutoverPeriod
+  from: SalaryPeriod
+  to: SalaryPeriod
   perWorksheet: Array<{
     worksheetName: (typeof salaryWorksheetNames)[number]
     moved: number
@@ -126,10 +105,9 @@ export type AdvanceMonthResult = {
  * 前置：源月必须已封存进历史工资信息表。推进之后三张表里就没有源月了，
  * 没封存就推进等于把这个月的档案弄丢，也没法再跟一体化导出做验收比对。
  */
-export async function advanceSalaryMonth(from: CutoverPeriod): Promise<AdvanceMonthResult> {
-  const cutover = await readCutover()
+export async function advanceSalaryMonth(from: SalaryPeriod): Promise<AdvanceMonthResult> {
+  await assertIsCurrentSalaryPeriod(from)
   const to = nextPeriod(from)
-  assertLocalMaster(to, cutover)
   await assertPeriodSealed(from)
 
   const database = await getDatabase()
@@ -207,7 +185,7 @@ export async function advanceSalaryMonth(from: CutoverPeriod): Promise<AdvanceMo
 
 
 /** 推进前置：该月必须已封存进历史工资信息表，否则档案会随推进丢失。 */
-async function assertPeriodSealed(period: CutoverPeriod): Promise<void> {
+async function assertPeriodSealed(period: SalaryPeriod): Promise<void> {
   const database = await getDatabase()
   const unit = await readUnitSettings()
   const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
@@ -228,7 +206,7 @@ async function assertPeriodSealed(period: CutoverPeriod): Promise<void> {
 }
 
 /** 三张表里还有没有该月的行（用于判断是否已经推进过）。 */
-async function periodHasSalaryRows(period: CutoverPeriod): Promise<boolean> {
+async function periodHasSalaryRows(period: SalaryPeriod): Promise<boolean> {
   const database = await getDatabase()
   for (const worksheetName of salaryWorksheetNames) {
     let worksheet: ReturnType<typeof getWorksheetByName>
@@ -253,7 +231,7 @@ async function periodHasSalaryRows(period: CutoverPeriod): Promise<boolean> {
  * 月结快照已经保留了本月完整金额；推进到下月后，补发/补扣属于上月临时调整，必须清零。
  * 这个步骤可重复执行，推进中途失败后重新点“月结快照”也能补做。
  */
-async function clearAdvancedMonthAdjustments(period: CutoverPeriod): Promise<void> {
+async function clearAdvancedMonthAdjustments(period: SalaryPeriod): Promise<void> {
   const database = await getDatabase()
   let touched = false
   await run(database, 'BEGIN TRANSACTION')
@@ -314,14 +292,14 @@ async function clearAdvancedMonthAdjustments(period: CutoverPeriod): Promise<voi
 // ---------------------------------------------------------------- 月结验收比对
 
 export type SalaryReconcileReport = ReconcileResult & {
-  period: CutoverPeriod
+  period: SalaryPeriod
   summary: string
   localRows: number
   integratedRows: number
 }
 
 /** 读取三张表某月数据，转成比对用的行。 */
-export async function loadLocalReconcileRows(period: CutoverPeriod): Promise<ReconcileRow[]> {
+export async function loadLocalReconcileRows(period: SalaryPeriod): Promise<ReconcileRow[]> {
   const database = await getDatabase()
   const output: ReconcileRow[] = []
   for (const worksheetName of salaryWorksheetNames) {
@@ -363,11 +341,11 @@ export async function loadLocalReconcileRows(period: CutoverPeriod): Promise<Rec
  * 只出报告，不写任何业务表 —— 这正是「导出降级为比对」的落点。
  */
 export async function reconcileMonthFromWorkbook(
-  period: CutoverPeriod,
+  period: SalaryPeriod,
   filePath: string
 ): Promise<SalaryReconcileReport> {
-  const cutover = await readCutover()
-  assertLocalMaster(period, cutover)
+  await assertIsCurrentSalaryPeriod(period)
+
 
   const localRows = await loadLocalReconcileRows(period)
   if (localRows.length === 0) {
@@ -428,13 +406,13 @@ export async function reconcileMonthFromWorkbook(
 
 const RECONCILE_BATCH_KIND = 'local-master.reconcile'
 
-function periodTag(period: CutoverPeriod): string {
+function periodTag(period: SalaryPeriod): string {
   return `${period.year}-${String(period.month).padStart(2, '0')}`
 }
 
 /** 把一次验收比对的结论写进操作日志——既是留痕，也是月结门禁的依据。 */
 async function recordReconcileOutcome(
-  period: CutoverPeriod,
+  period: SalaryPeriod,
   filePath: string,
   outcome: {
     consistent: boolean
@@ -480,11 +458,11 @@ async function recordReconcileOutcome(
  * 一视同仁。
  */
 export async function confirmReconciledBySignoff(
-  period: CutoverPeriod,
+  period: SalaryPeriod,
   note?: string
-): Promise<{ period: CutoverPeriod; rowCount: number }> {
-  const cutover = await readCutover()
-  assertLocalMaster(period, cutover)
+): Promise<{ period: SalaryPeriod; rowCount: number }> {
+  await assertIsCurrentSalaryPeriod(period)
+
 
   const localRows = await loadLocalReconcileRows(period)
   if (localRows.length === 0) {
@@ -502,7 +480,7 @@ export async function confirmReconciledBySignoff(
 
 /** 该月最近一次验收比对记录。 */
 export async function readLatestReconcileMeta(
-  period: CutoverPeriod
+  period: SalaryPeriod
 ): Promise<ReconcileBatchMeta | undefined> {
   const database = await getDatabase()
   const row = await get<{ meta_json: string | null }>(
@@ -524,28 +502,16 @@ export async function readLatestReconcileMeta(
  * 不受影响，这是"未设置切换月 = 旧行为"这条铁律的一部分。
  */
 /**
- * 月结封存的前置：该月必须已进入本地主本模式。
+ * 月结封存的前置：只能封存三张表当前所在的那个月。
  *
  * 封存会把该月档案标成 `local`，而 local 月份**永远拒绝一体化同步覆盖**
- * （`historyPeriodWriteRejection`）。改造未启用时封一个 local 月份，就是凭空造出
- * 一个再也回补不了的黑洞——所以这里不是"门禁不生效"，而是"这个动作压根不该发生"。
+ * （`historyPeriodWriteRejection`）。封错月份等于凭空造出一个再也回补不了的黑洞。
  */
-export async function assertLocalMasterEnabledForSeal(period: CutoverPeriod): Promise<void> {
-  const cutover = await tryReadCutover()
-  if (!cutover) {
-    throw new Error(
-      '尚未设置「本地主本切换月」，不能生成月结快照。' +
-        '月结快照会把该月档案标记为本地来源，此后一体化同步不再覆盖该月；' +
-        '改造未启用时封存会造成该月无法回补。请先在单位设置中填写切换月。'
-    )
-  }
-  assertLocalMaster(period, cutover)
+export async function assertLocalMasterEnabledForSeal(period: SalaryPeriod): Promise<void> {
+  await assertIsCurrentSalaryPeriod(period)
 }
 
-export async function assertReconcilePassedBeforeSeal(period: CutoverPeriod): Promise<void> {
-  const cutover = await tryReadCutover()
-  if (!cutover || !isLocalMasterPeriod(period, cutover)) return
-
+export async function assertReconcilePassedBeforeSeal(period: SalaryPeriod): Promise<void> {
   const localRows = await loadLocalReconcileRows(period)
   const rejection = evaluateSealReconcileGate(
     await readLatestReconcileMeta(period),
@@ -563,9 +529,7 @@ export async function assertReconcilePassedBeforeSeal(period: CutoverPeriod): Pr
  * 而且文件归档是文件系统操作，本来也进不了事务。所以拆成两个各自原子的步骤，
  * 中途失败重跑月结即可：已封存的跳过封存，已推进的跳过推进。
  */
-export async function advanceMonthAfterSeal(sealed: CutoverPeriod): Promise<AdvanceMonthResult | null> {
-  const cutover = await tryReadCutover()
-  if (!cutover || !isLocalMasterPeriod(sealed, cutover)) return null
+export async function advanceMonthAfterSeal(sealed: SalaryPeriod): Promise<AdvanceMonthResult | null> {
   const advanced = (await periodHasSalaryRows(sealed)) ? await advanceSalaryMonth(sealed) : null
   // 即使月份已在上一次尝试中推进成功，也要重试下月临时调整项清理和金额重算；
   // 这样“封存成功、后续步骤失败”不会留下只能手工修的数据。
@@ -668,7 +632,7 @@ export async function runSalaryReconcileWorkflow(payload?: WorkflowRunPayload): 
 // ---------------------------------------------------------------- 补入新增人员
 
 export type AppendNewPeopleResult = {
-  period: CutoverPeriod
+  period: SalaryPeriod
   perWorksheet: Array<{ worksheetName: string; appended: number; skipped: number }>
   totalAppended: number
   totalSkipped: number
@@ -685,9 +649,8 @@ export type AppendNewPeopleResult = {
  * 所以就算误选了整月全量导出，也只会补进真正缺的人，一个已有的人都动不了。
  */
 export async function appendNewPeopleFromWorkbook(filePath: string): Promise<AppendNewPeopleResult> {
-  const cutover = await readCutover()
+  // 本来就是往「当月」补人，直接取当前月份即可，无需再校验期间。
   const period = await resolveCurrentSalaryPeriod()
-  assertLocalMaster(period, cutover)
 
   const database = await getDatabase()
   const perWorksheet: AppendNewPeopleResult['perWorksheet'] = []
@@ -791,9 +754,9 @@ export async function appendNewPeopleFromWorkbook(filePath: string): Promise<App
 }
 
 /** 三张表只放当月，所以"当前月份"是唯一的；取不到或不唯一都说明状态不对，直接报错。 */
-async function resolveCurrentSalaryPeriod(): Promise<CutoverPeriod> {
+export async function resolveCurrentSalaryPeriod(): Promise<SalaryPeriod> {
   const database = await getDatabase()
-  const found = new Map<string, CutoverPeriod>()
+  const found = new Map<string, SalaryPeriod>()
   for (const worksheetName of salaryWorksheetNames) {
     let worksheet: ReturnType<typeof getWorksheetByName>
     try {
@@ -852,10 +815,10 @@ export async function runAppendNewPeopleWorkflow(payload?: WorkflowRunPayload): 
 // ---------------------------------------------------------------- 反月结
 
 export type ReverseMonthCloseResult = {
-  from: CutoverPeriod
-  to: CutoverPeriod
+  from: SalaryPeriod
+  to: SalaryPeriod
   restoredRows: number
-  unsealedPeriod: CutoverPeriod
+  unsealedPeriod: SalaryPeriod
 }
 
 /** 最近一次尚未被反月结的月份推进。 */

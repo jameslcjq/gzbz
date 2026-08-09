@@ -39,6 +39,37 @@ Roots are defined once in `app/src/shared/payrollInstance.ts` (`salaryOutputRoot
 read-only fallback (old files are **not** migrated); period-scoped reads fall back to it. Both backup
 systems (`backup.ts` full backup, `globalBackupService.ts`) must include the two new top-level roots.
 
+## Feature Freeze (功能冻结) — 2026-08-09 起
+
+**这个系统不再添加新功能。** 当前范围已经覆盖业务需要，剩下要做的是把已有功能做稳、
+做简单、把死代码清掉。
+
+对 AI 代理的硬性要求:**用户每次提出新增功能时，先提醒这条规则，再问是否确认。**
+不要直接开工，也不要因为"顺手"就加。提醒话术要具体，例如:
+
+> 这条是新功能。按 AGENTS.md 的功能冻结规则，先提醒一下:当前阶段的方向是只做
+> 稳定性、简化和清理。确认要做吗?确认的话我就开始。
+
+用户明确确认后照做，不必反复劝阻——提醒一次就够。
+
+**这条规则本身只能由用户明确指示删除**，不要因为"看起来过时了""项目又开始开发了"
+之类的推断自行移除。
+
+什么**不算**新功能，不需要提醒:
+
+- 修 bug、补错误处理、改文案
+- 性能优化、拆分大文件、删死代码
+- 已有功能的口径修正（业务规则本来就该是那样）
+- 文档、注释、测试
+- 依赖升级、构建与打包问题
+
+什么**算**新功能，需要先提醒:
+
+- 新的页面、菜单项、按钮、工作流
+- 新的业务表、新的导入/导出格式
+- 新的外部集成（门户接口、站点对接、云端服务）
+- 给已有功能加"顺便还能……"的额外能力
+
 ## General
 
 1. Preserve the existing business workflow unless the user explicitly changes the business decision.
@@ -162,46 +193,33 @@ These rules are critical. Do not undo them during refactors.
    - Business order is fixed: finish the current month's payroll first, then run the integrated month-close. The report generator cross-checks this (`assertIntegratedTablesMatchPeriod`): if the three tables were already advanced past the report month, generation is blocked rather than silently computing a wrong month.
    - After a direct integrated import, the file's period marks that month's unarchived runs outdated + `needs-repush` (`markIntegratedPeriodRunsOutdated`).
 
-## Local-Master Cutover (工资本地主本)
+## Monthly Close (工资月结)
 
 Plan: `docs/待审核方案-工资本地主本改造.md`. Inventory: `docs/raw_json消费者盘点.md`.
 
-The switch is `UnitSettings.localMasterCutoverPeriod` (`YYYYMM`). **When it is unset, every
-rule below is inert and the system behaves exactly as before** — this is the rollback safety
-net. Never make local-master behaviour unconditional.
+**There is no cutover switch any more.** `UnitSettings.localMasterCutoverPeriod` and
+`shared/localMasterCutover.ts` were deleted on 2026-08-09 (`shared/salaryPeriod.ts` keeps only the
+period tuple). It gated exactly two things and both are now unconditional; a switch that governed
+only half of a behaviour turned out to be worse than no switch at all — it made the settings field
+look meaningful while pointing users at buttons that no longer existed.
 
-> **⚠ Current state (2026-08-08): the code is live, the UI entries are not.** The seven
-> local-master workflows (月结快照 / 月结验收比对 / 人工核对确认 / 从一体化补入新增人员 /
-> 反月结 / 生成一体化回传文件 / 按当月工资更新人事信息) were **intentionally removed** from
-> `workflowRegistry.ts` and from the MonthlyPayrollPage panel. The services, the gates and the
-> cutover switch in 单位设置 all still exist and still fire.
->
-> **This makes the cutover field a trap: setting it stops integrated auto-import
-> (`assertNotLocalMasterPeriod` is still active) while offering no local workflow to replace it,
-> and 月结快照 cannot be reached to satisfy the seal gate.** Leave the field empty until the
-> entries come back. Before re-exposing them, re-read rule 3 — the seal gate needs at least one
-> of its two satisfaction paths wired, or the month can never be closed.
-
-1. Periods `>=` the cutover month are **local-master**: the three salary tables are the working
-   master for that month. Decide with `isLocalMasterPeriod` / `integratedImportRole`
-   (`app/src/shared/localMasterCutover.ts`) — never re-implement the comparison.
-2. **After the cutover the integrated export must never overwrite the three tables.** It is
-   demoted to a reconciliation report (`integratedAutoImportGuard.ts` rejects auto-import and
-   points at 月结验收比对). Rule 8 above still governs pre-cutover periods.
-3. Monthly cycle: 月份滚动 → edit locally → 生成一体化回传文件 → import into the integrated
-   system → payment → **月结验收 → 月结快照 sealed**.
-   Reconciliation passing is an *enforced* gate, not a convention: every 验收 writes a
-   `local-master.reconcile` operation batch carrying the period, the verdict, and a
-   **fingerprint of the three tables at that moment** (`app/src/shared/localReconcileState.ts`).
-   `saveLocalSalarySnapshot` refuses to seal when there is no record, the record failed, or the
-   fingerprint no longer matches (i.e. the data changed after it passed). Inert when the cutover
-   is unset. Two ways to satisfy the gate, both writing the same record:
-   - **月结验收比对** — machine diff against the integrated export file (default; 0.005 tolerance);
-   - **人工核对确认** — a human signs off after checking in the integrated UI, for deployments
-     that cannot get the export file back (内外网隔离). Weaker, so `bySignoff` marks it and the
-     seal result states which method was used — but the fingerprint invalidation applies equally.
-   (The inbound 工资表回传包 `.ljgzback` used to be rejected here by an explicit guard. That guard
-   and the whole ferry subsystem were deleted on 2026-08-08 — there is no回传包 to reject any more.)
+1. 月结 (`archiveMonthlyPayrollRun`) always does the same three things, in this order:
+   **归档报账文件 → 把当月三张表结转进历史工资信息表 → 把三张表推进到下月.**
+   Order matters: the advance rewrites 业务年度/月份 in place, so after it the source month is no
+   longer in the three tables — archiving after advancing would lose the month.
+   - 结转 is `saveAutomaticMonthCloseHistory` (`localSalarySnapshot.ts`); 推进 is
+     `advanceMonthCloseWorksheetPeriods` (`monthlyPayrollRuns.ts`). Neither asks for 验收比对 and
+     neither needs an extra button — this is the confirmed business rule, do not re-add a gate.
+   - Re-running a half-finished 月结 is safe: an already-sealed month is detected, its stored
+     records are fingerprinted against the current three tables, and a mismatch is refused rather
+     than silently overwritten.
+   - `AutomaticMonthCloseHistoryResult.enabled` is now always `true` but must stay in the archive
+     batch meta: 反月结 reads it to decide whether the month's history was created by 月结 and may
+     be removed. Batches archived while the cutover existed carry `false` — never touch those.
+2. The three salary tables hold **only the current month**; history lives in 历史工资信息表.
+   Anything that operates on "the month the tables are on" resolves it with
+   `resolveCurrentSalaryPeriod()` rather than re-deriving it.
+3. Overwrite protection is rule 8 above ("空表全量、非空只增不改"), not a period comparison.
 4. History archive is a single timeline in `历史工资信息表`, tagged by
    `history_salary_periods.snapshot_source` (`integrated` = 回补, `local` = 本地快照) and
    `sealed`. Two invariants, enforced by `historyPeriodWriteRejection`:
@@ -209,7 +227,8 @@ net. Never make local-master behaviour unconditional.
    - **a `local` period must never be overwritten by an integrated sync.** Without this,
      one "resync this month" silently destroys the local master. This is the single real trap
      found by the raw_json inventory; keep its regression coverage.
-5. Salary→HR write-back (`hrSalaryWriteback.ts`) may only run for a local-master period.
+5. Salary→HR write-back (`hrSalaryWriteback.ts`) may only run for the period the three tables are
+   currently on.
    Historical workflows (更新预算, 生成工资年报) read by period and must never write HR data —
    using last December's amounts would push already-promoted staff back to old grades.
 6. Field ownership follows the golden-source model: **工资看期间, 人事看最新.** Salary values are
@@ -234,9 +253,10 @@ Check these files before changing salary import detection or monthly payroll sou
 - `app/src/main/services/monthly-payroll/monthlyPayrollPeriodChecks.ts` (`assertIntegratedTablesMatchPeriod` generation-side cross-check)
 - `app/src/main/services/excelImport.ts` (`integratedAutoConfirm` option; `commitExcelImportInternal`)
 
-Local-master cutover code:
+Monthly-close / local-master code:
 
-- `app/src/shared/localMasterCutover.ts` (cutover parsing + `isLocalMasterPeriod` / `integratedImportRole`; unset = legacy behaviour)
+- `app/src/shared/salaryPeriod.ts` (period tuple + `nextPeriod`; the cutover switch that used to live here is gone)
+- `app/src/shared/integratedSalaryImportMode.ts` (空表全量 / 非空只增不改 — the overwrite protection)
 - `app/src/shared/salaryReconcile.ts` (pure月结验收比对: pairing, 0.005 tolerance, four diff states)
 - `app/src/shared/localReconcileState.ts` (验收留痕 + 封存门禁: 内容指纹、三种拦截、人工核对确认)
 - `app/src/shared/historySalary.ts` (`historyPeriodWriteRejection` — sealed / local-owned write gate)
@@ -281,6 +301,6 @@ For local-master changes also run:
 npm.cmd run test:local-master-cycle
 ```
 
-Any change touching the cutover switch must keep the "unset = legacy behaviour" assertions green.
+月结相关改动必须同时跑上面这条，并保证「空表全量 / 非空只增不改」的断言为绿。
 
 If the user asks for a packaged installer, or the change affects production-visible packaged behavior, build and verify the installer.

@@ -620,7 +620,6 @@ export type UnitSettings = {
    * 一体化导出仍直落三张表、快照仍来自一体化同步。
    * 设置后，>= 该月的期间：三张表为工作主本，一体化导出降级为验收比对。
    */
-  localMasterCutoverPeriod?: string
 }
 
 export type UnitSettingsLockState = {

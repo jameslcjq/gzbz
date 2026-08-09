@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  formatCutoverPeriod,
-  integratedImportRole,
-  isLocalMasterPeriod,
-  nextPeriod,
-  normalizeCutoverPeriodSetting,
-  parseCutoverPeriod
-} from '../../src/shared/localMasterCutover'
+import { formatSalaryPeriod, isSameSalaryPeriod, nextPeriod } from '../../src/shared/salaryPeriod'
 import {
   reconcileSalaryRows,
   sameReconcileValue,
@@ -14,52 +7,26 @@ import {
   type ReconcileRow
 } from '../../src/shared/salaryReconcile'
 
-// 本地主本改造 · 阶段 2 回归。
-// 切换开关是整个改造的回退保险：未设置时必须完全等同改造前行为。
+/**
+ * 「本地主本切换月」开关已于 2026-08-09 删除，本文件原先大半在测它。
+ *
+ * 它当初管两件事，现在都改成无条件、不再需要开关：
+ *   - 一体化导出能不能覆盖三张表 → 改由「空表全量、非空只增不改」约束写入路径本身
+ *     （见 integratedSalaryImportMode.test.ts）；
+ *   - 月结要不要自动结转历史 + 推进下月 → 月结的固定动作。
+ * 留下的是期间元组本身和验收比对的纯函数。
+ */
 
-describe('切换月开关', () => {
-  it('未设置切换月时，任何期间都不进入本地主本模式（保持改造前行为）', () => {
-    expect(parseCutoverPeriod(undefined)).toBeUndefined()
-    expect(parseCutoverPeriod('')).toBeUndefined()
-    expect(isLocalMasterPeriod({ year: 2026, month: 8 }, undefined)).toBe(false)
-    // ★关键：未设置时一体化导出仍直落，绝不变成比对
-    expect(integratedImportRole({ year: 2026, month: 8 }, undefined)).toBe('import')
-  })
-
-  it('非法切换月一律按未设置处理', () => {
-    for (const bad of ['2026', '202613', '202600', 'abc', '19991', '2026-08']) {
-      expect(parseCutoverPeriod(bad), bad).toBeUndefined()
-    }
-  })
-
-  it('保存设置时只接受6位年月，空值仍可关闭开关', () => {
-    expect(normalizeCutoverPeriodSetting(' 202608 ')).toBe('202608')
-    expect(normalizeCutoverPeriodSetting('')).toBe('')
-    expect(normalizeCutoverPeriodSetting(undefined)).toBe('')
-    expect(() => normalizeCutoverPeriodSetting('2026-08')).toThrow('6位年月')
-    expect(() => normalizeCutoverPeriodSetting('202613')).toThrow('6位年月')
-  })
-
-  it('切换月当月及以后进入本地主本，之前保持旧行为', () => {
-    const cutover = parseCutoverPeriod('202608')
-    expect(cutover).toEqual({ year: 2026, month: 8 })
-    expect(isLocalMasterPeriod({ year: 2026, month: 7 }, cutover)).toBe(false)
-    expect(isLocalMasterPeriod({ year: 2026, month: 8 }, cutover)).toBe(true)
-    expect(isLocalMasterPeriod({ year: 2026, month: 9 }, cutover)).toBe(true)
-    expect(isLocalMasterPeriod({ year: 2027, month: 1 }, cutover)).toBe(true)
-    expect(isLocalMasterPeriod({ year: 2025, month: 12 }, cutover)).toBe(false)
-  })
-
-  it('导出角色随切换月翻转', () => {
-    const cutover = parseCutoverPeriod('202608')
-    expect(integratedImportRole({ year: 2026, month: 7 }, cutover)).toBe('import')
-    expect(integratedImportRole({ year: 2026, month: 8 }, cutover)).toBe('reconcile')
-  })
-
+describe('工资期间元组', () => {
   it('月份滚动跨年正确', () => {
     expect(nextPeriod({ year: 2026, month: 7 })).toEqual({ year: 2026, month: 8 })
     expect(nextPeriod({ year: 2026, month: 12 })).toEqual({ year: 2027, month: 1 })
-    expect(formatCutoverPeriod({ year: 2026, month: 8 })).toBe('202608')
+  })
+
+  it('同月判断与展示', () => {
+    expect(isSameSalaryPeriod({ year: 2026, month: 8 }, { year: 2026, month: 8 })).toBe(true)
+    expect(isSameSalaryPeriod({ year: 2026, month: 8 }, { year: 2026, month: 9 })).toBe(false)
+    expect(formatSalaryPeriod({ year: 2026, month: 8 })).toBe('2026年8月')
   })
 })
 

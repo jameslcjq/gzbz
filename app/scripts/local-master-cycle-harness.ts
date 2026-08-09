@@ -13,12 +13,7 @@ import { createRequire } from 'node:module'
 import { app } from 'electron'
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3'
 import { historyPeriodWriteRejection } from '../src/shared/historySalary'
-import {
-  integratedImportRole,
-  isLocalMasterPeriod,
-  nextPeriod,
-  parseCutoverPeriod
-} from '../src/shared/localMasterCutover'
+import { nextPeriod } from '../src/shared/salaryPeriod'
 import { reconcileSalaryRows, type ReconcileRow } from '../src/shared/salaryReconcile'
 import {
   computeLocalReconcileFingerprint,
@@ -223,19 +218,11 @@ function toReconcileRows(db: BetterSqliteDatabase, year: number, month: number):
 
 async function runLocalMasterCycleHarness(): Promise<void> {
   const db = createDatabase()
-  const cutover = parseCutoverPeriod('202607')
-  assert.ok(cutover)
 
   // ---------- 造数据 ----------
   seedMonth(db, 2026, 7)
   const july = { year: 2026, month: 7 }
   assert.equal(toReconcileRows(db, 2026, 7).length, 3, '7月应有 3 人')
-
-  // ---------- 切换开关 ----------
-  assert.equal(isLocalMasterPeriod(july, undefined), false, '未设切换月必须保持旧行为')
-  assert.equal(integratedImportRole(july, undefined), 'import', '未设切换月导出仍直落')
-  assert.equal(integratedImportRole(july, cutover), 'reconcile', '切换后导出降级为比对')
-  assert.equal(integratedImportRole({ year: 2026, month: 6 }, cutover), 'import', '切换月之前仍直落')
 
   // ---------- 封存前的验收门禁 ----------
   // 「一体化与本地一致后才能封存」必须是硬门禁：没比对过 / 没通过 / 通过后又改过，都得拦下。

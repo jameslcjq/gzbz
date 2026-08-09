@@ -21,7 +21,8 @@ import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { readUnitSettings } from './unitSettings'
 import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkbook'
 import type { PayrollPerson, SalarySummary } from './monthly-payroll/monthlyPayrollTypes'
-import { isLocalMasterPeriod, parseCutoverPeriod, type CutoverPeriod } from '../../shared/localMasterCutover'
+import type { SalaryPeriod } from '../../shared/salaryPeriod'
+import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
 import { failRule, okRule } from './ruleResult'
 import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 import { mkdirSync } from 'node:fs'
@@ -39,7 +40,7 @@ function samePeriodValue(value: unknown, expected: number): boolean {
 }
 
 export type IntegratedExportResult = {
-  period: CutoverPeriod
+  period: SalaryPeriod
   filePath: string
   /** 实际写入的人数（由 writeSalaryImportWorkbook 返回） */
   rowCount: number
@@ -52,7 +53,7 @@ export type IntegratedExportResult = {
  * 把「在职工资」表在指定月份的行整理成 SalarySummary。
  * 只填 activePeople —— writeSalaryImportWorkbook 仅使用该字段。
  */
-async function loadActiveSalarySummary(period: CutoverPeriod): Promise<{
+async function loadActiveSalarySummary(period: SalaryPeriod): Promise<{
   summary: SalarySummary
   invalidRows: number
 }> {
@@ -107,12 +108,12 @@ async function loadActiveSalarySummary(period: CutoverPeriod): Promise<{
 }
 
 /** 生成一体化回传文件（格式细节全部由 writeSalaryImportWorkbook 负责）。 */
-export async function exportIntegratedSalaryFile(period: CutoverPeriod): Promise<IntegratedExportResult> {
+export async function exportIntegratedSalaryFile(period: SalaryPeriod): Promise<IntegratedExportResult> {
   const unit = await readUnitSettings()
-  const cutover = parseCutoverPeriod(unit.localMasterCutoverPeriod)
-  if (!isLocalMasterPeriod(period, cutover)) {
+  const current = await resolveCurrentSalaryPeriod()
+  if (current.year !== period.year || current.month !== period.month) {
     throw new Error(
-      '仅本地主本模式下的期间可以生成回传文件。请先在单位设置填写「本地主本切换月」。'
+      `只能为三张工资表当前所在的 ${current.year}年${current.month}月 生成回传文件。`
     )
   }
 

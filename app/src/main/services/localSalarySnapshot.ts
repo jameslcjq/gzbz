@@ -12,8 +12,9 @@
  *     预算归类的 resolveHistoryBudgetCategoryLabel 回退链可直接接住。
  *
  * 写入门禁由 historySalary.savePeriod → assertHistoryPeriodWritable 统一把守：
- * 已封存月份只读；本地快照月份不会被一体化同步覆盖。普通工资月结另有自动结转入口，
- * 按已确认的业务规则不要求一体化验收，但仍保留切换月和重复执行保护。
+ * 已封存月份只读；本地快照月份不会被一体化同步覆盖。普通工资月结的自动结转
+ * （`saveAutomaticMonthCloseHistory`）按已确认的业务规则**无条件执行**，不要求一体化
+ * 验收比对；重复执行保护仍在（已封存则比对指纹，数据变过就拒绝直接月结）。
  */
 
 import { all, getDatabase, run } from '../db/connection'
@@ -37,7 +38,6 @@ import {
 } from './localSalaryCycle'
 import { reconcileMethodLabel } from '../../shared/localReconcileState'
 import { computeLocalReconcileFingerprint } from '../../shared/localReconcileState'
-import { isLocalMasterPeriod, parseCutoverPeriod } from '../../shared/localMasterCutover'
 
 type Row = Record<string, unknown>
 
@@ -150,6 +150,11 @@ async function readStoredSnapshotFingerprint(periodId: number): Promise<string> 
 }
 
 export type AutomaticMonthCloseHistoryResult = {
+  /**
+   * 本次月结是否由系统自动结转了历史工资。**现在恒为 true**，但字段必须留着：
+   * 它会写进归档批次的 meta，反月结靠它判断"这个月的历史是不是月结建的、该不该回删"。
+   * 切换月时代归档的老批次里存的是 false，那些月份的历史不是自动建的，不能碰。
+   */
   enabled: boolean
   created: boolean
   alreadySealed: boolean
@@ -159,19 +164,18 @@ export type AutomaticMonthCloseHistoryResult = {
 /**
  * 普通工资月结的自动历史结转。
  *
- * 切换月之前（或未设置切换月）完全不介入；切换月及以后在三张表推进前自动封存。
- * 这里按用户确认的普通月结规则执行，不要求一体化验收比对，也不恢复额外界面按钮。
+ * 月结固定做三件事：归档报账文件 → **把当月三张表结转进历史工资信息表** → 推进到下月。
+ * 结转必须排在推进之前：推进是就地改月份，推完源月就不在三张表里了，先推后转会丢档案。
+ *
+ * 原先这一步由「本地主本切换月」开关控制，2026-08-09 起改为无条件执行——开关只服务
+ * 这一个判断，而月份推进本来就是无条件的，留着一个只管半边的开关反而让人误判。
+ * 不要求一体化验收比对，也不需要额外界面按钮。
  */
 export async function saveAutomaticMonthCloseHistory(
   period: HistorySalaryPeriod,
   worksheetsAlreadyAdvanced = false
 ): Promise<AutomaticMonthCloseHistoryResult> {
   const unit = await readUnitSettings()
-  const cutover = parseCutoverPeriod(unit.localMasterCutoverPeriod)
-  if (!isLocalMasterPeriod(period, cutover)) {
-    return { enabled: false, created: false, alreadySealed: false }
-  }
-
   const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
   const stored = await readStoredLocalSnapshotState(unitKey, period)
   const storedLocalSealed = stored?.snapshot_source === 'local' && Number(stored.sealed) === 1

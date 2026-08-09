@@ -1,7 +1,5 @@
 import { all, getDatabase } from '../../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../../db/schema'
-import { readUnitSettings } from '../unitSettings'
-import { isLocalMasterPeriod, parseCutoverPeriod } from '../../../shared/localMasterCutover'
 import type { WorksheetMeta } from '../../../shared/types'
 import type { SplitConfig } from '../worksheetInference'
 import {
@@ -39,9 +37,8 @@ export async function assertIntegratedAutoImportPeriod(
   const decision = decideIntegratedAutoImport(filePeriods, tableMax, nextNaturalMonth())
   switch (decision.status) {
     case 'ok':
-      // 本地主本改造：切换月及以后，三张表是工作主本，一体化导出只能做验收比对，
-      // 绝不能直落覆盖。切换月未设置时 isLocalMasterPeriod 恒为 false，此处不生效。
-      await assertNotLocalMasterPeriod(worksheet, decision.period)
+      // 三张表的覆盖保护不在这里：见 shared/integratedSalaryImportMode.ts
+      // 「空表全量、非空只增不改」——那是针对写入本身的约束，比按期间判断更直接。
       return decision.period
     case 'no-period':
       throw new Error(`${worksheet.name} 自动入库已暂停：文件缺少可识别的业务年度/月份，无法确认是否为最新一期。请从导入预览人工确认。`)
@@ -58,24 +55,6 @@ export async function assertIntegratedAutoImportPeriod(
         `${worksheet.name} 自动入库已暂停：文件期间 ${formatPayrollPeriod(decision.period)} 早于本地已有的 ${formatPayrollPeriod(decision.tableMax)}，已阻止旧数据回灌。如确需覆盖请从导入预览人工确认。`
       )
   }
-}
-
-/**
- * 切换月及以后拒绝一体化直落，引导改走月结验收比对。
- * 切换月未设置（改造未启用）时不做任何限制，保持原有行为。
- */
-async function assertNotLocalMasterPeriod(
-  worksheet: WorksheetMeta,
-  period: PayrollPeriod
-): Promise<void> {
-  const unit = await readUnitSettings()
-  const cutover = parseCutoverPeriod(unit.localMasterCutoverPeriod)
-  if (!isLocalMasterPeriod({ year: period.year, month: period.month }, cutover)) return
-  throw new Error(
-    `${worksheet.name} 自动入库已暂停：${formatPayrollPeriod(period)} 已进入本地主本模式` +
-      `（切换月 ${unit.localMasterCutoverPeriod}），三张工资表以本地为准。` +
-      '一体化导出请改用「月结验收比对」核对差异，不再直接覆盖本地数据。'
-  )
 }
 
 function maxPeriod(left: PayrollPeriod, right: PayrollPeriod): PayrollPeriod {

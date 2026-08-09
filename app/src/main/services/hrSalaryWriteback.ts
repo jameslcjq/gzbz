@@ -12,7 +12,8 @@ import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
 import { readUnitSettings } from './unitSettings'
-import { isLocalMasterPeriod, parseCutoverPeriod, type CutoverPeriod } from '../../shared/localMasterCutover'
+import type { SalaryPeriod } from '../../shared/salaryPeriod'
+import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
 import {
   deriveHrFieldsFromSalary,
   planHrWrite,
@@ -73,7 +74,7 @@ async function loadLookups(): Promise<HrDerivationLookups> {
 }
 
 export type HrWritebackResult = {
-  period: CutoverPeriod
+  period: SalaryPeriod
   matchedPeople: number
   updatedRows: number
   updatedFields: number
@@ -85,10 +86,10 @@ export type HrWritebackResult = {
  * 用指定月份（应为当月）的在职工资，回写人事信息的③区字段。
  * 仅在该期间已进入本地主本模式时允许 —— 保证只有「最新」工资参与。
  */
-export async function writeBackHrFromSalary(period: CutoverPeriod): Promise<HrWritebackResult> {
+export async function writeBackHrFromSalary(period: SalaryPeriod): Promise<HrWritebackResult> {
   const unit = await readUnitSettings()
-  const cutover = parseCutoverPeriod(unit.localMasterCutoverPeriod)
-  if (!isLocalMasterPeriod(period, cutover)) {
+  const current = await resolveCurrentSalaryPeriod()
+  if (current.year !== period.year || current.month !== period.month) {
     throw new Error(
       '仅当月（本地主本模式下的期间）的工资可以回写人事信息。' +
         '历史月份只读：更新预算与工资年报按历史月份取数，不回写人事信息。'
