@@ -3,7 +3,10 @@ import type { NativeRecorderEvent } from '../nativeRecorder'
 import { attachNativeRecorderToWebContents, attachNetworkRecorderToSession, drainNativeRecorderSession, ensureWebContentsCreatedHook, nativeRecorderSessions, sanitizeRecordingPathSegment, stopNativeRecorderSession } from '../nativeRecorder'
 import { getImportWatcherStatus } from '../../services/excelImportWatcher'
 import { shell } from 'electron'
-import { executeInAllPortalFrames } from '../../integration/portalFrameExecution'
+import {
+  executeInAllPortalFrames,
+  selectInjectablePortalFrames
+} from '../../integration/portalFrameExecution'
 import type { PortalFrameExecutionResult } from '../../../shared/portalAutomationInstall'
 import { isAllowedPortalUrl } from '../../../shared/portalHost'
 
@@ -205,7 +208,8 @@ export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
         if (!isAllowedPortalUrl(wc.getURL(), process.env)) {
           return { ok: false, reason: '当前页面不是允许的一体化门户，已拒绝执行脚本' }
         }
-        const frames = wc.mainFrame.framesInSubtree
+        // 顶层通过还不够：门户页里若嵌了跨站 iframe，脚本同样不能进。
+        const frames = selectInjectablePortalFrames(wc.mainFrame.framesInSubtree, process.env)
         const results: Array<{ frameUrl: string; value: unknown }> = []
         await Promise.all(
           frames.map(async (frame) => {
@@ -293,7 +297,7 @@ export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
             reason: '当前页面不是允许的一体化门户，已拒绝执行脚本'
           }
         }
-        return executeInAllPortalFrames(wc, payload.code)
+        return executeInAllPortalFrames(wc, payload.code, process.env)
       } catch (error) {
         return {
           ok: false,

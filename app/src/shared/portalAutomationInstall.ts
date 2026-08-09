@@ -4,6 +4,8 @@ export interface PortalFrameExecutionResult {
   totalCount: number
   failedCount: number
   mainFrameOk: boolean
+  /** 因来源不属于允许的门户而被跳过的 frame 数；便于排查“按钮没出现”。 */
+  skippedCount?: number
   reason?: string
 }
 
