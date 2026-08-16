@@ -16,7 +16,7 @@
 
 import { all, getDatabase } from '../db/connection'
 import { getWorksheetLocalColumns } from '../db/schema'
-import { getDataOutputPath } from '../config/paths'
+import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { readUnitSettings } from './unitSettings'
 import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkbook'
@@ -26,7 +26,6 @@ import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
 import { failRule, okRule } from './ruleResult'
 import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
 
 type Row = Record<string, unknown>
 
@@ -126,8 +125,10 @@ export async function exportIntegratedSalaryFile(period: SalaryPeriod): Promise<
   const outputDir = getDataOutputPath()
   mkdirSync(outputDir, { recursive: true })
   const stamp = `${period.year}${String(period.month).padStart(2, '0')}`
-  // 沿用既有实现的 .xls 输出格式；文件名含单位+期间，重生成同期间视为覆盖当期回传文件。
-  const filePath = join(outputDir, `回传一体化_工资-${text(unit.unitImportCode) || '单位'}-${stamp}.xls`)
+  // 沿用既有实现的 .xls 输出格式；重复生成同一期间时保留旧文件并自动加序号。
+  const filePath = getUniqueDataOutputPath(
+    `回传一体化_工资-${text(unit.unitImportCode) || '单位'}-${stamp}.xls`
+  )
   const rowCount = await writeSalaryImportWorkbook(filePath, summary)
   if (!rowCount) {
     throw new Error('没有可写入的人员，回传文件未生成。')

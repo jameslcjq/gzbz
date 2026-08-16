@@ -1,5 +1,4 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import * as XLSX from 'xlsx'
 import { all, getDatabase } from '../db/connection'
 import { quoteIdentifier } from '../db/schema'
@@ -13,7 +12,7 @@ import type {
   StatReportResult,
   StatReportRow
 } from '../../shared/types'
-import { getDataOutputPath } from '../config/paths'
+import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 
 const HR_TABLE = '人事信息'
 
@@ -840,7 +839,7 @@ export async function exportStatReport(
   mkdirSync(exportDir, { recursive: true })
   const safeName = result.name.replace(/[\\/:*?"<>|]/g, '_')
   const stamp = new Date().toLocaleString('zh-CN', { hour12: false }).replace(/[\/\s:]/g, '').replace(/,/g, '')
-  const filePath = join(exportDir, `统计报表_${safeName}_${stamp}.xlsx`)
+  const filePath = getUniqueDataOutputPath(`统计报表_${safeName}_${stamp}.xlsx`)
 
   const header = ['项目', ...result.columns.map((column) => column.label), '筛选条件']
   const rows = result.rows.map((item) => [

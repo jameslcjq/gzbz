@@ -3,6 +3,13 @@
 
 export type PayrollPeriod = { year: number; month: number }
 
+export type IntegratedTablePeriodState = {
+  worksheetName: string
+  totalRows: number
+  invalidRows: number
+  periods: Array<PayrollPeriod & { rowCount: number }>
+}
+
 export function comparePayrollPeriod(left: PayrollPeriod, right: PayrollPeriod): number {
   if (left.year !== right.year) return left.year - right.year
   return left.month - right.month
@@ -34,6 +41,37 @@ export function toPayrollPeriod(yearValue: unknown, monthValue: unknown): Payrol
   const month = parsePeriodInt(monthValue)
   if (!year || !month || month < 1 || month > 12) return undefined
   return { year, month }
+}
+
+/**
+ * 三张工资表是“当前月工作区”，生成报账时不能只看全局最大月份：只要其中一张表
+ * 还停在旧月，或同一张表里混入其他月份，后续全表聚合就会把不同月份算在一起。
+ */
+export function assertIntegratedTablePeriodStates(
+  states: IntegratedTablePeriodState[],
+  targetDate: PayrollPeriod
+): void {
+  const invalid = states.filter((state) => state.invalidRows > 0)
+  if (invalid.length > 0) {
+    throw new Error(
+      `三张工资表存在业务年度/月份为空或无效的数据，不能生成报账：${invalid
+        .map((state) => `${state.worksheetName}${state.invalidRows}行`)
+        .join('、')}。请先修正月份。`
+    )
+  }
+
+  const mismatches = states
+    .flatMap((state) => state.periods.map((period) => ({ ...period, worksheetName: state.worksheetName })))
+    .filter((period) => comparePayrollPeriod(period, targetDate) !== 0)
+  if (mismatches.length > 0) {
+    const detail = mismatches
+      .map((period) => `${period.worksheetName}${period.year}年${period.month}月${period.rowCount}行`)
+      .join('、')
+    throw new Error(
+      `三张工资表必须全部为${targetDate.year}年${targetDate.month}月数据，当前还有：${detail}。` +
+        '请先完成上月月结或修正表内业务月份后再生成。'
+    )
+  }
 }
 
 export type MonthCloseWorksheetPeriodState = {

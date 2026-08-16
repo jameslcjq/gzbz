@@ -1,0 +1,248 @@
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import JSZip from 'jszip'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// 路径要在 vi.mock 工厂里用，只能走 vi.hoisted。hoisted 块在 import 之前执行，
+// 拿不到 node:path，所以只做字符串拼接（正斜杠在 Windows 上同样能被 resolve 处理），
+// 目录留到 beforeEach 再建。
+const roots = vi.hoisted(() => {
+  const base = (process.env.TEMP || process.env.TMPDIR || '/tmp').replace(/\\/g, '/')
+  const root = `${base}/full-backup-restore-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  return {
+    root,
+    dataRoot: `${root}/gzbzdata`,
+    businessImportRoot: `${root}/数据导入`,
+    importFolder: `${root}/数据导入`,
+    salaryOutputRoot: `${root}/工资数据`,
+    dataOutputRoot: `${root}/数据输出`
+  }
+})
+
+vi.mock('electron', () => ({
+  app: {
+    getName: () => '老九工资系统',
+    getVersion: () => '2.6.5',
+    relaunch: () => undefined,
+    exit: () => undefined
+  },
+  dialog: {
+    showSaveDialog: async () => ({ canceled: true, filePath: '' }),
+    showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+    showMessageBox: async () => ({ response: 0 })
+  }
+}))
+
+vi.mock('../../src/main/config/paths', () => ({
+  dataRoot: roots.dataRoot,
+  dataOutputRoot: roots.dataOutputRoot,
+  businessImportRoot: roots.businessImportRoot,
+  importFolder: roots.importFolder,
+  salaryOutputRoot: roots.salaryOutputRoot,
+  ensureBusinessFolders: () => undefined,
+  payrollInstance: { id: 'instance-1', displayName: '实例一' }
+}))
+
+vi.mock('../../src/main/db/connection', () => ({
+  closeDatabase: async () => undefined,
+  exec: async () => undefined,
+  getDatabase: async () => ({}),
+  getDatabasePath: () => join(roots.dataRoot, 'salary-system.sqlite')
+}))
+
+vi.mock('../../src/main/services/licenseService', () => ({
+  getCachedLicenseStatus: async () => ({ valid: true, message: '' })
+}))
+
+import { getBackupFolder, restoreFullBackup } from '../../src/main/services/backup'
+
+const DB_CONTENT = 'sqlite-main-database'
+
+function write(filePath: string, content: string): void {
+  mkdirSync(join(filePath, '..'), { recursive: true })
+  writeFileSync(filePath, content, 'utf8')
+}
+
+/**
+ * createFullBackup 走保存对话框，测试里直接调内部打包路径不方便；这里改用
+ * restoreFullBackup(fileName) 那条分支，备份包预先放进 backups 目录。
+ */
+async function buildPackage(entries: Array<{ root: string; relativePath: string; content: string }>, options: { fileName: string; omitContainsCounts?: boolean }): Promise<string> {
+  const { createHash } = await import('node:crypto')
+  const zip = new JSZip()
+  const files = entries.map((entry) => {
+    const zipPath = `${entry.root}/${entry.relativePath}`
+    zip.file(zipPath, Buffer.from(entry.content, 'utf8'))
+    return {
+      root: entry.root,
+      relativePath: entry.relativePath,
+      zipPath,
+      sizeBytes: Buffer.byteLength(entry.content),
+      sha256: createHash('sha256').update(Buffer.from(entry.content, 'utf8')).digest('hex')
+    }
+  })
+
+  const contains: Record<string, unknown> = {
+    database: files.some((file) => file.root === 'data' && file.relativePath === 'salary-system.sqlite'),
+    dataFiles: files.filter((file) => file.root === 'data').length,
+    importFiles: files.filter((file) => file.root === 'import').length,
+    exchangeFiles: files.filter((file) => file.root === 'exchange').length
+  }
+  // 迁移前生成的老备份包没有这两个计数字段，用它模拟真实的历史包。
+  if (!options.omitContainsCounts) {
+    contains.salaryOutputFiles = files.filter((file) => file.root === 'salary-output').length
+    contains.dataOutputFiles = files.filter((file) => file.root === 'data-output').length
+  }
+
+  const manifest = {
+    format: 'laojiu.salary-system.full-backup',
+    version: 1,
+    appName: '老九工资系统',
+    appVersion: '2.6.5',
+    createdAt: new Date().toISOString(),
+    sourceInstance: {
+      id: 'instance-1',
+      displayName: '实例一',
+      dataRoot: roots.dataRoot,
+      businessImportRoot: roots.businessImportRoot,
+      importFolder: roots.importFolder,
+      exchangeRoot: join(roots.dataRoot, '交换包'),
+      salaryOutputRoot: roots.salaryOutputRoot,
+      dataOutputRoot: roots.dataOutputRoot
+    },
+    contains,
+    excluded: [],
+    files
+  }
+  zip.file('manifest.json', `${JSON.stringify(manifest, null, 2)}\n`)
+
+  const packagePath = join(getBackupFolder(), options.fileName)
+  writeFileSync(packagePath, await zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+  return packagePath
+}
+
+describe('全量备份恢复', () => {
+  beforeEach(() => {
+    rmSync(roots.root, { recursive: true, force: true })
+    for (const dir of [roots.dataRoot, roots.businessImportRoot, roots.salaryOutputRoot, roots.dataOutputRoot]) {
+      mkdirSync(dir, { recursive: true })
+    }
+    write(join(roots.dataRoot, 'salary-system.sqlite'), DB_CONTENT)
+  })
+
+  afterAll(() => rmSync(roots.root, { recursive: true, force: true }))
+
+  it('含工资数据与数据输出的备份包可以恢复（P0 回归：白名单曾漏这两个根）', async () => {
+    const packagePath = await buildPackage(
+      [
+        { root: 'data', relativePath: 'salary-system.sqlite', content: DB_CONTENT },
+        { root: 'import', relativePath: '已导入/源表.xlsx', content: 'import-file' },
+        { root: 'salary-output', relativePath: '2026-07/工资表.xlsx', content: 'salary-archive' },
+        { root: 'data-output', relativePath: '社保个税-202607.xlsx', content: 'data-output-file' }
+      ],
+      { fileName: '含输出目录.ljgzbackup' }
+    )
+
+    // 模拟灾难：数据库损坏、月结归档丢失，只剩备份包。
+    // 注意不能把 sqlite 文件删掉——恢复前的自动备份要求数据库文件存在，删了会直接拒绝恢复。
+    write(join(roots.dataRoot, 'salary-system.sqlite'), '已损坏')
+    rmSync(join(roots.salaryOutputRoot, '2026-07'), { recursive: true, force: true })
+
+    const summary = await restoreFullBackup('含输出目录.ljgzbackup')
+
+    expect(summary?.includedFiles).toBe(4)
+    expect(readFileSync(join(roots.dataRoot, 'salary-system.sqlite'), 'utf8')).toBe(DB_CONTENT)
+    expect(readFileSync(join(roots.salaryOutputRoot, '2026-07', '工资表.xlsx'), 'utf8')).toBe('salary-archive')
+    expect(readFileSync(join(roots.dataOutputRoot, '社保个税-202607.xlsx'), 'utf8')).toBe('data-output-file')
+    expect(existsSync(packagePath)).toBe(true)
+  })
+
+  it('不含这两个根的老备份包，不会清空工资数据与数据输出', async () => {
+    await buildPackage(
+      [{ root: 'data', relativePath: 'salary-system.sqlite', content: DB_CONTENT }],
+      { fileName: '迁移前老包.ljgzbackup', omitContainsCounts: true }
+    )
+
+    // 老包结构上不可能带这两个根；若无条件清空，这两个文件会被删掉且无文件写回。
+    write(join(roots.salaryOutputRoot, '2026-06', '工资表.xlsx'), '既有月结归档')
+    write(join(roots.dataOutputRoot, '统计报表-202606.xlsx'), '既有数据输出')
+
+    await restoreFullBackup('迁移前老包.ljgzbackup')
+
+    expect(readFileSync(join(roots.salaryOutputRoot, '2026-06', '工资表.xlsx'), 'utf8')).toBe('既有月结归档')
+    expect(readFileSync(join(roots.dataOutputRoot, '统计报表-202606.xlsx'), 'utf8')).toBe('既有数据输出')
+  })
+
+  it('新版备份明确记录输出目录为空时，会清掉当前目录中的旧文件', async () => {
+    await buildPackage(
+      [{ root: 'data', relativePath: 'salary-system.sqlite', content: DB_CONTENT }],
+      { fileName: '新版空输出目录.ljgzbackup' }
+    )
+    write(join(roots.salaryOutputRoot, '2026-06', '旧工资表.xlsx'), '不应保留')
+    write(join(roots.dataOutputRoot, '旧统计报表.xlsx'), '不应保留')
+
+    await restoreFullBackup('新版空输出目录.ljgzbackup')
+
+    expect(existsSync(join(roots.salaryOutputRoot, '2026-06', '旧工资表.xlsx'))).toBe(false)
+    expect(existsSync(join(roots.dataOutputRoot, '旧统计报表.xlsx'))).toBe(false)
+  })
+
+  it('文件哈希损坏时在清理当前数据前停止恢复', async () => {
+    const packagePath = await buildPackage(
+      [
+        { root: 'data', relativePath: 'salary-system.sqlite', content: DB_CONTENT },
+        { root: 'salary-output', relativePath: '2026-07/工资表.xlsx', content: '原备份内容' }
+      ],
+      { fileName: '损坏包.ljgzbackup' }
+    )
+    const zip = await JSZip.loadAsync(readFileSync(packagePath))
+    zip.file('salary-output/2026-07/工资表.xlsx', '已被篡改且清单未更新')
+    writeFileSync(packagePath, await zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' }))
+
+    write(join(roots.dataRoot, '当前业务文件.txt'), '必须保留')
+    write(join(roots.salaryOutputRoot, '2026-06', '当前工资表.xlsx'), '必须保留')
+
+    await expect(restoreFullBackup('损坏包.ljgzbackup')).rejects.toThrow(/校验失败/)
+    expect(readFileSync(join(roots.dataRoot, '当前业务文件.txt'), 'utf8')).toBe('必须保留')
+    expect(readFileSync(join(roots.salaryOutputRoot, '2026-06', '当前工资表.xlsx'), 'utf8')).toBe('必须保留')
+  })
+
+  it('恢复前会自动留一份当前数据的全量备份', async () => {
+    await buildPackage(
+      [{ root: 'data', relativePath: 'salary-system.sqlite', content: DB_CONTENT }],
+      { fileName: '恢复源.ljgzbackup' }
+    )
+    write(join(roots.salaryOutputRoot, '2026-06', '工资表.xlsx'), '恢复前应被备份')
+
+    await restoreFullBackup('恢复源.ljgzbackup')
+
+    const preRestore = readdirSync(getBackupFolder()).filter((name) => name.startsWith('恢复前全量备份-'))
+    expect(preRestore).toHaveLength(1)
+
+    // 关键点：这份保命备份本身也必须能通过恢复校验，否则等于没有退路。
+    const zip = await JSZip.loadAsync(readFileSync(join(getBackupFolder(), preRestore[0])))
+    const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'))
+    expect(manifest.files.some((file: { root: string }) => file.root === 'salary-output')).toBe(true)
+    await expect(restoreFullBackup(preRestore[0])).resolves.toBeTruthy()
+  })
+
+  it('仍然拒绝无效根目录和越界路径', async () => {
+    await buildPackage(
+      [{ root: 'license', relativePath: 'license.key', content: 'x' }],
+      { fileName: '非法根.ljgzbackup' }
+    )
+    await expect(restoreFullBackup('非法根.ljgzbackup')).rejects.toThrow(/无效文件根目录/)
+
+    await buildPackage(
+      [{ root: 'data', relativePath: '../外部文件.txt', content: 'x' }],
+      { fileName: '越界路径.ljgzbackup' }
+    )
+    await expect(restoreFullBackup('越界路径.ljgzbackup')).rejects.toThrow(/越界文件路径/)
+
+    await buildPackage(
+      [{ root: 'data', relativePath: 'backups/嵌套.ljgzbackup', content: 'x' }],
+      { fileName: '嵌套备份.ljgzbackup' }
+    )
+    await expect(restoreFullBackup('嵌套备份.ljgzbackup')).rejects.toThrow(/授权、备份库/)
+  })
+})

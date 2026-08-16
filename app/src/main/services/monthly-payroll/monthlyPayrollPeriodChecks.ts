@@ -8,7 +8,11 @@ import { getWorksheetByName, tableNameOf } from '../worksheetTable'
 import { parseSocialSecurityWorkbook, parseTaxWorkbook } from './monthlyPayrollParsers'
 import { normalizeMonthlyPayrollDataSourceMode, resolvePayrollPeriod } from './monthlyPayrollRuns'
 import type { PayrollPeriodRange, SocialSecuritySummary, TaxSummary } from './monthlyPayrollTypes'
-import { comparePayrollPeriod, toPayrollPeriod, type PayrollPeriod } from './payrollPeriod'
+import {
+  assertIntegratedTablePeriodStates,
+  toPayrollPeriod,
+  type IntegratedTablePeriodState
+} from './payrollPeriod'
 import { text } from './monthlyPayrollUtils'
 
 const integratedDetailWorksheetNames = ['在职工资', '退休工资', '其他工资'] as const
@@ -61,46 +65,48 @@ export function assertCurrentPayrollPeriod(
 export async function assertIntegratedTablesMatchPeriod(
   targetDate: { year: number; month: number }
 ): Promise<void> {
-  const maxPeriod = await loadIntegratedTablesMaxPeriod()
-  if (!maxPeriod) return
-  if (comparePayrollPeriod(maxPeriod, targetDate) > 0) {
-    throw new Error(
-      `三张工资表当前为${maxPeriod.year}年${maxPeriod.month}月数据，无法生成${targetDate.year}年${targetDate.month}月报账。` +
-        `该月数据已前滚，请在历史报表中查看归档；如确需更正，请先反月结。`
-    )
-  }
+  const states = await Promise.all(
+    integratedDetailWorksheetNames.map((name) => loadWorksheetPeriodStateByName(name))
+  )
+  assertIntegratedTablePeriodStates(states, targetDate)
 }
 
-async function loadIntegratedTablesMaxPeriod(): Promise<PayrollPeriod | undefined> {
-  let max: PayrollPeriod | undefined
-  for (const name of integratedDetailWorksheetNames) {
-    const period = await loadWorksheetMaxPeriodByName(name)
-    if (period && (!max || comparePayrollPeriod(period, max) > 0)) max = period
+async function loadWorksheetPeriodStateByName(
+  worksheetName: string
+): Promise<IntegratedTablePeriodState> {
+  const worksheet = getWorksheetByName(worksheetName)
+  const columns = getWorksheetLocalColumns(worksheet)
+  const yearColumn = columns.find((column) => column.field.name === '业务年度')?.columnName
+  const monthColumn = columns.find((column) => column.field.name === '月份')?.columnName
+  if (!yearColumn || !monthColumn) {
+    throw new Error(`${worksheetName}缺少业务年度或月份字段，不能校验工资期间。`)
   }
-  return max
-}
-
-async function loadWorksheetMaxPeriodByName(worksheetName: string): Promise<PayrollPeriod | undefined> {
-  try {
-    const worksheet = getWorksheetByName(worksheetName)
-    const columns = getWorksheetLocalColumns(worksheet)
-    const yearColumn = columns.find((column) => column.field.name === '业务年度')?.columnName
-    const monthColumn = columns.find((column) => column.field.name === '月份')?.columnName
-    if (!yearColumn || !monthColumn) return undefined
-    const database = await getDatabase()
-    const rows = await all<Record<string, unknown>>(
-      database,
-      `SELECT DISTINCT ${quoteIdentifier(yearColumn)} AS y, ${quoteIdentifier(monthColumn)} AS m FROM ${tableNameOf(worksheet)}`
-    )
-    let max: PayrollPeriod | undefined
-    for (const row of rows) {
-      const period = toPayrollPeriod(row.y, row.m)
-      if (period && (!max || comparePayrollPeriod(period, max) > 0)) max = period
+  const database = await getDatabase()
+  const rows = await all<Record<string, unknown>>(
+    database,
+    `SELECT ${quoteIdentifier(yearColumn)} AS y,
+            ${quoteIdentifier(monthColumn)} AS m,
+            COUNT(*) AS row_count
+       FROM ${tableNameOf(worksheet)}
+      GROUP BY ${quoteIdentifier(yearColumn)}, ${quoteIdentifier(monthColumn)}`
+  )
+  const state: IntegratedTablePeriodState = {
+    worksheetName,
+    totalRows: 0,
+    invalidRows: 0,
+    periods: []
+  }
+  for (const row of rows) {
+    const rowCount = Number(row.row_count) || 0
+    state.totalRows += rowCount
+    const period = toPayrollPeriod(row.y, row.m)
+    if (!period) {
+      state.invalidRows += rowCount
+    } else {
+      state.periods.push({ ...period, rowCount })
     }
-    return max
-  } catch {
-    return undefined
   }
+  return state
 }
 
 function previousPayrollPeriod(period: { year: number; month: number }): { year: number; month: number } {

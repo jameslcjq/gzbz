@@ -7,7 +7,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'perf-seq-'))
 
 vi.mock('../../src/main/config/paths', () => ({
-  getDataOutputPath: () => outputDir
+  getDataOutputPath: () => outputDir,
+  getUniqueDataOutputPath: (fileName: string) => {
+    const parsed = path.parse(fileName)
+    let candidate = path.join(outputDir, fileName)
+    let index = 2
+    while (fs.existsSync(candidate)) {
+      candidate = path.join(outputDir, `${parsed.name}(${index})${parsed.ext}`)
+      index += 1
+    }
+    return candidate
+  }
 }))
 
 const { generatePerformancePayroll } = await import('../../src/main/services/performancePayroll')
@@ -48,10 +58,30 @@ function readSheet(filePath: string): Array<Array<string | number>> {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   for (const file of fs.readdirSync(outputDir)) fs.rmSync(path.join(outputDir, file), { force: true })
 })
 
 describe('绩效工资表序号列', () => {
+  it('同一时刻重复生成不会覆盖上一份文件', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-08-16T12:00:00.000Z'))
+    const first = dataset(2026, 1, [
+      { name: '甲', idCard: '320000199001010011', jobSalary: 2000, salaryLevel: 1000, postAllowance: 300, livingAllowance: 200, departmentSequence: 1 }
+    ])
+    const second = dataset(2026, 7, [
+      { name: '甲', idCard: '320000199001010011', jobSalary: 2000, salaryLevel: 1000, postAllowance: 300, livingAllowance: 200, departmentSequence: 1 }
+    ])
+
+    const original = generatePerformancePayroll({ unitName: '测试单位', first, second })
+    const repeated = generatePerformancePayroll({ unitName: '测试单位', first, second })
+
+    expect(repeated.filePath).not.toBe(original.filePath)
+    expect(path.basename(repeated.filePath)).toMatch(/\(2\)\.xlsx$/)
+    expect(fs.existsSync(original.filePath)).toBe(true)
+    expect(fs.existsSync(repeated.filePath)).toBe(true)
+  })
+
   it('序号取历史工资信息表的部门内序号，不重新编号', () => {
     const first = dataset(2026, 1, [
       { name: '甲', idCard: '320000199001010011', jobSalary: 2000, salaryLevel: 1000, postAllowance: 300, livingAllowance: 200, departmentSequence: 7 },

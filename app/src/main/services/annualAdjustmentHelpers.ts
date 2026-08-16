@@ -9,7 +9,7 @@ import { all, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } fro
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readUnitSettings } from './unitSettings'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
-import { getDataPath } from '../config/paths'
+import { getDataPath, getUniqueDataOutputPath } from '../config/paths'
 import { parseSalaryWorkbook } from './monthly-payroll/monthlyPayrollParsers'
 import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkbook'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
@@ -1556,8 +1556,7 @@ export async function writeHousingDeclarationWorkbook(input: {
     .map((row) => `第 ${row.rowNumber} 行 | 姓名：${row.name} | 证件号码：${row.idCard}`)
   const amountTotal = dataRows.reduce((total, row) => roundMoney(total + row.unitAmount), 0)
 
-  const workbookPath = join(
-    input.outputDir,
+  const workbookPath = getUniqueDataOutputPath(
     `${safeFileStem(input.unitName || '公积金申报')}_公积金申报_${input.stamp}.xls`
   )
 
@@ -1604,7 +1603,7 @@ export async function writeHousingDeclarationWorkbook(input: {
 
   let missingLogPath: string | undefined
   if (missing.length > 0) {
-    missingLogPath = join(input.outputDir, `未查到公积金账号_${input.stamp}.txt`)
+    missingLogPath = getUniqueDataOutputPath(`未查到公积金账号_${input.stamp}.txt`)
     // UTF-8 + BOM：utf16le 无 BOM 会被记事本按 GBK 误读成乱码。
     writeFileSync(
       missingLogPath,
@@ -2267,7 +2266,7 @@ export async function writeAnnualValuesBackToSalaryWorkbook(input: {
   people: AnnualSourcePerson[]
 }): Promise<{ salaryOutputPath: string; salaryBackupPath: string; salaryApplied: number }> {
   // 工资表备份沿用原文件名（放在输出目录，不与导入文件夹里的源文件冲突）
-  const salaryBackupPath = join(input.outputDir, basename(input.salaryWorkbookPath))
+  const salaryBackupPath = getUniqueDataOutputPath(basename(input.salaryWorkbookPath))
   copyFileSync(input.salaryWorkbookPath, salaryBackupPath)
   const salaryOutputPath = input.salaryWorkbookPath
   const salaryApplied = await writeAnnualValuesToSalaryWorkbook({

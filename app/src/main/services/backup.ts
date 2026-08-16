@@ -25,7 +25,12 @@ import { closeDatabase, exec, getDatabase, getDatabasePath } from '../db/connect
 import { getCachedLicenseStatus } from './licenseService'
 import type { BackupSummary, FullBackupSummary } from '../../shared/types'
 
-type BackupRootKey = 'data' | 'import' | 'exchange' | 'salary-output' | 'data-output'
+// 打包（buildFullBackupPackage）与恢复校验（validateManifestEntry）必须共用这一份清单。
+// 迁移工资数据/数据输出到顶层目录时只加了打包侧、漏了校验侧，结果是备份照常生成、
+// 恢复时一律报「无效文件根目录」——只有数据库损坏后才会发现。别再拆成两份。
+const BACKUP_ROOT_KEYS = ['data', 'import', 'exchange', 'salary-output', 'data-output'] as const
+
+type BackupRootKey = (typeof BACKUP_ROOT_KEYS)[number]
 
 // 只用于读取旧版全量备份。新版本不再创建、清理或备份旧交换包目录。
 const legacyExchangeRoot = join(dataRoot, '交换包')
@@ -59,8 +64,9 @@ type FullBackupManifest = {
     dataFiles: number
     importFiles: number
     exchangeFiles: number
-    salaryOutputFiles: number
-    dataOutputFiles: number
+    // 迁移前的 version 1 清单没有这两个字段，读取时必须兼容。
+    salaryOutputFiles?: number
+    dataOutputFiles?: number
   }
   excluded: string[]
   files: FullBackupFileEntry[]
@@ -234,6 +240,9 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
   const buffer = await readFile(sourcePath)
   const zip = await JSZip.loadAsync(buffer)
   const manifest = await readFullBackupManifest(zip)
+  // 必须在任何当前数据被清理前，把整个包的路径、文件存在性、大小和哈希全部验完。
+  // JSZip 已从固定 buffer 载入；验完后再次读取同一对象写盘，不存在中途换包的问题。
+  await validateFullBackupContents(zip, manifest)
   const targetLicense = await getCachedLicenseStatus()
   if (!targetLicense.valid) {
     throw new Error(targetLicense.message || '当前电脑未完成授权校验，不能恢复全量备份')
@@ -244,7 +253,7 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
     title: '恢复全量数据备份',
     message: `将恢复 ${basename(sourcePath)} 中的全部业务数据，确认后程序需要重启。`,
     detail:
-      '恢复会覆盖当前业务数据库、发票图片/附件、工资数据文件夹、数据导入文件夹和交换包文件夹；当前电脑的授权、备份库、登录缓存不会被覆盖。恢复前系统会自动保存一份当前全量备份。',
+      '恢复会覆盖当前业务数据库、发票图片/附件、工资数据、数据输出、数据导入和旧交换包文件夹；当前电脑的授权、备份库、登录缓存不会被覆盖。恢复前系统会自动保存一份当前全量备份。',
     buttons: ['确认恢复并重启', '取消'],
     cancelId: 1,
     defaultId: 1
@@ -253,26 +262,36 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
     throw new Error('用户取消恢复')
   }
 
+  // 用清单实际条目数判断，不用 manifest.contains：迁移前生成的老备份包没有
+  // salaryOutputFiles / dataOutputFiles 字段，读出来是 undefined。
+  const backedUpFileCount = (root: BackupRootKey): number =>
+    manifest.files.filter((entry) => entry.root === root).length
+  const declaresOutputRoot = (
+    field: 'salaryOutputFiles' | 'dataOutputFiles',
+    root: 'salary-output' | 'data-output'
+  ): boolean => Object.prototype.hasOwnProperty.call(manifest.contains, field) || backedUpFileCount(root) > 0
+
   await createPreRestoreFullBackup()
   await closeDatabase()
   await clearDirectoryContents(dataRoot, DATA_ROOT_EXCLUDED_NAMES)
   await clearDirectoryContents(businessImportRoot)
-  if (manifest.contains.exchangeFiles > 0) {
+  if (backedUpFileCount('exchange') > 0) {
     await clearDirectoryContents(legacyExchangeRoot)
   }
-  await clearDirectoryContents(salaryOutputRoot)
-  await clearDirectoryContents(dataOutputRoot)
+  // 这两个根是后加的，迁移前的备份包结构上就不可能含有它们。无条件清空的话，
+  // 用老包恢复会把月结归档和数据输出清掉且没有任何文件写回——纯丢数据。
+  // data / import 不做同样的判断：它们一直在备份范围内，空就是真的空。
+  if (declaresOutputRoot('salaryOutputFiles', 'salary-output')) {
+    await clearDirectoryContents(salaryOutputRoot)
+  }
+  if (declaresOutputRoot('dataOutputFiles', 'data-output')) {
+    await clearDirectoryContents(dataOutputRoot)
+  }
 
   let restoredFiles = 0
   for (const entry of manifest.files) {
-    validateManifestEntry(entry)
-    const zipFile = zip.file(entry.zipPath)
-    if (!zipFile) throw new Error(`全量备份包缺少文件：${entry.zipPath}`)
+    const zipFile = zip.file(entry.zipPath)!
     const bytes = await zipFile.async('nodebuffer')
-    const actualSha256 = sha256(bytes)
-    if (actualSha256 !== entry.sha256) {
-      throw new Error(`全量备份包文件校验失败：${entry.relativePath}`)
-    }
     const targetPath = resolveManagedRestorePath(entry.root, entry.relativePath)
     await mkdir(dirname(targetPath), { recursive: true })
     await writeFile(targetPath, bytes)
@@ -293,6 +312,45 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
     databaseIncluded: manifest.contains.database,
     importFolderIncluded: manifest.contains.importFiles > 0,
     exchangeFolderIncluded: manifest.contains.exchangeFiles > 0
+  }
+}
+
+async function validateFullBackupContents(zip: JSZip, manifest: FullBackupManifest): Promise<void> {
+  const seenZipPaths = new Set<string>()
+  const seenTargets = new Set<string>()
+  let databaseIncluded = false
+
+  for (const entry of manifest.files) {
+    validateManifestEntry(entry)
+    const zipPathKey = entry.zipPath.toLowerCase()
+    if (seenZipPaths.has(zipPathKey)) {
+      throw new Error(`全量备份包包含重复文件：${entry.zipPath}`)
+    }
+    seenZipPaths.add(zipPathKey)
+
+    const targetPath = resolveManagedRestorePath(entry.root, entry.relativePath)
+    const targetKey = targetPath.toLowerCase()
+    if (seenTargets.has(targetKey)) {
+      throw new Error(`全量备份包包含重复目标文件：${entry.relativePath}`)
+    }
+    seenTargets.add(targetKey)
+
+    const zipFile = zip.file(entry.zipPath)
+    if (!zipFile) throw new Error(`全量备份包缺少文件：${entry.zipPath}`)
+    const bytes = await zipFile.async('nodebuffer')
+    if (bytes.length !== entry.sizeBytes) {
+      throw new Error(`全量备份包文件大小校验失败：${entry.relativePath}`)
+    }
+    if (sha256(bytes) !== entry.sha256) {
+      throw new Error(`全量备份包文件校验失败：${entry.relativePath}`)
+    }
+    if (entry.root === 'data' && entry.relativePath === 'salary-system.sqlite') {
+      databaseIncluded = true
+    }
+  }
+
+  if (!databaseIncluded || manifest.contains.database !== true) {
+    throw new Error('全量备份包缺少业务数据库，不能恢复')
   }
 }
 
@@ -436,7 +494,7 @@ async function readFullBackupManifest(zip: JSZip): Promise<FullBackupManifest> {
 }
 
 function validateManifestEntry(entry: FullBackupFileEntry): void {
-  if (!entry || !['data', 'import', 'exchange'].includes(entry.root)) {
+  if (!entry || !BACKUP_ROOT_KEYS.includes(entry.root)) {
     throw new Error('全量备份包包含无效文件根目录')
   }
   assertSafeRelativePath(entry.relativePath)
@@ -487,16 +545,16 @@ async function clearDirectoryContents(folderPath: string, preserveNames = new Se
 }
 
 function resolveManagedRestorePath(rootKey: BackupRootKey, relativePath: string): string {
-  const rootPath =
-    rootKey === 'data'
-      ? dataRoot
-      : rootKey === 'import'
-        ? businessImportRoot
-        : rootKey === 'salary-output'
-          ? salaryOutputRoot
-          : rootKey === 'data-output'
-            ? dataOutputRoot
-            : legacyExchangeRoot
+  // Record<BackupRootKey, ...> 是刻意的：以后往 BACKUP_ROOT_KEYS 里加根目录时，
+  // 这里少一项就编译不过，不会再出现「打包认、恢复不认」的漏改。
+  const rootPaths: Record<BackupRootKey, string> = {
+    data: dataRoot,
+    import: businessImportRoot,
+    exchange: legacyExchangeRoot,
+    'salary-output': salaryOutputRoot,
+    'data-output': dataOutputRoot
+  }
+  const rootPath = rootPaths[rootKey]
   const target = resolve(rootPath, ...relativePath.split('/'))
   const normalizedRoot = resolve(rootPath).toLowerCase()
   const normalizedTarget = target.toLowerCase()

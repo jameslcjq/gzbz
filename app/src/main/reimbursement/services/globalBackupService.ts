@@ -484,7 +484,12 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
   try {
     fs.writeFileSync(dbSnapshotPath, dbEntry.getData())
     const currentUnit = getCurrentUnitIdentity()
-    const backupUnit = mergeUnitIdentity(unitFromManifest(manifest), readUnitFromDatabaseFile(dbSnapshotPath))
+    const manifestUnit = unitFromManifest(manifest)
+    // 当前版本清单已完整记录单位名称和代码，无需为它额外加载原生 SQLite 模块；
+    // 只有历史包字段不完整时才回退到数据库取值。
+    const backupUnit = manifestUnit.unitName && manifestUnit.unitCode
+      ? manifestUnit
+      : mergeUnitIdentity(manifestUnit, readUnitFromDatabaseFile(dbSnapshotPath))
     assertSameUnit(currentUnit, backupUnit)
 
     const safetyBackup = await createGlobalBackup()
@@ -493,13 +498,27 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
     const restoredDataCount = copyDataRestoreContents(path.join(extractRoot, 'data'), getDataRootDir())
     const restoredImportCount = copyWatchRestoreContents(path.join(extractRoot, 'import'), getBusinessImportRootDir())
     const restoredWatchCount = copyWatchRestoreContents(path.join(extractRoot, 'watch'), getWatchDir())
+    const restoredSalaryOutputCount = copyWatchRestoreContents(
+      path.join(extractRoot, 'salary-output'),
+      salaryOutputRoot,
+    )
+    const restoredDataOutputCount = copyWatchRestoreContents(
+      path.join(extractRoot, 'data-output'),
+      dataOutputRoot,
+    )
     replaceDatabaseFromSnapshot(path.join(extractRoot, 'data', UNIFIED_DATABASE_BACKUP_NAME))
     await getDatabase()
 
     return {
       filePath: sourcePath,
       safetyBackupPath: safetyBackup.filePath,
-      restoredFileCount: restoredDataCount + restoredImportCount + restoredWatchCount + 1,
+      restoredFileCount:
+        restoredDataCount +
+        restoredImportCount +
+        restoredWatchCount +
+        restoredSalaryOutputCount +
+        restoredDataOutputCount +
+        1,
       currentUnit,
       backupUnit,
       backupCreatedAt: manifest?.createdAt,

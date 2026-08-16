@@ -9,7 +9,7 @@ import { all, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } fro
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readUnitSettings } from './unitSettings'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
-import { getDataPath, getDataOutputPath } from '../config/paths'
+import { getDataPath, getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 import { parseSalaryWorkbook } from './monthly-payroll/monthlyPayrollParsers'
 import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkbook'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
@@ -210,8 +210,7 @@ export async function applyAnnualAdjustment(
   mkdirSync(outputDir, { recursive: true })
   const stamp = timestamp()
 
-  const salaryBackupPath = join(
-    outputDir,
+  const salaryBackupPath = getUniqueDataOutputPath(
     `社保个税_${safeFileStem(input.salaryWorkbookPath)}_原始备份_${stamp}${extname(input.salaryWorkbookPath) || '.xlsx'}`
   )
   copyFileSync(input.salaryWorkbookPath, salaryBackupPath)
@@ -246,7 +245,7 @@ export async function applyAnnualAdjustment(
   const salaryImportWarnings: string[] = []
   try {
     const salaryImportSource = await readUpdatedSalary()
-    const candidatePath = join(outputDir, `社保个税_工资导入_五险一金_${stamp}.xls`)
+    const candidatePath = getUniqueDataOutputPath(`社保个税_工资导入_五险一金_${stamp}.xls`)
     await writeSalaryImportWorkbook(candidatePath, salaryImportSource)
     salaryImportPath = candidatePath
   } catch (error) {
@@ -313,9 +312,8 @@ export async function generatePersonalTaxImportWorkbook(
   const outputDir = getDataOutputPath()
   mkdirSync(outputDir, { recursive: true })
   const taxUnitStem = ((await readUnitSettings()).unitFullName || '').replace(/[\\/:*?"<>|\s]/g, '')
-  const filePath = join(
-    outputDir,
-    taxUnitStem ? `${taxUnitStem}个税导入.xls` : `个税导入_${timestamp()}.xls`
+  const filePath = getUniqueDataOutputPath(
+    taxUnitStem ? `${taxUnitStem}个税导入_${timestamp()}.xls` : `个税导入_${timestamp()}.xls`
   )
   await writePersonalTaxWorkbook(
     filePath,
@@ -399,7 +397,7 @@ export async function exportSocialInsuranceBaseWorkbook(
   const rows = socialBaseRowsFromSalaryRows(salaryRows)
   if (rows.length === 0) throw new Error('在职工资没有可导出的人员')
 
-  const filePath = join(outputDir, `社保个税_参保职工列表_社保基数_${stamp}.xlsx`)
+  const filePath = getUniqueDataOutputPath(`社保个税_参保职工列表_社保基数_${stamp}.xlsx`)
   await writeSocialInsuranceBaseWorkbook(
     filePath,
     input.templateWorkbookPath ?? resolveBuiltinTemplatePath('参保职工列表模板.xlsx'),
@@ -537,9 +535,8 @@ export async function applySocialInsuranceBase(input: SocialBaseApplyInput): Pro
 
   // 3) 导入表：社保基数、公积金（个税由其独立按钮生成，不在此流程）
   const unitStem = (source.unitName || '').replace(/[\\/:*?"<>|\s]/g, '')
-  const socialBasePath = join(
-    outputDir,
-    unitStem ? `${unitStem}社保基数调整.xlsx` : `社保基数调整_${stamp}.xlsx`
+  const socialBasePath = getUniqueDataOutputPath(
+    unitStem ? `${unitStem}社保基数调整_${stamp}.xlsx` : `社保基数调整_${stamp}.xlsx`
   )
   await writeSocialInsuranceBaseWorkbook(
     socialBasePath,
@@ -570,7 +567,7 @@ export async function applySocialInsuranceBase(input: SocialBaseApplyInput): Pro
   let changeDetailPath: string | undefined
   const changeRows = buildSocialBaseChangeRows(source.people, changedIds, manualIds)
   if (changeRows.length > 0) {
-    changeDetailPath = join(outputDir, `社保个税_五险一金变动明细_${stamp}.xlsx`)
+    changeDetailPath = getUniqueDataOutputPath(`社保个税_五险一金变动明细_${stamp}.xlsx`)
     writeChangeDetailWorkbook(changeDetailPath, buildChangeDetailContext(unitSettings, source.unitName), changeRows)
   }
 
