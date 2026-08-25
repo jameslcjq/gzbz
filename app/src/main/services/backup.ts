@@ -1,8 +1,9 @@
 import { app, dialog } from 'electron'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import {
   copyFile,
+  mkdtemp,
   mkdir,
   readFile,
   readdir,
@@ -11,6 +12,9 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
+import { pipeline } from 'node:stream/promises'
+import type { Readable } from 'node:stream'
 import JSZip from 'jszip'
 import {
   dataRoot,
@@ -22,6 +26,7 @@ import {
   salaryOutputRoot
 } from '../config/paths'
 import { closeDatabase, exec, getDatabase, getDatabasePath } from '../db/connection'
+import { BUSINESS_BACKUP_ZIP_LIMITS, visitSafeZip } from '../security/safeZip'
 import { getCachedLicenseStatus } from './licenseService'
 import type { BackupSummary, FullBackupSummary } from '../../shared/types'
 
@@ -237,18 +242,26 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
   }
 
   if (!existsSync(sourcePath)) throw new Error('全量备份文件不存在')
-  const buffer = await readFile(sourcePath)
-  const zip = await JSZip.loadAsync(buffer)
-  const manifest = await readFullBackupManifest(zip)
-  // 必须在任何当前数据被清理前，把整个包的路径、文件存在性、大小和哈希全部验完。
-  // JSZip 已从固定 buffer 载入；验完后再次读取同一对象写盘，不存在中途换包的问题。
-  await validateFullBackupContents(zip, manifest)
-  const targetLicense = await getCachedLicenseStatus()
-  if (!targetLicense.valid) {
-    throw new Error(targetLicense.message || '当前电脑未完成授权校验，不能恢复全量备份')
+  const sourceStatBeforeCopy = await stat(sourcePath)
+  if (sourceStatBeforeCopy.size > BUSINESS_BACKUP_ZIP_LIMITS.maxArchiveBytes) {
+    throw new Error('全量备份包超过安全大小上限')
   }
+  // 后续会先校验、再询问、再写盘，期间不能继续读取可能被替换的外部文件。
+  // 固定到临时快照后，校验与恢复始终针对同一组字节。
+  const snapshotDir = await mkdtemp(join(tmpdir(), 'gongzi-full-restore-'))
+  const snapshotPath = join(snapshotDir, 'restore-source.ljgzbackup')
+  try {
+    await copyFile(sourcePath, snapshotPath)
+    const manifest = await readFullBackupManifest(snapshotPath)
+  // 必须在任何当前数据被清理前，流式验完整个包的路径、大小和哈希。
+  // 不再把整个压缩包或条目一次性放进主进程内存。
+    await validateFullBackupContents(snapshotPath, manifest)
+    const targetLicense = await getCachedLicenseStatus()
+    if (!targetLicense.valid) {
+      throw new Error(targetLicense.message || '当前电脑未完成授权校验，不能恢复全量备份')
+    }
 
-  const confirmation = await dialog.showMessageBox({
+    const confirmation = await dialog.showMessageBox({
     type: 'warning',
     title: '恢复全量数据备份',
     message: `将恢复 ${basename(sourcePath)} 中的全部业务数据，确认后程序需要重启。`,
@@ -258,66 +271,61 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
     cancelId: 1,
     defaultId: 1
   })
-  if (confirmation.response !== 0) {
-    throw new Error('用户取消恢复')
-  }
+    if (confirmation.response !== 0) {
+      throw new Error('用户取消恢复')
+    }
 
   // 用清单实际条目数判断，不用 manifest.contains：迁移前生成的老备份包没有
   // salaryOutputFiles / dataOutputFiles 字段，读出来是 undefined。
-  const backedUpFileCount = (root: BackupRootKey): number =>
-    manifest.files.filter((entry) => entry.root === root).length
-  const declaresOutputRoot = (
+    const backedUpFileCount = (root: BackupRootKey): number =>
+      manifest.files.filter((entry) => entry.root === root).length
+    const declaresOutputRoot = (
     field: 'salaryOutputFiles' | 'dataOutputFiles',
     root: 'salary-output' | 'data-output'
   ): boolean => Object.prototype.hasOwnProperty.call(manifest.contains, field) || backedUpFileCount(root) > 0
 
-  await createPreRestoreFullBackup()
-  await closeDatabase()
-  await clearDirectoryContents(dataRoot, DATA_ROOT_EXCLUDED_NAMES)
-  await clearDirectoryContents(businessImportRoot)
-  if (backedUpFileCount('exchange') > 0) {
-    await clearDirectoryContents(legacyExchangeRoot)
-  }
+    await createPreRestoreFullBackup()
+    await closeDatabase()
+    await clearDirectoryContents(dataRoot, DATA_ROOT_EXCLUDED_NAMES)
+    await clearDirectoryContents(businessImportRoot)
+    if (backedUpFileCount('exchange') > 0) {
+      await clearDirectoryContents(legacyExchangeRoot)
+    }
   // 这两个根是后加的，迁移前的备份包结构上就不可能含有它们。无条件清空的话，
   // 用老包恢复会把月结归档和数据输出清掉且没有任何文件写回——纯丢数据。
   // data / import 不做同样的判断：它们一直在备份范围内，空就是真的空。
-  if (declaresOutputRoot('salaryOutputFiles', 'salary-output')) {
-    await clearDirectoryContents(salaryOutputRoot)
-  }
-  if (declaresOutputRoot('dataOutputFiles', 'data-output')) {
-    await clearDirectoryContents(dataOutputRoot)
-  }
+    if (declaresOutputRoot('salaryOutputFiles', 'salary-output')) {
+      await clearDirectoryContents(salaryOutputRoot)
+    }
+    if (declaresOutputRoot('dataOutputFiles', 'data-output')) {
+      await clearDirectoryContents(dataOutputRoot)
+    }
 
-  let restoredFiles = 0
-  for (const entry of manifest.files) {
-    const zipFile = zip.file(entry.zipPath)!
-    const bytes = await zipFile.async('nodebuffer')
-    const targetPath = resolveManagedRestorePath(entry.root, entry.relativePath)
-    await mkdir(dirname(targetPath), { recursive: true })
-    await writeFile(targetPath, bytes)
-    restoredFiles++
-  }
+    const restoredFiles = await restoreFullBackupContents(snapshotPath, manifest)
 
-  ensureBusinessFolders()
-  removeStaleSqliteWalFiles()
-  relaunchSoon()
+    ensureBusinessFolders()
+    removeStaleSqliteWalFiles()
+    relaunchSoon()
 
-  const fileStat = await stat(sourcePath)
-  return {
-    fileName: basename(sourcePath),
-    filePath: sourcePath,
-    sizeBytes: fileStat.size,
-    createdAt: fileStat.mtime.toISOString(),
-    includedFiles: restoredFiles,
-    databaseIncluded: manifest.contains.database,
-    importFolderIncluded: manifest.contains.importFiles > 0,
-    exchangeFolderIncluded: manifest.contains.exchangeFiles > 0
+    return {
+      fileName: basename(sourcePath),
+      filePath: sourcePath,
+      sizeBytes: sourceStatBeforeCopy.size,
+      createdAt: sourceStatBeforeCopy.mtime.toISOString(),
+      includedFiles: restoredFiles,
+      databaseIncluded: manifest.contains.database,
+      importFolderIncluded: manifest.contains.importFiles > 0,
+      exchangeFolderIncluded: manifest.contains.exchangeFiles > 0
+    }
+  } finally {
+    await rm(snapshotDir, { recursive: true, force: true })
   }
 }
 
-async function validateFullBackupContents(zip: JSZip, manifest: FullBackupManifest): Promise<void> {
+async function validateFullBackupContents(sourcePath: string, manifest: FullBackupManifest): Promise<void> {
   const seenZipPaths = new Set<string>()
   const seenTargets = new Set<string>()
+  const expected = new Map<string, FullBackupFileEntry>()
   let databaseIncluded = false
 
   for (const entry of manifest.files) {
@@ -334,24 +342,61 @@ async function validateFullBackupContents(zip: JSZip, manifest: FullBackupManife
       throw new Error(`全量备份包包含重复目标文件：${entry.relativePath}`)
     }
     seenTargets.add(targetKey)
-
-    const zipFile = zip.file(entry.zipPath)
-    if (!zipFile) throw new Error(`全量备份包缺少文件：${entry.zipPath}`)
-    const bytes = await zipFile.async('nodebuffer')
-    if (bytes.length !== entry.sizeBytes) {
-      throw new Error(`全量备份包文件大小校验失败：${entry.relativePath}`)
-    }
-    if (sha256(bytes) !== entry.sha256) {
-      throw new Error(`全量备份包文件校验失败：${entry.relativePath}`)
-    }
+    expected.set(entry.zipPath, entry)
     if (entry.root === 'data' && entry.relativePath === 'salary-system.sqlite') {
       databaseIncluded = true
     }
   }
 
+  const visited = new Set<string>()
+  let manifestEntries = 0
+  await visitSafeZip(sourcePath, '全量备份包', BUSINESS_BACKUP_ZIP_LIMITS, async (zipEntry, openStream) => {
+    if (zipEntry.isDirectory) return
+    if (zipEntry.fileName === 'manifest.json') {
+      manifestEntries += 1
+      return
+    }
+    const entry = expected.get(zipEntry.fileName)
+    if (!entry) throw new Error(`全量备份包包含清单外文件：${zipEntry.fileName}`)
+    if (visited.has(zipEntry.fileName)) throw new Error(`全量备份包包含重复文件：${zipEntry.fileName}`)
+    if (zipEntry.uncompressedSize !== entry.sizeBytes) {
+      throw new Error(`全量备份包文件大小校验失败：${entry.relativePath}`)
+    }
+    const hash = createHash('sha256')
+    const stream = await openStream()
+    await consumeReadable(stream, (chunk) => hash.update(chunk))
+    if (hash.digest('hex') !== entry.sha256) {
+      throw new Error(`全量备份包文件校验失败：${entry.relativePath}`)
+    }
+    visited.add(zipEntry.fileName)
+  })
+
+  if (manifestEntries !== 1) throw new Error('全量备份包必须且只能包含一个 manifest.json')
+  for (const entry of manifest.files) {
+    if (!visited.has(entry.zipPath)) throw new Error(`全量备份包缺少文件：${entry.zipPath}`)
+  }
+
   if (!databaseIncluded || manifest.contains.database !== true) {
     throw new Error('全量备份包缺少业务数据库，不能恢复')
   }
+}
+
+async function restoreFullBackupContents(
+  sourcePath: string,
+  manifest: FullBackupManifest
+): Promise<number> {
+  const expected = new Map(manifest.files.map((entry) => [entry.zipPath, entry]))
+  let restoredFiles = 0
+  await visitSafeZip(sourcePath, '全量备份包', BUSINESS_BACKUP_ZIP_LIMITS, async (zipEntry, openStream) => {
+    if (zipEntry.isDirectory || zipEntry.fileName === 'manifest.json') return
+    const entry = expected.get(zipEntry.fileName)
+    if (!entry) throw new Error(`全量备份包包含清单外文件：${zipEntry.fileName}`)
+    const targetPath = resolveManagedRestorePath(entry.root, entry.relativePath)
+    await mkdir(dirname(targetPath), { recursive: true })
+    await pipeline(await openStream(), createWriteStream(targetPath, { flags: 'w' }))
+    restoredFiles += 1
+  })
+  return restoredFiles
 }
 
 async function checkpointDatabase(): Promise<string> {
@@ -476,10 +521,24 @@ async function appendFolderToZip(
   return entries
 }
 
-async function readFullBackupManifest(zip: JSZip): Promise<FullBackupManifest> {
-  const manifestFile = zip.file('manifest.json')
-  if (!manifestFile) throw new Error('全量备份包缺少 manifest.json')
-  const manifest = JSON.parse(await manifestFile.async('string')) as FullBackupManifest
+async function readFullBackupManifest(sourcePath: string): Promise<FullBackupManifest> {
+  const chunks: Buffer[] = []
+  let manifestEntries = 0
+  await visitSafeZip(sourcePath, '全量备份包', BUSINESS_BACKUP_ZIP_LIMITS, async (entry, openStream) => {
+    if (entry.isDirectory || entry.fileName !== 'manifest.json') return
+    manifestEntries += 1
+    if (manifestEntries > 1) throw new Error('全量备份包包含重复 manifest.json')
+    if (entry.uncompressedSize > 16 * 1024 * 1024) throw new Error('全量备份包清单过大')
+    const stream = await openStream()
+    await consumeReadable(stream, (chunk) => chunks.push(Buffer.from(chunk)))
+  })
+  if (manifestEntries === 0) throw new Error('全量备份包缺少 manifest.json')
+  let manifest: FullBackupManifest
+  try {
+    manifest = JSON.parse(Buffer.concat(chunks).toString('utf8')) as FullBackupManifest
+  } catch {
+    throw new Error('全量备份包清单损坏')
+  }
   if (manifest.format !== FULL_BACKUP_FORMAT) {
     throw new Error('这不是老九工资系统全量备份包')
   }
@@ -516,6 +575,17 @@ function validateManifestEntry(entry: FullBackupFileEntry): void {
   if (!/^[a-f0-9]{64}$/i.test(entry.sha256 || '')) {
     throw new Error('全量备份包文件校验信息无效')
   }
+  if (!Number.isSafeInteger(entry.sizeBytes) || entry.sizeBytes < 0) {
+    throw new Error('全量备份包文件大小信息无效')
+  }
+}
+
+async function consumeReadable(stream: Readable, onChunk: (chunk: Buffer) => void): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    stream.on('data', (chunk) => onChunk(Buffer.from(chunk)))
+    stream.once('end', resolve)
+    stream.once('error', reject)
+  })
 }
 
 async function createPreRestoreFullBackup(): Promise<void> {

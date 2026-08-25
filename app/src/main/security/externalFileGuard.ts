@@ -1,5 +1,5 @@
 import { closeSync, openSync, readSync, statSync } from 'node:fs'
-import AdmZip from 'adm-zip'
+import { visitSafeZip } from './safeZip'
 
 export const EXTERNAL_FILE_LIMITS = {
   maxFileBytes: 128 * 1024 * 1024,
@@ -37,7 +37,7 @@ export function assertExternalBufferSize(
 export function assertExternalFileForRead(
   filePath: string,
   label: string,
-  options: ExternalFileLimitOverrides & { inspectArchive?: boolean } = {}
+  options: ExternalFileLimitOverrides = {}
 ): void {
   const configured = limits(options)
   const size = statSync(filePath).size
@@ -46,10 +46,23 @@ export function assertExternalFileForRead(
       `${label}过大（${formatMb(size)} MB），最多允许 ${formatMb(configured.maxFileBytes)} MB`
     )
   }
-  if (options.inspectArchive && isZipFile(filePath)) {
-    const zip = new AdmZip(filePath)
-    assertArchiveEntryLimits(zip.getEntries(), label, options)
-  }
+}
+
+/** ZIP/OFD/XLSX 先懒加载中央目录校验条目上限，再交给具体解析器。 */
+export async function assertExternalArchiveForRead(
+  filePath: string,
+  label: string,
+  options: ExternalFileLimitOverrides = {}
+): Promise<void> {
+  assertExternalFileForRead(filePath, label, options)
+  if (!isZipFile(filePath)) return
+  const configured = limits(options)
+  await visitSafeZip(filePath, label, {
+    maxArchiveBytes: configured.maxFileBytes,
+    maxEntries: configured.maxArchiveEntries,
+    maxEntryBytes: configured.maxArchiveEntryBytes,
+    maxTotalBytes: configured.maxArchiveTotalBytes,
+  })
 }
 
 export function assertArchiveEntryLimits(

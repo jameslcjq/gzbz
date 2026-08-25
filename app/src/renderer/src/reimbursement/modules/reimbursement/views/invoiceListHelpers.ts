@@ -1,6 +1,9 @@
 
+import type { CSSProperties } from 'vue'
 
 // invoiceListHelpers：从组件抽出的纯工具/常量/类型（无响应式依赖）。
+// 发票登记页与已归档发票页共用这里的实现——两页的凭证套打打在同一张凭证纸上，
+// 各存一份坐标和格式化只会打出两种版式。
 
 export function stepLabel(s: string): string {
   return ({ qr: 'QR码', local_ocr: '本地OCR', baidu_ocr: '百度云OCR', platform_verify: '平台验证', pdf: 'PDF解析', ofd: 'OFD解析' } as any)[s] || s
@@ -69,6 +72,97 @@ export const MORE_SUBJECT_VALUE = '__more_subjects__'
 
 export function pxToTemplateMm(px: number) {
   return px / VOUCHER_TEMPLATE_DPI * 25.4
+}
+
+export type VoucherTemplateItem = {
+  id: string
+  field: string
+  format: string
+  left: number
+  top: number
+  width: number
+  height: number
+  fontSize: number
+  alignment?: 0 | 1 | 2
+  multiline?: boolean
+}
+
+// 凭证套打坐标：按凭证纸实物对位量出来的，发票登记页与已归档发票页必须用同一份。
+export const reimbursementVoucherTemplateItems: VoucherTemplateItem[] = [
+  { id: 'actual-accounting', field: '实际付款金额', format: '会计专用', left: 490, top: 317.22046, width: 100, height: 16, fontSize: 11 },
+  { id: 'actual-upper', field: '实际付款金额', format: '大写金额', left: 250, top: 317.22046, width: 230, height: 16, fontSize: 11 },
+  { id: 'payment-order-accounting', field: '支付令', format: '会计专用', left: 490, top: 351.22046, width: 100, height: 16, fontSize: 11 },
+  { id: 'payment-order-upper', field: '支付令', format: '大写金额', left: 250, top: 351.22046, width: 230, height: 16, fontSize: 11 },
+  { id: 'subjects', field: '科目', format: '无', left: 603, top: 246.22047, width: 200, height: 225, fontSize: 11, multiline: true },
+  { id: 'unpaid-upper', field: '未付款金额', format: '大写金额', left: 250, top: 287.22046, width: 230, height: 16, fontSize: 11 },
+  { id: 'unpaid-accounting', field: '未付款金额', format: '会计专用', left: 490, top: 287.22046, width: 100, height: 16, fontSize: 11 },
+  { id: 'reimburse-upper', field: '报销金额', format: '大写金额', left: 250, top: 192.22047, width: 230, height: 16, fontSize: 11 },
+  { id: 'reimburse-accounting', field: '报销金额', format: '会计专用', left: 490, top: 192.22047, width: 100, height: 16, fontSize: 11 },
+  { id: 'month', field: '报账单位', format: '当前月', left: 482, top: 133.22047, width: 35, height: 16, fontSize: 11 },
+  { id: 'day', field: '报账单位', format: '当前日', left: 530, top: 133.22047, width: 35, height: 16, fontSize: 11 },
+  { id: 'year', field: '报账单位', format: '当前年', left: 415, top: 133.22047, width: 35, height: 16, fontSize: 11 },
+  { id: 'unit', field: '报账单位', format: '无', left: 160, top: 133.22047, width: 140, height: 16, fontSize: 11 },
+]
+
+export function voucherTemplateItemStyle(item: VoucherTemplateItem) {
+  const textAlign: CSSProperties['textAlign'] = item.alignment === 1 ? 'center' : item.alignment === 2 ? 'right' : 'left'
+  return {
+    left: `${pxToTemplateMm(item.left)}mm`,
+    top: `${pxToTemplateMm(item.top)}mm`,
+    width: `${pxToTemplateMm(item.width)}mm`,
+    height: `${pxToTemplateMm(item.height)}mm`,
+    fontSize: `${item.fontSize}pt`,
+    textAlign,
+  } satisfies CSSProperties
+}
+
+/** 单元格文本。日期取调用页自己的单据日期（登记页取报账包、归档页取批次报表）。 */
+export function voucherTemplateItemText(
+  item: VoucherTemplateItem,
+  dateText: string,
+  voucherData: Record<string, string>
+): string {
+  if (item.format === '当前年' || item.format === '当前月' || item.format === '当前日') {
+    const parts = getDateParts(dateText)
+    if (item.format === '当前年') return parts.year
+    if (item.format === '当前月') return parts.month
+    return parts.day
+  }
+  const value = voucherData[item.field] || ''
+  return convertVoucherValueByFormat(value, item.format)
+}
+
+export function formatCurrency(value: any) {
+  const n = Number(value || 0)
+  return `¥${Number.isFinite(n) ? n.toFixed(2) : '0.00'}`
+}
+
+// 打印表里的金额：纯数字，不带 ¥。屏幕上的汇总仍用 formatCurrency 带符号。
+export function formatAmount(value: any) {
+  const n = Number(value || 0)
+  return Number.isFinite(n) ? n.toFixed(2) : '0.00'
+}
+
+export function formatImportCell(row: Record<string, any>, header: string) {
+  const value = row?.[header]
+  if (header.includes('金额') || header.includes('实际付款')) {
+    const n = Number(value || 0)
+    return Number.isFinite(n) ? n.toFixed(2) : '0.00'
+  }
+  return value ?? ''
+}
+
+/** 实际收款人：垫付走报销人，其余走收款方，最后兜底到销方。 */
+export function displayActualPayee(row?: {
+  payee_type?: string | null
+  payee_name?: string | null
+  reimburser_name?: string | null
+  seller_name?: string | null
+} | null): string {
+  if (!row) return '-'
+  return row.payee_type === 'advance'
+    ? (row.reimburser_name || row.payee_name || '-')
+    : (row.payee_name || row.seller_name || '-')
 }
 
 export function getDateParts(dateText: string) {

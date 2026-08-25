@@ -396,14 +396,14 @@ function reconcileVoucherPrintConsistency(
 }
 
 /**
- * 工资发放汇总的页脚「本月应发／代扣未发／实发」，必须与报销凭证 C1「工资遗补房补」那一行
+ * 工资汇总的页脚「本月应发／代扣未发／实发」，必须与报销凭证 C1「工资遗补房补」那一行
  * 的报销金额／未报销金额／实际付款金额逐个对上——两处描述的是同一笔工资报账。
  * 2026-07 之前工资表模式下页脚漏了退休房补，就是从这条漏出去的。
  */
 function reconcilePayrollSummaryFooter(
   sheets: MonthlyPayrollReportSheet[]
 ): { check: CheckResult; issues: MonthlyPayrollReconciliationIssue[] } {
-  const checkName = '工资发放汇总页脚核对'
+  const checkName = '工资汇总页脚核对'
   const checkKey = 'payroll-summary-footer'
   const issues: MonthlyPayrollReconciliationIssue[] = []
   // 按名字找表要新旧都认：2.5.17 及以前这张表叫「工退遗汇总」，旧快照里存的是老名字。
@@ -418,7 +418,7 @@ function reconcilePayrollSummaryFooter(
         key: checkKey,
         name: checkName,
         checkedCount: 0,
-        summary: '未生成工资发放汇总或工资报销凭证行，跳过页脚核对'
+        summary: '未生成工资汇总或工资报销凭证行，跳过页脚核对'
       },
       issues
     }
@@ -440,7 +440,7 @@ function reconcilePayrollSummaryFooter(
     pushDifferenceIssue(issues, {
       checkKey,
       checkName,
-      category: '工资发放汇总',
+      category: '工资汇总',
       fieldName: `${fieldName}（页脚与报销凭证C1）`,
       sourceValue: voucherValue,
       reportValue: roundMoney(footerValue)
@@ -451,7 +451,7 @@ function reconcilePayrollSummaryFooter(
       key: checkKey,
       name: checkName,
       checkedCount,
-      summary: '已核对工资发放汇总页脚与工资报销凭证 C1 的应发、代扣、实发'
+      summary: '已核对工资汇总页脚与工资报销凭证 C1 的应发、代扣、实发'
     },
     issues
   }

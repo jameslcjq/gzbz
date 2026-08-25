@@ -8,6 +8,7 @@
 // 组装/读取本身不依赖 electron；密钥由调用方（safeStorage 管理）传入，故本模块可端到端单测。
 
 import JSZip from 'jszip'
+import { visitSafeZip, type SafeZipLimits } from '../../security/safeZip'
 import {
   SYNC_CHECKSUMS_NAME,
   SYNC_MANIFEST_NAME,
@@ -18,6 +19,13 @@ import {
   type SyncManifest
 } from '../../../shared/sync/protocol'
 import { decodePayload, encodePayload, openPayload, sealPayload, sha256Hex } from './syncPackageCrypto'
+
+const SYNC_ZIP_LIMITS: SafeZipLimits = {
+  maxArchiveBytes: 512 * 1024 * 1024,
+  maxEntries: 16,
+  maxEntryBytes: 512 * 1024 * 1024,
+  maxTotalBytes: 1024 * 1024 * 1024,
+}
 
 /** 同步载荷：一批业务变更（解密后的明文结构）。 */
 export interface SyncPayload {
@@ -70,6 +78,7 @@ export async function readSyncPackage(
 ): Promise<SyncPackageReadResult> {
   let zip: JSZip
   try {
+    await visitSafeZip(zipBuffer, '同步数据包', SYNC_ZIP_LIMITS)
     zip = await JSZip.loadAsync(zipBuffer)
   } catch {
     return reject({ accept: false, reason: 'payload-hash-mismatch', message: '同步包无法解析，可能已损坏。' })

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildMonthlyPayrollArchiveFileName,
+  findMonthlyPayrollArchivedSourcePaths,
   isMonthlyPayrollArchivedFileForLabel,
   stripMonthlyPayrollFileNameMarker
 } from '../../src/shared/monthlyPayrollArchiveNaming'
@@ -43,5 +44,23 @@ describe('工资报账月结归档文件名', () => {
     expect(
       isMonthlyPayrollArchivedFileForLabel('社保_20260808_其他文件.xlsx', '工资表', originalName)
     ).toBe(false)
+  })
+
+  it('分别解析工资表和个税的月结归档回退路径', () => {
+    const manifest = [
+      'D:\\工资数据\\2026-08\\工资表_2026-08-24_工资表.xlsx',
+      'D:\\工资数据\\2026-08\\个税_2026-08-24_个税.xlsx',
+      'D:\\工资数据\\2026-08\\社保_2026-08-24_社保.xlsx'
+    ]
+    expect(findMonthlyPayrollArchivedSourcePaths(
+      manifest,
+      'D:\\数据导入\\工资表.xlsx',
+      ['写入个税工资表', '工资表']
+    )).toEqual([manifest[0]])
+    expect(findMonthlyPayrollArchivedSourcePaths(
+      manifest,
+      'D:\\数据导入\\个税.xlsx',
+      ['个税']
+    )).toEqual([manifest[1]])
   })
 })

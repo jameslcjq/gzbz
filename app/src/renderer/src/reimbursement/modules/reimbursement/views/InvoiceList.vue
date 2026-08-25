@@ -779,10 +779,10 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted, onUnmounted, computed, nextTick } from 'vue'
-import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, UPPER_DIGITS, VOUCHER_TEMPLATE_DPI, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, convertUpperFour, convertUpperInteger, convertVoucherValueByFormat, formatGridAmount, getDateParts, pxToTemplateMm, statusLabel, stepLabel, toAccountingMoney, toUpperMoney, valuesEqualForDisplay } from './invoiceListHelpers'
+import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, displayActualPayee, formatAmount, formatCurrency, formatGridAmount, formatImportCell, reimbursementVoucherTemplateItems, statusLabel, stepLabel, valuesEqualForDisplay, voucherTemplateItemStyle, voucherTemplateItemText } from './invoiceListHelpers'
+import type { VoucherTemplateItem } from './invoiceListHelpers'
 import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
 import ReimbursementPrintControls from './ReimbursementPrintControls.vue'
-import type { CSSProperties } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Document, Loading, User } from '@element-plus/icons-vue'
 import type { Invoice } from '../../../../shared/types/reimbursement'
@@ -988,34 +988,6 @@ type ReimburseDraftRow = {
   lastReimbursementSubject?: string
 }
 
-type VoucherTemplateItem = {
-  id: string
-  field: string
-  format: string
-  left: number
-  top: number
-  width: number
-  height: number
-  fontSize: number
-  alignment?: 0 | 1 | 2
-  multiline?: boolean
-}
-const reimbursementVoucherTemplateItems: VoucherTemplateItem[] = [
-  { id: 'actual-accounting', field: '实际付款金额', format: '会计专用', left: 490, top: 317.22046, width: 100, height: 16, fontSize: 11 },
-  { id: 'actual-upper', field: '实际付款金额', format: '大写金额', left: 250, top: 317.22046, width: 230, height: 16, fontSize: 11 },
-  { id: 'payment-order-accounting', field: '支付令', format: '会计专用', left: 490, top: 351.22046, width: 100, height: 16, fontSize: 11 },
-  { id: 'payment-order-upper', field: '支付令', format: '大写金额', left: 250, top: 351.22046, width: 230, height: 16, fontSize: 11 },
-  { id: 'subjects', field: '科目', format: '无', left: 603, top: 246.22047, width: 200, height: 225, fontSize: 11, multiline: true },
-  { id: 'unpaid-upper', field: '未付款金额', format: '大写金额', left: 250, top: 287.22046, width: 230, height: 16, fontSize: 11 },
-  { id: 'unpaid-accounting', field: '未付款金额', format: '会计专用', left: 490, top: 287.22046, width: 100, height: 16, fontSize: 11 },
-  { id: 'reimburse-upper', field: '报销金额', format: '大写金额', left: 250, top: 192.22047, width: 230, height: 16, fontSize: 11 },
-  { id: 'reimburse-accounting', field: '报销金额', format: '会计专用', left: 490, top: 192.22047, width: 100, height: 16, fontSize: 11 },
-  { id: 'month', field: '报账单位', format: '当前月', left: 482, top: 133.22047, width: 35, height: 16, fontSize: 11 },
-  { id: 'day', field: '报账单位', format: '当前日', left: 530, top: 133.22047, width: 35, height: 16, fontSize: 11 },
-  { id: 'year', field: '报账单位', format: '当前年', left: 415, top: 133.22047, width: 35, height: 16, fontSize: 11 },
-  { id: 'unit', field: '报账单位', format: '无', left: 160, top: 133.22047, width: 140, height: 16, fontSize: 11 },
-]
-
 const selectedRows = ref<Invoice[]>([])
 const tableRef = ref()
 const reimburseDialogVisible = ref(false)
@@ -1080,27 +1052,12 @@ const reimbursementVoucherData = computed<Record<string, string>>(() => {
   }
 })
 
-function voucherTemplateItemStyle(item: VoucherTemplateItem) {
-  const textAlign: CSSProperties['textAlign'] = item.alignment === 1 ? 'center' : item.alignment === 2 ? 'right' : 'left'
-  return {
-    left: `${pxToTemplateMm(item.left)}mm`,
-    top: `${pxToTemplateMm(item.top)}mm`,
-    width: `${pxToTemplateMm(item.width)}mm`,
-    height: `${pxToTemplateMm(item.height)}mm`,
-    fontSize: `${item.fontSize}pt`,
-    textAlign,
-  } satisfies CSSProperties
-}
-
 function formatVoucherTemplateItem(item: VoucherTemplateItem) {
-  if (item.format === '当前年' || item.format === '当前月' || item.format === '当前日') {
-    const parts = getDateParts(String(reimbursePackage.value?.date || ''))
-    if (item.format === '当前年') return parts.year
-    if (item.format === '当前月') return parts.month
-    return parts.day
-  }
-  const value = reimbursementVoucherData.value[item.field] || ''
-  return convertVoucherValueByFormat(value, item.format)
+  return voucherTemplateItemText(
+    item,
+    String(reimbursePackage.value?.date || ''),
+    reimbursementVoucherData.value
+  )
 }
 
 function handleSelectionChange(rows: Invoice[]) {
@@ -1233,26 +1190,6 @@ async function generateReimbursementPackage() {
   } finally {
     reimbursePreparing.value = false
   }
-}
-
-function formatCurrency(value: any) {
-  const n = Number(value || 0)
-  return `¥${Number.isFinite(n) ? n.toFixed(2) : '0.00'}`
-}
-
-// 打印表里的金额：纯数字，不带 ¥。屏幕上的汇总仍用 formatCurrency 带符号。
-function formatAmount(value: any) {
-  const n = Number(value || 0)
-  return Number.isFinite(n) ? n.toFixed(2) : '0.00'
-}
-
-function formatImportCell(row: Record<string, any>, header: string) {
-  const value = row?.[header]
-  if (header.includes('金额') || header.includes('实际付款')) {
-    const n = Number(value || 0)
-    return Number.isFinite(n) ? n.toFixed(2) : '0.00'
-  }
-  return value ?? ''
 }
 
 async function printCurrentReimbursementTab() {
@@ -1517,12 +1454,6 @@ async function loadBankAccountMap() {
     }
     bankAccountMap.value = map
   }
-}
-
-function displayActualPayee(row: Invoice) {
-  return row.payee_type === 'advance'
-    ? (row.reimburser_name || row.payee_name || '-')
-    : (row.payee_name || row.seller_name || '-')
 }
 
 // 表头点击排序：中文列按拼音序，金额列按数值序。

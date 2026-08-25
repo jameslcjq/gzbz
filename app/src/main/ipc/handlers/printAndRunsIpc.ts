@@ -4,10 +4,11 @@ import { archiveMonthlyPayrollRun, assertMonthlyPayrollRunPushable, cancelMonthl
 import { ensureMonthlyPayrollImportFiles, listMonthlyPayrollRunListItems } from '../../services/monthly-payroll/monthlyPayrollRuns'
 import type { MonthlyPayrollImportFileResult } from '../../services/monthly-payroll/importFileRebuild'
 import { prewarmSalaryPrintSummary } from '../../services/monthly-payroll/salaryPrintPageCache'
-import { getSalaryWorkbookPrintPageSummary, printSalaryWorkbookViaExcel } from '../../services/monthly-payroll/printSalaryViaExcel'
+import { exportSalaryWorkbookPdf, getSalaryHtmlPrintPageSummary, getSalaryWorkbookHtml, printSalaryWorkbookHtml, type SalaryHtmlRequest } from '../../services/monthly-payroll/salaryHtmlPrintService'
 import { listMonthlyPayrollSourceVersions, setMonthlyPayrollSourceVersionCurrent } from '../../services/monthly-payroll/monthlyPayrollSources'
 import { readMonthlyPayrollPrintSettings, writeMonthlyPayrollPrintSettings } from '../../services/printSettings'
 import { run } from '../../db/connection'
+import { normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
 
 // 打印、打印设置与月度工资 runs 管理（从 appApi.ts 抽出）
 export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
@@ -73,7 +74,7 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
       void prewarmSalaryPrintSummary({
         salaryWorkbookPath: payload.salaryWorkbookPath,
         taxWorkbookPath: payload.taxWorkbookPath,
-        printerName: printSettings.reportPrinterName
+        paper: normalizeSalaryPrintPaper(printSettings.salaryPaper)
       })
     }
   )
@@ -144,35 +145,33 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
       ensureMonthlyPayrollImportFiles(id)
   )
 
+  // 工资表打印：HTML 渲染 + Chromium 打印，纸张由 @page 决定，不依赖驱动自定义纸型。
   ipcMain.handle(
-    'monthly-payroll:print-salary-via-excel',
-    async (
-      _event,
-      request: {
-        salaryWorkbookPath: string
-        salaryWorkbookFallbackPaths?: string[]
-        taxWorkbookPath?: string
-        printerName?: string
-        paperName?: string
-      }
-    ): Promise<void> => {
-      await printSalaryWorkbookViaExcel(request)
+    'monthly-payroll:print-salary-html',
+    async (_event, request: SalaryHtmlRequest): Promise<void> => {
+      await printSalaryWorkbookHtml(request)
+    }
+  )
+
+  ipcMain.handle(
+    'monthly-payroll:get-salary-html',
+    async (_event, request: SalaryHtmlRequest): Promise<string> => {
+      return getSalaryWorkbookHtml(request)
+    }
+  )
+
+  // 工资表导出 PDF（落「数据输出」，防撞命名）。通道名含 export，自动开审计。
+  ipcMain.handle(
+    'monthly-payroll:export-salary-pdf',
+    async (_event, request: SalaryHtmlRequest): Promise<{ pdfPath: string }> => {
+      return exportSalaryWorkbookPdf(request)
     }
   )
 
   ipcMain.handle(
     'monthly-payroll:salary-print-page-summary',
-    async (
-      _event,
-      request: {
-        salaryWorkbookPath: string
-        salaryWorkbookFallbackPaths?: string[]
-        taxWorkbookPath?: string
-        printerName?: string
-        paperName?: string
-      }
-    ): Promise<MonthlyPayrollSalaryPrintPageSummary> => {
-      return getSalaryWorkbookPrintPageSummary(request)
+    async (_event, request: SalaryHtmlRequest): Promise<MonthlyPayrollSalaryPrintPageSummary> => {
+      return getSalaryHtmlPrintPageSummary(request)
     }
   )
 }

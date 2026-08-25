@@ -310,10 +310,11 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
-import type { CSSProperties } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import voucherTemplateBackgroundUrl from '../../../assets/reimbursement-voucher.background.jpg'
 import { pendingPushQueue, requestSwitchToIntegration } from '@renderer/automation/portalPushQueue'
+import { buildExpenseSubjectSummary, displayActualPayee, formatAmount, formatGridAmount, formatImportCell, reimbursementVoucherTemplateItems, voucherTemplateItemStyle, voucherTemplateItemText } from './invoiceListHelpers'
+import type { VoucherTemplateItem } from './invoiceListHelpers'
 import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
 import ReimbursementPrintControls from './ReimbursementPrintControls.vue'
 
@@ -329,19 +330,6 @@ watch(
   }
 )
 
-type VoucherTemplateItem = {
-  id: string
-  field: string
-  format: string
-  left: number
-  top: number
-  width: number
-  height: number
-  fontSize: number
-  alignment?: 0 | 1 | 2
-  multiline?: boolean
-}
-
 type BatchSummary = {
   batch_no: string
   cnt: number
@@ -355,23 +343,6 @@ type BatchSummary = {
   push_message?: string
   last_error?: string
 }
-
-const VOUCHER_TEMPLATE_DPI = 96
-const reimbursementVoucherTemplateItems: VoucherTemplateItem[] = [
-  { id: 'actual-accounting', field: '实际付款金额', format: '会计专用', left: 490, top: 317.22046, width: 100, height: 16, fontSize: 11 },
-  { id: 'actual-upper', field: '实际付款金额', format: '大写金额', left: 250, top: 317.22046, width: 230, height: 16, fontSize: 11 },
-  { id: 'payment-order-accounting', field: '支付令', format: '会计专用', left: 490, top: 351.22046, width: 100, height: 16, fontSize: 11 },
-  { id: 'payment-order-upper', field: '支付令', format: '大写金额', left: 250, top: 351.22046, width: 230, height: 16, fontSize: 11 },
-  { id: 'subjects', field: '科目', format: '无', left: 603, top: 246.22047, width: 200, height: 225, fontSize: 11, multiline: true },
-  { id: 'unpaid-upper', field: '未付款金额', format: '大写金额', left: 250, top: 287.22046, width: 230, height: 16, fontSize: 11 },
-  { id: 'unpaid-accounting', field: '未付款金额', format: '会计专用', left: 490, top: 287.22046, width: 100, height: 16, fontSize: 11 },
-  { id: 'reimburse-upper', field: '报销金额', format: '大写金额', left: 250, top: 192.22047, width: 230, height: 16, fontSize: 11 },
-  { id: 'reimburse-accounting', field: '报销金额', format: '会计专用', left: 490, top: 192.22047, width: 100, height: 16, fontSize: 11 },
-  { id: 'month', field: '报账单位', format: '当前月', left: 482, top: 133.22047, width: 35, height: 16, fontSize: 11 },
-  { id: 'day', field: '报账单位', format: '当前日', left: 530, top: 133.22047, width: 35, height: 16, fontSize: 11 },
-  { id: 'year', field: '报账单位', format: '当前年', left: 415, top: 133.22047, width: 35, height: 16, fontSize: 11 },
-  { id: 'unit', field: '报账单位', format: '无', left: 160, top: 133.22047, width: 140, height: 16, fontSize: 11 },
-]
 
 const yearMonth = ref<string>('')
 const batchNo = ref<string>('')
@@ -418,13 +389,6 @@ const totalAmount = computed(() =>
 const allBatchAmount = computed(() =>
   batches.value.reduce((sum, row) => sum + Number(row.total_amount || 0), 0).toFixed(2)
 )
-
-function displayActualPayee(row?: any) {
-  if (!row) return '-'
-  return row.payee_type === 'advance'
-    ? (row.reimburser_name || row.payee_name || '-')
-    : (row.payee_name || row.seller_name || '-')
-}
 
 const batchMap = computed(() => new Map(batches.value.map(row => [row.batch_no, row])))
 const selectedBatch = computed(() => batchNo.value ? batchMap.value.get(batchNo.value) || null : null)
@@ -558,147 +522,12 @@ async function openExternal() {
   if (selectedRow.value?.file_path) await window.api.invoice.openFile(selectedRow.value.file_path)
 }
 
-function formatCurrency(value: any) {
-  const n = Number(value || 0)
-  return `¥${Number.isFinite(n) ? n.toFixed(2) : '0.00'}`
-}
-
-// 打印表里的金额：纯数字，不带 ¥。屏幕上的汇总仍用 formatCurrency 带符号。
-function formatAmount(value: any) {
-  const n = Number(value || 0)
-  return Number.isFinite(n) ? n.toFixed(2) : '0.00'
-}
-
-function formatImportCell(row: Record<string, any>, header: string) {
-  const value = row?.[header]
-  if (header.includes('金额') || header.includes('实际付款')) {
-    const n = Number(value || 0)
-    return Number.isFinite(n) ? n.toFixed(2) : '0.00'
-  }
-  return value ?? ''
-}
-
-function pxToTemplateMm(px: number) {
-  return px / VOUCHER_TEMPLATE_DPI * 25.4
-}
-
-function voucherTemplateItemStyle(item: VoucherTemplateItem) {
-  const textAlign: CSSProperties['textAlign'] = item.alignment === 1 ? 'center' : item.alignment === 2 ? 'right' : 'left'
-  return {
-    left: `${pxToTemplateMm(item.left)}mm`,
-    top: `${pxToTemplateMm(item.top)}mm`,
-    width: `${pxToTemplateMm(item.width)}mm`,
-    height: `${pxToTemplateMm(item.height)}mm`,
-    fontSize: `${item.fontSize}pt`,
-    textAlign,
-  } satisfies CSSProperties
-}
-
 function formatVoucherTemplateItem(item: VoucherTemplateItem) {
-  if (item.format === '当前年' || item.format === '当前月' || item.format === '当前日') {
-    const parts = getDateParts(String(batchReportData.value?.date || ''))
-    if (item.format === '当前年') return parts.year
-    if (item.format === '当前月') return parts.month
-    return parts.day
-  }
-  const value = reimbursementVoucherData.value[item.field] || ''
-  return convertVoucherValueByFormat(value, item.format)
-}
-
-function getDateParts(dateText: string) {
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(dateText) ? new Date(`${dateText}T00:00:00`) : new Date()
-  return {
-    year: String(d.getFullYear()),
-    month: String(d.getMonth() + 1),
-    day: String(d.getDate()),
-  }
-}
-
-function buildExpenseSubjectSummary(rows: any[], total: number) {
-  const lines = rows
-    .filter(row => row?.reimbursementSubject && Number(row?.amount || 0) > 0)
-    .map(row => `${row.reimbursementSubject} ${formatGridAmount(row.amount)}`)
-  if (lines.length) lines.push(`汇总 ${formatGridAmount(total)}`)
-  return lines.join('\n')
-}
-
-function formatGridAmount(value: any) {
-  const n = Number(value || 0)
-  if (!Number.isFinite(n) || n === 0) return ''
-  return Number.isInteger(n) ? n.toFixed(0) : n.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
-}
-
-function convertVoucherValueByFormat(value: string, format: string) {
-  if (!value || !format || format === '无') return value
-  if (format === '大写金额' || format === '支票大写金额' || format === '24' || format === '1') {
-    return toUpperMoney(value)
-  }
-  if (format === '会计专用' || format === '货币数字' || format === '4') {
-    return toAccountingMoney(value)
-  }
-  return value
-}
-
-const UPPER_DIGITS = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖']
-
-function toAccountingMoney(value: string) {
-  const n = Number(String(value).replace(/[¥￥,\s]/g, ''))
-  if (!Number.isFinite(n)) return value
-  return `¥${n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-}
-
-function toUpperMoney(value: string) {
-  const n = Number(String(value).replace(/[¥￥,\s]/g, ''))
-  if (!Number.isFinite(n)) return value
-  if (n === 0) return '零元整'
-  const negative = n < 0
-  const amount = Math.abs(Math.round(n * 100) / 100)
-  const intPart = Math.floor(amount)
-  const cents = Math.round((amount - intPart) * 100)
-  const jiao = Math.floor(cents / 10)
-  const fen = cents % 10
-  let text = negative ? '负' : ''
-  if (intPart > 0) text += `${convertUpperInteger(intPart)}元`
-  if (jiao > 0) {
-    text += `${UPPER_DIGITS[jiao]}角`
-  } else if (intPart > 0 && fen > 0) {
-    text += '零'
-  }
-  text += fen > 0 ? `${UPPER_DIGITS[fen]}分` : '整'
-  return text
-}
-
-function convertUpperInteger(value: number) {
-  const yi = Math.floor(value / 100000000)
-  const wan = Math.floor((value % 100000000) / 10000)
-  const rest = value % 10000
-  let text = ''
-  if (yi > 0) {
-    text += `${convertUpperFour(yi)}亿`
-    if (wan === 0 && rest > 0) text += '零'
-    else if (wan > 0 && wan < 1000) text += '零'
-  }
-  if (wan > 0) {
-    text += `${convertUpperFour(wan)}万`
-    if (rest > 0 && rest < 1000) text += '零'
-  }
-  if (rest > 0) text += convertUpperFour(rest)
-  return text || '零'
-}
-
-function convertUpperFour(value: number) {
-  const qian = Math.floor(value / 1000)
-  const bai = Math.floor((value % 1000) / 100)
-  const shi = Math.floor((value % 100) / 10)
-  const ge = value % 10
-  let text = ''
-  if (qian > 0) text += `${UPPER_DIGITS[qian]}仟`
-  if (bai > 0) text += `${UPPER_DIGITS[bai]}佰`
-  else if (qian > 0 && (shi > 0 || ge > 0)) text += '零'
-  if (shi > 0) text += `${UPPER_DIGITS[shi]}拾`
-  else if ((qian > 0 || bai > 0) && ge > 0 && !text.endsWith('零')) text += '零'
-  if (ge > 0) text += UPPER_DIGITS[ge]
-  return text
+  return voucherTemplateItemText(
+    item,
+    String(batchReportData.value?.date || ''),
+    reimbursementVoucherData.value
+  )
 }
 
 async function viewBatchReport(targetBatchNo: string) {

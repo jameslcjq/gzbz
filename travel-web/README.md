@@ -157,7 +157,16 @@ POST /api/license/travel/applications/:id/reimbursed   body/header 带 license_k
 TRAVEL_WEB_SESSION_SECRET=强随机会话密钥（默认值会在启动时告警）
 TRAVEL_WEB_ADMIN_PASSWORD=管理员初始密码（默认 123456 会在启动时告警）
 TRAVEL_WEB_SECURE_COOKIE=1   # 反代 HTTPS 时给会话 Cookie 加 Secure；https 公开地址会自动开启
+TRAVEL_WEB_TRUSTED_PROXY_HOPS=1   # 取 X-Forwarded-For 倒数第几段作为客户端地址；0 = 完全不认这个头
+TRAVEL_WEB_TRUSTED_PROXY_IPS=     # 反代不在本机/内网时，逗号分隔列出它的地址
 ```
+
+登录失败限流按客户端地址计数：同一地址同一账号 15 分钟最多失败 5 次；为避免学校共用
+出口地址下某位老师输错密码锁住所有人，地址级 30 次总桶只累计“账号不存在”的失败。
+而地址是从 `X-Forwarded-For` 取的。Nginx 的 `$proxy_add_x_forwarded_for` 往链尾追加它
+看到的地址，所以默认取**倒数第 1 段**；取链首会让请求自带的这个头赢过反代，限流的键
+就等于交给调用方随便挑了。多加一层反代（如 CDN 回源）就把 `HOPS` 相应调大。
+直连方不是本机/内网时一律忽略该头、以 socket 地址为准，需要例外就用 `TRUSTED_PROXY_IPS`。
 
 ## 本地数据
 

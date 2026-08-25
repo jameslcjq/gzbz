@@ -27,7 +27,9 @@ import type {
 } from '../../../shared/types'
 import { normalizeMonthlyPayrollTaxField } from './monthlyPayrollSettings'
 import { readMonthlyPayrollPrintSettings } from '../printSettings'
+import { normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
 import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
+import { countReportSheetPrintPages } from './salaryHtmlPrintService'
 import { createOperationBatch, logFileOperation, logRecordSnapshots, logRowsBeforeDelete } from '../operationLog'
 import { getWorksheetByName } from '../worksheetTable'
 import { appendMainLog } from '../mainLog'
@@ -46,6 +48,7 @@ import {
 } from './payrollPeriod'
 import {
   buildMonthlyPayrollArchiveFileName,
+  findMonthlyPayrollArchivedSourcePaths,
   isMonthlyPayrollArchivedFileForLabel
 } from '../../../shared/monthlyPayrollArchiveNaming'
 
@@ -999,7 +1002,8 @@ async function buildSnapshotVoucherPageCounts(
         salaryWorkbookPath: payrollRun.sourceSalaryPath,
         salaryWorkbookFallbackPaths: archivedSalaryWorkbookPaths(payrollRun),
         taxWorkbookPath: payrollRun.sourceTaxPath ?? undefined,
-        printerName: printSettings.reportPrinterName
+        taxWorkbookFallbackPaths: archivedTaxWorkbookPaths(payrollRun),
+        paper: normalizeSalaryPrintPaper(printSettings.salaryPaper)
       })
       salaryWorkbookPages = summary.items.find((item) => item.label === '工资表')?.pages ?? 0
       survivorWorkbookPages = summary.items
@@ -1009,7 +1013,7 @@ async function buildSnapshotVoucherPageCounts(
       console.warn('历史报表补写工资表页数失败：', error)
     }
   }
-  const retiredHousingPages = countRetiredHousingPrintPages(sheets)
+  const retiredHousingPages = await countRetiredHousingPrintPages(sheets)
   return {
     insuranceAttachmentPages: INSURANCE_VOUCHER_ATTACHMENT_PAGES,
     salaryWorkbookPages,
@@ -1020,22 +1024,42 @@ async function buildSnapshotVoucherPageCounts(
 }
 
 function archivedSalaryWorkbookPaths(payrollRun: MonthlyPayrollRun): string[] {
-  if (!payrollRun.sourceSalaryPath) return []
-  const sourceName = basename(payrollRun.sourceSalaryPath)
-  return payrollRun.archiveManifest.filter((filePath) =>
-    ['写入个税工资表', '工资表'].some((label) =>
-      isArchivedFileForLabel(basename(filePath), label, sourceName)
-    )
+  return findMonthlyPayrollArchivedSourcePaths(
+    payrollRun.archiveManifest,
+    payrollRun.sourceSalaryPath,
+    ['写入个税工资表', '工资表']
   )
 }
 
-function countRetiredHousingPrintPages(sheets: MonthlyPayrollReportSheet[]): number {
+function archivedTaxWorkbookPaths(payrollRun: MonthlyPayrollRun): string[] {
+  return findMonthlyPayrollArchivedSourcePaths(
+    payrollRun.archiveManifest,
+    payrollRun.sourceTaxPath,
+    ['个税']
+  )
+}
+
+async function countRetiredHousingPrintPages(sheets: MonthlyPayrollReportSheet[]): Promise<number> {
   const sheet = sheets.find((item) => RETIRED_HOUSING_REPORT_SHEET_NAMES.has(item.name))
   if (!sheet) return 0
   if (sheet.rows.length === 0) return 0
-  if (sheet.rows.length <= 3) return 1
-  const dataCount = Math.max(0, sheet.rows.length - 3)
-  return Math.max(1, Math.ceil(dataCount / 20))
+  try {
+    const printSettings = await readMonthlyPayrollPrintSettings()
+    return await countReportSheetPrintPages(
+      {
+        name: sheet.name,
+        rows: sheet.rows,
+        merges: sheet.merges,
+        columnWidths: sheet.columnWidths
+      },
+      normalizeSalaryPrintPaper(printSettings.salaryPaper)
+    )
+  } catch (error) {
+    console.warn('历史报表按实际渲染统计退休房补页数失败，退回行数估算：', error)
+    if (sheet.rows.length <= 3) return 1
+    const dataCount = Math.max(0, sheet.rows.length - 3)
+    return Math.max(1, Math.ceil(dataCount / 20))
+  }
 }
 
 function applyVoucherPageCounts(

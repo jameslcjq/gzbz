@@ -1,7 +1,9 @@
 import fs from 'node:fs'
+import { createWriteStream } from 'node:fs'
 import { mkdir, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import AdmZip from 'adm-zip'
 import { closeDb, getDb } from '../db/client'
 import { getBusinessImportRootDir, getDataRootDir, getDatabasePath, getWatchDir } from '../paths'
@@ -9,6 +11,7 @@ import { dataOutputRoot, salaryOutputRoot } from '../../config/paths'
 import { isInsideOrEqual } from '../security/paths'
 import { getSetting, setSetting } from './settingsService'
 import { getDatabase } from '../../db/connection'
+import { BUSINESS_BACKUP_ZIP_LIMITS, visitSafeZip } from '../../security/safeZip'
 
 export interface GlobalBackupResult {
   filePath: string
@@ -288,40 +291,12 @@ function assertSameUnit(currentUnit: UnitIdentity, backupUnit: UnitIdentity) {
   throw new Error(`无法确认同单位，禁止恢复。当前单位：${unitLabel(currentUnit)}；备份单位：${unitLabel(backupUnit)}`)
 }
 
-function parseManifest(zip: AdmZip): any {
-  const entry = zip.getEntry('manifest.json')
-  if (!entry) return null
-  try {
-    return JSON.parse(entry.getData().toString('utf8'))
-  } catch {
-    return null
-  }
-}
-
-function getRequiredEntry(zip: AdmZip, entryName: string) {
-  const entry = zip.getEntry(entryName)
-  if (!entry || entry.isDirectory) throw new Error('备份包无效：缺少数据库快照')
-  return entry
-}
-
 function assertZipTarget(root: string, entryName: string): string {
   const normalizedName = entryName.replace(/\\/g, '/').replace(/^\/+/, '')
   if (!normalizedName || normalizedName.includes('\0')) throw new Error(`备份包存在非法路径：${entryName}`)
   const target = path.resolve(root, ...normalizedName.split('/'))
   if (!isInsideOrEqual(target, root)) throw new Error(`备份包存在越界路径：${entryName}`)
   return target
-}
-
-function extractZipTo(zip: AdmZip, targetRoot: string) {
-  for (const entry of zip.getEntries()) {
-    const target = assertZipTarget(targetRoot, entry.entryName)
-    if (entry.isDirectory) {
-      fs.mkdirSync(target, { recursive: true })
-      continue
-    }
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.writeFileSync(target, entry.getData())
-  }
 }
 
 function copyRecursive(sourcePath: string, targetPath: string): number {
@@ -474,15 +449,17 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
   if (path.extname(sourcePath).toLowerCase() !== '.zip') throw new Error('请选择全部备份压缩包（.zip）')
   if (!fs.existsSync(sourcePath)) throw new Error('备份文件不存在')
 
-  const zip = new AdmZip(sourcePath)
-  const manifest = parseManifest(zip)
-  const dbEntry = getRequiredEntry(zip, `data/${UNIFIED_DATABASE_BACKUP_NAME}`)
   const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'fpgl-restore-'))
-  const dbSnapshotPath = path.join(tempDir, `backup-${UNIFIED_DATABASE_BACKUP_NAME}`)
   const extractRoot = path.join(tempDir, 'extract')
 
   try {
-    fs.writeFileSync(dbSnapshotPath, dbEntry.getData())
+    // 先在临时目录流式预检并解压；异常包不会进入内存，也不会触碰当前业务数据。
+    await extractSafeBackupZip(sourcePath, extractRoot)
+    const dbSnapshotPath = path.join(extractRoot, 'data', UNIFIED_DATABASE_BACKUP_NAME)
+    if (!fs.existsSync(dbSnapshotPath) || !fs.statSync(dbSnapshotPath).isFile()) {
+      throw new Error('备份包无效：缺少数据库快照')
+    }
+    const manifest = parseManifestFile(path.join(extractRoot, 'manifest.json'))
     const currentUnit = getCurrentUnitIdentity()
     const manifestUnit = unitFromManifest(manifest)
     // 当前版本清单已完整记录单位名称和代码，无需为它额外加载原生 SQLite 模块；
@@ -493,7 +470,6 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
     assertSameUnit(currentUnit, backupUnit)
 
     const safetyBackup = await createGlobalBackup()
-    extractZipTo(zip, extractRoot)
 
     const restoredDataCount = copyDataRestoreContents(path.join(extractRoot, 'data'), getDataRootDir())
     const restoredImportCount = copyWatchRestoreContents(path.join(extractRoot, 'import'), getBusinessImportRootDir())
@@ -525,5 +501,26 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
     }
   } finally {
     await rm(tempDir, { recursive: true, force: true })
+  }
+}
+
+async function extractSafeBackupZip(sourcePath: string, extractRoot: string): Promise<void> {
+  await visitSafeZip(sourcePath, '全部备份压缩包', BUSINESS_BACKUP_ZIP_LIMITS, async (entry, openStream) => {
+    const target = assertZipTarget(extractRoot, entry.fileName)
+    if (entry.isDirectory) {
+      await mkdir(target, { recursive: true })
+      return
+    }
+    await mkdir(path.dirname(target), { recursive: true })
+    await pipeline(await openStream(), createWriteStream(target, { flags: 'wx' }))
+  })
+}
+
+function parseManifestFile(filePath: string): any {
+  if (!fs.existsSync(filePath)) return null
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'))
+  } catch {
+    return null
   }
 }

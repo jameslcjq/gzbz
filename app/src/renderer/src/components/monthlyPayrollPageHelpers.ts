@@ -1,5 +1,5 @@
 import { isPayrollSummarySheetName } from '@shared/reportSheetNames'
-import type { MonthlyPayrollDataSourceMode, MonthlyPayrollReconciliationResult, MonthlyPayrollReportSheet, MonthlyPayrollRun, MonthlyPayrollSourceKind } from '@shared/types'
+import type { MonthlyPayrollDataSourceMode, MonthlyPayrollReconciliationResult, MonthlyPayrollReportSheet, MonthlyPayrollRun, MonthlyPayrollSourceKind, SalaryPrintPaper } from '@shared/types'
 import { isRetiredHousingSheetName } from '../monthly-payroll/reportPresentation'
 
 // monthlyPayrollPageHelpers：从组件抽出的纯工具/常量/类型（无响应式依赖）。
@@ -7,6 +7,77 @@ import { isRetiredHousingSheetName } from '../monthly-payroll/reportPresentation
 export const INSURANCE_VOUCHER_ATTACHMENT_PAGES = 7
 
 export const VOUCHER_ATTACHMENT_PAGES_INDEX = 14
+
+export const SALARY_WEB_SHEET_NAMES = ['公办在职', '遗属补助'] as const
+
+export function insertSalaryWebTabsBeforeRetiredHousing(
+  sheetNames: string[],
+  enabled: boolean
+): string[] {
+  if (!enabled) return [...sheetNames]
+  const webNames = new Set<string>(SALARY_WEB_SHEET_NAMES)
+  const names = sheetNames.filter((name) => !webNames.has(name))
+  const retiredIndex = names.findIndex((name) => isRetiredHousingSheetName(name))
+  names.splice(retiredIndex >= 0 ? retiredIndex : names.length, 0, ...SALARY_WEB_SHEET_NAMES)
+  return names
+}
+
+export function isSalaryWebSheetName(name: string | undefined): boolean {
+  return Boolean(name && (SALARY_WEB_SHEET_NAMES as readonly string[]).includes(name))
+}
+
+export function salaryWorkbookSheetCandidates(tabName: string | undefined): string[] | undefined {
+  if (tabName === '公办在职') return ['公办在职']
+  if (tabName === '遗属补助') return ['遗属补助', '遗补']
+  return undefined
+}
+
+export function shouldApplyVoucherPageSummary(
+  requestId: number,
+  latestRequestId: number,
+  requestedPaper: SalaryPrintPaper,
+  currentPaper: SalaryPrintPaper
+): boolean {
+  return requestId === latestRequestId && requestedPaper === currentPaper
+}
+
+export function shouldApplySalaryPreviewResponse(
+  requestId: number,
+  latestRequestId: number
+): boolean {
+  return requestId === latestRequestId
+}
+
+/** 把界面上的 1 起始页码转换为 Electron 打印使用的 0 起始范围。 */
+export function salaryPrintPageNumbersToRanges(
+  pages: readonly number[] | undefined
+): Array<{ from: number; to: number }> | undefined {
+  if (!pages?.length) return undefined
+  return pages.map((page) => ({ from: page - 1, to: page - 1 }))
+}
+
+export function splitAutomaticReportSheet(
+  sheet: MonthlyPayrollReportSheet
+): MonthlyPayrollReportSheet[] {
+  const leftRowCount = 13
+  const left: MonthlyPayrollReportSheet = {
+    ...sheet,
+    columns: sheet.columns.slice(0, 4),
+    columnWidths: sheet.columnWidths?.slice(0, 4),
+    rowHeights: sheet.rowHeights?.slice(0, leftRowCount),
+    rows: sheet.rows.slice(0, leftRowCount).map((row) => row.slice(0, 4)),
+    merges: ['A1:D1', 'C2:D2', 'A13:C13']
+  }
+  const right: MonthlyPayrollReportSheet = {
+    ...sheet,
+    columns: sheet.columns.slice(5, 12),
+    columnWidths: sheet.columnWidths?.slice(5, 12),
+    rowHeights: sheet.rowHeights,
+    rows: sheet.rows.map((row) => row.slice(5, 12)),
+    merges: ['A1:G1', 'A2:G2', 'A3:C3', 'E3:G3', 'D3:D19']
+  }
+  return [left, right]
+}
 
 export function firstVisibleSheetName(sheets: MonthlyPayrollReportSheet[]): string {
   return sheets.find((sheet) => !HIDDEN_TAB_SHEETS.has(sheet.name))?.name ?? sheets[0]?.name ?? ''

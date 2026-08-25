@@ -15,7 +15,7 @@ try {
     platform: 'node',
     format: 'esm',
     target: 'node20',
-    external: ['electron', 'better-sqlite3'],
+    external: ['electron', 'better-sqlite3', 'yauzl'],
     logLevel: 'silent'
   })
   const result = spawnSync(electronPath, [outfile], {

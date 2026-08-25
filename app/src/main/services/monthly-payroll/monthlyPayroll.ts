@@ -78,6 +78,8 @@ import {
 import { sumSocialByCanonicalName, sumSocialByKeyword } from './socialSecuritySummary'
 import { resolveInsuranceImportPayee } from './insuranceImportPayee'
 import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
+import { countReportSheetPrintPages } from './salaryHtmlPrintService'
+import { normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
 import {
   buildSalaryImportWorkbookSheets,
   writeSalaryImportWorkbookSheets,
@@ -1000,7 +1002,7 @@ function buildReportSheets(
   const salaryBudgetTotal = roundMoney(
     summaryBasic + summaryTeachingAge + summaryRural + summaryRemote + summaryHousing + summaryPerformance
   )
-  // 工资发放汇总页脚的「本月应发/实发」口径：在职 + 遗补 + 退休房补，与表内"财政补助支出"那一行
+  // 工资汇总页脚的「本月应发/实发」口径：在职 + 遗补 + 退休房补，与表内"财政补助支出"那一行
   // 逐格相加、与报销凭证 C1「工资遗补房补」都一致。工资表模式原来漏了退休房补，两种数据源含义不同。
   const salaryBudgetGrandTotal = useIntegrated
     ? roundMoney(summaryActivePayable + summarySurvivorTotal + summaryRetiredHousingTotal)
@@ -1055,7 +1057,7 @@ function buildReportSheets(
   const leftTotal = roundMoney(
     autoBasicActual + teachingAge + traffic + performance + ruralTotal + housing + autoSurvivorTotal + autoRetiredHousing
   )
-  const payrollSummaryTitle = `${unit.unitFullName}${payrollMonth}工资发放汇总表`
+  const payrollSummaryTitle = `${unit.unitFullName}${payrollMonth}工资汇总表`
   const summaryActualPay = roundMoney(salaryBudgetGrandTotal - withholdingTotal)
   const payrollSummaryFooter = `本月应发：${formatVoucherAmount(salaryBudgetGrandTotal)}，  代扣未发：${formatVoucherAmount(withholdingTotal)}，  实发：${formatVoucherAmount(summaryActualPay)}。`
   const summaryColumnCount = 13
@@ -1426,7 +1428,7 @@ async function buildVoucherPageCounts(
   const survivorWorkbookPages = salaryPrintSummary?.items
     .filter((item) => item.label === '遗补')
     .reduce((sum, item) => sum + item.pages, 0) ?? 0
-  const retiredHousingPages = countRetiredHousingPrintPages(sheets)
+  const retiredHousingPages = await countRetiredHousingPrintPages(sheets)
   return {
     insuranceAttachmentPages: INSURANCE_VOUCHER_ATTACHMENT_PAGES,
     salaryWorkbookPages,
@@ -1445,7 +1447,7 @@ async function getGeneratedSalaryPrintSummary(
     return await getCachedSalaryPrintSummary({
       salaryWorkbookPath: input.salaryWorkbookPath,
       taxWorkbookPath: input.taxWorkbookPath,
-      printerName: printSettings.reportPrinterName
+      paper: normalizeSalaryPrintPaper(printSettings.salaryPaper)
     })
   } catch (error) {
     console.warn('生成报表时统计工资表页数失败：', error)
@@ -1453,16 +1455,36 @@ async function getGeneratedSalaryPrintSummary(
   }
 }
 
-function countRetiredHousingPrintPages(sheets: MonthlyPayrollReportSheet[]): number {
+/**
+ * 退休房补的打印页数。
+ *
+ * 它现在和工资表一起走 HTML 打印，纸张（A4 / 210×130）由打印设置决定，页数随纸张变，
+ * 所以按实际渲染数页；渲染不可用时退回原来的「每页 20 行」估算，保证生成不被挡住。
+ */
+async function countRetiredHousingPrintPages(sheets: MonthlyPayrollReportSheet[]): Promise<number> {
   const sheet = sheets.find((item) =>
     item.name === RETIRED_HOUSING_REPORT_SHEET_NAME ||
     item.name === LEGACY_RETIRED_HOUSING_REPORT_SHEET_NAME
   )
   if (!sheet) return 0
   if (sheet.rows.length === 0) return 0
-  if (sheet.rows.length <= 3) return 1
-  const dataCount = Math.max(0, sheet.rows.length - 3)
-  return Math.max(1, Math.ceil(dataCount / 20))
+  try {
+    const printSettings = await readMonthlyPayrollPrintSettings()
+    return await countReportSheetPrintPages(
+      {
+        name: sheet.name,
+        rows: sheet.rows,
+        merges: sheet.merges,
+        columnWidths: sheet.columnWidths
+      },
+      normalizeSalaryPrintPaper(printSettings.salaryPaper)
+    )
+  } catch (error) {
+    console.warn('按实际渲染统计退休房补页数失败，退回行数估算：', error)
+    if (sheet.rows.length <= 3) return 1
+    const dataCount = Math.max(0, sheet.rows.length - 3)
+    return Math.max(1, Math.ceil(dataCount / 20))
+  }
 }
 
 function applyVoucherPageCounts(

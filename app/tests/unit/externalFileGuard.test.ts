@@ -2,7 +2,9 @@ import { writeFile, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
+import JSZip from 'jszip'
 import {
+  assertExternalArchiveForRead,
   assertArchiveEntryLimits,
   assertExternalBufferSize,
   assertExternalFileForRead,
@@ -41,6 +43,23 @@ describe('外来文件读取保护', () => {
     expect(() =>
       assertArchiveEntryLimits(entries, '异常 OFD', { maxArchiveTotalBytes: 12 })
     ).toThrow(/总大小/)
+  })
+
+  it('在具体 ZIP 解析器之前懒加载校验真实压缩包条目', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'external-file-guard-'))
+    tempDirs.push(dir)
+    const filePath = join(dir, 'abnormal.xlsx')
+    const zip = new JSZip()
+    zip.file('1.xml', '12345678')
+    zip.file('2.xml', '12345678')
+    await writeFile(filePath, await zip.generateAsync({ type: 'nodebuffer' }))
+
+    await expect(
+      assertExternalArchiveForRead(filePath, '异常 Excel', { maxArchiveEntries: 1 })
+    ).rejects.toThrow(/文件过多/)
+    await expect(
+      assertExternalArchiveForRead(filePath, '异常 Excel', { maxArchiveTotalBytes: 12 })
+    ).rejects.toThrow(/总大小/)
   })
 
   it('拒绝超过上限的 XML 内容', () => {

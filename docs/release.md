@@ -38,7 +38,7 @@ npm.cmd run dist:copy2
 
 实例2：
 
-- 程序：`D:\laojiu\gzbz2`
+- 程序：`D:\laojiu\gzbz2\gongzibaozhang2`（2.5.15 及以前误装在 `D:\laojiu\gzbz2` 本身，安装器会重定向）
 - 数据：`D:\laojiu\gzbz2\gzbzdata`
 - 导入：`D:\laojiu\gzbz2\数据导入2`
 

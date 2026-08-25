@@ -34,3 +34,25 @@ export function isMonthlyPayrollArchivedFileForLabel(
     (name.startsWith(`工资报账月结_${label}_`) && name.endsWith(`_${originalName}`))
   )
 }
+
+/**
+ * 从月结归档清单里找某个原始源文件的归档副本。浏览器端和主进程共用同一口径，
+ * 避免历史工资表只回退了工资文件、却仍拿已经搬走的个税原路径。
+ */
+export function findMonthlyPayrollArchivedSourcePaths(
+  archiveManifest: readonly string[],
+  originalPath: string | null | undefined,
+  labels: readonly string[]
+): string[] {
+  if (!originalPath) return []
+  const originalName = fileNameFromPath(originalPath)
+  return archiveManifest.filter((filePath) =>
+    labels.some((label) =>
+      isMonthlyPayrollArchivedFileForLabel(fileNameFromPath(filePath), label, originalName)
+    )
+  )
+}
+
+function fileNameFromPath(filePath: string): string {
+  return filePath.split(/[/\\]/).pop() ?? filePath
+}

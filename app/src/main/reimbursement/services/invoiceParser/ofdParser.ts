@@ -4,7 +4,7 @@ import AdmZip from 'adm-zip';
 import { XMLParser } from 'fast-xml-parser';
 import { calculateFieldConfidence, extractFieldsFromText, normalizeText } from './patterns';
 import type { InvoiceFields, InvoiceItem, ParseInvoiceOptions, ParseResult, ParserAdapter } from './types';
-import { assertExternalFileForRead } from '../../../security/externalFileGuard';
+import { assertExternalArchiveForRead } from '../../../security/externalFileGuard';
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -25,7 +25,7 @@ export const ofdParser: ParserAdapter = {
     const errors: string[] = [];
     try {
       await fs.access(filePath);
-      assertExternalFileForRead(filePath, 'OFD 发票', { inspectArchive: true });
+      await assertExternalArchiveForRead(filePath, 'OFD 发票');
       const zip = new AdmZip(filePath);
       const xmlEntries = zip.getEntries().filter((e) => !e.isDirectory && e.entryName.toLowerCase().endsWith('.xml'));
 

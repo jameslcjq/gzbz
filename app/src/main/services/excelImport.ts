@@ -48,7 +48,7 @@ import {
 import { readUnitSettings } from './unitSettings'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
 import {
-  assertExternalFileForRead,
+  assertExternalArchiveForRead,
   withExternalReadTimeout
 } from '../security/externalFileGuard'
 import { applyIntegratedComputedFieldsToRows } from './monthly-payroll/integratedPayrollRules'
@@ -1891,7 +1891,7 @@ async function extractAndInsertHrDetailChildRows(
   worksheet: WorksheetMeta,
   batchId: number
 ): Promise<void> {
-  assertExternalFileForRead(filePath, 'Excel 文件', { inspectArchive: true })
+  await assertExternalArchiveForRead(filePath, 'Excel 文件')
   const buffer = await withExternalReadTimeout(() => readFile(filePath), 'Excel 文件')
   const workbook = XLSX.read(buffer, { cellDates: false, type: 'buffer' })
   const sheet = findSheetForWorksheet(workbook, worksheet)

@@ -1,11 +1,14 @@
 import { get, getDatabase, run } from '../db/connection'
 import type { MonthlyPayrollPrintSettings } from '../../shared/types'
+import { normalizeSalaryPrintPaper } from '../../shared/salaryPrintPaper'
 
 const STORAGE_KEY = 'monthlyPayrollPrintSettings'
 const VOUCHER_OFFSET_PRESET_VERSION = 1
 const DEFAULT_REPORT_OFFSET_X_MM = 3
 const DEFAULT_REPORT_SCALE_PERCENT = 100
 const DEFAULT_VOUCHER_OFFSET_MM = 10
+// 工资表 HTML 打印默认纸张：210×130 小票据纸（本单位常用）。
+const DEFAULT_SALARY_PAPER: MonthlyPayrollPrintSettings['salaryPaper'] = 'small'
 
 export const defaultMonthlyPayrollPrintSettings: MonthlyPayrollPrintSettings = {
   reportPrinterName: '',
@@ -14,7 +17,8 @@ export const defaultMonthlyPayrollPrintSettings: MonthlyPayrollPrintSettings = {
   voucherPrinterName: '',
   voucherOffsetX: DEFAULT_VOUCHER_OFFSET_MM,
   voucherOffsetY: DEFAULT_VOUCHER_OFFSET_MM,
-  voucherOffsetPresetVersion: VOUCHER_OFFSET_PRESET_VERSION
+  voucherOffsetPresetVersion: VOUCHER_OFFSET_PRESET_VERSION,
+  salaryPaper: DEFAULT_SALARY_PAPER
 }
 
 export async function readMonthlyPayrollPrintSettings(): Promise<MonthlyPayrollPrintSettings> {
@@ -58,7 +62,8 @@ function normalizeMonthlyPayrollPrintSettings(
     reportScale: normalizeReportScale(settings.reportScale),
     voucherOffsetX: Number(settings.voucherOffsetX ?? defaultMonthlyPayrollPrintSettings.voucherOffsetX),
     voucherOffsetY: Number(settings.voucherOffsetY ?? defaultMonthlyPayrollPrintSettings.voucherOffsetY),
-    voucherOffsetPresetVersion: VOUCHER_OFFSET_PRESET_VERSION
+    voucherOffsetPresetVersion: VOUCHER_OFFSET_PRESET_VERSION,
+    salaryPaper: normalizeSalaryPrintPaper(settings.salaryPaper)
   }
 
   if (

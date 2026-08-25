@@ -900,6 +900,22 @@ export type PrinterSummary = {
   status?: string
 }
 
+/**
+ * 工资表及相关报表的打印纸张。选中哪种，所有相关表就按哪种排版。
+ *   small  显示名 210*130；A4 页面仅使用顶部 130mm，兼容 A4 与 210×130 实体纸
+ *   a4     A4 页面铺满
+ * 两者页面宽度相同，所以字号、列宽、缩放完全一致，只是 A4 每页装的行更多。
+ */
+export type SalaryPrintPaper = 'a4' | 'small'
+
+/** 跟在工资表之后一并打印的报表页（退休房补），取自 MonthlyPayrollReportSheet。 */
+export type SalaryPrintExtraSheet = {
+  name: string
+  rows: Array<Array<string | number>>
+  merges?: string[]
+  columnWidths?: number[]
+}
+
 export type MonthlyPayrollPrintSettings = {
   reportPrinterName: string
   reportOffsetX: number
@@ -908,6 +924,8 @@ export type MonthlyPayrollPrintSettings = {
   voucherOffsetX: number
   voucherOffsetY: number
   voucherOffsetPresetVersion?: number
+  /** 工资表 HTML 打印/导出 PDF 的纸张，默认 210×130。 */
+  salaryPaper?: SalaryPrintPaper
 }
 
 export type MonthlyPayrollSalaryPrintPageSummary = {

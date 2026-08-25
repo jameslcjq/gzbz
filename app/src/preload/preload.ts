@@ -63,6 +63,8 @@ import type {
   MonthlyPayrollSourcePeriodInspection,
   MonthlyPayrollSalaryPrintPageSummary,
   MonthlyPayrollPrintSettings,
+  SalaryPrintPaper,
+  SalaryPrintExtraSheet,
   MonthlyPayrollSettings,
   OperationHistoryBatch,
   OperationHistoryUndoResult,
@@ -461,21 +463,49 @@ const salaryApi = {
   /** 从月结快照把四个一体化导入文件重出到本机（同步过来的记录没有文件，推送前先调它）。 */
   exportMonthlyPayrollImportFiles: (id: number): Promise<MonthlyPayrollImportFileResult> =>
     ipcRenderer.invoke('monthly-payroll:export-import-files', id),
-  printSalaryWorkbookViaExcel: (request: {
-    salaryWorkbookPath: string
-    salaryWorkbookFallbackPaths?: string[]
-    taxWorkbookPath?: string
-    printerName?: string
-    paperName?: string
-  }): Promise<void> => ipcRenderer.invoke('monthly-payroll:print-salary-via-excel', request),
   getSalaryWorkbookPrintPageSummary: (request: {
     salaryWorkbookPath: string
     salaryWorkbookFallbackPaths?: string[]
     taxWorkbookPath?: string
-    printerName?: string
-    paperName?: string
+    taxWorkbookFallbackPaths?: string[]
+    paper: SalaryPrintPaper
+    extraSheets?: SalaryPrintExtraSheet[]
+    onlySheetCandidates?: string[]
   }): Promise<MonthlyPayrollSalaryPrintPageSummary> =>
     ipcRenderer.invoke('monthly-payroll:salary-print-page-summary', request),
+  // 工资表 HTML 打印（不依赖驱动自定义纸；paper: 'a4' | 'small'=210×130）。
+  printSalaryWorkbookHtml: (request: {
+    salaryWorkbookPath: string
+    salaryWorkbookFallbackPaths?: string[]
+    taxWorkbookPath?: string
+    taxWorkbookFallbackPaths?: string[]
+    paper: SalaryPrintPaper
+    extraSheets?: SalaryPrintExtraSheet[]
+    onlySheetCandidates?: string[]
+    printerName?: string
+    pageRanges?: Array<{ from: number; to: number }>
+  }): Promise<void> => ipcRenderer.invoke('monthly-payroll:print-salary-html', request),
+  // 获取与打印、PDF 同源的网页版工资表，供报表页签内嵌显示。
+  getSalaryWorkbookHtml: (request: {
+    salaryWorkbookPath: string
+    salaryWorkbookFallbackPaths?: string[]
+    taxWorkbookPath?: string
+    taxWorkbookFallbackPaths?: string[]
+    paper: SalaryPrintPaper
+    extraSheets?: SalaryPrintExtraSheet[]
+    onlySheetCandidates?: string[]
+  }): Promise<string> => ipcRenderer.invoke('monthly-payroll:get-salary-html', request),
+  // 工资表导出 PDF（落「数据输出」，返回文件路径）。
+  exportSalaryWorkbookPdf: (request: {
+    salaryWorkbookPath: string
+    salaryWorkbookFallbackPaths?: string[]
+    taxWorkbookPath?: string
+    taxWorkbookFallbackPaths?: string[]
+    paper: SalaryPrintPaper
+    extraSheets?: SalaryPrintExtraSheet[]
+    extraSheetsBeforeWorkbook?: boolean
+  }): Promise<{ pdfPath: string }> =>
+    ipcRenderer.invoke('monthly-payroll:export-salary-pdf', request),
   chooseAnnualAdjustmentFiles: (
     request: AnnualAdjustmentChooseFilesRequest
   ): Promise<AnnualAdjustmentFilePick[] | null> =>

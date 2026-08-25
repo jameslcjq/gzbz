@@ -67,6 +67,10 @@ function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   return `${salt}:${hash}`
 }
 
+// 账号不存在时拿它来走一遍同样代价的 PBKDF2。否则「查无此人」立刻返回、
+// 「密码错误」要算 12 万轮，响应时间本身就是账号存在性探针，提示语再一致也没用。
+const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(32).toString('hex'))
+
 function safeEqualHex(a, b) {
   const bufA = Buffer.from(String(a || ''), 'hex')
   const bufB = Buffer.from(String(b || ''), 'hex')
@@ -420,9 +424,104 @@ function rateLimit(key, limit, windowMs) {
   return true
 }
 
+// 登录失败限制。和上面的 rateLimit 不同，这里只累计"失败"：用请求次数限流会把
+// 正常用户也算进去，输错一次就往上限走，最后要么限得太松、要么把人锁在门外。
+// 公开填报接口已经防刷，登录入口之前是漏的。
+const LOGIN_FAILURE_WINDOW_MS = 15 * 60 * 1000
+const LOGIN_FAILURE_LIMIT_ACCOUNT = 5
+const LOGIN_FAILURE_LIMIT_IP = 30
+const loginFailures = new Map()
+
+// 两族键各带前缀、用 \u0000 分隔。用户名来自请求体，直接拼 `${ip}|${username}`
+// 的话，账号名就叫 `*` 的人会撞上地址计数那把 `${ip}|*`。
+function accountFailureKey(ip, username) {
+  return `account\u0000${ip}\u0000${username}`
+}
+
+function addressFailureKey(ip) {
+  return `address\u0000${ip}`
+}
+
+function liveLoginFailure(key) {
+  const entry = loginFailures.get(key)
+  if (!entry || Date.now() > entry.reset) return null
+  return entry
+}
+
+function isLoginBlocked(ip, username) {
+  const account = liveLoginFailure(accountFailureKey(ip, username))
+  if (account && account.count >= LOGIN_FAILURE_LIMIT_ACCOUNT) return true
+  const address = liveLoginFailure(addressFailureKey(ip))
+  return Boolean(address && address.count >= LOGIN_FAILURE_LIMIT_IP)
+}
+
+function recordLoginFailure(ip, username, { unknownAccount } = {}) {
+  const now = Date.now()
+  for (const [key, entry] of loginFailures) {
+    if (now > entry.reset) loginFailures.delete(key)
+  }
+  const keys = [accountFailureKey(ip, username)]
+  // 地址计数只收"账号根本不存在"的失败，用来拦换着账号名撞库的情况。
+  // 老师输错自己的密码只记进自己那一档，不会把同一出口地址下的其他人一起
+  // 顶到上限——地址锁一旦撞顶是连正确密码都拒的，正常使用绝不能喂得满它。
+  if (unknownAccount) keys.push(addressFailureKey(ip))
+  for (const key of keys) {
+    const entry = liveLoginFailure(key)
+    if (entry) entry.count += 1
+    else loginFailures.set(key, { count: 1, reset: now + LOGIN_FAILURE_WINDOW_MS })
+  }
+}
+
+function clearLoginFailures(ip, username) {
+  // 只清这个账号自己那一档，地址计数一概不碰。地址计数只由"账号不存在"的失败
+  // 喂大，而不存在的账号永远登录不成功，所以成功登录本来就没有它的份可退——
+  // 也就不存在"登录一下自己来复位地址计数"这个开关。
+  loginFailures.delete(accountFailureKey(ip, username))
+}
+
+// 反代跳数。Nginx 的 $proxy_add_x_forwarded_for 是往链尾追加它看到的地址，
+// 所以真实客户端在倒数第 TRUSTED_PROXY_HOPS 个位置。取链首会让请求自带的
+// X-Forwarded-For 赢过反代，等于把限流的键交给攻击者随手挑——换一个值就是
+// 一个全新的计数桶，按账号和按地址两条限制会同时失效。
+const trustedProxyHopsRaw = String(process.env.TRAVEL_WEB_TRUSTED_PROXY_HOPS ?? '').trim()
+const TRUSTED_PROXY_HOPS = trustedProxyHopsRaw === ''
+  ? 1
+  : Math.max(0, Math.trunc(Number(trustedProxyHopsRaw)) || 0)
+// 反代不在本机/内网时（少见）用它显式放行，否则所有人会被并到反代那一个地址上。
+const TRUSTED_PROXY_IPS = new Set(
+  String(process.env.TRAVEL_WEB_TRUSTED_PROXY_IPS || '')
+    .split(',')
+    .map((item) => normalizeIp(item))
+    .filter(Boolean)
+)
+
+function normalizeIp(value) {
+  const ip = String(value ?? '').trim()
+  return ip.startsWith('::ffff:') ? ip.slice(7) : ip
+}
+
+// 只有直连方是反代自己（同机回环或内网）时才认 X-Forwarded-For。
+// 公网直连过来的这个头是客户端自己写的，一律以 socket 地址为准。
+function isTrustedProxyPeer(ip) {
+  if (!ip) return true
+  if (TRUSTED_PROXY_IPS.has(ip)) return true
+  if (ip === '::1') return true
+  if (/^127\./.test(ip)) return true
+  if (/^10\./.test(ip)) return true
+  if (/^192\.168\./.test(ip)) return true
+  if (/^169\.254\./.test(ip)) return true
+  return /^172\.(1[6-9]|2\d|3[01])\./.test(ip)
+}
+
 function clientIp(req) {
-  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
-  return forwarded || req.socket?.remoteAddress || 'unknown'
+  const peer = normalizeIp(req.socket?.remoteAddress)
+  if (!TRUSTED_PROXY_HOPS || !isTrustedProxyPeer(peer)) return peer || 'unknown'
+  const chain = String(req.headers['x-forwarded-for'] || '')
+    .split(',')
+    .map((item) => normalizeIp(item))
+    .filter(Boolean)
+  if (!chain.length) return peer || 'unknown'
+  return chain[Math.max(0, chain.length - TRUSTED_PROXY_HOPS)] || peer || 'unknown'
 }
 
 function getCurrentUser(req) {
@@ -1452,11 +1551,26 @@ async function handleApi(req, res, url) {
 
     if (req.method === 'POST' && pathname === '/api/auth/login') {
       const body = await readJson(req)
-      const user = db.prepare('SELECT * FROM users WHERE username = ? AND disabled = 0').get(text(body.username))
-      if (!user || !verifyPassword(body.password, user.password_hash)) {
+      const ip = clientIp(req)
+      const username = text(body.username)
+      if (isLoginBlocked(ip, username)) {
+        sendJson(res, 429, { success: false, error: '登录失败次数过多，请稍后再试' })
+        return
+      }
+      // 查询不带 disabled 过滤：停用的账号也算"存在"，否则被停用的老师反复尝试
+      // 会被当成撞库去顶地址计数。能不能登录仍由下面的 disabled 判断决定。
+      const record = db.prepare('SELECT * FROM users WHERE username = ?').get(username)
+      const user = record && !record.disabled ? record : null
+      // 账号不存在时也拿假 hash 验一遍，两条分支花掉同样的 12 万轮 PBKDF2。
+      // 只统一提示语是不够的：短路掉验证会让「查无此人」秒回、「密码错误」慢上
+      // 几十毫秒，响应时间本身就成了账号存在性探针。
+      const passwordOk = verifyPassword(body.password, record ? record.password_hash : DUMMY_PASSWORD_HASH)
+      if (!user || !passwordOk) {
+        recordLoginFailure(ip, username, { unknownAccount: !record })
         sendJson(res, 401, { success: false, error: '用户名或密码不正确' })
         return
       }
+      clearLoginFailures(ip, username)
       pruneExpiredSessions()
       const token = crypto.randomBytes(32).toString('hex')
       const expires = new Date(Date.now() + SESSION_TTL_MS)

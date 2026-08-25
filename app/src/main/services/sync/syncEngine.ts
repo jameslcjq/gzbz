@@ -11,6 +11,7 @@ import {
   type DatabaseConnection
 } from '../../db/connection'
 import { quoteIdentifier } from '../../db/schema'
+import { assertExternalFileForRead } from '../../security/externalFileGuard'
 import { getBackupFolder } from '../backup'
 import {
   canonicalizeForHash,
@@ -1029,6 +1030,7 @@ export async function importUnifiedSyncInitialPackage(
     }
   }
   const filePath = picked.filePaths[0]
+  assertExternalFileForRead(filePath, '首次同步数据包', { maxFileBytes: 1024 * 1024 * 1024 })
   const initial = await readSyncInitialPackage(await readFile(filePath))
   assertInitialOffer(initial.offer)
   const key = Buffer.from(initial.offer.keyBase64, 'base64')
@@ -1142,6 +1144,7 @@ export async function performUnifiedSync(
     for (const fileName of files) {
       const filePath = join(folder, fileName)
       if (!existsSync(filePath)) continue
+      assertExternalFileForRead(filePath, '同步数据包', { maxFileBytes: 512 * 1024 * 1024 })
       const fileBytes = await readFile(filePath)
       if (await isSyncInitialPackage(fileBytes)) continue
       const read = await readSyncPackage(fileBytes, key, identity)

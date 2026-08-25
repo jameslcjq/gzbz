@@ -23,7 +23,7 @@
 实例2：
 
 - 数据根目录：`D:\laojiu\gzbz2\gzbzdata`
-- 程序目录：`D:\laojiu\gzbz2`
+- 程序目录：`D:\laojiu\gzbz2\gongzibaozhang2`
 - 数据导入目录：`D:\laojiu\gzbz2\数据导入2`
 
 导入监控目录固定为当前实例的数据导入目录。处理后的导入文件进入该目录下的 `已导入` 或 `导入失败`。

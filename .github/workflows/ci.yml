@@ -34,3 +34,36 @@ jobs:
 
       - name: 注入脚本语法校验
         run: npm run check:scripts
+
+  # 月结与两机同步的完整流程回归。这两条会真的拉起 Electron 二进制跑 harness，
+  # 所以不能并进上面的 check job——那边为了提速设了 ELECTRON_SKIP_BINARY_DOWNLOAD。
+  # 跑 windows-latest 是因为生产只发 Windows 包，better-sqlite3 的 ABI 也按这条线走。
+  flows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      # npm ci 装出来的 better-sqlite3 是按当前 Node 的 ABI 编译的，而下面两条
+      # harness 是在 Electron 里 require 它，ABI 对不上会直接 ERR_DLOPEN_FAILED。
+      # 本地之所以不报，是因为 node_modules 里留着以前打包时重建过的 Electron 版。
+      - name: 重建原生模块到 Electron ABI
+        run: npx --no-install electron-builder install-app-deps
+
+      - name: 月结完整流程
+        run: npm run test:local-master-cycle
+
+      - name: 两机同步完整流程
+        run: npm run test:unified-sync-capture
