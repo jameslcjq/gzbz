@@ -1,8 +1,5 @@
-import { BrowserWindow, dialog, ipcMain, shell, type OpenDialogOptions } from 'electron';
-import { runMigrations } from '../db/migrate';
-import { runSeed } from '../db/seed';
-import { getSetting, setSetting } from '../services/settingsService';
-import { createDatabaseBackup, createGlobalBackup, getGlobalBackupDir, restoreGlobalBackup } from '../services/globalBackupService';
+import { ipcMain } from 'electron'
+import { getSetting, setSetting } from '../services/settingsService'
 import {
   exportAutoVoucherGenerateRuleLibrary,
   importAutoVoucherGenerateRuleLibrary,
@@ -34,60 +31,6 @@ export function setupSettingsIpc() {
       const result: Record<string, string> = {};
       for (const key of keys) result[key] = getSetting(key);
       return { success: true, data: result };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  ipcMain.handle('settings:createGlobalBackup', async () => {
-    try {
-      const result = await createGlobalBackup();
-      return { success: true, data: result };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  ipcMain.handle('settings:createDatabaseBackup', async () => {
-    try {
-      const result = await createDatabaseBackup(false);
-      return { success: true, data: result };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  ipcMain.handle('settings:restoreGlobalBackup', async (event) => {
-    try {
-      const options: OpenDialogOptions = {
-        title: '选择全部备份压缩包',
-        properties: ['openFile'],
-        filters: [
-          { name: '账务辅助全部备份', extensions: ['zip'] },
-          { name: '所有文件', extensions: ['*'] },
-        ],
-      };
-      const parent = BrowserWindow.fromWebContents(event.sender);
-      const picked = parent
-        ? await dialog.showOpenDialog(parent, options)
-        : await dialog.showOpenDialog(options);
-      const filePath = picked.filePaths[0];
-      if (picked.canceled || !filePath) return { success: true, data: { canceled: true } };
-
-      const result = await restoreGlobalBackup(filePath);
-      runMigrations();
-      runSeed();
-      return { success: true, data: { canceled: false, ...result } };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  ipcMain.handle('settings:openBackupDir', async () => {
-    try {
-      const error = await shell.openPath(getGlobalBackupDir());
-      if (error) throw new Error(error);
-      return { success: true };
     } catch (error: any) {
       return { success: false, error: error.message };
     }

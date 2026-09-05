@@ -11,9 +11,6 @@ import type {
 import { fillTemplateViaExcel, psString, resolveBuiltinTemplatePath } from './annualAdjustmentHelpers'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import {
-  budgetFiscalColumnName as fiscalColumnName,
-  budgetIdColumnName as idColumnName,
-  budgetPersonnelName as personnelName,
   buildReviewHighlights,
   findCrossBudgetDuplicates,
   outputChangeType,
@@ -50,10 +47,6 @@ const budgetTemplateConfigs: BudgetTemplateConfig[] = [
     expectedColumnCount: 60
   }
 ]
-
-function text(value: unknown): string {
-  return String(value ?? '').trim()
-}
 
 function timestamp(now = new Date()): string {
   return [

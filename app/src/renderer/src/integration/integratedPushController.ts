@@ -20,17 +20,6 @@ import type {
   MonthlyPayrollPushGuardResult
 } from '@shared/types'
 
-type LocalExcelFile = {
-  base64: string
-  fileName: string
-  size: number
-}
-
-type BackpayPushFile = LocalExcelFile & {
-  salaryType: string
-  rowCount: number
-}
-
 export function historyPushLabel(row: MonthlyPayrollRun): string {
   return `${row.year}-${String(row.month).padStart(2, '0')} ${row.unitFullName}`
 }

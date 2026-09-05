@@ -1375,26 +1375,6 @@ async function handleReimburserBlur() {
   applyBankAccountToForm(await lookupBankAccount(reimburserName))
 }
 
-function statusTagType(status: string) {
-  if (status === '已报销') return 'success'
-  if (status === '作废') return 'danger'
-  return 'warning'
-}
-
-function verifyStatusText(status?: string) {
-  if (status === 'auto') return '自动'
-  if (status === 'conflict') return '冲突'
-  if (status === 'manual') return '人工'
-  return '待核'
-}
-
-function verifyStatusTagType(status?: string) {
-  if (status === 'auto') return 'success'
-  if (status === 'conflict') return 'danger'
-  if (status === 'manual') return 'warning'
-  return 'info'
-}
-
 function isMissingAccount(row: Invoice): boolean {
   return Boolean(row.payee_name) && !row.payee_account
 }
@@ -1989,12 +1969,6 @@ async function confirmDupWarning() {
   fetchData()
 }
 
-async function handleClearDupWarning(row: Invoice) {
-  await window.api.crud.update('invoice', row.id!, { dup_warning_id: null })
-  ElMessage.success('已消除疑似重复标记')
-  fetchData()
-}
-
 async function deletePendingFile(file: any) {
   try { await window.api.invoice.deleteFile(file.path) } catch {}
   try { await window.api.invoice.removeFromWatch(file.path) } catch {}
@@ -2043,11 +2017,6 @@ async function attachInvoiceFile(row: Invoice) {
     await fetchData()
   }
   ElMessage.success(row.file_path ? '发票文件已重传' : '发票文件已补传')
-}
-
-
-async function openWatchDir() {
-  await window.api.invoice.openWatchDir()
 }
 
 // ---- 文件夹监控 ----
@@ -2290,24 +2259,6 @@ function formatParsedDataSummary(parsedData: any): string {
   return detailHtml(rows.length ? rows : ['已有识别缓存，但没有可展示的明细字段'])
 }
 
-function formatRawOcrFields(rawText?: string): string[] {
-  if (!rawText) return []
-  try {
-    const raw = JSON.parse(rawText)
-    const wr = raw?.words_result || raw?.wordsResult || {}
-    if (!wr || typeof wr !== 'object') return []
-    return Object.entries(wr)
-      .map(([key, value]) => {
-        const formatted = formatDetailValue(value)
-        return formatted ? `  OCR原始 ${key}=${formatted}` : ''
-      })
-      .filter(Boolean)
-      .slice(0, 80)
-  } catch {
-    return [`  OCR原始返回=${rawText.slice(0, 500)}`]
-  }
-}
-
 function buildParseReason(file: any, parseRes: any, parsed: Invoice, hasMismatch: boolean) {
   if (!parseRes.success) {
     return {
@@ -2322,7 +2273,7 @@ function buildParseReason(file: any, parseRes: any, parsed: Invoice, hasMismatch
   const detailLines = results.flatMap((result: any) => {
     const count = fieldCount(result)
     const errors = Array.isArray(result.errors) ? result.errors.filter(Boolean).join('；') : ''
-    const provider = result.meta?.provider === 'baidu' ? '【百度云】' : ''
+    result.meta?.provider === 'baidu' ? '【百度云】' : '';
     const lines = [`${sourceLabel(result.source, result.meta)}：${count > 0 ? `识别到 ${count} 项映射字段` : '未识别到有效映射字段'}${errors ? `；${errors}` : ''}`]
     lines.push(...formatMappedFields(result.fields || {}))
     if (result.source === 'qr' && result.rawText) lines.push(`  二维码原文=${result.rawText}`)

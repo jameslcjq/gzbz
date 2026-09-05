@@ -1,22 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import {
-  Delete,
-  Download,
-  FolderOpened,
-  Link,
-  Plus,
-  Refresh,
-  VideoPause,
-  VideoPlay
-} from '@element-plus/icons-vue'
-import type {
-  MailAccountView,
-  MailCheckProgress,
-  MailDownloadLog,
-  MailDownloadRecord
-} from '@shared/types'
+import { Delete, FolderOpened, Link, Plus, Refresh, VideoPause, VideoPlay } from '@element-plus/icons-vue'
+import type { MailAccountView, MailCheckProgress, MailDownloadLog } from '@shared/types'
 
 // ===== 邮箱账号 =====
 const accounts = ref<MailAccountView[]>([])
@@ -282,12 +268,6 @@ function logLevelTag(level: string) {
 function formatDate(s?: string) {
   if (!s) return ''
   return s.replace('T', ' ').slice(0, 19)
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 onMounted(async () => {

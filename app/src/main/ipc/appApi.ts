@@ -1,4 +1,4 @@
-import { app, shell, type IpcMain, type IpcMainInvokeEvent } from 'electron'
+import { app, shell, type IpcMain } from 'electron'
 import { createSecureIpcMain } from './ipcSecurity'
 import { getVisibleViews } from './worksheetViews'
 import { registerSyncReportsIpc } from './handlers/syncReportsIpc'
@@ -10,80 +10,27 @@ import { registerPushImportIpc } from './handlers/pushImportIpc'
 import { registerIntegrationIpc } from './handlers/integrationIpc'
 import { registerHistoryBudgetCompareIpc } from './handlers/historyBudgetCompareIpc'
 import { registerUnifiedSyncIpc } from './handlers/unifiedSyncIpc'
-import {
-  attachNativeRecorderToWebContents,
-  attachNetworkRecorderToSession,
-  drainNativeRecorderSession,
-  ensureWebContentsCreatedHook,
-  nativeRecorderSessions,
-  sanitizeRecordingPathSegment,
-  stopNativeRecorderSession,
-  type NativeRecorderEvent
-} from './nativeRecorder'
+
 import { getDatabase, getDatabasePath, run } from '../db/connection'
 import { readWorksheetMetadata } from '../db/metadata'
-import {
-  createBackup,
-  createFullBackup,
-  listBackups,
-  listFullBackups,
-  restoreBackup,
-  restoreFullBackup
-} from '../services/backup'
+
 import { applyConsistencyAuditUpdates, runConsistencyAudit } from '../services/consistencyAudit'
-import {
-  previewActiveRetirementRevert,
-  previewActiveRetirementTransfer,
-  retireActiveEmployee,
-  revertActiveRetirement
-} from '../services/activeRetirementTransfer'
-import {
-  chooseExcelFile,
-  commitExcelImport,
-  listImportBatches,
-  previewExcelFile,
-  rollbackImportBatch
-} from '../services/excelImport'
+
+
 import {
   clearImportWatcherLogs,
   chooseImportWatcherFolder,
   getImportWatcherStatus,
-  openImportWatcherFolder,
-  startExcelImportWatcher,
-  waitForImportWatcherFileResult
+  openImportWatcherFolder
 } from '../services/excelImportWatcher'
-import {
-  deletePivotConfig,
-  detectIdCardField,
-  getPivotConfig,
-  listPivotConfigs,
-  runPivot,
-  savePivotConfig,
-  type PivotConfigSummary
-} from '../services/pivot'
-import { exportPivotToExcel } from '../services/pivotExport'
-import {
-  listLookupFailures,
-  type LookupFailureQuery
-} from '../services/budget/archiveQueries'
+
 import { listWorkflows, runWorkflow } from '../services/workflowRegistry'
 import {
-  archiveMonthlyPayrollRun,
-  assertMonthlyPayrollRunPushable,
-  cancelMonthlyPayrollMonthClose,
-  deleteMonthlyPayrollRun,
   generateMonthlyPayrollReportView,
-  getMonthlyPayrollRunReport,
-  inspectMonthlyPayrollSourcePeriods,
-  listMonthlyPayrollRuns,
-  updateMonthlyPayrollPushStatus
+  inspectMonthlyPayrollSourcePeriods
 } from '../services/monthly-payroll/monthlyPayroll'
 import { splitBackpayWorkbookBySalaryType } from '../services/monthly-payroll/backpayPushWorkbook'
-import {
-  loadIntegratedActiveAggregates,
-  loadIntegratedSimpleAggregates,
-  loadTraffic002Total
-} from '../services/monthly-payroll/monthlyPayrollDataLoaders'
+
 import { computeSalaryQuotaMatchLocalSummary } from '../services/monthly-payroll/quotaMatchLocalSummary'
 import {
   assertInsideBusinessRoots,
@@ -91,31 +38,8 @@ import {
   resolveSalaryPeriodOutputDirForRead
 } from '../config/paths'
 import type { PayrollInstanceSummary } from '../../shared/payrollInstance'
-import {
-  applyAnnualAdjustment,
-  applySocialInsuranceBase,
-  chooseAnnualAdjustmentFiles,
-  exportSocialInsuranceBaseWorkbook,
-  generatePersonalTaxImportWorkbook,
-  previewAnnualAdjustment,
-  previewSocialInsuranceBase
-} from '../services/annualAdjustment'
-import { getUnitSettingsLockState, readUnitSettings, writeUnitSettings } from '../services/unitSettings'
-import {
-  exportVoucherCheckRuleLibrary,
-  importVoucherCheckRuleLibrary,
-  readVoucherCheckRuleLibrary,
-  resetVoucherCheckRuleLibrary,
-  writeVoucherCheckRuleLibrary
-} from '../services/voucherCheckRules'
-import {
-  exportUnifiedRuleLibrary,
-  importUnifiedRuleLibrary,
-  readUnifiedRuleLibrary,
-  resetUnifiedRuleLibrary,
-  writeUnifiedRuleLibrary
-} from '../services/ruleLibrary'
-import { resolveSchoolUnitSettings } from '../services/schoolLookup'
+
+import { readUnitSettings } from '../services/unitSettings'
 import { appendPushLog, ensurePushLogDir } from '../services/pushLog'
 import { appendMainLog } from '../services/mainLog'
 import {
@@ -125,158 +49,35 @@ import {
   type AuthLoginInput,
   type AuthSession
 } from '../core/auth/authService'
-import {
-  readMonthlyPayrollPrintSettings,
-  writeMonthlyPayrollPrintSettings
-} from '../services/printSettings'
-import {
-  readMonthlyPayrollSettings,
-  writeMonthlyPayrollSettings
-} from '../services/monthly-payroll/monthlyPayrollSettings'
-import {
-  listMonthlyPayrollSourceVersions,
-  setMonthlyPayrollSourceVersionCurrent
-} from '../services/monthly-payroll/monthlyPayrollSources'
-import {
-  listRecycleBinBatches,
-  listRecycleBinRecords,
-  restoreRecycleBinBatch
-} from '../services/operationLog'
+
 import {
   collectIntegrationLoginKey,
   getAutomationHelperStatus,
   openAutomationDebugFolder,
   switchIntegrationLoginKey
 } from '../services/automation/automationHelper'
-import { getPersonnelStatusViews } from '../services/personnelStatus'
-import { exportWorksheetToExcel } from '../services/worksheetExport'
-import { saveWorksheetFields } from '../services/worksheetFields'
-import {
-  applyHrMasterSyncFromIntegrated,
-  previewHrMasterSyncFromIntegrated
-} from '../services/hrMasterSync'
-import {
-  applyBudgetActiveMasterSync,
-  previewBudgetActiveMasterSync
-} from '../services/budgetActiveHrSync'
+
+
 import { readPersonnelExpensePlanPrefill } from '../services/budget/personnelExpensePlanPrefill'
-import { importBudgetXls, previewBudgetXls } from '../services/budgetExcelImport'
-import {
-  applyTeacherDetailMasterSync,
-  previewTeacherDetailMasterSync
-} from '../services/teacherDetailHrSync'
-import {
-  applyTownshipMasterSync,
-  fillTownshipIdCardsByHrName,
-  previewTownshipMasterSync
-} from '../services/townshipHrSync'
-import {
-  drillStatReport,
-  exportStatReport,
-  runStatReport,
-  STAT_REPORT_DEFS
-} from '../services/statReports'
-import {
-  clearWorksheet,
-  createRecord,
-  deleteRecord,
-  deleteRecords,
-  listPersonnelChildRecords,
-  listRecords,
-  updateRecord,
-  wipeAllWorksheetData,
-  type PersonnelChildRecords
-} from '../services/worksheetRecords'
-import type {
-  VoucherCheckRuleFileResult,
-  VoucherCheckRuleLibrary
-} from '../../shared/voucherCheckRules'
-import type {
-  UnifiedRuleLibrary,
-  UnifiedRuleLibraryFileResult
-} from '../../shared/ruleLibrary'
 
 import type {
   AppSummary,
-  BackupSummary,
   ConsistencyAuditApplyDirection,
   ConsistencyAuditApplyResult,
   ConsistencyAuditIssue,
   ConsistencyAuditResult,
-  ImportBatchSummary,
-  ImportPreview,
   ImportWatcherStatus,
-  HrMasterSyncApplyResult,
-  HrMasterSyncPreview,
-  MasterSyncSelectionItem,
-  StatReportDef,
-  StatReportDrillResult,
-  StatReportFilterClause,
-  StatReportResult,
-  BudgetActiveMasterSyncApplyResult,
-  BudgetActiveMasterSyncPreview,
-  TeacherDetailMasterSyncApplyResult,
-  TeacherDetailMasterSyncPreview,
-  TownshipIdCardFillResult,
-  TownshipMasterSyncApplyResult,
-  TownshipMasterSyncPreview,
-  PivotConfig,
-  PivotResult,
   WorkflowDefinition,
   WorkflowRunResult,
   WorkflowRunPayload,
   MonthlyPayrollReportResult,
-  MonthlyPayrollArchiveResult,
-  WorksheetMutationResult,
-  WorksheetMeta,
-  WorksheetRecordValue,
-  WorksheetRecordsQuery,
-  WorksheetRecordsResult,
-  WorksheetField,
-  LookupFailureEntry,
-  MonthlyPayrollRun,
-  MonthlyPayrollPushGuardResult,
-  MonthlyPayrollPushStatus,
-  MonthlyPayrollPushTarget,
-  MonthlyPayrollSourceVersion,
-  MonthlyPayrollSalaryPrintPageSummary,
-  MonthlyPayrollPrintSettings,
-  MonthlyPayrollSettings,
-  RecycleBinBatch,
-  RecycleBinRecord,
-  RecycleBinRestoreResult,
-  PrintRequest,
-  PrinterSummary,
   UnitSettings,
-  ActiveRetirementRevertPreview,
-  ActiveRetirementRevertResult,
-  ActiveRetirementTransferPreview,
-  ActiveRetirementTransferResult,
-  AnnualAdjustmentApplyInput,
-  AnnualAdjustmentApplyResult,
-  AnnualAdjustmentChooseFilesRequest,
-  AnnualAdjustmentFilePick,
-  AnnualAdjustmentPreview,
-  AnnualAdjustmentPreviewInput,
-  SocialBasePreviewInput,
-  SocialBasePreview,
-  SocialBaseApplyInput,
-  SocialBaseApplyResult,
-  FullBackupSummary,
   AutomationCaptureResult,
   AutomationHelperStatus,
-  PerformancePayrollGenerateInput,
-  PerformancePayrollGenerateResult,
-  PerformancePayrollHistoryGenerateInput,
-  PerformancePayrollLocalGenerateInput,
-  PersonalTaxImportGenerateInput,
-  PersonalTaxImportGenerateResult,
   PersonnelExpensePlanPrefillResult,
   BackpaySplitFile,
   LocalFileBase64,
-  SalaryQuotaMatchLocalSummary,
-  SocialInsuranceBaseExportInput,
-  SocialInsuranceBaseExportResult
+  SalaryQuotaMatchLocalSummary
 } from '../../shared/types'
 
 export function createLicensedIpcMain(): Pick<IpcMain, 'handle'> {

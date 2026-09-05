@@ -106,7 +106,7 @@ function sanitizePreviewMapping(mapping: Record<string, string>): Record<string,
 }
 
 export function setupImportIpc() {
-  ipcMain.handle('import:readHeaders', async (event, filePath: string) => {
+  ipcMain.handle('import:readHeaders', async (_event, filePath: string) => {
     try {
       const safePath = assertExcelPath(filePath)
       const workbook = new ExcelJS.Workbook()
@@ -123,7 +123,7 @@ export function setupImportIpc() {
     }
   })
 
-  ipcMain.handle('import:preview', async (event, filePath: string, mapping: Record<string, string>) => {
+  ipcMain.handle('import:preview', async (_event, filePath: string, mapping: Record<string, string>) => {
     try {
       const safePath = assertExcelPath(filePath)
       const safeMapping = sanitizePreviewMapping(mapping)
@@ -152,7 +152,7 @@ export function setupImportIpc() {
     }
   })
 
-  ipcMain.handle('import:execute', async (event, { filePath, tableName, mapping, duplicateStrategy }) => {
+  ipcMain.handle('import:execute', async (_event, { filePath, tableName, mapping, duplicateStrategy }) => {
     try {
       const safePath = assertExcelPath(filePath)
       const safeMapping = sanitizeMapping(tableName, mapping)

@@ -35,8 +35,8 @@ jobs:
       - name: 注入脚本语法校验
         run: npm run check:scripts
 
-  # 月结与两机同步的完整流程回归。这两条会真的拉起 Electron 二进制跑 harness，
-  # 所以不能并进上面的 check job——那边为了提速设了 ELECTRON_SKIP_BINARY_DOWNLOAD。
+  # 月结运行实际服务的隔离 SQLite 回归；两机同步仍通过 Electron 跑完整 harness。
+  # 同步依赖 Electron，保留单独的 Windows 流程验证。
   # 跑 windows-latest 是因为生产只发 Windows 包，better-sqlite3 的 ABI 也按这条线走。
   flows:
     runs-on: windows-latest

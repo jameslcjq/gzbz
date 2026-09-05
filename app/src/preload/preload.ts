@@ -99,7 +99,6 @@ import type {
   MailDownloadLog,
   MailDownloadRecord,
   MailCheckProgress,
-  MailCheckResult,
   LocalFileBase64,
   BackpaySplitFile,
   BudgetImportResult,
@@ -809,10 +808,6 @@ const reimbursementApi = {
     get: (key: string) => reimbursementInvoke('settings:get', key),
     set: (key: string, value: string) => reimbursementInvoke('settings:set', key, value),
     getBatch: (keys: string[]) => reimbursementInvoke('settings:getBatch', keys),
-    createGlobalBackup: () => reimbursementInvoke('settings:createGlobalBackup'),
-    createDatabaseBackup: () => reimbursementInvoke('settings:createDatabaseBackup'),
-    restoreGlobalBackup: () => reimbursementInvoke('settings:restoreGlobalBackup'),
-    openBackupDir: () => reimbursementInvoke('settings:openBackupDir'),
     getAutoVoucherGenerateRuleLibrary: () =>
       reimbursementInvoke('settings:getAutoVoucherGenerateRuleLibrary'),
     setAutoVoucherGenerateRuleLibrary: (library: unknown) =>

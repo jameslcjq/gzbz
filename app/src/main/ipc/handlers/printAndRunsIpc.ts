@@ -7,7 +7,6 @@ import { prewarmSalaryPrintSummary } from '../../services/monthly-payroll/salary
 import { exportSalaryWorkbookPdf, getSalaryHtmlPrintPageSummary, getSalaryWorkbookHtml, printSalaryWorkbookHtml, type SalaryHtmlRequest } from '../../services/monthly-payroll/salaryHtmlPrintService'
 import { listMonthlyPayrollSourceVersions, setMonthlyPayrollSourceVersionCurrent } from '../../services/monthly-payroll/monthlyPayrollSources'
 import { readMonthlyPayrollPrintSettings, writeMonthlyPayrollPrintSettings } from '../../services/printSettings'
-import { run } from '../../db/connection'
 import { normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
 
 // 打印、打印设置与月度工资 runs 管理（从 appApi.ts 抽出）

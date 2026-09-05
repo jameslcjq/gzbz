@@ -1,11 +1,10 @@
-import { mkdirSync, statSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { failRule, okRule } from '../ruleResult'
 import type {
   MonthlyPayrollReconciliationResult,
   MonthlyPayrollReportResult,
   MonthlyPayrollReportSheet,
-  MonthlyPayrollSalaryPrintPageSummary,
   MonthlyPayrollVoucherPageCounts,
   MonthlyPayrollWorkflowInput,
   RuleResult,
@@ -54,8 +53,7 @@ import {
   survivorCompareFields,
   type CompareSummary,
   type IntegratedIdCardResolver,
-  type IntegratedActiveRecomputeResult,
-  type IntegratedSimplePaySummary
+  type IntegratedActiveRecomputeResult
 } from './integratedPayroll'
 import { readMonthlyPayrollSettings } from './monthlyPayrollSettings'
 import {
@@ -75,7 +73,7 @@ import {
   formatVoucherAmount,
   toChineseRmb
 } from './voucherSheet'
-import { sumSocialByCanonicalName, sumSocialByKeyword } from './socialSecuritySummary'
+import { sumSocialByCanonicalName } from './socialSecuritySummary'
 import { resolveInsuranceImportPayee } from './insuranceImportPayee'
 import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
 import { countReportSheetPrintPages } from './salaryHtmlPrintService'
@@ -95,7 +93,6 @@ import type {
   IntegratedActiveAggregates,
   IntegratedSimpleAggregates,
   PersonalInsuranceTotals,
-  PayrollPeriodRange,
   RetiredHousingPerson,
   RetiredSummary,
   SalarySummary,
@@ -618,10 +615,8 @@ export async function generateMonthlyPayrollReportView(
   const taxField = monthlyPayrollSettings.taxField
   const dataSourceMode = normalizeMonthlyPayrollDataSourceMode(input.dataSourceMode)
   const useIntegratedDataSource = dataSourceMode === 'integrated'
-  if (useIntegratedDataSource) {
-    // 安全网：三张表若被月结后前滚的下月数据覆盖，本月报账应被明确挡住而非算错账。
-    await assertIntegratedTablesMatchPeriod(targetDate)
-  }
+  // 两种数据源都会读写本地工资表，必须在重算前核对期间。
+  await assertIntegratedTablesMatchPeriod(targetDate)
   const taxByIdCard = buildTaxByIdCardFromSummary(tax)
   const salary = rawSalary
     ? applyTaxToSalarySummary(rawSalary, taxByIdCard, { clearTaxWhenMissing: !tax })
@@ -1009,7 +1004,7 @@ function buildReportSheets(
     : roundMoney(
         salaryBudgetTotal + summaryTraffic + summarySurvivorTotal + summaryRetiredHousingTotal
       )
-  const salaryBudgetActual = roundMoney(salaryBudgetGrandTotal - withholdingTotal)
+
   const insuranceVoucherTotal = roundMoney(socialTotal + activeTax + num(active['住房公积金']) * 2)
   const payrollMonth = `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`
   const today = new Date()
@@ -1884,20 +1879,4 @@ function diffPersonalInsuranceTotals(
     messages.push(`${label} 社保=${formatMoney(socialSum)} / ${targetName}=${formatMoney(targetSum)} / 差额=${formatMoney(totalDiff)}`)
   }
   return messages
-}
-
-function sumSocialByAnyKeywordGroups(
-  socialSecurity: SocialSecuritySummary,
-  keywordGroups: string[][]
-): number {
-  const groups = keywordGroups.map((group) => group.map((item) => item.replace(/\s+/g, '')))
-  return roundMoney(
-    Object.entries(socialSecurity.byItem).reduce((sum, [item, amount]) => {
-      const normalized = item.replace(/\s+/g, '')
-      if (groups.some((group) => group.every((keyword) => normalized.includes(keyword)))) {
-        return sum + amount
-      }
-      return sum
-    }, 0)
-  )
 }

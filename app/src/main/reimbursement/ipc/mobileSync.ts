@@ -114,7 +114,7 @@ export function setupMobileSyncIpc() {
     }
   })
 
-  ipcMain.handle('mobileSync:uploadAttachment', async (event, captureId: string) => {
+  ipcMain.handle('mobileSync:uploadAttachment', async (_event, captureId: string) => {
     try {
       const result = await dialog.showOpenDialog({
         title: '选择发票图片或文件',

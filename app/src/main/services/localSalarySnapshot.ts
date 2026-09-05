@@ -28,15 +28,6 @@ import type {
   HistorySalaryPeriod
 } from '../../shared/historySalary'
 import type { HistorySalarySnapshotRecord } from './historySalarySnapshot'
-import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
-import { failRule, okRule } from './ruleResult'
-import {
-  advanceMonthAfterSeal,
-  assertLocalMasterEnabledForSeal,
-  assertReconcilePassedBeforeSeal,
-  readLatestReconcileMeta
-} from './localSalaryCycle'
-import { reconcileMethodLabel } from '../../shared/localReconcileState'
 import { computeLocalReconcileFingerprint } from '../../shared/localReconcileState'
 
 type Row = Record<string, unknown>
@@ -81,11 +72,6 @@ export type LocalSalarySnapshotResult = {
   rowCount: number
   perWorksheet: Array<{ worksheetName: string; rowCount: number }>
   warnings: string[]
-}
-
-export type EnsuredLocalSalarySnapshot = {
-  result: LocalSalarySnapshotResult
-  alreadySealed: boolean
 }
 
 type StoredLocalSnapshotState = {
@@ -248,131 +234,17 @@ export async function removeAutomaticMonthCloseHistory(
   if (!stored || stored.snapshot_source !== 'local') return false
 
   const database = await getDatabase()
-  await run(database, 'BEGIN TRANSACTION')
+  await run(database, 'SAVEPOINT remove_month_history')
   try {
     await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [stored.id])
     await run(database, 'DELETE FROM history_salary_periods WHERE id = ?', [stored.id])
-    await run(database, 'COMMIT')
+    await run(database, 'RELEASE SAVEPOINT remove_month_history')
   } catch (error) {
-    await run(database, 'ROLLBACK').catch(() => undefined)
+    await run(database, 'ROLLBACK TO SAVEPOINT remove_month_history').catch(() => undefined)
+    await run(database, 'RELEASE SAVEPOINT remove_month_history').catch(() => undefined)
     throw error
   }
   return true
-}
-
-/** 预览：只统计各表在该月的行数，不写库。 */
-export async function previewLocalSalarySnapshot(
-  period: HistorySalaryPeriod
-): Promise<LocalSalarySnapshotResult> {
-  const { perWorksheet, warnings, records } = await collectLocalSnapshot(period)
-  return { period, rowCount: records.length, perWorksheet, warnings }
-}
-
-/** 把三张表在该月的数据写入历史工资信息表，标记来源为 local。 */
-export async function saveLocalSalarySnapshot(
-  period: HistorySalaryPeriod
-): Promise<LocalSalarySnapshotResult> {
-  const { perWorksheet, warnings, records, fieldConfigs } = await collectLocalSnapshot(period)
-  if (records.length === 0) {
-    throw new Error(
-      `三张工资表中没有 ${period.year}年${period.month}月 的数据，无法生成月结快照。`
-    )
-  }
-  // 月结快照本身就是本地主本的动作，切换月没设就不该做：它会把该月档案标成 local，
-  // 而 local 月份**永远拒绝一体化同步覆盖**（historyPeriodWriteRejection）。
-  // 在改造未启用时封一个 local 月份，等于凭空造出一个再也回补不了的黑洞。
-  await assertLocalMasterEnabledForSeal(period)
-  // 封存是不可逆的（往回只能走反月结），所以「验收通过」必须是硬前置而不是口头约定：
-  // 没比对过、比对没通过、或通过后又改过数据，一律拦在这里。切换月未设置时不生效。
-  await assertReconcilePassedBeforeSeal(period)
-  const unit = await readUnitSettings()
-  const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
-  await savePeriod(unitKey, period, records, fieldConfigs, 'local', true)
-  return { period, rowCount: records.length, perWorksheet, warnings }
-}
-
-/**
- * 确保该月已经生成经过验收的本地封存快照；可重复调用。
- * 这是旧的显式快照工作流入口，普通工资月结使用上面的自动历史结转入口。
- */
-export async function ensureLocalSalarySnapshot(
-  period: HistorySalaryPeriod
-): Promise<EnsuredLocalSalarySnapshot> {
-  const unit = await readUnitSettings()
-  const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
-  const stored = await readStoredLocalSnapshotState(unitKey, period)
-  const alreadySealed = stored?.snapshot_source === 'local' && Number(stored.sealed) === 1
-  const result = alreadySealed
-    ? {
-        period,
-        rowCount: Number(stored.row_count) || 0,
-        perWorksheet: [],
-        warnings: []
-      }
-    : await saveLocalSalarySnapshot(period)
-  return { result, alreadySealed }
-}
-
-/** 工作流入口：工资报账模块「月结快照」按钮。 */
-export async function runLocalSalarySnapshotWorkflow(
-  payload?: WorkflowRunPayload
-): Promise<RuleResult> {
-  try {
-    const input = payload?.localSnapshot
-    if (!input?.year || !input?.month) {
-      throw new Error('请先选择要生成月结快照的月份')
-    }
-    const period = { year: input.year, month: input.month }
-    const { result, alreadySealed } = await ensureLocalSalarySnapshot(period)
-    const detail = result.perWorksheet
-      .filter((item) => item.rowCount > 0)
-      .map((item) => `${item.worksheetName} ${item.rowCount} 行`)
-      .join('、')
-    const lines = [
-      alreadySealed
-        ? `${result.period.year}年${result.period.month}月 的历史工资已经封存，本次只检查并重试月份推进`
-        : `已把 ${result.period.year}年${result.period.month}月 的三张工资表写入历史工资信息表并封存（来源标记：本地快照）`,
-      ...(alreadySealed ? [] : [detail ? `明细：${detail}` : '明细：无'])
-    ]
-    // 验收方式写进结果里：人工核对确认比机器逐字段比对弱，事后要分得清这个月验到什么程度。
-    if (!alreadySealed) {
-      const reconciled = await readLatestReconcileMeta(result.period)
-      if (reconciled) lines.push(`本月验收方式：${reconcileMethodLabel(reconciled)}`)
-    }
-    // 封存完立刻把三张表推进到下月：三张表只放当月，封存是推进的前置，
-    // 两步各自原子、可重跑（已封存跳过封存，已推进跳过推进）。切换月未设置时返回 null，不做任何事。
-    let advanced: Awaited<ReturnType<typeof advanceMonthAfterSeal>>
-    try {
-      advanced = await advanceMonthAfterSeal(result.period)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      return {
-        ok: true,
-        affectedRows: result.rowCount,
-        messages: lines,
-        warnings: [
-          `${result.period.year}年${result.period.month}月 的历史工资已经封存，但月份推进失败：${message}`,
-          '请处理提示原因后重新执行“月结快照”；系统只会重试月份推进，不会重复保存历史工资。'
-        ]
-      }
-    }
-    if (advanced) {
-      lines.push(
-        `三张工资表已推进到 ${advanced.to.year}年${advanced.to.month}月（${advanced.totalMoved} 行），可以开始下月工作`
-      )
-      // 推进是就地改月份，人员原样带过来。新人不会自己出现、离职的也不会自己消失，
-      // 这里明确提醒一句，避免直接拿上月的人头回传一体化。
-      lines.push(
-        `本月人员 ${advanced.totalMoved} 人，与上月相同；` +
-          '如有新增人员，请先在一体化建档后用「从一体化补入新增人员」补进来；如有减少请直接删除对应行。'
-      )
-    } else if (alreadySealed) {
-      lines.push('三张工资表已经不在该月份，无需再次推进。')
-    }
-    return okRule('月结快照', result.rowCount, lines, result.warnings)
-  } catch (error) {
-    return failRule('月结快照', error)
-  }
 }
 
 async function collectLocalSnapshot(period: HistorySalaryPeriod): Promise<{

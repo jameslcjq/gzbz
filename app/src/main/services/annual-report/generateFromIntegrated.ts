@@ -374,18 +374,6 @@ function pick(row: Row | undefined, fieldName: string): Value {
   return row[fieldName] ?? null
 }
 
-function readSourceValue(source: SheetCtx, row: Row, fieldName: string): Value {
-  const column = source.columns.get(fieldName)
-  return column ? row[column] ?? null : null
-}
-
-function formatExamples(items: string[]): string {
-  const examples = items.filter(Boolean).slice(0, 8)
-  if (examples.length === 0) return ''
-  const suffix = items.length > examples.length ? `等 ${items.length} 人` : ''
-  return `示例：${examples.join('、')}${suffix ? `，${suffix}` : ''}`
-}
-
 async function loadRowsByIdCard(worksheetName: string): Promise<Map<string, Row>> {
   const worksheet = getWorksheetByName(worksheetName)
   const source: SheetCtx = {

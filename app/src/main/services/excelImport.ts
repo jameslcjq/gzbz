@@ -1759,7 +1759,7 @@ async function findExistingImportRow(
 }
 
 function summarizeImportPlan(
-  worksheet: ReturnType<typeof readWorksheetMetadata>[number],
+  _worksheet: ReturnType<typeof readWorksheetMetadata>[number],
   columns: Array<{ field: WorksheetMeta['fields'][number]; columnName: string }>,
   uniqueColumnName: string | undefined,
   plan: ImportRowPlan[]

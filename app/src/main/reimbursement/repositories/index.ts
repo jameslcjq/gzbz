@@ -1,4 +1,4 @@
-import { getDb, runInTransaction } from '../db/client'
+import { getDb } from '../db/client'
 import { findSoftDuplicate, normalizeBlanksForInsert } from '../services/invoiceDedup'
 
 const columnCache = new Map<string, Set<string>>()

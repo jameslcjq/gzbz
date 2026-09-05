@@ -1,33 +1,11 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
-import electronPath from 'electron'
-import { build } from 'esbuild'
+import { resolve } from 'node:path'
 
-const tempDir = await mkdtemp(resolve('.local-master-test-'))
-const outfile = join(tempDir, 'harness.mjs')
-
-try {
-  await build({
-    entryPoints: [resolve('scripts/local-master-cycle-harness.ts')],
-    outfile,
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node20',
-    external: ['electron', 'better-sqlite3', 'yauzl'],
-    logLevel: 'silent'
-  })
-  const result = spawnSync(electronPath, [outfile], {
-    cwd: process.cwd(),
-    encoding: 'utf-8',
-    windowsHide: true,
-    timeout: 30_000
-  })
-  if (result.stdout) process.stdout.write(result.stdout)
-  if (result.stderr) process.stderr.write(result.stderr)
-  if (result.error) throw result.error
-  if (result.status !== 0) process.exit(result.status ?? 1)
-} finally {
-  await rm(tempDir, { recursive: true, force: true })
-}
+// 调用实际月结服务；只替换数据库连接、外部计算依赖和文件根，不再复刻闭环算法。
+const result = spawnSync(process.execPath, [
+  resolve('node_modules/vitest/vitest.mjs'), 'run',
+  'tests/unit/monthlyPayrollLifecyclePersistence.test.ts',
+  'tests/unit/integratedSalaryImportMode.test.ts'
+], { cwd: process.cwd(), stdio: 'inherit', windowsHide: true, timeout: 30000 })
+if (result.error) throw result.error
+process.exitCode = result.status ?? 1

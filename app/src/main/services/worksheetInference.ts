@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readExternalWorkbook } from './readExternalWorkbook'
 import { basename, extname } from 'node:path'
 import * as XLSX from 'xlsx'
 import { readWorksheetMetadata } from '../db/metadata'
@@ -244,7 +244,7 @@ export function inferWorksheet(filePath: string): WorksheetInferenceResult {
 
   let workbook: XLSX.WorkBook
   try {
-    workbook = XLSX.read(readFileSync(filePath), { cellDates: false, type: 'buffer' })
+    workbook = readExternalWorkbook(filePath, { cellDates: false, type: 'buffer' })
   } catch (error) {
     return { reason: `read failed: ${(error as Error).message}` }
   }

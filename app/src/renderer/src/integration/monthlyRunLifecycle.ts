@@ -7,13 +7,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { MonthlyPayrollRun, MonthlyPayrollWorksheetPeriodAdvance } from '@shared/types'
 
 export function canArchiveRun(row: MonthlyPayrollRun): boolean {
-  return Boolean(!row.archivedAt && row.sourceSocialPath && row.insuranceImportPath)
+  return Boolean(!row.archivedAt && !row.isOutdated && row.sourceSocialPath && row.insuranceImportPath)
 }
 
 /** 月结：检查 → 确认 → 归档。成功返回归档后的 run；取消/失败/不可月结返回 null。 */
 export async function archiveRunInteractive(row: MonthlyPayrollRun): Promise<MonthlyPayrollRun | null> {
   if (!canArchiveRun(row)) {
-    ElMessage.warning('社保文件未补齐，当前只是工资阶段结果，不能月结')
+    ElMessage.warning(row.isOutdated ? '本月报表已过期，请重新生成报表后再月结' : '社保文件未补齐，当前只是工资阶段结果，不能月结')
     return null
   }
   try {

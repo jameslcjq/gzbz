@@ -1,4 +1,4 @@
-import type { InvoiceFields, InvoiceItem, ParseSource } from './types';
+import type { InvoiceFields, InvoiceItem, ParseSource } from './types'
 
 const MONEY_RE = /(?:[￥¥]\s*)[-+]?(?:\d{1,3}(?:,\d{3})+|\d{1,8})(?:\.\d{1,2})?|[-+]?(?:\d{1,3}(?:,\d{3})+|\d{1,8})\.\d{1,2}/;
 const DATE_RE = /(?:^|[^\d])((?:19|20)\d{2})\s*(?:年|[-/\. ])?\s*(\d{1,2})\s*(?:月|[-/\. ])?\s*(\d{1,2})\s*日?(?!\d)/;
@@ -114,7 +114,7 @@ export function cleanupLineValue(input: string): string {
     .trim();
 }
 
-export function extractFieldsFromText(rawText: string, source: ParseSource): Partial<InvoiceFields> {
+export function extractFieldsFromText(rawText: string, _source: ParseSource): Partial<InvoiceFields> {
   const text = normalizeText(rawText);
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
   const fields: Partial<InvoiceFields> = {};
@@ -390,10 +390,6 @@ function firstMatchAfterKeywords(text: string, keywords: string[], regex: RegExp
     if (match) return cleanupLineValue(match[0]);
   }
   return undefined;
-}
-
-function findNear(text: string, keywords: string[], regex: RegExp, windowSize = 100): string | undefined {
-  return firstMatchAfterKeywords(text, keywords, regex, windowSize) || text.match(regex)?.[0];
 }
 
 function findNearDate(text: string, keywords: string[], windowSize = 180): string | undefined {

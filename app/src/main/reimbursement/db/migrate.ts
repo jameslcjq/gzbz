@@ -1,10 +1,9 @@
 import { getDb } from './client'
 import fs from 'fs'
 import path from 'path'
-import { fileURLToPath } from 'url'
 import { app } from 'electron'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
 const MIGRATION_TABLE = 'reimbursement_migrations'
 
 function quoteIdent(identifier: string): string {

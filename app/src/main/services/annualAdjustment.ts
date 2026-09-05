@@ -1,24 +1,14 @@
-import { app, dialog } from 'electron'
-import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { basename, dirname, extname, join } from 'node:path'
-import { tmpdir } from 'node:os'
-import * as XLSX from 'xlsx'
-import { all, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } from '../db/connection'
-import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
+import { dialog } from 'electron'
+import { copyFileSync, mkdirSync } from 'node:fs'
+import { basename, extname } from 'node:path'
+
+
 import { readUnitSettings } from './unitSettings'
-import { getWorksheetByName, tableNameOf } from './worksheetTable'
-import { getDataPath, getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
+
+import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 import { parseSalaryWorkbook } from './monthly-payroll/monthlyPayrollParsers'
 import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkbook'
-import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
-import {
-  applyIntegratedComputedFieldsForUpdate,
-  applyIntegratedComputedFieldsToRows
-} from './monthly-payroll/integratedPayrollRules'
-import { activeBackpayAdjustmentTotals } from './monthly-payroll/salaryBackpayAdjustments'
-import type { PayrollPerson, SalarySummary } from './monthly-payroll/monthlyPayrollTypes'
+import type { SalarySummary } from './monthly-payroll/monthlyPayrollTypes'
 import type {
   AnnualAdjustmentApplyInput,
   AnnualAdjustmentApplyResult,
@@ -26,129 +16,44 @@ import type {
   AnnualAdjustmentFilePick,
   AnnualAdjustmentPreview,
   AnnualAdjustmentPreviewInput,
-  AnnualAdjustmentPreviewSummary,
-  AnnualAdjustmentSourceRow,
-  AnnualIntegratedChangePreview,
   PersonalTaxImportGenerateInput,
   PersonalTaxImportGenerateResult,
   SocialBaseApplyInput,
   SocialBaseApplyResult,
-  SocialBaseBatchSelection,
-  SocialBaseChangeRow,
-  SocialBaseManualChange,
   SocialBasePreview,
   SocialBasePreviewInput,
   SocialInsuranceBaseExportInput,
-  SocialInsuranceBaseExportResult,
-  UnitSettings,
-  WorksheetRecordValue
+  SocialInsuranceBaseExportResult
 } from '../../shared/types'
 import {
-  ACTIVE_SEED_FIELD_SOURCES,
   AnnualHousingAccountRow,
-  AnnualInsuranceFile,
-  AnnualInsuranceKind,
-  AnnualInsuranceSourceRow,
-  AnnualNameIdCardMismatch,
   AnnualSalaryRow,
-  AnnualSourcePerson,
-  CHANGE_DETAIL_REMARK_OPTIONS,
-  CHANGE_DETAIL_SALARY_BATCHES,
-  CHANGE_DETAIL_SALARY_TYPES,
-  ChangeDetailContext,
-  HOUSING_FUND_FORMULA_FIELDS,
-  HousingDeclarationWriteResult,
-  INTEGRATED_FIELDS,
-  IntegratedChange,
-  IntegratedPlan,
-  IntegratedUpdate,
   PersonalTaxRow,
-  ReadSourcesResult,
-  SALARY_FIXED_COLUMNS,
-  SOCIAL_BASE_FORMULA_FIELDS,
-  SOCIAL_BASE_INSURANCE_HEADERS,
-  SocialBaseManualResolvable,
-  SocialBasePlan,
-  SocialBaseResolvedSource,
-  SocialInsuranceBaseRow,
-  TAX_HEADERS,
-  annualSalaryWriteColumns,
-  appendChangeDetailLookupSheets,
-  appendSingleColumnSheet,
   applyIntegratedPlan,
   archiveConsumedImportFile,
   buildAnnualIntegratedPlan,
   buildAnnualSalaryRowsFromActiveWorksheet,
   buildChangeDetailContext,
-  buildIntegratedActiveSeedRow,
   buildMissingIntegratedWarnings,
   buildPersonalTaxRows,
   buildPreviewSummary,
   buildSocialBaseChangeRows,
   buildSocialBaseIntegratedPlan,
-  buildWriteHousingDeclarationTemplateScript,
-  buildWritePersonalTaxTemplateScript,
-  buildWriteSalaryScript,
-  buildWriteSocialBaseTemplateScript,
-  calculateHousingFundAmount,
-  calculatePersonalInsuranceAmounts,
-  calculateSocialInsuranceBase,
-  calculateSocialInsuranceBaseRaw,
-  canFillTemplateViaExcel,
   changedIdsFromPlan,
-  clearSheetRange,
-  decideIntegratedUpdate,
-  existsForRead,
-  fillTemplateViaExcel,
-  findColumnNearby,
-  findHeaderColumn,
-  findHousingAccountHeader,
-  findSalaryTotalRowIndex,
-  findWorksheetHeader,
-  getSheetLastColumn,
-  getSheetLastRow,
-  getSheetRange,
-  inferInsuranceField,
-  inferInsuranceKindFromRate,
-  looksLikeIdCard,
-  normalizeHeaderText,
-  normalizeIdCard,
-  normalizeInsuranceRate,
   num,
-  peopleFromSalaryRows,
   prepareAnnualSources,
-  psString,
-  rangeSum,
-  readAnnualInsuranceRowsFromWorkbook,
-  readAnnualSalaryRowsByFixedColumns,
-  readAnnualSalaryRowsByHeader,
-  readAnnualSalaryRowsFromWorkbook,
   readAnnualSources,
   readHousingAccountRowsFromWorkbook,
-  readWorkbookFromFile,
   resolveBuiltinTemplatePath,
-  resolveDefaultActiveSalaryType,
   resolveSocialBaseManual,
   resolveSocialBaseSource,
   roundMoney,
-  roundUpWholeMoney,
   roundWholeMoney,
-  runPowerShellScript,
   safeFileStem,
-  salaryPersonNumber,
-  salaryRowFieldReader,
   seedIntegratedActiveFromSalarySummary,
-  setCellAsText,
-  setCellValue,
-  setSheetAndRowValue,
-  setSheetRef,
-  sheetToRows,
   socialBaseRowsFromSalaryRows,
   syncIntegratedUnitNameForPeople,
-  text,
   timestamp,
-  updateSalaryDerivedCells,
-  updateSalaryTotalRow,
   validateAnnualInput,
   validateUpdatedSalaryInsuranceTotals,
   writeAnnualValuesBackToSalaryWorkbook,
@@ -156,9 +61,7 @@ import {
   writeChangeDetailWorkbook,
   writeHousingDeclarationWorkbook,
   writePersonalTaxWorkbook,
-  writeRowValues,
-  writeSocialInsuranceBaseWorkbook,
-  writeWorkbook
+  writeSocialInsuranceBaseWorkbook
 } from './annualAdjustmentHelpers'
 
 

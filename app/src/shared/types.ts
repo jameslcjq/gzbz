@@ -65,14 +65,6 @@ export type WorkflowRunPayload = {
   annualReport?: AnnualReportWorkflowInput
   monthlyPayroll?: MonthlyPayrollWorkflowInput
   budgetUpdate?: import('./historyBudgetComparison').HistoryBudgetUpdateInput
-  /** 本地主本改造：把三张工资表的某个月快照写入历史工资信息表 */
-  localSnapshot?: { year: number; month: number }
-  /**
-   * 本地主本改造：月结验收比对。拿一体化当月工资导出与本地三张表逐人逐字段比对。
-   * 只出报告、绝不覆盖本地——本地是主本，比对结果由人裁决。
-   * filePath 省略时弹文件选择框。
-   */
-  localReconcile?: { year: number; month: number; filePath?: string; signoffNote?: string }
   /** 核算新房补所依据的月份（人员明细导出的费款所属期 + 退休工资的业务年月） */
   housingSubsidy?: { year: number; month: number }
 }

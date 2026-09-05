@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3'
 import { getDataPath } from '../config/paths'
 import { readWorksheetMetadata } from './metadata'

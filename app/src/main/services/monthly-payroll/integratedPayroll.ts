@@ -227,7 +227,7 @@ export async function applyTaxAndRecomputeIntegratedActive(
   let actualPayTotal = 0
   const now = new Date().toISOString()
 
-  await run(database, 'BEGIN TRANSACTION')
+  await run(database, 'SAVEPOINT recompute_active')
   try {
     // 业务口径(仅工资表数据源)：补扣工资 = 补发负数 + 当月个税(个税文件为权威)。
     // 因为“补扣工资”这一列同时被配置为个税列(taxField)，若按纯个税列处理，没有个税文件时会被
@@ -296,9 +296,10 @@ export async function applyTaxAndRecomputeIntegratedActive(
         actualPayTotal = roundMoney(actualPayTotal + actual)
       }
     }
-    await run(database, 'COMMIT')
+    await run(database, 'RELEASE SAVEPOINT recompute_active')
   } catch (error) {
-    await run(database, 'ROLLBACK')
+    await run(database, 'ROLLBACK TO SAVEPOINT recompute_active')
+    await run(database, 'RELEASE SAVEPOINT recompute_active')
     throw error
   }
 
@@ -363,7 +364,7 @@ export async function recomputeIntegratedOtherLikeWorksheet(
   const latest = Array.from(latestById.values())
   let actualPayTotal = 0
   const now = new Date().toISOString()
-  await run(database, 'BEGIN TRANSACTION')
+  await run(database, 'SAVEPOINT recompute_other')
   try {
     for (const row of latest) {
       const payable = roundMoney(payColumns.reduce((sum, column) => sum + num(row[column]), 0))
@@ -388,9 +389,10 @@ export async function recomputeIntegratedOtherLikeWorksheet(
         params
       )
     }
-    await run(database, 'COMMIT')
+    await run(database, 'RELEASE SAVEPOINT recompute_other')
   } catch (error) {
-    await run(database, 'ROLLBACK')
+    await run(database, 'ROLLBACK TO SAVEPOINT recompute_other')
+    await run(database, 'RELEASE SAVEPOINT recompute_other')
     throw error
   }
   return {

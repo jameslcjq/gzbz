@@ -1,7 +1,6 @@
 import { ipcMain, app, shell } from 'electron'
 import path from 'path'
 import { mkdir } from 'node:fs/promises'
-import { reportService } from '../services/reportService'
 import { assertUnderAnyRoot } from '../security/paths'
 import { getReimbursementExportDir } from '../paths'
 import { getDb } from '../db/client'
@@ -64,7 +63,7 @@ function timestampForFileName(): string {
 }
 
 export function setupExportIpc() {
-  ipcMain.handle('export:report', async (event, { reportType, data, startDate, endDate }) => {
+  ipcMain.handle('export:report', async (_event, { reportType, data, startDate, endDate }) => {
     try {
       const columns: ExcelColumn[] = [
         { header: '年月', key: 'year_month', width: 15 },
@@ -85,7 +84,7 @@ export function setupExportIpc() {
     }
   })
 
-  ipcMain.handle('export:dictionary', async (event, { tableName }) => {
+  ipcMain.handle('export:dictionary', async (_event, { tableName }) => {
     try {
       const config = DICTIONARY_EXPORTS[String(tableName || '')]
       if (!config) throw new Error(`不支持导出的基础资料：${tableName}`)
@@ -102,7 +101,7 @@ export function setupExportIpc() {
     }
   })
 
-  ipcMain.handle('export:openFile', async (event, filePath: string) => {
+  ipcMain.handle('export:openFile', async (_event, filePath: string) => {
     try {
       const safePath = assertUnderAnyRoot(filePath, [app.getPath('downloads'), getReimbursementExportDir()], '导出文件')
       await shell.openPath(safePath)

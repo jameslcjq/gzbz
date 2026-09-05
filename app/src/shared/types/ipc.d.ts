@@ -1,4 +1,4 @@
-import type { PortalFrameExecutionResult } from '../portalAutomationInstall';
+import type { PortalFrameExecutionResult } from '../portalAutomationInstall'
 
 export interface IpcResponse<T = any> {
   success: boolean;
@@ -228,10 +228,6 @@ declare global {
         get: (key: string) => Promise<IpcResponse<string>>;
         set: (key: string, value: string) => Promise<IpcResponse>;
         getBatch: (keys: string[]) => Promise<IpcResponse<Record<string, string>>>;
-        createGlobalBackup: () => Promise<IpcResponse<GlobalBackupResult>>;
-        createDatabaseBackup: () => Promise<IpcResponse<DatabaseBackupResult>>;
-        restoreGlobalBackup: () => Promise<IpcResponse<RestoreGlobalBackupIpcResult>>;
-        openBackupDir: () => Promise<IpcResponse>;
         getAutoVoucherGenerateRuleLibrary: () => Promise<IpcResponse<import('../autoVoucherGenerateRules').AutoVoucherGenerateRuleLibrary>>;
         setAutoVoucherGenerateRuleLibrary: (
           library: import('../autoVoucherGenerateRules').AutoVoucherGenerateRuleLibrary

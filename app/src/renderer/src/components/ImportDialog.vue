@@ -35,7 +35,7 @@ const committing = ref(false)
 const batches = ref<ImportBatchSummary[]>([])
 const batchesLoading = ref(false)
 
-const previewableHeaderColumns = computed(() => preview.value?.matchedHeaders.map((m) => m.columnName) ?? [])
+
 const hasUnknownHeaders = computed(() => Boolean(preview.value?.unknownHeaders.length))
 const hasMissingUniqueKeys = computed(() => Boolean(preview.value?.diff?.missingKeyRows))
 

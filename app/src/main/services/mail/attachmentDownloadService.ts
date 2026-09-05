@@ -1,11 +1,11 @@
-import { simpleParser, type ParsedMail, type Attachment } from 'mailparser'
+import { simpleParser, type ParsedMail } from 'mailparser'
 import { existsSync, mkdirSync, createWriteStream, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
 import { mailAttachmentAlreadyDownloaded, insertMailDownloadRecord } from './downloadRecordService'
 import { appendMailLog } from './downloadLogService'
-import { getDatabase, all, get } from '../../db/connection'
+
 
 const BLOCKED_EXTENSIONS = new Set([
   '.exe', '.bat', '.cmd', '.vbs', '.js', '.ps1', '.msi', '.scr', '.com'
@@ -322,15 +322,6 @@ function parseExtensionFilter(filter?: string): string[] {
 function sanitizeFilename(name: string): string {
   const cleaned = name.replace(/[\\/:*?"<>|]/g, '_').trim()
   return cleaned || 'unnamed_attachment'
-}
-
-function formatDateFolder(dateStr: string): string {
-  const d = dateStr ? new Date(dateStr) : new Date()
-  if (isNaN(d.getTime())) {
-    const now = new Date()
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-  }
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 
 function resolveConflict(dir: string, desiredName: string): string {

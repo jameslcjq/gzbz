@@ -1,15 +1,14 @@
 import fs from 'node:fs'
 import { createWriteStream } from 'node:fs'
-import { mkdir, rm, stat } from 'node:fs/promises'
+import { mkdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import AdmZip from 'adm-zip'
-import { closeDb, getDb } from '../db/client'
+import { closeDb } from '../db/client'
 import { getBusinessImportRootDir, getDataRootDir, getDatabasePath, getWatchDir } from '../paths'
 import { dataOutputRoot, salaryOutputRoot } from '../../config/paths'
 import { isInsideOrEqual } from '../security/paths'
-import { getSetting, setSetting } from './settingsService'
+import { getSetting } from './settingsService'
 import { getDatabase } from '../../db/connection'
 import { BUSINESS_BACKUP_ZIP_LIMITS, visitSafeZip } from '../../security/safeZip'
 
@@ -22,13 +21,6 @@ export interface GlobalBackupResult {
   warnings: string[]
 }
 
-export interface DatabaseBackupResult {
-  filePath: string
-  backupDir: string
-  fileName: string
-  sizeBytes: number
-  auto: boolean
-}
 
 export interface UnitIdentity {
   unitName: string
@@ -45,12 +37,6 @@ export interface RestoreGlobalBackupResult {
   currentUnit: UnitIdentity
   backupUnit: UnitIdentity
   backupCreatedAt?: string
-}
-
-function timestampForFileName(): string {
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
 }
 
 function getCurrentUnitIdentity(): UnitIdentity {
@@ -84,160 +70,6 @@ function unitLabel(unit: UnitIdentity): string {
   const code = unit.unitCode ? `代码 ${unit.unitCode}` : '无单位代码'
   const name = unit.unitName || '无单位名称'
   return `${name}（${code}）`
-}
-
-export function getGlobalBackupDir(): string {
-  const dir = path.join(getDataRootDir(), 'backups')
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-  return dir
-}
-
-export function getDatabaseBackupDir(): string {
-  const dir = path.join(getGlobalBackupDir(), 'database')
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-  return dir
-}
-
-function dateKey(): string {
-  const d = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
-
-function normalizeZipPath(value: string): string {
-  return value.split(path.sep).join('/')
-}
-
-async function backupDatabase(snapshotPath: string) {
-  const db = getDb()
-  if (typeof db.backup === 'function') {
-    await db.backup(snapshotPath)
-    return
-  }
-
-  db.pragma('wal_checkpoint(FULL)')
-  fs.copyFileSync(getDatabasePath(), snapshotPath)
-}
-
-export async function createDatabaseBackup(auto = false): Promise<DatabaseBackupResult> {
-  const backupDir = getDatabaseBackupDir()
-  const stamp = timestampForFileName()
-  const fileName = `工资报账统一数据库${auto ? '自动' : ''}备份_${stamp}.db`
-  const filePath = path.join(backupDir, fileName)
-
-  await mkdir(backupDir, { recursive: true })
-  await backupDatabase(filePath)
-
-  const backupStat = await stat(filePath)
-  return {
-    filePath,
-    backupDir,
-    fileName,
-    sizeBytes: backupStat.size,
-    auto,
-  }
-}
-
-async function pruneOldDatabaseBackups(maxKeep = 30) {
-  const backupDir = getDatabaseBackupDir()
-  let entries: fs.Dirent[]
-  try {
-    entries = fs.readdirSync(backupDir, { withFileTypes: true })
-  } catch {
-    return
-  }
-
-  const files = entries
-    .filter((entry) => entry.isFile() && /^工资报账统一数据库.*备份_.*\.db$/i.test(entry.name))
-    .map((entry) => {
-      const filePath = path.join(backupDir, entry.name)
-      let mtimeMs = 0
-      try {
-        mtimeMs = fs.statSync(filePath).mtimeMs
-      } catch {
-        // ignore unreadable entry
-      }
-      return { filePath, mtimeMs }
-    })
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)
-
-  for (const item of files.slice(maxKeep)) {
-    await rm(item.filePath, { force: true })
-  }
-}
-
-export async function runAutoDatabaseBackup(): Promise<DatabaseBackupResult | null> {
-  const enabled = String(getSetting('auto_db_backup_enabled') || '1').trim()
-  if (enabled === '0' || enabled.toLowerCase() === 'false') return null
-
-  const today = dateKey()
-  if (getSetting('auto_db_backup_last_date') === today) return null
-
-  const result = await createDatabaseBackup(true)
-  setSetting('auto_db_backup_enabled', '1')
-  setSetting('auto_db_backup_last_date', today)
-  await pruneOldDatabaseBackups()
-  return result
-}
-
-function shouldSkipDataRootEntry(absPath: string, backupDir: string) {
-  const name = path.basename(absPath).toLowerCase()
-  if ([UNIFIED_DATABASE_BACKUP_NAME, `${UNIFIED_DATABASE_BACKUP_NAME}-wal`, `${UNIFIED_DATABASE_BACKUP_NAME}-shm`].includes(name)) return true
-  if (isInsideOrEqual(absPath, backupDir)) return true
-  if (name === 'license') return true
-  return false
-}
-
-function addFile(zip: AdmZip, sourcePath: string, zipPath: string) {
-  const dir = normalizeZipPath(path.dirname(zipPath))
-  zip.addLocalFile(sourcePath, dir === '.' ? '' : dir, path.basename(zipPath))
-}
-
-function addPathRecursive(
-  zip: AdmZip,
-  sourcePath: string,
-  zipRoot: string,
-  options: { backupDir: string; skipDataRootRules?: boolean },
-  stats: { fileCount: number; warnings: string[] },
-) {
-  if (!fs.existsSync(sourcePath)) return
-  if (options.skipDataRootRules && shouldSkipDataRootEntry(sourcePath, options.backupDir)) return
-
-  let sourceStat: fs.Stats
-  try {
-    sourceStat = fs.statSync(sourcePath)
-  } catch (error: any) {
-    stats.warnings.push(`无法读取：${sourcePath}（${error?.message || '未知错误'}）`)
-    return
-  }
-
-  if (sourceStat.isDirectory()) {
-    let entries: string[]
-    try {
-      entries = fs.readdirSync(sourcePath)
-    } catch (error: any) {
-      stats.warnings.push(`无法读取目录：${sourcePath}（${error?.message || '未知错误'}）`)
-      return
-    }
-    for (const entry of entries) {
-      addPathRecursive(
-        zip,
-        path.join(sourcePath, entry),
-        path.join(zipRoot, entry),
-        options,
-        stats,
-      )
-    }
-    return
-  }
-
-  if (!sourceStat.isFile()) return
-  try {
-    addFile(zip, sourcePath, zipRoot)
-    stats.fileCount += 1
-  } catch (error: any) {
-    stats.warnings.push(`无法加入文件：${sourcePath}（${error?.message || '未知错误'}）`)
-  }
 }
 
 function readUnitFromDatabaseFile(dbPath: string): UnitIdentity {
@@ -349,99 +181,13 @@ function replaceDatabaseFromSnapshot(snapshotPath: string) {
   fs.copyFileSync(snapshotPath, targetDb)
 }
 
-export async function createGlobalBackup(): Promise<GlobalBackupResult> {
-  const dataRoot = getDataRootDir()
-  const importRoot = getBusinessImportRootDir()
-  const watchDir = getWatchDir()
-  const backupDir = getGlobalBackupDir()
-  const stamp = timestampForFileName()
-  const fileName = `工资报账全部备份_${stamp}.zip`
-  const filePath = path.join(backupDir, fileName)
-  const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'fpgl-backup-'))
-  const dbSnapshotPath = path.join(tempDir, UNIFIED_DATABASE_BACKUP_NAME)
-  const zip = new AdmZip()
-  const resultStats = { fileCount: 0, warnings: [] as string[] }
-
-  try {
-    await backupDatabase(dbSnapshotPath)
-    addFile(zip, dbSnapshotPath, `data/${UNIFIED_DATABASE_BACKUP_NAME}`)
-    resultStats.fileCount += 1
-
-    addPathRecursive(zip, dataRoot, 'data', { backupDir, skipDataRootRules: true }, resultStats)
-
-    if (!isInsideOrEqual(importRoot, dataRoot)) {
-      addPathRecursive(
-        zip,
-        importRoot,
-        path.join('import', path.basename(importRoot)),
-        { backupDir, skipDataRootRules: false },
-        resultStats,
-      )
-    }
-
-    if (!isInsideOrEqual(watchDir, dataRoot) && !isInsideOrEqual(watchDir, importRoot)) {
-      addPathRecursive(
-        zip,
-        watchDir,
-        path.join('watch', path.basename(watchDir)),
-        { backupDir, skipDataRootRules: false },
-        resultStats,
-      )
-    }
-
-    // 工资数据（月结归档）与数据输出为顶层目录，不在 dataRoot 内，需单独纳入备份。
-    if (fs.existsSync(salaryOutputRoot)) {
-      addPathRecursive(
-        zip,
-        salaryOutputRoot,
-        path.join('salary-output', path.basename(salaryOutputRoot)),
-        { backupDir, skipDataRootRules: false },
-        resultStats,
-      )
-    }
-    if (fs.existsSync(dataOutputRoot)) {
-      addPathRecursive(
-        zip,
-        dataOutputRoot,
-        path.join('data-output', path.basename(dataOutputRoot)),
-        { backupDir, skipDataRootRules: false },
-        resultStats,
-      )
-    }
-
-    zip.addFile(
-      'manifest.json',
-      Buffer.from(JSON.stringify({
-        app: '工资报账系统',
-        database: 'unified',
-        createdAt: new Date().toISOString(),
-        unit: getCurrentUnitIdentity(),
-        dataRoot,
-        importRoot,
-        watchDir,
-        databasePath: getDatabasePath(),
-        fileCount: resultStats.fileCount,
-        warnings: resultStats.warnings,
-      }, null, 2), 'utf8'),
-    )
-
-    await mkdir(backupDir, { recursive: true })
-    await new Promise<void>((resolve, reject) => {
-      zip.writeZip(filePath, (error) => error ? reject(error) : resolve())
-    })
-
-    const backupStat = await stat(filePath)
-    return {
-      filePath,
-      backupDir,
-      fileName,
-      fileCount: resultStats.fileCount,
-      sizeBytes: backupStat.size,
-      warnings: resultStats.warnings,
-    }
-  } finally {
-    await rm(tempDir, { recursive: true, force: true })
-  }
+/** 旧格式仅保留恢复；恢复前的安全快照统一使用当前备份格式。 */
+async function createGlobalBackup(): Promise<GlobalBackupResult> {
+  const { createFullBackupAtPath, getBackupFolder } = await import('../../services/backup')
+  const backupDir = getBackupFolder()
+  const result = await createFullBackupAtPath(path.join(backupDir, '恢复旧备份前-' + Date.now() + '.ljgzbackup'))
+  return { filePath: result.filePath, fileName: result.fileName, backupDir,
+    fileCount: result.includedFiles, sizeBytes: result.sizeBytes, warnings: [] }
 }
 
 export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlobalBackupResult> {

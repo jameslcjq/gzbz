@@ -1,4 +1,5 @@
-import { app } from 'electron'
+import { app, safeStorage } from 'electron'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { permissionsForRoles, splitRoleText, type PermissionId } from '../../../shared/permissions'
@@ -64,16 +65,25 @@ let currentSession: AuthSession = anonymousSession
 let cachedUsers: LocalAuthUser[] | undefined
 let sessionRestored = false
 
-// “记住登录”：只持久化用户名（绝不存密码），重启后据此重建会话，实现免再次输入。
+// 登录凭据由 Windows 保护，并绑定当前密码与角色；旧的纯用户名记录不再接受。
 function rememberFilePath(): string {
   return join(app.getPath('userData'), 'auth-remember.json')
 }
 
-function persistRememberedUsername(username: string): void {
+function credentialFingerprint(user: LocalAuthUser): string {
+  return createHash('sha256').update(JSON.stringify([user.username, user.password, user.roles])).digest('hex')
+}
+
+function persistRememberedUsername(user: LocalAuthUser): void {
   try {
+    clearRememberedUsername()
+    if (!safeStorage.isEncryptionAvailable()) return
     const file = rememberFilePath()
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify({ username }), 'utf-8')
+    const credential = safeStorage.encryptString(JSON.stringify({
+      version: 2, username: user.username, fingerprint: credentialFingerprint(user)
+    })).toString('base64')
+    writeFileSync(file, JSON.stringify({ credential }), 'utf-8')
   } catch {
     // 记不住登录态不致命，忽略
   }
@@ -93,11 +103,16 @@ function restoreRememberedSession(): void {
   try {
     const file = rememberFilePath()
     if (!existsSync(file)) return
-    const raw = JSON.parse(readFileSync(file, 'utf-8')) as { username?: string }
-    const username = normalizeUsername(String(raw?.username || ''))
+    const saved = JSON.parse(readFileSync(file, 'utf-8')) as { credential?: string }
+    if (!saved.credential || !safeStorage.isEncryptionAvailable()) return
+    const raw = JSON.parse(safeStorage.decryptString(Buffer.from(saved.credential, 'base64')))
+    if (raw.version !== 2) return
+    const username = normalizeUsername(String(raw.username || ''))
     if (!username) return
     const user = getAuthUsers().find((item) => normalizeUsername(item.username) === username)
-    if (user) currentSession = buildSession(user)
+    if (user && raw.fingerprint === credentialFingerprint(user)) {
+      currentSession = buildSession(user)
+    }
   } catch {
     // 记录损坏就当未记住
   }
@@ -147,7 +162,8 @@ function loadConfiguredUsers(): LocalAuthUser[] {
 function getAuthUsers(): LocalAuthUser[] {
   if (!cachedUsers) {
     const configured = loadConfiguredUsers()
-    cachedUsers = configured.length > 0 ? configured : [...DEFAULT_USERS]
+    const users = configured.length > 0 ? configured : DEFAULT_USERS.map(user => ({ ...user }))
+    cachedUsers = users
   }
   return cachedUsers
 }
@@ -163,7 +179,7 @@ function buildSession(user: AuthUser): AuthSession {
 }
 
 export function getCurrentAuthSession(): AuthSession {
-  // 首次读取时尝试从磁盘恢复“记住的登录”，实现重启后免登录（只存用户名，不存密码）。
+  // 首次读取时尝试从磁盘恢复“记住的登录”，实现重启后免登录（使用系统加密凭据）。
   if (!sessionRestored && !currentSession.authenticated) restoreRememberedSession()
   return currentSession
 }
@@ -180,8 +196,8 @@ export function login(input: AuthLoginInput): AuthSession {
 
   currentSession = buildSession(user)
   sessionRestored = true
-  // 记住登录（默认开）：持久化用户名，重启后由 restoreRememberedSession 重建会话。
-  if (input?.remember !== false) persistRememberedUsername(user.username)
+  // 记住登录（默认开）：持久化系统加密凭据，重启后由 restoreRememberedSession 重建会话。
+  if (input?.remember !== false) persistRememberedUsername(user)
   else clearRememberedUsername()
   return currentSession
 }

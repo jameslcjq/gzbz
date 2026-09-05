@@ -49,6 +49,16 @@ const LICENSE_FREE_CHANNELS = new Set([
 ])
 
 const CHANNEL_POLICIES: Record<string, Partial<IpcChannelPolicy>> = {
+  'app:run-workflow': { module: 'payroll', action: 'workflow.run', permission: 'payroll.edit', audit: true },
+  'monthly-payroll:delete-run': { module: 'payroll', permission: 'payroll.manage', audit: true },
+  'monthly-payroll:archive-run': { module: 'payroll', permission: 'payroll.manage', audit: true },
+  'monthly-payroll:cancel-month-close': { module: 'payroll', permission: 'payroll.manage', audit: true },
+  'monthly-payroll:update-push-status': { module: 'payroll', permission: 'payroll.submit', audit: true },
+  'monthly-payroll:update-review-status': { module: 'payroll', permission: 'payroll.submit', audit: true },
+  'monthly-payroll:export-import-files': { module: 'payroll', permission: 'payroll.export', audit: true },
+  'monthly-payroll:export-salary-pdf': { module: 'payroll', permission: 'payroll.export', audit: true },
+  'monthly-payroll:print-salary-html': { module: 'payroll', permission: 'payroll.export', audit: true },
+  'monthly-payroll:generate-report-view': { module: 'payroll', permission: 'payroll.edit', audit: true },
   'auth:get-session': { module: 'core', action: 'auth.get-session', licenseFree: true },
   'auth:login': { module: 'core', action: 'auth.login', audit: true, sensitiveLevel: 'restricted', licenseFree: true },
   'auth:logout': { module: 'core', action: 'auth.logout', audit: true, licenseFree: true },
@@ -113,7 +123,10 @@ function reimbursementPolicy(innerChannel: string): Partial<IpcChannelPolicy> {
   if (innerChannel.startsWith('crud:')) {
     return { module: 'reimbursement', action: innerChannel, permission: 'reimbursement.edit', audit: true, sensitiveLevel: 'sensitive' }
   }
-  if (innerChannel.startsWith('settings:restore') || innerChannel.startsWith('settings:create')) {
+  if (innerChannel.startsWith('settings:restore')) {
+    return { module: 'core', action: innerChannel, permission: 'system.admin', audit: true, sensitiveLevel: 'restricted' }
+  }
+  if (innerChannel.startsWith('settings:create')) {
     return { module: 'core', action: innerChannel, permission: 'core.backup', audit: true, sensitiveLevel: 'restricted' }
   }
   if (innerChannel === 'settings:get' || innerChannel === 'settings:getBatch' || innerChannel === 'settings:openBackupDir') {
@@ -162,7 +175,12 @@ function inferPolicy(channel: string): IpcChannelPolicy {
     }
   }
   if (channel.startsWith('monthly-payroll:')) {
-    return { module: 'payroll', action: channel, permission: 'payroll.view', audit: /delete|archive|cancel|update|generate|confirm|export/i.test(channel), sensitiveLevel: 'sensitive' }
+    const readOnly = new Set([
+      'monthly-payroll:list-runs', 'monthly-payroll:assert-pushable',
+      'monthly-payroll:get-run-report', 'monthly-payroll:inspect-source-periods',
+      'monthly-payroll:get-salary-html', 'monthly-payroll:salary-print-page-summary'
+    ]).has(channel)
+    return { module: 'payroll', action: channel, permission: readOnly ? 'payroll.view' : 'payroll.edit', audit: !readOnly, sensitiveLevel: 'sensitive' }
   }
   if (/^integration:|^portal-recorder:|^salary-|^push-log:/.test(channel)) {
     const record = /recorder|recording|capture/.test(channel)

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join, normalize } from 'node:path'
-import { all, get, run, type DatabaseConnection } from '../../db/connection'
+import { get, run, type DatabaseConnection } from '../../db/connection'
 import { appDisplayName, getDataPath } from '../../config/paths'
 import {
   SYNC_PROTOCOL_VERSION,

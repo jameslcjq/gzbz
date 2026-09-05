@@ -1,3 +1,4 @@
+import { readExternalWorkbook } from '../../services/readExternalWorkbook'
 import * as XLSX from 'xlsx'
 import { excelCellToValue } from '../../services/excelIo'
 
@@ -166,7 +167,7 @@ export function isInvoiceWorkbook(workbook: XLSX.WorkBook): boolean {
 
 export function isInvoiceWorkbookFile(filePath: string): boolean {
   try {
-    const workbook = XLSX.readFile(filePath, { cellDates: true })
+    const workbook = readExternalWorkbook(filePath, { cellDates: true })
     return isInvoiceWorkbook(workbook)
   } catch {
     return false
@@ -183,7 +184,7 @@ export function shouldRouteToInvoiceWorkbook(workbook: XLSX.WorkBook): boolean {
 
 export function shouldRouteToInvoiceWorkbookFile(filePath: string): boolean {
   try {
-    const workbook = XLSX.readFile(filePath, { cellDates: true })
+    const workbook = readExternalWorkbook(filePath, { cellDates: true })
     return shouldRouteToInvoiceWorkbook(workbook)
   } catch {
     return false
@@ -354,7 +355,7 @@ function insertInvoiceRow(db: DbLike, row: Record<string, any>): number {
 }
 
 export async function importInvoiceWorkbook(filePath: string): Promise<InvoiceWorkbookImportResult> {
-  const workbook = XLSX.readFile(filePath, { cellDates: true })
+  const workbook = readExternalWorkbook(filePath, { cellDates: true })
   const extracted = extractInvoiceWorkbookRows(workbook)
   if (!extracted.matched || extracted.rows.length === 0) {
     return { ...extracted, importedCount: 0, insertedIds: [] }

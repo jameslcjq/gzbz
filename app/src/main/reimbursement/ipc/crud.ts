@@ -39,7 +39,7 @@ function getRepo(repoName: string, operation: CrudOperation) {
 }
 
 export function setupCrudIpc() {
-  ipcMain.handle('crud:findAll', async (event, repoName: string) => {
+  ipcMain.handle('crud:findAll', async (_event, repoName: string) => {
     const normalizedRepoName = normalizeRepoName(repoName)
     try {
       const repo = getRepo(normalizedRepoName, 'findAll')
@@ -51,7 +51,7 @@ export function setupCrudIpc() {
     }
   })
 
-  ipcMain.handle('crud:insert', async (event, repoName: string, data: any) => {
+  ipcMain.handle('crud:insert', async (_event, repoName: string, data: any) => {
     const normalizedRepoName = normalizeRepoName(repoName)
     try {
       let id;
@@ -71,7 +71,7 @@ export function setupCrudIpc() {
     }
   })
 
-  ipcMain.handle('crud:update', async (event, repoName: string, id: number, data: any) => {
+  ipcMain.handle('crud:update', async (_event, repoName: string, id: number, data: any) => {
     const normalizedRepoName = normalizeRepoName(repoName)
     try {
       assertCrudAllowed(normalizedRepoName, 'update')
@@ -90,7 +90,7 @@ export function setupCrudIpc() {
     }
   })
 
-  ipcMain.handle('crud:delete', async (event, repoName: string, id: number) => {
+  ipcMain.handle('crud:delete', async (_event, repoName: string, id: number) => {
     const normalizedRepoName = normalizeRepoName(repoName)
     try {
       const repo = getRepo(normalizedRepoName, 'delete')
@@ -104,7 +104,7 @@ export function setupCrudIpc() {
     }
   })
 
-  ipcMain.handle('crud:search', async (event, repoName: string, conditions: Record<string, any>) => {
+  ipcMain.handle('crud:search', async (_event, repoName: string, conditions: Record<string, any>) => {
     const normalizedRepoName = normalizeRepoName(repoName)
     try {
       const repo = getRepo(normalizedRepoName, 'search')

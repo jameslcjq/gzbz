@@ -233,10 +233,6 @@ function onRowClick(row: WorksheetRecord) {
   }
 }
 
-function rowClassName({ row }: { row: WorksheetRecord }) {
-  return row === selectedRecord.value ? 'is-selected-row' : ''
-}
-
 function virtualRowClassName({ rowData }: { rowData: WorksheetRecord }) {
   return rowData === selectedRecord.value ? 'is-selected-row' : ''
 }
@@ -300,10 +296,6 @@ const heroUnit = computed(() => {
   return recordVal(selectedRecord.value, heroUnitField.value.fieldId)
 })
 const heroInitial = computed(() => heroName.value.slice(-2) || '—')
-
-function onSelectionChange(rows: WorksheetRecord[]) {
-  selectedRows.value = rows
-}
 
 function deleteSelected() {
   const ids = selectedRows.value

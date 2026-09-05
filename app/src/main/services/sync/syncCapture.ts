@@ -158,7 +158,7 @@ async function recreateCaptureTriggersForTable(
       ).join(' OR ')})`
     : '0 = 1'
   const changedAt = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
-  const selfNode = `(SELECT node_id FROM sync_nodes WHERE role = 'self' LIMIT 1)`
+
   const currentUid = `(SELECT sync_uid FROM ${table} WHERE rowid = NEW.rowid)`
 
   await exec(

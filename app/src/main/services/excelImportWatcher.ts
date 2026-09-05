@@ -1,5 +1,6 @@
+import { readExternalWorkbook } from './readExternalWorkbook'
 import { shell } from 'electron'
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync } from 'node:fs'
+import { mkdirSync, readdirSync, renameSync, statSync } from 'node:fs'
 import { basename, extname, join, normalize } from 'node:path'
 import type { FSWatcher } from 'chokidar'
 import * as XLSX from 'xlsx'
@@ -178,6 +179,7 @@ async function readRecentImportLogs(): Promise<ExcelImportLog[]> {
 async function importExcelFile(filePath: string): Promise<void> {
   const extension = extname(filePath).toLowerCase()
   if (!importableExtensions.has(extension) || basename(filePath).startsWith('~$')) return
+  try {
   if (await isReimbursementInvoiceWorkbookFile(filePath)) {
     // 发票登记工作簿由报账模块只读取“发票登记”表；工资导入监控器不要抢先判失败。
     return
@@ -187,7 +189,6 @@ async function importExcelFile(filePath: string): Promise<void> {
     return
   }
 
-  try {
     const result = inferWorksheet(filePath)
     if (!result.worksheet) {
       throw new Error(result.reason || '未匹配到工作表')
@@ -666,7 +667,7 @@ function isDirectImportMonthlyPayrollWorkbook(filePath: string): boolean {
 
 function readWorkbookSample(filePath: string): XLSX.WorkBook | undefined {
   try {
-    return XLSX.read(readFileSync(filePath), {
+    return readExternalWorkbook(filePath, {
       cellDates: false,
       type: 'buffer',
       sheetRows: 80

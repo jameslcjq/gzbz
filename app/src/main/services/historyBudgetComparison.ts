@@ -397,8 +397,6 @@ export async function runBudgetUpdate(
   const nameMatched = preview.rows
     .filter((row) => row.matchMode === 'name')
     .map((row) => ({ budgetWorksheet: row.budgetWorksheet, name: row.name, idCard: row.idCard }))
-  const historyOnlyRows = preview.rows.filter((row) => row.status === 'history-only')
-  const budgetOnlyRows = preview.rows.filter((row) => row.status === 'budget-only' && row.budgetRecordId)
 
   const base: HistoryBudgetUpdateResult = {
     period,

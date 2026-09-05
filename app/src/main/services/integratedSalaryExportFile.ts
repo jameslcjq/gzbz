@@ -23,8 +23,6 @@ import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkboo
 import type { PayrollPerson, SalarySummary } from './monthly-payroll/monthlyPayrollTypes'
 import type { SalaryPeriod } from '../../shared/salaryPeriod'
 import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
-import { failRule, okRule } from './ruleResult'
-import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 import { mkdirSync } from 'node:fs'
 
 type Row = Record<string, unknown>
@@ -135,27 +133,4 @@ export async function exportIntegratedSalaryFile(period: SalaryPeriod): Promise<
   }
 
   return { period, filePath, rowCount, invalidRows, warnings }
-}
-
-/** 工作流入口：工资报账模块「生成一体化回传文件」。 */
-export async function runIntegratedExportWorkflow(payload?: WorkflowRunPayload): Promise<RuleResult> {
-  try {
-    const input = payload?.localSnapshot
-    if (!input?.year || !input?.month) {
-      throw new Error('请先选择要回传的月份')
-    }
-    const result = await exportIntegratedSalaryFile({ year: input.year, month: input.month })
-    return okRule(
-      '生成一体化回传文件',
-      result.rowCount,
-      [
-        `已生成：${result.filePath}`,
-        `在职人员 ${result.rowCount} 人（格式与一体化工资导入模板一致）`,
-        '导入一体化后请用「月结验收比对」核对，一致方可封存'
-      ],
-      result.warnings
-    )
-  } catch (error) {
-    return failRule('生成一体化回传文件', error)
-  }
 }

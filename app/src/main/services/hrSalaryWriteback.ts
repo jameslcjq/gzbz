@@ -11,7 +11,6 @@ import { all, getDatabase, run } from '../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
-import { readUnitSettings } from './unitSettings'
 import type { SalaryPeriod } from '../../shared/salaryPeriod'
 import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
 import {
@@ -19,8 +18,6 @@ import {
   planHrWrite,
   type HrDerivationLookups
 } from '../../shared/hrSalaryDerivation'
-import { failRule, okRule } from './ruleResult'
-import type { RuleResult, WorkflowRunPayload } from '../../shared/types'
 
 type Row = Record<string, unknown>
 
@@ -87,7 +84,7 @@ export type HrWritebackResult = {
  * 仅在该期间已进入本地主本模式时允许 —— 保证只有「最新」工资参与。
  */
 export async function writeBackHrFromSalary(period: SalaryPeriod): Promise<HrWritebackResult> {
-  const unit = await readUnitSettings()
+
   const current = await resolveCurrentSalaryPeriod()
   if (current.year !== period.year || current.month !== period.month) {
     throw new Error(
@@ -221,28 +218,4 @@ export async function writeBackHrFromSalary(period: SalaryPeriod): Promise<HrWri
   }
 
   return { period, matchedPeople, updatedRows, updatedFields, skippedNoHrRecord, warnings }
-}
-
-/** 工作流入口：人事管理模块「按当月工资更新人事信息」。 */
-export async function runHrSalaryWritebackWorkflow(
-  payload?: WorkflowRunPayload
-): Promise<RuleResult> {
-  try {
-    const input = payload?.localSnapshot
-    if (!input?.year || !input?.month) {
-      throw new Error('请先选择当月月份')
-    }
-    const result = await writeBackHrFromSalary({ year: input.year, month: input.month })
-    return okRule(
-      '按当月工资更新人事信息',
-      result.updatedRows,
-      [
-        `匹配 ${result.matchedPeople} 人，更新 ${result.updatedRows} 人 ${result.updatedFields} 个字段`,
-        '回写字段：薪级 / 职称 / 职级 / 岗位职务 / 乡镇工作年限（空值不覆盖）'
-      ],
-      result.warnings
-    )
-  } catch (error) {
-    return failRule('按当月工资更新人事信息', error)
-  }
 }

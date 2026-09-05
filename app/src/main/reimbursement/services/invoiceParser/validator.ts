@@ -1,5 +1,18 @@
-import type { FieldMismatch, InvoiceFields, MergedResult, ParseResult, ParseSource, ConfidenceTier } from './types';
-import { normalizeAmount, normalizeCompanyName, normalizeDate, normalizeInvoiceNo, normalizeTaxNo } from './patterns';
+import type {
+  FieldMismatch,
+  InvoiceFields,
+  MergedResult,
+  ParseResult,
+  ParseSource,
+  ConfidenceTier
+} from './types'
+import {
+  normalizeAmount,
+  normalizeCompanyName,
+  normalizeDate,
+  normalizeInvoiceNo,
+  normalizeTaxNo
+} from './patterns'
 
 const REQUIRED_FIELDS: Array<keyof InvoiceFields> = ['invoiceNo', 'issueDate', 'sellerName', 'totalAmount'];
 
@@ -10,7 +23,7 @@ const REQUIRED_FIELDS: Array<keyof InvoiceFields> = ['invoiceNo', 'issueDate', '
 
 const TIER1_SOURCES: ParseSource[] = ['ofd', 'pdf', 'qr'];
 const TIER2_SOURCES: ParseSource[] = ['ocr', 'api'];
-const TIER3_SOURCES: ParseSource[] = ['manual'];
+
 
 // 各字段的首选数据源
 const FIELD_PREFERRED_SOURCES: Record<string, ParseSource[]> = {

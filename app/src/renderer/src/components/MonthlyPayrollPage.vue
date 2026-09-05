@@ -16,10 +16,7 @@ import {
   enqueueIntegratedPush,
   historyPushLabel,
   planPushAll,
-  pushStatusForTarget,
   pushTargetText,
-  pushTargetsForRow,
-  reconciliationGuardMessage,
   warnSalaryStageOnlyIfNoInsurance
 } from '../integration/integratedPushController'
 import {
@@ -34,7 +31,6 @@ import {
 import {
   buildMergeMap,
   colWidthPercents,
-  formatCurrency,
   isCustomStyledSheet,
   isRetiredHousingSheetName,
   isSalaryVoucher,
@@ -50,7 +46,6 @@ import type {
   ImportWatcherStatus,
   MonthlyPayrollDataSourceMode,
   MonthlyPayrollSettings,
-  MonthlyPayrollPushGuardResult,
   MonthlyPayrollReconciliationResult,
   MonthlyPayrollReportResult,
   MonthlyPayrollReportSheet,
@@ -63,7 +58,6 @@ import type {
   MonthlyPayrollSourcePeriodInspection,
   MonthlyPayrollSourceKind,
   MonthlyPayrollSourceVersion,
-  MonthlyPayrollPushTarget,
   MonthlyPayrollWriteBackPreview,
   PrintRequest,
   PrinterSummary,
@@ -1200,7 +1194,7 @@ async function archiveHistoryRun(row: MonthlyPayrollRun | null): Promise<void> {
 async function cancelHistoryMonthClose(row: MonthlyPayrollRun): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `反月结 ${row.year}年${row.month}月 后，该月所有历史记录都会解除月结锁定，工资、社保、个税源文件会放回监控文件夹；月结时前滚且未被后续导入修改的工资数据期间会一并恢复，可以重新预处理和生成报表。`,
+      `反月结 ${row.year}年${row.month}月 后，该月所有历史记录都会解除月结锁定，工资、社保、个税源文件会放回监控文件夹，三张工资表恢复到该月。如果月结后已编辑、导入新增或删除人员，系统会拒绝反月结，保留现有数据和历史。`,
       '反月结',
       {
         type: 'warning',

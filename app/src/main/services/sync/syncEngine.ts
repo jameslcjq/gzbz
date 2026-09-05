@@ -62,7 +62,6 @@ import {
   getUnifiedSyncMediaFolder,
   getUnifiedSyncStatus,
   readPairingKey,
-  readSyncLocalState,
   storePairingKey,
   upsertPeerSyncNode,
   writeSyncLocalState

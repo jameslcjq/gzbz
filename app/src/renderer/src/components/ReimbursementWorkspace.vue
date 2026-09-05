@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   CreditCard,
@@ -39,7 +39,9 @@ const navItems: ReimbursementNavItem[] = [
   { key: 'subject', label: '记账科目', path: '/reimbursement/subject', icon: Tickets }
 ]
 
-const activeKey = ref<ReimbursementViewKey>('invoice')
+const activeKey = computed<ReimbursementViewKey>(() =>
+  navItems.find((item) => route.path === item.path || route.path.startsWith(`${item.path}/`))?.key ?? 'invoice'
+)
 const visited = reactive<Record<ReimbursementViewKey, boolean>>({
   invoice: true,
   archived: false,
@@ -49,19 +51,14 @@ const visited = reactive<Record<ReimbursementViewKey, boolean>>({
 })
 
 watch(
-  () => route.path,
-  (path) => {
-    const matched = navItems.find((item) => path === item.path || path.startsWith(`${item.path}/`))
-    if (!matched) return
-    activeKey.value = matched.key
-    visited[matched.key] = true
+  activeKey,
+  (key) => {
+    visited[key] = true
   },
   { immediate: true }
 )
 
 function navigate(item: ReimbursementNavItem): void {
-  activeKey.value = item.key
-  visited[item.key] = true
   if (route.path !== item.path) void router.push(item.path)
 }
 </script>

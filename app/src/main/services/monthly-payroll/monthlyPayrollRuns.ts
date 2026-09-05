@@ -430,14 +430,15 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
       ORDER BY created_at DESC LIMIT 1`,
     [requestedRun.year, requestedRun.month]
   )
-  const finalRun = finalRows[0] ? mapRunRow(finalRows[0]) : requestedRun
+  if (!finalRows[0]) throw new Error('本月报表已过期，请重新生成报表后再月结。')
+  const finalRun = mapRunRow(finalRows[0])
   if (!finalRun.sourceSocialPath || !finalRun.insuranceImportPath) {
     // 社保每月必办；只有工资阶段结果时不允许月结，避免把半成品锁成最终档案。
     throw new Error(`${finalRun.year}年${finalRun.month}月社保文件未补齐，当前只是工资阶段结果，不能月结。`)
   }
   const closingPeriod = { year: finalRun.year, month: finalRun.month }
   // 普通工资月结不要求“验收比对”或额外按钮。只核对三张工资表没有混月；
-  // 切换月及以后，会在推进月份之前自动把本月三张表结转到历史工资信息表。
+  // 在推进月份之前自动把本月三张表结转到历史工资信息表。
   const worksheetPeriodState = await inspectMonthCloseWorksheetPeriods(database, closingPeriod)
   const worksheetPeriodDecision = assertMonthCloseWorksheetState(worksheetPeriodState, closingPeriod)
   const { saveAutomaticMonthCloseHistory } = await import('../localSalarySnapshot')
@@ -561,8 +562,15 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
       }))
     }
   } else {
-    await clearMonthCloseAdjustmentFields(database, operationBatchId)
-    periodAdvance = await advanceMonthCloseWorksheetPeriods(database, operationBatchId, closingPeriod)
+    await run(database, 'BEGIN TRANSACTION')
+    try {
+      await clearMonthCloseAdjustmentFields(database, operationBatchId)
+      periodAdvance = await advanceMonthCloseWorksheetPeriods(database, operationBatchId, closingPeriod)
+      await run(database, 'COMMIT')
+    } catch (error) {
+      await run(database, 'ROLLBACK').catch(() => undefined)
+      throw error
+    }
   }
 
   const manifestPath = uniqueArchivePath(archiveDir, `清单_${archiveDate}.json`)
@@ -664,6 +672,7 @@ export async function cancelMonthlyPayrollMonthClose(id: number): Promise<Monthl
      WHERE year = ? AND month = ? AND archived_at IS NOT NULL`,
     [targetRun.year, targetRun.month]
   )
+  await assertMonthCloseCanBeReversed(database, targetRun.year, targetRun.month)
   const monthRunList = monthRows.map(mapRunRow)
   const operationBatchId = await createOperationBatch(database, {
     kind: 'monthly-payroll.cancel-month-close',
@@ -683,28 +692,43 @@ export async function cancelMonthlyPayrollMonthClose(id: number): Promise<Monthl
     targetRun.year,
     targetRun.month
   )
-  await restoreMonthlyPayrollSourceFiles(monthRunList, completedArchiveMoves)
-  await cleanupMonthlyPayrollGeneratedFiles(database, operationBatchId, monthRunList)
-  await cleanupPartiallyArchivedGeneratedFiles(database, operationBatchId, completedArchiveMoves)
   // 先恢复月结时前滚过且未被后续导入修改的期间；随后恢复补发/补扣并重算，避免
   // 重算刷新 md_updated_at 后把所有期间恢复都误判成冲突。
-  await restoreMonthCloseWorksheetPeriods(database, operationBatchId, targetRun.year, targetRun.month)
-  await restoreMonthCloseAdjustmentFields(database, operationBatchId, targetRun.year, targetRun.month)
-  if (archiveBatchManagesAutomaticHistory(archiveBatch)) {
-    const { removeAutomaticMonthCloseHistory } = await import('../localSalarySnapshot')
-    await removeAutomaticMonthCloseHistory({ year: targetRun.year, month: targetRun.month })
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await assertMonthCloseCanBeReversed(database, targetRun.year, targetRun.month)
+    await restoreMonthCloseWorksheetPeriods(database, operationBatchId, targetRun.year, targetRun.month)
+    await restoreMonthCloseAdjustmentFields(database, operationBatchId, targetRun.year, targetRun.month)
+    // 提交前只复制源文件，任何失败都保留完整归档，供重试或继续查看。
+    await restoreMonthlyPayrollSourceFiles(monthRunList, completedArchiveMoves, true)
+    if (archiveBatchManagesAutomaticHistory(archiveBatch)) {
+      const { removeAutomaticMonthCloseHistory } = await import('../localSalarySnapshot')
+      await removeAutomaticMonthCloseHistory({ year: targetRun.year, month: targetRun.month })
+    }
+
+    await run(
+      database,
+      `UPDATE monthly_payroll_runs
+         SET archived_at = NULL, archive_dir = NULL, archive_manifest = NULL,
+             insurance_import_path = NULL, salary_import_path = NULL,
+             payroll_backpay_path = NULL, voucher_import_path = NULL
+       WHERE year = ? AND month = ?`,
+      [targetRun.year, targetRun.month]
+    )
+
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
   }
 
-  await run(
-    database,
-    `UPDATE monthly_payroll_runs
-       SET archived_at = NULL, archive_dir = NULL, archive_manifest = NULL,
-           insurance_import_path = NULL, salary_import_path = NULL,
-           payroll_backpay_path = NULL, voucher_import_path = NULL
-     WHERE year = ? AND month = ?`,
-    [targetRun.year, targetRun.month]
-  )
-
+  // 数据库已解除月结后才删除归档。清理失败不把已成功的反月结误报为失败。
+  try {
+    await cleanupMonthlyPayrollGeneratedFiles(database, operationBatchId, monthRunList)
+    await cleanupPartiallyArchivedGeneratedFiles(database, operationBatchId, completedArchiveMoves)
+  } catch (error) {
+    appendMainLog('warn', 'monthly-payroll.cancel-month-close', '反月结已完成，部分旧归档文件未清理：' + String(error))
+  }
   const updatedRows = await all<Record<string, unknown>>(
     database,
     `SELECT * FROM monthly_payroll_runs WHERE id = ? LIMIT 1`,
@@ -1431,7 +1455,7 @@ async function advanceMonthCloseWorksheetPeriods(
   const worksheetRows: MonthlyPayrollWorksheetPeriodAdvance['worksheetRows'] = []
   const updatedAt = new Date().toISOString()
 
-  await run(database, 'BEGIN TRANSACTION')
+  await run(database, 'SAVEPOINT advance_periods')
   try {
     for (const worksheetName of monthCloseAdjustmentWorksheetNames) {
       const target = resolveMonthClosePeriodTarget(worksheetName)
@@ -1469,15 +1493,16 @@ async function advanceMonthCloseWorksheetPeriods(
                     ${quoteIdentifier(target.monthColumn)} = ?,
                     "md_updated_at" = ?
               WHERE "id" = ?`,
-            [to.year, to.month, updatedAt, rowId]
+            [String(to.year), String(to.month), updatedAt, rowId]
           )
         }
       }
       worksheetRows.push({ worksheetName, rowCount: rowsToAdvance.length })
     }
-    await run(database, 'COMMIT')
+    await run(database, 'RELEASE SAVEPOINT advance_periods')
   } catch (error) {
-    await run(database, 'ROLLBACK').catch(() => undefined)
+    await run(database, 'ROLLBACK TO SAVEPOINT advance_periods').catch(() => undefined)
+    await run(database, 'RELEASE SAVEPOINT advance_periods').catch(() => undefined)
     throw error
   }
 
@@ -1541,6 +1566,36 @@ function assertMonthCloseWorksheetState(
   )
 }
 
+/** 所有记录都可恢复后才允许清理文件；不能跳过冲突行后删除整月历史。 */
+async function assertMonthCloseCanBeReversed(
+  database: Awaited<ReturnType<typeof getDatabase>>, year: number, month: number
+): Promise<void> {
+  const batch = await latestArchiveOperationBatch(database, year, month)
+  if (!batch) throw new Error('缺少月结操作记录，不能安全反月结。')
+  const logs = await all<{ worksheetName: string; beforeValues: string; afterValues: string }>(database,
+    "SELECT worksheet_name AS worksheetName, before_values AS beforeValues, after_values AS afterValues FROM record_change_logs WHERE batch_id = ? AND action = 'period-advance'", [batch.id])
+  if (!logs.length) throw new Error('缺少工资月份推进快照，不能安全反月结。')
+  for (const name of monthCloseAdjustmentWorksheetNames) {
+    const target = resolveMonthClosePeriodTarget(name)
+    if (!target) throw new Error(name + '结构不完整，不能安全反月结。')
+    const currentRows = await all<Record<string, unknown>>(database, 'SELECT * FROM ' + target.tableName)
+    const saved = logs.filter(log => log.worksheetName === name)
+    if (currentRows.length !== saved.length) throw new Error(name + '在月结后新增或删除了人员，不能反月结。')
+    for (const log of saved) {
+      const before = parseJsonObject(log.beforeValues)
+      const after = parseJsonObject(log.afterValues)
+      const expected = { ...before, ...after }
+      const current = currentRows.find(row => Number(row.id) === Number(before.id))
+      const fields = Object.keys(expected).filter(key => !key.startsWith('md_') && key !== 'sync_uid' && key !== target.yearColumn && key !== target.monthColumn)
+      const expectedPeriod = toPayrollPeriod(after[target.yearColumn], after[target.monthColumn])
+      const currentPeriod = current && toPayrollPeriod(current[target.yearColumn], current[target.monthColumn])
+      if (!current || !expectedPeriod || currentPeriod?.year !== expectedPeriod.year || currentPeriod?.month !== expectedPeriod.month || !fields.length || fields.some(key => String(current[key] ?? '') !== String(expected[key] ?? ''))) {
+        throw new Error(name + '在月结后已被修改，不能反月结。请保留已封存历史，在当前月份处理调整。')
+      }
+    }
+  }
+}
+
 async function restoreMonthCloseWorksheetPeriods(
   database: Awaited<ReturnType<typeof getDatabase>>,
   batchId: number,
@@ -1568,11 +1623,9 @@ async function restoreMonthCloseWorksheetPeriods(
   )
   if (logs.length === 0) return
 
-  let restoredRows = 0
-  let skippedRows = 0
   const restoredAt = new Date().toISOString()
 
-  await run(database, 'BEGIN TRANSACTION')
+  await run(database, 'SAVEPOINT reverse_periods')
   try {
     for (const worksheetName of monthCloseAdjustmentWorksheetNames) {
       const target = resolveMonthClosePeriodTarget(worksheetName)
@@ -1592,8 +1645,7 @@ async function restoreMonthCloseWorksheetPeriods(
           afterValues[target.monthColumn]
         )
         if (!Number.isFinite(rowId) || !beforePeriod || !expectedPeriod) {
-          skippedRows += 1
-          continue
+          throw new Error('月结恢复记录不完整或工资数据已变化，反月结已取消')
         }
 
         const currentRows = await all<Record<string, unknown>>(
@@ -1605,16 +1657,13 @@ async function restoreMonthCloseWorksheetPeriods(
         const currentPeriod = current
           ? toPayrollPeriod(current[target.yearColumn], current[target.monthColumn])
           : undefined
-        const expectedUpdatedAt = String(afterValues.md_updated_at ?? '')
         const unchangedSinceAdvance = Boolean(
           current &&
           currentPeriod?.year === expectedPeriod.year &&
-          currentPeriod.month === expectedPeriod.month &&
-          (!expectedUpdatedAt || String(current.md_updated_at ?? '') === expectedUpdatedAt)
+          currentPeriod.month === expectedPeriod.month
         )
         if (!unchangedSinceAdvance) {
-          skippedRows += 1
-          continue
+          throw new Error('工资期间在恢复过程中发生变化，反月结已取消')
         }
 
         await logRecordSnapshots(database, {
@@ -1638,22 +1687,15 @@ async function restoreMonthCloseWorksheetPeriods(
             WHERE "id" = ?`,
           [beforeValues[target.yearColumn], beforeValues[target.monthColumn], restoredAt, rowId]
         )
-        restoredRows += 1
       }
     }
-    await run(database, 'COMMIT')
+    await run(database, 'RELEASE SAVEPOINT reverse_periods')
   } catch (error) {
-    await run(database, 'ROLLBACK').catch(() => undefined)
+    await run(database, 'ROLLBACK TO SAVEPOINT reverse_periods').catch(() => undefined)
+    await run(database, 'RELEASE SAVEPOINT reverse_periods').catch(() => undefined)
     throw error
   }
 
-  if (skippedRows > 0) {
-    appendMainLog(
-      'warn',
-      'monthly-payroll.cancel-month-close',
-      `${year}年${month}月反月结：已恢复工资数据期间 ${restoredRows} 行，跳过 ${skippedRows} 行（这些行已被后续导入或编辑）`
-    )
-  }
 }
 
 async function clearMonthCloseAdjustmentFields(
@@ -1861,7 +1903,7 @@ async function latestArchiveOperationBatch(
        FROM operation_batches
       WHERE kind = 'monthly-payroll.archive-month'
         AND target_name = ?
-      ORDER BY created_at DESC, id DESC
+      ORDER BY EXISTS (SELECT 1 FROM record_change_logs l WHERE l.batch_id = operation_batches.id AND l.action = 'period-advance') DESC, created_at DESC, id DESC
       LIMIT 1`,
     [monthlyPayrollOperationTargetName(year, month)]
   )
@@ -1918,24 +1960,26 @@ async function isFileReferencedByOtherRuns(
 
 async function restoreMonthlyPayrollSourceFiles(
   runs: MonthlyPayrollRun[],
-  completedMoves: CompletedArchiveMove[] = []
+  completedMoves: CompletedArchiveMove[] = [],
+  copyOnly = false
 ): Promise<void> {
   const restoredTargets = new Set<string>()
   const sourceLabels = new Set(['原始工资表', '工资表', '写入个税工资表', '社保', '个税'])
   for (const move of completedMoves) {
     if (!sourceLabels.has(move.label)) continue
-    await restoreCompletedArchiveMove(move, restoredTargets)
+    await restoreCompletedArchiveMove(move, restoredTargets, copyOnly)
   }
   for (const run of runs) {
-    await restoreArchiveSourceFile(run, run.sourceSalaryPath, ['原始工资表', '工资表', '写入个税工资表'], restoredTargets)
-    await restoreArchiveSourceFile(run, run.sourceSocialPath, '社保', restoredTargets)
-    await restoreArchiveSourceFile(run, run.sourceTaxPath, '个税', restoredTargets)
+    await restoreArchiveSourceFile(run, run.sourceSalaryPath, ['原始工资表', '工资表', '写入个税工资表'], restoredTargets, copyOnly)
+    await restoreArchiveSourceFile(run, run.sourceSocialPath, '社保', restoredTargets, copyOnly)
+    await restoreArchiveSourceFile(run, run.sourceTaxPath, '个税', restoredTargets, copyOnly)
   }
 }
 
 export async function restoreCompletedArchiveMove(
   move: CompletedArchiveMove,
-  restoredTargets: Set<string>
+  restoredTargets: Set<string>,
+  copyOnly = false
 ): Promise<void> {
   if (
     restoredTargets.has(move.sourcePath) ||
@@ -1945,6 +1989,11 @@ export async function restoreCompletedArchiveMove(
     return
   }
   mkdirSync(dirname(move.sourcePath), { recursive: true })
+  if (copyOnly) {
+    await copyFile(move.targetPath, move.sourcePath)
+    restoredTargets.add(move.sourcePath)
+    return
+  }
   try {
     await rename(move.targetPath, move.sourcePath)
   } catch {
@@ -1976,7 +2025,8 @@ async function restoreArchiveSourceFile(
   run: MonthlyPayrollRun,
   originalPath: string | null,
   label: string | string[],
-  restoredTargets: Set<string>
+  restoredTargets: Set<string>,
+  copyOnly = false
 ): Promise<void> {
   if (!originalPath || restoredTargets.has(originalPath) || existsSync(originalPath)) return
   const archivedPath = findArchivedSourcePath(run, originalPath, label)
@@ -1984,6 +2034,11 @@ async function restoreArchiveSourceFile(
 
   mkdirSync(dirname(originalPath), { recursive: true })
   const targetPath = uniqueArchivePath(dirname(originalPath), basename(originalPath))
+  if (copyOnly) {
+    await copyFile(archivedPath, targetPath)
+    restoredTargets.add(originalPath)
+    return
+  }
   try {
     await rename(archivedPath, targetPath)
   } catch {

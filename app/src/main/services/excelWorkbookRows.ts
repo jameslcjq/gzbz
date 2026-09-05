@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readExternalWorkbook } from './readExternalWorkbook'
 import * as XLSX from 'xlsx'
 import { getWorksheetLocalColumns } from '../db/schema'
 import { getHeaderAliases, getMultiRowConfig } from './worksheetInference'
@@ -19,8 +19,7 @@ export async function readWorkbookRows(
   worksheet: WorksheetMeta,
   options: ReadWorkbookRowsOptions = {}
 ): Promise<Array<Record<string, unknown>>> {
-  const buffer = await readFile(filePath)
-  const workbook = XLSX.read(buffer, { cellDates: false, type: 'buffer' })
+  const workbook = readExternalWorkbook(filePath, { cellDates: false, type: 'buffer' })
   return readWorkbookRowsFromWorkbook(workbook, worksheet, options)
 }
 
@@ -31,8 +30,7 @@ export async function readBudgetWorkbookImports(
 ): Promise<Array<{ worksheet: WorksheetMeta; rows: Array<Record<string, unknown>> }>> {
   if (!budgetWorkbookWorksheetNames.has(selectedWorksheet.name)) return []
 
-  const buffer = await readFile(filePath)
-  const workbook = XLSX.read(buffer, { cellDates: false, type: 'buffer' })
+  const workbook = readExternalWorkbook(filePath, { cellDates: false, type: 'buffer' })
   const imports: Array<{ worksheet: WorksheetMeta; rows: Array<Record<string, unknown>> }> = []
   for (const worksheetName of budgetWorkbookWorksheetNames) {
     const worksheet = worksheets.find((item) => item.name === worksheetName)

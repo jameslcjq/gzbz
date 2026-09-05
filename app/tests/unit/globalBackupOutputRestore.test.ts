@@ -1,3 +1,4 @@
+import JSZip from 'jszip'
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,6 +23,8 @@ vi.mock('../../src/main/reimbursement/paths', () => ({
 }))
 
 vi.mock('../../src/main/config/paths', () => ({
+  dataRoot: roots.dataRoot, businessImportRoot: roots.importRoot, importFolder: roots.importRoot,
+  ensureBusinessFolders: () => undefined, payrollInstance: { id: 'instance-1', displayName: '实例一' },
   salaryOutputRoot: roots.salaryOutputRoot,
   dataOutputRoot: roots.dataOutputRoot
 }))
@@ -47,11 +50,18 @@ vi.mock('../../src/main/reimbursement/db/client', async () => {
 })
 
 vi.mock('../../src/main/db/connection', () => ({
-  getDatabase: async () => ({})
+  getDatabase: async () => ({}), exec: async () => undefined, closeDatabase: async () => undefined,
+  getDatabasePath: () => roots.databasePath
 }))
 
+vi.mock('electron', () => ({
+  app: { getName: () => 'test', getVersion: () => '2.6.6', relaunch: () => undefined, exit: () => undefined },
+  dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [path.join(roots.root, 'legacy.zip')] }), showMessageBox: async () => ({ response: 0 }) }
+}))
+vi.mock('../../src/main/services/licenseService', () => ({ getCachedLicenseStatus: async () => ({ valid: true }) }))
+import { restoreFullBackup } from '../../src/main/services/backup'
+
 import {
-  createGlobalBackup,
   restoreGlobalBackup
 } from '../../src/main/reimbursement/services/globalBackupService'
 
@@ -78,7 +88,13 @@ describe('全部备份恢复顶层输出目录', () => {
   it('打包的工资数据与数据输出会在恢复时真正写回', async () => {
     const salaryFile = write(roots.salaryOutputRoot, '2026-08/工资归档.xlsx', 'salary-output')
     const dataFile = write(roots.dataOutputRoot, '统计报表.xlsx', 'data-output')
-    const backup = await createGlobalBackup()
+    const zip = new JSZip()
+    zip.file('data/salary-system.sqlite', 'old-database')
+    zip.file('salary-output/工资数据/2026-08/工资归档.xlsx', 'salary-output')
+    zip.file('data-output/数据输出/统计报表.xlsx', 'data-output')
+    zip.file('manifest.json', JSON.stringify({ unit: { unitName: '测试小学', unitCode: 'TEST001', unitShort: '测试' } }))
+    const backup = { filePath: path.join(roots.root, 'legacy.zip') }
+    fs.writeFileSync(backup.filePath, await zip.generateAsync({ type: 'nodebuffer' }))
 
     fs.rmSync(salaryFile, { force: true })
     fs.rmSync(dataFile, { force: true })
@@ -87,5 +103,11 @@ describe('全部备份恢复顶层输出目录', () => {
     expect(fs.readFileSync(salaryFile, 'utf8')).toBe('salary-output')
     expect(fs.readFileSync(dataFile, 'utf8')).toBe('data-output')
     expect(result.restoredFileCount).toBeGreaterThanOrEqual(3)
+    expect(result.safetyBackupPath).toMatch(/\.ljgzbackup$/)
+    expect(fs.existsSync(result.safetyBackupPath)).toBe(true)
+    fs.rmSync(dataFile)
+    const unified = await restoreFullBackup()
+    expect(unified?.databaseIncluded).toBe(true)
+    expect(fs.readFileSync(dataFile, 'utf8')).toBe('data-output')
   })
 })

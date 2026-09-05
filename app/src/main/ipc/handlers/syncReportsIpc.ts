@@ -1,4 +1,25 @@
-import type { BackupSummary, BudgetActiveMasterSyncApplyResult, BudgetActiveMasterSyncPreview, FullBackupSummary, HrMasterSyncApplyResult, HrMasterSyncPreview, ImportBatchSummary, LookupFailureEntry, MasterSyncSelectionItem, PivotConfig, PivotResult, StatReportDef, StatReportDrillResult, StatReportFilterClause, StatReportResult, TeacherDetailMasterSyncApplyResult, TeacherDetailMasterSyncPreview, TownshipIdCardFillResult, TownshipMasterSyncApplyResult, TownshipMasterSyncPreview, WorksheetMeta } from '../../../shared/types'
+import type {
+  BackupSummary,
+  BudgetActiveMasterSyncApplyResult,
+  BudgetActiveMasterSyncPreview,
+  FullBackupSummary,
+  HrMasterSyncApplyResult,
+  HrMasterSyncPreview,
+  ImportBatchSummary,
+  LookupFailureEntry,
+  MasterSyncSelectionItem,
+  PivotConfig,
+  PivotResult,
+  StatReportDef,
+  StatReportDrillResult,
+  StatReportFilterClause,
+  StatReportResult,
+  TeacherDetailMasterSyncApplyResult,
+  TeacherDetailMasterSyncPreview,
+  TownshipIdCardFillResult,
+  TownshipMasterSyncApplyResult,
+  TownshipMasterSyncPreview
+} from '../../../shared/types'
 import type { IpcMain } from 'electron'
 import type { LookupFailureQuery } from '../../services/budget/archiveQueries'
 import type { PivotConfigSummary } from '../../services/pivot'
@@ -10,11 +31,9 @@ import { applyTownshipMasterSync, fillTownshipIdCardsByHrName, previewTownshipMa
 import { createBackup, createFullBackup, listBackups, listFullBackups, restoreBackup, restoreFullBackup } from '../../services/backup'
 import { deletePivotConfig, detectIdCardField, getPivotConfig, listPivotConfigs, runPivot, savePivotConfig } from '../../services/pivot'
 import { exportPivotToExcel } from '../../services/pivotExport'
-import { getPersonnelStatusViews } from '../../services/personnelStatus'
 import { listLookupFailures } from '../../services/budget/archiveQueries'
 import { readWorksheetMetadata } from '../../db/metadata'
 import { rollbackImportBatch } from '../../services/excelImport'
-import { run } from '../../db/connection'
 
 // 主数据同步/备份/透视/存档查询/统计报表（从 appApi.ts 抽出）
 export function registerSyncReportsIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
