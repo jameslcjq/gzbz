@@ -19,6 +19,7 @@ export const SYNC_EXACT_KEYS: ReadonlySet<string> = new Set([
 
 /** 前缀匹配即同步的 key 族（业务配置）。 */
 export const SYNC_PREFIXES: readonly string[] = [
+  'monthly-payroll.salary-import-scope.', // 本期已识别的工资回传范围，跨机重试必须保留
   'invoice_config.' // 发票归类业务配置族
 ]
 

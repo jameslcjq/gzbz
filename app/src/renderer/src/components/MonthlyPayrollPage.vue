@@ -89,7 +89,22 @@ const history = ref<MonthlyPayrollRun[]>([])
 const historyLoading = ref(false)
 const sourceVersions = ref<MonthlyPayrollSourceVersion[]>([])
 const switchingSourceVersionId = ref<number | null>(null)
-const selectedDataSourceMode = ref<MonthlyPayrollDataSourceMode>('salary-workbook')
+const dataSourceModeStorageKey = 'gongzi.monthlyPayroll.dataSourceMode'
+function readSavedDataSourceMode(): MonthlyPayrollDataSourceMode {
+  try {
+    return localStorage.getItem(dataSourceModeStorageKey) === 'integrated' ? 'integrated' : 'salary-workbook'
+  } catch {
+    return 'salary-workbook'
+  }
+}
+const selectedDataSourceMode = ref<MonthlyPayrollDataSourceMode>(readSavedDataSourceMode())
+watch(selectedDataSourceMode, (mode) => {
+  try {
+    localStorage.setItem(dataSourceModeStorageKey, mode)
+  } catch {
+    ElMessage.warning('权威来源已切换，但未能保存，下次打开时可能恢复默认选择')
+  }
+}, { flush: 'sync' })
 const selectedReportRunId = ref<number | null>(null)
 const archivingId = ref<number | null>(null)
 const cancelingMonthCloseId = ref<number | null>(null)

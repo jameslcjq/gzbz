@@ -1,4 +1,6 @@
 import { mkdirSync } from 'node:fs'
+import { getDatabase } from '../../db/connection'
+import { mergeSalaryImportScopes, readSalaryImportScope } from './salaryImportScope'
 import { join } from 'node:path'
 import { failRule, okRule } from '../ruleResult'
 import type {
@@ -448,7 +450,7 @@ export async function preprocessMonthlyPayroll(
     let integratedActiveRecompute: IntegratedActiveRecomputeResult
     if (writeBackPlan.changes.length > 0 && input.confirmWriteBack) {
       const appliedPlan = writeBackPlan
-      await applyIntegratedWriteBackPlan(writeBackPlan)
+      await applyIntegratedWriteBackPlan(writeBackPlan, targetDate)
       integratedActiveRecompute = await recomputeIntegratedActiveFromSalary()
       activeFieldWriteBackPlan = await buildIntegratedActiveWriteBackPlan(
         salary.activePeople,
@@ -724,8 +726,14 @@ export async function generateMonthlyPayrollReportView(
       sheets
     }
   }
-  const salaryImportFields = normalizeList(input.salaryImportFields)
-  const salaryImportIdCards = normalizeList(input.salaryImportIdCards)
+  const retainedScope = !useIntegratedDataSource && input.processScope !== 'social'
+    ? await readSalaryImportScope(await getDatabase(), period)
+    : { fields: [], idCards: [] }
+  const importScope = mergeSalaryImportScopes(retainedScope, {
+    fields: normalizeList(input.salaryImportFields), idCards: normalizeList(input.salaryImportIdCards)
+  })
+  const salaryImportFields = importScope.fields
+  const salaryImportIdCards = importScope.idCards
   const shouldGenerateSalaryImport = Boolean(
     salary &&
       !useIntegratedDataSource &&

@@ -475,6 +475,7 @@
       <template #header="{ titleId, titleClass }">
         <div class="dialog-header">
           <span :id="titleId" :class="titleClass">{{ editingId ? '编辑发票' : '新增发票' }}</span>
+          <el-button v-if="!editingId && !pendingSourcePath && !currentFilePath && form.payee_type !== 'advance'" link type="primary" @click="batchEntryVisible = true">批量录入模式</el-button>
           <el-button link type="primary" size="small" @click="togglePreview">
             <el-icon><Document /></el-icon>&nbsp;{{ showPreview ? '隐藏预览' : '显示预览' }}
           </el-button>
@@ -719,6 +720,7 @@
       </template>
     </el-dialog>
 
+    <InvoiceBatchEntry v-model="batchEntryVisible" :subjects="subjectList" :initial="form" @saved="fetchData" />
     <el-dialog v-model="mobileAccountDialogVisible" title="扫码账号" width="860px" destroy-on-close>
       <div class="mobile-account-dialog">
         <el-form :model="mobileAccountForm" label-width="76px" class="mobile-account-form">
@@ -779,6 +781,12 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted, onUnmounted, computed, nextTick } from 'vue'
+import InvoiceBatchEntry from './InvoiceBatchEntry.vue'
+import { watchSyncDataRefresh } from '@renderer/syncDataRefresh'
+import {
+  defaultInvoiceSubjectSummary,
+  shouldReplaceInvoiceSubjectSummary
+} from '@shared/invoiceSubjectSummary'
 import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, displayActualPayee, formatAmount, formatCurrency, formatGridAmount, formatImportCell, reimbursementVoucherTemplateItems, statusLabel, stepLabel, valuesEqualForDisplay, voucherTemplateItemStyle, voucherTemplateItemText } from './invoiceListHelpers'
 import type { VoucherTemplateItem } from './invoiceListHelpers'
 import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
@@ -811,6 +819,12 @@ const {
 } = usePendingFileList()
 
 const tableData = ref<Invoice[]>([])
+const props = defineProps<{ active?: boolean }>()
+watchSyncDataRefresh(
+  () => props.active !== false,
+  async () => { await Promise.all([fetchData(), loadSubjects()]) },
+  () => ElMessage.error('刷新发票登记失败，请点击刷新重试')
+)
 const mobilePendingItems = ref<any[]>([])
 const mobileSyncLoading = ref(false)
 const mobileRecoverLoading = ref(false)
@@ -837,6 +851,7 @@ const mobileAccountForm = reactive({
   password: '',
 })
 const dialogVisible = ref(false)
+const batchEntryVisible = ref(false)
 const editingId = ref<number | null>(null)
 const watching = ref(false)
 const watchDir = ref('')
@@ -1114,7 +1129,7 @@ function handleDraftSubjectChange(row: ReimburseDraftRow, value?: string) {
 
 function subjectSummaryForName(subjectName: string) {
   const subject = subjectList.value.find((s: any) => s.name === subjectName)
-  return subject?.default_summary || defaultSubjectSummary(subjectName)
+  return subject?.default_summary || defaultInvoiceSubjectSummary(subjectName)
 }
 
 function shouldReplaceDraftSummary(currentSummary: string, previousSubject: string, nextSubject: string) {
@@ -1122,7 +1137,7 @@ function shouldReplaceDraftSummary(currentSummary: string, previousSubject: stri
   if (!current) return true
   if (!previousSubject || previousSubject === nextSubject) return false
   const previousDefault = subjectSummaryForName(previousSubject)
-  return current === previousDefault || current === defaultSubjectSummary(previousSubject)
+  return current === previousDefault || current === defaultInvoiceSubjectSummary(previousSubject)
 }
 
 function draftSubjectOptions(row: ReimburseDraftRow) {
@@ -1153,7 +1168,7 @@ function buildReimbursementOverrides() {
     const subject = subjectList.value.find((s: any) => s.name === row.reimbursementSubject)
     overrides[String(row.id)] = {
       reimbursementSubject: row.reimbursementSubject || '',
-      summary: row.summary || subject?.default_summary || defaultSubjectSummary(row.reimbursementSubject),
+      summary: row.summary || subject?.default_summary || defaultInvoiceSubjectSummary(row.reimbursementSubject),
       deptEcoClass: row.deptEcoClass || subject?.dept_eco_class || '',
     }
   }
@@ -1288,18 +1303,22 @@ function handleSubjectChange(subjectName: string) {
     form.reimbursement_subject = lastFormReimbursementSubject.value || ''
     return
   }
-  lastFormReimbursementSubject.value = subjectName || ''
+  const previousSubject = lastFormReimbursementSubject.value || ''
+  const nextSubject = subjectName || ''
   if (subjectName) formShowMoreSubjects.value = false
   const subject = subjectList.value.find((s: any) => s.name === subjectName)
   if (subject) {
     form.dept_eco_class = subject.dept_eco_class || ''
-    if (!form.summary) form.summary = subject.default_summary || defaultSubjectSummary(subjectName)
+    if (shouldReplaceInvoiceSubjectSummary(
+      form.summary || '',
+      previousSubject,
+      nextSubject,
+      subjectSummaryForName(previousSubject)
+    )) {
+      form.summary = subjectSummaryForName(nextSubject)
+    }
   }
-}
-
-function defaultSubjectSummary(subjectName: string) {
-  const name = String(subjectName || '').trim()
-  return name ? `支付${name}` : ''
+  lastFormReimbursementSubject.value = nextSubject
 }
 
 async function queryBankAccounts(queryString: string, cb: (results: any[]) => void) {
@@ -1721,8 +1740,12 @@ async function uploadMobileAttachment(item: any) {
 
 async function fetchData() {
   await Promise.all([loadBankAccountMap(), fetchUnitName()])
-  const res = await window.api.crud.search('invoice', { status: '待报销' })
-  if (res.success) tableData.value = res.data
+  const res = await window.api.crud.search('invoice', { status: '待报销', keyword: searchForm.keyword || undefined })
+  if (res.success) {
+    tableData.value = res.data
+    selectedRows.value = []
+    tableRef.value?.clearSelection?.()
+  }
   await loadMobilePending()
 }
 
@@ -1747,9 +1770,12 @@ function showAddDialog() {
   clearParseConflictState()
   pendingSourcePath.value = null
   editingId.value = null
-  resetForm()
   // 记账科目默认沿用上一次保存的科目（连续录入同类发票时少选一步）。
-  form.reimbursement_subject = lastSavedReimbursementSubject.value || ''
+  const rememberedSubject = lastSavedReimbursementSubject.value || ''
+  resetForm({
+    reimbursement_subject: rememberedSubject,
+    summary: subjectSummaryForName(rememberedSubject)
+  })
   formShowMoreSubjects.value = false
   lastFormReimbursementSubject.value = form.reimbursement_subject || ''
   dialogVisible.value = true
@@ -1899,8 +1925,10 @@ async function handleSave(addAnother = false) {
     clearParseConflictState()
     imageRotation.value = 0
     editingId.value = null
-    resetForm()
-    form.reimbursement_subject = lastSavedReimbursementSubject.value
+    resetForm({
+      reimbursement_subject: lastSavedReimbursementSubject.value,
+      summary: subjectSummaryForName(lastSavedReimbursementSubject.value)
+    })
     lastFormReimbursementSubject.value = form.reimbursement_subject || ''
     formShowMoreSubjects.value = false
     fetchData()

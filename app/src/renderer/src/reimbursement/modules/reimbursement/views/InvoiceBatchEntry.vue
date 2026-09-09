@@ -1,0 +1,137 @@
+<template>
+  <el-dialog :model-value="modelValue" title="新增发票 · 批量录入" width="min(1280px, 96vw)"
+    :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving"
+    @update:model-value="close">
+    <el-alert title="每行一张发票，金额和摘要必填，其余选填。公共信息会用于每张发票。"
+      type="info" :closable="false" show-icon />
+    <el-form :model="common" label-width="90px" :disabled="saving || savedCount > 0" class="common-fields">
+      <el-row :gutter="16">
+        <el-col :span="8"><el-form-item label="收款单位">
+          <el-autocomplete v-model="common.payee_name" :fetch-suggestions="queryAccounts"
+            value-key="payee_name" placeholder="输入或选择收款单位（选填）" style="width:100%" @select="selectAccount" />
+        </el-form-item></el-col>
+        <el-col :span="8"><el-form-item label="开户行"><el-input v-model="common.payee_bank" /></el-form-item></el-col>
+        <el-col :span="8"><el-form-item label="银行账号"><el-input v-model="common.payee_account" /></el-form-item></el-col>
+      </el-row>
+    </el-form>
+    <el-table :data="rows" border max-height="420" row-key="key">
+      <el-table-column type="index" label="序号" width="62" />
+      <el-table-column min-width="135"><template #header><span class="required">*</span> 金额（元）</template>
+        <template #default="{ row }"><span v-if="row.savedId">{{ row.pay_amount.toFixed(2) }}</span>
+          <el-input v-else v-model="row.amountText" inputmode="decimal"
+            :disabled="saving" aria-label="金额" @input="updateAmount(row)" @blur="formatAmount(row)" /></template>
+      </el-table-column>
+      <el-table-column label="记账科目" min-width="185">
+        <template #default="{ row }">
+          <el-select :model-value="row.reimbursement_subject" clearable filterable placeholder="选择科目（选填）"
+            :disabled="saving || !!row.savedId" aria-label="记账科目" style="width:100%"
+            @update:model-value="changeInvoiceEntrySubject(row, $event || '', subjects)">
+            <el-option v-for="s in subjects" :key="s.id" :label="s.name" :value="s.name" />
+          </el-select>
+        </template>
+      </el-table-column>
+      <el-table-column min-width="185"><template #header><span class="required">*</span> 摘要</template>
+        <template #default="{ row }"><el-input v-model="row.summary" :disabled="saving || !!row.savedId" aria-label="摘要" /></template>
+      </el-table-column>
+      <el-table-column label="发票号码" min-width="160">
+        <template #default="{ row }"><el-input v-model="row.invoice_no" :disabled="saving || !!row.savedId" /></template>
+      </el-table-column>
+      <el-table-column label="开票日期" width="160">
+        <template #default="{ row }"><el-date-picker v-model="row.invoice_date" type="date" value-format="YYYY-MM-DD"
+          :disabled="saving || !!row.savedId" style="width:100%" /></template>
+      </el-table-column>
+      <el-table-column label="备注" min-width="140">
+        <template #default="{ row }"><el-input v-model="row.notes" :disabled="saving || !!row.savedId" /></template>
+      </el-table-column>
+      <el-table-column label="状态 / 操作" width="155">
+        <template #default="{ row, $index }">
+          <el-tag v-if="row.savedId" type="success">已保存</el-tag>
+          <template v-else>
+            <div v-if="row.error" class="required">{{ row.error }}</div>
+            <el-button link type="danger" :disabled="saving || rows.length === 1" @click="rows.splice($index, 1)">删除</el-button>
+          </template>
+        </template>
+      </el-table-column>
+    </el-table>
+    <div class="batch-toolbar">
+      <el-button :disabled="saving" @click="addRow">添加一张</el-button>
+      <span>共 {{ rows.length }} 张，金额合计 {{ total }} 元；已保存 {{ savedCount }} 张</span>
+    </div>
+    <template #footer>
+      <el-button :disabled="saving" @click="close(false)">关闭</el-button>
+      <el-button type="primary" :loading="saving" :disabled="savedCount === rows.length" @click="save">保存未入库发票</el-button>
+    </template>
+  </el-dialog>
+</template>
+
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { changeInvoiceEntrySubject, invoiceEntryPayload, saveInvoiceEntries, validateInvoiceEntries, type InvoiceEntryRow, type InvoiceEntryCommon, type InvoiceEntrySubject } from '@shared/invoiceBatchEntry'
+
+const props = defineProps<{ modelValue: boolean; subjects: InvoiceEntrySubject[]; initial: Partial<InvoiceEntryCommon> }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
+const common = reactive({ payee_name: '', payee_bank: '', payee_account: '' })
+type EntryRow = InvoiceEntryRow & { key: number; amountText: string }
+const rows = ref<EntryRow[]>([])
+const saving = ref(false)
+let nextKey = 0
+const savedCount = computed(() => rows.value.filter(row => row.savedId).length)
+const total = computed(() => (rows.value.reduce((sum, row) => sum + (Number.isFinite(row.pay_amount) ? Math.round(row.pay_amount! * 100) : 0), 0) / 100).toFixed(2))
+
+function addRow() {
+  rows.value.push({ key: ++nextKey, amountText: '', reimbursement_subject: '', summary: '', invoice_no: '', invoice_date: '', notes: '' })
+}
+function updateAmount(row: EntryRow) {
+  row.pay_amount = row.amountText.trim() ? Number(row.amountText) : undefined
+}
+function formatAmount(row: EntryRow) {
+  if (typeof row.pay_amount !== 'number' || !Number.isFinite(row.pay_amount)) return
+  row.amountText = row.pay_amount.toFixed(2)
+  updateAmount(row)
+}
+function reset() {
+  for (const key of Object.keys(common) as Array<keyof InvoiceEntryCommon>) common[key] = props.initial[key] || ''
+  rows.value = []
+  addRow()
+}
+watch(() => props.modelValue, visible => { if (visible) reset() }, { immediate: true })
+async function close(value: boolean) {
+  if (saving.value) return
+  if (rows.value.some(row => !row.savedId && (row.pay_amount !== undefined || row.reimbursement_subject || row.summary || row.invoice_no || row.invoice_date || row.notes))) {
+    try { await ElMessageBox.confirm('尚有未保存的发票，关闭将放弃这些录入内容。', '关闭批量录入', { type: 'warning' }) }
+    catch { return }
+  }
+  emit('update:modelValue', value)
+}
+async function queryAccounts(query: string, callback: (items: any[]) => void) {
+  try {
+    const result = await window.api.crud.search('bankAccount', { keyword: query })
+    callback(result.success ? result.data || [] : [])
+  } catch { callback([]) }
+}
+function selectAccount(account: Record<string, any>) {
+  common.payee_bank = account.payee_bank || ''
+  common.payee_account = account.payee_account || ''
+}
+async function save() {
+  if (saving.value) return
+  const errors = validateInvoiceEntries(rows.value)
+  errors.forEach((error, i) => { rows.value[i].error = error })
+  if (errors.some(Boolean)) { ElMessage.warning('请补齐或修正标记的行'); return }
+  saving.value = true
+  try {
+    const saved = await saveInvoiceEntries(rows.value, row => window.api.crud.insert('invoice', invoiceEntryPayload(common, row)))
+    if (saved) emit('saved')
+    const remaining = rows.value.length - savedCount.value
+    if (remaining) ElMessage.warning(`本次已保存 ${saved} 张，另有 ${remaining} 张未保存，请查看行内提示`)
+    else ElMessage.success(`已保存全部 ${savedCount.value} 张发票`)
+  } finally { saving.value = false }
+}
+</script>
+
+<style scoped>
+.common-fields { margin-top: 18px; }
+.required { color: var(--el-color-danger); }
+.batch-toolbar { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
+</style>

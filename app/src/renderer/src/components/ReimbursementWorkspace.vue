@@ -82,7 +82,7 @@ function navigate(item: ReimbursementNavItem): void {
     </aside>
 
     <main class="md-content reimbursement-content">
-      <InvoiceList v-if="visited.invoice" v-show="activeKey === 'invoice'" />
+      <InvoiceList v-if="visited.invoice" v-show="activeKey === 'invoice'" :active="activeKey === 'invoice'" />
       <ArchivedInvoiceList v-if="visited.archived" v-show="activeKey === 'archived'" :active="activeKey === 'archived'" />
       <TravelReimbursementList v-if="visited.travel" v-show="activeKey === 'travel'" />
       <BankAccountList v-if="visited.bank" v-show="activeKey === 'bank'" />

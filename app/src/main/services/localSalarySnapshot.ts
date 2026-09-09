@@ -21,7 +21,7 @@ import { all, getDatabase, run } from '../db/connection'
 import { getWorksheetLocalColumns } from '../db/schema'
 import { readUnitSettings } from './unitSettings'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
-import { historyUnitKey, savePeriod } from './historySalary'
+import { ensureHistorySalaryTables, historyUnitKey, savePeriod } from './historySalary'
 import type {
   HistorySalaryFieldColumn,
   HistorySalaryFieldConfig,
@@ -85,6 +85,7 @@ async function readStoredLocalSnapshotState(
   unitKey: string,
   period: HistorySalaryPeriod
 ): Promise<StoredLocalSnapshotState | undefined> {
+  await ensureHistorySalaryTables()
   const database = await getDatabase()
   const rows = await all<StoredLocalSnapshotState>(
     database,

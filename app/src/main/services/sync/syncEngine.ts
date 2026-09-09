@@ -45,6 +45,7 @@ import {
 } from '../../../shared/sync/packageNaming'
 import { assembleSyncPackage, readSyncPackage } from './syncPackageFile'
 import { sha256Hex } from './syncPackageCrypto'
+import { ensureSyncUidColumns } from './syncSchema'
 import {
   activateUnifiedSyncCapture,
   ensureSyncCaptureTriggers,
@@ -1009,7 +1010,29 @@ export async function createUnifiedSyncInitialPackage(
   }
 }
 
+const initialImports = new Set<DatabaseConnection>()
+
 export async function importUnifiedSyncInitialPackage(
+  database: DatabaseConnection,
+  runtime: UnifiedSyncInitialRuntimeOverrides = {}
+): Promise<SyncInitialActionResult> {
+  if (initialImports.has(database) || activeRun) throw new Error('当前正在同步，请等待完成后再导入')
+  initialImports.add(database)
+  try {
+    return await importUnifiedSyncInitialPackageInternal(database, runtime)
+  } catch (error) {
+    const status = await getUnifiedSyncStatus(database)
+    if (status.baselineRole === 'receiver' && status.baselineStatus !== 'complete') {
+      await writeSyncLocalState(database, 'baseline_status', 'failed')
+      await writeSyncLocalState(database, 'baseline_error', error instanceof Error ? error.message : String(error))
+    }
+    throw error
+  } finally {
+    initialImports.delete(database)
+  }
+}
+
+async function importUnifiedSyncInitialPackageInternal(
   database: DatabaseConnection,
   runtime: UnifiedSyncInitialRuntimeOverrides = {}
 ): Promise<SyncInitialActionResult> {
@@ -1042,6 +1065,9 @@ export async function importUnifiedSyncInitialPackage(
   const existingPeer = await getPeerSyncNode(database)
   if (existingPeer && existingPeer.node_id !== initial.offer.authorityNodeId) {
     throw new Error('本实例已与其他客户端建立同步关系，不能导入该首次同步包')
+  }
+  if (existingPeer && self.sync_pair_id && self.sync_pair_id !== initial.offer.syncPairId) {
+    throw new Error('同步关系与该首次同步包不一致，请选择上次的原首次同步包')
   }
   const keyRef = await (runtime.storeKey ?? storePairingKey)(key, self.key_ref || undefined)
   await run(database, 'BEGIN TRANSACTION')
@@ -1083,7 +1109,32 @@ export async function importUnifiedSyncInitialPackage(
   if (payload.kind !== 'baseline' || !chunks.length) {
     throw new Error('首次同步数据包缺少完整基线')
   }
+  // 历史页面等入口可能在启动同步初始化之后补建业务表；导入前必须补齐内部列。
+  await ensureSyncUidColumns(database)
   const registrations = await listSyncableTableRegistrations(database)
+  // 完整检查后才允许清空业务表；不能等到后面的分块才发现缺表或缺列。
+  const registered = registrationMap(registrations)
+  const columnsByTable = new Map<string, Set<string>>()
+  for (const [index, chunk] of chunks.entries()) {
+    if (chunk.chunkIndex !== index || chunk.chunkCount !== chunks.length || chunk.baselineId !== chunks[0].baselineId) {
+      throw new Error('首次同步包内的基线分块不完整或顺序异常')
+    }
+    for (const tableName of [...(chunk.resetTables ?? []), ...(chunk.tableName ? [chunk.tableName] : [])]) {
+      if (!registered.has(tableName)) throw new Error(`基线包含未登记的数据表：${tableName}；请确认两端均已升级并重启`)
+      if (!columnsByTable.has(tableName)) {
+        columnsByTable.set(tableName, new Set((await listSyncTableColumns(database, tableName)).map(column => column.name)))
+      }
+    }
+    if (chunk.tableName) {
+      const columns = columnsByTable.get(chunk.tableName)!
+      for (const row of chunk.rows) {
+        for (const column of [...Object.keys(row.payload.values), ...Object.keys(row.payload.references ?? {})]) {
+          if (!columns.has(column)) throw new Error(`基线数据表 ${chunk.tableName} 缺少字段 ${column}；请确认两端均已升级并重启`)
+        }
+      }
+    }
+  }
+  await writeSyncLocalState(database, 'baseline_error', '')
   let appliedChunks = 0
   for (const chunk of chunks) {
     const applied = await applyBaselineChunk(
@@ -1095,6 +1146,8 @@ export async function importUnifiedSyncInitialPackage(
     if (applied === 'waiting') throw new Error('首次同步包内的基线分块顺序异常')
     if (applied === 'applied') appliedChunks++
   }
+  await ensureSyncCaptureTriggers(database)
+  await writeSyncLocalState(database, 'baseline_status', 'complete')
   await unlink(filePath).catch(() => undefined)
   return {
     ok: true,
@@ -1275,6 +1328,7 @@ export async function performUnifiedSync(
 }
 
 export function runUnifiedSync(database: DatabaseConnection): Promise<UnifiedSyncRunResult> {
+  if (initialImports.has(database)) return Promise.reject(new Error('正在导入首次同步包，请等待完成'))
   if (!activeRun) {
     activeRun = performUnifiedSync(database).finally(() => {
       activeRun = undefined
@@ -1286,7 +1340,7 @@ export function runUnifiedSync(database: DatabaseConnection): Promise<UnifiedSyn
 export async function resetUnifiedSync(
   database: DatabaseConnection
 ): Promise<UnifiedSyncStatus> {
-  if (activeRun) throw new Error('当前正在同步，请等待同步完成后再重建首次同步')
+  if (activeRun || initialImports.has(database)) throw new Error('当前正在同步，请等待同步完成后再重建首次同步')
   const self = await ensureLocalSyncNode(database)
   await run(database, 'BEGIN TRANSACTION')
   try {
@@ -1331,8 +1385,13 @@ export async function resetUnifiedSync(
 export async function initializeUnifiedSyncRuntime(
   database: DatabaseConnection
 ): Promise<void> {
+  await ensureSyncUidColumns(database)
   await ensureLocalSyncNode(database)
   const status = await getUnifiedSyncStatus(database)
+  if (!initialImports.has(database) && !activeRun && status.baselineRole === 'receiver' && status.baselineStatus === 'importing') {
+    await writeSyncLocalState(database, 'baseline_status', 'failed')
+    await writeSyncLocalState(database, 'baseline_error', '上次首次同步中断，请重新选择原首次同步包继续导入')
+  }
   if (
     status.paired &&
     (

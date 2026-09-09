@@ -265,6 +265,7 @@ export async function getUnifiedSyncStatus(
     'awaiting-baseline',
     'exported',
     'importing',
+    'failed',
     'complete'
   ])
   return {
@@ -273,6 +274,7 @@ export async function getUnifiedSyncStatus(
     peerNodeId: peer?.node_id,
     syncPairId: self.sync_pair_id ?? undefined,
     baselineRole: role,
+    baselineError: await readSyncLocalState(database, 'baseline_error') || undefined,
     baselineStatus: allowedStatuses.has(baselineStatusText as SyncBaselineStatus)
       ? baselineStatusText as SyncBaselineStatus
       : fallbackStatus,

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, FolderOpened, Refresh } from '@element-plus/icons-vue'
+import { notifySyncDataChanged } from '../syncDataRefresh'
 import type {
   SyncInitialActionResult,
   UnifiedSyncConflict,
@@ -18,6 +19,9 @@ const status = ref<UnifiedSyncStatus | null>(null)
 const result = ref<UnifiedSyncRunResult | null>(null)
 const conflicts = ref<UnifiedSyncConflict[]>([])
 const initialMessage = ref('')
+const initialError = ref('')
+const canResumeInitial = computed(() => status.value?.paired &&
+  status.value.baselineRole === 'receiver' && status.value.baselineStatus !== 'complete')
 
 const visible = computed({
   get: () => props.modelValue,
@@ -31,6 +35,7 @@ const baselineLabel = computed(() => {
     'awaiting-baseline': '等待接收首次基线',
     exported: '首次同步包已生成',
     importing: '正在分块接收首次基线',
+    failed: '首次同步未完成，可重新导入原包',
     complete: '首次基线已完成'
   }
   return labels[status.value?.baselineStatus || 'not-paired'] || '未知'
@@ -56,14 +61,19 @@ async function runInitialAction(
   action: () => Promise<SyncInitialActionResult>
 ): Promise<void> {
   actionLoading.value = key
+  initialMessage.value = ''
+  initialError.value = ''
   try {
     const response = await action()
     status.value = response.status
     initialMessage.value = response.message
     if (!response.canceled) ElMessage.success(response.message)
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '首次同步操作失败')
+    initialError.value = error instanceof Error ? error.message : '首次同步操作失败'
+    ElMessage.error(initialError.value)
+    await refreshStatus()
   } finally {
+    notifySyncDataChanged()
     actionLoading.value = ''
   }
 }
@@ -98,6 +108,7 @@ async function resetSync(): Promise<void> {
   actionLoading.value = 'reset'
   try {
     status.value = await window.salaryApi.resetUnifiedSync()
+    initialError.value = ''
     result.value = null
     conflicts.value = []
     initialMessage.value = '本机同步关系已重置。请在另一端也执行重建，并清理摆渡目录中的旧同步 ZIP。'
@@ -132,6 +143,7 @@ async function runSync(): Promise<void> {
     ElMessage.error(error instanceof Error ? error.message : '同步数据失败')
     await refreshStatus()
   } finally {
+    notifySyncDataChanged()
     actionLoading.value = ''
   }
 }
@@ -158,6 +170,7 @@ async function resolveConflict(
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '处理同步冲突失败')
   } finally {
+    notifySyncDataChanged()
     actionLoading.value = ''
   }
 }
@@ -182,7 +195,9 @@ async function createInitialPackage(): Promise<void> {
 async function importInitialPackage(): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      '导入后将自动备份本机数据库，并以基准端数据替换本机同步范围内的业务数据。本机独有业务数据不会自动合并。是否继续？',
+      canResumeInitial.value
+        ? '请选择上次的原首次同步包。已完成的分块会跳过，继续导入剩余分块；不会重建同步关系。是否继续？'
+        : '导入后将自动备份本机数据库，并以基准端数据替换本机同步范围内的业务数据。本机独有业务数据不会自动合并。是否继续？',
       '接收首次同步数据',
       {
         type: 'warning',
@@ -248,6 +263,7 @@ watch(
           type="primary"
           :icon="Connection"
           :loading="actionLoading === 'offer'"
+          :disabled="Boolean(actionLoading)"
           @click="createInitialPackage"
         >
           本机作为基准端：创建首次同步包
@@ -255,12 +271,29 @@ watch(
         <el-button
           :icon="FolderOpened"
           :loading="actionLoading === 'import'"
+          :disabled="Boolean(actionLoading)"
           @click="importInitialPackage"
         >
           本机作为接收端：导入首次同步包
         </el-button>
       </div>
 
+      <el-alert
+        v-if="initialError || status?.baselineError"
+        class="section-alert"
+        type="error"
+        :closable="false"
+        :title="initialError || status?.baselineError"
+      />
+      <el-button
+        v-if="canResumeInitial"
+        :icon="FolderOpened"
+        :loading="actionLoading === 'import'"
+        :disabled="Boolean(actionLoading)"
+        @click="importInitialPackage"
+      >
+        重新选择原首次同步包，继续导入
+      </el-button>
       <el-alert
         v-if="initialMessage"
         class="section-alert"
@@ -287,6 +320,7 @@ watch(
               type="danger"
               plain
               :loading="actionLoading === 'reset'"
+              :disabled="Boolean(actionLoading)"
               @click="resetSync"
             >
               重建首次同步

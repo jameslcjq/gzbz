@@ -317,17 +317,14 @@ import { buildExpenseSubjectSummary, displayActualPayee, formatAmount, formatGri
 import type { VoucherTemplateItem } from './invoiceListHelpers'
 import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
 import ReimbursementPrintControls from './ReimbursementPrintControls.vue'
+import { watchSyncDataRefresh } from '@renderer/syncDataRefresh'
 
 // 工作台宿主用 v-if+v-show 保活本页；切回时靠 active 变化刷新批次和列表，否则报账后要重启才看到新批次。
 const props = defineProps<{ active?: boolean }>()
-watch(
-  () => props.active,
-  (now, was) => {
-    if (now && was === false) {
-      void loadBatches()
-      void loadData()
-    }
-  }
+watchSyncDataRefresh(
+  () => props.active !== false,
+  async () => { await loadBatches(); await loadData() },
+  () => ElMessage.error('刷新已报发票失败，请重试')
 )
 
 type BatchSummary = {

@@ -40,18 +40,16 @@ vi.mock('../../src/main/services/monthly-payroll/integratedPayroll', async origi
   } }
 })
 vi.mock('../../src/main/services/monthly-payroll/salaryHtmlPrintService', () => ({ countReportSheetPrintPages: async () => 1 }))
-vi.mock('../../src/main/services/historySalary', () => ({
-  historyUnitKey: () => 'u',
-  savePeriod: async (_unit: string, period: any, records: any[]) => {
-    const r = state.db!.prepare('INSERT INTO history_salary_periods (unit_key, year, month, row_count, snapshot_source, sealed) VALUES (?,?,?,?,?,1)').run('u', period.year, period.month, records.length, 'local')
-    for (const record of records) state.db!.prepare('INSERT INTO history_salary_records (period_id,id_card,values_json) VALUES (?,?,?)').run(Number(r.lastInsertRowid), record.idCard, JSON.stringify(record.values))
-  }
-}))
-
 import { archiveMonthlyPayrollRun, cancelMonthlyPayrollMonthClose } from '../../src/main/services/monthly-payroll/monthlyPayrollRuns'
+import { applyIntegratedWriteBackPlan, type IntegratedWriteBackPlan } from '../../src/main/services/monthly-payroll/integratedPayroll'
+import { readSalaryImportScope, mergeSalaryImportScopes } from '../../src/main/services/monthly-payroll/salaryImportScope'
+import { buildSalaryImportWorkbookSheets } from '../../src/main/services/monthly-payroll/salaryImportWorkbook'
 
 function rows(name = '在职工资') { return (state.db!.prepare(`SELECT * FROM "${name}" ORDER BY id`).all() as any[]).map(row => ({ ...row, 补发工资: String(Number(row.补发工资)), 补扣工资: String(Number(row.补扣工资)) })) }
-function historyCount() { return state.db!.prepare('SELECT count(*) n FROM history_salary_records').get()!.n }
+function historyCount() {
+  if (!state.db!.prepare("SELECT 1 FROM sqlite_master WHERE name='history_salary_records'").get()) return 0
+  return state.db!.prepare('SELECT count(*) n FROM history_salary_records').get()!.n
+}
 function runRow() { return state.db!.prepare('SELECT * FROM monthly_payroll_runs WHERE id=1').get() as any }
 
 beforeEach(() => {
@@ -59,7 +57,7 @@ beforeEach(() => {
   state.db = new DatabaseSync(':memory:'); state.failLog = 0; state.logged = 0; state.failRecompute = false; state.failCancelSave = false
   state.columns = [...new Set(['业务年度', '月份', '姓名', '证件号码', '工资类别名称', '补扣工资', '当月个人所得税', '应发工资', '应发工资小计', '代扣工资', '代扣合计', '实发合计', ...integratedActivePayFields, ...integratedActiveInsuranceFields])]
   state.db.exec(`
-    CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
     CREATE TABLE monthly_payroll_runs (id INTEGER PRIMARY KEY, year INTEGER, month INTEGER, unit_full_name TEXT,
       source_salary_path TEXT, source_social_path TEXT, source_tax_path TEXT, insurance_import_path TEXT,
       salary_import_path TEXT, payroll_backpay_path TEXT, voucher_import_path TEXT, report_snapshot TEXT,
@@ -67,8 +65,6 @@ beforeEach(() => {
     CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT);
     CREATE TABLE file_operation_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, action TEXT, file_path TEXT, target_path TEXT, file_label TEXT, existed INTEGER, file_size INTEGER, sha256 TEXT, error TEXT);
-    CREATE TABLE history_salary_periods (id INTEGER PRIMARY KEY, unit_key TEXT, year INTEGER, month INTEGER, row_count INTEGER, snapshot_source TEXT, sealed INTEGER);
-    CREATE TABLE history_salary_records (id INTEGER PRIMARY KEY, period_id INTEGER, id_card TEXT, values_json TEXT);
   `)
   for (const name of names) {
     state.db.exec(`CREATE TABLE "${name}" (id INTEGER PRIMARY KEY, ${state.columns.map(column => '"' + column + '" TEXT').join(',')}, md_updated_at TEXT)`)
@@ -82,7 +78,36 @@ beforeEach(() => {
 afterEach(() => { state.db?.close(); rmSync(state.root, { recursive: true, force: true }) })
 
 describe('实际月结与反月结服务（隔离 SQLite 和文件目录）', () => {
-  it('历史保存原金额，归档后推进一次，反月结恢复月份与补发补扣', async () => {
+  const changePlan = (fieldName: string, value: number): IntegratedWriteBackPlan => ({
+    manual: [], identityReviews: [], changes: [{ worksheetName: '在职工资', idCard: 'test-person', name: '测试',
+      fieldName, sourceValue: value, targetValue: 0, batchCode: '', reason: '测试工资变化', updates: [{ rowId: 1, value }] }]
+  })
+  it('回写后生成失败，重试无新差异仍保留回传范围并按最新金额重出', async () => {
+    const period = { year: 2026, month: 8 }
+    const db = state.db! as any
+    await applyIntegratedWriteBackPlan(changePlan('岗位工资', 5136), period)
+    // 模拟生成被月份校验拦截：没有生成或保存报表；下一次预处理已经没有岗位工资差异。
+    await applyIntegratedWriteBackPlan({ changes: [], manual: [], identityReviews: [] }, period)
+    await applyIntegratedWriteBackPlan(changePlan('岗位津贴', 1388), period)
+    const scope = mergeSalaryImportScopes(await readSalaryImportScope(db, period), { fields: [], idCards: [] })
+    expect(scope).toEqual({ fields: ['岗位工资', '岗位津贴'], idCards: ['test-person'] })
+    const sheets = await buildSalaryImportWorkbookSheets({ active: {}, survivor: {}, survivorPeople: [], activePeople: [
+      { idCard: 'test-person', name: '测试', account: '', rowNumber: 1, values: { 岗位工资: 5200, 岗位津贴: 1388 } }
+    ] }, { includedFields: scope.fields, includedIdCards: scope.idCards })
+    expect(sheets[0].aoa[1]).toContain(5200)
+    expect(sheets[0].aoa[1]).toContain(1388)
+    expect(await readSalaryImportScope(db, period)).toEqual(scope)
+    expect(await readSalaryImportScope(db, { year: 2026, month: 9 })).toEqual({ fields: [], idCards: [] })
+  })
+  it('工资回写失败时同时回滚回传范围，损坏的范围记录不能静默丢弃', async () => {
+    const period = { year: 2026, month: 8 }
+    state.db!.exec(`CREATE TRIGGER reject_pay BEFORE UPDATE ON "在职工资" BEGIN SELECT RAISE(ABORT, '模拟回写失败'); END;`)
+    await expect(applyIntegratedWriteBackPlan(changePlan('岗位工资', 5136), period)).rejects.toThrow('模拟回写失败')
+    expect(await readSalaryImportScope(state.db! as any, period)).toEqual({ fields: [], idCards: [] })
+    state.db!.prepare('INSERT INTO app_settings(key,value) VALUES (?,?)').run('monthly-payroll.salary-import-scope.2026-08', '{"fields":12,"idCards":[]}')
+    await expect(readSalaryImportScope(state.db! as any, period)).rejects.toThrow('记录损坏')
+  })
+  it('首次使用无历史表也能保存原金额，归档后推进一次，反月结恢复月份与补发补扣', async () => {
     const result = await archiveMonthlyPayrollRun(1)
     expect(historyCount()).toBe(3)
     expect(JSON.parse(String(state.db!.prepare('SELECT values_json FROM history_salary_records LIMIT 1').get()!.values_json))['补发工资']).toBe('100')

@@ -23,6 +23,7 @@ import {
   resolvePersonnelStatus
 } from '../services/personnelStatus'
 import { ensurePackagedLookupSeeds } from '../services/lookupSeeds'
+import { ensureHistorySalarySchema } from './historySalarySchema'
 
 const require = createRequire(import.meta.url)
 const BetterSqlite = require('better-sqlite3') as new (path: string) => BetterSqliteDatabase
@@ -57,6 +58,7 @@ async function initDatabase(): Promise<DatabaseConnection> {
   `)
   await exec(db, readRetainedSchemaSql())
   await ensureSystemTables(db)
+  await ensureHistorySalarySchema(db)
   await syncWorksheetColumns(db)
   await ensurePackagedLookupSeeds(db)
   await backfillHrBankFieldsFromBudget(db)

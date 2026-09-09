@@ -15,6 +15,7 @@ try {
     platform: 'node',
     format: 'esm',
     target: 'node20',
+    banner: { js: "import { fileURLToPath as testFileURLToPath } from 'node:url'; import { dirname as testDirname } from 'node:path'; const __dirname = testDirname(testFileURLToPath(import.meta.url));" },
     external: ['electron', 'better-sqlite3', 'yauzl'],
     logLevel: 'silent'
   })
@@ -27,7 +28,7 @@ try {
   if (result.stdout) process.stdout.write(result.stdout)
   if (result.stderr) process.stderr.write(result.stderr)
   if (result.error) throw result.error
-  if (result.status !== 0) process.exit(result.status ?? 1)
+    if (result.status !== 0) process.exitCode = result.status ?? 1
 } finally {
   await rm(tempDir, { recursive: true, force: true })
 }

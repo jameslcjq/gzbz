@@ -7,6 +7,7 @@ export type SyncBaselineStatus =
   | 'awaiting-baseline'
   | 'exported'
   | 'importing'
+  | 'failed'
   | 'complete'
 
 export interface SyncInitialOffer {
@@ -64,6 +65,7 @@ export interface UnifiedSyncStatus {
   syncPairId?: string
   baselineRole?: SyncBaselineRole
   baselineStatus: SyncBaselineStatus
+  baselineError?: string
   mediaPath?: string
   pendingChanges: number
   openConflicts: number

@@ -14,12 +14,15 @@ import type { DatabaseConnection } from '../src/main/db/connection'
 import {
   createUnifiedSyncInitialPackage,
   importUnifiedSyncInitialPackage,
+  initializeUnifiedSyncRuntime,
   listUnifiedSyncConflicts,
   performUnifiedSync,
   resetUnifiedSync,
   resolveUnifiedSyncConflict
 } from '../src/main/services/sync/syncEngine'
-import { upsertPeerSyncNode } from '../src/main/services/sync/syncIdentity'
+import { getUnifiedSyncStatus, upsertPeerSyncNode } from '../src/main/services/sync/syncIdentity'
+import { ensureHistorySalarySchema } from '../src/main/db/historySalarySchema'
+import { ensureSyncUidColumns } from '../src/main/services/sync/syncSchema'
 
 const require = createRequire(import.meta.url)
 const BetterSqlite = require('better-sqlite3') as new (path: string) => BetterSqliteDatabase
@@ -331,6 +334,7 @@ function openIntegrationDatabase(
       (table_name, sync_class, has_file_path_columns, deprecated, key_whitelist_split)
     VALUES
       ('business_records', 'sync', 1, 0, 0),
+      ('app_settings', 'sync', 0, 0, 1),
       ('mobile_invoice_captures', 'sync', 1, 0, 0);
   `)
   return database as DatabaseConnection
@@ -370,6 +374,10 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
   }
   try {
     for (const database of [authority, receiver]) {
+      await ensureHistorySalarySchema(database)
+      database.exec(`INSERT INTO sync_table_registry (table_name, sync_class)
+        VALUES ('history_salary_periods', 'sync'), ('history_salary_records', 'sync')`)
+      await ensureSyncUidColumns(database)
       database.prepare(`DELETE FROM sync_nodes WHERE role = 'peer'`).run()
       database.prepare(
         `UPDATE sync_nodes SET sync_pair_id = NULL, key_ref = NULL WHERE role = 'self'`
@@ -390,6 +398,16 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
        VALUES ('old-local-row', 1, 'D:\\receiver\\old.xlsx')`
     ).run()
 
+    const scopeKey = 'monthly-payroll.salary-import-scope.2026-09'
+    const initialScope = JSON.stringify({ fields: ['岗位工资'], idCards: ['test-history-id'] })
+    authority.prepare('INSERT INTO app_settings (key,value) VALUES (?,?)').run(scopeKey, initialScope)
+    authority.exec(`INSERT INTO history_salary_periods
+      (id, unit_key, year, month, row_count, salary_categories, snapshot_source, sealed)
+      VALUES (41, 'school', 2026, 9, 1, '[]', 'local', 1);
+      INSERT INTO history_salary_records
+      (period_id,salary_type_id,salary_category,batch_id,batch_name,name,id_card,row_index,values_json)
+      VALUES (41,'active','事业','batch','工资','测试人员','test-history-id',0,'{"amount":100}')`)
+
     const initialBuilt = await createUnifiedSyncInitialPackage(authority, {
       saveFilePath: join(mediaFolder, 'selected.zip'),
       pairingKey: key,
@@ -402,11 +420,40 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     const baselineFiles = (await readdir(mediaFolder)).filter((name) => name.endsWith('.zip'))
     assert.equal(baselineFiles.length, 1)
     assert.match(baselineFiles[0], /^数据包-\d{8}-\d{6}(?:-\d+)?\.zip$/)
-    const initialReceived = await importUnifiedSyncInitialPackage(receiver, {
+    // 缺表在清库之前被发现，首次失败仍保留原接收端业务数据。
+    receiver.exec('DROP TABLE history_salary_records')
+    const importRuntime = {
       openFilePath: initialBuilt.filePath,
       storeKey: async () => 'test-key-ref',
       createBaselineBackup: runtime.createBaselineBackup
-    })
+    }
+    await assert.rejects(importUnifiedSyncInitialPackage(receiver, importRuntime), /history_salary_records/)
+    assert.equal(receiver.prepare('SELECT business_key FROM business_records').get()!.business_key, 'old-local-row')
+    assert.equal((await getUnifiedSyncStatus(receiver)).baselineStatus, 'failed')
+    assert.ok(existsSync(initialBuilt.filePath!))
+    await ensureHistorySalarySchema(receiver)
+    // 不在测试里提前补 sync_uid：真实导入入口必须修复启动后新建的表。
+    assert.equal(receiver.prepare('PRAGMA table_info(history_salary_records)').all().some((row: any) => row.name === 'sync_uid'), false)
+    // 模拟后续分块失败，确认已提交分块可继续，原包不丢失。
+    receiver.exec(`CREATE TRIGGER fail_history_chunk BEFORE INSERT ON history_salary_records
+      BEGIN SELECT RAISE(ABORT, 'test history chunk interrupted'); END`)
+    await assert.rejects(importUnifiedSyncInitialPackage(receiver, importRuntime), /test history chunk interrupted/)
+    const interrupted = await getUnifiedSyncStatus(receiver)
+    assert.equal(interrupted.baselineStatus, 'failed')
+    assert.match(interrupted.baselineError!, /test history chunk interrupted/)
+    assert.ok(Number(receiver.prepare('SELECT next_chunk FROM sync_baseline_progress').get()!.next_chunk) > 0)
+    receiver.exec(`UPDATE sync_local_state SET value='importing' WHERE key='baseline_status'`)
+    await initializeUnifiedSyncRuntime(receiver)
+    assert.equal((await getUnifiedSyncStatus(receiver)).baselineStatus, 'failed')
+    receiver.exec('DROP TRIGGER fail_history_chunk')
+    const initialReceived = await importUnifiedSyncInitialPackage(receiver, importRuntime)
+    assert.equal(initialReceived.status.baselineError, undefined)
+    const historyRecord = receiver.prepare(`SELECT r.period_id,p.id,p.snapshot_source,p.sealed
+      FROM history_salary_records r JOIN history_salary_periods p ON p.id=r.period_id`).get()!
+    assert.equal(historyRecord.period_id, historyRecord.id)
+    assert.notEqual(historyRecord.id, 41)
+    assert.equal(historyRecord.snapshot_source, 'local')
+    assert.equal(historyRecord.sealed, 1)
     assert.equal(initialReceived.status.paired, true)
     assert.equal(initialReceived.status.baselineStatus, 'complete')
     assert.equal((await readdir(mediaFolder)).length, 0)
@@ -497,6 +544,29 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     ).get() as { amount: number }).amount, 145)
     assert.equal((await listUnifiedSyncConflicts(authority)).length, 0)
 
+    assert.equal(receiver.prepare('SELECT value FROM app_settings WHERE key=?').get(scopeKey)!.value, initialScope)
+    const expandedScope = JSON.stringify({ fields: ['岗位工资', '岗位津贴'], idCards: ['test-history-id'] })
+    authority.prepare('UPDATE app_settings SET value=? WHERE key=?').run(expandedScope, scopeKey)
+    await performUnifiedSync(authority, runtime)
+    await performUnifiedSync(receiver, runtime)
+    assert.equal(receiver.prepare('SELECT value FROM app_settings WHERE key=?').get(scopeKey)!.value, expandedScope)
+
+    // 历史表也必须继续参与增量写入、更新、删除，且期间外键按 sync_uid 映射。
+    authority.exec(`INSERT INTO history_salary_records
+      (period_id,salary_type_id,salary_category,batch_id,batch_name,name,id_card,row_index,values_json)
+      VALUES (41,'active','事业','batch','工资','新增人员','test-history-new',1,'{"amount":200}')`)
+    await performUnifiedSync(authority, runtime)
+    await performUnifiedSync(receiver, runtime)
+    assert.equal(receiver.prepare('SELECT COUNT(*) AS n FROM history_salary_records').get()!.n, 2)
+    authority.exec(`UPDATE history_salary_records SET values_json='{"amount":250}' WHERE id_card='test-history-new'`)
+    await performUnifiedSync(authority, runtime)
+    await performUnifiedSync(receiver, runtime)
+    assert.equal(receiver.prepare("SELECT values_json FROM history_salary_records WHERE id_card='test-history-new'").get()!.values_json, '{"amount":250}')
+    authority.exec("DELETE FROM history_salary_records WHERE id_card='test-history-new'")
+    await performUnifiedSync(authority, runtime)
+    await performUnifiedSync(receiver, runtime)
+    assert.equal(receiver.prepare('SELECT COUNT(*) AS n FROM history_salary_records').get()!.n, 1)
+
     const authorityUid = (authority.prepare(
       `SELECT sync_uid FROM business_records WHERE business_key = 'salary-202607'`
     ).get() as { sync_uid: string }).sync_uid
@@ -558,7 +628,6 @@ void app.whenReady().then(async () => {
     app.quit()
   } catch (error) {
     console.error(error)
-    process.exitCode = 1
-    app.quit()
+    app.exit(1)
   }
 })

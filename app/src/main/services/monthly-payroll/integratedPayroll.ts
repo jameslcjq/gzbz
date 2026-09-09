@@ -1,4 +1,6 @@
 import { all, getDatabase, run } from '../../db/connection'
+import { rememberSalaryImportScope } from './salaryImportScope'
+import type { SalaryPeriod } from '../../../shared/salaryPeriod'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../../db/schema'
 import { findColumnByName, getWorksheetByName, tableNameOf } from '../worksheetTable'
 import type {
@@ -797,7 +799,7 @@ export function mergeIntegratedWriteBackPlans(...plans: IntegratedWriteBackPlan[
   }
 }
 
-export async function applyIntegratedWriteBackPlan(plan: IntegratedWriteBackPlan): Promise<void> {
+export async function applyIntegratedWriteBackPlan(plan: IntegratedWriteBackPlan, importPeriod?: SalaryPeriod): Promise<void> {
   if (plan.changes.length === 0) return
   const worksheetCache = new Map<string, {
     table: string
@@ -820,6 +822,7 @@ export async function applyIntegratedWriteBackPlan(plan: IntegratedWriteBackPlan
 
   await run(database, 'BEGIN TRANSACTION')
   try {
+    if (importPeriod) await rememberSalaryImportScope(database, importPeriod, buildSalaryImportDiff(plan))
     for (const change of plan.changes) {
       const target = resolveTarget(change.worksheetName)
       const columnName = target.fieldColumns.get(change.fieldName)
