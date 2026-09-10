@@ -11,8 +11,8 @@
  * 文档里，纸张与版式一致。
  *
  * 保真做法：读工作簿原始网格（合并单元格、隐藏列、Excel 列宽、单元格内换行）
- * 一比一还原；整表按 Excel 真实列宽等比缩放到页宽（等同 FitToPagesWide=1），
- * 金额不折行；纵向按纸高自然分页，表头逐页重复。
+ * 保留表格结构；按正文内容分配最终纸面列宽和字号，金额不折行；纵向按纸高
+ * 自然分页，表头逐页重复。Excel 尾部只有格式的空列不进入打印范围。
  */
 
 import { readFileSync } from 'node:fs'
@@ -109,7 +109,7 @@ type Merge = { r0: number; c0: number; r1: number; c1: number }
 /** 渲染用的统一网格模型：工作簿表和报表附加表都先转成它，再走同一套排版。 */
 type Grid = {
   cells: string[][]
-  /** `px`＝按 Excel 原始列宽并整表缩放；`percent`＝按比例铺满页宽。 */
+  /** `px`＝按工资正文内容分配纸面列宽；`percent`＝附加报表按比例铺满页宽。 */
   widthMode: 'px' | 'percent'
   colWidths: number[]
   hiddenCols: boolean[]
@@ -244,13 +244,33 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper): string {
       .join('')
   }
 
-  const naturalPx = visibleCols.reduce((sum, c) => sum + (grid.colWidths[c] || 50), 0)
   const availablePx = PAPER_CONTENT_WIDTH_MM[paper] * PX_PER_MM
-  const zoom = naturalPx > 0 ? Math.min(1, availablePx / naturalPx) : 1
+  // Excel 列宽受工作簿默认字体影响，不能连同正文一起缩小。按实际正文所需宽度
+  // 分配列宽；多级表头允许折行，金额仍完整单行显示。字号使用最终纸面像素。
+  const textUnits = (text: string): number => Math.max(...text.split(/\r?\n/).map((line) =>
+    Array.from(line).reduce((sum, char) => sum + (/[^\x00-\xff]/.test(char) ? 1 : 0.62), 0)), 0)
+  const units = visibleCols.map((c) => {
+    let width = 2
+    for (let r = headerStart; r < rowCount; r += 1) {
+      if (covered.has(`${r},${c}`)) continue
+      const merge = spanByTopLeft.get(`${r},${c}`)
+      if (merge && merge.c1 > merge.c0) continue
+      const value = textUnits(grid.cells[r]?.[c] ?? '')
+      width = Math.max(width, r < dataStart ? Math.min(4, value) : value)
+    }
+    return width
+  })
+  const paddingPx = 3
+  const unitTotal = units.reduce((sum, width) => sum + width, 0)
+  const fontPx = Math.min(11, (availablePx - paddingPx * visibleCols.length) / unitTotal)
+  const extraPx = Math.max(0, availablePx - unitTotal * fontPx - paddingPx * visibleCols.length)
+  const originalWidth = visibleCols.reduce((sum, c) => sum + (grid.colWidths[c] || 50), 0)
+  const widths = units.map((width, index) => width * fontPx + paddingPx +
+    extraPx * (grid.colWidths[visibleCols[index]] || 50) / originalWidth)
   const colgroup =
-    '<colgroup>' + visibleCols.map((c) => `<col style="width:${grid.colWidths[c] || 50}px">`).join('') + '</colgroup>'
+    '<colgroup>' + widths.map((width) => `<col style="width:${width.toFixed(3)}px">`).join('') + '</colgroup>'
   return bodyRanges
-    .map((range) => `<section class="${sectionClass}"><div class="zoomer" style="zoom:${zoom.toFixed(4)}"><table class="grid" style="width:${naturalPx}px">${colgroup}<thead>${thead}</thead><tbody>${bodyHtml(range)}</tbody></table></div></section>`)
+    .map((range) => `<section class="${sectionClass}"><div class="zoomer" style="--salary-font:${fontPx.toFixed(3)}px"><table class="grid" style="width:${availablePx}px">${colgroup}<thead>${thead}</thead><tbody>${bodyHtml(range)}</tbody></table></div></section>`)
     .join('')
 }
 
@@ -262,9 +282,38 @@ function buildWorkbookGrid(
   const sheet = workbook.Sheets[sheetName]
   if (!sheet || !sheet['!ref']) return null
   const range = XLSX.utils.decode_range(sheet['!ref'])
-  const colCount = range.e.c + 1
+  let colCount = range.e.c + 1
   const rowCount = range.e.r + 1
   const cols = sheet['!cols'] ?? []
+
+  // !ref 包括只剩格式的空白格。仅裁掉尾部全空列，不移除表内空金额格或有表头的备注栏。
+  // 有内容的合并单元格保留完整跨度，避免裁掉标题/签字栏的一部分。
+  let lastContentCol = -1
+  for (const address of Object.keys(sheet)) {
+    if (address.startsWith('!')) continue
+    const cell = sheet[address] as XLSX.CellObject
+    if (String(cell.w ?? cell.v ?? '').trim() !== '') {
+      lastContentCol = Math.max(lastContentCol, XLSX.utils.decode_cell(address).c)
+    }
+  }
+  for (const merge of sheet['!merges'] ?? []) {
+    const cell = sheet[XLSX.utils.encode_cell(merge.s)] as XLSX.CellObject | undefined
+    if (String(cell?.w ?? cell?.v ?? '').trim() !== '') lastContentCol = Math.max(lastContentCol, merge.e.c)
+  }
+  // 个税是打印时补上的内容：源表这一列尚为空，也不能被当作格式残留裁掉。
+  if (sheetName === '公办在职' && range.e.c >= ACTIVE_TAX_COL_INDEX) {
+    const hasTaxHeaderAnchor = Array.from({ length: Math.min(rowCount, 8) }, (_, r) => {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c: ACTIVE_TAX_COL_INDEX - 1 })]
+      return String(cell?.w ?? cell?.v ?? '').includes('公积金')
+    }).some(Boolean)
+    const hasTaxOverride = Array.from({ length: rowCount }, (_, r) => {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c: ACTIVE_ID_COL_INDEX })]
+      return Object.prototype.hasOwnProperty.call(options.taxByIdCard ?? {}, String(cell?.w ?? cell?.v ?? '').trim().toUpperCase())
+    }).some(Boolean)
+    if (hasTaxHeaderAnchor || hasTaxOverride) lastContentCol = Math.max(lastContentCol, ACTIVE_TAX_COL_INDEX)
+  }
+  if (lastContentCol < 0) return null
+  colCount = Math.min(colCount, lastContentCol + 1)
 
   const colWidths: number[] = []
   const hiddenCols: boolean[] = []
@@ -310,11 +359,11 @@ function buildWorkbookGrid(
     }
   }
 
-  const merges: Merge[] = (sheet['!merges'] ?? []).map((m) => ({
+  const merges: Merge[] = (sheet['!merges'] ?? []).filter((m) => m.s.c < colCount).map((m) => ({
     r0: m.s.r,
     c0: m.s.c,
     r1: m.e.r,
-    c1: m.e.c
+    c1: Math.min(m.e.c, colCount - 1)
   }))
 
   return {
@@ -514,8 +563,11 @@ export function buildSalaryPrintHtml(workbookPath: string, options: SalaryPrintH
   .zoomer { zoom: 1; }
   .grid { border-collapse: collapse; table-layout: fixed; }
   .grid td { border: 0.5px solid #000; padding: 1px 3px; font-size: 9px; line-height: 1.1; text-align: center; vertical-align: middle; white-space: nowrap; overflow: hidden; }
-  /* 工资明细按 Excel 原列宽整表缩放；字号提高一级，列仍完整落在一页。 */
-  .salary-workbook-sheet .grid td { font-size: 11px; }
+  /* 工资明细使用纸面字号，避免宽列把字体整体缩小。 */
+  .salary-workbook-sheet .grid td { font-size: var(--salary-font); padding: 0.5px 1px; }
+  .salary-workbook-sheet .grid td.num { font-family: Arial, sans-serif; }
+  .salary-workbook-sheet .r-head td { white-space: normal; overflow-wrap: anywhere; }
+  .salary-workbook-sheet .r-last td { white-space: normal; }
   .grid td.num { text-align: right; font-family: 'Consolas', 'Courier New', monospace; }
   .grid td.id-card { text-align: center; font-family: 'Consolas', 'Courier New', monospace; }
   .grid tr { break-inside: avoid; page-break-inside: avoid; }

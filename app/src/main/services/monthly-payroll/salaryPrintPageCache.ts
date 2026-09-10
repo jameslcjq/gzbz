@@ -17,9 +17,9 @@ const inFlight = new Map<string, Promise<MonthlyPayrollSalaryPrintPageSummary>>(
  * 升级后照样命中旧结果——改了统计口径却不动这个数，等于改了个寂寞。
  * 凡是会影响 HTML 分页的改动（页边距、缩放、重复标题行、纸张选择）都要 +1。
  *
- * v6：公办在职、遗补的正文字号提高一级；A4 自然分页可能变化，必须清掉旧页数。
+ * v7：裁掉工作簿格式残留尾列，按正文内容分配列宽和纸面字号，重新统计分页。
  */
-const PAGE_SUMMARY_RULE_VERSION = 'v6-html-workbook-font-11px'
+const PAGE_SUMMARY_RULE_VERSION = 'v7-html-content-width-font'
 
 export function salaryPrintSummaryCacheKey(
   salaryWorkbookPath: string | undefined,

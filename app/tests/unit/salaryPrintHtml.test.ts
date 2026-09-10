@@ -39,6 +39,39 @@ const extraSheet = {
 }
 
 describe('工资表 HTML 纸张模式', () => {
+  it('尾部个税列在源表为空时仍保留打印覆盖值', () => {
+    const book = XLSX.utils.book_new()
+    const sheet = XLSX.utils.aoa_to_sheet([['序号', '姓名', '身份证号'], [1, '测试', 'ID-1']])
+    sheet['!ref'] = 'A1:AK2'
+    XLSX.utils.book_append_sheet(book, sheet, '公办在职')
+    const path = join(testDir, '空个税列.xlsx')
+    XLSX.writeFile(book, path)
+    const html = buildSalaryPrintHtml(path, { paper: 'small', taxByIdCard: { 'ID-1': 61.1 } })
+    expect(html.match(/<col style=/g)).toHaveLength(25)
+    expect(html).toContain('61.10</td>')
+  })
+
+  it('裁掉格式残留尾列，保留空金额、备注和有内容合并栏，宽列不再压小字体', () => {
+    const workbook = XLSX.utils.book_new()
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['打印范围测试'], ['序号', '姓名', '金额', '备注'], [1, '张三', 0, ''],
+      ['', '签字栏']
+    ])
+    sheet['!merges'] = [XLSX.utils.decode_range('A1:D1'), XLSX.utils.decode_range('B4:E4')]
+    sheet['!ref'] = 'A1:M4'
+    sheet['!cols'] = Array.from({ length: 13 }, () => ({ wpx: 300 }))
+    XLSX.utils.book_append_sheet(workbook, sheet, '遗补')
+    const path = join(testDir, '格式残留.xlsx')
+    XLSX.writeFile(workbook, path)
+    const html = buildSalaryPrintHtml(path, { paper: 'small' })
+    expect(html.match(/<col style=/g)).toHaveLength(5)
+    expect(html).toContain('备注</td>')
+    expect(html).toContain('class="num">0</td>')
+    expect(html).toContain('colspan="4">签字栏</td>')
+    expect(html).toContain('--salary-font:11.000px')
+    expect(html).not.toContain('style="zoom:')
+  })
+
   it('界面名称保持为 210*130 和 A4', () => {
     expect(SALARY_PRINT_PAPER_LABELS).toEqual({ small: '210*130', a4: 'A4' })
   })
@@ -92,7 +125,7 @@ describe('工资表 HTML 纸张模式', () => {
       expect(smallHtml.match(/<section class="sheet salary-workbook-sheet">/g)).toHaveLength(3)
       expect(smallHtml.match(/<tbody>/g)).toHaveLength(3)
       expect(a4Html.match(/<section class="sheet salary-workbook-sheet">/g)).toHaveLength(1)
-      expect(smallHtml).toContain('.salary-workbook-sheet .grid td { font-size: 11px; }')
+      expect(smallHtml).toContain('font-size: var(--salary-font)')
     }
   })
 
