@@ -539,6 +539,10 @@ const hasSalaryWorkbookSource = computed(() =>
   Boolean(salarySourcePath.value || selectedHistoryRun.value?.sourceSalaryPath)
 )
 const effectiveDataSourceMode = computed<MonthlyPayrollDataSourceMode>(() => selectedDataSourceMode.value)
+const salaryPrintMode = computed<MonthlyPayrollDataSourceMode>(() =>
+  report.value?.dataSourceMode ?? selectedHistoryRun.value?.dataSourceMode ?? effectiveDataSourceMode.value
+)
+const hasSalaryPrintSource = computed(() => salaryPrintMode.value === 'integrated' || hasSalaryWorkbookSource.value)
 
 // 工资表源文件就绪即后台预热 HTML/PDF 打印页数统计，用户点“生成”时可直接命中缓存。
 // fire-and-forget：失败静默；主进程单飞锁去重，不阻塞任何交互。一体化模式无源文件、不触发。
@@ -1185,7 +1189,8 @@ const visibleSheets = computed(() =>
 const visibleReportTabNames = computed(() => {
   return insertSalaryWebTabsBeforeRetiredHousing(
     visibleSheets.value.map((sheet) => sheet.name),
-    hasSalaryWorkbookSource.value
+    hasSalaryPrintSource.value,
+    salaryPrintMode.value
   )
 })
 
@@ -1262,7 +1267,7 @@ const availablePrintAllSheets = computed(() =>
 )
 
 const canPrintAll = computed(() => {
-  const shouldPrintSalaryWorkbook = hasSalaryWorkbookSource.value
+  const shouldPrintSalaryWorkbook = hasSalaryPrintSource.value
   if (availablePrintAllSheets.value.length === 0 && !shouldPrintSalaryWorkbook) return false
   const needsReport =
     shouldPrintSalaryWorkbook || availablePrintAllSheets.value.some((name) => !isVoucherPrintSheet(name))
@@ -1330,12 +1335,22 @@ async function printAllReports(): Promise<void> {
 function resolveSalaryPrintPaths():
   | {
       salaryWorkbookPath: string
+      integratedPeriod?: { year: number; month: number }
       salaryWorkbookFallbackPaths: string[]
       taxWorkbookPath?: string
       taxWorkbookFallbackPaths: string[]
       extraSheets: SalaryPrintExtraSheet[]
     }
   | null {
+  if (salaryPrintMode.value === 'integrated') {
+    return {
+      salaryWorkbookPath: '', salaryWorkbookFallbackPaths: [], taxWorkbookFallbackPaths: [],
+      integratedPeriod: selectedHistoryRun.value
+        ? { year: selectedHistoryRun.value.year, month: selectedHistoryRun.value.month }
+        : { ...selectedPeriod.value },
+      extraSheets: salaryCompanionSheets()
+    }
+  }
   const salaryWorkbookPath =
     salarySourcePath.value || selectedHistoryRun.value?.sourceSalaryPath || ''
   if (!salaryWorkbookPath) return null
@@ -1399,6 +1414,7 @@ async function loadSalaryWorkbookHtml(): Promise<void> {
   const onlySheetCandidates = salaryWorkbookSheetCandidates(activeReportSheet.value)
   try {
     const html = await window.salaryApi.getSalaryWorkbookHtml({
+      integratedPeriod: paths.integratedPeriod,
       salaryWorkbookPath: paths.salaryWorkbookPath,
       salaryWorkbookFallbackPaths: paths.salaryWorkbookFallbackPaths,
       taxWorkbookPath: paths.taxWorkbookPath,
@@ -1425,6 +1441,9 @@ watch(
     salarySourcePath.value,
     selectedHistoryRun.value?.sourceSalaryPath,
     selectedHistoryRun.value?.sourceTaxPath,
+    selectedPeriod.value.year,
+    selectedPeriod.value.month,
+    salaryPrintMode.value,
     printSettings.value.salaryPaper
   ] as const,
   ([activeSheetName]) => {
@@ -1454,6 +1473,7 @@ async function printSalaryWorkbookHtml(onlySheetCandidates?: string[]): Promise<
     let pageRanges: Array<{ from: number; to: number }> | undefined
     if (onlySheetCandidates && printPageRangeText.value.trim()) {
       const summary = await window.salaryApi.getSalaryWorkbookPrintPageSummary({
+        integratedPeriod: paths.integratedPeriod,
         salaryWorkbookPath: paths.salaryWorkbookPath,
         salaryWorkbookFallbackPaths: paths.salaryWorkbookFallbackPaths,
         taxWorkbookPath: paths.taxWorkbookPath,
@@ -1538,6 +1558,10 @@ async function buildVoucherPrintPageSummary(paper: SalaryPrintPaper): Promise<{
 }> {
   const items: VoucherPrintPageSummaryItem[] = []
   const salarySummary = await getSalaryPrintPageSummary(paper)
+  if (salaryPrintMode.value === 'integrated') {
+    const localItems = (salarySummary?.items ?? []).map((item) => ({ label: item.label, pages: item.pages }))
+    return { items: localItems, totalPages: localItems.reduce((sum, item) => sum + item.pages, 0) }
+  }
   const salaryPages = salarySummary?.items.find((item) => item.label === '工资表')?.pages ?? 0
   const survivorPages = salarySummary?.items
     .filter((item) => item.label === '遗补')
@@ -1558,6 +1582,12 @@ async function buildVoucherPrintPageSummary(paper: SalaryPrintPaper): Promise<{
 }
 
 async function getSalaryPrintPageSummary(paper: SalaryPrintPaper): Promise<MonthlyPayrollSalaryPrintPageSummary | null> {
+  if (salaryPrintMode.value === 'integrated') {
+    const paths = resolveSalaryPrintPaths()
+    if (!paths) return null
+    return window.salaryApi.getSalaryWorkbookPrintPageSummary({ ...paths, paper,
+      extraSheets: salaryCompanionSheets(['退休房补']) })
+  }
   const salaryWorkbookPath =
     effectiveSourcePath('salary', detected.value?.salaryWorkbookPath) ||
     selectedHistoryRun.value?.sourceSalaryPath ||
@@ -2360,7 +2390,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
               <span>A4边框</span>
               <el-switch v-model="showA4DebugBorder" size="small" />
             </label>
-            <label v-if="hasSalaryWorkbookSource">
+            <label v-if="hasSalaryPrintSource">
               <span>工资表纸张</span>
               <el-select
                 v-model="printSettings.salaryPaper"
@@ -2414,7 +2444,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             <el-button
               :icon="Download"
               :loading="salaryPdfExporting"
-              :disabled="!hasSalaryWorkbookSource"
+              :disabled="!hasSalaryPrintSource"
               @click="exportSalaryWorkbookPdf"
             >
               导出PDF

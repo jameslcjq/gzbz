@@ -463,6 +463,7 @@ const salaryApi = {
   exportMonthlyPayrollImportFiles: (id: number): Promise<MonthlyPayrollImportFileResult> =>
     ipcRenderer.invoke('monthly-payroll:export-import-files', id),
   getSalaryWorkbookPrintPageSummary: (request: {
+    integratedPeriod?: { year: number; month: number }
     salaryWorkbookPath: string
     salaryWorkbookFallbackPaths?: string[]
     taxWorkbookPath?: string
@@ -474,6 +475,7 @@ const salaryApi = {
     ipcRenderer.invoke('monthly-payroll:salary-print-page-summary', request),
   // 工资表 HTML 打印（不依赖驱动自定义纸；paper: 'a4' | 'small'=210×130）。
   printSalaryWorkbookHtml: (request: {
+    integratedPeriod?: { year: number; month: number }
     salaryWorkbookPath: string
     salaryWorkbookFallbackPaths?: string[]
     taxWorkbookPath?: string
@@ -486,6 +488,7 @@ const salaryApi = {
   }): Promise<void> => ipcRenderer.invoke('monthly-payroll:print-salary-html', request),
   // 获取与打印、PDF 同源的网页版工资表，供报表页签内嵌显示。
   getSalaryWorkbookHtml: (request: {
+    integratedPeriod?: { year: number; month: number }
     salaryWorkbookPath: string
     salaryWorkbookFallbackPaths?: string[]
     taxWorkbookPath?: string
@@ -496,6 +499,7 @@ const salaryApi = {
   }): Promise<string> => ipcRenderer.invoke('monthly-payroll:get-salary-html', request),
   // 工资表导出 PDF（落「数据输出」，返回文件路径）。
   exportSalaryWorkbookPdf: (request: {
+    integratedPeriod?: { year: number; month: number }
     salaryWorkbookPath: string
     salaryWorkbookFallbackPaths?: string[]
     taxWorkbookPath?: string

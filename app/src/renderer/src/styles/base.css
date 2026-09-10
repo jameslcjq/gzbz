@@ -1,3 +1,15 @@
+/* 消息提示挂在 body 上，不能依赖业务页的 scoped 样式隐藏。
+   连续打印时，上一项任务的提示仍可能可见；纸面上只保留报表内容。 */
+@media print {
+  .el-message,
+  .el-notification,
+  .el-message *,
+  .el-notification * {
+    display: none !important;
+    visibility: hidden !important;
+  }
+}
+
 /* ===== 设计变量 ===== */
 :root {
   --bg: #f5f7fb;

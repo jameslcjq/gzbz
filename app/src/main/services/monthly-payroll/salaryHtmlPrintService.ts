@@ -27,8 +27,11 @@ import { parseSalaryWorkbook, parseTaxWorkbook } from './monthlyPayrollParsers'
 import { getUniqueDataOutputPath } from '../../config/paths'
 import type { MonthlyPayrollSalaryPrintPageSummary } from '../../../shared/types'
 import { resolveExistingSalaryPrintSourcePath } from './salaryPrintSourcePaths'
+import { loadIntegratedSalaryPrintSheets } from './integratedSalaryPrint'
+import type { SalaryPeriod } from '../../../shared/salaryPeriod'
 
 export type SalaryHtmlRequest = {
+  integratedPeriod?: SalaryPeriod
   salaryWorkbookPath: string
   salaryWorkbookFallbackPaths?: string[]
   taxWorkbookPath?: string
@@ -96,6 +99,20 @@ export async function exportSalaryWorkbookPdf(request: SalaryHtmlRequest): Promi
 export async function getSalaryHtmlPrintPageSummary(
   request: SalaryHtmlRequest
 ): Promise<MonthlyPayrollSalaryPrintPageSummary> {
+  if (request.integratedPeriod) {
+    const sheets = await loadIntegratedSalaryPrintSheets(request.integratedPeriod)
+    const items: MonthlyPayrollSalaryPrintPageSummary['items'] = []
+    for (const sheet of sheets) {
+      if (request.onlySheetCandidates && !request.onlySheetCandidates.includes(sheet.name)) continue
+      const html = buildSalaryPrintHtml('', { paper: request.paper, salarySheets: [sheet] })
+      items.push({ label: sheet.name, sheetName: sheet.name, pages: await countPages(html, 'salary-pages') })
+    }
+    for (const sheet of request.extraSheets ?? []) {
+      const html = buildSalaryPrintHtml('', { paper: request.paper, extraSheets: [sheet] })
+      items.push({ label: sheet.name, sheetName: sheet.name, pages: await countPages(html, 'salary-pages') })
+    }
+    return { items, totalPages: items.reduce((sum, item) => sum + item.pages, 0) }
+  }
   const workbookPath = resolveSalaryWorkbookPath(request)
   if (!workbookPath || !existsSync(workbookPath)) return { items: [], totalPages: 0 }
   const taxWorkbookPath = resolveTaxWorkbookPath(request)
@@ -157,6 +174,16 @@ async function renderPdf(win: BrowserWindow): Promise<Buffer> {
 }
 
 async function buildHtml(request: SalaryHtmlRequest): Promise<string> {
+  if (request.integratedPeriod) {
+    const salarySheets = await loadIntegratedSalaryPrintSheets(request.integratedPeriod)
+    if (request.onlySheetCandidates && !salarySheets.some((sheet) => request.onlySheetCandidates!.includes(sheet.name))) {
+      throw new Error('所选月份的这张工资表为空，无需打印')
+    }
+    const html = buildSalaryPrintHtml('', { ...request, salarySheets,
+      title: `${request.integratedPeriod.year}年${request.integratedPeriod.month}月工资表` })
+    if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) throw new Error('工资表打印内容过大')
+    return html
+  }
   const workbookPath = resolveSalaryWorkbookPath(request)
   if (!workbookPath || !existsSync(workbookPath)) {
     throw new Error(`工资表文件不存在，无法打印工资表：${workbookPath || '未提供路径'}`)
@@ -217,8 +244,10 @@ async function buildTaxByIdCardMap(
   return map
 }
 
-function buildPdfFileName(request: { salaryWorkbookPath: string; paper: SalaryPrintPaper }): string {
-  const stem = sanitizeFileName(basename(request.salaryWorkbookPath).replace(/\.[^.]+$/, ''))
+function buildPdfFileName(request: SalaryHtmlRequest): string {
+  const stem = request.integratedPeriod
+    ? `本地一体化_${request.integratedPeriod.year}-${String(request.integratedPeriod.month).padStart(2, '0')}`
+    : sanitizeFileName(basename(request.salaryWorkbookPath).replace(/\.[^.]+$/, ''))
   const paperLabel = request.paper === 'a4' ? 'A4' : '210x130'
   return `工资表_${stem}_${paperLabel}_${timestamp()}.pdf`
 }

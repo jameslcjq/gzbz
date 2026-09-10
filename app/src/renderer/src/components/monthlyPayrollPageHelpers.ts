@@ -9,24 +9,28 @@ export const INSURANCE_VOUCHER_ATTACHMENT_PAGES = 7
 export const VOUCHER_ATTACHMENT_PAGES_INDEX = 14
 
 export const SALARY_WEB_SHEET_NAMES = ['公办在职', '遗属补助'] as const
+export const INTEGRATED_SALARY_WEB_SHEET_NAMES = ['在职工资', '退休工资', '其他工资'] as const
 
 export function insertSalaryWebTabsBeforeRetiredHousing(
   sheetNames: string[],
-  enabled: boolean
+  enabled: boolean,
+  mode: MonthlyPayrollDataSourceMode = 'salary-workbook'
 ): string[] {
   if (!enabled) return [...sheetNames]
-  const webNames = new Set<string>(SALARY_WEB_SHEET_NAMES)
+  const selectedNames = mode === 'integrated' ? INTEGRATED_SALARY_WEB_SHEET_NAMES : SALARY_WEB_SHEET_NAMES
+  const webNames = new Set<string>([...SALARY_WEB_SHEET_NAMES, ...INTEGRATED_SALARY_WEB_SHEET_NAMES])
   const names = sheetNames.filter((name) => !webNames.has(name))
   const retiredIndex = names.findIndex((name) => isRetiredHousingSheetName(name))
-  names.splice(retiredIndex >= 0 ? retiredIndex : names.length, 0, ...SALARY_WEB_SHEET_NAMES)
+  names.splice(retiredIndex >= 0 ? retiredIndex : names.length, 0, ...selectedNames)
   return names
 }
 
 export function isSalaryWebSheetName(name: string | undefined): boolean {
-  return Boolean(name && (SALARY_WEB_SHEET_NAMES as readonly string[]).includes(name))
+  return Boolean(name && [...SALARY_WEB_SHEET_NAMES, ...INTEGRATED_SALARY_WEB_SHEET_NAMES].some((item) => item === name))
 }
 
 export function salaryWorkbookSheetCandidates(tabName: string | undefined): string[] | undefined {
+  if (INTEGRATED_SALARY_WEB_SHEET_NAMES.some((name) => name === tabName)) return [tabName!]
   if (tabName === '公办在职') return ['公办在职']
   if (tabName === '遗属补助') return ['遗属补助', '遗补']
   return undefined

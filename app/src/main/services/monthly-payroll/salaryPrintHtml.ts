@@ -32,6 +32,8 @@ export type SalaryExtraSheet = {
 
 export type SalaryPrintHtmlOptions = {
   paper: SalaryPrintPaper
+  /** 主进程按报账月份读取的本地/历史工资表。 */
+  salarySheets?: SalaryExtraSheet[]
   /** 按身份证号覆盖个税列显示；仅影响显示，不回写工作簿。 */
   taxByIdCard?: Record<string, number>
   /** 跟在工资表之后一并打印的报表页（退休房补）。 */
@@ -518,6 +520,13 @@ function screenPaginationScript(paper: SalaryPrintPaper): string {
 export function buildSalaryPrintHtml(workbookPath: string, options: SalaryPrintHtmlOptions): string {
   const workbookSections: string[] = []
   const extraSections: string[] = []
+  for (const sheet of options.salarySheets ?? []) {
+    if (options.onlySheetCandidates && !options.onlySheetCandidates.includes(sheet.name)) continue
+    const grid = buildExtraGrid(sheet)
+    grid.widthMode = 'px'
+    grid.maxBodyRowsPerPage = options.paper === 'small' ? 25 : undefined
+    workbookSections.push(renderGrid(grid, options.paper))
+  }
   if (workbookPath) {
     const workbook = XLSX.read(readFileSync(workbookPath), { cellStyles: true })
     const candidateSheet = options.onlySheetCandidates?.find((name) => Boolean(workbook.Sheets[name]))

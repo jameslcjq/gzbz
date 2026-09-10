@@ -699,7 +699,7 @@ export async function generateMonthlyPayrollReportView(
         retiredBackpayRows,
         activeIdCardResolver
     )
-  const voucherPageCounts = await buildVoucherPageCounts(input, sheets)
+  const voucherPageCounts = await buildVoucherPageCounts({ ...input, ...targetDate }, sheets)
   applyVoucherPageCounts(sheets, voucherPageCounts)
   const reportFingerprint = fingerprintReportSheets(sheets)
   const period = targetDate
@@ -1427,9 +1427,10 @@ async function buildVoucherPageCounts(
   // 报销凭证要打印附件页数：工资附件跟实际打印页数走，保险附件按固定规则走。
   const salaryPrintSummary = await getGeneratedSalaryPrintSummary(input)
   const salaryWorkbookPages =
-    salaryPrintSummary?.items.find((item) => item.label === '工资表')?.pages ?? 0
+    salaryPrintSummary?.items.filter((item) => ['工资表', '在职工资', '退休工资'].includes(item.label))
+      .reduce((sum, item) => sum + item.pages, 0) ?? 0
   const survivorWorkbookPages = salaryPrintSummary?.items
-    .filter((item) => item.label === '遗补')
+    .filter((item) => ['遗补', '其他工资'].includes(item.label))
     .reduce((sum, item) => sum + item.pages, 0) ?? 0
   const retiredHousingPages = await countRetiredHousingPrintPages(sheets)
   return {
@@ -1444,11 +1445,12 @@ async function buildVoucherPageCounts(
 async function getGeneratedSalaryPrintSummary(
   input: MonthlyPayrollWorkflowInput
 ) {
-  if (!input.salaryWorkbookPath || input.processScope === 'social') return null
+  if ((!input.salaryWorkbookPath && input.dataSourceMode !== 'integrated') || input.processScope === 'social') return null
   try {
     const printSettings = await readMonthlyPayrollPrintSettings()
     return await getCachedSalaryPrintSummary({
-      salaryWorkbookPath: input.salaryWorkbookPath,
+      salaryWorkbookPath: input.salaryWorkbookPath ?? '',
+      integratedPeriod: input.dataSourceMode === 'integrated' ? { year: Number(input.year), month: Number(input.month) } : undefined,
       taxWorkbookPath: input.taxWorkbookPath,
       paper: normalizeSalaryPrintPaper(printSettings.salaryPaper)
     })

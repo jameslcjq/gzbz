@@ -1019,19 +1019,21 @@ async function buildSnapshotVoucherPageCounts(
 ): Promise<MonthlyPayrollVoucherPageCounts> {
   let salaryWorkbookPages = 0
   let survivorWorkbookPages = 0
-  if (payrollRun.sourceSalaryPath) {
+  if (payrollRun.sourceSalaryPath || payrollRun.dataSourceMode === 'integrated') {
     try {
       const printSettings = await readMonthlyPayrollPrintSettings()
       const summary = await getCachedSalaryPrintSummary({
-        salaryWorkbookPath: payrollRun.sourceSalaryPath,
+        salaryWorkbookPath: payrollRun.sourceSalaryPath ?? '',
+        integratedPeriod: payrollRun.dataSourceMode === 'integrated' ? { year: payrollRun.year, month: payrollRun.month } : undefined,
         salaryWorkbookFallbackPaths: archivedSalaryWorkbookPaths(payrollRun),
         taxWorkbookPath: payrollRun.sourceTaxPath ?? undefined,
         taxWorkbookFallbackPaths: archivedTaxWorkbookPaths(payrollRun),
         paper: normalizeSalaryPrintPaper(printSettings.salaryPaper)
       })
-      salaryWorkbookPages = summary.items.find((item) => item.label === '工资表')?.pages ?? 0
+      salaryWorkbookPages = summary.items.filter((item) => ['工资表', '在职工资', '退休工资'].includes(item.label))
+        .reduce((sum, item) => sum + item.pages, 0)
       survivorWorkbookPages = summary.items
-        .filter((item) => item.label === '遗补')
+        .filter((item) => ['遗补', '其他工资'].includes(item.label))
         .reduce((sum, item) => sum + item.pages, 0)
     } catch (error) {
       console.warn('历史报表补写工资表页数失败：', error)
