@@ -37,7 +37,9 @@ export function validateBudgetRows(
   columnNames: string[]
 ): string[] {
   const errors: string[] = []
-  if (!rows.length) return [`${worksheetName}没有人员数据`]
+  // 有的单位没有退休或其他人员，这两类 0 人是合法业务状态，仍应导出空模板。
+  // 预算在职是本流程的主体数据，继续保留空表拦截，避免误导出整套空文件。
+  if (!rows.length) return worksheetName === '预算在职' ? [`${worksheetName}没有人员数据`] : []
 
   const requiredColumns = columnNames.filter((name) => name.endsWith('*'))
   const coreColumns = [
