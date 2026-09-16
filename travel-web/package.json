@@ -6,7 +6,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node --no-warnings server.js",
-    "check": "node build-forms.cjs && node --check server.js && node --check public/app.js && node --check public/print.js && node --check public/travel-policy.js && node --check public/public-form.js && node --check public/admin-travel-auto.js",
+    "check": "node build-forms.cjs && node --check server.js && node --check public/app.js && node --check public/print.js && node --check public/travel-policy.js && node --check public/travel-locations.js && node --check public/travel-form-enhance.js && node --check public/public-form.js && node --check public/admin-travel-auto.js",
     "test": "node test-registration.cjs && node test-travel-policy.cjs"
   },
   "engines": {
