@@ -15,6 +15,9 @@ const IMPORT_HEADERS = [
   '确认不是政府采购项目支付'
 ]
 
+const TRAVEL_REIMBURSEMENT_SUBJECTS = new Set(['差旅费', '培训费'])
+export type TravelReimbursementSubjectSelections = Record<string, string>
+
 function getSetting(db: any, key: string, fallback = ''): string {
   const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as any
   return String(row?.value || fallback)
@@ -46,6 +49,16 @@ function schoolSettings(settingsBySchool: Record<string, TravelSchoolSettings>, 
   return settingsBySchool[String(app.school_id)] || {}
 }
 
+function selectedSubject(
+  app: TravelApplication,
+  settingsBySchool: Record<string, TravelSchoolSettings>,
+  selections: TravelReimbursementSubjectSelections = {}
+): string {
+  const selected = String(selections[String(app.id)] || '').trim()
+  if (selected) return selected
+  return String(schoolSettings(settingsBySchool, app).reimbursementSubject || '').trim()
+}
+
 function exactBankAccount(db: any, name: string): any {
   const rows = db.prepare(`
     SELECT * FROM bank_account
@@ -71,7 +84,8 @@ function buildTravelPackage(
   result: TravelApplicationListResult,
   applicationIds: number[],
   dateStr: string,
-  batchNo: string
+  batchNo: string,
+  subjectSelections: TravelReimbursementSubjectSelections = {}
 ): any {
   const db = getDb()
   const byId = new Map(result.applications.map(app => [Number(app.id), app]))
@@ -91,8 +105,7 @@ function buildTravelPackage(
     if (!['registered', 'approved'].includes(String(app.status || ''))) {
       errors.push(`差旅登记 ${app.application_no || app.id} 当前状态不可报账`)
     }
-    const settings = schoolSettings(result.settingsBySchool || {}, app)
-    const subject = String(settings.reimbursementSubject || '').trim()
+    const subject = selectedSubject(app, result.settingsBySchool || {}, subjectSelections)
     const subjectInfo = subjectMap.get(subject) || {}
     const bank = exactBankAccount(db, String(app.applicant_name || '').trim())
     const amount = Number(app.total_amount || 0)
@@ -120,7 +133,9 @@ function buildTravelPackage(
     if (!bank) errors.push(`${prefix}未在银行账号表匹配到银行信息`)
     if (!item.payeeBank) errors.push(`${prefix}缺开户行`)
     if (!item.payeeAccount) errors.push(`${prefix}缺银行账号`)
-    if (!item.reimbursementSubject) errors.push(`${prefix}未设置差旅记账科目`)
+    if (!TRAVEL_REIMBURSEMENT_SUBJECTS.has(item.reimbursementSubject)) {
+      errors.push(`${prefix}记账科目只能选择“差旅费”或“培训费”`)
+    }
     if (item.reimbursementSubject && !subjectInfo.id) errors.push(`${prefix}记账科目「${item.reimbursementSubject}」不在报账科目表中`)
     if (!item.deptEcoClass) errors.push(`${prefix}缺部门经济科目代码`)
     return item
@@ -220,13 +235,17 @@ async function loadUnreimbursed(applicationIds: number[]): Promise<TravelApplica
   }
 }
 
-export async function prepareTravelReimbursement(applicationIds: number[], dateStr: string): Promise<any> {
+export async function prepareTravelReimbursement(
+  applicationIds: number[],
+  dateStr: string,
+  subjectSelections: TravelReimbursementSubjectSelections = {}
+): Promise<any> {
   if (!Array.isArray(applicationIds) || !applicationIds.length) throw new Error('未选择差旅登记')
   if (applicationIds.length > 100) throw new Error('单次报账最多100条，请拆分批次')
   if (new Set(applicationIds.map(Number)).size !== applicationIds.length) throw new Error('差旅登记不能重复选择')
   const result = await loadUnreimbursed(applicationIds)
   const batchNo = nextBatchNo(dateStr)
-  const data = buildTravelPackage(result, applicationIds.map(Number), dateStr, batchNo)
+  const data = buildTravelPackage(result, applicationIds.map(Number), dateStr, batchNo, subjectSelections)
   if (data.errors.length) throw new Error(data.errors.slice(0, 8).join('；') + (data.errors.length > 8 ? `；另有${data.errors.length - 8}项` : ''))
   const importPath = await writeImportWorkbook(data)
   return { ...data, importPath, reportFingerprint: reportFingerprint(data) }
@@ -236,7 +255,8 @@ export async function confirmTravelReimbursement(
   applicationIds: number[],
   dateStr: string,
   batchNo: string,
-  generated?: { importPath?: string; reportFingerprint?: string }
+  generated?: { importPath?: string; reportFingerprint?: string },
+  subjectSelections: TravelReimbursementSubjectSelections = {}
 ): Promise<{ batchNo: string; count: number; syncWarnings: string[] }> {
   if (!Array.isArray(applicationIds) || !applicationIds.length) throw new Error('未选择差旅登记')
   if (!batchNo) throw new Error('批次号为空，请重新生成报账表')
@@ -245,7 +265,7 @@ export async function confirmTravelReimbursement(
   if (Number(occupied?.c || 0) > 0) throw new Error(`批次号 ${batchNo} 已存在，请重新生成报账表`)
 
   const result = await loadUnreimbursed(applicationIds)
-  const data = buildTravelPackage(result, applicationIds.map(Number), dateStr, batchNo)
+  const data = buildTravelPackage(result, applicationIds.map(Number), dateStr, batchNo, subjectSelections)
   if (data.errors.length) throw new Error(data.errors.slice(0, 8).join('；') + (data.errors.length > 8 ? `；另有${data.errors.length - 8}项` : ''))
   if (generated?.reportFingerprint && generated.reportFingerprint !== reportFingerprint(data)) {
     throw new Error('差旅登记金额、银行信息或记账科目已改变，请重新生成报账表')
