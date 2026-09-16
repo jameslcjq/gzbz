@@ -9,7 +9,7 @@ import {
   generateAnnualSalaryReport
 } from './annual-report/annualReport'
 import { runBudgetWorkbookExportWorkflow } from './budgetWorkbookExport'
-import { runBudgetUpdateWorkflow } from './historyBudgetComparison'
+import { runBudgetUpdateWorkflow } from './historyBudgetUpdateManual'
 import {
   prepareNewHousingSubsidy,
   writeBackNewHousingSubsidyToRetired
