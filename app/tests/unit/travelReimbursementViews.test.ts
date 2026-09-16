@@ -243,3 +243,43 @@ describe('单据打印范围只认勾选', () => {
     expect(list).toContain('const rowsForPrint = computed(() => selectedRows.value)')
   })
 })
+
+describe('出差登记单的套打口径', () => {
+  // 单据是印刷好的：整页 visibility:hidden，只放行 .tv-v 包起来的值。
+  // 所以「打什么」= 哪些内容被 v() 包着，「不打什么」= 留在 v() 外面（仍然占位，保证对格）。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('登记单与报销单的地点只打末一级', () => {
+    // 录入值是空格分级的「江苏省 宿迁市 沭阳县 扎下镇」，格子很窄，只打「扎下镇」。
+    expect(doc).toContain('v(esc(lastPlaceSegment(line.start_place)))')
+    expect(doc).toContain('v(esc(lastPlaceSegment(line.end_place)))')
+    // 报销单抬头的到达地点同样只取末级。
+    expect(doc).toContain('lastPlaceSegment(lines[0].end_place)')
+    // 不能再有裸取地点的写法。
+    expect(doc).not.toMatch(/esc\((?:line|l)\.(?:start|end)_place\)/)
+  })
+
+  it('审批意见栏的日期不打，留空手填', () => {
+    expect(doc).toContain('<span class="sp-approve-date"></span>')
+    expect(doc).not.toContain('sp-approve-date">${v(')
+  })
+
+  it('最下方申请日期只打数字，年月日三个字留在 v() 外面', () => {
+    expect(doc).toContain(
+      '申请日期：${v(applyParts ? applyParts.y : \'\')} 年 ${v(applyParts ? applyParts.m : \'\')} 月 ${v(applyParts ? applyParts.d : \'\')} 日'
+    )
+    // 拼好的「2026年9月16日」整串打进去会和纸上印好的年月日重叠。
+    expect(doc).not.toContain('function dateCn')
+  })
+})
+
+describe('桌面端单据的打印字体', () => {
+  it('登记单与报销单也用微软雅黑，字号不动', () => {
+    const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+    expect(doc).toContain('font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif;')
+    expect(doc).not.toContain('"SimSun"')
+    // 套打格子是印死的，字号一改就可能顶出格 —— 这几个尺寸不许跟着字体一起动。
+    expect(doc).toContain('font-size: 22pt')
+    expect(doc).toContain('font-size: 24pt')
+  })
+})

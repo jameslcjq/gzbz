@@ -3,6 +3,7 @@
 // 金额格式没有共用：这两张表要两位小数，登记单/报销单要"整数不带小数位"对齐印刷格子。
 import {
   escapeFormHtml as esc,
+  lastPlaceSegment,
   printedValue as v,
   rmbUpper,
   toFiniteNumber as num
@@ -15,9 +16,11 @@ const sum = (lines: any[], key: string) => lines.reduce((total, line) => total +
 
 export const schoolFormCss = `
 @page schoolForm { size: A4 landscape; margin: 12mm; }
-.school-form { page: schoolForm; width: 267mm; box-sizing: border-box; margin: 0 auto; padding: 5mm 0; color:#000; background:#fff; font: 14px SimSun, '宋体', serif; break-after: page; }
+/* 打印字体与 E:\打印 项目（微软雅黑常规）及网页端针打 print-plq.css 同一口径：
+   宋体笔画细，套打到印刷好的单据上发虚。字号保持不变，格子是印死的。 */
+.school-form { page: schoolForm; width: 267mm; box-sizing: border-box; margin: 0 auto; padding: 5mm 0; color:#000; background:#fff; font: 14px "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif; break-after: page; }
 .school-form:last-child { break-after: auto; }
-.school-form h1 { text-align:center; font: bold 27px SimSun, '宋体', serif; margin: 0 0 8mm; letter-spacing: 3px; }
+.school-form h1 { text-align:center; font: bold 27px "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif; margin: 0 0 8mm; letter-spacing: 3px; }
 .school-form .sf-meta, .school-form .sf-footer { display:flex; justify-content:space-between; margin: 3mm 0; }
 .school-form table { width:100%; border-collapse:collapse; table-layout:fixed; }
 .school-form td, .school-form th { border:1px solid #000; padding: 1mm; font-weight:normal; text-align:center; overflow-wrap:anywhere; }
@@ -57,8 +60,8 @@ function expense(app: any, settings: any, lines: any[], page: number, pages: num
     const date = String(l?.travel_date || '').split('-')
     const amount = l ? totals[i] - num(l.insurance_fee) - num(l.ticket_fee) : 0
     rows.push(`<tr class="sf-trip">${i === 0 ? '<td rowspan="4">差<br>旅<br>费</td>' : ''}
-      <td>${v(esc(date[1] || ''))}</td><td>${v(esc(date[2] || ''))}</td><td>${v(esc(l?.start_place || ''))}</td>
-      <td>${v(esc(date[1] || ''))}</td><td>${v(esc(date[2] || ''))}</td><td>${v(esc(l?.end_place || ''))}</td>
+      <td>${v(esc(date[1] || ''))}</td><td>${v(esc(date[2] || ''))}</td><td>${v(esc(lastPlaceSegment(l?.start_place)))}</td>
+      <td>${v(esc(date[1] || ''))}</td><td>${v(esc(date[2] || ''))}</td><td>${v(esc(lastPlaceSegment(l?.end_place)))}</td>
       <td>${v(l ? '1' : '')}</td><td>${v(l ? esc(l.days) : '')}</td><td colspan="2">${v(amt(l?.meal_allowance))}</td>
       <td class="sf-money">${v(amt(l?.transport_fee))}</td><td class="sf-money">${v(amt(l?.hotel_fee))}</td><td class="sf-money">${v(l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : '')}</td><td></td>${l ? digitCells(amount) : '<td></td>'.repeat(9)}</tr>`)
   }

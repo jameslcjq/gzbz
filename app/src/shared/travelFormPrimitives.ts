@@ -8,6 +8,14 @@
 // 注意：**金额显示格式没有合并**。学校样表要两位小数，登记单/报销单要"整数不带小数位"
 // 以对齐印刷好的格子，这是两套不同的纸面要求，不是重复。
 
+// 出差地点录入时是空格分级的（「江苏省 宿迁市 沭阳县 扎下镇」「江苏省 南京市」「北京市」），
+// 四张单据的地点格子都很窄，一律只打末一级：扎下镇 / 南京市 / 北京市。
+// 手填的自由文本没有分隔符（比如「沭阳县桑墟镇」），拆不出层级就原样保留，不瞎截。
+export function lastPlaceSegment(value: unknown): string {
+  const parts = String(value ?? '').trim().split(/\s+/).filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : ''
+}
+
 export function toFiniteNumber(value: unknown): number {
   const n = Number(value ?? 0)
   return Number.isFinite(n) ? n : 0

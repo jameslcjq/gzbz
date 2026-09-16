@@ -4,6 +4,7 @@ import { renderSchoolForms } from '@shared/travelSchoolForms'
 // 金额格式各留各的：这里要"整数不带小数位"对齐印刷格子，学校样表要两位小数。
 import {
   escapeFormHtml as esc,
+  lastPlaceSegment,
   printedValue as v,
   rmbUpper,
   toFiniteNumber as numVal
@@ -335,11 +336,6 @@ function datePartsOf(value?: string): { y: number; m: number; d: number } | null
   return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) }
 }
 
-function dateCn(value?: string): string {
-  const p = datePartsOf(value)
-  return p ? `${p.y}年${p.m}月${p.d}日` : ''
-}
-
 function todayCn(): string {
   const d = new Date()
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
@@ -368,10 +364,12 @@ function approvalHalfHtml(app: TravelApplication): string {
   const fp = datePartsOf(first?.travel_date)
   const lp = datePartsOf(last?.travel_date) || fp
   const purposes = [...new Set(lines.map((l) => String(l.purpose || '').trim()).filter(Boolean))]
-  const applyDate = dateCn(first?.travel_date) || (app.submitted_at || app.created_at || '').slice(0, 10)
+  const applyParts = datePartsOf(first?.travel_date) || datePartsOf(app.submitted_at || app.created_at)
   const routes = approvalRouteRows(lines)
   const routeCell = (line: TripLine | null): string =>
-    line ? `${v(esc(line.start_place))} 至 ${v(esc(line.end_place))}` : '至'
+    line
+      ? `${v(esc(lastPlaceSegment(line.start_place)))} 至 ${v(esc(lastPlaceSegment(line.end_place)))}`
+      : '至'
   return `
     <div class="sp-half">
       <div class="sp-title">${esc((settings.approvalTitle || '出差登记单').replace(/审批/g, '登记'))}</div>
@@ -405,7 +403,8 @@ function approvalHalfHtml(app: TravelApplication): string {
           <td colspan="3">
             <span class="sp-agree">${v('同意')}</span>
             <span class="sp-signer">登记人（签字）</span>
-            <span class="sp-approve-date">${v(esc(applyDate))}</span>
+            <!-- 审批意见这一栏的日期不打，留空由签字人手填。 -->
+            <span class="sp-approve-date"></span>
           </td>
         </tr>
         <tr class="sp-r-remark">
@@ -415,7 +414,10 @@ function approvalHalfHtml(app: TravelApplication): string {
       </table>
       <div class="sp-sign">
         <span>申请人：${v(esc(app.applicant_name))}</span>
-        <span>申请日期：${v(esc(applyDate))}</span>
+        <!-- 「年」「月」「日」纸上已经印好了，只把数字打进对应的空档：
+             这三个字放在 v() 外面，不打印但仍然占位，数字才落得准。
+             与上面出差时间那一行同一个做法。 -->
+        <span>申请日期：${v(applyParts ? applyParts.y : '')} 年 ${v(applyParts ? applyParts.m : '')} 月 ${v(applyParts ? applyParts.d : '')} 日</span>
       </div>
       <div class="sp-footnote">注：出差人员出差前需填写本单，办理差旅费报销手续时作为“差旅费报销单”附件。</div>
     </div>
@@ -469,8 +471,8 @@ function bxLineRow(entry?: BxEntry): string {
   const cityAmount = numVal(line.allowance_amount) + numVal(line.city_transport_fee)
   return `
     <tr class="bx-r-data">
-      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(line.start_place))}</td>
-      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(line.end_place))}</td>
+      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(lastPlaceSegment(line.start_place)))}</td>
+      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(lastPlaceSegment(line.end_place)))}</td>
       <td>${v('1')}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
       <td></td><td>${v(amt(line.hotel_fee))}</td>
       <td></td><td>${v(amt(line.meal_allowance))}</td>
@@ -496,7 +498,7 @@ function bxFormHtml(form: BxForm): string {
   const totalAmount = totalTransport + totalHotel + totalMeal + totalCity + totalInsurance + totalTicket
   const purposes = [...new Set(lines.map((l) => String(l.purpose || '').trim()).filter(Boolean))]
   const topReason = purposes.length === 1 ? purposes[0] : '开会培训送材料等'
-  const topPlace = lines[0] ? lines[0].end_place : ''
+  const topPlace = lines[0] ? lastPlaceSegment(lines[0].end_place) : ''
   const rows: string[] = []
   for (let i = 0; i < MAX_BX_LINES; i++) rows.push(bxLineRow(entries[i]))
   return `
@@ -1000,7 +1002,11 @@ onMounted(async () => {
   color: #000;
   page-break-after: always;
   box-sizing: border-box;
-  font-family: "SimSun", "宋体", "NSimSun", "Songti SC", serif;
+  /* 打印字体与 E:\打印 项目的 AppFontPolicy（微软雅黑常规）以及网页端针打
+     print-plq.css 保持同一口径。原来用宋体：笔画细，套打到印刷好的单据上发虚、
+     针打尤其明显。字号一概不动 —— 格子是印死的，字号一改就可能顶出格。
+     （变量不能挂 :root：本文件是 scoped style，:root 会被编译成 :root[data-v-x]。） */
+  font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif;
 }
 
 /* ----- 出差审批单：一页上下两联 ----- */

@@ -27,6 +27,10 @@ var TravelSchoolForms = (() => {
   });
 
   // ../app/src/shared/travelFormPrimitives.ts
+  function lastPlaceSegment(value) {
+    const parts = String(value ?? "").trim().split(/\s+/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : "";
+  }
   function toFiniteNumber(value) {
     const n = Number(value ?? 0);
     return Number.isFinite(n) ? n : 0;
@@ -90,9 +94,11 @@ var TravelSchoolForms = (() => {
   var sum = (lines, key) => lines.reduce((total, line) => total + Math.round(toFiniteNumber(line[key]) * 100), 0) / 100;
   var schoolFormCss = `
 @page schoolForm { size: A4 landscape; margin: 12mm; }
-.school-form { page: schoolForm; width: 267mm; box-sizing: border-box; margin: 0 auto; padding: 5mm 0; color:#000; background:#fff; font: 14px SimSun, '\u5B8B\u4F53', serif; break-after: page; }
+/* \u6253\u5370\u5B57\u4F53\u4E0E E:\u6253\u5370 \u9879\u76EE\uFF08\u5FAE\u8F6F\u96C5\u9ED1\u5E38\u89C4\uFF09\u53CA\u7F51\u9875\u7AEF\u9488\u6253 print-plq.css \u540C\u4E00\u53E3\u5F84\uFF1A
+   \u5B8B\u4F53\u7B14\u753B\u7EC6\uFF0C\u5957\u6253\u5230\u5370\u5237\u597D\u7684\u5355\u636E\u4E0A\u53D1\u865A\u3002\u5B57\u53F7\u4FDD\u6301\u4E0D\u53D8\uFF0C\u683C\u5B50\u662F\u5370\u6B7B\u7684\u3002 */
+.school-form { page: schoolForm; width: 267mm; box-sizing: border-box; margin: 0 auto; padding: 5mm 0; color:#000; background:#fff; font: 14px "Microsoft YaHei", "\u5FAE\u8F6F\u96C5\u9ED1", "Microsoft YaHei UI", sans-serif; break-after: page; }
 .school-form:last-child { break-after: auto; }
-.school-form h1 { text-align:center; font: bold 27px SimSun, '\u5B8B\u4F53', serif; margin: 0 0 8mm; letter-spacing: 3px; }
+.school-form h1 { text-align:center; font: bold 27px "Microsoft YaHei", "\u5FAE\u8F6F\u96C5\u9ED1", "Microsoft YaHei UI", sans-serif; margin: 0 0 8mm; letter-spacing: 3px; }
 .school-form .sf-meta, .school-form .sf-footer { display:flex; justify-content:space-between; margin: 3mm 0; }
 .school-form table { width:100%; border-collapse:collapse; table-layout:fixed; }
 .school-form td, .school-form th { border:1px solid #000; padding: 1mm; font-weight:normal; text-align:center; overflow-wrap:anywhere; }
@@ -132,8 +138,8 @@ var TravelSchoolForms = (() => {
       const date = String(l?.travel_date || "").split("-");
       const amount = l ? totals[i] - toFiniteNumber(l.insurance_fee) - toFiniteNumber(l.ticket_fee) : 0;
       rows.push(`<tr class="sf-trip">${i === 0 ? '<td rowspan="4">\u5DEE<br>\u65C5<br>\u8D39</td>' : ""}
-      <td>${printedValue(escapeFormHtml(date[1] || ""))}</td><td>${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValue(escapeFormHtml(l?.start_place || ""))}</td>
-      <td>${printedValue(escapeFormHtml(date[1] || ""))}</td><td>${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValue(escapeFormHtml(l?.end_place || ""))}</td>
+      <td>${printedValue(escapeFormHtml(date[1] || ""))}</td><td>${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValue(escapeFormHtml(lastPlaceSegment(l?.start_place)))}</td>
+      <td>${printedValue(escapeFormHtml(date[1] || ""))}</td><td>${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValue(escapeFormHtml(lastPlaceSegment(l?.end_place)))}</td>
       <td>${printedValue(l ? "1" : "")}</td><td>${printedValue(l ? escapeFormHtml(l.days) : "")}</td><td colspan="2">${printedValue(amt(l?.meal_allowance))}</td>
       <td class="sf-money">${printedValue(amt(l?.transport_fee))}</td><td class="sf-money">${printedValue(amt(l?.hotel_fee))}</td><td class="sf-money">${printedValue(l ? amt(toFiniteNumber(l.allowance_amount) + toFiniteNumber(l.city_transport_fee)) : "")}</td><td></td>${l ? digitCells(amount) : "<td></td>".repeat(9)}</tr>`);
     }

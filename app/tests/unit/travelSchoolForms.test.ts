@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, it, expect } from 'vitest'
-import { renderSchoolForms } from '../../src/shared/travelSchoolForms'
+import { renderSchoolForms, schoolFormCss } from '../../src/shared/travelSchoolForms'
 
 const line = { travel_date: '2026-09-16', start_place: '学校', end_place: '县城', purpose: '培训', days: 1, meal_allowance: 20, transport_fee: 100, hotel_fee: 200, city_transport_fee: 10, allowance_amount: 30, insurance_fee: 5, ticket_fee: 2 }
 const app = { school_id: 1, school_name: '沭阳塘沟高级中学', applicant_name: '<张老师>', total_amount: 367, lines: [line] }
@@ -60,5 +60,37 @@ describe('travel-web 用的打包产物', () => {
       norm(checkedIn),
       'travel-web 的打包产物过期了，请运行：npm --prefix travel-web run check'
     ).toBe(norm(built))
+  })
+})
+
+describe('两张学校样表的地点口径', () => {
+  // 四张单据一致：地点格子窄，只打末一级。
+  it('起讫地点只打末一级，拆不出层级的自由文本原样保留', () => {
+    const multi = { travel_date: '2026-09-16', start_place: '江苏省 宿迁市 沭阳县 扎下镇', end_place: '江苏省 南京市 鼓楼区', days: 1, transport_fee: 100 }
+    const plain = { travel_date: '2026-09-17', start_place: '北京市', end_place: '沭阳县桑墟镇', days: 1, transport_fee: 50 }
+    const html = renderSchoolForms('school-expense', [
+      { school_id: 1, school_name: '某校', applicant_name: '张老师', total_amount: 150, lines: [multi, plain] }
+    ])
+    expect(html).toContain('<span class="tv-v">扎下镇</span>')
+    expect(html).toContain('<span class="tv-v">鼓楼区</span>')
+    expect(html).toContain('<span class="tv-v">北京市</span>')
+    expect(html).toContain('<span class="tv-v">沭阳县桑墟镇</span>')
+    expect(html).not.toContain('江苏省')
+  })
+})
+
+describe('打印字体口径', () => {
+  // 与 E:\打印 项目的 AppFontPolicy（微软雅黑常规）、网页端针打 print-plq.css 一致。
+  // 原来用宋体：笔画细，套打到印刷好的单据上发虚，针式打印机尤其明显。
+  it('学校样表用微软雅黑，不再用宋体', () => {
+    // 只看字体声明，别扫整段 CSS —— 注释里会提到宋体（说明为什么换掉）。
+    const declarations = schoolFormCss
+      .split(/\r?\n/)
+      .filter((line) => /font:/.test(line) && !line.trim().startsWith('/*') && !line.trim().startsWith('*'))
+    expect(declarations.length).toBeGreaterThan(0)
+    for (const line of declarations) {
+      expect(line, line).toContain('"Microsoft YaHei"')
+      expect(line, line).not.toContain('SimSun')
+    }
   })
 })
