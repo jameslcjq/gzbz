@@ -1,4 +1,4 @@
-// 差旅批量打印：版式对齐沭阳县教育系统纸质模板（出差审批单一页两联 / 差旅费报销单按人汇总）。
+// 差旅批量打印：版式对齐沭阳县教育系统纸质模板（出差登记单一页两联 / 差旅费报销单按人汇总）。
 // 报销单规则：同一学校同一出差人的明细行合并，每张报销单最多 6 行，超出自动分单。
 const params = new URLSearchParams(location.search)
 const type = params.get('type') || 'approval'
@@ -107,9 +107,11 @@ async function api(path, options = {}) {
 }
 
 function typeLabel() {
-  if (type === 'approval') return '出差审批单'
+  if (type === 'school-expense') return '学校报销单'
+  if (type === 'school-audit') return '财务支出审核监督表'
+  if (type === 'approval') return '出差登记单'
   if (type === 'reimbursement') return '差旅费报销单'
-  return '审批单 + 报销单'
+  return '登记单 + 报销单'
 }
 
 function renderToolbar(summary) {
@@ -117,7 +119,7 @@ function renderToolbar(summary) {
     <div class="print-toolbar">
       <div>
         <strong>${typeLabel()}</strong>
-        <span>申请 ${summary.appCount} 条，审批单 ${summary.approvalCount} 联，报销单 ${summary.reimbursementCount} 张</span>
+        <span>申请 ${summary.appCount} 条</span>
       </div>
       <div class="toolbar-right">
         <button id="markPrintBtn" class="primary">记录打印并打开打印</button>
@@ -135,7 +137,7 @@ function sortedLines(app) {
   return [...(app.lines || [])].sort((a, b) => String(a.travel_date).localeCompare(String(b.travel_date)))
 }
 
-// ===== 出差审批单（一页两联，版式对齐 2.pdf）=====
+// ===== 出差登记单（一页两联，版式对齐 2.pdf）=====
 
 function approvalRouteRows(lines) {
   // 模板固定 4 行“至”；单行程放在第 2 行（与纸质模板一致），多行程从第 1 行起依次填。
@@ -161,7 +163,7 @@ function approvalHalfHtml(app) {
     : '至'
   return `
     <div class="sp-half">
-      <div class="sp-title">${esc(settings.approvalTitle || '出差审批单')}</div>
+      <div class="sp-title">${esc((settings.approvalTitle || '出差登记单').replace(/审批/g, '登记'))}</div>
       <table class="sp-table">
         <colgroup>
           <col style="width:25.3mm"><col style="width:61mm"><col style="width:33.7mm"><col>
@@ -188,10 +190,10 @@ function approvalHalfHtml(app) {
           <td class="sp-center">${esc(app.transport || settings.defaultTransport || '')}</td>
         </tr>
         <tr class="sp-r-approve">
-          <td class="sp-label">审批意见</td>
+          <td class="sp-label">登记备注</td>
           <td colspan="3">
             <span class="sp-agree">同意</span>
-            <span class="sp-signer">审批领导（签字）</span>
+            <span class="sp-signer">登记人（签字）</span>
             <span class="sp-approve-date">${esc(applyDate)}</span>
           </td>
         </tr>
@@ -321,7 +323,7 @@ function bxFormHtml(form) {
           <td colspan="2">市内交通费</td>
           <td colspan="4">交通保险费</td>
           <td colspan="2">订（退）票费</td>
-          <td class="bx-note-cell" rowspan="10">请将交通费、住宿费、保险费、订退票费、出差审批单等凭证粘贴在此单背面。</td>
+          <td class="bx-note-cell" rowspan="10">请将交通费、住宿费、保险费、订退票费、出差登记单等凭证粘贴在此单背面。</td>
         </tr>
         <tr class="bx-r-sub">
           <td>月</td><td>日</td><td>地点</td>
@@ -364,6 +366,7 @@ function bxFormHtml(form) {
 }
 
 function renderPages(applications) {
+  if (type === 'school-expense' || type === 'school-audit') return TravelSchoolForms.renderSchoolForms(type, applications, window.__settingsBySchool || {})
   const pages = []
   if (type === 'approval' || type === 'both') {
     pages.push(...approvalPagesHtml(applications))

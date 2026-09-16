@@ -2,11 +2,12 @@
   "name": "laojiu-travel-web",
   "version": "0.1.0",
   "private": true,
-  "description": "差旅填报审批 Web 服务",
+  "description": "差旅登记打印 Web 服务",
   "type": "commonjs",
   "scripts": {
     "start": "node --no-warnings server.js",
-    "check": "node --check server.js && node --check public/app.js && node --check public/print.js && node --check public/public-form.js"
+    "check": "node build-forms.cjs && node --check server.js && node --check public/app.js && node --check public/print.js && node --check public/public-form.js",
+    "test": "node test-registration.cjs"
   },
   "engines": {
     "node": ">=20"
