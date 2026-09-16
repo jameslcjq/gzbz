@@ -183,7 +183,11 @@ function openReimbursement(): void {
 
 async function travelReimbursementCommand<T>(payload: any): Promise<T> {
   const invoke = window.salaryApi.markTravelReimbursed as unknown as (command: any) => Promise<T>
-  return invoke(payload)
+  // subjectSelections 这类字段直接取自 ref/reactive，取出来的是 Vue 的 Proxy。
+  // Electron IPC 用结构化克隆传参，克隆不了 Proxy，会抛「An object could not be cloned」。
+  // 在这个唯一出口处统一深拷成普通对象，调用方就不必各自记得 toRaw；
+  // 负载全是数字、字符串和纯记录，JSON 往返是安全的，而且能把嵌套层的 Proxy 一起剥掉。
+  return invoke(JSON.parse(JSON.stringify(payload)))
 }
 
 async function generateReimbursementPackage(): Promise<void> {
