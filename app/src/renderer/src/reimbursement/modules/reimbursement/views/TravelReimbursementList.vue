@@ -2,7 +2,6 @@
 import { renderSchoolForms } from '@shared/travelSchoolForms'
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { loadReimbursementPrintOptions, reimbursementPrintSettings } from './reimbursementPrint'
 import type {
   TravelApplication,
   TravelIntegrationStatus,
@@ -12,6 +11,7 @@ import type {
 type PrintType = 'approval' | 'reimbursement' | 'school-expense' | 'school-audit' | 'all'
 
 type SingleFormType = Exclude<PrintType, 'all'>
+type TravelPrinter = { name: string; displayName?: string; isDefault?: boolean }
 
 // 「全部打印」按工具栏从左到右的顺序依次打。四种单据纸张不一样大，
 // 一个打印任务混不了多种纸型，所以是四个任务按顺序发。
@@ -29,6 +29,44 @@ const FORM_LABELS: Record<SingleFormType, string> = {
 type FormLayout = { overprint: boolean; landscape: boolean; width: number; height: number; offsetX: number; offsetY: number; scale: number }
 
 const TRAVEL_PRINT_LAYOUT_KEY = 'reimbursement.print.travel.layout'
+const TRAVEL_PRINT_PRINTER_KEY = 'reimbursement.print.travel.printer'
+
+const travelPrinters = ref<TravelPrinter[]>([])
+const travelPrinterName = ref('')
+const travelPrinterLoaded = ref(false)
+
+function travelPrinterLabel(printer: TravelPrinter): string {
+  const displayName = printer.displayName && printer.displayName !== printer.name
+    ? `${printer.displayName} (${printer.name})`
+    : printer.name
+  return printer.isDefault ? `${displayName} [默认]` : displayName
+}
+
+async function loadTravelPrinterOptions(force = false): Promise<void> {
+  if (travelPrinterLoaded.value && !force) return
+  const [printerRes, settingRes] = await Promise.all([
+    window.api.print.listPrinters(),
+    window.api.settings.get(TRAVEL_PRINT_PRINTER_KEY)
+  ])
+  if (printerRes.success) travelPrinters.value = printerRes.data || []
+  if (settingRes.success) {
+    const saved = String(settingRes.data || '').trim()
+    if (saved) travelPrinterName.value = saved
+  }
+  if (!travelPrinterName.value) {
+    travelPrinterName.value = travelPrinters.value.find((printer) => printer.isDefault)?.name || ''
+  }
+  travelPrinterLoaded.value = true
+}
+
+async function saveTravelPrinter(): Promise<void> {
+  const res = await window.api.settings.set(TRAVEL_PRINT_PRINTER_KEY, travelPrinterName.value || '')
+  if (!res.success) ElMessage.error('保存差旅打印机失败：' + res.error)
+}
+
+async function openTravelPrintSettings(): Promise<void> {
+  await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions(true)])
+}
 
 // 版面本身是按 A4 排的自然尺寸（mm），实际单据是凭证大小，打印时按两者的比例整体缩过去。
 // 数值取自下面打印样式里的固定尺寸：登记单一联 .sp-half 高 148mm；报销单表高约 152mm、
@@ -614,8 +652,7 @@ async function printOneForm(type: SingleFormType, list: TravelApplication[]): Pr
     designHeight.value = await measureDesignHeight(type)
     await nextTick()
     const res = await window.api.print.currentView({
-      // 差旅单据和报销凭证同一台票据打印机；没配过就留空，走系统打印对话框。
-      printerName: reimbursementPrintSettings.voucherPrinterName || undefined,
+      printerName: travelPrinterName.value || undefined,
       landscape: layout.landscape || undefined,
       scaleFactor: 100
     })
@@ -641,21 +678,26 @@ async function doPrint(type: PrintType): Promise<void> {
     ElMessage.warning('没有可打印的差旅申请')
     return
   }
-  await loadReimbursementPrintOptions()
+  await loadTravelPrinterOptions()
   await loadPrintLayouts()
+  if (!travelPrinterName.value) {
+    ElMessage.warning('请先在“打印设置”中选择打印机')
+    return
+  }
   const types = type === 'all' ? ALL_PRINT_ORDER : [type]
   const done: string[] = []
   for (const one of types) {
     if (!(await printOneForm(one, list))) return
     done.push(FORM_LABELS[one])
   }
-  const target = reimbursementPrintSettings.voucherPrinterName ? '票据打印机' : '打印机'
-  ElMessage.success(`已发送到${target}：${done.join('、')}`)
+  const selectedPrinter = travelPrinters.value.find((printer) => printer.name === travelPrinterName.value)
+  const target = selectedPrinter?.displayName || travelPrinterName.value
+  ElMessage.success(`已发送到打印机 ${target}：${done.join('、')}`)
 }
 
 onMounted(async () => {
   await loadStatus()
-  await loadPrintLayouts()
+  await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions()])
   if (status.licensed) await loadList()
 })
 </script>
@@ -685,17 +727,35 @@ onMounted(async () => {
           <el-button size="small" @click="doPrint('school-expense')">学校报销单</el-button>
           <el-button size="small" @click="doPrint('school-audit')">财务支出审核监督表</el-button>
           <el-button size="small" type="primary" plain @click="doPrint('all')">全部打印</el-button>
-          <el-popover :width="660" trigger="click" placement="bottom-end" @show="loadPrintLayouts()">
+          <el-popover :width="700" trigger="click" placement="bottom-end" @show="openTravelPrintSettings">
             <template #reference>
               <el-button size="small" text>打印设置</el-button>
             </template>
             <div class="travel-print-setting">
+              <div class="travel-printer-setting-row">
+                <span class="travel-printer-setting-label">打印机</span>
+                <el-select
+                  v-model="travelPrinterName"
+                  size="small"
+                  filterable
+                  placeholder="请选择打印机"
+                  class="travel-printer-select"
+                  @change="saveTravelPrinter"
+                >
+                  <el-option
+                    v-for="printer in travelPrinters"
+                    :key="printer.name"
+                    :label="travelPrinterLabel(printer)"
+                    :value="printer.name"
+                  />
+                </el-select>
+                <el-button size="small" text @click="loadTravelPrinterOptions(true)">刷新</el-button>
+              </div>
               <div class="travel-config-tip">
-                四张单据都是印刷好的，所以套打默认开着：只打填写的内容，表格线、标题和固定文字不打。
-                版面会拉满填的纸张尺寸，缩放填 100 就是拉满的结果，对不准时在这个基础上加减，位置用偏移调。
-                票据打印机要先在 Windows「打印服务器属性」里按表里的宽×高建好自定义纸张（宽大于高，就是横着的），
-                否则驱动会按默认纸走纸。「转 90°」平时不要开，只有打出来真被旋转了才开。
-                打印机跟随报销凭证那台票据打印机：{{ reimbursementPrintSettings.voucherPrinterName || '尚未读取' }}。要换打印机到报销凭证的打印弹窗里改。
+                打印机选择后会自动保存，下次打开继续使用。四张单据都是印刷好的，所以套打默认开着：只打填写的内容，表格线、标题和固定文字不打。
+                版面会拉满填写的纸张尺寸，缩放填 100 就是拉满的结果，对不准时在这个基础上加减，位置用偏移调。
+                应用会直接按表里的实际纸张尺寸提交打印任务，通常不需要预先在 Windows 建自定义纸张；只有个别驱动不接受应用尺寸时再作为兼容设置。
+                「转 90°」平时不要开，只有打出来真被旋转了才开。
               </div>
               <table class="travel-print-grid">
                 <thead>
@@ -823,6 +883,23 @@ onMounted(async () => {
 .travel-config-tip {
   font-size: 12px;
   color: var(--text-2, #888);
+}
+
+.travel-printer-setting-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.travel-printer-setting-label {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.travel-printer-select {
+  flex: 1;
+  min-width: 0;
 }
 
 /* 打印内容在屏幕上隐藏 */
@@ -997,7 +1074,6 @@ onMounted(async () => {
   font-size: 11pt;
 }
 .travel-print-root :deep(.sp-sign span:first-child) { width: 97mm; }
-
 .travel-print-root :deep(.sp-footnote) { margin-top: 7mm; font-size: 10.5pt; }
 
 /* ----- 差旅费报销单：一页一张，最多 6 行明细 ----- */
