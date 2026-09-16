@@ -22,7 +22,7 @@ describe('本地权威工资打印', () => {
     expect(sheets.map((s) => s.name)).toEqual(['在职工资', '其他工资'])
     expect(sheets[0].rows[2]).toEqual([1, '测试人员', 5432, 5432])
     expect(sheets[0].rows[3]).toEqual(['合计', '', 5432, 5432])
-    const html = buildSalaryPrintHtml('', { paper: 'small', salarySheets: sheets, onlySheetCandidates: ['其他工资'] })
+    const html = (await buildSalaryPrintHtml('', { paper: 'small', salarySheets: sheets, onlySheetCandidates: ['其他工资'] }))
     expect(html).toContain('1550')
     expect(html).not.toContain('5432')
   })

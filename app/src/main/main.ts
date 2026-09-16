@@ -9,6 +9,10 @@ import {
 } from 'electron'
 import { mkdirSync, existsSync, renameSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { trustMainWindow } from './ipc/ipcGuard'
+import { installWindowSecurity } from './security/windowSecurity'
+import { payrollInstance } from './config/paths'
 import { getDatabase } from './db/connection'
 import { registerAppIpc } from './ipc/appApi'
 import { registerLicenseIpc } from './ipc/licenseApi'
@@ -148,14 +152,14 @@ function movePortalWorkbook(filePath: string, targetFolder: string, prefix = '')
   return targetPath
 }
 
-function routeCompletedPortalWorkbook(
+async function routeCompletedPortalWorkbook(
   filePath: string,
   originalName: string,
   url: string,
   hostWindow: BrowserWindow
-): void {
+): Promise<void> {
   try {
-    const classified = classifyPortalDownloadWorkbook(filePath)
+    const classified = (await classifyPortalDownloadWorkbook(filePath))
     let savedPath = filePath
     let isBudget = false
     if (classified.kind === 'budget-personnel') {
@@ -199,14 +203,14 @@ function routeCompletedPortalWorkbook(
 
 // 外部站点下载：先落「下载待识别」，再尝试内容识别。识别为可导入日常表则释放到监控根目录交
 // watcher 入库；识别不出（人社/公积金源表格式规则尚未补齐）则留在待识别并通知，等待人工/补规则。
-function routeCompletedExternalSiteDownload(
+async function routeCompletedExternalSiteDownload(
   filePath: string,
   originalName: string,
   url: string,
   hostWindow: BrowserWindow
-): void {
+): Promise<void> {
   try {
-    const classified = classifyPortalDownloadWorkbook(filePath)
+    const classified = (await classifyPortalDownloadWorkbook(filePath))
     let savedPath = filePath
     let released = false
     if (classified.kind === 'budget-personnel') {
@@ -268,8 +272,8 @@ function stageExternalSiteDownload(item: DownloadItem, hostWindow: BrowserWindow
   const ext = dotIdx > 0 ? safe.slice(dotIdx) : '.xls'
   const fullPath = uniqueDownloadPath(portalDownloadStagingFolder, `${stem}_${ts}${ext}`)
   item.setSavePath(fullPath)
-  item.once('done', (_e, state) => {
-    if (state === 'completed') routeCompletedExternalSiteDownload(fullPath, filename, url, hostWindow)
+  item.once('done', async (_e, state) => {
+    if (state === 'completed') (await routeCompletedExternalSiteDownload(fullPath, filename, url, hostWindow))
     else if (!hostWindow.isDestroyed())
       hostWindow.webContents.send('integration:webview-download-done', {
         ok: false,
@@ -332,8 +336,8 @@ function installDownloadInterception(targetSession: Session, hostWindow: Browser
       // setSavePath 必须同步调用。内容识别只能在下载完成、文件实际落盘后执行。
       item.setSavePath(fullPath)
 
-      item.once('done', (_e, state) => {
-        if (state === 'completed') routeCompletedPortalWorkbook(fullPath, filename, url, hostWindow)
+      item.once('done', async (_e, state) => {
+        if (state === 'completed') (await routeCompletedPortalWorkbook(fullPath, filename, url, hostWindow))
         else if (!hostWindow.isDestroyed()) hostWindow.webContents.send('integration:webview-download-done', {
           ok: false,
           state,
@@ -365,7 +369,8 @@ function createWindow(): void {
     icon: getWindowIconPath(),
     webPreferences: {
       preload: join(__dirname, 'preload.js'),
-      sandbox: false,
+      sandbox: true,
+      additionalArguments: [`--payroll-instance-summary=${encodeURIComponent(JSON.stringify(payrollInstance))}`],
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true
@@ -373,6 +378,10 @@ function createWindow(): void {
   })
 
   mainWindowRef = mainWindow
+  const page = isDev && process.env.VITE_DEV_SERVER_URL
+    ? process.env.VITE_DEV_SERVER_URL : pathToFileURL(join(__dirname, '../dist/index.html')).href
+  trustMainWindow(mainWindow.webContents, page)
+  installWindowSecurity(mainWindow.webContents)
   mainWindow.maximize()
 
   if (isDev && process.env.VITE_DEV_SERVER_URL) {

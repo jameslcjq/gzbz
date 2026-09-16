@@ -1,10 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { PortalFrameExecutionResult } from '../shared/portalAutomationInstall'
-import {
-  buildPayrollInstanceSummary,
-  resolvePayrollInstanceId,
-  type PayrollInstanceSummary
-} from '../shared/payrollInstance'
+import type { PayrollInstanceSummary } from '../shared/payrollInstance'
 import type {
   TravelApplication,
   TravelApplicationListResult,
@@ -138,15 +134,10 @@ import type {
   ExternalSiteUrls
 } from '../shared/externalSites'
 
-const appInstance = buildPayrollInstanceSummary({
-  id: resolvePayrollInstanceId({
-    env: process.env,
-    argv: process.argv,
-    execPath: process.execPath
-  }),
-  isDevelopment: process.env.NODE_ENV === 'development',
-  env: process.env
-})
+// 沙箱 preload 不读取环境变量；实例信息由主进程明确传入。
+const instanceArg = process.argv.find(value => value.startsWith('--payroll-instance-summary='))
+if (!instanceArg) throw new Error('缺少安装实例信息')
+const appInstance: PayrollInstanceSummary = JSON.parse(decodeURIComponent(instanceArg.slice('--payroll-instance-summary='.length)))
 
 type PivotConfigSummary = {
   id: number
@@ -784,6 +775,7 @@ const reimbursementApi = {
       reimbursementInvoke('report:getRetirement', startDate, endDate)
   },
   import: {
+    chooseFile: () => reimbursementInvoke('import:choose-file'),
     readHeaders: (filePath: string) => reimbursementInvoke('import:readHeaders', filePath),
     preview: (filePath: string, mapping: Record<string, string>) =>
       reimbursementInvoke('import:preview', filePath, mapping),

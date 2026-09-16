@@ -202,6 +202,7 @@ declare global {
         getRetirement: (start: string, end: string) => Promise<IpcResponse>;
       };
       import: {
+        chooseFile: () => Promise<{ success: boolean; canceled?: boolean; filePath?: string; error?: string }>;
         readHeaders: (filePath: string) => Promise<IpcResponse>;
         preview: (filePath: string, mapping: Record<string, string>) => Promise<IpcResponse>;
         execute: (options: any) => Promise<IpcResponse>;
@@ -250,7 +251,7 @@ declare global {
       };
       reimbursement: {
         prepareBatchPackage: (invoiceIds: number[], dateStr: string, overrides?: Record<string, any>) => Promise<IpcResponse<any>>;
-        confirmBatch: (invoiceIds: number[], dateStr: string, batchNo: string, overrides?: Record<string, any>, generatedFiles?: { importPath?: string }) => Promise<IpcResponse<{ batchNo: string; count: number }>>;
+        confirmBatch: (invoiceIds: number[], dateStr: string, batchNo: string, overrides?: Record<string, any>, generatedFiles?: { importPath?: string; reportFingerprint?: string }) => Promise<IpcResponse<{ batchNo: string; count: number }>>;
         batchSubmit: (invoiceIds: number[], dateStr: string) => Promise<IpcResponse<{ batchNo: string; count: number }>>;
         listBatches: (yearMonth?: string) => Promise<IpcResponse<Array<{
           batch_no: string;

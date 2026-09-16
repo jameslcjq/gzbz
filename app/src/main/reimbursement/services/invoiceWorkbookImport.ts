@@ -165,9 +165,9 @@ export function isInvoiceWorkbook(workbook: XLSX.WorkBook): boolean {
   return detectInvoiceWorkbookSheet(workbook) !== null
 }
 
-export function isInvoiceWorkbookFile(filePath: string): boolean {
+export async function isInvoiceWorkbookFile(filePath: string): Promise<boolean> {
   try {
-    const workbook = readExternalWorkbook(filePath, { cellDates: true })
+    const workbook = (await readExternalWorkbook(filePath, { cellDates: true }))
     return isInvoiceWorkbook(workbook)
   } catch {
     return false
@@ -182,9 +182,9 @@ export function shouldRouteToInvoiceWorkbook(workbook: XLSX.WorkBook): boolean {
   })
 }
 
-export function shouldRouteToInvoiceWorkbookFile(filePath: string): boolean {
+export async function shouldRouteToInvoiceWorkbookFile(filePath: string): Promise<boolean> {
   try {
-    const workbook = readExternalWorkbook(filePath, { cellDates: true })
+    const workbook = (await readExternalWorkbook(filePath, { cellDates: true }))
     return shouldRouteToInvoiceWorkbook(workbook)
   } catch {
     return false
@@ -355,7 +355,7 @@ function insertInvoiceRow(db: DbLike, row: Record<string, any>): number {
 }
 
 export async function importInvoiceWorkbook(filePath: string): Promise<InvoiceWorkbookImportResult> {
-  const workbook = readExternalWorkbook(filePath, { cellDates: true })
+  const workbook = (await readExternalWorkbook(filePath, { cellDates: true }))
   const extracted = extractInvoiceWorkbookRows(workbook)
   if (!extracted.matched || extracted.rows.length === 0) {
     return { ...extracted, importedCount: 0, insertedIds: [] }

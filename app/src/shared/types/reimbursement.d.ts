@@ -22,6 +22,8 @@ export interface Invoice {
   payee_type?: string;
   reimburser_name?: string;
   pay_amount?: number;
+  reimbursed_amount?: number;
+  remaining_amount?: number;
   payee_account?: string;
   payee_bank?: string;
   subject_id?: number;

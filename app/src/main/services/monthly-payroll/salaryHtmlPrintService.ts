@@ -80,7 +80,7 @@ export async function printSalaryWorkbookHtml(request: SalaryHtmlRequest): Promi
 
 /** 返回与打印、PDF 完全同源的网页版工资表，供报表页签内嵌显示。 */
 export async function getSalaryWorkbookHtml(request: SalaryHtmlRequest): Promise<string> {
-  return buildHtml({ ...request, screenPagination: true })
+  return (await buildHtml({ ...request, screenPagination: true }))
 }
 
 export async function exportSalaryWorkbookPdf(request: SalaryHtmlRequest): Promise<SalaryPdfExportResult> {
@@ -104,11 +104,11 @@ export async function getSalaryHtmlPrintPageSummary(
     const items: MonthlyPayrollSalaryPrintPageSummary['items'] = []
     for (const sheet of sheets) {
       if (request.onlySheetCandidates && !request.onlySheetCandidates.includes(sheet.name)) continue
-      const html = buildSalaryPrintHtml('', { paper: request.paper, salarySheets: [sheet] })
+      const html = (await buildSalaryPrintHtml('', { paper: request.paper, salarySheets: [sheet] }))
       items.push({ label: sheet.name, sheetName: sheet.name, pages: await countPages(html, 'salary-pages') })
     }
     for (const sheet of request.extraSheets ?? []) {
-      const html = buildSalaryPrintHtml('', { paper: request.paper, extraSheets: [sheet] })
+      const html = (await buildSalaryPrintHtml('', { paper: request.paper, extraSheets: [sheet] }))
       items.push({ label: sheet.name, sheetName: sheet.name, pages: await countPages(html, 'salary-pages') })
     }
     return { items, totalPages: items.reduce((sum, item) => sum + item.pages, 0) }
@@ -128,11 +128,11 @@ export async function getSalaryHtmlPrintPageSummary(
     const canonicalSheetName = sheetCandidates[0]
     let html: string
     try {
-      html = buildSalaryPrintHtml(workbookPath, {
+      html = (await buildSalaryPrintHtml(workbookPath, {
         paper: request.paper,
         taxByIdCard,
         onlySheetCandidates: [...sheetCandidates]
-      })
+      }))
     } catch {
       // 工作簿里没有这张表：跳过，不计页数。
       continue
@@ -142,7 +142,7 @@ export async function getSalaryHtmlPrintPageSummary(
     items.push({ label, sheetName: canonicalSheetName, pages: await countPages(html, 'salary-pages') })
   }
   for (const extra of request.extraSheets ?? []) {
-    const html = buildSalaryPrintHtml('', { paper: request.paper, extraSheets: [extra] })
+    const html = (await buildSalaryPrintHtml('', { paper: request.paper, extraSheets: [extra] }))
     items.push({ label: extra.name, sheetName: extra.name, pages: await countPages(html, 'salary-pages') })
   }
 
@@ -157,7 +157,7 @@ export async function countReportSheetPrintPages(
   sheet: SalaryExtraSheet,
   paper: SalaryPrintPaper
 ): Promise<number> {
-  const html = buildSalaryPrintHtml('', { paper, extraSheets: [sheet] })
+  const html = (await buildSalaryPrintHtml('', { paper, extraSheets: [sheet] }))
   return countPages(html, 'salary-pages')
 }
 
@@ -179,8 +179,8 @@ async function buildHtml(request: SalaryHtmlRequest): Promise<string> {
     if (request.onlySheetCandidates && !salarySheets.some((sheet) => request.onlySheetCandidates!.includes(sheet.name))) {
       throw new Error('所选月份的这张工资表为空，无需打印')
     }
-    const html = buildSalaryPrintHtml('', { ...request, salarySheets,
-      title: `${request.integratedPeriod.year}年${request.integratedPeriod.month}月工资表` })
+    const html = (await buildSalaryPrintHtml('', { ...request, salarySheets,
+      title: `${request.integratedPeriod.year}年${request.integratedPeriod.month}月工资表` }))
     if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) throw new Error('工资表打印内容过大')
     return html
   }
@@ -192,7 +192,7 @@ async function buildHtml(request: SalaryHtmlRequest): Promise<string> {
   const taxByIdCard = taxWorkbookPath
     ? await buildTaxByIdCardMap(workbookPath, taxWorkbookPath)
     : undefined
-  const html = buildSalaryPrintHtml(workbookPath, {
+  const html = (await buildSalaryPrintHtml(workbookPath, {
     paper: request.paper,
     taxByIdCard,
     extraSheets: request.extraSheets,
@@ -200,7 +200,7 @@ async function buildHtml(request: SalaryHtmlRequest): Promise<string> {
     extraSheetsBeforeWorkbook: request.extraSheetsBeforeWorkbook,
     screenPagination: request.screenPagination,
     title: `工资表 ${basename(workbookPath)}`
-  })
+  }))
   if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) {
     throw new Error('工资表打印内容过大')
   }

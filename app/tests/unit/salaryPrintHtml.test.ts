@@ -39,19 +39,19 @@ const extraSheet = {
 }
 
 describe('工资表 HTML 纸张模式', () => {
-  it('尾部个税列在源表为空时仍保留打印覆盖值', () => {
+  it('尾部个税列在源表为空时仍保留打印覆盖值', async () => {
     const book = XLSX.utils.book_new()
     const sheet = XLSX.utils.aoa_to_sheet([['序号', '姓名', '身份证号'], [1, '测试', 'ID-1']])
     sheet['!ref'] = 'A1:AK2'
     XLSX.utils.book_append_sheet(book, sheet, '公办在职')
     const path = join(testDir, '空个税列.xlsx')
     XLSX.writeFile(book, path)
-    const html = buildSalaryPrintHtml(path, { paper: 'small', taxByIdCard: { 'ID-1': 61.1 } })
+    const html = (await buildSalaryPrintHtml(path, { paper: 'small', taxByIdCard: { 'ID-1': 61.1 } }))
     expect(html.match(/<col style=/g)).toHaveLength(25)
     expect(html).toContain('61.10</td>')
   })
 
-  it('裁掉格式残留尾列，保留空金额、备注和有内容合并栏，宽列不再压小字体', () => {
+  it('裁掉格式残留尾列，保留空金额、备注和有内容合并栏，宽列不再压小字体', async () => {
     const workbook = XLSX.utils.book_new()
     const sheet = XLSX.utils.aoa_to_sheet([
       ['打印范围测试'], ['序号', '姓名', '金额', '备注'], [1, '张三', 0, ''],
@@ -63,7 +63,7 @@ describe('工资表 HTML 纸张模式', () => {
     XLSX.utils.book_append_sheet(workbook, sheet, '遗补')
     const path = join(testDir, '格式残留.xlsx')
     XLSX.writeFile(workbook, path)
-    const html = buildSalaryPrintHtml(path, { paper: 'small' })
+    const html = (await buildSalaryPrintHtml(path, { paper: 'small' }))
     expect(html.match(/<col style=/g)).toHaveLength(5)
     expect(html).toContain('备注</td>')
     expect(html).toContain('class="num">0</td>')
@@ -89,19 +89,19 @@ describe('工资表 HTML 纸张模式', () => {
     )).toBeUndefined()
   })
 
-  it('210*130 仍声明 A4 页面，但只开放顶部 130mm', () => {
-    const html = buildSalaryPrintHtml('', { paper: 'small', extraSheets: [extraSheet] })
+  it('210*130 仍声明 A4 页面，但只开放顶部 130mm', async () => {
+    const html = (await buildSalaryPrintHtml('', { paper: 'small', extraSheets: [extraSheet] }))
     expect(html).toContain('@page { size: A4 portrait; margin: 15mm 5mm 177mm 5mm; }')
     expect(salaryPaperMicrons('small')).toEqual({ width: 210000, height: 297000 })
   })
 
-  it('A4 使用完整页面高度', () => {
-    const html = buildSalaryPrintHtml('', { paper: 'a4', extraSheets: [extraSheet] })
+  it('A4 使用完整页面高度', async () => {
+    const html = (await buildSalaryPrintHtml('', { paper: 'a4', extraSheets: [extraSheet] }))
     expect(html).toContain('@page { size: A4 portrait; margin: 15mm 5mm 10mm 5mm; }')
     expect(salaryPaperMicrons('a4')).toEqual({ width: 210000, height: 297000 })
   })
 
-  it('210*130 的公办在职和遗补每页最多 25 条，A4 不强制此上限', () => {
+  it('210*130 的公办在职和遗补每页最多 25 条，A4 不强制此上限', async () => {
     const workbook = XLSX.utils.book_new()
     const rows = [
       ['测试工资表'],
@@ -114,14 +114,14 @@ describe('工资表 HTML 纸张模式', () => {
     XLSX.writeFile(workbook, workbookPath)
 
     for (const candidates of [['公办在职'], ['遗属补助']] as const) {
-      const smallHtml = buildSalaryPrintHtml(workbookPath, {
+      const smallHtml = (await buildSalaryPrintHtml(workbookPath, {
         paper: 'small',
         onlySheetCandidates: [...candidates]
-      })
-      const a4Html = buildSalaryPrintHtml(workbookPath, {
+      }))
+      const a4Html = (await buildSalaryPrintHtml(workbookPath, {
         paper: 'a4',
         onlySheetCandidates: [...candidates]
-      })
+      }))
       expect(smallHtml.match(/<section class="sheet salary-workbook-sheet">/g)).toHaveLength(3)
       expect(smallHtml.match(/<tbody>/g)).toHaveLength(3)
       expect(a4Html.match(/<section class="sheet salary-workbook-sheet">/g)).toHaveLength(1)
@@ -184,8 +184,8 @@ describe('工资表 HTML 纸张模式', () => {
     expect(pages[1].rows).toHaveLength(19)
   })
 
-  it('五险一金和工资汇总标题行无边框，身份证号码统一按文本居中', () => {
-    const insuranceHtml = buildSalaryPrintHtml('', {
+  it('五险一金和工资汇总标题行无边框，身份证号码统一按文本居中', async () => {
+    const insuranceHtml = (await buildSalaryPrintHtml('', {
       paper: 'a4',
       extraSheets: [{
         name: '五险一金',
@@ -200,22 +200,22 @@ describe('工资表 HTML 纸张模式', () => {
         columnWidths: [20, 8, 8, 2, 20, 8, 8],
         merges: ['A1:G1', 'A2:G2', 'A3:C3', 'E3:G3', 'D3:D6']
       }]
-    })
+    }))
     expect(insuranceHtml.match(/<tr class="r-title">/g)).toHaveLength(3)
     expect(insuranceHtml).toContain('<thead><tr class="r-title">')
     expect(insuranceHtml.match(/rowspan="2"/g)).toHaveLength(2)
 
-    const summaryHtml = buildSalaryPrintHtml('', {
+    const summaryHtml = (await buildSalaryPrintHtml('', {
       paper: 'a4',
       extraSheets: [{
         name: '工资汇总',
         rows: [['工资汇总表'], ['单位：人、元'], ['财政补助支出'], ['在职人数']],
         columnWidths: [1]
       }]
-    })
+    }))
     expect(summaryHtml.match(/<tr class="r-title">/g)).toHaveLength(2)
 
-    const retiredHtml = buildSalaryPrintHtml('', {
+    const retiredHtml = (await buildSalaryPrintHtml('', {
       paper: 'a4',
       extraSheets: [{
         name: '退休房补',
@@ -227,23 +227,23 @@ describe('工资表 HTML 纸张模式', () => {
         ],
         columnWidths: [1, 2, 4]
       }]
-    })
+    }))
     expect(retiredHtml).toContain('class="id-card">320101196001010011</td>')
     expect(retiredHtml).toContain('class="id-card">32010119600101001X</td>')
   })
 
-  it('网页版工资表启用屏幕分页容器', () => {
-    const html = buildSalaryPrintHtml('', {
+  it('网页版工资表启用屏幕分页容器', async () => {
+    const html = (await buildSalaryPrintHtml('', {
       paper: 'small',
       screenPagination: true,
       extraSheets: [extraSheet]
-    })
+    }))
     expect(html).toContain("pagesRoot.className = 'preview-pages'")
     expect(html).toContain('height: 130mm')
     expect(html).toContain('document.body.dataset.previewPages')
   })
 
-  it('整套 PDF 按四张报表加两张工资表输出，并统一工资汇总名称', () => {
+  it('整套 PDF 按四张报表加两张工资表输出，并统一工资汇总名称', async () => {
     const workbook = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['公办在职'], ['序号'], [1]]), '公办在职')
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['遗属补助'], ['序号'], [1]]), '遗属补助')
@@ -251,7 +251,7 @@ describe('工资表 HTML 纸张模式', () => {
     XLSX.writeFile(workbook, workbookPath)
 
     const reportNames = ['自动生成', '五险一金', PAYROLL_SUMMARY_SHEET_NAME, '退休房补']
-    const html = buildSalaryPrintHtml(workbookPath, {
+    const html = (await buildSalaryPrintHtml(workbookPath, {
       paper: 'a4',
       extraSheetsBeforeWorkbook: true,
       extraSheets: reportNames.map((name) => ({
@@ -259,7 +259,7 @@ describe('工资表 HTML 纸张模式', () => {
         rows: [[name], ['序号'], [1]],
         columnWidths: [1]
       }))
-    })
+    }))
 
     expect(html.match(/<section class="sheet(?: salary-workbook-sheet)?">/g)).toHaveLength(6)
     const orderedLabels = [...reportNames, '公办在职', '遗属补助']

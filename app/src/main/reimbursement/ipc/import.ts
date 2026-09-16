@@ -1,11 +1,16 @@
-import { ipcMain } from 'electron'
+import { loadExcelJsWorkbook } from '../../services/readExternalWorkbook'
+import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron'
 import ExcelJS from 'exceljs'
 import path from 'node:path'
 import { getDb, runInTransaction } from '../db/client'
 import { integrationService } from '../services/balanceService'
-import { assertUnderAnyRoot, getImportReadableRoots } from '../security/paths'
+import { assertExternalArchiveForRead } from '../../security/externalFileGuard'
+import { assertImportReadableFile, authorizeImportFile, revokeImportFile } from '../security/paths'
 import { excelCellToValue } from '../../services/excelIo'
 import { schedulePushAccountSubjects } from '../services/mobileInvoiceSyncService'
+
+import { historicalInvoiceEntries } from '../../../shared/invoiceInstallments'
+import { assertInvoiceOverwriteAllowed } from '../services/invoiceInstallmentService'
 
 const IMPORT_TABLE_COLUMNS: Record<string, Set<string>> = {
   payment_voucher: new Set([
@@ -55,7 +60,7 @@ const ALL_IMPORT_COLUMNS = new Set(
 function assertExcelPath(filePath: string): string {
   const ext = path.extname(String(filePath || '')).toLowerCase()
   if (!['.xlsx'].includes(ext)) throw new Error('仅支持导入 .xlsx 文件')
-  return assertUnderAnyRoot(filePath, getImportReadableRoots(), '导入文件')
+  return assertImportReadableFile(filePath)
 }
 
 function getAllowedColumns(tableName: string): Set<string> {
@@ -106,11 +111,26 @@ function sanitizePreviewMapping(mapping: Record<string, string>): Record<string,
 }
 
 export function setupImportIpc() {
+  ipcMain.handle('import:choose-file', async (event) => {
+    const options: OpenDialogOptions = {
+      title: '选择要导入的 Excel 文件',
+      properties: ['openFile'],
+      filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }]
+    }
+    const parent = BrowserWindow.fromWebContents(event.sender)
+    const result = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || !result.filePaths[0]) return { success: true, canceled: true }
+    return { success: true, canceled: false, filePath: authorizeImportFile(result.filePaths[0]) }
+  })
+
   ipcMain.handle('import:readHeaders', async (_event, filePath: string) => {
     try {
       const safePath = assertExcelPath(filePath)
+      await assertExternalArchiveForRead(safePath, 'Excel 文件')
       const workbook = new ExcelJS.Workbook()
-      await workbook.xlsx.readFile(safePath)
+      await loadExcelJsWorkbook(safePath, workbook)
       const sheet = workbook.worksheets[0] // take first sheet
       if (!sheet) throw new Error('No worksheets found')
 
@@ -126,9 +146,10 @@ export function setupImportIpc() {
   ipcMain.handle('import:preview', async (_event, filePath: string, mapping: Record<string, string>) => {
     try {
       const safePath = assertExcelPath(filePath)
+      await assertExternalArchiveForRead(safePath, 'Excel 文件')
       const safeMapping = sanitizePreviewMapping(mapping)
       const workbook = new ExcelJS.Workbook()
-      await workbook.xlsx.readFile(safePath)
+      await loadExcelJsWorkbook(safePath, workbook)
       const sheet = workbook.worksheets[0]
       
       const headers = sheet.getRow(1).values as any[]
@@ -155,9 +176,10 @@ export function setupImportIpc() {
   ipcMain.handle('import:execute', async (_event, { filePath, tableName, mapping, duplicateStrategy }) => {
     try {
       const safePath = assertExcelPath(filePath)
+      await assertExternalArchiveForRead(safePath, 'Excel 文件')
       const safeMapping = sanitizeMapping(tableName, mapping)
       const workbook = new ExcelJS.Workbook()
-      await workbook.xlsx.readFile(safePath)
+      await loadExcelJsWorkbook(safePath, workbook)
       const sheet = workbook.worksheets[0]
       
       const headers = sheet.getRow(1).values as any[]
@@ -199,6 +221,7 @@ export function setupImportIpc() {
             integrationService.beforeInsert(rowObj)
           }
 
+          if (tableName === 'invoice' && rowObj.status === '已报销') rowObj.reimbursement_entries = historicalInvoiceEntries(rowObj)
           const keys = Object.keys(rowObj)
           const cols = keys.map(quoteIdent).join(', ')
           const placeholders = keys.map(() => '?').join(', ')
@@ -210,6 +233,9 @@ export function setupImportIpc() {
           if (duplicateStrategy === 'skip') {
              sql = `INSERT OR IGNORE INTO ${tableSql} (${cols}) VALUES (${placeholders})`
           } else if (duplicateStrategy === 'overwrite') {
+             if (tableName === 'invoice') {
+               assertInvoiceOverwriteAllowed(db, rowObj)
+             }
              sql = `INSERT OR REPLACE INTO ${tableSql} (${cols}) VALUES (${placeholders})`
           }
           
@@ -227,6 +253,7 @@ export function setupImportIpc() {
       // 导入记账科目后即时同步到云端，供手机扫码端选择。
       if (tableName === 'account_subject' && insertedCount > 0) schedulePushAccountSubjects()
 
+      revokeImportFile(safePath)
       return { success: true, insertedCount }
     } catch (error: any) {
       return { success: false, error: error.message }

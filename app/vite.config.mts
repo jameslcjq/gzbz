@@ -63,6 +63,8 @@ export default defineConfig({
             outDir: 'dist-electron',
             rollupOptions: {
               external: [
+                // Node 运行时使用 SheetJS CommonJS 入口，保留文件系统与旧式中文编码支持。
+                'xlsx',
                 'better-sqlite3',
                 'pdf-parse',
                 'pdf-parse/lib/pdf-parse.js',
@@ -90,6 +92,7 @@ export default defineConfig({
             outDir: 'dist-electron',
             rollupOptions: {
               external: [
+                'xlsx',
                 'better-sqlite3',
                 'pdf-parse',
                 'pdf-parse/lib/pdf-parse.js',

@@ -1,3 +1,4 @@
+import { readWorkbookBuffer } from '../readExternalWorkbook'
 import { readFileSync, statSync } from 'node:fs'
 import { basename, extname } from 'node:path'
 import * as XLSX from 'xlsx'
@@ -21,10 +22,10 @@ function readBackpayFileBase64(filePath: string): LocalFileBase64 {
   }
 }
 
-export function splitBackpayWorkbookBySalaryType(filePath: string): BackpaySplitFile[] {
+export async function splitBackpayWorkbookBySalaryType(filePath: string): Promise<BackpaySplitFile[]> {
   const file = readBackpayFileBase64(filePath)
   try {
-    const workbook = XLSX.read(file.base64, { type: 'base64' })
+    const workbook = (await readWorkbookBuffer(file.base64, { type: 'base64' }))
     const firstSheetName = workbook.SheetNames[0]
     if (!firstSheetName) return [{ ...file, salaryType: '未识别', rowCount: 0 }]
     const backpaySheetName =

@@ -251,8 +251,16 @@
               <span>{{ row.deptEcoClass || '待科目带出' }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="金额" width="120" align="right">
-            <template #default="{ row }">{{ formatCurrency(row.amount) }}</template>
+          <el-table-column label="累计已报" width="115" align="right">
+            <template #default="{ row }">{{ formatCurrency(row.reimbursedAmount) }}</template>
+          </el-table-column>
+          <el-table-column label="剩余可报" width="115" align="right">
+            <template #default="{ row }">{{ formatCurrency(row.remainingAmount) }}</template>
+          </el-table-column>
+          <el-table-column label="本次报账金额" width="160" align="right">
+            <template #default="{ row }">
+              <el-input-number v-model="row.amount" :min="0.01" :max="row.remainingAmount" :precision="2" :controls="false" style="width: 135px" />
+            </template>
           </el-table-column>
           <el-table-column label="收款账号" min-width="210" show-overflow-tooltip>
             <template #default="{ row }">
@@ -445,7 +453,13 @@
         </template>
       </el-table-column>
       <el-table-column prop="reimbursement_subject" label="记账科目" min-width="120" show-overflow-tooltip sortable :sort-method="zhSortBy('reimbursement_subject')" />
-      <el-table-column prop="pay_amount" label="支付金额" width="120" align="right" sortable :sort-method="numSortBy('pay_amount')">
+      <el-table-column label="累计已报" width="120" align="right">
+        <template #default="{ row }">{{ formatCurrency(row.reimbursed_amount || 0) }}</template>
+      </el-table-column>
+      <el-table-column label="剩余可报" width="120" align="right">
+        <template #default="{ row }">{{ formatCurrency(row.remaining_amount ?? row.pay_amount ?? row.total_amount ?? 0) }}</template>
+      </el-table-column>
+      <el-table-column prop="pay_amount" label="支付总额" width="120" align="right" sortable :sort-method="numSortBy('pay_amount')">
         <template #default="{ row }">
           <span :class="{ 'amount-need-check': isAmountNeedCheck(row) }">
             {{ row.pay_amount != null ? `¥${Number(row.pay_amount).toFixed(2)}` : '' }}
@@ -997,6 +1011,8 @@ type ReimburseDraftRow = {
   summary: string
   deptEcoClass: string
   amount: number
+  reimbursedAmount: number
+  remainingAmount: number
   payeeBank: string
   payeeAccount: string
   showMoreSubjects?: boolean
@@ -1017,7 +1033,7 @@ const printers = reimbursementPrinters
 const printerLabel = reimbursementPrinterLabel
 
 const selectedTotal = computed(() =>
-  selectedRows.value.reduce((sum, r) => sum + (r.pay_amount ?? r.total_amount ?? 0), 0).toFixed(2)
+  selectedRows.value.reduce((sum, r) => sum + (r.remaining_amount ?? r.pay_amount ?? r.total_amount ?? 0), 0).toFixed(2)
 )
 
 const reimburseDraftTotal = computed(() =>
@@ -1096,7 +1112,9 @@ async function handleBatchReimburse() {
       reimbursementSubject: row.reimbursement_subject || '',
       summary: row.summary || '',
       deptEcoClass: row.dept_eco_class || '',
-      amount: Number(row.pay_amount ?? row.total_amount ?? 0),
+      amount: Number(row.remaining_amount ?? row.pay_amount ?? row.total_amount ?? 0),
+      reimbursedAmount: Number(row.reimbursed_amount || 0),
+      remainingAmount: Number(row.remaining_amount ?? row.pay_amount ?? row.total_amount ?? 0),
       payeeBank: row.payee_bank || '',
       payeeAccount: row.payee_account || '',
       showMoreSubjects: false,
@@ -1167,6 +1185,7 @@ function buildReimbursementOverrides() {
   for (const row of reimburseDraftRows.value) {
     const subject = subjectList.value.find((s: any) => s.name === row.reimbursementSubject)
     overrides[String(row.id)] = {
+      amount: row.amount,
       reimbursementSubject: row.reimbursementSubject || '',
       summary: row.summary || subject?.default_summary || defaultInvoiceSubjectSummary(row.reimbursementSubject),
       deptEcoClass: row.deptEcoClass || subject?.dept_eco_class || '',
@@ -1230,10 +1249,10 @@ async function confirmBatchReimburse() {
       String(pkg.date || ''),
       String(pkg.batchNo || ''),
       overrides,
-      toPlainJson({ importPath: pkg.importPath || '' }),
+      toPlainJson({ importPath: pkg.importPath || '', reportFingerprint: pkg.reportFingerprint }),
     )
     if (!res.success) { ElMessage.error('报账入库失败: ' + res.error); return }
-    ElMessage.success(`批次 ${res.data?.batchNo} 已入库，${res.data?.count} 张发票已报销`)
+    ElMessage.success(`批次 ${res.data?.batchNo} 已入库；未报完的发票继续保留在待报发票中`)
     reimburseDialogVisible.value = false
     reimbursePackage.value = null
     reimburseDraftRows.value = []

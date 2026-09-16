@@ -1,3 +1,4 @@
+import { readWorkbookBuffer } from './readExternalWorkbook'
 import { dialog } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
@@ -276,7 +277,7 @@ export async function previewExcelFile(
     worksheet = readWorksheetMetadata().find((item) => item.worksheetId === worksheetIdOverride)
     if (!worksheet) throw new Error(`未找到工作表：${worksheetIdOverride}`)
   } else {
-    const result = inferWorksheet(filePath)
+    const result = (await inferWorksheet(filePath))
     if (!result.worksheet) {
       throw new Error(result.reason || '表头未匹配任何工作表')
     }
@@ -1893,7 +1894,7 @@ async function extractAndInsertHrDetailChildRows(
 ): Promise<void> {
   await assertExternalArchiveForRead(filePath, 'Excel 文件')
   const buffer = await withExternalReadTimeout(() => readFile(filePath), 'Excel 文件')
-  const workbook = XLSX.read(buffer, { cellDates: false, type: 'buffer' })
+  const workbook = (await readWorkbookBuffer(buffer, { cellDates: false, type: 'buffer' }))
   const sheet = findSheetForWorksheet(workbook, worksheet)
   if (!sheet) return
 

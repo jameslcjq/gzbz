@@ -1,0 +1,143 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
+import { invoiceProgress, selectInstallmentAmount, historicalInvoiceEntries } from '../../src/shared/invoiceInstallments'
+import { activeBatchDetails, assertInvoiceOverwriteAllowed, cancelInstallmentBatch, saveInstallment } from '../../src/main/reimbursement/services/invoiceInstallmentService'
+
+const state = vi.hoisted(() => ({ db: null as any, handlers: new Map<string, (...args: any[]) => any>() }))
+vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: any) => state.handlers.set(name, fn) }, shell: {} }))
+vi.mock('../../src/main/reimbursement/db/client', () => ({ getDb: () => state.db }))
+vi.mock('../../src/main/reimbursement/paths', () => ({ getReimbursementExportDir: () => '' }))
+vi.mock('../../src/main/reimbursement/services/settingsService', () => ({ getSetting: () => '' }))
+import { setupReimbursementIpc } from '../../src/main/reimbursement/ipc/reimbursement'
+import { repos } from '../../src/main/reimbursement/repositories'
+
+function makeDb() {
+  const raw = new DatabaseSync(':memory:')
+  const db = { prepare: (sql: string) => raw.prepare(sql), exec: (sql: string) => raw.exec(sql), close: () => raw.close(),
+    transaction: (fn: any) => () => { raw.exec('BEGIN'); try { const result = fn(); raw.exec('COMMIT'); return result } catch (e) { raw.exec('ROLLBACK'); throw e } },
+  }
+  db.exec(`CREATE TABLE invoice (id INTEGER PRIMARY KEY, invoice_code TEXT, invoice_no TEXT, invoice_date TEXT,
+    total_amount REAL, pay_amount REAL, status TEXT DEFAULT '待报销', batch_no TEXT, reimbursement_date TEXT,
+    seller_tax_no TEXT, seller_name TEXT, reimbursement_subject TEXT, summary TEXT, dept_eco_class TEXT,
+    payee_name TEXT, payee_bank TEXT, payee_account TEXT, remark TEXT, dup_warning_id INTEGER, file_hash TEXT, qr_raw TEXT);
+    CREATE TABLE account_subject (id INTEGER PRIMARY KEY, name TEXT, default_summary TEXT);
+    CREATE TABLE app_settings (key TEXT, value TEXT);`)
+  db.exec(readFileSync('src/main/reimbursement/db/migrations/021_reimbursement_batches.sql', 'utf8'))
+  db.exec(readFileSync('src/main/reimbursement/db/migrations/027_reimbursement_batch_push_status.sql', 'utf8'))
+  return db
+}
+const row = () => state.db.prepare('SELECT * FROM invoice WHERE id=1').get()
+const detail = (amount = 50000) => ({ amount, invoiceNo: 'test-001', payeeName: '单位', payeeBank: '银行', payeeAccount: '123', reimbursementSubject: '办公费', summary: '支付办公费', deptEcoClass: '30201', remark: '' })
+const call = (name: string, ...args: any[]) => state.handlers.get(`reimbursement:${name}`)!(null, ...args)
+beforeEach(() => {
+  state.db = makeDb()
+  state.db.exec(`INSERT INTO invoice (id,invoice_no,total_amount,pay_amount,payee_name,payee_bank,payee_account,reimbursement_subject,summary,dept_eco_class)
+    VALUES(1,'test-001',150000,150000,'单位','银行','123','办公费','支付办公费','30201');`)
+  state.db.exec(readFileSync('src/main/reimbursement/db/migrations/032_invoice_installments.sql', 'utf8'))
+  setupReimbursementIpc()
+})
+afterEach(() => state.db.close())
+
+describe('分批报账完整流程', () => {
+  it('覆盖导入保护所有匹配的已报发票，未报发票不受影响', () => {
+    expect(() => assertInvoiceOverwriteAllowed(state.db, { invoice_no: 'test-001' })).not.toThrow()
+    saveInstallment(state.db, 1, '2026-09-15', 'B1', detail())
+    state.db.exec("INSERT INTO invoice (id,invoice_no,total_amount,file_hash) VALUES(2,'other',10,'other-hash')")
+    expect(() => assertInvoiceOverwriteAllowed(state.db, { invoice_no: 'test-001', file_hash: 'other-hash' })).toThrow('已有报账记录')
+    expect(() => assertInvoiceOverwriteAllowed(state.db, { invoice_no: 'new' })).not.toThrow()
+    cancelInstallmentBatch(state.db, 'B1')
+    expect(() => assertInvoiceOverwriteAllowed(state.db, { invoice_no: 'test-001' })).not.toThrow()
+  })
+  it('15万分三笔5万，第三次才进入已报，原金额不变，各批独立保留', async () => {
+    for (let n = 1; n <= 3; n++) {
+      const result = await call('confirmBatch', [1], '2026-09-15', `2026091500${n}`, { 1: { amount: 50000 } })
+      expect(result.success, result.error).toBe(true)
+      expect(row().status).toBe(n === 3 ? '已报销' : '待报销')
+      expect(invoiceProgress(row()).remaining).toBe((3 - n) * 5000000)
+      expect((await call('listArchived', {})).data).toHaveLength(n === 3 ? 1 : 0)
+    }
+    expect(row().total_amount).toBe(150000)
+    expect(row().pay_amount).toBe(150000)
+    expect((await call('listBatches')).data.map((b: any) => b.total_amount)).toEqual([50000, 50000, 50000])
+    expect((await call('getBatchReport', '20260915001')).data.totalAmount).toBe(50000)
+  })
+
+  it('撤销中间批次只释放5万，重新报完恢复归档，撤销的批次不能重复使用', async () => {
+    for (let n = 1; n <= 3; n++) await call('confirmBatch', [1], '2026-09-15', `B${n}`, { 1: { amount: 50000 } })
+    expect(cancelInstallmentBatch(state.db, 'B2')).toBe(1)
+    expect(cancelInstallmentBatch(state.db, 'B2')).toBe(0)
+    expect(row().status).toBe('待报销')
+    expect(invoiceProgress(row()).remaining).toBe(5000000)
+    expect((await call('getBatchReport', 'B2')).success).toBe(false)
+    expect((await call('confirmBatch', [1], '2026-09-15', 'B2', { 1: { amount: 50000 } })).success).toBe(false)
+    expect((await call('confirmBatch', [1], '2026-09-15', 'B4', { 1: { amount: 50000 } })).success).toBe(true)
+    expect(row().status).toBe('已报销')
+    expect(activeBatchDetails(state.db).reduce((sum, d) => sum + d.amount, 0)).toBe(150000)
+  })
+
+  it('拒绝超额、零、负数、三位小数及重复发票', async () => {
+    for (const amount of [150000.01, 0, -1, 0.001, NaN, Infinity]) {
+      expect(() => selectInstallmentAmount(row(), amount)).toThrow()
+    }
+    expect((await call('confirmBatch', [1, 1], '2026-09-15', 'B', { 1: { amount: 50000 } })).success).toBe(false)
+    expect(invoiceProgress(row()).used).toBe(0)
+  })
+
+  it('已生成报表内容变化则拒绝确认，避免导入表和入库金额不一致', async () => {
+    expect((await call('confirmBatch', [1], '2026-09-15', 'B', { 1: { amount: 50000 } }, { importPath: 'old.xlsx', reportFingerprint: 'old' })).success).toBe(false)
+    expect(invoiceProgress(row()).used).toBe(0)
+  })
+
+  it('报账事务中某张发票超额时整批回滚', () => {
+    expect(() => state.db.transaction(() => {
+      saveInstallment(state.db, 1, '2026-09-15', 'B1', detail())
+      saveInstallment(state.db, 1, '2026-09-15', 'B2', detail(120000))
+    })()).toThrow()
+    expect(invoiceProgress(row()).used).toBe(0)
+  })
+
+  it('支付总额小于票面金额时沿用原支付总额口径，余额按分精确结清', () => {
+    state.db.exec('UPDATE invoice SET pay_amount=0.3 WHERE id=1')
+    saveInstallment(state.db, 1, '2026-09-15', 'B1', detail(0.1))
+    expect(selectInstallmentAmount(row())).toBe(0.2)
+    saveInstallment(state.db, 1, '2026-09-15', 'B2', detail(0.2))
+    expect(invoiceProgress(row()).remaining).toBe(0)
+    expect(row().status).toBe('已报销')
+  })
+
+  it('旧接口使用剩余金额，不能再次全额报账', async () => {
+    saveInstallment(state.db, 1, '2026-09-15', 'B1', detail())
+    const result = await call('batchSubmit', [1], '2026-09-15')
+    expect(result.success, result.error).toBe(true)
+    expect(activeBatchDetails(state.db, result.data.batchNo)[0].amount).toBe(100000)
+    expect(row().status).toBe('已报销')
+  })
+
+  it('已报过的发票不能删除或改总额，普通备注可改且历史快照不变', () => {
+    saveInstallment(state.db, 1, '2026-09-15', 'B1', detail())
+    expect(() => repos.invoice.delete(1)).toThrow('报账记录')
+    expect(() => repos.invoice.update(1, { pay_amount: 50000 })).toThrow()
+    repos.invoice.update(1, { remark: '新备注' })
+    expect(activeBatchDetails(state.db)[0].remark).toBe('')
+    expect(repos.invoice.search({ status: '待报销' })[0].remaining_amount).toBe(100000)
+  })
+
+  it('历史已报发票升级后仍归档，并可撤销', () => {
+    const db = makeDb()
+    try {
+      db.exec(`INSERT INTO invoice (id,total_amount,pay_amount,status,batch_no) VALUES(1,150000,50000,'已报销','old')`)
+      db.exec(readFileSync('src/main/reimbursement/db/migrations/032_invoice_installments.sql', 'utf8'))
+      const old = db.prepare('SELECT * FROM invoice').get()
+      expect(invoiceProgress(old).remaining).toBe(0)
+      expect(old.status).toBe('已报销')
+      expect(cancelInstallmentBatch(db, 'old')).toBe(1)
+    } finally { db.close() }
+  })
+
+  it('历史导入明细不含本机ID与文件路径', () => {
+    const entries = historicalInvoiceEntries({ ...row(), batch_no: 'old', file_path: 'D:/private/a.pdf' })
+    expect(entries).not.toContain('private')
+    expect(JSON.parse(entries)[0]).not.toHaveProperty('id')
+  })
+})

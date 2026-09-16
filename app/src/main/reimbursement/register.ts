@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron'
 import { moduleFeatures } from '../../shared/moduleFeatures'
 import { writeAuditLog } from '../core/audit/auditLog'
-import { assertIpcSecurity } from '../ipc/ipcSecurity'
+import { assertIpcSecurity, getIpcChannelPolicy } from '../ipc/ipcSecurity'
 import { runMigrations } from './db/migrate'
 import { runSeed } from './db/seed'
 import { setupCrudIpc } from './ipc/crud'
@@ -22,6 +22,7 @@ function registerWithReimbursementPrefix(register: () => void): void {
   const originalHandle = target.handle
   target.handle = ((channel, listener) => {
     const prefixedChannel = `${IPC_PREFIX}${channel}`
+    getIpcChannelPolicy(prefixedChannel)
     originalHandle.call(ipcMain, prefixedChannel, async (event, ...args) => {
       const policy = await assertIpcSecurity(event, prefixedChannel)
       if (policy.audit) {

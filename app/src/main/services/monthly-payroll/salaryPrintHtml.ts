@@ -1,3 +1,4 @@
+import { readExternalWorkbook } from '../readExternalWorkbook'
 /**
  * 工资表 HTML 打印渲染（不依赖打印机驱动、不依赖 Excel）。
  *
@@ -517,7 +518,7 @@ function screenPaginationScript(paper: SalaryPrintPaper): string {
   </script>`
 }
 
-export function buildSalaryPrintHtml(workbookPath: string, options: SalaryPrintHtmlOptions): string {
+export async function buildSalaryPrintHtml(workbookPath: string, options: SalaryPrintHtmlOptions): Promise<string> {
   const workbookSections: string[] = []
   const extraSections: string[] = []
   for (const sheet of options.salarySheets ?? []) {
@@ -528,7 +529,7 @@ export function buildSalaryPrintHtml(workbookPath: string, options: SalaryPrintH
     workbookSections.push(renderGrid(grid, options.paper))
   }
   if (workbookPath) {
-    const workbook = XLSX.read(readFileSync(workbookPath), { cellStyles: true })
+    const workbook = (await readExternalWorkbook(workbookPath, { cellStyles: true }))
     const candidateSheet = options.onlySheetCandidates?.find((name) => Boolean(workbook.Sheets[name]))
     const targets = options.onlySheet
       ? [options.onlySheet]

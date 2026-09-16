@@ -119,6 +119,16 @@ try {
   }
   if ($totalRow -le 0) { throw '模板中未找到“合计”行' }
 
+  # 保持模板格式，只更新已取消的旧表头括注；另一处基础绩效奖不受影响。
+  for ($headerRow = 1; $headerRow -lt $totalRow; $headerRow++) {
+    for ($headerColumn = 1; $headerColumn -le $columnCount; $headerColumn++) {
+      $headerCell = $ws.Cells.Item($headerRow, $headerColumn)
+      if (([string]$headerCell.Text).Trim() -eq '基础绩效奖（教师奖励性补贴）') {
+        $headerCell.Value2 = '基础绩效奖'
+      }
+    }
+  }
+
   $count = [int]$rows.Count
   if ($count -gt 0) {
     $insertRange = $ws.Range(

@@ -1,3 +1,4 @@
+import { readExternalWorkbook } from '../readExternalWorkbook'
 import { mkdirSync, readdirSync, renameSync, statSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import * as XLSX from 'xlsx'
@@ -53,8 +54,8 @@ export async function readPersonnelExpensePlanPrefill(
   options: { archive?: boolean } = {}
 ): Promise<PersonnelExpensePlanPrefillResult> {
   const files = listRootExcelFiles(folderPath)
-  const candidates = files
-    .map((filePath) => ({ filePath, detection: detectPersonnelExpensePlanWorkbook(filePath) }))
+  const candidates = (await Promise.all(files
+    .map(async (filePath) => ({ filePath, detection: (await detectPersonnelExpensePlanWorkbook(filePath)) }))))
     .filter((item): item is { filePath: string; detection: HeaderDetection } => !!item.detection)
     .sort((left, right) => {
       if (right.detection.score !== left.detection.score) return right.detection.score - left.detection.score
@@ -71,7 +72,7 @@ export async function readPersonnelExpensePlanPrefill(
   }
 
   try {
-    const rows = readRows(picked.filePath, picked.detection)
+    const rows = (await readRows(picked.filePath, picked.detection))
     const shouldArchive = options.archive ?? true
     const archivedPath = shouldArchive
       ? archivePersonnelExpensePlanWorkbook(folderPath, picked.filePath)
@@ -110,8 +111,8 @@ function archivePersonnelExpensePlanWorkbook(folderPath: string, filePath: strin
   }
 }
 
-export function isPersonnelExpensePlanWorkbook(filePath: string): boolean {
-  return !!detectPersonnelExpensePlanWorkbook(filePath)
+export async function isPersonnelExpensePlanWorkbook(filePath: string): Promise<boolean> {
+  return !!(await detectPersonnelExpensePlanWorkbook(filePath))
 }
 
 function listRootExcelFiles(folderPath: string): string[] {
@@ -126,9 +127,9 @@ function listRootExcelFiles(folderPath: string): string[] {
   }
 }
 
-function detectPersonnelExpensePlanWorkbook(filePath: string): HeaderDetection | undefined {
+async function detectPersonnelExpensePlanWorkbook(filePath: string): Promise<HeaderDetection | undefined> {
   try {
-    const workbook = XLSX.readFile(filePath, { cellDates: false, sheetRows: 30 })
+    const workbook = (await readExternalWorkbook(filePath, { cellDates: false, sheetRows: 30 }))
     const sheetName = workbook.SheetNames[0]
     if (!sheetName) return undefined
     const sheet = workbook.Sheets[sheetName]
@@ -169,8 +170,8 @@ function detectPersonnelExpensePlanWorkbook(filePath: string): HeaderDetection |
   }
 }
 
-function readRows(filePath: string, detection: HeaderDetection): PersonnelExpensePlanPrefillRow[] {
-  const workbook = XLSX.readFile(filePath, { cellDates: false })
+async function readRows(filePath: string, detection: HeaderDetection): Promise<PersonnelExpensePlanPrefillRow[]> {
+  const workbook = (await readExternalWorkbook(filePath, { cellDates: false }))
   const sheetName = workbook.SheetNames[0]
   if (!sheetName) return []
   const sheet = workbook.Sheets[sheetName]

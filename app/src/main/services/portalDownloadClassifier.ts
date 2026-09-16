@@ -1,3 +1,4 @@
+import { readExternalWorkbook } from './readExternalWorkbook'
 import { readFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
 import { inferWorksheet } from './worksheetInference'
@@ -140,10 +141,10 @@ function isBeforeCurrentMonth(period: { year: number; month: number }): boolean 
 /**
  * 只依据工作簿 sheet、表头与数据期间判别一体化下载表；文件名仅用于最终保存，不参与路由。
  */
-export function classifyPortalDownloadWorkbook(filePath: string): PortalDownloadWorkbookClassification {
+export async function classifyPortalDownloadWorkbook(filePath: string): Promise<PortalDownloadWorkbookClassification> {
   let workbook: XLSX.WorkBook
   try {
-    workbook = XLSX.read(readFileSync(filePath), { cellDates: false, type: 'buffer' })
+    workbook = (await readExternalWorkbook(filePath, { cellDates: false, type: 'buffer' }))
   } catch (error) {
     return {
       kind: 'unknown',
@@ -187,9 +188,9 @@ export function classifyPortalDownloadWorkbook(filePath: string): PortalDownload
 
   // 普通导入表也必须通过已有的内容推断后才能交给监听器。不能因为它“像个 Excel”
   // 就放进正式目录，否则监听器会把未知文件当成工资导入失败来处理。
-  let inferred: ReturnType<typeof inferWorksheet>
+  let inferred: Awaited<ReturnType<typeof inferWorksheet>>
   try {
-    inferred = inferWorksheet(filePath)
+    inferred = (await inferWorksheet(filePath))
   } catch (error) {
     return {
       kind: 'unknown',

@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron'
 import { getSetting, setSetting } from '../services/settingsService'
+import { assertRendererSettingKey, assertRendererSettingKeys } from '../security/settingsAccess'
 import {
   exportAutoVoucherGenerateRuleLibrary,
   importAutoVoucherGenerateRuleLibrary,
@@ -11,6 +12,7 @@ import {
 export function setupSettingsIpc() {
   ipcMain.handle('settings:get', async (_event, key: string) => {
     try {
+      assertRendererSettingKey(key)
       return { success: true, data: getSetting(key) };
     } catch (error: any) {
       return { success: false, error: error.message };
@@ -19,6 +21,8 @@ export function setupSettingsIpc() {
 
   ipcMain.handle('settings:set', async (_event, key: string, value: string) => {
     try {
+      assertRendererSettingKey(key)
+      if (typeof value !== 'string') throw new Error('设置值必须是文本')
       setSetting(key, value);
       return { success: true };
     } catch (error: any) {
@@ -28,6 +32,7 @@ export function setupSettingsIpc() {
 
   ipcMain.handle('settings:getBatch', async (_event, keys: string[]) => {
     try {
+      assertRendererSettingKeys(keys)
       const result: Record<string, string> = {};
       for (const key of keys) result[key] = getSetting(key);
       return { success: true, data: result };

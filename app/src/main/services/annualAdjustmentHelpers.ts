@@ -1,3 +1,4 @@
+import { readExternalWorkbook } from './readExternalWorkbook'
 import { app } from 'electron'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -782,7 +783,7 @@ export async function writePersonalTaxWorkbook(
   }
 
   const workbook = templateWorkbookPath && existsForRead(templateWorkbookPath)
-    ? readWorkbookFromFile(templateWorkbookPath)
+    ? (await readWorkbookFromFile(templateWorkbookPath))
     : XLSX.utils.book_new()
 
   const sheetName = workbook.SheetNames.includes('正常工资薪金收入')
@@ -879,7 +880,7 @@ export async function writeSocialInsuranceBaseWorkbook(
     ])
   ]
   const workbook = templateWorkbookPath && existsForRead(templateWorkbookPath)
-    ? readWorkbookFromFile(templateWorkbookPath)
+    ? (await readWorkbookFromFile(templateWorkbookPath))
     : XLSX.utils.book_new()
   const sheetName = workbook.SheetNames.includes('缴费工资申报数据')
     ? '缴费工资申报数据'
@@ -918,8 +919,8 @@ export function writeWorkbook(filePath: string, workbook: XLSX.WorkBook, fallbac
 }
 
 
-export function readWorkbookFromFile(filePath: string): XLSX.WorkBook {
-  return XLSX.read(readFileSync(filePath), { type: 'buffer', cellDates: false })
+export async function readWorkbookFromFile(filePath: string): Promise<XLSX.WorkBook> {
+  return (await readExternalWorkbook(filePath, { type: 'buffer', cellDates: false }))
 }
 
 
@@ -1067,20 +1068,20 @@ export function validateAnnualInput(input: AnnualAdjustmentPreviewInput): void {
 
 
 export async function readAnnualSources(input: AnnualAdjustmentPreviewInput): Promise<ReadSourcesResult> {
-  const salarySource = readAnnualSalaryRowsFromWorkbook(input.salaryWorkbookPath)
+  const salarySource = (await readAnnualSalaryRowsFromWorkbook(input.salaryWorkbookPath))
   const settings = await readUnitSettings()
   const insuranceFiles = input.insuranceDetailWorkbookPaths.map((filePath, sourceIndex) => {
     const sourceFile = basename(filePath)
     return { sourceFile, sourceIndex }
   })
-  const insuranceRows = input.insuranceDetailWorkbookPaths.flatMap((filePath, sourceIndex) =>
-    readAnnualInsuranceRowsFromWorkbook(filePath, sourceIndex)
-  )
+  const insuranceRows = (await Promise.all(input.insuranceDetailWorkbookPaths.map(async (filePath, sourceIndex) =>
+    (await readAnnualInsuranceRowsFromWorkbook(filePath, sourceIndex))
+  ))).flat()
   return {
     unitName: settings.unitFullName || salarySource.unitName || '',
     salaryRows: salarySource.salaryRows,
     housingRows: input.housingAccountWorkbookPath
-      ? Array.from(readHousingAccountRowsFromWorkbook(input.housingAccountWorkbookPath).values())
+      ? Array.from((await readHousingAccountRowsFromWorkbook(input.housingAccountWorkbookPath)).values())
       : [],
     insuranceFiles,
     insuranceRows
@@ -1088,8 +1089,8 @@ export async function readAnnualSources(input: AnnualAdjustmentPreviewInput): Pr
 }
 
 
-export function readAnnualSalaryRowsFromWorkbook(filePath: string): { unitName: string; salaryRows: AnnualSalaryRow[] } {
-  const workbook = readWorkbookFromFile(filePath)
+export async function readAnnualSalaryRowsFromWorkbook(filePath: string): Promise<{ unitName: string; salaryRows: AnnualSalaryRow[] }> {
+  const workbook = (await readWorkbookFromFile(filePath))
   const unitName = workbook.Sheets['汇总'] ? text(workbook.Sheets['汇总']['A4']?.v) : ''
   const sheet = workbook.Sheets['公办在职'] ?? workbook.Sheets[workbook.SheetNames[0]]
   if (!sheet) throw new Error('工资表没有可读取的工作表')
@@ -1195,8 +1196,8 @@ export function salaryRowFieldReader(
 }
 
 
-export function readAnnualInsuranceRowsFromWorkbook(filePath: string, sourceIndex: number): AnnualInsuranceSourceRow[] {
-  const workbook = readWorkbookFromFile(filePath)
+export async function readAnnualInsuranceRowsFromWorkbook(filePath: string, sourceIndex: number): Promise<AnnualInsuranceSourceRow[]> {
+  const workbook = (await readWorkbookFromFile(filePath))
   const sheet = workbook.Sheets[workbook.SheetNames[0]]
   if (!sheet) throw new Error(`五险明细没有可读取的工作表：${basename(filePath)}`)
   const rows = sheetToRows(sheet)
@@ -1275,8 +1276,8 @@ export function findColumnNearby(rows: Array<Array<unknown>>, headerRowIndex: nu
 }
 
 
-export function readHousingAccountRowsFromWorkbook(filePath: string): Map<string, AnnualHousingAccountRow> {
-  const workbook = readWorkbookFromFile(filePath)
+export async function readHousingAccountRowsFromWorkbook(filePath: string): Promise<Map<string, AnnualHousingAccountRow>> {
+  const workbook = (await readWorkbookFromFile(filePath))
   const sheetName = workbook.SheetNames[0]
   const sheet = sheetName ? workbook.Sheets[sheetName] : undefined
   if (!sheet) throw new Error('公积金账号表没有可读取的工作表')

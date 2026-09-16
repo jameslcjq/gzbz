@@ -1,3 +1,4 @@
+import { remoteSyncToken } from './mobileSyncSecrets'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -20,7 +21,7 @@ export type MobileSyncServerStatus = {
 
 const DEFAULT_HOST = '127.0.0.1'
 const DEFAULT_PORT = 8787
-const DEFAULT_DESKTOP_TOKEN = 'dev-desktop-token'
+
 const DEFAULT_TENANT_ID = 'unt_demo'
 
 let serverProcess: ChildProcessWithoutNullStreams | null = null
@@ -136,7 +137,7 @@ export async function startMobileSyncServer(): Promise<MobileSyncServerStatus> {
       HOST: host,
       PORT: String(port),
       INVOICE_SYNC_DB: dbPath,
-      DESKTOP_SYNC_TOKEN: getSetting('mobile.sync.desktopToken') || process.env.FPGL_DESKTOP_SYNC_TOKEN || DEFAULT_DESKTOP_TOKEN,
+      DESKTOP_SYNC_TOKEN: remoteSyncToken(),
       DESKTOP_TENANT_ID: getSetting('mobile.sync.tenantId') || process.env.FPGL_DESKTOP_TENANT_ID || DEFAULT_TENANT_ID
     },
     windowsHide: true

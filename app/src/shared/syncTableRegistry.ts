@@ -128,7 +128,7 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   { table: 'voucher_detail', syncClass: 'sync', note: '凭证明细业务数据。' },
   { table: 'comparison', syncClass: 'sync', note: '比对汇总结果（业务确认：需同步）。量小、无开机重算路径，故按产出结果同步而非派生；阶段 C 归属规则：产出端记账、另一端只读，勿本地重算覆盖。' },
   { table: 'account_subject', syncClass: 'sync', note: '会计科目对照，基础资料。' },
-  { table: 'invoice', syncClass: 'sync', hasFilePathColumns: true, note: '发票业务数据；文件哈希/图片引用按第 6 节迁移为附件库相对引用。' },
+  { table: 'invoice', syncClass: 'sync', hasFilePathColumns: true, note: '发票业务数据含 reimbursement_entries 分批明细（仅批次号、日期、金额与业务快照，无本机 ID/路径），随整行同步并参与冲突检查；文件哈希/图片引用按第 6 节迁移为附件库相对引用。' },
   { table: 'balance', syncClass: 'sync', note: '余额业务数据。' },
   { table: 'integration', syncClass: 'sync', note: '一体化对照/集成业务数据。' },
   { table: 'bank_account', syncClass: 'sync', note: '银行账户基础资料。' },

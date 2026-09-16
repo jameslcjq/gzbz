@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getLocalWorksheetColumns } from '@shared/worksheetColumns'
 import { computed, h, ref, watch } from 'vue'
 import {
   ArrowLeft,
@@ -368,17 +369,9 @@ const viewNames = computed(() => {
 const currentView = computed(() => props.activeView || viewNames.value[0] || '\u5168\u90e8')
 const showViewSwitcher = computed(() => viewNames.value.length > 1)
 
-const localColumnNames = computed(() => {
-  const used = new Map<string, number>()
-  const result = new Map<string, string>()
-  for (const field of props.worksheet.fields) {
-    const baseName = field.name || field.fieldId
-    const count = used.get(baseName) ?? 0
-    used.set(baseName, count + 1)
-    result.set(field.fieldId, count === 0 ? baseName : `${baseName}_${count + 1}`)
-  }
-  return result
-})
+const localColumnNames = computed(() => new Map(
+  getLocalWorksheetColumns(props.worksheet.fields).map((column) => [column.field.fieldId, column.columnName])
+))
 
 const fieldColMap = computed(() => {
   const map = new Map<string, string>()

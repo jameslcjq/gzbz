@@ -32,7 +32,6 @@ export function assertUnderAnyRoot(filePath: string, roots: string[], label = '�
 
 export function getSafeFileRoots(): string[] {
   return [
-    getDataRootDir(),
     getInvoiceArchiveDir(),
     getWatchDir(),
     getReimbursementExportDir(),
@@ -45,4 +44,28 @@ export function getInvoiceManagedRoots(): string[] {
 
 export function getImportReadableRoots(): string[] {
   return [getDataRootDir(), getInvoiceArchiveDir(), getWatchDir(), getReimbursementExportDir()]
+}
+
+const authorizedImportFiles = new Set<string>()
+
+function importFileKey(filePath: string): string {
+  return normalizePath(filePath).toLowerCase()
+}
+
+/** 只授权主进程文件选择框明确选中的单个导入文件。 */
+export function authorizeImportFile(filePath: string): string {
+  const target = normalizePath(filePath)
+  authorizedImportFiles.clear()
+  authorizedImportFiles.add(importFileKey(target))
+  return target
+}
+
+export function revokeImportFile(filePath: string): void {
+  authorizedImportFiles.delete(importFileKey(filePath))
+}
+
+export function assertImportReadableFile(filePath: string): string {
+  const target = normalizePath(filePath)
+  if (authorizedImportFiles.has(importFileKey(target))) return target
+  return assertUnderAnyRoot(target, getImportReadableRoots(), '导入文件')
 }

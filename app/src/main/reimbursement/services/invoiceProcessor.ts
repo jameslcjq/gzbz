@@ -145,7 +145,7 @@ class InvoiceProcessor extends EventEmitter {
 }
 
 interface WorkerJob {
-  resolve: (result: InvoiceParseBundle) => void
+  resolve: (result: any) => void
   reject: (error: Error) => void
 }
 
@@ -156,7 +156,9 @@ class InvoiceProcessorWorkerClient {
   private nextId = 1
   private pending = new Map<string, WorkerJob>()
 
-  async process(filePath: string): Promise<InvoiceParseBundle> {
+  process(filePath: string): Promise<InvoiceParseBundle>
+  process(filePath: string, command: 'parse-only'): Promise<Awaited<ReturnType<typeof import('./invoiceParser').parseInvoiceFile>>>
+  async process(filePath: string, command = 'process'): Promise<any> {
     await this.start()
     const id = String(this.nextId++)
     return new Promise<InvoiceParseBundle>((resolve, reject) => {
@@ -176,7 +178,7 @@ class InvoiceProcessorWorkerClient {
         },
       })
       try {
-        this.child!.stdin.write(JSON.stringify({ id, filePath }) + '\n')
+        this.child!.stdin.write(JSON.stringify({ id, filePath, command }) + '\n')
       } catch (error) {
         this.pending.delete(id)
         reject(error as Error)
@@ -298,4 +300,9 @@ let singleton: InvoiceProcessor | null = null
 export function getInvoiceProcessor(): InvoiceProcessor {
   if (!singleton) singleton = new InvoiceProcessor()
   return singleton
+}
+
+const previewWorker = new InvoiceProcessorWorkerClient()
+export function parseInvoiceFileInBackground(filePath: string) {
+  return previewWorker.process(filePath, 'parse-only')
 }

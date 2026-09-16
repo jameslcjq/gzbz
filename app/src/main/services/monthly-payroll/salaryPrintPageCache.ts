@@ -73,10 +73,10 @@ export async function getCachedSalaryPrintSummary(
   request: SalaryHtmlRequest
 ): Promise<MonthlyPayrollSalaryPrintPageSummary> {
   // 本地工资可随时编辑，不能复用按 Excel 文件时间戳保存的页数。
-  if (request.integratedPeriod) return getSalaryHtmlPrintPageSummary(request)
+  if (request.integratedPeriod) return (await getSalaryHtmlPrintPageSummary(request))
   const cacheKey = salaryPrintSummaryCacheKey(request.salaryWorkbookPath, request.paper)
   // 无法定位主文件（如历史报表主源已归档，仅靠 fallback）→ 直接算、不缓存，保持原行为。
-  if (!cacheKey) return getSalaryHtmlPrintPageSummary(request)
+  if (!cacheKey) return (await getSalaryHtmlPrintPageSummary(request))
 
   const l1 = memoryCache.get(cacheKey)
   if (l1) return l1

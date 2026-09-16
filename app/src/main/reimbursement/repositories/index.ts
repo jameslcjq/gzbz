@@ -1,4 +1,5 @@
 import { getDb } from '../db/client'
+import { historicalInvoiceEntries, invoiceInstallments, withInvoiceProgress } from '../../../shared/invoiceInstallments'
 import { findSoftDuplicate, normalizeBlanksForInsert } from '../services/invoiceDedup'
 
 const columnCache = new Map<string, Set<string>>()
@@ -63,9 +64,25 @@ function createInvoiceRepo() {
   const base = createRepo('invoice')
   return {
     ...base,
+    findAll() {
+      return base.findAll().map(withInvoiceProgress)
+    },
+    findById(id: number) {
+      const row = base.findById(id)
+      return row ? withInvoiceProgress(row) : row
+    },
+    delete(id: number) {
+      const row = base.findById(id)
+      if (row && invoiceInstallments(row).some(entry => !entry.cancelled)) throw new Error('该发票已有报账记录，请先撤销相关批次')
+      return base.delete(id)
+    },
     // 重写 insert：1) 空值规范化，让 UNIQUE 行为正确；2) 软挡查重，疑似重复打 dup_warning_id 标记。
     insert(data: any) {
       const normalized = normalizeBlanksForInsert(data)
+      delete normalized.reimbursement_entries
+      delete normalized.reimbursed_amount
+      delete normalized.remaining_amount
+      if (normalized.status === '已报销') normalized.reimbursement_entries = historicalInvoiceEntries(normalized)
       // sync_uid 归同步基础设施所有，由 AFTER INSERT 触发器生成。
       // 渲染层表单可能残留上一条记录的值，带进来会撞 uniq_sync_uid_invoice。
       delete normalized.sync_uid
@@ -84,6 +101,20 @@ function createInvoiceRepo() {
     // 编辑后字段变化也可能产生新的疑似重复，刷新一下。
     update(id: number, data: any) {
       const normalized = normalizeBlanksForInsert(data)
+      const existing: any = base.findById(id)
+      delete normalized.reimbursement_entries
+      delete normalized.reimbursed_amount
+      delete normalized.remaining_amount
+      // 金额与发票身份不能在报过账后改变；历史明细只由确认/撤销报账写入。
+      const protectedFields = ['status', 'batch_no', 'reimbursement_date']
+      if (existing && invoiceInstallments(existing).some(entry => !entry.cancelled)) {
+        protectedFields.push('pay_amount', 'total_amount', 'invoice_no', 'invoice_code', 'seller_tax_no', 'seller_name')
+      }
+      for (const key of protectedFields) {
+        if (key in normalized && String(normalized[key] ?? '') !== String(existing?.[key] ?? '')) {
+          throw new Error('该字段关联报账记录，请先撤销相关批次再修改')
+        }
+      }
       // 只有当编辑动到了三要素之一才重新查
       const keysTouched = ['seller_name', 'invoice_date', 'total_amount'].some((k) => k in normalized)
       if (keysTouched && !('dup_warning_id' in normalized)) {
@@ -126,7 +157,7 @@ function createInvoiceRepo() {
       }
 
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
-      return getDb().prepare(`SELECT * FROM invoice ${where} ORDER BY id DESC`).all(...values)
+      return getDb().prepare(`SELECT * FROM invoice ${where} ORDER BY id DESC`).all(...values).map(withInvoiceProgress)
     }
   }
 }

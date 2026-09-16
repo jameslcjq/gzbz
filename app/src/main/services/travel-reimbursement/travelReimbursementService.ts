@@ -79,15 +79,11 @@ export async function markTravelReimbursed(
   id: number,
   batchNo?: string
 ): Promise<TravelApplication> {
-  if (!Number.isFinite(Number(id))) throw new Error('差旅申请编号无效')
-  return callCenter<TravelApplication>(`/travel/applications/${Number(id)}/reimbursed`, {
-    method: 'POST',
-    body: { batch_no: batchNo || '' }
-  })
+  throw new Error('差旅已改为登记打印模式，不再标记报销状态')
 }
 
 // 连通性测试：拉取一次已审批列表，验证授权与中心中转是否可用。
 export async function testTravelIntegration(): Promise<{ ok: boolean; count: number }> {
-  const result = await listTravelApplications({ status: 'approved' })
+  const result = await listTravelApplications({})
   return { ok: true, count: result.applications.length }
 }

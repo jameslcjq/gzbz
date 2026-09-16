@@ -1,4 +1,6 @@
 import { ipcMain, shell } from 'electron'
+import { selectInstallmentAmount } from '../../../shared/invoiceInstallments'
+import { activeBatchDetails, cancelInstallmentBatch, saveInstallment } from '../services/invoiceInstallmentService'
 import { getDb } from '../db/client'
 import ExcelJS from 'exceljs'
 import fs from 'fs'
@@ -18,10 +20,11 @@ function nextBatchNo(dateStr: string): string {
   const prefix = ymd
   const db = getDb()
   const row = db.prepare(
-    `SELECT MAX(batch_no) as max_no FROM invoice WHERE batch_no LIKE ?`
+    `SELECT MAX(batch_no) as max_no FROM (SELECT batch_no FROM invoice UNION SELECT batch_no FROM reimbursement_batch) WHERE batch_no LIKE ?`
   ).get(`${prefix}%`) as { max_no?: string } | undefined
   if (!row?.max_no) return `${prefix}001`
   const seq = parseInt(row.max_no.slice(-3), 10) + 1
+  if (seq > 999) throw new Error('当天报账批次已达上限')
   return `${prefix}${String(seq).padStart(3, '0')}`
 }
 
@@ -42,6 +45,7 @@ const IMPORT_HEADERS = [
 ]
 
 type ReimbursementOverride = {
+  amount?: number
   reimbursementSubject?: string
   summary?: string
   deptEcoClass?: string
@@ -51,6 +55,7 @@ type ReimbursementOverrides = Record<string, ReimbursementOverride>
 
 type GeneratedBatchFiles = {
   importPath?: string
+  reportFingerprint?: string
 }
 
 type BatchReportRecord = GeneratedBatchFiles & {
@@ -101,9 +106,8 @@ function getSetting(db: any, key: string, fallback = ''): string {
   return row?.value || fallback
 }
 
-function toAmount(value: any): number {
-  const n = Number(value)
-  return Number.isFinite(n) ? n : 0
+function reportFingerprint(data: any): string {
+  return createHash('sha256').update(JSON.stringify([data.date, data.batchNo, data.detailRows])).digest('hex')
 }
 
 function asPushString(value: any): string {
@@ -168,7 +172,7 @@ function buildPackageData(invoiceRows: any[], dateStr: string, batchNo: string, 
     const override = getOverride(overrides, row.id)
     const subject = override.reimbursementSubject ?? row.reimbursement_subject ?? ''
     const subjectInfo = subjectMap.get(String(subject).trim()) || {}
-    const amount = toAmount(row.pay_amount ?? row.total_amount)
+    const amount = row.installment_amount ?? selectInstallmentAmount(row, override.amount)
     const summary = override.summary || row.summary || subjectInfo.default_summary || defaultSubjectSummary(subject)
     const deptEcoClass = override.deptEcoClass ?? row.dept_eco_class ?? subjectInfo.dept_eco_class ?? ''
     const item = {
@@ -410,11 +414,13 @@ function markBatchPushResult(db: any, payload: PushResultPayload) {
 }
 
 function getArchivedRowsByBatchNo(db: any, batchNo: string): any[] {
-  return db.prepare(
-    `SELECT * FROM invoice
-     WHERE status = '已报销' AND batch_no = ?
-     ORDER BY id ASC`
-  ).all(batchNo) as any[]
+  return activeBatchDetails(db, batchNo).map(detail => ({
+    id: detail.id, invoice_no: detail.invoiceNo, payee_name: detail.payeeName,
+    payee_bank: detail.payeeBank, payee_account: detail.payeeAccount,
+    reimbursement_subject: detail.reimbursementSubject, summary: detail.summary,
+    dept_eco_class: detail.deptEcoClass, remark: detail.remark,
+    installment_amount: detail.amount, reimbursement_date: detail.date,
+  }))
 }
 
 function parseBatchDate(batchNo: string): string {
@@ -423,6 +429,7 @@ function parseBatchDate(batchNo: string): string {
 
 function buildArchivedBatchReportData(batchNo: string): any {
   const db = getDb()
+  if (!activeBatchDetails(db, batchNo).length) throw new Error('该批次已撤销或不存在')
   const record = getBatchReportRecord(db, batchNo)
   if (record.reportJson) {
     try {
@@ -434,9 +441,13 @@ function buildArchivedBatchReportData(batchNo: string): any {
         Array.isArray(parsed.voucherRows) &&
         Array.isArray(parsed.importRows)
       ) {
+        const current = activeBatchDetails(db, batchNo)
+        const signature = (rows: any[]) => JSON.stringify(rows.map(row => [row.invoiceNo, Math.round(row.amount * 100)]).sort())
+        if (signature(current) !== signature(parsed.detailRows)) throw new Error('批次明细与历史报表不一致，请先处理同步冲突')
         return parsed
       }
-    } catch {
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error
       // 损坏的历史快照会从已报销发票重建。
     }
   }
@@ -454,6 +465,7 @@ function buildArchivedBatchReportData(batchNo: string): any {
 
 async function ensureBatchImportFile(batchNo: string): Promise<{ importPath: string; regenerated: boolean }> {
   const db = getDb()
+  buildArchivedBatchReportData(batchNo)
   const outputDir = ensureOutputDir()
   const record = getBatchReportRecord(db, batchNo)
   let importPath = record.importPath && fs.existsSync(record.importPath) ? record.importPath : ''
@@ -489,6 +501,7 @@ export function setupReimbursementIpc() {
       if (invoiceIds.length > 100) {
         return { success: false, error: '单次报账最多100行，请拆分批次' }
       }
+      if (new Set(invoiceIds.map(Number)).size !== invoiceIds.length) throw new Error('发票不能重复选择')
       const db = getDb()
       const invoiceRows = getInvoicesByIds(db, invoiceIds.map(Number))
       if (invoiceRows.length !== invoiceIds.length) {
@@ -507,7 +520,7 @@ export function setupReimbursementIpc() {
 
       const outputDir = ensureOutputDir()
       const importPath = await writeImportWorkbook(data, outputDir)
-      return { success: true, data: { ...data, importPath } }
+      return { success: true, data: { ...data, importPath, reportFingerprint: reportFingerprint(data) } }
     } catch (error: any) {
       return { success: false, error: error.message }
     }
@@ -520,7 +533,8 @@ export function setupReimbursementIpc() {
       }
       if (!batchNo) return { success: false, error: '批次号为空，请重新生成报账表' }
       const db = getDb()
-      const occupied = db.prepare('SELECT COUNT(*) as c FROM invoice WHERE batch_no = ?').get(batchNo) as any
+      if (invoiceIds.length > 100 || new Set(invoiceIds.map(Number)).size !== invoiceIds.length) throw new Error('每批最多100张且不能重复选择')
+      const occupied = db.prepare('SELECT COUNT(*) as c FROM reimbursement_batch WHERE batch_no = ?').get(batchNo) as any
       if ((occupied?.c || 0) > 0) {
         return { success: false, error: `批次号 ${batchNo} 已存在，请重新生成报账表` }
       }
@@ -529,23 +543,16 @@ export function setupReimbursementIpc() {
       const invalid = invoiceRows.find(row => row.status && row.status !== '待报销')
       if (invalid) return { success: false, error: `发票 #${invalid.id} 当前状态不是待报销` }
       const batchData = buildPackageData(invoiceRows, dateStr, batchNo, overrides)
+      if (generatedFiles?.importPath && generatedFiles.reportFingerprint !== reportFingerprint(batchData)) {
+        throw new Error('发票内容或剩余金额已改变，请重新生成报账表')
+      }
       if (batchData.errors.length) {
         return { success: false, error: batchData.errors.slice(0, 8).join('；') + (batchData.errors.length > 8 ? `；另有${batchData.errors.length - 8}项` : '') }
       }
 
-      const update = db.prepare(
-        `UPDATE invoice
-         SET status = '已报销',
-             reimbursement_date = ?,
-             batch_no = ?,
-             reimbursement_subject = ?,
-             summary = ?,
-             dept_eco_class = ?
-         WHERE id = ?`
-      )
       const txn = db.transaction(() => {
         for (const row of batchData.detailRows) {
-          update.run(dateStr, batchNo, row.reimbursementSubject, row.summary, row.deptEcoClass, row.id)
+          saveInstallment(db, row.id, dateStr, batchNo, row)
         }
         upsertBatchReportRecord(db, batchNo, dateStr, {
           importPath: generatedFiles?.importPath || '',
@@ -567,11 +574,14 @@ export function setupReimbursementIpc() {
       }
       const db = getDb()
       const batchNo = nextBatchNo(dateStr)
-      const update = db.prepare(
-        `UPDATE invoice SET status = '已报销', reimbursement_date = ?, batch_no = ? WHERE id = ?`
-      )
+      if (invoiceIds.length > 100 || new Set(invoiceIds.map(Number)).size !== invoiceIds.length) throw new Error('每批最多100张且不能重复选择')
+      const invoiceRows = getInvoicesByIds(db, invoiceIds.map(Number))
+      if (invoiceRows.length !== invoiceIds.length) throw new Error('部分发票不存在')
+      const data = buildPackageData(invoiceRows, dateStr, batchNo)
+      if (data.errors.length) throw new Error(data.errors.join('；'))
       const txn = db.transaction(() => {
-        for (const id of invoiceIds) update.run(dateStr, batchNo, id)
+        for (const row of data.detailRows) saveInstallment(db, row.id, dateStr, batchNo, row)
+        upsertBatchReportRecord(db, batchNo, dateStr, { reportData: data })
       })
       txn()
       return { success: true, data: { batchNo, count: invoiceIds.length } }
@@ -584,28 +594,19 @@ export function setupReimbursementIpc() {
   ipcMain.handle('reimbursement:listBatches', async (_event, yearMonth?: string) => {
     try {
       const db = getDb()
-      let sql = `SELECT
-                   i.batch_no,
-                   COUNT(*) as cnt,
-                   SUM(COALESCE(i.pay_amount, i.total_amount, 0)) as total_amount,
-                   MIN(i.reimbursement_date) as date,
-                   MAX(COALESCE(rb.import_path, '')) as import_path,
-                   MAX(COALESCE(rb.import_status, CASE WHEN COALESCE(rb.import_path, '') <> '' THEN 'ready' ELSE 'not_generated' END)) as import_status,
-                   MAX(COALESCE(rb.push_status, 'pending')) as push_status,
-                   MAX(COALESCE(rb.push_started_at, '')) as push_started_at,
-                   MAX(COALESCE(rb.push_finished_at, '')) as push_finished_at,
-                   MAX(COALESCE(rb.push_message, '')) as push_message,
-                   MAX(COALESCE(rb.last_error, '')) as last_error
-                 FROM invoice i
-                 LEFT JOIN reimbursement_batch rb ON rb.batch_no = i.batch_no
-                 WHERE i.status = '已报销' AND i.batch_no IS NOT NULL`
-      const params: any[] = []
-      if (yearMonth) {
-        sql += ' AND substr(i.reimbursement_date, 1, 7) = ?'
-        params.push(yearMonth)
+      const grouped = new Map<string, any>()
+      const metadata = new Map((db.prepare(`SELECT batch_no, import_path, import_status, push_status,
+        push_started_at, push_finished_at, push_message, last_error FROM reimbursement_batch`).all() as any[]).map(row => [row.batch_no, row]))
+      for (const detail of activeBatchDetails(db)) {
+        if (!detail.batchNo || (yearMonth && !detail.date.startsWith(yearMonth))) continue
+        const current = grouped.get(detail.batchNo) || {
+          ...metadata.get(detail.batchNo), batch_no: detail.batchNo, cnt: 0, total_amount: 0, date: detail.date,
+        }
+        current.cnt++
+        current.total_amount = Math.round((current.total_amount + detail.amount) * 100) / 100
+        grouped.set(detail.batchNo, current)
       }
-      sql += ' GROUP BY i.batch_no ORDER BY i.batch_no DESC'
-      const rows = db.prepare(sql).all(...params)
+      const rows = [...grouped.values()].sort((a, b) => b.batch_no.localeCompare(a.batch_no))
       return { success: true, data: rows }
     } catch (error: any) {
       return { success: false, error: error.message }
@@ -712,10 +713,8 @@ export function setupReimbursementIpc() {
         return { success: false, error: '未确认撤销（需要输入 ok）' }
       }
       const db = getDb()
-      const result = db.prepare(
-        `UPDATE invoice SET status = '待报销', reimbursement_date = NULL, batch_no = NULL WHERE batch_no = ?`
-      ).run(batchNo)
-      return { success: true, data: { affected: result.changes } }
+      const affected = cancelInstallmentBatch(db, batchNo)
+      return { success: true, data: { affected } }
     } catch (error: any) {
       return { success: false, error: error.message }
     }

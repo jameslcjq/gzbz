@@ -1,3 +1,4 @@
+import { readExternalWorkbook } from './readExternalWorkbook'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
 import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
@@ -140,8 +141,8 @@ export async function generatePerformancePayrollFromLocal(
     throw new Error('请选择两个不同月份')
   }
   const unit = await readUnitSettings()
-  const first = readLocalHistoryWorkbook(input.firstWorkbookPath, input.firstPeriod)
-  const second = readLocalHistoryWorkbook(input.secondWorkbookPath, input.secondPeriod)
+  const first = (await readLocalHistoryWorkbook(input.firstWorkbookPath, input.firstPeriod))
+  const second = (await readLocalHistoryWorkbook(input.secondWorkbookPath, input.secondPeriod))
   const personnelStatusByIdCard = await loadPersonnelStatusByIdCard()
   return generatePerformancePayroll(
     {
@@ -281,11 +282,11 @@ function sortOutputRowsBySequence(rows: OutputRow[]): void {
   })
 }
 
-function readLocalHistoryWorkbook(
+async function readLocalHistoryWorkbook(
   filePath: string,
   period: IntegratedHistorySalaryPeriod
-): IntegratedHistorySalaryDataset {
-  const workbook = XLSX.read(readFileSync(filePath), { type: 'buffer', cellDates: false })
+): Promise<IntegratedHistorySalaryDataset> {
+  const workbook = (await readExternalWorkbook(filePath, { type: 'buffer', cellDates: false }))
   const sheetName = workbook.SheetNames[0]
   if (!sheetName) throw new Error(`工资表没有工作表：${filePath}`)
   const rows = XLSX.utils.sheet_to_json<Array<string | number | null>>(workbook.Sheets[sheetName], {

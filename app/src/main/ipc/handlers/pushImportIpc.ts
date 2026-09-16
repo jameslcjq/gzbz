@@ -46,7 +46,7 @@ export function registerPushImportIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
         const { parseInsuranceImportXlsx } = await import(
           '../../services/insurance-push/parseInsuranceImportXlsx'
         )
-        const records = parseInsuranceImportXlsx(payload.filePath)
+        const records = (await parseInsuranceImportXlsx(payload.filePath))
         return { ok: true, records }
       } catch (error) {
         return { ok: false, reason: error instanceof Error ? error.message : String(error) }
@@ -56,12 +56,12 @@ export function registerPushImportIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
 
   ipcMain.handle(
     'budget-import:preview',
-    (_event, filePath: string) => previewBudgetXls(filePath)
+    async (_event, filePath: string) => (await previewBudgetXls(filePath))
   )
 
   ipcMain.handle(
     'budget-import:commit',
-    (_event, filePath: string) => importBudgetXls(filePath)
+    async (_event, filePath: string) => (await importBudgetXls(filePath))
   )
 
 }

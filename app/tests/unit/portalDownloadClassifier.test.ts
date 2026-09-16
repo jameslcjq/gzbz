@@ -31,7 +31,7 @@ const salaryHeaders = [
 ]
 
 describe('一体化下载工作簿内容分流', () => {
-  it('历史工资不看文件名，按工资表头和业务期间留在下载待识别', () => {
+  it('历史工资不看文件名，按工资表头和业务期间留在下载待识别', async () => {
     const year = new Date().getFullYear() - 1
     const filePath = writeWorkbook('人员信息.xlsx', [
       {
@@ -43,13 +43,13 @@ describe('一体化下载工作簿内容分流', () => {
       }
     ])
 
-    const result = classifyPortalDownloadWorkbook(filePath)
+    const result = (await classifyPortalDownloadWorkbook(filePath))
 
     expect(result.kind).toBe('history-salary')
     expect(result.period).toEqual({ year, month: 12 })
   })
 
-  it('预算五张固定业务表不看文件名，按固定 sheet 与人员表头进入预算确认', () => {
+  it('预算五张固定业务表不看文件名，按固定 sheet 与人员表头进入预算确认', async () => {
     const sheetNames = [
       '行政在职在编人员信息情况表',
       '事业在职在编人员信息情况表',
@@ -62,12 +62,12 @@ describe('一体化下载工作簿内容分流', () => {
       rows: [['姓名', '证件号码'], ['张三', '320000197001010000']]
     })))
 
-    expect(classifyPortalDownloadWorkbook(filePath).kind).toBe('budget-personnel')
+    expect((await classifyPortalDownloadWorkbook(filePath)).kind).toBe('budget-personnel')
   })
 
-  it('只有工资表头、没有人员数据时留在待确认，不交给导入监听器', () => {
+  it('只有工资表头、没有人员数据时留在待确认，不交给导入监听器', async () => {
     const filePath = writeWorkbook('工资.xlsx', [{ name: '导出数据', rows: [salaryHeaders] }])
-    const result = classifyPortalDownloadWorkbook(filePath)
+    const result = (await classifyPortalDownloadWorkbook(filePath))
 
     expect(result.kind).toBe('unknown')
     expect(result.reason).toContain('没有有效人员数据')

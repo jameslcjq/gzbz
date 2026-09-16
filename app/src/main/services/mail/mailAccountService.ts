@@ -1,5 +1,5 @@
 import { getDatabase, all, get, run, runWithLastId } from '../../db/connection'
-import { encryptAuthCode, decryptAuthCode } from './encryption'
+import { encryptAuthCode, decryptAuthCode, migrateAuthCode } from './encryption'
 import { ImapFlow } from 'imapflow'
 import type { MailAccount, MailAccountView } from '../../../shared/types'
 
@@ -56,6 +56,10 @@ export async function listMailAccounts(): Promise<MailAccountView[]> {
     database,
     'SELECT * FROM mail_accounts WHERE enabled = 1 ORDER BY id ASC'
   )
+  for (const row of rows) {
+    try { await migrateAccountCredential(row) }
+    catch { /* 列表保留账号供用户重新保存；实际收信仍拒绝无效凭据。 */ }
+  }
   return rows.map(rowToView)
 }
 
@@ -66,7 +70,16 @@ export async function getMailAccount(accountId: number): Promise<MailAccount | u
     'SELECT * FROM mail_accounts WHERE id = ?',
     [accountId]
   )
+  if (row) await migrateAccountCredential(row)
   return row ? rowToAccount(row) : undefined
+}
+
+async function migrateAccountCredential(row: AccountRow): Promise<void> {
+  const migrated = migrateAuthCode(row.auth_code_encrypted)
+  if (migrated === row.auth_code_encrypted) return
+  const database = await getDatabase()
+  await run(database, 'UPDATE mail_accounts SET auth_code_encrypted=? WHERE id=? AND auth_code_encrypted=?', [migrated, row.id, row.auth_code_encrypted])
+  row.auth_code_encrypted = migrated
 }
 
 function maskAuthCode(encrypted: string): string {

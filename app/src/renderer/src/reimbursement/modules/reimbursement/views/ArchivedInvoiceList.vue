@@ -27,7 +27,7 @@
     <div class="archive-workbench">
       <aside class="batch-panel">
         <div class="batch-panel-head">
-          <span>批次列表</span>
+          <span>报账批次（含分批）</span>
           <el-tag size="small" effect="plain">{{ batches.length }} 批</el-tag>
         </div>
         <div class="batch-list">
@@ -86,11 +86,12 @@
         </div>
 
         <div class="stat-bar">
-          <span>共 <b>{{ tableData.length }}</b> 张发票，合计 <b>¥{{ totalAmount }}</b></span>
+          <span>已报完 <b>{{ tableData.length }}</b> 张发票，支付总额 <b>¥{{ totalAmount }}</b></span>
           <span v-if="batchNo" class="batch-info">当前批次：{{ batchNo }}</span>
           <span v-else class="batch-info">已按左侧批次区分显示</span>
         </div>
 
+        <el-alert title="未报完的发票保留在待报发票中；每次报账金额请从左侧批次的‘查看报表’查看。" type="info" :closable="false" />
         <el-table
           :data="tableData"
           border
@@ -100,7 +101,7 @@
           :row-class-name="archivedRowClassName"
           @row-click="handleRowClick"
         >
-          <el-table-column prop="batch_no" label="批次号" width="120" show-overflow-tooltip />
+          <el-table-column prop="batch_no" label="报完归档批次" width="130" show-overflow-tooltip />
           <el-table-column label="推送状态" width="100" align="center">
             <template #default="{ row }">
               <el-tag size="small" :type="pushStatusTagType(batchMeta(row.batch_no)?.push_status)" effect="plain">

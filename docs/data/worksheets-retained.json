@@ -3166,11 +3166,11 @@
       },
       {
         "fieldId": "budget_active_v2_051",
-        "name": "基础绩效奖（教师奖励性补贴）",
+        "name": "基础绩效奖",
         "type": "文本框",
         "controlType": 2,
         "desc": "String text",
-        "importSource": "人员支出情况_按月开支项目_绩效工资_基础绩效奖（教师奖励性补贴）"
+        "importSource": "人员支出情况_按月开支项目_绩效工资_基础绩效奖"
       },
       {
         "fieldId": "budget_active_v2_049",

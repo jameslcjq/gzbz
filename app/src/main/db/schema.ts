@@ -1,5 +1,6 @@
 import type { WorksheetField, WorksheetMeta } from '../../shared/types'
 import { readWorksheetMetadata } from './metadata'
+import { getLocalWorksheetColumns } from '../../shared/worksheetColumns'
 
 const systemColumns = `
   "id" INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -24,18 +25,7 @@ ${systemColumns}${columns.length ? ',\n' + columns.join(',\n') : ''}
 export function getWorksheetLocalColumns(
   worksheet: WorksheetMeta
 ): Array<{ field: WorksheetField; columnName: string }> {
-  const usedNames = new Map<string, number>()
-
-  return worksheet.fields.map((field) => {
-    const columnName = getUniqueColumnName(field.name || field.fieldId, usedNames)
-    return { field, columnName }
-  })
-}
-
-function getUniqueColumnName(name: string, usedNames: Map<string, number>): string {
-  const count = usedNames.get(name) ?? 0
-  usedNames.set(name, count + 1)
-  return count === 0 ? name : `${name}_${count + 1}`
+  return getLocalWorksheetColumns(worksheet.fields)
 }
 
 export function getSqlType(field: WorksheetField): string {

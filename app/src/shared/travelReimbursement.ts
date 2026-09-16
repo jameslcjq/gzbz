@@ -30,6 +30,7 @@ export interface TravelTripLine {
 }
 
 export type TravelApplicationStatus =
+  | 'registered'
   | 'draft'
   | 'submitted'
   | 'approved'

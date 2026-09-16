@@ -1,3 +1,4 @@
+import { readExternalWorkbook } from '../readExternalWorkbook'
 import { existsSync, mkdirSync } from 'node:fs'
 import { copyFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
@@ -894,7 +895,7 @@ export async function getMonthlyPayrollRunReport(
     return ensureReportSnapshotVoucherPages(payrollRun, payrollRun.reportSnapshot)
   }
 
-  const sheets = loadHistoryExportSheets(payrollRun)
+  const sheets = (await loadHistoryExportSheets(payrollRun))
   if (sheets.length === 0) return null
   return {
     ok: true,
@@ -969,12 +970,12 @@ export async function findMonthlyPayrollSourceSalaryOriginalPath(
   return null
 }
 
-function loadHistoryExportSheets(run: MonthlyPayrollRun): MonthlyPayrollReportSheet[] {
+async function loadHistoryExportSheets(run: MonthlyPayrollRun): Promise<MonthlyPayrollReportSheet[]> {
   const sheets: MonthlyPayrollReportSheet[] = []
-  if (run.voucherImportPath) sheets.push(...readExportWorkbookSheets(run.voucherImportPath, '凭证'))
-  if (run.insuranceImportPath) sheets.push(...readExportWorkbookSheets(run.insuranceImportPath, '保险导入'))
-  if (run.salaryImportPath) sheets.push(...readExportWorkbookSheets(run.salaryImportPath, '工资导入'))
-  if (run.payrollBackpayPath) sheets.push(...readExportWorkbookSheets(run.payrollBackpayPath, '补发工资'))
+  if (run.voucherImportPath) sheets.push(...(await readExportWorkbookSheets(run.voucherImportPath, '凭证')))
+  if (run.insuranceImportPath) sheets.push(...(await readExportWorkbookSheets(run.insuranceImportPath, '保险导入')))
+  if (run.salaryImportPath) sheets.push(...(await readExportWorkbookSheets(run.salaryImportPath, '工资导入')))
+  if (run.payrollBackpayPath) sheets.push(...(await readExportWorkbookSheets(run.payrollBackpayPath, '补发工资')))
   return sheets
 }
 
@@ -1118,10 +1119,10 @@ async function saveReportSnapshot(id: number, snapshot: MonthlyPayrollReportResu
   ])
 }
 
-function readExportWorkbookSheets(filePath: string, fallbackName: string): MonthlyPayrollReportSheet[] {
+async function readExportWorkbookSheets(filePath: string, fallbackName: string): Promise<MonthlyPayrollReportSheet[]> {
   if (!existsSync(filePath)) return []
   try {
-    const workbook = XLSX.readFile(filePath, { cellDates: false })
+    const workbook = (await readExternalWorkbook(filePath, { cellDates: false }))
     return workbook.SheetNames.flatMap((name, index) => {
       const worksheet = workbook.Sheets[name]
       if (!worksheet) return []

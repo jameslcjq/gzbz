@@ -31,7 +31,11 @@
           </el-radio-group>
         </el-form-item>
         <el-form-item label="Excel文件">
-          <input type="file" ref="fileInput" accept=".xlsx" @change="onFileChange" />
+          <el-input v-model="filePath" readonly placeholder="请选择 .xlsx 文件">
+            <template #append>
+              <el-button @click="chooseFile">选择文件</el-button>
+            </template>
+          </el-input>
         </el-form-item>
       </el-form>
       <div class="actions">
@@ -116,11 +120,9 @@ const tableColumns: Record<string, string[]> = {
 const dbColumns = computed(() => tableColumns[selectedTable.value] || [])
 const selectedDbFields = computed(() => mappingData.value.filter(m => m.dbField).map(m => m.dbField))
 
-const onFileChange = (e: Event) => {
-  const target = e.target as HTMLInputElement
-  if (target.files && target.files.length > 0) {
-    filePath.value = (target.files[0] as any).path
-  }
+const chooseFile = async () => {
+  const res = await window.api.import.chooseFile()
+  if (res.success && !res.canceled && res.filePath) filePath.value = res.filePath
 }
 
 const downloadTemplate = () => {

@@ -1,3 +1,4 @@
+import { remoteSyncToken } from './mobileSyncSecrets'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getDb, runInTransaction } from '../db/client'
@@ -8,7 +9,7 @@ import { extractMobileProxyPayeeName, resolveMobileVendorPayeeName } from './mob
 import { splitBankAccount } from '../../../shared/invoiceRules'
 
 const DEFAULT_SERVER_URL = 'https://jyj.yunbg.vip'
-const DEFAULT_DESKTOP_TOKEN = 'dev-desktop-token'
+
 const DEFAULT_TENANT_ID = 'unt_demo'
 const LOCAL_SERVER_HOSTS = new Set(['127.0.0.1', 'localhost', '::1'])
 
@@ -67,7 +68,7 @@ function getConfig(): MobileSyncConfig {
   const explicitTenantId = getSetting('mobile.sync.tenantId') || process.env.FPGL_DESKTOP_TENANT_ID || ''
   return {
     serverUrl: cleanBaseUrl(getSetting('mobile.sync.serverUrl') || process.env.FPGL_SYNC_SERVER_URL || DEFAULT_SERVER_URL),
-    desktopToken: getSetting('mobile.sync.desktopToken') || process.env.FPGL_DESKTOP_SYNC_TOKEN || DEFAULT_DESKTOP_TOKEN,
+    desktopToken: remoteSyncToken(),
     tenantId: explicitTenantId || tenantIdFromUnitCode(tenantCode),
     tenantName: getSetting('unit_name') || getSetting('mobile.sync.tenantName') || '',
     tenantCode,

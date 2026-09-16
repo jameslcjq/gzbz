@@ -1,3 +1,4 @@
+import { readExternalWorkbook } from './readExternalWorkbook'
 /**
  * 一体化预算导出 xls 预览 / 确认入库。
  *
@@ -23,6 +24,7 @@ import { readWorksheetMetadata } from '../db/metadata'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import type { WorksheetMeta } from '../../shared/types'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
+import { normalizeBudgetHeader } from './budgetHeaders'
 
 export const BUDGET_SHEET_TO_WORKSHEET: Record<string, string> = {
   '行政在职在编人员信息情况表': '预算行政在职',
@@ -160,13 +162,13 @@ async function importOneSheet(
   const importSourceToCol = new Map<string, { columnName: string }>()
   for (const c of wsCols) {
     const src = c.field.importSource
-    if (src) importSourceToCol.set(src, { columnName: c.columnName })
+    if (src) importSourceToCol.set(normalizeBudgetHeader(src), { columnName: c.columnName })
   }
 
   // 对每个 xls 列，找对应 worksheet 列
   const colMappings: Array<{ xlsCol: number; columnName: string } | null> = xlsFullNames.map(
     (name, idx) => {
-      const m = importSourceToCol.get(name)
+      const m = importSourceToCol.get(normalizeBudgetHeader(name))
       if (!m) return null
       return { xlsCol: idx, columnName: m.columnName }
     }
@@ -291,7 +293,7 @@ async function processBudgetXls(filePath: string, commit: boolean): Promise<Budg
       })
     : undefined
   // 中文路径下 xlsx.readFile 偶尔报 Cannot access file，统一走 fs.readFileSync
-  const wb = xlsx.read(readFileSync(filePath), { type: 'buffer' })
+  const wb = (await readExternalWorkbook(filePath, { type: 'buffer' }))
 
   const sheets: BudgetSheetImportResult[] = []
   for (const sheetName of wb.SheetNames) {
@@ -347,9 +349,9 @@ async function processBudgetXls(filePath: string, commit: boolean): Promise<Budg
 }
 
 export async function previewBudgetXls(filePath: string): Promise<BudgetImportResult> {
-  return processBudgetXls(filePath, false)
+  return (await processBudgetXls(filePath, false))
 }
 
 export async function importBudgetXls(filePath: string): Promise<BudgetImportResult> {
-  return processBudgetXls(filePath, true)
+  return (await processBudgetXls(filePath, true))
 }

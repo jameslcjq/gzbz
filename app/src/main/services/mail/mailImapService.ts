@@ -191,9 +191,9 @@ export async function connectAndSearch(
 
         // Sender filter from account config (comma-separated, match any)
         if (account.fromFilter) {
-          const fromLower = (realFrom + ' ' + fromAddr).toLowerCase()
+          const fromLower = fromAddr.trim().toLowerCase()
           const filters = account.fromFilter.split(/[,，\s]+/).map((f: string) => f.trim().toLowerCase()).filter(Boolean)
-          const matched = filters.some((f: string) => fromLower.includes(f))
+          const matched = filters.some((f: string) => fromLower === f)
           if (!matched) {
             console.log(`[mail] 发件人不匹配: "${realSubject}" from="${realFrom}"`)
             result.ruleFiltered++

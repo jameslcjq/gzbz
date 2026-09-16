@@ -1,3 +1,4 @@
+import { readExternalWorkbook } from '../readExternalWorkbook'
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import * as XLSX from 'xlsx'
@@ -33,8 +34,7 @@ function sheetToAoa(sheet: XLSX.WorkSheet): CellValue[][] {
 }
 
 async function readWorkbook(filePath: string): Promise<XLSX.WorkBook> {
-  const buffer = await readFile(filePath)
-  return XLSX.read(buffer, { cellDates: false, type: 'buffer' })
+  return (await readExternalWorkbook(filePath, { cellDates: false, type: 'buffer' }))
 }
 
 function findHeaderRow(rows: CellValue[][], requiredHeaders: string[]): number {

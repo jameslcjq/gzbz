@@ -246,8 +246,8 @@ export function registerAppIpc(): void {
 
   ipcMain.handle(
     'monthly-payroll:split-backpay-by-salary-type',
-    (_event, filePath: string): BackpaySplitFile[] => {
-      return splitBackpayWorkbookBySalaryType(filePath)
+    async (_event, filePath: string): Promise<BackpaySplitFile[]> => {
+      return (await splitBackpayWorkbookBySalaryType(filePath))
     }
   )
 

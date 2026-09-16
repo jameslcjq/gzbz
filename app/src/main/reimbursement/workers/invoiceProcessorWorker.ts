@@ -1,4 +1,5 @@
 import readline from 'node:readline'
+import { parseInvoiceFile } from '../services/invoiceParser'
 import { parseInvoiceFileInWorker } from '../services/invoiceParsingWorkerCore'
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
@@ -37,7 +38,10 @@ rl.on('line', async (line) => {
 
   const id = String(message.id || '')
   try {
-    const result = await parseInvoiceFileInWorker(String(message.filePath || ''))
+    const filePath = String(message.filePath || '')
+    const result = message.command === 'parse-only'
+      ? await parseInvoiceFile(filePath, { enableQrDecode: true })
+      : await parseInvoiceFileInWorker(filePath)
     send({ id, ok: true, result })
   } catch (error: any) {
     send({ id, ok: false, error: error?.message || String(error) })

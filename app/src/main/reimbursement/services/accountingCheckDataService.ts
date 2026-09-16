@@ -1,3 +1,4 @@
+import { activeBatchDetails } from './invoiceInstallmentService'
 import { getDb } from '../db/client'
 
 export type ReimbursementAssetCandidate = {
@@ -47,28 +48,15 @@ export function readReimbursementAccountingCheckData(): ReimbursementAccountingC
   // 只取当年业务：账务检查按自然年跑（不跨年），凭证检查脚本比对月份时不带年份，
   // 旧年份的已报销发票混进来会永远误报"未匹配到支付记录"。
   const year = String(new Date().getFullYear())
-  const assetCandidates = db.prepare(`
-    SELECT
-      id,
-      batch_no,
-      reimbursement_date,
-      invoice_no,
-      payee_name,
-      payee_account,
-      COALESCE(pay_amount, total_amount, 0) AS amount,
-      summary,
-      reimbursement_subject,
-      dept_eco_class
-    FROM invoice
-    WHERE status = '已报销'
-      AND substr(COALESCE(reimbursement_date, ''), 1, 4) = ?
-      AND (
-        COALESCE(reimbursement_subject, '') LIKE '%办公设备购置%'
-        OR REPLACE(COALESCE(dept_eco_class, ''), ' ', '') LIKE '31002%'
-      )
-    ORDER BY reimbursement_date DESC, id DESC
-    LIMIT 500
-  `).all(year).map((row) => mapAssetCandidate(row as Record<string, unknown>))
+  const assetCandidates = activeBatchDetails(db)
+    .filter(row => row.date.startsWith(year) && (row.reimbursementSubject.includes('办公设备购置') || row.deptEcoClass.replace(/ /g, '').startsWith('31002')))
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 500)
+    .map(row => mapAssetCandidate({
+      id: row.id, batch_no: row.batchNo, reimbursement_date: row.date,
+      invoice_no: row.invoiceNo, payee_name: row.payeeName, payee_account: row.payeeAccount,
+      amount: row.amount, summary: row.summary, reimbursement_subject: row.reimbursementSubject, dept_eco_class: row.deptEcoClass,
+    }))
 
   return {
     generatedAt: new Date().toISOString(),

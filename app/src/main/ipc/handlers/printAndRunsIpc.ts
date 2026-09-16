@@ -18,8 +18,8 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
       return printers.map((printer) => ({
         name: printer.name,
         displayName: printer.displayName || printer.name,
-        isDefault: Boolean(printer.isDefault),
-        status: printer.status ? String(printer.status) : undefined
+        isDefault: (printer.options as unknown as Record<string, string>)['printer-is-default'] === 'true',
+        status: (printer.options as unknown as Record<string, string>)['printer-state'] || undefined
       }))
     }
   )
@@ -133,8 +133,8 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
 
   ipcMain.handle(
     'monthly-payroll:get-run-report',
-    (_event, id: number): Promise<MonthlyPayrollReportResult | null> =>
-      getMonthlyPayrollRunReport(id)
+    async (_event, id: number): Promise<MonthlyPayrollReportResult | null> =>
+      (await getMonthlyPayrollRunReport(id))
   )
 
   // 通道名带 export：ipcSecurity 的 monthly-payroll 规则据此打开审计。
@@ -155,7 +155,7 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
   ipcMain.handle(
     'monthly-payroll:get-salary-html',
     async (_event, request: SalaryHtmlRequest): Promise<string> => {
-      return getSalaryWorkbookHtml(request)
+      return (await getSalaryWorkbookHtml(request))
     }
   )
 
@@ -170,7 +170,7 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
   ipcMain.handle(
     'monthly-payroll:salary-print-page-summary',
     async (_event, request: SalaryHtmlRequest): Promise<MonthlyPayrollSalaryPrintPageSummary> => {
-      return getSalaryHtmlPrintPageSummary(request)
+      return (await getSalaryHtmlPrintPageSummary(request))
     }
   )
 }

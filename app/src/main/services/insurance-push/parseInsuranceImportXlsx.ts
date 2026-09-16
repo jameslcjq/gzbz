@@ -1,3 +1,4 @@
+import { readWorkbookBuffer } from '../readExternalWorkbook'
 /**
  * 解析"保险导入_*.xlsx"（月结时自动生成的那个），输出可直接 POST 给
  *   /pay-voucher-server/grp/fes/pay/raw/savePayRawData
@@ -43,11 +44,11 @@ function asStr(v: unknown): string {
   return String(v).trim()
 }
 
-export function parseInsuranceImportXlsx(filePath: string): InsuranceImportRecord[] {
+export async function parseInsuranceImportXlsx(filePath: string): Promise<InsuranceImportRecord[]> {
   // 用 fs.readFileSync 拿 buffer，再 xlsx.read，避免 xlsx.readFile 对中文 Windows 路径报
   // "Cannot access file" 的问题
   const buffer = readFileSync(filePath)
-  const wb = xlsx.read(buffer, { type: 'buffer', raw: true, cellDates: false })
+  const wb = (await readWorkbookBuffer(buffer, { type: 'buffer', raw: true, cellDates: false }))
   const sheetName = wb.SheetNames[0]
   if (!sheetName) return []
   const sheet = wb.Sheets[sheetName]

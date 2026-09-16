@@ -190,8 +190,8 @@ export function registerWorksheetDataIpc(ipcMain: Pick<IpcMain, 'handle'>): void
 
   ipcMain.handle(
     'import:preview',
-    (_event, filePath: string, worksheetId?: string): Promise<ImportPreview> => {
-      return previewExcelFile(filePath, worksheetId)
+    async (_event, filePath: string, worksheetId?: string): Promise<ImportPreview> => {
+      return (await previewExcelFile(filePath, worksheetId))
     }
   )
 

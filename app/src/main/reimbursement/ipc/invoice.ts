@@ -91,7 +91,7 @@ async function processInvoiceWorkbookFromWatch(filePath: string) {
   const { shouldRouteToInvoiceWorkbookFile, importInvoiceWorkbook } = await import(
     '../services/invoiceWorkbookImport'
   )
-  if (!shouldRouteToInvoiceWorkbookFile(safePath)) return
+  if (!(await shouldRouteToInvoiceWorkbookFile(safePath))) return
 
   try {
     const result = await importInvoiceWorkbook(safePath)
@@ -195,10 +195,10 @@ export function setupInvoiceIpc() {
         awaitWriteFinish: { stabilityThreshold: 1000, pollInterval: 200 },
       })
 
-      watcher.on('add', (filePath: string) => {
+      watcher.on('add', async (filePath: string) => {
         const ext = path.extname(filePath).toLowerCase()
         if (isSpreadsheetFile(filePath)) {
-          void processInvoiceWorkbookFromWatch(filePath)
+          void (await processInvoiceWorkbookFromWatch(filePath))
         } else if (SUPPORTED_EXT.includes(ext)) {
           notifyRenderer('invoice:fileDetected', {
             name: path.basename(filePath),
@@ -363,8 +363,8 @@ export function setupInvoiceIpc() {
       }
 
       console.log('[parseFile] start:', safePath)
-      const { parseInvoiceFile } = await import('../services/invoiceParser')
-      const result = await parseInvoiceFile(safePath, { enableQrDecode: true })
+      const { parseInvoiceFileInBackground } = await import('../services/invoiceProcessor')
+      const result = await parseInvoiceFileInBackground(safePath)
       console.log('[parseFile] result fields:', JSON.stringify(result.fields))
       console.log('[parseFile] verify_status:', result.verify_status, 'sources:', result.verify_source)
       console.log('[parseFile] mismatch count:', result.mismatch?.length || 0)

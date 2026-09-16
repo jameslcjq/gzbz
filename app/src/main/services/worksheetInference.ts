@@ -239,12 +239,12 @@ export type WorksheetInferenceResult =
   | { worksheet: WorksheetMeta; reason?: undefined }
   | { worksheet?: undefined; reason: string }
 
-export function inferWorksheet(filePath: string): WorksheetInferenceResult {
+export async function inferWorksheet(filePath: string): Promise<WorksheetInferenceResult> {
   const worksheets = readWorksheetMetadata()
 
   let workbook: XLSX.WorkBook
   try {
-    workbook = readExternalWorkbook(filePath, { cellDates: false, type: 'buffer' })
+    workbook = (await readExternalWorkbook(filePath, { cellDates: false, type: 'buffer' }))
   } catch (error) {
     return { reason: `read failed: ${(error as Error).message}` }
   }

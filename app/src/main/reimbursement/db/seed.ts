@@ -1,5 +1,4 @@
 import { getDb } from './client'
-import { BANK_ACCOUNTS } from './seedData'
 import { getWatchDir } from '../paths'
 
 export function runSeed() {
@@ -11,17 +10,10 @@ export function runSeed() {
   const insertSubject = db.prepare(
     'INSERT INTO account_subject (name, sort_order, dept_eco_class, default_summary) VALUES (?, ?, ?, ?)'
   )
-  const insertBank = db.prepare(
-    `INSERT OR IGNORE INTO bank_account (payee_name, payee_bank, payee_account, created_at) VALUES (?, ?, ?, datetime('now'))`
-  )
-
   const txn = db.transaction(() => {
     for (let i = 0; i < SUBJECTS.length; i++) {
       const [name, code] = SUBJECTS[i]
       insertSubject.run(name, i + 1, code, defaultSubjectSummary(name))
-    }
-    for (const [name, bank, account] of BANK_ACCOUNTS) {
-      if (name && account) insertBank.run(name, bank, account)
     }
   })
   txn()
@@ -35,7 +27,7 @@ export function runSeed() {
     unitShort: '扎下中心小学',
   }))
   upsertSetting.run('watch_dir', getWatchDir())
-  console.log(`Seeded ${SUBJECTS.length} subjects, ${BANK_ACCOUNTS.length} bank accounts`)
+  console.log(`Seeded ${SUBJECTS.length} subjects`)
 }
 
 function defaultSubjectSummary(name: string): string {

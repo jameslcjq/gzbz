@@ -55,66 +55,66 @@ function salaryWorkbook(fileName: string, salaryTypeName: string, headers = RETI
 }
 
 describe('inferWorksheet：一体化工资明细按内容分类（不看文件名）', () => {
-  it('工资类别名称含「退休」→ 退休工资', () => {
-    const result = inferWorksheet(salaryWorkbook('detail-a.xlsx', '事业单位退休人员'))
+  it('工资类别名称含「退休」→ 退休工资', async () => {
+    const result = (await inferWorksheet(salaryWorkbook('detail-a.xlsx', '事业单位退休人员')))
     expect(result.worksheet?.name).toBe('退休工资')
   })
 
-  it('工资类别名称含「离休」→ 退休工资', () => {
-    const result = inferWorksheet(salaryWorkbook('detail-b.xlsx', '离休'))
+  it('工资类别名称含「离休」→ 退休工资', async () => {
+    const result = (await inferWorksheet(salaryWorkbook('detail-b.xlsx', '离休')))
     expect(result.worksheet?.name).toBe('退休工资')
   })
 
-  it('工资类别名称含「遗属」→ 走退休工资导入路径（再由拆分规则路由到其他工资）', () => {
-    const result = inferWorksheet(salaryWorkbook('detail-c.xlsx', '遗属补助'))
+  it('工资类别名称含「遗属」→ 走退休工资导入路径（再由拆分规则路由到其他工资）', async () => {
+    const result = (await inferWorksheet(salaryWorkbook('detail-c.xlsx', '遗属补助')))
     expect(result.worksheet?.name).toBe('退休工资')
   })
 
-  it('工资类别名称含「其他」→ 走退休工资导入路径', () => {
-    const result = inferWorksheet(salaryWorkbook('detail-d.xlsx', '其他人员'))
+  it('工资类别名称含「其他」→ 走退休工资导入路径', async () => {
+    const result = (await inferWorksheet(salaryWorkbook('detail-d.xlsx', '其他人员')))
     expect(result.worksheet?.name).toBe('退休工资')
   })
 
-  it('工资类别名称为在职类 → 在职工资（即使表头是退休形态，也由类别值决定）', () => {
-    const result = inferWorksheet(salaryWorkbook('detail-e.xlsx', '事业单位在职人员'))
+  it('工资类别名称为在职类 → 在职工资（即使表头是退休形态，也由类别值决定）', async () => {
+    const result = (await inferWorksheet(salaryWorkbook('detail-e.xlsx', '事业单位在职人员')))
     expect(result.worksheet?.name).toBe('在职工资')
   })
 
-  it('无工资类别数据时按最佳签名匹配落到在职工资', () => {
-    const result = inferWorksheet(writeWorkbook('detail-active-only.xlsx', [ACTIVE_HEADERS]))
+  it('无工资类别数据时按最佳签名匹配落到在职工资', async () => {
+    const result = (await inferWorksheet(writeWorkbook('detail-active-only.xlsx', [ACTIVE_HEADERS])))
     expect(result.worksheet?.name).toBe('在职工资')
   })
 })
 
 describe('inferWorksheet：预算多级表头表按标题内容识别', () => {
-  it('标题含「事业退休人员」→ 预算退休（文件名不含别名关键字）', () => {
+  it('标题含「事业退休人员」→ 预算退休（文件名不含别名关键字）', async () => {
     const aoa = [
       ['沭阳县2026年度事业退休人员信息情况表'],
       [],
       [],
       []
     ]
-    const result = inferWorksheet(writeWorkbook('multirow-retired.xlsx', aoa))
+    const result = (await inferWorksheet(writeWorkbook('multirow-retired.xlsx', aoa)))
     expect(result.worksheet?.name).toBe('预算退休')
   })
 })
 
 describe('inferWorksheet：文件名别名须经内容验真', () => {
-  it('文件名含「其他人员」但内容是工资明细 → 按内容路由，不被别名短路到预算其他', () => {
+  it('文件名含「其他人员」但内容是工资明细 → 按内容路由，不被别名短路到预算其他', async () => {
     // 文件名命中 budgetOther 别名关键字「其他人员」，但工作簿内容是退休类工资明细，
     // 首行首格无预算「其他人员」标题，别名验真失败，应回落到内容推断。
-    const result = inferWorksheet(salaryWorkbook('其他人员工资明细.xlsx', '事业单位退休人员'))
+    const result = (await inferWorksheet(salaryWorkbook('其他人员工资明细.xlsx', '事业单位退休人员')))
     expect(result.worksheet?.name).toBe('退休工资')
   })
 
-  it('文件名含「预算其他」且标题含「其他人员」→ 内容验真通过，仍判预算其他', () => {
+  it('文件名含「预算其他」且标题含「其他人员」→ 内容验真通过，仍判预算其他', async () => {
     const aoa = [
       ['沭阳县2026年度机关事业单位其他人员信息情况表'],
       [],
       [],
       []
     ]
-    const result = inferWorksheet(writeWorkbook('预算其他-2026.xlsx', aoa))
+    const result = (await inferWorksheet(writeWorkbook('预算其他-2026.xlsx', aoa)))
     expect(result.worksheet?.name).toBe('预算其他')
   })
 })

@@ -1,3 +1,5 @@
+import { invoiceProgress } from '../src/shared/invoiceInstallments'
+import { saveInstallment, cancelInstallmentBatch } from '../src/main/reimbursement/services/invoiceInstallmentService'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -309,6 +311,12 @@ function openIntegrationDatabase(
     );
     CREATE UNIQUE INDEX uniq_business_records_sync_uid
       ON business_records(sync_uid) WHERE sync_uid IS NOT NULL;
+    CREATE TABLE invoice (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_no TEXT, total_amount REAL, pay_amount REAL,
+      status TEXT DEFAULT '待报销', reimbursement_date TEXT, batch_no TEXT, reimbursement_subject TEXT,
+      summary TEXT, dept_eco_class TEXT, reimbursement_entries TEXT NOT NULL DEFAULT '[]', sync_uid TEXT
+    );
+    CREATE UNIQUE INDEX uniq_invoice_sync_uid ON invoice(sync_uid) WHERE sync_uid IS NOT NULL;
     CREATE TABLE mobile_invoice_captures (
       id TEXT PRIMARY KEY,
       raw_json TEXT NOT NULL,
@@ -335,7 +343,7 @@ function openIntegrationDatabase(
     VALUES
       ('business_records', 'sync', 1, 0, 0),
       ('app_settings', 'sync', 0, 0, 1),
-      ('mobile_invoice_captures', 'sync', 1, 0, 0);
+      ('mobile_invoice_captures', 'sync', 1, 0, 0), ('invoice', 'sync', 1, 0, 0);
   `)
   return database as DatabaseConnection
 }
@@ -397,6 +405,10 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       `INSERT INTO business_records (business_key, amount, file_path)
        VALUES ('old-local-row', 1, 'D:\\receiver\\old.xlsx')`
     ).run()
+
+    const installmentDetail = { amount: 50000, invoiceNo: 'partial-test', payeeName: '学校', payeeBank: '银行', payeeAccount: '123', reimbursementSubject: '办公费', summary: '分批报账', deptEcoClass: '30201', remark: '' }
+    authority.exec("INSERT INTO invoice (id,invoice_no,total_amount,pay_amount) VALUES(73,'partial-test',150000,150000)")
+    saveInstallment(authority, 73, '2026-09-15', 'partial-1', installmentDetail)
 
     const scopeKey = 'monthly-payroll.salary-import-scope.2026-09'
     const initialScope = JSON.stringify({ fields: ['岗位工资'], idCards: ['test-history-id'] })
@@ -475,6 +487,11 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       sync_state: 'imported',
       local_invoice_id: null
     }])
+
+    const receiverInvoice = () => receiver.prepare("SELECT * FROM invoice WHERE invoice_no='partial-test'").get()!
+    assert.notEqual(receiverInvoice().id, 73)
+    assert.equal(invoiceProgress(receiverInvoice()).remaining, 10000000)
+    assert.equal(receiverInvoice().status, '待报销')
 
     await performUnifiedSync(authority, runtime)
     authority.prepare(
@@ -566,6 +583,40 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     await performUnifiedSync(authority, runtime)
     await performUnifiedSync(receiver, runtime)
     assert.equal(receiver.prepare('SELECT COUNT(*) AS n FROM history_salary_records').get()!.n, 1)
+
+    // 分批明细通过真实同步包传输，追加、撤销、完成及并发冲突均按整张发票处理。
+    const syncInvoices = async () => {
+      await performUnifiedSync(authority, runtime)
+      await performUnifiedSync(receiver, runtime)
+      await performUnifiedSync(authority, runtime)
+    }
+    saveInstallment(authority, 73, '2026-09-16', 'partial-2', installmentDetail)
+    await syncInvoices()
+    assert.equal(invoiceProgress(receiverInvoice()).remaining, 5000000)
+    saveInstallment(authority, 73, '2026-09-17', 'partial-3', installmentDetail)
+    await syncInvoices()
+    assert.equal(receiverInvoice().status, '已报销')
+    cancelInstallmentBatch(authority, 'partial-2')
+    await syncInvoices()
+    assert.equal(receiverInvoice().status, '待报销')
+    assert.equal(invoiceProgress(receiverInvoice()).remaining, 5000000)
+    saveInstallment(authority, 73, '2026-09-18', 'partial-A', installmentDetail)
+    saveInstallment(receiver, Number(receiverInvoice().id), '2026-09-18', 'partial-B', installmentDetail)
+    await performUnifiedSync(authority, runtime)
+    const invoiceConflict = await performUnifiedSync(receiver, runtime)
+    assert.equal(invoiceConflict.conflicts, 1)
+    assert.equal(invoiceProgress(receiverInvoice()).used, 15000000)
+    const invoiceConflictRecord = (await listUnifiedSyncConflicts(receiver))[0]
+    await resolveUnifiedSyncConflict(receiver, invoiceConflictRecord.id, 'take-peer')
+    await performUnifiedSync(receiver, runtime)
+    await syncInvoices()
+    assert.equal(invoiceProgress(receiverInvoice()).entries.some(entry => entry.batchNo === 'partial-B'), false)
+    authority.exec("INSERT INTO invoice (invoice_no,total_amount,pay_amount) VALUES('new-invoice',10,10)")
+    await syncInvoices()
+    assert.equal(receiver.prepare("SELECT COUNT(*) AS n FROM invoice WHERE invoice_no='new-invoice'").get()!.n, 1)
+    authority.exec("DELETE FROM invoice WHERE invoice_no='new-invoice'")
+    await syncInvoices()
+    assert.equal(receiver.prepare("SELECT COUNT(*) AS n FROM invoice WHERE invoice_no='new-invoice'").get()!.n, 0)
 
     const authorityUid = (authority.prepare(
       `SELECT sync_uid FROM business_records WHERE business_key = 'salary-202607'`

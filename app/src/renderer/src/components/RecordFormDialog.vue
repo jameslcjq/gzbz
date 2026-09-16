@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getLocalWorksheetColumns } from '@shared/worksheetColumns'
 import { computed, reactive, watch } from 'vue'
 import type { WorksheetField, WorksheetRecord, WorksheetRecordValue } from '@shared/types'
 
@@ -25,17 +26,9 @@ const visibleFields = computed(() =>
     .sort((left, right) => (left.displayOrder ?? 0) - (right.displayOrder ?? 0))
 )
 
-const localColumnNames = computed(() => {
-  const used = new Map<string, number>()
-  const result = new Map<string, string>()
-  for (const field of props.fields) {
-    const baseName = field.name || field.fieldId
-    const count = used.get(baseName) ?? 0
-    used.set(baseName, count + 1)
-    result.set(field.fieldId, count === 0 ? baseName : `${baseName}_${count + 1}`)
-  }
-  return result
-})
+const localColumnNames = computed(() => new Map(
+  getLocalWorksheetColumns(props.fields).map((column) => [column.field.fieldId, column.columnName])
+))
 
 const budgetStatusOptions = computed(() => {
   if (props.worksheetName === '预算在职') return ['正常', '调出人员']

@@ -39,7 +39,7 @@ describe('工资报账来源文件按真实工作簿内容分类', () => {
     return path
   }
 
-  it('工资源表、个税表、社保表分别进入正确流程', () => {
+  it('工资源表、个税表、社保表分别进入正确流程', async () => {
     const salary = workbook('中性文件A.xlsx', '公办在职', [
       ['身份证号', '姓名', '岗位工资', '薪级工资', '实发工资合计'],
       ['320101199001010011', '张三', 1000, 500, 3000]
@@ -53,13 +53,13 @@ describe('工资报账来源文件按真实工作簿内容分类', () => {
       ['养老保险', 300, '2025-12-01']
     ])
 
-    expect(classifyMonthlyPayrollFile(salary)).toBe('salary')
-    expect(classifyMonthlyPayrollFile(tax)).toBe('tax')
-    expect(classifyMonthlyPayrollFile(social)).toBe('social')
+    expect((await classifyMonthlyPayrollFile(salary))).toBe('salary')
+    expect((await classifyMonthlyPayrollFile(tax))).toBe('tax')
+    expect((await classifyMonthlyPayrollFile(social))).toBe('social')
   })
 
-  it('只改文件名不会把普通表格误判成工资、个税或社保', () => {
+  it('只改文件名不会把普通表格误判成工资、个税或社保', async () => {
     const unrelated = workbook('工资个税社保.xlsx', 'Sheet1', [['姓名', '金额'], ['张三', 100]])
-    expect(classifyMonthlyPayrollFile(unrelated)).toBeUndefined()
+    expect((await classifyMonthlyPayrollFile(unrelated))).toBeUndefined()
   })
 })

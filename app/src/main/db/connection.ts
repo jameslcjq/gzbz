@@ -36,10 +36,21 @@ let databasePath = ''
 let dbInitPromise: Promise<DatabaseConnection> | undefined
 
 export function getDatabase(): Promise<DatabaseConnection> {
+  if (dbInitPromise) return dbInitPromise
   if (db) return Promise.resolve(db)
   // 在途初始化记忆化：并发调用共享同一次初始化，避免在 db 赋值前多次进入导致的重复初始化竞态
   // （以前靠"启动时先 await 一次"规避；改成后台初始化后这个保护是必需的）。
-  if (!dbInitPromise) dbInitPromise = initDatabase()
+  dbInitPromise = initDatabase().then(
+    (database) => {
+      db = database
+      dbInitPromise = undefined
+      return database
+    },
+    (error) => {
+      dbInitPromise = undefined
+      throw error
+    }
+  )
   return dbInitPromise
 }
 
@@ -47,8 +58,9 @@ async function initDatabase(): Promise<DatabaseConnection> {
   databasePath = getDataPath('salary-system.sqlite')
   await mkdir(dirname(databasePath), { recursive: true })
 
-  db = await openDatabase(databasePath)
-  await exec(db, `
+  const database = await openDatabase(databasePath)
+  try {
+    await exec(database, `
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 5000;
@@ -56,18 +68,26 @@ async function initDatabase(): Promise<DatabaseConnection> {
     PRAGMA foreign_keys = ON;
     PRAGMA temp_store = MEMORY;
   `)
-  await exec(db, readRetainedSchemaSql())
-  await ensureSystemTables(db)
-  await ensureHistorySalarySchema(db)
-  await syncWorksheetColumns(db)
-  await ensurePackagedLookupSeeds(db)
-  await backfillHrBankFieldsFromBudget(db)
-  await ensureBudgetStatusColumns(db)
-  await refreshAllPersonnelStatuses(db)
-  await ensurePerformanceIndexes(db)
-  await ensureIdentityUniqueIndexes(db)
+    await exec(database, readRetainedSchemaSql())
+    await ensureSystemTables(database)
+    await ensureHistorySalarySchema(database)
+    await syncWorksheetColumns(database)
+    await ensurePackagedLookupSeeds(database)
+    await backfillHrBankFieldsFromBudget(database)
+    await ensureBudgetStatusColumns(database)
+    await refreshAllPersonnelStatuses(database)
+    await ensurePerformanceIndexes(database)
+    await ensureIdentityUniqueIndexes(database)
 
-  return db
+    return database
+  } catch (error) {
+    try {
+      database.close()
+    } catch (closeError) {
+      console.error('[db] 初始化失败后关闭连接失败', closeError)
+    }
+    throw error
+  }
 }
 
 async function ensureBudgetStatusColumns(database: DatabaseConnection): Promise<void> {
@@ -231,10 +251,13 @@ export function closeDatabase(): Promise<void> {
 }
 
 export function closeDatabaseSync(): void {
+  // 初始化尚未完成时不能替换数据库文件，也不能把半成品连接交给调用方。
+  if (dbInitPromise) throw new Error('数据库正在初始化，请稍后重试')
   const current = db
   if (!current) return
-  db = undefined
   current.close()
+  db = undefined
+  dbInitPromise = undefined
 }
 
 function openDatabase(path: string): Promise<DatabaseConnection> {
@@ -243,6 +266,7 @@ function openDatabase(path: string): Promise<DatabaseConnection> {
 
 export function exec(database: DatabaseConnection, sql: string): Promise<void> {
   return Promise.resolve().then(() => {
+    assertConnectionUsable(database)
     database.exec(sql)
   })
 }
@@ -252,6 +276,7 @@ export function all<T>(
   sql: string,
   params: unknown[] = []
 ): Promise<T[]> {
+  assertConnectionUsable(database)
   return Promise.resolve(database.prepare(sql).all(params) as T[])
 }
 
@@ -260,6 +285,7 @@ export function get<T>(
   sql: string,
   params: unknown[] = []
 ): Promise<T | undefined> {
+  assertConnectionUsable(database)
   return Promise.resolve(database.prepare(sql).get(params) as T | undefined)
 }
 
@@ -269,10 +295,15 @@ export function get<T>(
 // 交错开事务——以前靠 runBeginTransactionWithRetry 重试兜底，现在正常路径不再需要重试。
 // 重试仍保留作最后防线；看门狗确保万一某事务忘了收尾也只退化成旧行为而非永久死锁。
 const WRITE_TX_WATCHDOG_MS = 5 * 60_000
+const expiredConnections = new WeakSet<DatabaseConnection>()
+function assertConnectionUsable(database: DatabaseConnection): void {
+  if (expiredConnections.has(database)) throw new Error('数据库事务已超时，请重试操作')
+}
+let activeWriteDatabase: DatabaseConnection | undefined
 let writeTxChain: Promise<void> = Promise.resolve()
 let activeWriteTxFinish: (() => void) | null = null
 
-async function acquireWriteTx(): Promise<void> {
+async function acquireWriteTx(database: DatabaseConnection): Promise<void> {
   let release!: () => void
   const next = new Promise<void>((resolve) => {
     release = resolve
@@ -280,6 +311,7 @@ async function acquireWriteTx(): Promise<void> {
   const prior = writeTxChain
   writeTxChain = prior.then(() => next)
   await prior
+  if (expiredConnections.has(database)) { release(); throw new Error('数据库事务已超时，请重试操作') }
 
   let settled = false
   let watchdog: ReturnType<typeof setTimeout>
@@ -291,14 +323,22 @@ async function acquireWriteTx(): Promise<void> {
     release()
   }
   watchdog = setTimeout(() => {
-    console.warn('[db] 写事务持锁超过 5 分钟，强制释放写锁以防死锁')
-    finish()
+    // 超时操作可能稍后继续执行：回滚并废弃连接，不能让旧操作写进新事务。
+    expiredConnections.add(database)
+    try { if (database.inTransaction) database.exec('ROLLBACK') }
+    catch (error) { console.error('[db] 超时事务回滚失败', error) }
+    finally {
+      try { database.close() } catch (error) { console.error('[db] 超时连接关闭失败', error) }
+      if (db === database) db = undefined
+      finish()
+    }
   }, WRITE_TX_WATCHDOG_MS)
+  activeWriteDatabase = database
   activeWriteTxFinish = finish
 }
 
-function releaseWriteTx(): void {
-  activeWriteTxFinish?.()
+function releaseWriteTx(database: DatabaseConnection): void {
+  if (activeWriteDatabase === database) activeWriteTxFinish?.()
 }
 
 export async function run(
@@ -307,11 +347,11 @@ export async function run(
   params: unknown[] = []
 ): Promise<void> {
   if (/^\s*BEGIN\b/i.test(sql)) {
-    await acquireWriteTx()
+    await acquireWriteTx(database)
     try {
       await runBeginTransactionWithRetry(database, sql, params)
     } catch (error) {
-      releaseWriteTx()
+      releaseWriteTx(database)
       throw error
     }
     return
@@ -320,7 +360,7 @@ export async function run(
     try {
       await runStatement(database, sql, params)
     } finally {
-      releaseWriteTx()
+      releaseWriteTx(database)
     }
     return
   }
@@ -333,6 +373,7 @@ function runStatement(
   params: unknown[] = []
 ): Promise<void> {
   return Promise.resolve().then(() => {
+    assertConnectionUsable(database)
     database.prepare(sql).run(params)
   })
 }
@@ -371,6 +412,7 @@ export function runWithLastId(
   params: unknown[] = []
 ): Promise<{ lastId: number; changes: number }> {
   return Promise.resolve().then(() => {
+    assertConnectionUsable(database)
     const result = database.prepare(sql).run(params)
     return {
       lastId: Number(result.lastInsertRowid ?? 0),

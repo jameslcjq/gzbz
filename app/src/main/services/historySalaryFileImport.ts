@@ -62,7 +62,7 @@ export async function importHistorySalaryFiles(): Promise<HistorySalarySyncResul
   let invalidRows = 0
 
   for (const filePath of selected.filePaths) {
-    const inferred = inferWorksheet(filePath)
+    const inferred = (await inferWorksheet(filePath))
     if (!inferred.worksheet || !supportedWorksheetNames.has(inferred.worksheet.name)) {
       warnings.push(`${filePath}：未识别为在职工资、退休工资或其他工资，已跳过`)
       continue

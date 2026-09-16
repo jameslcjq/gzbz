@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { renderSchoolForms } from '@shared/travelSchoolForms'
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type {
@@ -7,7 +8,7 @@ import type {
   TravelSchoolSettings
 } from '../../../../../../shared/travelReimbursement'
 
-type PrintType = 'approval' | 'reimbursement' | 'both'
+type PrintType = 'approval' | 'reimbursement' | 'both' | 'school-expense' | 'school-audit'
 
 const status = reactive<TravelIntegrationStatus>({ centerUrl: '', licensed: false })
 const loading = ref(false)
@@ -18,28 +19,13 @@ const selectedRows = ref<TravelApplication[]>([])
 const printHtml = ref('')
 
 const filters = reactive({
-  status: 'submitted,approved',
+  status: '',
   month: '',
   keyword: ''
 })
 
-// 报账批次号（可选），标记已报销时写回 travel-web；内联输入，不弹窗。
-const batchNo = ref('')
-
-const statusOptions = [
-  { value: 'submitted,approved', label: '待处理（已提交/已审批）' },
-  { value: 'submitted', label: '待审批（已提交）' },
-  { value: 'approved', label: '待报销（已审批）' },
-  { value: 'reimbursed', label: '已报销' },
-  { value: 'submitted,approved,reimbursed', label: '全部' }
-]
-
-const statusLabels: Record<string, string> = {
-  submitted: '已提交',
-  approved: '已审批',
-  reimbursed: '已报销',
-  archived: '已归档'
-}
+const statusOptions = [{ value: '', label: '全部登记' }, { value: 'registered', label: '已登记' }]
+const statusLabels: Record<string, string> = { registered: '已登记', draft: '历史登记', submitted: '历史登记', approved: '历史登记', returned: '历史登记', reimbursed: '历史已报销', archived: '历史已归档' }
 
 function statusTagType(status: string): 'success' | 'warning' | 'info' {
   if (status === 'reimbursed') return 'success'
@@ -79,7 +65,7 @@ async function testConnection(): Promise<void> {
   testing.value = true
   try {
     const result = await window.salaryApi.testTravelIntegration()
-    ElMessage.success(`连接正常，当前可读取 ${result.count} 条已审批差旅申请`)
+    ElMessage.success(`连接正常，当前可读取 ${result.count} 条差旅登记`)
   } catch (error) {
     ElMessage.error('连接失败：' + (error as Error).message)
   } finally {
@@ -231,7 +217,7 @@ function approvalHalfHtml(app: TravelApplication): string {
     line ? `${esc(line.start_place)} 至 ${esc(line.end_place)}` : '至'
   return `
     <div class="sp-half">
-      <div class="sp-title">${esc(settings.approvalTitle || '出差审批单')}</div>
+      <div class="sp-title">${esc((settings.approvalTitle || '出差登记单').replace(/审批/g, '登记'))}</div>
       <table class="sp-table">
         <colgroup>
           <col style="width:25.3mm"><col style="width:61mm"><col style="width:33.7mm"><col>
@@ -258,10 +244,10 @@ function approvalHalfHtml(app: TravelApplication): string {
           <td class="sp-center">${esc(app.transport || settings.defaultTransport || '')}</td>
         </tr>
         <tr class="sp-r-approve">
-          <td class="sp-label">审批意见</td>
+          <td class="sp-label">登记备注</td>
           <td colspan="3">
             <span class="sp-agree">同意</span>
-            <span class="sp-signer">审批领导（签字）</span>
+            <span class="sp-signer">登记人（签字）</span>
             <span class="sp-approve-date">${esc(applyDate)}</span>
           </td>
         </tr>
@@ -391,7 +377,7 @@ function bxFormHtml(form: BxForm): string {
           <td colspan="2">市内交通费</td>
           <td colspan="4">交通保险费</td>
           <td colspan="2">订（退）票费</td>
-          <td class="bx-note-cell" rowspan="10">请将交通费、住宿费、保险费、订退票费、出差审批单等凭证粘贴在此单背面。</td>
+          <td class="bx-note-cell" rowspan="10">请将交通费、住宿费、保险费、订退票费、出差登记单等凭证粘贴在此单背面。</td>
         </tr>
         <tr class="bx-r-sub">
           <td>月</td><td>日</td><td>地点</td>
@@ -434,6 +420,7 @@ function bxFormHtml(form: BxForm): string {
 }
 
 function buildPages(type: PrintType, list: TravelApplication[]): string {
+  if (type === 'school-expense' || type === 'school-audit') return renderSchoolForms(type, list, settingsBySchool.value)
   const pages: string[] = []
   if (type === 'approval' || type === 'both') {
     pages.push(...approvalPagesHtml(list))
@@ -471,26 +458,6 @@ async function doPrint(type: PrintType): Promise<void> {
   }
 }
 
-async function markReimbursed(): Promise<void> {
-  const rows = selectedRows.value.filter((row) => row.status === 'approved')
-  if (!rows.length) {
-    ElMessage.warning('请勾选“已审批”状态的申请')
-    return
-  }
-  const batch = batchNo.value.trim()
-  let ok = 0
-  for (const row of rows) {
-    try {
-      await window.salaryApi.markTravelReimbursed(row.id, batch)
-      ok += 1
-    } catch (error) {
-      ElMessage.error(`${row.application_no} 标记失败：${(error as Error).message}`)
-    }
-  }
-  if (ok) ElMessage.success(`已标记 ${ok} 条为已报销`)
-  await loadList()
-}
-
 onMounted(async () => {
   await loadStatus()
   if (status.licensed) await loadList()
@@ -517,11 +484,11 @@ onMounted(async () => {
           <el-button size="small" type="primary" :loading="loading" @click="loadList">查询</el-button>
         </div>
         <div class="travel-actions">
-          <el-button size="small" @click="doPrint('approval')">打印申请单</el-button>
+          <el-button size="small" @click="doPrint('approval')">打印登记单</el-button>
           <el-button size="small" @click="doPrint('reimbursement')">打印报销单</el-button>
-          <el-button size="small" @click="doPrint('both')">申请单+报销单</el-button>
-          <el-input v-model="batchNo" size="small" placeholder="报账批次号(可选)" class="travel-batch" clearable />
-          <el-button size="small" type="warning" @click="markReimbursed">标记已报销</el-button>
+          <el-button size="small" @click="doPrint('school-expense')">学校报销单</el-button>
+          <el-button size="small" @click="doPrint('school-audit')">财务支出审核监督表</el-button>
+          <el-button size="small" @click="doPrint('both')">登记单+报销单</el-button>
           <el-button size="small" text :loading="testing" @click="testConnection">检测连接</el-button>
         </div>
       </div>
@@ -565,8 +532,8 @@ onMounted(async () => {
           <template #default="{ row }">{{ yuan(row.total_amount) }}</template>
         </el-table-column>
         <el-table-column prop="batch_no" label="报账批次" width="130" show-overflow-tooltip />
-        <el-table-column label="提交/审批时间" width="150">
-          <template #default="{ row }">{{ (row.approved_at || row.submitted_at || '').slice(0, 16) }}</template>
+        <el-table-column label="登记时间" width="150">
+          <template #default="{ row }">{{ (row.created_at || '').slice(0, 16) }}</template>
         </el-table-column>
       </el-table>
     </div>

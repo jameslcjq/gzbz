@@ -1,6 +1,7 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import type { OpenDialogOptions, SaveDialogOptions } from 'electron'
 import { assertTrustedIpcSender } from './ipcGuard'
+import { getIpcChannelPolicy } from './ipcSecurity'
 import fs from 'node:fs/promises'
 import {
   claimTrialLicense,
@@ -27,6 +28,7 @@ export function registerLicenseIpc(): void {
   // 与 createLicensedIpcMain 同样的 sender 守卫：授权通道只允许主窗口调用。
   const guarded = {
     handle(channel: string, listener: Parameters<typeof rawHandle>[1]): void {
+      getIpcChannelPolicy(channel)
       rawHandle(channel, async (event, ...args) => {
         assertTrustedIpcSender(event)
         return listener(event, ...args)

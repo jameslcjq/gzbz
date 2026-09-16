@@ -118,8 +118,8 @@ export async function getImportWatcherStatus(): Promise<ImportWatcherStatus> {
     templateFolderPath: getTemplateFolderPath(),
     running,
     logs: await readRecentImportLogs(),
-    monthlyPayroll: detectMonthlyPayrollFiles(folderPath),
-    annualAdjustment: detectAnnualAdjustmentFiles(folderPath)
+    monthlyPayroll: await detectMonthlyPayrollFiles(folderPath),
+    annualAdjustment: await detectAnnualAdjustmentFiles(folderPath)
   }
 }
 
@@ -184,12 +184,12 @@ async function importExcelFile(filePath: string): Promise<void> {
     // 发票登记工作簿由报账模块只读取“发票登记”表；工资导入监控器不要抢先判失败。
     return
   }
-  if (reservedWorkflowWorksheetName(filePath)) {
+  if ((await reservedWorkflowWorksheetName(filePath))) {
     // 专项处理文件保留给业务模块使用，不在导入监控里刷提示。
     return
   }
 
-    const result = inferWorksheet(filePath)
+    const result = (await inferWorksheet(filePath))
     if (!result.worksheet) {
       throw new Error(result.reason || '未匹配到工作表')
     }
@@ -248,7 +248,7 @@ async function importExcelFile(filePath: string): Promise<void> {
       createdAt: new Date().toISOString()
     })
   } catch (error) {
-    const reservedWorkflowNameAfterFailure = reservedWorkflowWorksheetName(filePath)
+    const reservedWorkflowNameAfterFailure = (await reservedWorkflowWorksheetName(filePath))
     if (reservedWorkflowNameAfterFailure) {
       // 专项处理文件保留给业务模块使用，不在导入监控里刷提示。
       return
@@ -268,7 +268,7 @@ async function importExcelFile(filePath: string): Promise<void> {
 
 async function isReimbursementInvoiceWorkbookFile(filePath: string): Promise<boolean> {
   const { shouldRouteToInvoiceWorkbookFile } = await import('../reimbursement/services/invoiceWorkbookImport')
-  return shouldRouteToInvoiceWorkbookFile(filePath)
+  return (await shouldRouteToInvoiceWorkbookFile(filePath))
 }
 
 function scanExistingImportFiles(path: string): void {
@@ -480,12 +480,12 @@ function uniqueSiblingPath(folder: string, fileName: string): string {
   }
 }
 
-function detectMonthlyPayrollFiles(path: string): MonthlyPayrollDetectedFiles {
+async function detectMonthlyPayrollFiles(path: string): Promise<MonthlyPayrollDetectedFiles> {
   const files = listRootImportableFiles(path)
-  const classified = files.map((filePath) => ({
+  const classified = await Promise.all(files.map(async (filePath) => ({
     filePath,
-    kind: classifyMonthlyPayrollFile(filePath)
-  }))
+    kind: (await classifyMonthlyPayrollFile(filePath))
+  })))
   const salary = pickLatestFile(classified.filter((file) => file.kind === 'salary').map((file) => file.filePath))
   const socialSecurity = pickLatestFile(classified.filter((file) => file.kind === 'social').map((file) => file.filePath))
   const tax = pickLatestFile(classified.filter((file) => file.kind === 'tax').map((file) => file.filePath))
@@ -515,9 +515,10 @@ function detectMonthlyPayrollFiles(path: string): MonthlyPayrollDetectedFiles {
   }
 }
 
-function detectAnnualAdjustmentFiles(path: string): AnnualAdjustmentDetectedFiles {
+async function detectAnnualAdjustmentFiles(path: string): Promise<AnnualAdjustmentDetectedFiles> {
   const files = listRootImportableFiles(path)
-  const salary = pickLatestFile(files.filter((filePath) => isSalaryWorkbook(filePath)))
+  const salaryCandidates = await Promise.all(files.map(async filePath => ({ filePath, matches: await isSalaryWorkbook(filePath) })))
+  const salary = pickLatestFile(salaryCandidates.filter(item => item.matches).map(item => item.filePath))
   const housingAccount = pickLatestFile(files.filter((filePath) => isHousingAccountWorkbook(filePath)))
   const insuranceDetails = files
     .filter((filePath) => isPersonalInsuranceDetailWorkbook(filePath))
@@ -567,28 +568,28 @@ function safeMtimeMs(filePath: string): number {
   }
 }
 
-function reservedWorkflowWorksheetName(filePath: string): string | undefined {
-  if (classifyMonthlyPayrollFile(filePath) && !isDirectImportMonthlyPayrollWorkbook(filePath)) {
+async function reservedWorkflowWorksheetName(filePath: string): Promise<string | undefined> {
+  if ((await classifyMonthlyPayrollFile(filePath)) && !(await isDirectImportMonthlyPayrollWorkbook(filePath))) {
     return '工资报账'
   }
-  if (isPersonnelExpensePlanWorkbook(filePath)) return '人员经费核对'
-  if (isAnnualAdjustmentFile(filePath)) return '社保个税'
+  if ((await isPersonnelExpensePlanWorkbook(filePath))) return '人员经费核对'
+  if ((await isAnnualAdjustmentFile(filePath))) return '社保个税'
   return undefined
 }
 
-function isAnnualAdjustmentFile(filePath: string): boolean {
+async function isAnnualAdjustmentFile(filePath: string): Promise<boolean> {
   return (
     isHousingAccountWorkbook(filePath) ||
     isPersonalInsuranceDetailWorkbook(filePath) ||
     isPersonalTaxTemplateWorkbook(filePath) ||
     isSocialBaseTemplateWorkbook(filePath) ||
-    isHousingBaseAdjustmentWorkbook(filePath)
+    (await isHousingBaseAdjustmentWorkbook(filePath))
   )
 }
 
-export function classifyMonthlyPayrollFile(filePath: string): MonthlyPayrollFileKind | undefined {
-  if (isAnnualAdjustmentFile(filePath)) return undefined
-  const facts = getWorkbookFacts(filePath)
+export async function classifyMonthlyPayrollFile(filePath: string): Promise<MonthlyPayrollFileKind | undefined> {
+  if ((await isAnnualAdjustmentFile(filePath))) return undefined
+  const facts = (await getWorkbookFacts(filePath))
   if (facts.looksLikeSalary) return 'salary'
   if (facts.looksLikeSocial) return 'social'
   if (facts.looksLikeTax) return 'tax'
@@ -616,7 +617,7 @@ const emptyWorkbookFacts: WorkbookFacts = {
 
 const workbookFactsCache = new Map<string, { signature: string; facts: WorkbookFacts }>()
 
-function getWorkbookFacts(filePath: string): WorkbookFacts {
+async function getWorkbookFacts(filePath: string): Promise<WorkbookFacts> {
   const key = normalize(filePath).toLowerCase()
   let signature: string
   try {
@@ -632,13 +633,13 @@ function getWorkbookFacts(filePath: string): WorkbookFacts {
   }
   const cached = workbookFactsCache.get(key)
   if (cached && cached.signature === signature) return cached.facts
-  const facts = computeWorkbookFacts(filePath)
+  const facts = (await computeWorkbookFacts(filePath))
   workbookFactsCache.set(key, { signature, facts })
   return facts
 }
 
-function computeWorkbookFacts(filePath: string): WorkbookFacts {
-  const workbook = readWorkbookSample(filePath)
+async function computeWorkbookFacts(filePath: string): Promise<WorkbookFacts> {
+  const workbook = (await readWorkbookSample(filePath))
   if (!workbook) return emptyWorkbookFacts
   return {
     isHousingBaseAdjustment: workbookLooksLikeHousingBaseAdjustment(workbook),
@@ -656,22 +657,22 @@ function pruneWorkbookFactsCache(currentPaths: string[]): void {
   }
 }
 
-function isDirectImportMonthlyPayrollWorkbook(filePath: string): boolean {
+async function isDirectImportMonthlyPayrollWorkbook(filePath: string): Promise<boolean> {
   try {
-    const result = inferWorksheet(filePath)
+    const result = (await inferWorksheet(filePath))
     return result.worksheet ? directImportMonthlyPayrollWorksheetNames.has(result.worksheet.name) : false
   } catch {
     return false
   }
 }
 
-function readWorkbookSample(filePath: string): XLSX.WorkBook | undefined {
+async function readWorkbookSample(filePath: string): Promise<XLSX.WorkBook | undefined> {
   try {
-    return readExternalWorkbook(filePath, {
+    return (await readExternalWorkbook(filePath, {
       cellDates: false,
       type: 'buffer',
       sheetRows: 80
-    })
+    }))
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     console.warn(`[import-watcher] 无法读取工作簿用于识别：${basename(filePath)}，${message}`)
@@ -791,16 +792,16 @@ function hasAllHeaders(headers: string[], candidates: string[]): boolean {
   return candidates.map(normalizeHeader).every((header) => set.has(header))
 }
 
-function isSalaryWorkbook(filePath: string): boolean {
-  return classifyMonthlyPayrollFile(filePath) === 'salary'
+async function isSalaryWorkbook(filePath: string): Promise<boolean> {
+  return (await classifyMonthlyPayrollFile(filePath)) === 'salary'
 }
 
 function isHousingAccountWorkbook(filePath: string): boolean {
   return basename(filePath).toLowerCase().startsWith('grxxlist')
 }
 
-function isHousingBaseAdjustmentWorkbook(filePath: string): boolean {
-  return getWorkbookFacts(filePath).isHousingBaseAdjustment
+async function isHousingBaseAdjustmentWorkbook(filePath: string): Promise<boolean> {
+  return (await getWorkbookFacts(filePath)).isHousingBaseAdjustment
 }
 
 function workbookLooksLikeHousingBaseAdjustment(workbook: XLSX.WorkBook): boolean {
