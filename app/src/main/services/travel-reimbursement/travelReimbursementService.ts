@@ -1,7 +1,4 @@
-// 报账业务 · 差旅审批集成服务（主进程）。
-// 走「授权中心中转」：工资报账软件凭已有授权(license_key)向授权中心拉取本校已审批差旅数据，
-// 授权中心再携共享令牌内网转发差旅系统(travel-web)。客户端无需配置任何令牌。
-import { getLicenseServerUrl, getSavedLicenseKey } from '../licenseService'
+import { getLicenseState } from '../licenseService'
 import type {
   TravelApplication,
   TravelApplicationListResult,
@@ -9,57 +6,50 @@ import type {
   TravelListQuery
 } from '../../../shared/travelReimbursement'
 
-function centerBase(): string {
-  return getLicenseServerUrl().replace(/\/+$/, '')
+function requireLicenseKey(): string {
+  const state = getLicenseState()
+  const licenseKey = String(state?.license?.licenseKey || '').trim()
+  if (!licenseKey) throw new Error('未检测到有效授权，请先激活工资报账授权')
+  return licenseKey
+}
+
+function requireCenterUrl(): string {
+  const state = getLicenseState()
+  const centerUrl = String(state?.centerUrl || '').trim().replace(/\/+$/, '')
+  if (!centerUrl) throw new Error('授权中心地址不可用')
+  return centerUrl
+}
+
+async function callCenter<T>(path: string, init?: { method?: string; body?: any }): Promise<T> {
+  const url = `${requireCenterUrl()}/api/client${path}`
+  const response = await fetch(url, {
+    method: init?.method || 'GET',
+    headers: {
+      'content-type': 'application/json'
+    },
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body)
+  })
+  const payload = await response.json().catch(() => null) as any
+  if (!response.ok || !payload?.success) {
+    throw new Error(String(payload?.message || payload?.error || `请求失败(${response.status})`))
+  }
+  return payload.data as T
 }
 
 export function getTravelIntegrationStatus(): TravelIntegrationStatus {
+  const state = getLicenseState()
   return {
-    centerUrl: centerBase(),
-    licensed: Boolean(getSavedLicenseKey())
+    centerUrl: String(state?.centerUrl || ''),
+    licensed: Boolean(String(state?.license?.licenseKey || '').trim())
   }
 }
 
-function requireLicenseKey(): string {
-  const key = getSavedLicenseKey()
-  if (!key) {
-    throw new Error('未检测到有效授权，请先在「授权」页激活工资报账授权后再使用差旅报账')
-  }
-  return key
+export async function testTravelIntegration(): Promise<{ ok: boolean; count: number }> {
+  const result = await listTravelApplications({})
+  return { ok: true, count: result.applications.length }
 }
 
-async function callCenter<T>(
-  path: string,
-  init: { method?: string; body?: Record<string, unknown> } = {}
-): Promise<T> {
-  const licenseKey = requireLicenseKey()
-  const url = `${centerBase()}${path}`
-  let response: Response
-  try {
-    response = await fetch(url, {
-      method: init.method || 'GET',
-      headers: {
-        'X-License-Key': licenseKey,
-        Accept: 'application/json',
-        ...(init.body ? { 'Content-Type': 'application/json' } : {})
-      },
-      body: init.body ? JSON.stringify({ ...init.body, license_key: licenseKey }) : undefined
-    })
-  } catch (error) {
-    throw new Error(`无法连接授权中心（${centerBase()}）：${(error as Error).message}`)
-  }
-  const data = (await response.json().catch(() => null)) as
-    | { success?: boolean; error?: string; data?: T }
-    | null
-  if (!response.ok || !data?.success) {
-    throw new Error(data?.error || `授权中心返回错误：HTTP ${response.status}`)
-  }
-  return data.data as T
-}
-
-export async function listTravelApplications(
-  query: TravelListQuery = {}
-): Promise<TravelApplicationListResult> {
+export async function listTravelApplications(query: TravelListQuery = {}): Promise<TravelApplicationListResult> {
   const licenseKey = requireLicenseKey()
   const params = new URLSearchParams()
   params.set('license_key', licenseKey)
@@ -75,15 +65,11 @@ export async function listTravelApplications(
   }
 }
 
-export async function markTravelReimbursed(
-  id: number,
-  batchNo?: string
-): Promise<TravelApplication> {
-  throw new Error('差旅已改为登记打印模式，不再标记报销状态')
-}
-
-// 连通性测试：拉取一次已审批列表，验证授权与中心中转是否可用。
-export async function testTravelIntegration(): Promise<{ ok: boolean; count: number }> {
-  const result = await listTravelApplications({})
-  return { ok: true, count: result.applications.length }
+export async function markTravelReimbursed(id: number, batchNo?: string): Promise<TravelApplication> {
+  if (!Number.isFinite(Number(id))) throw new Error('差旅登记编号无效')
+  const licenseKey = requireLicenseKey()
+  return callCenter<TravelApplication>(`/travel/applications/${Number(id)}/reimbursed`, {
+    method: 'POST',
+    body: { license_key: licenseKey, batch_no: batchNo || '' }
+  })
 }
