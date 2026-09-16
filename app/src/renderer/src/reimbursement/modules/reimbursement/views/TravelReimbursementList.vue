@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import type { TravelApplication, TravelIntegrationStatus } from '../../../../../../shared/travelReimbursement'
+import type {
+  TravelApplication,
+  TravelIntegrationStatus,
+  TravelSchoolSettings
+} from '../../../../../../shared/travelReimbursement'
 import TravelReimbursementDocuments from './TravelReimbursementDocuments.vue'
 import {
   loadReimbursementPrintOptions,
@@ -13,6 +17,7 @@ import {
 } from './reimbursementPrint'
 
 type TravelFilter = 'unreimbursed' | 'reimbursed' | 'all'
+type TravelSubject = '差旅费' | '培训费'
 type TravelBatchPackage = {
   batchNo: string
   date: string
@@ -35,10 +40,12 @@ type TravelBatchPackage = {
   reportFingerprint: string
 }
 
+const TRAVEL_SUBJECTS: TravelSubject[] = ['差旅费', '培训费']
 const status = ref<TravelIntegrationStatus>({ centerUrl: '', licensed: false })
 const loading = ref(false)
 const testing = ref(false)
 const applications = ref<TravelApplication[]>([])
+const settingsBySchool = ref<Record<string, TravelSchoolSettings>>({})
 const selectedRows = ref<TravelApplication[]>([])
 const filterStatus = ref<TravelFilter>('unreimbursed')
 const month = ref('')
@@ -52,6 +59,7 @@ const reimburseSubmitting = ref(false)
 const reimburseDate = ref(todayText())
 const reimburseSelected = ref<TravelApplication[]>([])
 const reimbursePackage = ref<TravelBatchPackage | null>(null)
+const reimburseSubjectSelections = ref<Record<string, TravelSubject>>({})
 
 const filteredApplications = computed(() => applications.value.filter((app) => {
   const current = String(app.status || '')
@@ -102,6 +110,12 @@ function statusType(app: TravelApplication): 'success' | 'warning' | 'info' {
   return 'info'
 }
 
+function defaultTravelSubject(app: TravelApplication): TravelSubject {
+  const settings = app.school_id == null ? undefined : settingsBySchool.value[String(app.school_id)]
+  const configured = String(settings?.reimbursementSubject || '').trim()
+  return TRAVEL_SUBJECTS.includes(configured as TravelSubject) ? configured as TravelSubject : '差旅费'
+}
+
 async function loadStatus(): Promise<void> {
   try {
     status.value = await window.salaryApi.getTravelIntegrationStatus()
@@ -123,6 +137,7 @@ async function loadList(): Promise<void> {
       keyword: keyword.value,
     })
     applications.value = result.applications || []
+    settingsBySchool.value = result.settingsBySchool || {}
     selectedRows.value = []
   } catch (error) {
     ElMessage.error('加载差旅数据失败：' + (error as Error).message)
@@ -158,6 +173,9 @@ function openReimbursement(): void {
     return
   }
   reimburseSelected.value = [...selectedRows.value]
+  reimburseSubjectSelections.value = Object.fromEntries(
+    reimburseSelected.value.map(row => [String(row.id), defaultTravelSubject(row)])
+  ) as Record<string, TravelSubject>
   reimburseDate.value = todayText()
   reimbursePackage.value = null
   reimburseDialogVisible.value = true
@@ -170,12 +188,20 @@ async function travelReimbursementCommand<T>(payload: any): Promise<T> {
 
 async function generateReimbursementPackage(): Promise<void> {
   if (!reimburseSelected.value.length) return
+  const invalidSubject = reimburseSelected.value.find(row =>
+    !TRAVEL_SUBJECTS.includes(reimburseSubjectSelections.value[String(row.id)])
+  )
+  if (invalidSubject) {
+    ElMessage.warning(`请为 ${invalidSubject.applicant_name || invalidSubject.application_no} 选择差旅费或培训费`)
+    return
+  }
   reimbursePreparing.value = true
   try {
     const data = await travelReimbursementCommand<TravelBatchPackage>({
       action: 'prepare',
       applicationIds: reimburseSelected.value.map((row) => Number(row.id)),
       dateStr: reimburseDate.value,
+      subjectSelections: reimburseSubjectSelections.value,
     })
     reimbursePackage.value = data
     await loadReimbursementPrintOptions()
@@ -200,10 +226,12 @@ async function confirmReimbursement(): Promise<void> {
         importPath: pkg.importPath,
         reportFingerprint: pkg.reportFingerprint,
       },
+      subjectSelections: reimburseSubjectSelections.value,
     })
     reimburseDialogVisible.value = false
     reimbursePackage.value = null
     reimburseSelected.value = []
+    reimburseSubjectSelections.value = {}
     selectedRows.value = []
     if (result.syncWarnings?.length) {
       ElMessage.warning(`批次 ${result.batchNo} 已确认；差旅状态将在刷新时继续自动回写`)
@@ -345,11 +373,18 @@ onMounted(async () => {
           <el-table-column type="index" label="序号" width="60" />
           <el-table-column prop="application_no" label="登记单号" min-width="170" />
           <el-table-column prop="applicant_name" label="姓名" min-width="130" />
+          <el-table-column label="记账科目" width="140">
+            <template #default="{ row }">
+              <el-select v-model="reimburseSubjectSelections[String(row.id)]" size="small" style="width: 110px">
+                <el-option v-for="subject in TRAVEL_SUBJECTS" :key="subject" :label="subject" :value="subject" />
+              </el-select>
+            </template>
+          </el-table-column>
           <el-table-column label="金额" width="130" align="right">
             <template #default="{ row }">{{ money(row.total_amount) }}</template>
           </el-table-column>
         </el-table>
-        <div class="travel-hint">银行信息按姓名从现有“银行账号”表自动匹配；差旅记账科目使用学校差旅设置中的记账科目。</div>
+        <div class="travel-hint">银行信息按姓名从现有“银行账号”表自动匹配；记账科目仅允许选择“差旅费”或“培训费”。</div>
       </div>
 
       <div v-else class="travel-package">
@@ -387,6 +422,7 @@ onMounted(async () => {
                 <tr>
                   <th>序号</th>
                   <th>姓名</th>
+                  <th>记账科目</th>
                   <th>金额</th>
                   <th>开户行</th>
                   <th>账号</th>
@@ -396,12 +432,13 @@ onMounted(async () => {
                 <tr v-for="row in reimbursePackage.detailRows" :key="row.sourceId">
                   <td>{{ row.id ? reimbursePackage.detailRows.indexOf(row) + 1 : '' }}</td>
                   <td>{{ row.payeeName }}</td>
+                  <td>{{ row.reimbursementSubject }}</td>
                   <td class="money-cell">{{ money(row.amount) }}</td>
                   <td>{{ row.payeeBank }}</td>
                   <td>{{ row.payeeAccount }}</td>
                 </tr>
                 <tr class="total-row">
-                  <td colspan="2">合计</td>
+                  <td colspan="3">合计</td>
                   <td class="money-cell">{{ money(reimbursePackage.totalAmount) }}</td>
                   <td colspan="2"></td>
                 </tr>
@@ -506,11 +543,12 @@ onMounted(async () => {
   word-break: break-all;
 }
 
-.travel-batch-print-sheet th:nth-child(1) { width: 8%; }
-.travel-batch-print-sheet th:nth-child(2) { width: 15%; }
-.travel-batch-print-sheet th:nth-child(3) { width: 14%; }
-.travel-batch-print-sheet th:nth-child(4) { width: 31%; }
-.travel-batch-print-sheet th:nth-child(5) { width: 32%; }
+.travel-batch-print-sheet th:nth-child(1) { width: 7%; }
+.travel-batch-print-sheet th:nth-child(2) { width: 13%; }
+.travel-batch-print-sheet th:nth-child(3) { width: 13%; }
+.travel-batch-print-sheet th:nth-child(4) { width: 12%; }
+.travel-batch-print-sheet th:nth-child(5) { width: 27%; }
+.travel-batch-print-sheet th:nth-child(6) { width: 28%; }
 
 .money-cell { text-align: right !important; white-space: nowrap; }
 .total-row { font-weight: 700; }
