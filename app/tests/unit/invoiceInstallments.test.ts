@@ -25,6 +25,7 @@ function makeDb() {
     CREATE TABLE app_settings (key TEXT, value TEXT);`)
   db.exec(readFileSync('src/main/reimbursement/db/migrations/021_reimbursement_batches.sql', 'utf8'))
   db.exec(readFileSync('src/main/reimbursement/db/migrations/027_reimbursement_batch_push_status.sql', 'utf8'))
+  db.exec(readFileSync('src/main/reimbursement/db/migrations/033_reimbursement_source_items.sql', 'utf8'))
   return db
 }
 const row = () => state.db.prepare('SELECT * FROM invoice WHERE id=1').get()

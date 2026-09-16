@@ -35,7 +35,7 @@ const NON_WORKSHEET_TABLES = [
   'history_salary_periods', 'history_salary_records', 'funding_report', 'funding_report_data',
   // 报账表
   'payment_voucher', 'voucher_detail', 'comparison', 'account_subject', 'invoice', 'balance',
-  'integration', 'bank_account', 'school_ref', 'reimbursement_batch',
+  'integration', 'bank_account', 'school_ref', 'reimbursement_batch', 'reimbursement_source_item',
   'integrated_direct_payment_entry', 'integrated_direct_payment_notice', 'mobile_invoice_captures',
   'ocr_result_cache', 'ocr_quota_log', 'pending_files', 'reimbursement_push_inbox',
   'reimbursement_migrations'

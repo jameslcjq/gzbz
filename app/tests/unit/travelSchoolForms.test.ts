@@ -8,8 +8,10 @@ describe('两张学校差旅样表', () => {
     const html = renderSchoolForms('school-expense', [app])
     expect(html).toContain('沭阳塘沟高级中学报销单')
     expect(html).toContain('叁佰陆拾柒元整')
-    expect(html).toContain('交通保险费 5.00 元')
-    expect(html).toContain('&lt;张老师&gt;')
+    // 套打契约：填写的值都包在 .tv-v 里，固定文字不包——
+    // 打印时整页 visibility:hidden、只放行 .tv-v，单据是印刷好的只补值。
+    expect(html).toContain('交通保险费 <span class="tv-v">5.00</span> 元')
+    expect(html).toContain('<span class="tv-v">&lt;张老师&gt;</span>')
     expect(html).toContain('<span>审核：</span>')
   })
   it('每张最多四行，长行程分单，不丢数据', () => {

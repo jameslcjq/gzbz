@@ -154,6 +154,11 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   { table: 'ocr_result_cache', syncClass: 'local', note: 'OCR 结果缓存，本机可重建。' },
   { table: 'ocr_quota_log', syncClass: 'local', note: 'OCR 配额记录，按节点计量。' },
   { table: 'pending_files', syncClass: 'local', note: '待处理文件暂存台账，本机。' },
+  {
+    table: 'reimbursement_source_item',
+    syncClass: 'sync',
+    note: '非发票来源的报账明细（当前为差旅登记），与 invoice / reimbursement_batch 同为报账业务事实，需同步。source_id 存的是 travel-web 服务端的登记 ID，两台机器看到的是同一个值，不是本机自增 ID，因此不需要转 sync_uid 映射。'
+  },
   { table: 'reimbursement_push_inbox', syncClass: 'local', deprecated: true, note: '旧报账推送收件箱，随下线（第 2.1 节）。' },
   { table: 'reimbursement_migrations', syncClass: 'local', note: '报账迁移追踪表，基础设施。' },
 
