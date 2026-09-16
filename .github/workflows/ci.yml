@@ -23,8 +23,15 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - name: 安装依赖
-        run: npm ci
+      - name: 临时修复锁文件并安装依赖
+        run: npm install
+
+      - name: 上传修复后的锁文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: regenerated-package-lock
+          path: app/package-lock.json
+          if-no-files-found: error
 
       - name: 类型检查
         run: npm run typecheck
@@ -53,8 +60,8 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
-      - name: 安装依赖
-        run: npm ci
+      - name: 临时修复锁文件并安装依赖
+        run: npm install
 
       # npm ci 装出来的 better-sqlite3 是按当前 Node 的 ABI 编译的，而下面两条
       # harness 是在 Electron 里 require 它，ABI 对不上会直接 ERR_DLOPEN_FAILED。
