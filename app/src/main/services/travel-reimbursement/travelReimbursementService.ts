@@ -1,6 +1,6 @@
-// 报账业务 · 差旅审批集成服务（主进程）。
-// 走「授权中心中转」：工资报账软件凭已有授权(license_key)向授权中心拉取本校已审批差旅数据，
-// 授权中心再携共享令牌内网转发差旅系统(travel-web)。客户端无需配置任何令牌。
+// 报账业务 · 差旅登记集成服务（主进程）。
+// 走「授权中心中转」：工资报账软件凭已有授权(license_key)向授权中心拉取本校差旅数据，
+// 授权中心再转发差旅系统(travel-web)。客户端无需配置额外令牌。
 import { getLicenseServerUrl, getSavedLicenseKey } from '../licenseService'
 import type {
   TravelApplication,
@@ -49,10 +49,10 @@ async function callCenter<T>(
     throw new Error(`无法连接授权中心（${centerBase()}）：${(error as Error).message}`)
   }
   const data = (await response.json().catch(() => null)) as
-    | { success?: boolean; error?: string; data?: T }
+    | { success?: boolean; error?: string; message?: string; data?: T }
     | null
   if (!response.ok || !data?.success) {
-    throw new Error(data?.error || `授权中心返回错误：HTTP ${response.status}`)
+    throw new Error(data?.error || data?.message || `授权中心返回错误：HTTP ${response.status}`)
   }
   return data.data as T
 }
@@ -79,10 +79,13 @@ export async function markTravelReimbursed(
   id: number,
   batchNo?: string
 ): Promise<TravelApplication> {
-  throw new Error('差旅已改为登记打印模式，不再标记报销状态')
+  if (!Number.isFinite(Number(id))) throw new Error('差旅登记编号无效')
+  return callCenter<TravelApplication>(`/travel/applications/${Number(id)}/reimbursed`, {
+    method: 'POST',
+    body: { batch_no: batchNo || '' }
+  })
 }
 
-// 连通性测试：拉取一次已审批列表，验证授权与中心中转是否可用。
 export async function testTravelIntegration(): Promise<{ ok: boolean; count: number }> {
   const result = await listTravelApplications({})
   return { ok: true, count: result.applications.length }
