@@ -49,6 +49,15 @@ async function main() {
     assert.equal((await request(`/api/travel/applications/${id}`)).data.status, 'registered')
     assert.ok((await request('/api/integration/applications?school_code=test-school')).data.applications.some(a => a.id === id))
     assert.equal((await request(`/api/integration/applications/${id}/reimbursed`, { school_code: 'test-school' })).success, false)
+    // 补助标准明确送 0 = 不发旧版出差补助（补助已拆成伙食补助和市内交通补助，手填包食宿时要能真的归零）；
+    // 省略该字段的老调用仍回退到单位默认标准。
+    const zeroStandard = await request('/api/travel/applications', { ...payload, lines: [{ ...payload.lines[0], days: 2, allowance_standard: 0, meal_allowance: 0, city_transport_fee: 160 }] })
+    const zeroLine = (await request(`/api/travel/applications/${zeroStandard.data.id}`)).data.lines[0]
+    assert.equal(zeroLine.allowance_amount, 0)
+    assert.equal(zeroLine.meal_allowance, 0)
+    assert.equal(zeroLine.line_amount, 180)
+    const defaultStandard = await request('/api/travel/applications', payload)
+    assert.equal((await request(`/api/travel/applications/${defaultStandard.data.id}`)).data.lines[0].allowance_amount, 40)
     const publicSaved = await request('/api/public/applications', { ...payload, school_slug: school.qr_slug, slug: school.qr_slug }, false)
     assert.equal(publicSaved.success, true, publicSaved.error)
     assert.equal(publicSaved.data.status, 'registered')

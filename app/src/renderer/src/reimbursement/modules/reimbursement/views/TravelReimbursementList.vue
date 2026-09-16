@@ -1,14 +1,93 @@
 <script setup lang="ts">
 import { renderSchoolForms } from '@shared/travelSchoolForms'
-import { onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { loadReimbursementPrintOptions, reimbursementPrintSettings } from './reimbursementPrint'
 import type {
   TravelApplication,
   TravelIntegrationStatus,
   TravelSchoolSettings
 } from '../../../../../../shared/travelReimbursement'
 
-type PrintType = 'approval' | 'reimbursement' | 'both' | 'school-expense' | 'school-audit'
+type PrintType = 'approval' | 'reimbursement' | 'school-expense' | 'school-audit' | 'all'
+
+type SingleFormType = Exclude<PrintType, 'all'>
+
+// 「全部打印」按工具栏从左到右的顺序依次打。四种单据纸张不一样大，
+// 一个打印任务混不了多种纸型，所以是四个任务按顺序发。
+const ALL_PRINT_ORDER: SingleFormType[] = ['approval', 'reimbursement', 'school-expense', 'school-audit']
+
+const FORM_LABELS: Record<SingleFormType, string> = {
+  approval: '登记单',
+  reimbursement: '报销单',
+  'school-expense': '学校报销单',
+  'school-audit': '财务支出审核监督表'
+}
+
+// 套打版面参数：每种单据一组。单据是印刷好的，纸张尺寸各不相同，
+// 所以纸宽纸高和两个方向的偏移都要能分开调；调好一次存起来，与报销凭证那套同一个思路。
+type FormLayout = { overprint: boolean; width: number; height: number; offsetX: number; offsetY: number }
+
+const TRAVEL_PRINT_LAYOUT_KEY = 'reimbursement.print.travel.layout'
+
+function defaultLayout(type: SingleFormType): FormLayout {
+  // 默认值照搬现有版面：登记单/报销单是 A4 竖版，两张学校表是 A4 横版。
+  const landscape = type === 'school-expense' || type === 'school-audit'
+  return { overprint: false, width: landscape ? 297 : 210, height: landscape ? 210 : 296, offsetX: 0, offsetY: 0 }
+}
+
+const printLayouts = reactive<Record<SingleFormType, FormLayout>>({
+  approval: defaultLayout('approval'),
+  reimbursement: defaultLayout('reimbursement'),
+  'school-expense': defaultLayout('school-expense'),
+  'school-audit': defaultLayout('school-audit')
+})
+const printLayoutsLoaded = ref(false)
+const activeLayout = ref<FormLayout>(defaultLayout('approval'))
+
+function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return fallback
+  return Math.min(max, Math.max(min, num))
+}
+
+async function loadPrintLayouts(force = false): Promise<void> {
+  if (printLayoutsLoaded.value && !force) return
+  printLayoutsLoaded.value = true
+  const res = await window.api.settings.get(TRAVEL_PRINT_LAYOUT_KEY)
+  if (!res.success || !res.data) return
+  let saved: Record<string, Partial<FormLayout>> = {}
+  try {
+    saved = JSON.parse(String(res.data)) || {}
+  } catch {
+    return
+  }
+  for (const type of ALL_PRINT_ORDER) {
+    const one = saved[type]
+    if (!one) continue
+    const base = defaultLayout(type)
+    printLayouts[type] = {
+      overprint: Boolean(one.overprint),
+      width: clampNumber(one.width, base.width, 50, 420),
+      height: clampNumber(one.height, base.height, 50, 420),
+      offsetX: clampNumber(one.offsetX, 0, -50, 50),
+      offsetY: clampNumber(one.offsetY, 0, -50, 50)
+    }
+  }
+}
+
+async function savePrintLayouts(): Promise<void> {
+  const res = await window.api.settings.set(TRAVEL_PRINT_LAYOUT_KEY, JSON.stringify(printLayouts))
+  if (!res.success) ElMessage.error('保存打印设置失败：' + res.error)
+}
+
+// 屏幕上用不上，但打印时要把纸张尺寸和偏移送给 CSS。
+const printRootStyle = computed(() => ({
+  '--tv-page-w': `${activeLayout.value.width}mm`,
+  '--tv-page-h': `${activeLayout.value.height}mm`,
+  '--tv-offset-x': `${activeLayout.value.offsetX}mm`,
+  '--tv-offset-y': `${activeLayout.value.offsetY}mm`
+}))
 
 const status = reactive<TravelIntegrationStatus>({ centerUrl: '', licensed: false })
 const loading = ref(false)
@@ -40,6 +119,14 @@ function esc(value: unknown): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;')
+}
+
+// 套打（单据是印刷好的）时只打填写的内容：值一律包一层 .tv-v，
+// 打印侧把整页 visibility:hidden、只放行 .tv-v。用 visibility 而不是 display，
+// 因为隐藏的表格线和固定文字仍然占位，值才能落在原来那个格子上。
+function v(content: unknown): string {
+  const text = String(content ?? '')
+  return text === '' ? '' : `<span class="tv-v">${text}</span>`
 }
 
 function yuan(value: unknown): string {
@@ -214,7 +301,7 @@ function approvalHalfHtml(app: TravelApplication): string {
   const applyDate = dateCn(first?.travel_date) || (app.submitted_at || app.created_at || '').slice(0, 10)
   const routes = approvalRouteRows(lines)
   const routeCell = (line: TripLine | null): string =>
-    line ? `${esc(line.start_place)} 至 ${esc(line.end_place)}` : '至'
+    line ? `${v(esc(line.start_place))} 至 ${v(esc(line.end_place))}` : '至'
   return `
     <div class="sp-half">
       <div class="sp-title">${esc((settings.approvalTitle || '出差登记单').replace(/审批/g, '登记'))}</div>
@@ -224,41 +311,41 @@ function approvalHalfHtml(app: TravelApplication): string {
         </colgroup>
         <tr class="sp-r-head">
           <td class="sp-label">工作单位</td>
-          <td>${esc(app.unit_name)}</td>
+          <td>${v(esc(app.unit_name))}</td>
           <td class="sp-label">出差人</td>
-          <td class="sp-center">${esc(app.applicant_name)}</td>
+          <td class="sp-center">${v(esc(app.applicant_name))}</td>
         </tr>
         <tr class="sp-r-route">
           <td class="sp-label" rowspan="4">出差地点</td>
           <td class="sp-center">${routeCell(routes[0])}</td>
           <td class="sp-label" rowspan="4">出差事由</td>
-          <td class="sp-reason" rowspan="4">${esc(purposes.join('；'))}</td>
+          <td class="sp-reason" rowspan="4">${v(esc(purposes.join('；')))}</td>
         </tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[1])}</td></tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[2])}</td></tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[3])}</td></tr>
         <tr class="sp-r-time">
           <td class="sp-label">出差时间</td>
-          <td class="sp-center">自 ${fp ? fp.m : ''} 月 ${fp ? fp.d : ''} 日 至 ${lp ? lp.m : ''}月${lp ? lp.d : ''}日</td>
+          <td class="sp-center">自 ${v(fp ? fp.m : '')} 月 ${v(fp ? fp.d : '')} 日 至 ${v(lp ? lp.m : '')}月${v(lp ? lp.d : '')}日</td>
           <td class="sp-label">拟乘坐的<br>交通工具</td>
-          <td class="sp-center">${esc(app.transport || settings.defaultTransport || '')}</td>
+          <td class="sp-center">${v(esc(app.transport || settings.defaultTransport || ''))}</td>
         </tr>
         <tr class="sp-r-approve">
           <td class="sp-label">登记备注</td>
           <td colspan="3">
-            <span class="sp-agree">同意</span>
+            <span class="sp-agree">${v('同意')}</span>
             <span class="sp-signer">登记人（签字）</span>
-            <span class="sp-approve-date">${esc(applyDate)}</span>
+            <span class="sp-approve-date">${v(esc(applyDate))}</span>
           </td>
         </tr>
         <tr class="sp-r-remark">
           <td class="sp-label">备　　注</td>
-          <td colspan="3">${esc(app.remark || '')}</td>
+          <td colspan="3">${v(esc(app.remark || ''))}</td>
         </tr>
       </table>
       <div class="sp-sign">
-        <span>申请人：${esc(app.applicant_name)}</span>
-        <span>申请日期：${esc(applyDate)}</span>
+        <span>申请人：${v(esc(app.applicant_name))}</span>
+        <span>申请日期：${v(esc(applyDate))}</span>
       </div>
       <div class="sp-footnote">注：出差人员出差前需填写本单，办理差旅费报销手续时作为“差旅费报销单”附件。</div>
     </div>
@@ -310,14 +397,14 @@ function bxLineRow(entry?: BxEntry): string {
   const cityAmount = numVal(line.allowance_amount) + numVal(line.city_transport_fee)
   return `
     <tr class="bx-r-data">
-      <td>${p ? p.m : ''}</td><td>${p ? p.d : ''}</td><td>${esc(line.start_place)}</td>
-      <td>${p ? p.m : ''}</td><td>${p ? p.d : ''}</td><td>${esc(line.end_place)}</td>
-      <td>1</td><td colspan="2">${amt(line.transport_fee)}</td>
-      <td></td><td>${amt(line.hotel_fee)}</td>
-      <td></td><td>${amt(line.meal_allowance)}</td>
-      <td>${amt(line.days)}</td><td>${amt(cityAmount)}</td>
-      <td colspan="2"></td><td colspan="2">${amt(line.insurance_fee)}</td>
-      <td></td><td>${amt(line.ticket_fee)}</td>
+      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(line.start_place))}</td>
+      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(line.end_place))}</td>
+      <td>${v('1')}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
+      <td></td><td>${v(amt(line.hotel_fee))}</td>
+      <td></td><td>${v(amt(line.meal_allowance))}</td>
+      <td>${v(amt(line.days))}</td><td>${v(amt(cityAmount))}</td>
+      <td colspan="2"></td><td colspan="2">${v(amt(line.insurance_fee))}</td>
+      <td></td><td>${v(amt(line.ticket_fee))}</td>
     </tr>
   `
 }
@@ -344,8 +431,8 @@ function bxFormHtml(form: BxForm): string {
     <section class="print-page pg-a4 bx-page">
       <div class="bx-title">${esc(settings.reimbursementTitle || '差旅费报销单')}</div>
       <div class="bx-info">
-        <span class="bx-info-name">出差人员姓名：${esc(form.app.applicant_name)}</span>
-        <span class="bx-info-date">${todayCn()} 填报</span>
+        <span class="bx-info-name">出差人员姓名：${v(esc(form.app.applicant_name))}</span>
+        <span class="bx-info-date">${v(todayCn())} 填报</span>
         <span class="bx-info-attach">附件　　　张</span>
       </div>
       <table class="bx-table">
@@ -361,9 +448,9 @@ function bxFormHtml(form: BxForm): string {
         </colgroup>
         <tr class="bx-r-top">
           <td colspan="2" class="bx-mini">出差地点</td>
-          <td colspan="7">${esc(topPlace)}</td>
+          <td colspan="7">${v(esc(topPlace))}</td>
           <td colspan="2">出差事由</td>
-          <td colspan="6">${esc(topReason)}</td>
+          <td colspan="6">${v(esc(topReason))}</td>
           <td colspan="3">往返天数</td>
           <td></td>
           <td class="bx-note-head">说明</td>
@@ -392,17 +479,17 @@ function bxFormHtml(form: BxForm): string {
         ${rows.join('')}
         <tr class="bx-r-data">
           <td colspan="7" class="bx-subtotal-label">小　　　　计</td>
-          <td colspan="2">${amt(totalTransport)}</td>
-          <td></td><td>${amt(totalHotel)}</td>
-          <td></td><td>${amt(totalMeal)}</td>
-          <td>${amt(totalDays)}</td><td>${amt(totalCity)}</td>
-          <td colspan="2"></td><td colspan="2">${amt(totalInsurance)}</td>
-          <td></td><td>${amt(totalTicket)}</td>
+          <td colspan="2">${v(amt(totalTransport))}</td>
+          <td></td><td>${v(amt(totalHotel))}</td>
+          <td></td><td>${v(amt(totalMeal))}</td>
+          <td>${v(amt(totalDays))}</td><td>${v(amt(totalCity))}</td>
+          <td colspan="2"></td><td colspan="2">${v(amt(totalInsurance))}</td>
+          <td></td><td>${v(amt(totalTicket))}</td>
         </tr>
         <tr class="bx-r-total">
           <td colspan="2">以　上<br>差旅费</td>
           <td colspan="3">合计（大写）</td>
-          <td colspan="7" class="bx-upper">${esc(rmbUpper(totalAmount))}</td>
+          <td colspan="7" class="bx-upper">${v(esc(rmbUpper(totalAmount)))}</td>
           <td>预借<br>旅费</td>
           <td colspan="2"></td>
           <td>元</td>
@@ -413,30 +500,63 @@ function bxFormHtml(form: BxForm): string {
       </table>
       <div class="bx-footer">
         <span>批准人意见:</span>
-        <span>报销经手人：${esc(form.app.applicant_name)}</span>
+        <span>报销经手人：${v(esc(form.app.applicant_name))}</span>
       </div>
     </section>
   `
 }
 
 function buildPages(type: PrintType, list: TravelApplication[]): string {
+  if (type === 'all') return ALL_PRINT_ORDER.map((one) => buildPages(one, list)).join('')
   if (type === 'school-expense' || type === 'school-audit') return renderSchoolForms(type, list, settingsBySchool.value)
   const pages: string[] = []
-  if (type === 'approval' || type === 'both') {
-    pages.push(...approvalPagesHtml(list))
-  }
-  if (type === 'reimbursement' || type === 'both') {
-    pages.push(...buildReimbursementForms(list).map((form) => bxFormHtml(form)))
-  }
+  if (type === 'approval') pages.push(...approvalPagesHtml(list))
+  if (type === 'reimbursement') pages.push(...buildReimbursementForms(list).map((form) => bxFormHtml(form)))
   return `<div class="tv-print-pages">${pages.join('')}</div>`
 }
 
-function installTravelPrintPageStyle(): () => void {
+function installTravelPrintPageStyle(layout: FormLayout): () => void {
   const style = document.createElement('style')
   style.id = 'travel-print-page'
-  style.textContent = `@media print { @page { size: A4 portrait; margin: 0; } }`
-  document.head.appendChild(style)
+  // 两张学校表在自己的样式里声明了具名页 `@page schoolForm`，这里必须一并覆盖，
+  // 否则它们不吃这个尺寸。样式挂到 body 末尾而不是 head：学校表那段 <style> 是
+  // v-html 插进 body 的，挂 head 会排在它前面、同名 @page 规则打不过它。
+  style.textContent = `
+@media print {
+  @page { size: ${layout.width}mm ${layout.height}mm; margin: 0; }
+  @page schoolForm { size: ${layout.width}mm ${layout.height}mm; margin: 0; }
+}`
+  document.body.appendChild(style)
   return () => style.remove()
+}
+
+async function printOneForm(type: SingleFormType, list: TravelApplication[]): Promise<boolean> {
+  const layout = printLayouts[type]
+  activeLayout.value = layout
+  printHtml.value = buildPages(type, list)
+  const removeStyle = installTravelPrintPageStyle(layout)
+  try {
+    // 等 v-html 真的落到 DOM 上再发打印；只等一帧 requestAnimationFrame 不保证 Vue 已经更新。
+    await nextTick()
+    const res = await window.api.print.currentView({
+      // 差旅单据和报销凭证同一台票据打印机；没配过就留空，走系统打印对话框。
+      printerName: reimbursementPrintSettings.voucherPrinterName || undefined,
+      scaleFactor: 100
+    })
+    // print:currentView 失败时是 resolve({ success:false })，不抛异常，必须看返回值，
+    // 否则打印机吐张白纸出来、界面上一点提示都没有。
+    if (!res.success) {
+      ElMessage.error(`${FORM_LABELS[type]}打印失败：` + (res.error || '未知原因'))
+      return false
+    }
+    return true
+  } catch (error) {
+    ElMessage.error(`${FORM_LABELS[type]}打印失败：` + (error as Error).message)
+    return false
+  } finally {
+    removeStyle()
+    printHtml.value = ''
+  }
 }
 
 async function doPrint(type: PrintType): Promise<void> {
@@ -445,21 +565,21 @@ async function doPrint(type: PrintType): Promise<void> {
     ElMessage.warning('没有可打印的差旅申请')
     return
   }
-  printHtml.value = buildPages(type, list)
-  const removeStyle = installTravelPrintPageStyle()
-  await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
-  try {
-    await window.api.print.currentView({ scaleFactor: 100 })
-  } catch (error) {
-    ElMessage.error('打印失败：' + (error as Error).message)
-  } finally {
-    removeStyle()
-    printHtml.value = ''
+  await loadReimbursementPrintOptions()
+  await loadPrintLayouts()
+  const types = type === 'all' ? ALL_PRINT_ORDER : [type]
+  const done: string[] = []
+  for (const one of types) {
+    if (!(await printOneForm(one, list))) return
+    done.push(FORM_LABELS[one])
   }
+  const target = reimbursementPrintSettings.voucherPrinterName ? '票据打印机' : '打印机'
+  ElMessage.success(`已发送到${target}：${done.join('、')}`)
 }
 
 onMounted(async () => {
   await loadStatus()
+  await loadPrintLayouts()
   if (status.licensed) await loadList()
 })
 </script>
@@ -488,7 +608,34 @@ onMounted(async () => {
           <el-button size="small" @click="doPrint('reimbursement')">打印报销单</el-button>
           <el-button size="small" @click="doPrint('school-expense')">学校报销单</el-button>
           <el-button size="small" @click="doPrint('school-audit')">财务支出审核监督表</el-button>
-          <el-button size="small" @click="doPrint('both')">登记单+报销单</el-button>
+          <el-button size="small" type="primary" plain @click="doPrint('all')">全部打印</el-button>
+          <el-popover :width="520" trigger="click" placement="bottom-end" @show="loadPrintLayouts()">
+            <template #reference>
+              <el-button size="small" text>打印设置</el-button>
+            </template>
+            <div class="travel-print-setting">
+              <div class="travel-config-tip">
+                套打用于印刷好的单据：只打填写的内容，表格线、标题和固定文字不打。
+                先按实际单据填纸张尺寸，再试打一张、用偏移微调对准。
+                打印机跟随报销凭证那台票据打印机：{{ reimbursementPrintSettings.voucherPrinterName || '尚未读取' }}。要换打印机到报销凭证的打印弹窗里改。
+              </div>
+              <table class="travel-print-grid">
+                <thead>
+                  <tr><th>单据</th><th>套打</th><th>纸宽 mm</th><th>纸高 mm</th><th>左右 mm</th><th>上下 mm</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="type in ALL_PRINT_ORDER" :key="type">
+                    <td>{{ FORM_LABELS[type] }}</td>
+                    <td><el-switch v-model="printLayouts[type].overprint" size="small" @change="savePrintLayouts" /></td>
+                    <td><el-input-number v-model="printLayouts[type].width" size="small" :min="50" :max="420" :step="1" controls-position="right" @change="savePrintLayouts" /></td>
+                    <td><el-input-number v-model="printLayouts[type].height" size="small" :min="50" :max="420" :step="1" controls-position="right" @change="savePrintLayouts" /></td>
+                    <td><el-input-number v-model="printLayouts[type].offsetX" size="small" :min="-50" :max="50" :step="0.5" controls-position="right" @change="savePrintLayouts" /></td>
+                    <td><el-input-number v-model="printLayouts[type].offsetY" size="small" :min="-50" :max="50" :step="0.5" controls-position="right" @change="savePrintLayouts" /></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </el-popover>
           <el-button size="small" text :loading="testing" @click="testConnection">检测连接</el-button>
         </div>
       </div>
@@ -539,7 +686,12 @@ onMounted(async () => {
     </div>
 
     <!-- 打印内容：屏幕隐藏，仅打印时可见 -->
-    <div class="travel-print-root" v-html="printHtml"></div>
+    <div
+      class="travel-print-root"
+      :class="{ 'tv-overprint': activeLayout.overprint }"
+      :style="printRootStyle"
+      v-html="printHtml"
+    ></div>
   </div>
 </template>
 
@@ -597,13 +749,87 @@ onMounted(async () => {
   display: none;
 }
 
+/* 发票登记、已报发票两个页面都是被工作区静态 import 进来的，
+   它们那句 @media print { :global(body *) { visibility: hidden } } 一直在文档样式里，
+   只放行自己的 .reimburse-print-root。差旅这边以前只把自己 display:block，
+   整张纸仍然是隐形的——票据打印机吃一张纸、什么都没打就吐出来。
+   这里沿用同一套 visibility + 绝对定位的写法，顺便把打印根从
+   .travel-page（height:100%）这个定高容器里拉出来贴到纸张原点，避免被裁掉。 */
 @media print {
+  :global(body *) {
+    visibility: hidden !important;
+  }
+  /* 打印内容是 v-html 塞进来的，没有 scoped 的 data-v 属性，
+     写 `.travel-print-root *` 会被编译成 `*[data-v-xxx]` 而选不中，必须 :deep()。 */
+  .travel-print-root,
+  .travel-print-root :deep(*) {
+    visibility: visible !important;
+  }
+  .travel-print-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    display: block !important;
+    color: #000;
+    background: #fff;
+  }
   .travel-no-print {
     display: none !important;
   }
-  .travel-print-root {
-    display: block !important;
+
+  /* 纸张尺寸和偏移都由「打印设置」按单据给，屏幕上用不到。 */
+  .travel-print-root :deep(.print-page) {
+    width: var(--tv-page-w, 210mm);
+    height: var(--tv-page-h, 296mm);
   }
+  .travel-print-root :deep(.print-page),
+  .travel-print-root :deep(.school-form) {
+    transform: translate(var(--tv-offset-x, 0mm), var(--tv-offset-y, 0mm));
+    transform-origin: top left;
+  }
+
+  /* 套打：单据是印刷好的，整页先藏起来，只放行包了 .tv-v 的填写内容。
+     用 visibility 而不是 display —— 表格线和固定文字虽然不打，但仍然占位，
+     值才会落在印刷单据上原来那个格子里，版面几何一点不动。 */
+  .travel-print-root.tv-overprint :deep(*) {
+    visibility: hidden !important;
+  }
+  .travel-print-root.tv-overprint :deep(.tv-v) {
+    visibility: visible !important;
+  }
+}
+
+.travel-print-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.travel-print-grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.travel-print-grid th,
+.travel-print-grid td {
+  padding: 3px 4px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.travel-print-grid th {
+  font-weight: 600;
+  color: var(--text-2, #888);
+}
+
+.travel-print-grid td:first-child {
+  text-align: left;
+}
+
+.travel-print-grid :deep(.el-input-number) {
+  width: 78px;
 }
 
 /* ===== 打印版式（对齐沭阳县纸质模板，与差旅系统 print 页同一套类名）===== */
@@ -612,8 +838,8 @@ onMounted(async () => {
 }
 
 .travel-print-root :deep(.print-page) {
-  width: 210mm;
-  height: 296mm;
+  width: var(--tv-page-w, 210mm);
+  height: var(--tv-page-h, 296mm);
   background: #fff;
   color: #000;
   page-break-after: always;

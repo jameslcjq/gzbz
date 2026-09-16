@@ -76,6 +76,10 @@ function defaultLine() {
     hotel_nights_touched: false,
     transport_fee: '',
     hotel_fee: '',
+    meal_allowance: '',
+    city_transport_fee: '',
+    meal_manual: false,
+    city_manual: false,
     insurance_fee: '',
     ticket_fee: '',
     unit_vehicle_provided: false,
@@ -91,6 +95,22 @@ function readChecked(root, name) {
   return Boolean(root.querySelector(`[name="${name}"]`)?.checked)
 }
 
+// 伙食补助、市内交通补助默认按标准自动填。培训文件写明包食宿一类情况要能直接改成 0，
+// 所以改过之后就认手填、不再自动覆盖；要回到标准值用明细上的「重填」。
+function isManual(row, name) {
+  return row.querySelector(`[name="${name}"]`)?.dataset.touched === '1'
+}
+
+function syncAutoAmounts(row, result) {
+  if (!result) return
+  for (const [name, auto] of [['meal_allowance', result.mealTotal], ['city_transport_fee', result.cityTransportTotal]]) {
+    const input = row.querySelector(`[name="${name}"]`)
+    if (!input || input.dataset.touched === '1') continue
+    const next = yuan(auto)
+    if (input.value !== next) input.value = next
+  }
+}
+
 function calcRow(row) {
   if (!policy) return null
   const startDate = readInput(row, 'start_date')
@@ -100,7 +120,7 @@ function calcRow(row) {
   const suggestedNights = policy.defaultHotelNights(startDate, endDate)
   if (nightsInput && !nightsTouched) nightsInput.value = String(suggestedNights)
 
-  return policy.calculate({
+  const result = policy.calculate({
     startDate,
     endDate,
     startPlace: readInput(row, 'start_place'),
@@ -110,6 +130,8 @@ function calcRow(row) {
     unitVehicleProvided: readChecked(row, 'unit_vehicle_provided'),
     officialReception: readChecked(row, 'official_reception')
   })
+  syncAutoAmounts(row, result)
+  return result
 }
 
 function lineFromRow(row) {
@@ -137,8 +159,11 @@ function lineFromRow(row) {
     allowance_standard: 0,
     transport_fee: readInput(row, 'transport_fee'),
     hotel_fee: readInput(row, 'hotel_fee'),
-    meal_allowance: result.mealTotal,
-    city_transport_fee: result.cityTransportTotal,
+    meal_allowance: isManual(row, 'meal_allowance') ? n(readInput(row, 'meal_allowance')) : result.mealTotal,
+    city_transport_fee: isManual(row, 'city_transport_fee') ? n(readInput(row, 'city_transport_fee')) : result.cityTransportTotal,
+    meal_manual: isManual(row, 'meal_allowance'),
+    city_manual: isManual(row, 'city_transport_fee'),
+    hotel_nights_touched: isManual(row, 'hotel_nights'),
     insurance_fee: readInput(row, 'insurance_fee'),
     ticket_fee: readInput(row, 'ticket_fee'),
     hotel_nights: result.hotelNights,
@@ -165,32 +190,35 @@ function lineAmount(line) {
     n(line.ticket_fee)
 }
 
+// 平时不显示任何系统判断，只有某一笔超过标准时才点名提示是哪一笔、超了多少。
+function overLimitMessages(row, result) {
+  const messages = []
+  if (result.hotelOverLimit) {
+    messages.push(`住宿费超标 ${yuan(result.hotelExcess)} 元（限额 ${yuan(result.hotelLimit)} 元）`)
+  } else if (result.hotelDailyLimit === null && result.hotelActual > 0) {
+    messages.push('住宿费未匹配到标准，请财务人工审核')
+  }
+  for (const [name, standard, label] of [
+    ['meal_allowance', result.mealTotal, '伙食补助'],
+    ['city_transport_fee', result.cityTransportTotal, '市内交通费']
+  ]) {
+    if (!isManual(row, name)) continue
+    const filled = n(readInput(row, name))
+    if (filled > standard + 0.005) {
+      messages.push(`${label}超标 ${yuan(filled - standard)} 元（标准 ${yuan(standard)} 元）`)
+    }
+  }
+  return messages
+}
+
 function updateRuleSummary(row) {
   const result = calcRow(row)
   const box = row.querySelector('.travel-rule-summary')
   if (!box || !result) return
 
-  let hotelText = '住宿：未匹配到住宿限额，请财务人工审核'
-  let hotelClass = ''
-  if (result.hotelDailyLimit !== null) {
-    hotelText = `住宿：${yuan(result.hotelDailyLimit)}元/晚 × ${result.hotelNights}晚 = 限额${yuan(result.hotelLimit)}元`
-    if (result.hotelPeak) hotelText += '（旺季标准）'
-    if (result.hotelActual > 0) {
-      hotelText += result.hotelOverLimit
-        ? `；实际${yuan(result.hotelActual)}元，超标${yuan(result.hotelExcess)}元`
-        : `；实际${yuan(result.hotelActual)}元，未超标`
-      hotelClass = result.hotelOverLimit ? ' rule-warning' : ' rule-ok'
-    }
-  }
-
-  box.className = `travel-rule-summary${hotelClass}`
-  box.innerHTML = `
-    <strong>${esc(result.scope.label)}</strong>
-    <span>出差 ${result.days} 天</span>
-    <span>伙食：${yuan(result.mealDaily)}元/天，合计 ${yuan(result.mealTotal)}元</span>
-    <span>市内交通：${yuan(result.cityTransportDaily)}元/天，合计 ${yuan(result.cityTransportTotal)}元</span>
-    <span>${esc(hotelText)}</span>
-  `
+  const messages = overLimitMessages(row, result)
+  box.className = messages.length ? 'travel-rule-summary rule-warning' : 'travel-rule-summary rule-empty'
+  box.innerHTML = messages.map((text) => `<span>${esc(text)}</span>`).join('')
 }
 
 function updatePublicTotals() {
@@ -260,7 +288,6 @@ function formHtml() {
         <span>合计天数：<strong class="public-total-days">0.00</strong></span>
         <span>预计金额：<strong class="public-total-amount">0.00</strong></span>
       </div>
-      <div class="muted" style="margin-top:8px">伙食补助、市内交通补助和住宿限额按系统规则自动判断；住宿费、城市间交通费等按实际填写。</div>
       <div class="modal-footer">
         <button class="primary" id="submitPublicForm" type="submit">提交登记</button>
       </div>
@@ -276,6 +303,7 @@ function publicLineHtml(line, index) {
     <section class="public-line" data-index="${index}">
       <div class="public-line-head">
         <strong>明细 ${index + 1}</strong>
+        <button type="button" data-auto-line="${index}" title="按标准重新计算伙食补助、市内交通补助和住宿晚数">重填</button>
         ${publicState.lines.length > 1 ? `<button class="danger" type="button" data-remove-line="${index}">删除</button>` : ''}
       </div>
       <div class="form-grid">
@@ -284,9 +312,11 @@ function publicLineHtml(line, index) {
         <label>起点<input name="start_place" value="${esc(line.start_place || '')}" placeholder="如：沭阳县桑墟镇" required></label>
         <label>讫点<input name="end_place" value="${esc(line.end_place || '')}" placeholder="如：南京市鼓楼区" required></label>
         <label class="wide">事由<input name="purpose" value="${esc(line.purpose || '')}" required></label>
-        <label>住宿晚数<input type="number" min="0" step="1" name="hotel_nights" value="${esc(hotelNights)}"></label>
+        <label>住宿晚数<input type="number" min="0" step="1" name="hotel_nights" value="${esc(hotelNights)}" data-touched="${line.hotel_nights_touched ? '1' : '0'}"></label>
         <label>城市间交通费<input type="number" min="0" step="0.01" name="transport_fee" value="${esc(line.transport_fee || '')}"></label>
         <label>住宿费<input type="number" min="0" step="0.01" name="hotel_fee" value="${esc(line.hotel_fee || '')}"></label>
+        <label>伙食补助费<input type="number" min="0" step="0.01" name="meal_allowance" value="${esc(line.meal_allowance ?? '')}" data-touched="${line.meal_manual ? '1' : '0'}"></label>
+        <label>市内交通费<input type="number" min="0" step="0.01" name="city_transport_fee" value="${esc(line.city_transport_fee ?? '')}" data-touched="${line.city_manual ? '1' : '0'}"></label>
         <label>保险费<input type="number" min="0" step="0.01" name="insurance_fee" value="${esc(line.insurance_fee || '')}"></label>
         <label>票务费<input type="number" min="0" step="0.01" name="ticket_fee" value="${esc(line.ticket_fee || '')}"></label>
         <label class="check-field"><input type="checkbox" name="unit_vehicle_provided" ${line.unit_vehicle_provided ? 'checked' : ''}> 单位派车</label>
@@ -327,15 +357,27 @@ function bindForm() {
     })
   })
   document.querySelectorAll('.public-line').forEach((row) => {
-    const nights = row.querySelector('[name="hotel_nights"]')
-    nights?.addEventListener('input', () => {
-      nights.dataset.touched = '1'
-      updatePublicTotals()
+    const manualInputs = ['hotel_nights', 'meal_allowance', 'city_transport_fee']
+      .map((name) => row.querySelector(`[name="${name}"]`))
+      .filter(Boolean)
+    manualInputs.forEach((input) => {
+      input.addEventListener('input', () => {
+        input.dataset.touched = '1'
+        updatePublicTotals()
+      })
     })
     row.querySelectorAll('input').forEach((input) => {
-      if (input === nights) return
+      if (manualInputs.includes(input)) return
       input.addEventListener('input', updatePublicTotals)
       input.addEventListener('change', updatePublicTotals)
+    })
+  })
+  document.querySelectorAll('[data-auto-line]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const row = button.closest('.public-line')
+      row?.querySelectorAll('[name="hotel_nights"], [name="meal_allowance"], [name="city_transport_fee"]')
+        .forEach((input) => { input.dataset.touched = '0' })
+      updatePublicTotals()
     })
   })
 }

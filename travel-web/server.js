@@ -1010,7 +1010,9 @@ async function syncAuthorizedSchools() {
 
 function normalizeLine(line, index, settings) {
   const days = Math.max(0, n(line.days || 1))
-  const standard = n(line.allowance_standard || settings.defaultAllowanceStandard || 0)
+  // 前端明确送 0 表示「不发旧版出差补助」（补助已拆成伙食补助和市内交通补助），
+  // 用 || 会把 0 当成没填、回退到默认标准，等于每条登记又多算一遍天数×标准。
+  const standard = n(line.allowance_standard ?? settings.defaultAllowanceStandard ?? 0)
   const allowance = money(days * standard)
   const item = {
     travel_date: text(line.travel_date) || todayText(),

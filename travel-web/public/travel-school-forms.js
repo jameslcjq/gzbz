@@ -28,6 +28,10 @@ var TravelSchoolForms = (() => {
   var esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
   var num = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
   var amt = (value) => num(value) ? num(value).toFixed(2) : "";
+  var v = (content) => {
+    const text = String(content ?? "");
+    return text === "" ? "" : `<span class="tv-v">${text}</span>`;
+  };
   var sum = (lines, key) => lines.reduce((total, line) => total + Math.round(num(line[key]) * 100), 0) / 100;
   function rmbUpper(value) {
     const cents = Math.round(num(value) * 100);
@@ -96,18 +100,18 @@ var TravelSchoolForms = (() => {
   function digitCells(amount) {
     const cents = Math.round(amount * 100);
     if (cents < 0 || cents > 999999999) throw new Error("\u91D1\u989D\u8D85\u51FA\u5B66\u6821\u62A5\u9500\u5355\u91D1\u989D\u683C\u8303\u56F4");
-    return String(cents).padStart(9, " ").split("").map((d) => `<td>${d.trim()}</td>`).join("");
+    return String(cents).padStart(9, " ").split("").map((d) => `<td>${v(d.trim())}</td>`).join("");
   }
   function title(app, settings, suffix) {
     return esc((settings.unitName || app.school_name || app.unit_name || "") + suffix);
   }
   function metadata(app) {
     const date = String(app.created_at || "").slice(0, 10).replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$1 \u5E74 $2 \u6708 $3 \u65E5");
-    return `<div class="sf-meta"><span>\u62A5\u9500\u90E8\u95E8\uFF1A${esc(app.department || "")}</span><span>${esc(date)}</span><span>\u62A5\u9500\u5F62\u5F0F\uFF1A\u73B0\u3000\u3000\u94F6</span></div>`;
+    return `<div class="sf-meta"><span>\u62A5\u9500\u90E8\u95E8\uFF1A${v(esc(app.department || ""))}</span><span>${v(esc(date))}</span><span>\u62A5\u9500\u5F62\u5F0F\uFF1A\u73B0\u3000\u3000\u94F6</span></div>`;
   }
   function expense(app, settings, lines, page, pages) {
     const totals = lines.map((line) => num(line.allowance_amount) + num(line.city_transport_fee) + num(line.transport_fee) + num(line.hotel_fee) + num(line.meal_allowance) + num(line.insurance_fee) + num(line.ticket_fee));
-    const total = totals.reduce((n, v) => n + Math.round(v * 100), 0) / 100;
+    const total = totals.reduce((n, v2) => n + Math.round(v2 * 100), 0) / 100;
     const other = sum(lines, "insurance_fee") + sum(lines, "ticket_fee");
     const reason = [...new Set(lines.map((line) => line.purpose).filter(Boolean))].join("\uFF1B");
     const rows = [];
@@ -116,31 +120,31 @@ var TravelSchoolForms = (() => {
       const date = String(l?.travel_date || "").split("-");
       const amount = l ? totals[i] - num(l.insurance_fee) - num(l.ticket_fee) : 0;
       rows.push(`<tr class="sf-trip">${i === 0 ? '<td rowspan="4">\u5DEE<br>\u65C5<br>\u8D39</td>' : ""}
-      <td>${esc(date[1] || "")}</td><td>${esc(date[2] || "")}</td><td>${esc(l?.start_place || "")}</td>
-      <td>${esc(date[1] || "")}</td><td>${esc(date[2] || "")}</td><td>${esc(l?.end_place || "")}</td>
-      <td>${l ? "1" : ""}</td><td>${l ? esc(l.days) : ""}</td><td colspan="2">${amt(l?.meal_allowance)}</td>
-      <td class="sf-money">${amt(l?.transport_fee)}</td><td class="sf-money">${amt(l?.hotel_fee)}</td><td class="sf-money">${l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : ""}</td><td></td>${l ? digitCells(amount) : "<td></td>".repeat(9)}</tr>`);
+      <td>${v(esc(date[1] || ""))}</td><td>${v(esc(date[2] || ""))}</td><td>${v(esc(l?.start_place || ""))}</td>
+      <td>${v(esc(date[1] || ""))}</td><td>${v(esc(date[2] || ""))}</td><td>${v(esc(l?.end_place || ""))}</td>
+      <td>${v(l ? "1" : "")}</td><td>${v(l ? esc(l.days) : "")}</td><td colspan="2">${v(amt(l?.meal_allowance))}</td>
+      <td class="sf-money">${v(amt(l?.transport_fee))}</td><td class="sf-money">${v(amt(l?.hotel_fee))}</td><td class="sf-money">${v(l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : "")}</td><td></td>${l ? digitCells(amount) : "<td></td>".repeat(9)}</tr>`);
     }
     return `<section class="school-form"><h1>${title(app, settings, "\u62A5\u9500\u5355")}</h1>${metadata(app)}
     <table class="sf-sign"><tr><td>\u90E8\u95E8\u8D1F\u8D23\u4EBA</td><td></td><td>\u5206\u7BA1\u9886\u5BFC\u4EBA</td><td></td><td rowspan="2">\u6821\u957F<br>\u5BA1\u6279</td><td rowspan="2"></td></tr><tr><td>\u76F8\u5173\u90E8\u95E8\u8D1F\u8D23\u4EBA</td><td></td><td>\u8D22\u52A1\u8D1F\u8D23\u4EBA</td><td></td></tr></table>
     <table><colgroup>${[3, 2.5, 2.5, 7, 2.5, 2.5, 7, 3, 4, 4, 4, 7, 7, 7, 7].map((width) => `<col style="width:${width}%">`).join("")}${'<col style="width:3.333%">'.repeat(9)}</colgroup>
     <tr><td colspan="15">\u62A5\u3000\u9500\u3000\u4E8B\u3000\u7531\u3000\u6458\u3000\u8981</td><td colspan="9">\u91D1\u3000\u989D</td></tr>
-    <tr class="sf-reason"><td colspan="15" class="sf-left">${esc(app.applicant_name)}\uFF1A${esc(reason)}</td>${"<td></td>".repeat(9)}</tr>
-    <tr class="sf-reason"><td colspan="15" class="sf-left">${other ? `\u4EA4\u901A\u4FDD\u9669\u8D39 ${amt(sum(lines, "insurance_fee")) || "0.00"} \u5143\uFF1B\u8BA2\uFF08\u9000\uFF09\u7968\u8D39 ${amt(sum(lines, "ticket_fee")) || "0.00"} \u5143` : ""}</td>${other ? digitCells(other) : "<td></td>".repeat(9)}</tr>
+    <tr class="sf-reason"><td colspan="15" class="sf-left">${v(esc(app.applicant_name))}\uFF1A${v(esc(reason))}</td>${"<td></td>".repeat(9)}</tr>
+    <tr class="sf-reason"><td colspan="15" class="sf-left">${other ? `\u4EA4\u901A\u4FDD\u9669\u8D39 ${v(amt(sum(lines, "insurance_fee")) || "0.00")} \u5143\uFF1B\u8BA2\uFF08\u9000\uFF09\u7968\u8D39 ${v(amt(sum(lines, "ticket_fee")) || "0.00")} \u5143` : ""}</td>${other ? digitCells(other) : "<td></td>".repeat(9)}</tr>
     <tr><td rowspan="2"></td><td colspan="3">\u8D77\u70B9</td><td colspan="3">\u7EC8\u70B9</td><td rowspan="2">\u4EBA\u6570</td><td rowspan="2">\u51FA\u5DEE\u5929\u6570</td><td colspan="2">\u4F19\u98DF\u8865\u52A9\u8D39</td><td rowspan="2">\u8F66\u8239\u8D39</td><td rowspan="2">\u4F4F\u5BBF\u8D39</td><td rowspan="2">\u5E02\u5185\u4EA4\u901A\u8D39</td><td rowspan="2">\u4F1A\u52A1\u8D39</td>${"\u767E\u5341\u4E07\u5343\u767E\u5341\u5143\u89D2\u5206".split("").map((x) => `<td rowspan="2">${x}</td>`).join("")}</tr>
     <tr><td>\u6708</td><td>\u65E5</td><td>\u5730\u70B9</td><td>\u6708</td><td>\u65E5</td><td>\u5730\u70B9</td><td>\u9014\u4E2D</td><td>\u4F4F\u52E4</td></tr>${rows.join("")}
-    <tr class="sf-total"><td colspan="15" class="sf-left">\u5408\u8BA1\uFF08\u5927\u5199\uFF09\uFF1A${rmbUpper(total)}</td>${digitCells(total)}</tr></table>
+    <tr class="sf-total"><td colspan="15" class="sf-left">\u5408\u8BA1\uFF08\u5927\u5199\uFF09\uFF1A${v(rmbUpper(total))}</td>${digitCells(total)}</tr></table>
     <div class="sf-footer"><span>\u590D\u6838\uFF1A</span><span>\u51FA\u7EB3\uFF1A</span><span>\u5BA1\u6838\uFF1A</span><span>\u62A5\u9500\u4EBA\uFF1A</span><span>\u9644\u4EF6\u3000\u3000\u3000\u5F20</span></div>
     <div class="sf-note">${pages > 1 ? `\u7B2C ${page} / ${pages} \u5F20\uFF08\u672C\u9875\u91D1\u989D\uFF09\u3000` : ""}\u4F19\u98DF\u8865\u52A9\u672A\u533A\u5206\u9014\u4E2D\u3001\u4F4F\u52E4\uFF0C\u6309\u539F\u767B\u8BB0\u5408\u8BA1\u663E\u793A\uFF1B\u4F1A\u52A1\u8D39\u672A\u767B\u8BB0\u65F6\u7559\u7A7A\u3002</div></section>`;
   }
   function audit(app, settings) {
     const lines = app.lines || [];
     const purpose = [...new Set(lines.map((line) => line.purpose).filter(Boolean))].join("\uFF1B");
-    return `<section class="school-form"><h1>${title(app, settings, "\u8D22\u52A1\u652F\u51FA\u5BA1\u6838\u76D1\u7763\u8868")}</h1><div class="sf-meta" style="justify-content:flex-end">${esc(String(app.created_at || "").slice(0, 10))}</div>
-    <table class="sf-audit"><tr><td colspan="2">\u62A5\u9500\u5185\u5BB9\uFF08\u6309\u7167\u4F1A\u8BA1\u79D1\u76EE\u5206\u7C7B\uFF09\uFF1A${esc(settings.reimbursementSubject || "")}</td></tr>
-    <tr><td>\u62A5\u9500\u91D1\u989D\uFF1A\u5927\u5199\u3000${rmbUpper(num(app.total_amount))}</td><td>\u5C0F\u5199\u3000${num(app.total_amount).toFixed(2)}</td></tr>
+    return `<section class="school-form"><h1>${title(app, settings, "\u8D22\u52A1\u652F\u51FA\u5BA1\u6838\u76D1\u7763\u8868")}</h1><div class="sf-meta" style="justify-content:flex-end">${v(esc(String(app.created_at || "").slice(0, 10)))}</div>
+    <table class="sf-audit"><tr><td colspan="2">\u62A5\u9500\u5185\u5BB9\uFF08\u6309\u7167\u4F1A\u8BA1\u79D1\u76EE\u5206\u7C7B\uFF09\uFF1A${v(esc(settings.reimbursementSubject || ""))}</td></tr>
+    <tr><td>\u62A5\u9500\u91D1\u989D\uFF1A\u5927\u5199\u3000${v(rmbUpper(num(app.total_amount)))}</td><td>\u5C0F\u5199\u3000${v(num(app.total_amount).toFixed(2))}</td></tr>
     <tr><td>\u5355\u636E\u3000\u3000\u3000\u5F20</td><td>\u9644\u4EF6\u3000\u3000\u3000\u5F20</td></tr>
-    <tr class="sf-purpose"><td colspan="2">\u652F\u51FA\u7528\u9014\u8BF4\u660E\uFF1A${esc(app.applicant_name)}\u3000${esc(purpose)}<br><br><br>\u7ECF\u529E\u4EBA\uFF1A\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u590D\u6838\u4EBA\uFF1A</td></tr>
+    <tr class="sf-purpose"><td colspan="2">\u652F\u51FA\u7528\u9014\u8BF4\u660E\uFF1A${v(esc(app.applicant_name))}\u3000${v(esc(purpose))}<br><br><br>\u7ECF\u529E\u4EBA\uFF1A\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u590D\u6838\u4EBA\uFF1A</td></tr>
     <tr class="sf-review"><td colspan="2">\u5355\u4F4D\u6C11\u4E3B\u7406\u8D22\u5C0F\u7EC4\u5BA1\u6838\u5E76\u7B7E\u5B57\uFF1A</td></tr>
     <tr><td colspan="2">\u516C\u793A\u65F6\u95F4\u53CA\u60C5\u51B5\uFF1A</td></tr><tr><td colspan="2">\u90E8\u95E8\u6279\u51C6\u4EBA\uFF1A</td></tr></table>
     <div class="sf-note">\uFF08\u6CE8\uFF1A\u590D\u6838\u4EBA\u4E3A\u53D1\u751F\u652F\u51FA\u79D1\u5BA4\u4E3B\u8981\u8D1F\u8D23\u4EBA\uFF09</div></section>`;

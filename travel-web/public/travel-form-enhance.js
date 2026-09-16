@@ -86,46 +86,8 @@
     return changed
   }
 
-  function prefillHtml(result, sameDay) {
-    const hotelDaily = result.hotelDailyLimit == null ? '' : money(result.hotelDailyLimit)
-    const hotelLimit = sameDay ? '0.00' : (result.hotelLimit == null ? '' : money(result.hotelLimit))
-    return `
-      <div class="policy-prefill-title">系统预填标准</div>
-      <div class="policy-prefill-grid">
-        <label>伙食标准<div class="policy-prefill-value"><input readonly value="${money(result.mealDaily)}"><span>元/天</span></div></label>
-        <label>伙食补助<div class="policy-prefill-value"><input readonly value="${money(result.mealTotal)}"><span>元</span></div></label>
-        <label>市内交通标准<div class="policy-prefill-value"><input readonly value="${money(result.cityTransportDaily)}"><span>元/天</span></div></label>
-        <label>市内交通补助<div class="policy-prefill-value"><input readonly value="${money(result.cityTransportTotal)}"><span>元</span></div></label>
-        <label>住宿标准<div class="policy-prefill-value"><input readonly value="${esc(hotelDaily)}"><span>${hotelDaily ? '元/晚' : '待审核'}</span></div></label>
-        <label>住宿限额<div class="policy-prefill-value"><input readonly value="${esc(hotelLimit)}"><span>元</span></div></label>
-      </div>
-      ${sameDay ? '<div class="same-day-note">当天往返：住宿晚数固定为0，住宿费不允许填写。</div>' : ''}
-    `
-  }
-
-  function ensurePrefill(row) {
-    if (!isTravelRow(row)) return
-    const start = read(row, 'start_date') || read(row, 'travel_date')
-    const end = read(row, 'end_date') || start
-    const result = resultFor(row)
-    const host = row.matches('.public-line')
-      ? row.querySelector('.travel-rule-summary')
-      : row.querySelector('.auto-rule-cell')
-    if (!host || !result) return
-
-    let panel = host.querySelector('.policy-prefill')
-    if (!panel) {
-      panel = document.createElement('div')
-      panel.className = 'policy-prefill'
-      host.appendChild(panel)
-    }
-    const html = prefillHtml(result, Boolean(start && end && start === end))
-    if (panel.dataset.prefillHtml !== html) {
-      panel.dataset.prefillHtml = html
-      panel.innerHTML = html
-    }
-  }
-
+  // 原来这里会在每行下面画一块「系统预填标准」。按业务要求，页面上不再展示系统判断，
+  // 只由各自页面在超标时点名提示，所以这块整个去掉；enforceSameDay 之类的行为保持不变。
   function attachLocationInputs(row) {
     if (!locations) return
     row.querySelectorAll('input[name="start_place"], input[name="end_place"]').forEach((input) => {
@@ -137,7 +99,6 @@
     if (!isTravelRow(row)) return
     attachLocationInputs(row)
     const changed = enforceSameDay(row)
-    ensurePrefill(row)
     if (changed && dispatchIfChanged) {
       const trigger = row.querySelector('[name="start_date"]') || row.querySelector('[name="travel_date"]')
       queueMicrotask(() => trigger?.dispatchEvent(new Event('input', { bubbles: true })))
@@ -150,20 +111,16 @@
 
   document.addEventListener('input', (event) => {
     const row = event.target.closest?.('.public-line, #lineRows tr')
-    if (!row) return
-    enforceSameDay(row)
-    queueMicrotask(() => ensurePrefill(row))
+    if (row) enforceSameDay(row)
   }, true)
 
   document.addEventListener('change', (event) => {
     const row = event.target.closest?.('.public-line, #lineRows tr')
-    if (!row) return
-    enforceSameDay(row)
-    queueMicrotask(() => ensurePrefill(row))
+    if (row) enforceSameDay(row)
   }, true)
 
   // 只处理新插入的差旅行。旧实现对任意 DOM 变化都全页 enhanceAll，
-  // 而 ensurePrefill 自己又会改 innerHTML，导致 MutationObserver 自触发循环，
+  // 而当时的预填面板自己又会改 innerHTML，导致 MutationObserver 自触发循环，
   // 扫码页和新增登记弹窗会持续占用 CPU、表现为页面打开/输入明显卡顿。
   const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
@@ -183,16 +140,8 @@
     .location-suggest-menu[hidden]{display:none!important}
     .location-suggest-item{display:block;width:100%;border:0;background:transparent;text-align:left;padding:9px 10px;border-radius:7px;cursor:pointer;font-size:13px;color:#1f2937}
     .location-suggest-item:hover{background:#f1f5f9}
-    .policy-prefill{margin-top:10px;padding-top:10px;border-top:1px dashed #cbd5e1}
-    .policy-prefill-title{font-size:12px;font-weight:700;margin-bottom:7px;color:#475569}
-    .policy-prefill-grid{display:grid;grid-template-columns:repeat(3,minmax(145px,1fr));gap:8px}
-    .policy-prefill-grid label{font-size:11px;color:#64748b;display:block}
-    .policy-prefill-value{display:flex;align-items:center;gap:5px;margin-top:3px}
-    .policy-prefill-value input{width:78px!important;min-width:0!important;padding:5px 6px!important;background:#f8fafc!important;border:1px solid #d8e0ea!important;border-radius:6px!important;color:#0f172a!important;font-weight:600}
-    .policy-prefill-value span{white-space:nowrap;font-size:11px;color:#64748b}
-    .same-day-note{margin-top:8px;padding:7px 9px;border-radius:7px;background:#fff7ed;color:#9a3412;font-size:12px;font-weight:600}
     input[name="hotel_fee"]:disabled,input[name="hotel_nights"]:disabled{background:#f1f5f9!important;color:#94a3b8!important;cursor:not-allowed}
-    @media(max-width:720px){.policy-prefill-grid{grid-template-columns:repeat(2,minmax(120px,1fr))}.location-suggest-menu{max-width:calc(100vw - 24px)}}
+    @media(max-width:720px){.location-suggest-menu{max-width:calc(100vw - 24px)}}
   `
   document.head.appendChild(style)
 })()

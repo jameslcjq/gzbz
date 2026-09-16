@@ -11,6 +11,8 @@ const readableKeys = new Set([
   'reimbursement.print.reportScale',
   'reimbursement.print.reportSideMargin',
   'reimbursement.print.showA4Frame',
+  // 差旅四种单据的套打版面（纸张尺寸 + 偏移），一条 JSON
+  'reimbursement.print.travel.layout',
 ])
 
 export function assertRendererSettingKey(key: unknown): asserts key is string {

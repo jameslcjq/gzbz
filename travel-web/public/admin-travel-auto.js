@@ -61,6 +61,12 @@
     })
   }
 
+  // 伙食补助、市内交通补助默认按标准自动填。培训文件写明包食宿一类情况要能直接改成 0，
+  // 所以改过之后就认手填、不再自动覆盖；要回到标准值用这一行的「重填」。
+  function isManual(row, name) {
+    return row.querySelector(`[name="${name}"]`)?.dataset.touched === '1'
+  }
+
   function syncLegacyFields(row, result) {
     const set = (name, value) => {
       const input = row.querySelector(`[name="${name}"]`)
@@ -69,31 +75,32 @@
     set('travel_date', read(row, 'start_date'))
     set('days', result.days)
     set('allowance_standard', 0)
-    set('meal_allowance', result.mealTotal)
-    set('city_transport_fee', result.cityTransportTotal)
+    if (!isManual(row, 'meal_allowance')) set('meal_allowance', money(result.mealTotal))
+    if (!isManual(row, 'city_transport_fee')) set('city_transport_fee', money(result.cityTransportTotal))
   }
 
-  function ruleText(result) {
-    let hotel = '住宿限额：未匹配，请人工审核'
-    let cls = ''
-    if (result.hotelDailyLimit !== null) {
-      hotel = `住宿 ${money(result.hotelDailyLimit)}元/晚 × ${result.hotelNights}晚 = 限额${money(result.hotelLimit)}元`
-      if (result.hotelPeak) hotel += '（旺季）'
-      if (result.hotelActual > 0) {
-        if (result.hotelOverLimit) {
-          hotel += `；实际${money(result.hotelActual)}元，超标${money(result.hotelExcess)}元`
-          cls = 'auto-rule-warn'
-        } else {
-          hotel += `；实际${money(result.hotelActual)}元，未超标`
-          cls = 'auto-rule-ok'
-        }
+  // 平时不显示任何系统判断，只有某一笔超过标准时才点名提示是哪一笔、超了多少。
+  function ruleText(row, result) {
+    const messages = []
+    if (result.hotelOverLimit) {
+      messages.push(`住宿费超标 ${money(result.hotelExcess)} 元（限额 ${money(result.hotelLimit)} 元）`)
+    } else if (result.hotelDailyLimit === null && result.hotelActual > 0) {
+      messages.push('住宿费未匹配到标准，请人工审核')
+    }
+    for (const [name, standard, label] of [
+      ['meal_allowance', result.mealTotal, '伙食补助'],
+      ['city_transport_fee', result.cityTransportTotal, '市内交通费']
+    ]) {
+      if (!isManual(row, name)) continue
+      const filled = num(row, name)
+      if (filled > standard + 0.005) {
+        messages.push(`${label}超标 ${money(filled - standard)} 元（标准 ${money(standard)} 元）`)
       }
     }
+    if (!messages.length) return { cls: '', html: '' }
     return {
-      cls,
-      html: `<div class="auto-rule ${cls}"><strong>${esc(result.scope.label)}</strong><br>` +
-        `出差${result.days}天；伙食${money(result.mealDaily)}元/天，共${money(result.mealTotal)}元；` +
-        `市内交通${money(result.cityTransportDaily)}元/天，共${money(result.cityTransportTotal)}元<br>${esc(hotel)}</div>`
+      cls: 'auto-rule-warn',
+      html: `<div class="auto-rule auto-rule-warn">${messages.map((text) => esc(text)).join('<br>')}</div>`
     }
   }
 
@@ -102,7 +109,7 @@
     const result = rowResult(row, refreshHotelNights)
     syncLegacyFields(row, result)
     const box = row.querySelector('.auto-rule-cell')
-    if (box) box.innerHTML = ruleText(result).html
+    if (box) box.innerHTML = ruleText(row, result).html
     return result
   }
 
@@ -134,8 +141,9 @@
       unitVehicleProvided: false,
       officialReception: false
     })
-    const inferReception = basic.mealTotal > 0 && savedMeal === 0
-    const inferVehicle = basic.cityTransportTotal > 0 && savedCity === 0
+    // 已保存金额与标准对不上，说明当初是手填的（包食宿、单位派车等），原样保留不重算。
+    const mealManual = Math.abs(savedMeal - basic.mealTotal) > 0.005
+    const cityManual = Math.abs(savedCity - basic.cityTransportTotal) > 0.005
 
     row.dataset.autoPolicyRow = '1'
     row.innerHTML = `
@@ -144,8 +152,6 @@
         ${hidden('travel_date', travelDate)}
         ${hidden('days', legacyDays)}
         ${hidden('allowance_standard', 0)}
-        ${hidden('meal_allowance', savedMeal)}
-        ${hidden('city_transport_fee', savedCity)}
       </td>
       <td><input name="end_date" type="date" value="${esc(endDate)}" ${disabled}></td>
       <td><input name="start_place" value="${esc(startPlace)}" placeholder="如：沭阳县桑墟镇" required ${disabled}></td>
@@ -154,12 +160,14 @@
       <td><input name="hotel_nights" type="number" min="0" step="1" value="${Math.max(0, legacyDays - 1)}" ${disabled}></td>
       <td><input name="transport_fee" type="number" min="0" step="0.01" value="${esc(transportFee || '')}" ${disabled}></td>
       <td><input name="hotel_fee" type="number" min="0" step="0.01" value="${esc(hotelFee || '')}" ${disabled}></td>
+      <td><input name="meal_allowance" type="number" min="0" step="0.01" value="${esc(money(savedMeal))}" data-touched="${mealManual ? '1' : '0'}" ${disabled}></td>
+      <td><input name="city_transport_fee" type="number" min="0" step="0.01" value="${esc(money(savedCity))}" data-touched="${cityManual ? '1' : '0'}" ${disabled}></td>
       <td><input name="insurance_fee" type="number" min="0" step="0.01" value="${esc(insuranceFee || '')}" ${disabled}></td>
       <td><input name="ticket_fee" type="number" min="0" step="0.01" value="${esc(ticketFee || '')}" ${disabled}></td>
-      <td class="auto-check"><label><input name="unit_vehicle_provided" type="checkbox" ${inferVehicle ? 'checked' : ''} ${disabled}>单位派车</label></td>
-      <td class="auto-check"><label><input name="official_reception" type="checkbox" ${inferReception ? 'checked' : ''} ${disabled}>公务接待</label></td>
+      <td class="auto-check"><label><input name="unit_vehicle_provided" type="checkbox" ${disabled}>单位派车</label></td>
+      <td class="auto-check"><label><input name="official_reception" type="checkbox" ${disabled}>公务接待</label></td>
       <td class="auto-rule-cell"></td>
-      <td>${readOnly ? '' : '<button type="button" class="danger" data-remove-line>删除</button>'}</td>
+      <td>${readOnly ? '' : '<button type="button" data-auto-line title="按标准重新计算伙食补助、市内交通补助和住宿晚数">重填</button> <button type="button" class="danger" data-remove-line>删除</button>'}</td>
     `
 
     const nights = row.querySelector('[name="hotel_nights"]')
@@ -199,8 +207,8 @@
     const head = table.querySelector('thead tr')
     if (head) head.innerHTML = `
       <th>起始日期</th><th>结束日期</th><th>起点</th><th>讫点</th><th>事由</th>
-      <th>住宿晚数</th><th>城市间交通</th><th>住宿</th><th>保险</th><th>订退票</th>
-      <th>派车</th><th>接待</th><th>系统自动判断</th><th>操作</th>
+      <th>住宿晚数</th><th>城市间交通</th><th>住宿</th><th>伙食补助</th><th>市内交通</th><th>保险</th><th>订退票</th>
+      <th>派车</th><th>接待</th><th>超标提示</th><th>操作</th>
     `
 
     tbody.querySelectorAll('tr').forEach((row) => upgradeRow(row, readOnly))
@@ -214,6 +222,9 @@
     table.addEventListener('input', (event) => {
       const row = event.target.closest('tr')
       if (!row?.dataset.autoPolicyRow) return
+      if (event.target.name === 'meal_allowance' || event.target.name === 'city_transport_fee') {
+        event.target.dataset.touched = '1'
+      }
       const refreshNights = event.target.name === 'start_date' || event.target.name === 'end_date'
       if (refreshNights) {
         const nights = row.querySelector('[name="hotel_nights"]')
@@ -229,6 +240,17 @@
       updateSummary(modal)
     })
     table.addEventListener('click', (event) => {
+      const autoButton = event.target.closest('[data-auto-line]')
+      if (autoButton) {
+        event.preventDefault()
+        event.stopPropagation()
+        const row = autoButton.closest('tr')
+        row?.querySelectorAll('[name="hotel_nights"], [name="meal_allowance"], [name="city_transport_fee"]')
+          .forEach((input) => { input.dataset.touched = '0' })
+        if (row) recalcRow(row, true)
+        updateSummary(modal)
+        return
+      }
       const button = event.target.closest('[data-remove-line]')
       if (!button) return
       event.preventDefault()
@@ -242,10 +264,6 @@
       updateSummary(modal)
     }, true)
 
-    const note = document.createElement('div')
-    note.className = 'muted auto-policy-note'
-    note.textContent = '伙食补助、市内交通补助和住宿限额由系统根据起止日期、起止地点自动判断；住宿费和城市间交通费按实际填写。'
-    table.parentElement?.insertAdjacentElement('afterend', note)
     updateSummary(modal)
   }
 
@@ -253,7 +271,7 @@
   style.textContent = `
     .lines-table .auto-check { min-width: 78px; white-space: nowrap; }
     .lines-table .auto-check label { display:flex; gap:4px; align-items:center; }
-    .lines-table .auto-rule-cell { min-width: 260px; white-space: normal; line-height:1.55; }
+    .lines-table .auto-rule-cell { min-width: 150px; white-space: normal; line-height:1.55; }
     .auto-rule { font-size:12px; color:var(--muted, #64748b); }
     .auto-rule strong { color:inherit; }
     .auto-rule-ok { color:#16794b; }
