@@ -8,7 +8,19 @@ const state = vi.hoisted(() => ({ db: null as any, handlers: new Map<string, (..
 vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: any) => state.handlers.set(name, fn) }, shell: {} }))
 vi.mock('../../src/main/reimbursement/db/client', () => ({ getDb: () => state.db }))
 vi.mock('../../src/main/reimbursement/paths', () => ({ getReimbursementExportDir: () => '' }))
-vi.mock('../../src/main/reimbursement/services/settingsService', () => ({ getSetting: () => '' }))
+// 真实实现从 app_settings 的 unit 这个 JSON 里取单位信息，测试里照做，
+// 这样「有没有设置单位代码」能在用例里控制（原来固定返回空串，等于永远走不到真实取值）。
+vi.mock('../../src/main/reimbursement/services/settingsService', () => ({
+  getSetting: (key: string) => {
+    const row = state.db?.prepare("SELECT value FROM app_settings WHERE key = 'unit'").get() as any
+    if (!row?.value) return ''
+    const unit = JSON.parse(row.value)
+    if (key === 'unit_code') return String(unit.unitImportCode || '')
+    if (key === 'unit_name') return String(unit.unitFullName || '')
+    if (key === 'unit_short') return String(unit.unitShort || unit.unitFullName || '')
+    return ''
+  }
+}))
 import { setupReimbursementIpc } from '../../src/main/reimbursement/ipc/reimbursement'
 import { repos } from '../../src/main/reimbursement/repositories'
 
@@ -35,10 +47,29 @@ beforeEach(() => {
   state.db = makeDb()
   state.db.exec(`INSERT INTO invoice (id,invoice_no,total_amount,pay_amount,payee_name,payee_bank,payee_account,reimbursement_subject,summary,dept_eco_class)
     VALUES(1,'test-001',150000,150000,'单位','银行','123','办公费','支付办公费','30201');`)
+  state.db.exec(`INSERT INTO app_settings (key, value) VALUES ('unit', '{"unitFullName":"沭阳塘沟高级中学","unitImportCode":"019124","unitShort":"塘沟高中"}')`)
   state.db.exec(readFileSync('src/main/reimbursement/db/migrations/032_invoice_installments.sql', 'utf8'))
   setupReimbursementIpc()
 })
 afterEach(() => state.db.close())
+
+describe('报账导入表的单位代码', () => {
+  // 单位设置写在 app_settings 的 unit 这个 JSON 里；这里原先直接读扁平的 unit_code 行，
+  // 取不到就退回写死的 019052（另一所学校），款项会报到别人单位名下。
+  it('取「单位设置」里的单位代码，不退回写死的默认值', async () => {
+    const res = await call('prepareBatchPackage', [1], '2026-09-15')
+    expect(res.success).toBe(true)
+    expect(res.data.unitCode).toBe('019124')
+    expect(res.data.importRows[0]['*单位代码']).toBe('019124')
+  })
+
+  it('没设置单位代码时明确报错，不拿别人的代码顶上', async () => {
+    state.db.exec(`DELETE FROM app_settings WHERE key = 'unit'`)
+    const res = await call('prepareBatchPackage', [1], '2026-09-15')
+    expect(res.success).toBe(false)
+    expect(String(res.error)).toContain('未设置单位代码')
+  })
+})
 
 describe('分批报账完整流程', () => {
   it('覆盖导入保护所有匹配的已报发票，未报发票不受影响', () => {

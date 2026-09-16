@@ -163,9 +163,14 @@ function getOverride(overrides: ReimbursementOverrides | undefined, id: any): Re
 function buildPackageData(invoiceRows: any[], dateStr: string, batchNo: string, overrides?: ReimbursementOverrides) {
   const db = getDb()
   const subjectMap = getSubjectMap(db)
-  const unitCode = getSetting(db, 'unit_code', '019052')
-  const unitName = getSetting(db, 'unit_name', '沭阳县扎下中心小学')
-  const unitShort = getSetting(db, 'unit_short', '扎下小学')
+  // 单位信息以「单位设置」里的统一 unit 配置为准（app_settings 的 unit 这个 JSON）。
+  // 这里原先直接读扁平的 unit_code 行，而单位设置根本不写那一行，于是每次都退回
+  // 写死的默认值 —— 那是另一所学校的代码，会把本单位的款项报到别人单位名下。
+  // 取不到就明确报错，不允许拿别人的单位代码顶上。
+  const unitCode = getAppSetting('unit_code').trim()
+  if (!unitCode) throw new Error('未设置单位代码，请先在「单位设置」里填写单位代码，再生成报账表')
+  const unitName = getAppSetting('unit_name').trim()
+  const unitShort = getAppSetting('unit_short').trim() || unitName
   const errors: string[] = []
 
   const detailRows = invoiceRows.map((row, index) => {
