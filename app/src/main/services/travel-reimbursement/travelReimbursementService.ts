@@ -67,9 +67,9 @@ export async function listTravelApplications(query: TravelListQuery = {}): Promi
 
 export async function markTravelReimbursed(id: number, batchNo?: string): Promise<TravelApplication> {
   if (!Number.isFinite(Number(id))) throw new Error('差旅登记编号无效')
-  const licenseKey = requireLicenseKey()
+  requireLicenseKey()
   return callCenter<TravelApplication>(`/travel/applications/${Number(id)}/reimbursed`, {
     method: 'POST',
-    body: { license_key: licenseKey, batch_no: batchNo || '' }
+    body: { batch_no: batchNo || '' }
   })
 }
