@@ -120,16 +120,23 @@
       menu.style.width = `${Math.max(rect.width, 260)}px`
     }
 
+    // 选中候选后要回填输入框并派发 input 事件通知表单重算，而 input 又正是弹菜单的触发器。
+    // 不挡一下的话 close() 刚关上就被自己派发的事件重新打开，表现为选完地点菜单赖着不走。
+    let suppressRender = false
+
     function close() {
       menu.hidden = true
       menu.innerHTML = ''
     }
 
     function render() {
+      if (suppressRender) return
       const value = input.value.trim()
       if (!value) { close(); return }
       const matches = search(value)
       if (!matches.length) { close(); return }
+      // 值已经是某个候选的全称，说明已经选过了，再弹出来只会挡住下面的输入框。
+      if (matches[0].label === value) { close(); return }
       menu.innerHTML = matches.map((item) => `<button type="button" class="location-suggest-item" data-value="${escapeHtml(item.label)}">${escapeHtml(item.label)}</button>`).join('')
       menu.hidden = false
       position()
@@ -147,8 +154,13 @@
       if (!button) return
       input.value = button.dataset.value || ''
       close()
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-      input.dispatchEvent(new Event('change', { bubbles: true }))
+      suppressRender = true
+      try {
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      } finally {
+        suppressRender = false
+      }
       options.onSelect?.(input.value)
     })
   }

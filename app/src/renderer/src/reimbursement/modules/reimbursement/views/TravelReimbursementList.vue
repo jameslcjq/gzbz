@@ -26,14 +26,42 @@ const FORM_LABELS: Record<SingleFormType, string> = {
 
 // 套打版面参数：每种单据一组。单据是印刷好的，纸张尺寸各不相同，
 // 所以纸宽纸高和两个方向的偏移都要能分开调；调好一次存起来，与报销凭证那套同一个思路。
-type FormLayout = { overprint: boolean; width: number; height: number; offsetX: number; offsetY: number }
+type FormLayout = { overprint: boolean; width: number; height: number; offsetX: number; offsetY: number; scale: number }
 
 const TRAVEL_PRINT_LAYOUT_KEY = 'reimbursement.print.travel.layout'
 
+// 版面本身是按 A4 排的自然尺寸（mm），实际单据是凭证大小，打印时按两者的比例整体缩过去。
+// 数值取自下面打印样式里的固定尺寸：登记单一联 .sp-half 高 148mm；报销单表高约 152mm、
+// 页宽沿用 210mm（表格列宽是写死的 mm，改页宽会挤掉「说明」那一列）；两张学校表宽 267mm。
+// 报销单高度是按样式里的固定值加出来的：13(上边距)+8.89(标题 24pt×1.05)
+// +10.96(信息行 4.5+4.66+1.8)+119.2(表格 7.4+10.6+7.4+10×7.4+7.4+12.4)+6.66(页脚)=158.7mm。
+// 两张学校表是在浏览器里实测的 267×161.9 / 267×161.1。都往上取整留一点余量。
+const FORM_DESIGN_SIZE: Record<SingleFormType, { width: number; height: number }> = {
+  approval: { width: 210, height: 148 },
+  reimbursement: { width: 210, height: 160 },
+  'school-expense': { width: 267, height: 163 },
+  'school-audit': { width: 267, height: 163 }
+}
+
+// 实际单据尺寸（用户量的）：出差登记单、差旅费报销单 230×140；学校报销单、财务支出审核监督表 225×135。
 function defaultLayout(type: SingleFormType): FormLayout {
-  // 默认值照搬现有版面：登记单/报销单是 A4 竖版，两张学校表是 A4 横版。
-  const landscape = type === 'school-expense' || type === 'school-audit'
-  return { overprint: false, width: landscape ? 297 : 210, height: landscape ? 210 : 296, offsetX: 0, offsetY: 0 }
+  const small = type === 'school-expense' || type === 'school-audit'
+  return {
+    overprint: false,
+    width: small ? 225 : 230,
+    height: small ? 135 : 140,
+    offsetX: 0,
+    offsetY: 0,
+    scale: 100
+  }
+}
+
+// 先按纸张算一个刚好放得下的比例，再乘上「打印设置」里的微调百分比。
+// 默认 100 就是自动适配的结果，对不准时在这个基础上加减。
+function effectiveScale(type: SingleFormType, layout: FormLayout): number {
+  const design = FORM_DESIGN_SIZE[type]
+  const fit = Math.min(layout.width / design.width, layout.height / design.height)
+  return fit * (layout.scale || 100) / 100
 }
 
 const printLayouts = reactive<Record<SingleFormType, FormLayout>>({
@@ -71,7 +99,8 @@ async function loadPrintLayouts(force = false): Promise<void> {
       width: clampNumber(one.width, base.width, 50, 420),
       height: clampNumber(one.height, base.height, 50, 420),
       offsetX: clampNumber(one.offsetX, 0, -50, 50),
-      offsetY: clampNumber(one.offsetY, 0, -50, 50)
+      offsetY: clampNumber(one.offsetY, 0, -50, 50),
+      scale: clampNumber(one.scale, 100, 30, 200)
     }
   }
 }
@@ -82,12 +111,19 @@ async function savePrintLayouts(): Promise<void> {
 }
 
 // 屏幕上用不上，但打印时要把纸张尺寸和偏移送给 CSS。
-const printRootStyle = computed(() => ({
-  '--tv-page-w': `${activeLayout.value.width}mm`,
-  '--tv-page-h': `${activeLayout.value.height}mm`,
-  '--tv-offset-x': `${activeLayout.value.offsetX}mm`,
-  '--tv-offset-y': `${activeLayout.value.offsetY}mm`
-}))
+const activeType = ref<SingleFormType>('approval')
+
+const printRootStyle = computed(() => {
+  const design = FORM_DESIGN_SIZE[activeType.value]
+  return {
+    // 版面盒子仍按自然尺寸排，再整体缩到实际单据上，这样列宽、字号的比例不变形。
+    '--tv-page-w': `${design.width}mm`,
+    '--tv-page-h': `${design.height}mm`,
+    '--tv-offset-x': `${activeLayout.value.offsetX}mm`,
+    '--tv-offset-y': `${activeLayout.value.offsetY}mm`,
+    '--tv-scale': String(effectiveScale(activeType.value, activeLayout.value))
+  }
+})
 
 const status = reactive<TravelIntegrationStatus>({ centerUrl: '', licensed: false })
 const loading = ref(false)
@@ -354,9 +390,11 @@ function approvalHalfHtml(app: TravelApplication): string {
 
 function approvalPagesHtml(list: TravelApplication[]): string[] {
   const halves = list.map((app) => approvalHalfHtml(app))
+  // 一联 148mm。A4 一页装两联；凭证纸（140mm 高）只装得下一联，一页一张。
+  const perPage = printLayouts.approval.height >= 2 * FORM_DESIGN_SIZE.approval.height ? 2 : 1
   const pages: string[] = []
-  for (let i = 0; i < halves.length; i += 2) {
-    pages.push(`<section class="print-page pg-a4">${halves[i]}${halves[i + 1] || ''}</section>`)
+  for (let i = 0; i < halves.length; i += perPage) {
+    pages.push(`<section class="print-page pg-a4">${halves.slice(i, i + perPage).join('')}</section>`)
   }
   return pages
 }
@@ -532,6 +570,7 @@ function installTravelPrintPageStyle(layout: FormLayout): () => void {
 
 async function printOneForm(type: SingleFormType, list: TravelApplication[]): Promise<boolean> {
   const layout = printLayouts[type]
+  activeType.value = type
   activeLayout.value = layout
   printHtml.value = buildPages(type, list)
   const removeStyle = installTravelPrintPageStyle(layout)
@@ -609,19 +648,19 @@ onMounted(async () => {
           <el-button size="small" @click="doPrint('school-expense')">学校报销单</el-button>
           <el-button size="small" @click="doPrint('school-audit')">财务支出审核监督表</el-button>
           <el-button size="small" type="primary" plain @click="doPrint('all')">全部打印</el-button>
-          <el-popover :width="520" trigger="click" placement="bottom-end" @show="loadPrintLayouts()">
+          <el-popover :width="600" trigger="click" placement="bottom-end" @show="loadPrintLayouts()">
             <template #reference>
               <el-button size="small" text>打印设置</el-button>
             </template>
             <div class="travel-print-setting">
               <div class="travel-config-tip">
                 套打用于印刷好的单据：只打填写的内容，表格线、标题和固定文字不打。
-                先按实际单据填纸张尺寸，再试打一张、用偏移微调对准。
+                版面会自动缩到填的纸张尺寸上，缩放填 100 就是自动结果，对不准时在这个基础上加减；位置用偏移调。
                 打印机跟随报销凭证那台票据打印机：{{ reimbursementPrintSettings.voucherPrinterName || '尚未读取' }}。要换打印机到报销凭证的打印弹窗里改。
               </div>
               <table class="travel-print-grid">
                 <thead>
-                  <tr><th>单据</th><th>套打</th><th>纸宽 mm</th><th>纸高 mm</th><th>左右 mm</th><th>上下 mm</th></tr>
+                  <tr><th>单据</th><th>套打</th><th>纸宽 mm</th><th>纸高 mm</th><th>左右 mm</th><th>上下 mm</th><th>缩放 %</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="type in ALL_PRINT_ORDER" :key="type">
@@ -631,6 +670,7 @@ onMounted(async () => {
                     <td><el-input-number v-model="printLayouts[type].height" size="small" :min="50" :max="420" :step="1" controls-position="right" @change="savePrintLayouts" /></td>
                     <td><el-input-number v-model="printLayouts[type].offsetX" size="small" :min="-50" :max="50" :step="0.5" controls-position="right" @change="savePrintLayouts" /></td>
                     <td><el-input-number v-model="printLayouts[type].offsetY" size="small" :min="-50" :max="50" :step="0.5" controls-position="right" @change="savePrintLayouts" /></td>
+                    <td><el-input-number v-model="printLayouts[type].scale" size="small" :min="30" :max="200" :step="1" controls-position="right" @change="savePrintLayouts" /></td>
                   </tr>
                 </tbody>
               </table>
@@ -783,9 +823,11 @@ onMounted(async () => {
     width: var(--tv-page-w, 210mm);
     height: var(--tv-page-h, 296mm);
   }
+  /* 先按纸面毫米平移，再整体缩到单据大小；transform-origin 固定左上，
+     这样偏移量始终是纸面上的毫米数，不会被缩放放大。 */
   .travel-print-root :deep(.print-page),
   .travel-print-root :deep(.school-form) {
-    transform: translate(var(--tv-offset-x, 0mm), var(--tv-offset-y, 0mm));
+    transform: translate(var(--tv-offset-x, 0mm), var(--tv-offset-y, 0mm)) scale(var(--tv-scale, 1));
     transform-origin: top left;
   }
 
