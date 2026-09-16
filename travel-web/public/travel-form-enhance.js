@@ -119,7 +119,11 @@
       panel.className = 'policy-prefill'
       host.appendChild(panel)
     }
-    panel.innerHTML = prefillHtml(result, Boolean(start && end && start === end))
+    const html = prefillHtml(result, Boolean(start && end && start === end))
+    if (panel.dataset.prefillHtml !== html) {
+      panel.dataset.prefillHtml = html
+      panel.innerHTML = html
+    }
   }
 
   function attachLocationInputs(row) {
@@ -158,7 +162,18 @@
     queueMicrotask(() => ensurePrefill(row))
   }, true)
 
-  const observer = new MutationObserver(() => enhanceAll(true))
+  // 只处理新插入的差旅行。旧实现对任意 DOM 变化都全页 enhanceAll，
+  // 而 ensurePrefill 自己又会改 innerHTML，导致 MutationObserver 自触发循环，
+  // 扫码页和新增登记弹窗会持续占用 CPU、表现为页面打开/输入明显卡顿。
+  const observer = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (!(node instanceof Element)) continue
+        if (isTravelRow(node)) enhanceRow(node, true)
+        node.querySelectorAll?.('.public-line, #lineRows tr').forEach((row) => enhanceRow(row, true))
+      }
+    }
+  })
   observer.observe(document.body, { childList: true, subtree: true })
   enhanceAll(true)
 
