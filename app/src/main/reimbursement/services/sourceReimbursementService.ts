@@ -14,7 +14,12 @@ export type SourceReimbursementItem = {
   remark?: string
 }
 
+const TRAVEL_REIMBURSEMENT_SUBJECTS = new Set(['差旅费', '培训费'])
+
 export function saveSourceReimbursementItem(db: any, item: SourceReimbursementItem): void {
+  if (item.sourceType === 'travel' && !TRAVEL_REIMBURSEMENT_SUBJECTS.has(String(item.reimbursementSubject || '').trim())) {
+    throw new Error('差旅报账记账科目只能选择“差旅费”或“培训费”')
+  }
   const existing = db.prepare(`
     SELECT id, batch_no FROM reimbursement_source_item
     WHERE source_type = ? AND source_id = ? AND cancelled = 0
