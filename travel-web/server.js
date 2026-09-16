@@ -633,12 +633,12 @@ function assertApplicationAccess(application, user) {
 
 function assertCanEditApplication(application, user) {
   assertApplicationAccess(application, user)
-  if (!canEditSchoolApplications(user, application.school_id)) throw new Error('当前账号只能审批，不能修改差旅申请')
+  if (!canEditSchoolApplications(user, application.school_id)) throw new Error('当前账号无权修改本校差旅登记')
 }
 
 function assertCanCreateApplication(user, schoolId) {
   assertSchoolAccess(user, schoolId)
-  if (!canEditSchoolApplications(user, schoolId)) throw new Error('当前账号只能审批，不能新增差旅申请')
+  if (!canEditSchoolApplications(user, schoolId)) throw new Error('当前账号无权新增本校差旅登记')
 }
 
 function isAuthCenterConfigured() {
@@ -1112,7 +1112,7 @@ function createApplication(payload, user, options = {}) {
   assertSchoolEligibleById(schoolId)
   const { app, lines } = validateApplicationPayload(payload, schoolId)
   const now = nowText()
-  const status = options.status || 'draft'
+  const status = 'registered'
   const sourceChannel = options.sourceChannel || 'web'
   const submittedAt = status === 'submitted' ? now : null
   const insertApp = db.prepare(`
@@ -1147,7 +1147,7 @@ function createApplication(payload, user, options = {}) {
       )
       id = Number(result.lastInsertRowid)
       insertLines(id, lines)
-      if (status === 'submitted') addApprovalLog(id, '扫码提交', app.applicant_name, 'submit', '扫码填报提交')
+      addApprovalLog(id, '登记', app.applicant_name, 'register', '差旅登记')
       db.exec('COMMIT')
       lastError = null
       break
@@ -1202,84 +1202,10 @@ function addApprovalLog(id, stepName, approverName, decision, comment) {
   `).run(id, stepName, approverName, decision, comment || '', nowText())
 }
 
-// 允许的状态流转：动作 -> 可作为前置的状态集合。
-const STATUS_TRANSITIONS = {
-  submit: ['draft', 'returned'],
-  approve: ['submitted'],
-  reject: ['submitted'],
-  reimbursed: ['approved'],
-  archive: ['reimbursed', 'approved']
-}
+const STATUS_LABELS = { registered: '已登记', draft: '历史登记', submitted: '历史登记', approved: '历史登记', returned: '历史登记', reimbursed: '历史已报销', archived: '历史已归档' }
 
-const STATUS_LABELS = {
-  draft: '草稿',
-  submitted: '已提交',
-  approved: '已审批',
-  returned: '已退回',
-  reimbursed: '已报销',
-  archived: '已归档'
-}
-
-function setStatus(id, action, payload, user) {
-  const current = db.prepare('SELECT * FROM travel_applications WHERE id = ?').get(id)
-  assertApplicationAccess(current, user)
-  if ((action === 'submit' || action === 'archive') && !canEditSchoolApplications(user, current.school_id)) {
-    throw new Error('当前账号无权执行该操作')
-  }
-  if ((action === 'approve' || action === 'reject') && !canApproveSchoolApplications(user, current.school_id)) {
-    throw new Error('当前账号无权审批该学校差旅申请')
-  }
-  if (action === 'reimbursed' && !canReimburseSchoolApplications(user, current.school_id)) {
-    throw new Error('当前账号无权标记报销')
-  }
-  const allowed = STATUS_TRANSITIONS[action]
-  if (!allowed) throw new Error('不支持的状态操作')
-  if (!allowed.includes(current.status)) {
-    throw new Error(`当前状态为「${STATUS_LABELS[current.status] || current.status}」，不能执行该操作`)
-  }
-  const settings = getSettings(current.school_id)
-  const approver = text(payload.approver_name) || settings.approverName || user.display_name
-  const comment = text(payload.comment)
-  const now = nowText()
-  if (action === 'submit') {
-    db.prepare(`
-      UPDATE travel_applications
-      SET status = 'submitted', submitted_at = COALESCE(submitted_at, ?), rejection_reason = '', updated_at = ?
-      WHERE id = ?
-    `).run(now, now, id)
-    addApprovalLog(id, '提交', user.display_name, 'submit', comment || '提交申请')
-  } else if (action === 'approve') {
-    db.prepare(`
-      UPDATE travel_applications
-      SET status = 'approved', approved_at = ?, rejection_reason = '', updated_at = ?
-      WHERE id = ?
-    `).run(now, now, id)
-    addApprovalLog(id, '审批', approver, 'approve', comment || '同意')
-  } else if (action === 'reject') {
-    db.prepare(`
-      UPDATE travel_applications
-      SET status = 'returned', rejection_reason = ?, updated_at = ?
-      WHERE id = ?
-    `).run(comment || '退回修改', now, id)
-    addApprovalLog(id, '审批', approver, 'reject', comment || '退回修改')
-  } else if (action === 'reimbursed') {
-    db.prepare(`
-      UPDATE travel_applications
-      SET status = 'reimbursed', batch_no = COALESCE(NULLIF(?, ''), batch_no), updated_at = ?
-      WHERE id = ?
-    `).run(text(payload.batch_no), now, id)
-    addApprovalLog(id, '报销', user.display_name, 'reimbursed', comment || '标记已报销')
-  } else if (action === 'archive') {
-    db.prepare(`
-      UPDATE travel_applications
-      SET status = 'archived', archived_at = ?, updated_at = ?
-      WHERE id = ?
-    `).run(now, now, id)
-    addApprovalLog(id, '归档', user.display_name, 'archive', comment || '归档')
-  } else {
-    throw new Error('不支持的状态操作')
-  }
-  return getApplicationDetail(id)
+function setStatus() {
+  throw new Error('差旅已改为登记打印模式，不再办理审批、退回或报销状态流转')
 }
 
 function listApplications(query, user) {
@@ -1350,7 +1276,7 @@ function listIntegrationApplications(query = {}) {
   const params = []
   const statuses = text(query.status)
     ? text(query.status).split(',').map((s) => s.trim()).filter(Boolean)
-    : ['approved', 'reimbursed']
+    : ['registered', 'draft', 'submitted', 'approved', 'returned', 'reimbursed', 'archived']
   if (statuses.length) {
     clauses.push(`a.status IN (${statuses.map(() => '?').join(',')})`)
     params.push(...statuses)
@@ -1377,7 +1303,7 @@ function listIntegrationApplications(query = {}) {
     FROM travel_applications a
     LEFT JOIN schools s ON s.id = a.school_id
     ${where}
-    ORDER BY a.approved_at DESC, a.id DESC
+    ORDER BY a.created_at DESC, a.id DESC
   `).all(...params)
   const settingsBySchool = {}
   for (const row of rows) {
@@ -1389,30 +1315,8 @@ function listIntegrationApplications(query = {}) {
   return { applications: rows, settingsBySchool }
 }
 
-function markIntegrationReimbursed(id, batchNo, schoolCode) {
-  const current = db.prepare('SELECT * FROM travel_applications WHERE id = ?').get(Number(id))
-  if (!current) throw new Error('差旅申请不存在')
-  // 中心中转会带上 school_code，校验申请确实属于该校，防止越权改他校数据。
-  if (text(schoolCode)) {
-    const owner = db.prepare('SELECT school_code FROM schools WHERE id = ?').get(current.school_id)
-    if (!owner || String(owner.school_code) !== text(schoolCode)) {
-      throw new Error('无权操作该差旅申请')
-    }
-  }
-  if (current.status === 'reimbursed' || current.status === 'archived') {
-    return getApplicationDetail(current.id)
-  }
-  if (current.status !== 'approved') {
-    throw new Error(`当前状态为「${STATUS_LABELS[current.status] || current.status}」，只有已审批的申请可标记已报销`)
-  }
-  const now = nowText()
-  db.prepare(`
-    UPDATE travel_applications
-    SET status = 'reimbursed', batch_no = COALESCE(NULLIF(?, ''), batch_no), updated_at = ?
-    WHERE id = ?
-  `).run(text(batchNo), now, current.id)
-  addApprovalLog(current.id, '报销', '工资报账系统', 'reimbursed', batchNo ? `报账批次 ${batchNo}` : '报账业务标记已报销')
-  return getApplicationDetail(current.id)
+function markIntegrationReimbursed() {
+  throw new Error('差旅已改为登记打印模式，不再标记报销状态')
 }
 
 function getApplicationDetail(id) {
@@ -1445,6 +1349,7 @@ function getPrintData(ids, user) {
 }
 
 function markPrinted(ids, type, user) {
+  if (!['approval', 'reimbursement', 'both', 'school-expense', 'school-audit'].includes(type)) throw new Error('打印类型无效')
   const accessibleApplications = getPrintData(ids, user)
   const uniqueIds = accessibleApplications.map((application) => Number(application.id))
   const now = nowText()
@@ -1452,6 +1357,7 @@ function markPrinted(ids, type, user) {
   try {
     const insert = db.prepare('INSERT INTO travel_print_logs (application_id, print_type, printed_by, created_at) VALUES (?, ?, ?, ?)')
     for (const id of uniqueIds) {
+      if (type === 'school-expense' || type === 'school-audit') insert.run(id, type, user.id, now)
       if (type === 'approval' || type === 'both') {
         db.prepare(`
           UPDATE travel_applications
@@ -1599,7 +1505,7 @@ async function handleApi(req, res, url) {
     if (req.method === 'GET' && publicSchoolMatch) {
       const school = getSchoolBySlug(decodeURIComponent(publicSchoolMatch[1]))
       if (!school || !isSchoolEligible(school)) {
-        sendJson(res, 404, { success: false, error: '该学校暂未开通差旅审批' })
+        sendJson(res, 404, { success: false, error: '该学校暂未开通差旅登记' })
         return
       }
       sendJson(res, 200, { success: true, data: { school: schoolPublicPayload(req, school), settings: getSettings(school.id) } })
@@ -1620,7 +1526,7 @@ async function handleApi(req, res, url) {
         return
       }
       const payload = { ...body, school_id: school.id, unit_name: school.school_name }
-      const saved = createApplication(payload, null, { status: 'submitted', sourceChannel: 'qr' })
+      const saved = createApplication(payload, null, { sourceChannel: 'qr' })
       sendJson(res, 200, { success: true, data: saved })
       return
     }
@@ -1656,6 +1562,7 @@ async function handleApi(req, res, url) {
 
     const user = requireUser(req, res)
     if (!user) return
+    if (pathname.startsWith('/api/approvers')) { sendJson(res, 410, { success: false, error: '审批账号管理已停用，请使用统一入口' }); return }
 
     if (req.method === 'GET' && pathname === '/api/auth-center/status') {
       sendJson(res, 200, {

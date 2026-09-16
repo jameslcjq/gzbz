@@ -1,0 +1,62 @@
+const assert = require('node:assert/strict')
+const { spawn } = require('node:child_process')
+const { mkdtempSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const path = require('node:path')
+const net = require('node:net')
+
+async function main() {
+  const port = await new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)) }) })
+  const root = mkdtempSync(path.join(tmpdir(), 'travel-registration-'))
+  const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], { windowsHide: true,
+    env: { ...process.env, TRAVEL_WEB_HOST: '127.0.0.1', TRAVEL_WEB_PORT: String(port), TRAVEL_WEB_DB: path.join(root, 'test.sqlite'),
+      TRAVEL_WEB_ADMIN_PASSWORD: 'test-password-8321', TRAVEL_WEB_SESSION_SECRET: 'registration-test-secret',
+      TRAVEL_AUTH_CENTER_URL: '', AUTH_CENTER_URL: '', TRAVEL_WEB_PUBLIC_BASE_URL: '', TRAVEL_INTEGRATION_TOKEN: 'test-integration', TRAVEL_SYNC_TOKEN: '' } })
+  let output = ''; child.stdout.on('data', d => output += d); child.stderr.on('data', d => output += d)
+  let cookie = ''
+  const request = async (url, body, auth = true, method) => {
+    const res = await fetch(`http://127.0.0.1:${port}${url}`, { method: method || (body ? 'POST' : 'GET'), headers: {
+      'Content-Type': 'application/json', ...(auth && cookie ? { Cookie: cookie } : {}),
+      ...(url.startsWith('/api/integration') ? { Authorization: 'Bearer test-integration' } : {}),
+    }, body: body ? JSON.stringify(body) : undefined })
+    if (res.headers.get('set-cookie')) cookie = res.headers.get('set-cookie').split(';')[0]
+    return { status: res.status, ...(await res.json()) }
+  }
+  try {
+    let ready = false
+    for (let i = 0; i < 80; i++) {
+      if (child.exitCode !== null) throw Error(output)
+      try { await request('/api/health'); ready = true; break } catch { await new Promise(r => setTimeout(r, 100)) }
+    }
+    assert.ok(ready, output)
+    assert.equal((await request('/api/auth/me', null, false)).data, null)
+    assert.equal((await request('/api/auth/login', { username: 'admin', password: 'test-password-8321' })).success, true)
+    assert.match(cookie, /^travel_session=/) // existing unified portal forwards this cookie to /travel/
+    assert.equal((await request('/api/auth/me')).data.username, 'admin')
+    const school = (await request('/api/schools', { school_code: 'test-school', school_name: '测试学校' })).data
+    assert.ok(school?.id)
+    const payload = { school_id: school.id, applicant_name: '测试教师', lines: [{ travel_date: '2026-09-16', start_place: '学校', end_place: '县城', purpose: '培训', days: 1, transport_fee: 20 }] }
+    const created = await request('/api/travel/applications', payload)
+    assert.equal(created.success, true, created.error)
+    assert.equal(created.data.status, 'registered')
+    const id = created.data.id
+    for (const action of ['submit', 'approve', 'reject', 'reimbursed', 'archive']) {
+      assert.equal((await request(`/api/travel/applications/${id}/${action}`, {})).success, false)
+    }
+    assert.equal((await request(`/api/travel/applications/${id}`, { ...payload, remark: '登记后可编辑' }, true, 'PUT')).success, true)
+    assert.equal((await request(`/api/travel/print-data?ids=${id}`)).data.applications[0].id, id)
+    for (const type of ['school-expense', 'school-audit']) assert.equal((await request('/api/travel/print/mark', { ids: [id], type })).success, true)
+    assert.equal((await request(`/api/travel/applications/${id}`)).data.status, 'registered')
+    assert.ok((await request('/api/integration/applications?school_code=test-school')).data.applications.some(a => a.id === id))
+    assert.equal((await request(`/api/integration/applications/${id}/reimbursed`, { school_code: 'test-school' })).success, false)
+    const publicSaved = await request('/api/public/applications', { ...payload, school_slug: school.qr_slug, slug: school.qr_slug }, false)
+    assert.equal(publicSaved.success, true, publicSaved.error)
+    assert.equal(publicSaved.data.status, 'registered')
+    console.log('差旅登记回归通过：统一入口原生会话契约、登记即打印、停用状态流转、打印留痕、集成读取、扫码登记。')
+  } finally {
+    child.kill()
+    await new Promise(resolve => child.exitCode !== null ? resolve() : child.once('exit', resolve))
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })

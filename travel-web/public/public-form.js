@@ -146,7 +146,7 @@ function publicShell(content) {
     <main class="public-shell">
       <header class="public-header">
         <div>
-          <div class="public-title">差旅申请扫码填报</div>
+          <div class="public-title">差旅登记扫码填报</div>
           <div class="public-school">${esc(publicState.school?.school_name || '')}</div>
         </div>
       </header>
@@ -158,7 +158,7 @@ function publicShell(content) {
 function formHtml() {
   return publicShell(`
     <form id="publicTravelForm" class="panel modal-body">
-      <div class="section-title">申请信息</div>
+      <div class="section-title">登记信息</div>
       <div class="form-grid">
         <label class="wide">工作单位<input value="${esc(publicState.school.school_name)}" disabled></label>
         <label>出差人<input name="applicant_name" required autocomplete="name"></label>
@@ -178,7 +178,7 @@ function formHtml() {
         <span>预计金额：<strong class="public-total-amount">0.00</strong></span>
       </div>
       <div class="modal-footer">
-        <button class="primary" id="submitPublicForm" type="submit">提交申请</button>
+        <button class="primary" id="submitPublicForm" type="submit">提交登记</button>
       </div>
     </form>
   `)
@@ -213,7 +213,7 @@ function successHtml() {
   const app = publicState.submitted
   return publicShell(`
     <div class="panel modal-body public-result">
-      <div class="section-title">已提交</div>
+      <div class="section-title">已登记</div>
       <div class="public-result-no">${esc(app.application_no)}</div>
       <div class="muted">${esc(publicState.school.school_name)} · ${esc(app.applicant_name)} · ${yuan(app.total_amount)} 元</div>
       <div class="modal-footer">
