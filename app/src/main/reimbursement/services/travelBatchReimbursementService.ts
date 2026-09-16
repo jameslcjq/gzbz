@@ -98,6 +98,15 @@ function buildTravelPackage(
   const subjectRows = db.prepare('SELECT * FROM account_subject').all() as any[]
   const subjectMap = new Map(subjectRows.map(row => [String(row.name || '').trim(), row]))
   const errors: string[] = []
+  // 银行信息缺失单独收集：这不是数据填错，是这个人还没维护过收款账户。
+  // 直接当错误抛出去，用户只能自己去「银行账号」页一条条补完再回来重试；
+  // 收集成结构化清单，界面就能当场补录。
+  const missingBanks: Array<{
+    payeeName: string
+    payeeBank: string
+    payeeAccount: string
+    bankAccountId?: number
+  }> = []
 
   const detailRows = apps.map((app, index) => {
     const duplicated = sourceAlreadyReimbursed(db, 'travel', Number(app.id))
@@ -130,9 +139,16 @@ function buildTravelPackage(
     const prefix = `第${index + 1}行(${item.payeeName || item.sourceNo || item.id})`
     if (!item.payeeName) errors.push(`${prefix}缺姓名`)
     if (!item.amount || item.amount <= 0) errors.push(`${prefix}金额无效`)
-    if (!bank) errors.push(`${prefix}未在银行账号表匹配到银行信息`)
-    if (!item.payeeBank) errors.push(`${prefix}缺开户行`)
-    if (!item.payeeAccount) errors.push(`${prefix}缺银行账号`)
+    if (item.payeeName && (!bank || !item.payeeBank || !item.payeeAccount)) {
+      if (!missingBanks.some(one => one.payeeName === item.payeeName)) {
+        missingBanks.push({
+          payeeName: item.payeeName,
+          payeeBank: item.payeeBank,
+          payeeAccount: item.payeeAccount,
+          bankAccountId: bank?.id ? Number(bank.id) : undefined
+        })
+      }
+    }
     if (!TRAVEL_REIMBURSEMENT_SUBJECTS.has(item.reimbursementSubject)) {
       errors.push(`${prefix}记账科目只能选择“差旅费”或“培训费”`)
     }
@@ -190,6 +206,7 @@ function buildTravelPackage(
     importRows,
     mappingNotes: buildIntegratedMappingNotes(mappingResults, detailRows.map(row => row.amount)),
     errors,
+    missingBanks,
   }
 }
 
@@ -247,6 +264,8 @@ export async function prepareTravelReimbursement(
   const batchNo = nextBatchNo(dateStr)
   const data = buildTravelPackage(result, applicationIds.map(Number), dateStr, batchNo, subjectSelections)
   if (data.errors.length) throw new Error(data.errors.slice(0, 8).join('；') + (data.errors.length > 8 ? `；另有${data.errors.length - 8}项` : ''))
+  // 只差银行信息时不报错退出：把缺的人交回界面补录，补完再重试即可。
+  if (data.missingBanks.length) return { needsBankInfo: true, missingBanks: data.missingBanks, batchNo, date: dateStr }
   const importPath = await writeImportWorkbook(data)
   return { ...data, importPath, reportFingerprint: reportFingerprint(data) }
 }
@@ -267,6 +286,11 @@ export async function confirmTravelReimbursement(
   const result = await loadUnreimbursed(applicationIds)
   const data = buildTravelPackage(result, applicationIds.map(Number), dateStr, batchNo, subjectSelections)
   if (data.errors.length) throw new Error(data.errors.slice(0, 8).join('；') + (data.errors.length > 8 ? `；另有${data.errors.length - 8}项` : ''))
+  // 银行信息在 prepare 阶段是「交回界面补录」，到确认这一步必须已经补齐 ——
+  // 否则批次会带着空的开户行/账号落库，导入表也是空的。
+  if (data.missingBanks.length) {
+    throw new Error('以下人员仍缺银行信息：' + data.missingBanks.map((one: { payeeName: string }) => one.payeeName).join('、'))
+  }
   if (generated?.reportFingerprint && generated.reportFingerprint !== reportFingerprint(data)) {
     throw new Error('差旅登记金额、银行信息或记账科目已改变，请重新生成报账表')
   }

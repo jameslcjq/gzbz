@@ -196,6 +196,14 @@ const printRootStyle = computed(() => {
   }
 })
 
+// 差旅报账页要把打印按钮放回自己的工具栏，所以这个组件支持「只出打印动作」的用法：
+// printOnly 时不渲染筛选和列表、也不自己拉数据，打印哪些行由父页面用 rows 传进来。
+const props = defineProps<{
+  printOnly?: boolean
+  rows?: TravelApplication[]
+  schoolSettings?: Record<string, TravelSchoolSettings>
+}>()
+
 const status = reactive<TravelIntegrationStatus>({ centerUrl: '', licensed: false })
 const loading = ref(false)
 const testing = ref(false)
@@ -242,7 +250,8 @@ function yuan(value: unknown): string {
 }
 
 function settingsFor(app: TravelApplication): TravelSchoolSettings {
-  return (app.school_id != null && settingsBySchool.value[String(app.school_id)]) || {}
+  const source = props.printOnly ? (props.schoolSettings || {}) : settingsBySchool.value
+  return (app.school_id != null && source[String(app.school_id)]) || {}
 }
 
 async function loadStatus(): Promise<void> {
@@ -673,7 +682,9 @@ async function printOneForm(type: SingleFormType, list: TravelApplication[]): Pr
 }
 
 async function doPrint(type: PrintType): Promise<void> {
-  const list = selectedRows.value.length ? selectedRows.value : applications.value
+  const list = props.printOnly
+    ? (props.rows || [])
+    : (selectedRows.value.length ? selectedRows.value : applications.value)
   if (!list.length) {
     ElMessage.warning('没有可打印的差旅申请')
     return
@@ -696,6 +707,11 @@ async function doPrint(type: PrintType): Promise<void> {
 }
 
 onMounted(async () => {
+  // printOnly 只借打印能力，授权状态和列表都由父页面负责，这里只准备打印参数。
+  if (props.printOnly) {
+    await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions()])
+    return
+  }
   await loadStatus()
   await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions()])
   if (status.licensed) await loadList()
@@ -703,10 +719,10 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="travel-page">
+  <div class="travel-page" :class="{ 'travel-print-only': printOnly }">
     <div class="travel-no-print">
       <div class="travel-toolbar">
-        <div class="travel-filters">
+        <div v-if="!printOnly" class="travel-filters">
           <el-select v-model="filters.status" size="small" class="travel-status" @change="loadList">
             <el-option v-for="opt in statusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select>
@@ -776,12 +792,12 @@ onMounted(async () => {
               </table>
             </div>
           </el-popover>
-          <el-button size="small" text :loading="testing" @click="testConnection">检测连接</el-button>
+          <el-button v-if="!printOnly" size="small" text :loading="testing" @click="testConnection">检测连接</el-button>
         </div>
       </div>
 
       <el-alert
-        v-if="!status.licensed"
+        v-if="!printOnly && !status.licensed"
         type="warning"
         show-icon
         :closable="false"
@@ -791,6 +807,7 @@ onMounted(async () => {
       />
 
       <el-table
+        v-if="!printOnly"
         :data="applications"
         size="small"
         border
@@ -837,6 +854,14 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/* printOnly 时这个组件只是父页面工具栏里的一组按钮：三层包装都退出布局，
+   让 .travel-actions 直接排进父工具栏，不带自己的页面留白和高度。 */
+.travel-page.travel-print-only,
+.travel-page.travel-print-only .travel-no-print,
+.travel-page.travel-print-only .travel-toolbar {
+  display: contents;
+}
+
 .travel-page {
   display: flex;
   flex-direction: column;

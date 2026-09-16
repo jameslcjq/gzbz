@@ -51,6 +51,11 @@ const filterStatus = ref<TravelFilter>('unreimbursed')
 const month = ref('')
 const keyword = ref('')
 const documentsVisible = ref(false)
+// 缺银行信息时不再把人挡在外面：把缺的人列出来当场补录，存进「银行账号」表后自动重试。
+type MissingBankRow = { payeeName: string; payeeBank: string; payeeAccount: string; bankAccountId?: number }
+const bankDialogVisible = ref(false)
+const bankRows = ref<MissingBankRow[]>([])
+const bankSaving = ref(false)
 const documentsHostRef = ref<HTMLElement | null>(null)
 
 const reimburseDialogVisible = ref(false)
@@ -60,6 +65,11 @@ const reimburseDate = ref(todayText())
 const reimburseSelected = ref<TravelApplication[]>([])
 const reimbursePackage = ref<TravelBatchPackage | null>(null)
 const reimburseSubjectSelections = ref<Record<string, TravelSubject>>({})
+
+// 打印范围：勾了就打勾的，没勾就打当前筛选出来的全部。
+const rowsForPrint = computed(() =>
+  selectedRows.value.length ? selectedRows.value : filteredApplications.value
+)
 
 const filteredApplications = computed(() => applications.value.filter((app) => {
   const current = String(app.status || '')
@@ -207,12 +217,48 @@ async function generateReimbursementPackage(): Promise<void> {
       dateStr: reimburseDate.value,
       subjectSelections: reimburseSubjectSelections.value,
     })
+    const pending = data as unknown as { needsBankInfo?: boolean; missingBanks?: MissingBankRow[] }
+    if (pending?.needsBankInfo) {
+      bankRows.value = (pending.missingBanks || []).map(one => ({ ...one }))
+      bankDialogVisible.value = true
+      return
+    }
     reimbursePackage.value = data
     await loadReimbursementPrintOptions()
   } catch (error) {
     ElMessage.error('生成报账表失败：' + (error as Error).message)
   } finally {
     reimbursePreparing.value = false
+  }
+}
+
+async function saveBankRowsAndRetry(): Promise<void> {
+  const blank = bankRows.value.find(row => !row.payeeBank.trim() || !row.payeeAccount.trim())
+  if (blank) {
+    ElMessage.warning(`请填写 ${blank.payeeName} 的开户行和银行账号`)
+    return
+  }
+  bankSaving.value = true
+  try {
+    for (const row of bankRows.value) {
+      const payload = {
+        payee_name: row.payeeName,
+        payee_bank: row.payeeBank.trim(),
+        payee_account: row.payeeAccount.trim()
+      }
+      // 已有记录只是缺字段就更新，没有记录才新增，避免同名重复行。
+      const res = row.bankAccountId
+        ? await window.api.crud.update('bankAccount', row.bankAccountId, payload)
+        : await window.api.crud.insert('bankAccount', { ...payload, created_at: new Date().toISOString() })
+      if (!res.success) throw new Error(`${row.payeeName}：${res.error}`)
+    }
+    bankDialogVisible.value = false
+    ElMessage.success('银行信息已保存，正在重新生成报账表')
+    await generateReimbursementPackage()
+  } catch (error) {
+    ElMessage.error('保存银行信息失败：' + (error as Error).message)
+  } finally {
+    bankSaving.value = false
   }
 }
 
@@ -319,7 +365,15 @@ onMounted(async () => {
         <el-button size="small" :loading="loading" @click="loadList">刷新</el-button>
       </div>
       <div class="travel-toolbar-right">
-        <el-button size="small" @click="openDocuments">查看 / 打印差旅单据</el-button>
+        <!-- 打印按钮就放在这条工具栏上，不要藏进二级面板。
+             单据渲染和套打参数都在 TravelReimbursementDocuments 里，
+             这里用 printOnly 只借它的打印能力，打哪些行跟着本页勾选走。 -->
+        <TravelReimbursementDocuments
+          print-only
+          :rows="rowsForPrint"
+          :school-settings="settingsBySchool"
+        />
+        <el-button size="small" @click="openDocuments">查看全部单据</el-button>
         <el-button size="small" :loading="testing" @click="testConnection">测试连接</el-button>
       </div>
     </div>
@@ -463,6 +517,29 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
+    <el-dialog v-model="bankDialogVisible" title="补录收款银行信息" width="720px" :close-on-click-modal="false">
+      <div class="travel-bank-tip">
+        以下人员还没有收款账户，填完会存进「银行账号」表并自动重新生成报账表，下次不用再填。
+      </div>
+      <el-table :data="bankRows" size="small" border>
+        <el-table-column prop="payeeName" label="收款人" width="110" />
+        <el-table-column label="开户行">
+          <template #default="{ row }">
+            <el-input v-model="row.payeeBank" size="small" placeholder="如：中国农业银行沭阳支行" />
+          </template>
+        </el-table-column>
+        <el-table-column label="银行账号" width="230">
+          <template #default="{ row }">
+            <el-input v-model="row.payeeAccount" size="small" placeholder="收款账号" />
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="bankDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="bankSaving" @click="saveBankRowsAndRetry">保存并继续</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="documentsVisible" title="差旅单据查看与打印" size="96%" destroy-on-close>
       <div ref="documentsHostRef" class="travel-documents-host" @click.capture="guardDocumentPrint">
         <TravelReimbursementDocuments />
@@ -472,6 +549,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.travel-bank-tip {
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-2, #888);
+}
+
 .travel-reimbursement-page {
   min-height: 100%;
   display: flex;
