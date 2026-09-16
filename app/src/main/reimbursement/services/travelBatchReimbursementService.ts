@@ -118,6 +118,8 @@ function buildTravelPackage(
     if (!item.payeeName) errors.push(`${prefix}缺姓名`)
     if (!item.amount || item.amount <= 0) errors.push(`${prefix}金额无效`)
     if (!bank) errors.push(`${prefix}未在银行账号表匹配到银行信息`)
+    if (!item.payeeBank) errors.push(`${prefix}缺开户行`)
+    if (!item.payeeAccount) errors.push(`${prefix}缺银行账号`)
     if (!item.reimbursementSubject) errors.push(`${prefix}未设置差旅记账科目`)
     if (item.reimbursementSubject && !subjectInfo.id) errors.push(`${prefix}记账科目「${item.reimbursementSubject}」不在报账科目表中`)
     if (!item.deptEcoClass) errors.push(`${prefix}缺部门经济科目代码`)
@@ -286,16 +288,16 @@ export async function confirmTravelReimbursement(
 
 export async function syncKnownTravelReimbursementStatuses(result: TravelApplicationListResult): Promise<TravelApplicationListResult> {
   const db = getDb()
-  for (const app of result.applications) {
-    if (app.status === 'reimbursed' || app.status === 'archived') continue
+  await Promise.all(result.applications.map(async app => {
+    if (app.status === 'reimbursed' || app.status === 'archived') return
     const local = sourceAlreadyReimbursed(db, 'travel', Number(app.id))
-    if (!local?.batchNo) continue
+    if (!local?.batchNo) return
     try {
       const updated = await markTravelReimbursed(Number(app.id), local.batchNo)
       Object.assign(app, updated)
     } catch {
       // 本地批次已经是会计事实；远端偶发失败时下次刷新继续自动补写，不另造“待推送”业务状态。
     }
-  }
+  }))
   return result
 }
