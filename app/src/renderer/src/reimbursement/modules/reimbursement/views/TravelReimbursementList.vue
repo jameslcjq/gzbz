@@ -56,12 +56,17 @@ function defaultLayout(type: SingleFormType): FormLayout {
   }
 }
 
-// 先按纸张算一个刚好放得下的比例，再乘上「打印设置」里的微调百分比。
-// 默认 100 就是自动适配的结果，对不准时在这个基础上加减。
-function effectiveScale(type: SingleFormType, layout: FormLayout): number {
+// 横竖两个方向分别拉到纸面尺寸，而不是等比缩放。
+// 单据是印刷好的，格线铺满整张纸；等比缩只保证放得下，横向会空出一截，
+// 格子就跟印刷的对不上了。我们的版面与实际单据行列结构相同，按比例拉满
+// 才能让每条格线落到对应位置。再乘上「打印设置」里的微调百分比。
+function effectiveScales(type: SingleFormType, layout: FormLayout): { x: number; y: number } {
   const design = FORM_DESIGN_SIZE[type]
-  const fit = Math.min(layout.width / design.width, layout.height / design.height)
-  return fit * (layout.scale || 100) / 100
+  const manual = (layout.scale || 100) / 100
+  return {
+    x: (layout.width / design.width) * manual,
+    y: (layout.height / design.height) * manual
+  }
 }
 
 const printLayouts = reactive<Record<SingleFormType, FormLayout>>({
@@ -115,13 +120,15 @@ const activeType = ref<SingleFormType>('approval')
 
 const printRootStyle = computed(() => {
   const design = FORM_DESIGN_SIZE[activeType.value]
+  const scales = effectiveScales(activeType.value, activeLayout.value)
   return {
-    // 版面盒子仍按自然尺寸排，再整体缩到实际单据上，这样列宽、字号的比例不变形。
+    // 版面盒子仍按自然尺寸排（列宽行高都是写死的毫米值），再拉到实际单据大小。
     '--tv-page-w': `${design.width}mm`,
     '--tv-page-h': `${design.height}mm`,
     '--tv-offset-x': `${activeLayout.value.offsetX}mm`,
     '--tv-offset-y': `${activeLayout.value.offsetY}mm`,
-    '--tv-scale': String(effectiveScale(activeType.value, activeLayout.value))
+    '--tv-scale-x': String(scales.x),
+    '--tv-scale-y': String(scales.y)
   }
 })
 
@@ -655,7 +662,8 @@ onMounted(async () => {
             <div class="travel-print-setting">
               <div class="travel-config-tip">
                 套打用于印刷好的单据：只打填写的内容，表格线、标题和固定文字不打。
-                版面会自动缩到填的纸张尺寸上，缩放填 100 就是自动结果，对不准时在这个基础上加减；位置用偏移调。
+                版面会拉满填的纸张尺寸，缩放填 100 就是拉满的结果，对不准时在这个基础上加减，位置用偏移调。
+                票据打印机要先在 Windows「打印服务器属性」里建好对应尺寸的自定义纸张，否则驱动会按默认纸走纸。
                 打印机跟随报销凭证那台票据打印机：{{ reimbursementPrintSettings.voucherPrinterName || '尚未读取' }}。要换打印机到报销凭证的打印弹窗里改。
               </div>
               <table class="travel-print-grid">
@@ -827,7 +835,7 @@ onMounted(async () => {
      这样偏移量始终是纸面上的毫米数，不会被缩放放大。 */
   .travel-print-root :deep(.print-page),
   .travel-print-root :deep(.school-form) {
-    transform: translate(var(--tv-offset-x, 0mm), var(--tv-offset-y, 0mm)) scale(var(--tv-scale, 1));
+    transform: translate(var(--tv-offset-x, 0mm), var(--tv-offset-y, 0mm)) scale(var(--tv-scale-x, 1), var(--tv-scale-y, 1));
     transform-origin: top left;
   }
 
