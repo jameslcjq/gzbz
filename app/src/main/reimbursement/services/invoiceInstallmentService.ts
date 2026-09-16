@@ -1,4 +1,5 @@
 import { invoiceInstallments, invoiceProgress, moneyCents } from '../../../shared/invoiceInstallments'
+import { activeSourceBatchDetails, batchHasExternalSources } from './sourceReimbursementService'
 
 export function assertInvoiceOverwriteAllowed(db: any, row: any): void {
   const matches = db.prepare(`SELECT * FROM invoice WHERE
@@ -27,13 +28,17 @@ export function saveInstallment(db: any, invoiceId: number, date: string, batchN
 
 export function activeBatchDetails(db: any, batchNo?: string): any[] {
   const rows = db.prepare("SELECT id, reimbursement_entries FROM invoice WHERE reimbursement_entries <> '[]'").all()
-  return rows.flatMap((row: any) => invoiceInstallments(row)
+  const invoiceDetails = rows.flatMap((row: any) => invoiceInstallments(row)
     .filter(entry => !entry.cancelled && (batchNo === undefined || entry.batchNo === batchNo))
-    .map(entry => ({ ...entry.snapshot, id: row.id, batchNo: entry.batchNo, date: entry.date, amount: entry.cents / 100 })))
+    .map(entry => ({ ...entry.snapshot, id: row.id, sourceType: 'invoice', sourceId: row.id, batchNo: entry.batchNo, date: entry.date, amount: entry.cents / 100 })))
+  return [...invoiceDetails, ...activeSourceBatchDetails(db, batchNo)]
 }
 
 export function cancelInstallmentBatch(db: any, batchNo: string): number {
   if (!batchNo) throw new Error('批次号为空')
+  if (batchHasExternalSources(db, batchNo)) {
+    throw new Error('该批次包含差旅等外部来源记录，当前不能直接撤销；请先在来源业务中处理状态后再撤销')
+  }
   return db.transaction(() => {
     const rows = db.prepare("SELECT id, reimbursement_entries FROM invoice WHERE reimbursement_entries <> '[]'").all()
     let affected = 0
