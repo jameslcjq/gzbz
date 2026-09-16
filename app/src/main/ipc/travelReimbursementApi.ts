@@ -13,6 +13,8 @@ import {
   prepareTravelReimbursement,
   syncKnownTravelReimbursementStatuses
 } from '../reimbursement/services/travelBatchReimbursementService'
+import { getDb } from '../reimbursement/db/client'
+import { sourceAlreadyReimbursed } from '../reimbursement/services/sourceReimbursementService'
 
 type TravelReimbursementCommand =
   | { action: 'prepare'; applicationIds: number[]; dateStr: string }
@@ -30,7 +32,17 @@ export function registerTravelReimbursementIpc(): void {
   ipcMain.handle('travel-reimb:test', () => testTravelIntegration())
   ipcMain.handle('travel-reimb:list', async (_event, query?: TravelListQuery) => {
     const result = await listTravelApplications(query ?? {})
-    return syncKnownTravelReimbursementStatuses(result)
+    const synced = await syncKnownTravelReimbursementStatuses(result)
+    const db = getDb()
+    // 本地统一批次是会计侧事实来源。即使差旅服务临时无法回写，也立即在桌面端
+    // 显示为“已报账”，同时依靠 source_type/source_id 唯一索引阻止重复报账。
+    for (const app of synced.applications) {
+      const local = sourceAlreadyReimbursed(db, 'travel', Number(app.id))
+      if (!local?.batchNo) continue
+      app.status = 'reimbursed'
+      app.batch_no = local.batchNo
+    }
+    return synced
   })
   ipcMain.handle('travel-reimb:prepare-reimbursement', (_event, applicationIds: number[], dateStr: string) =>
     prepareTravelReimbursement(applicationIds, dateStr)
