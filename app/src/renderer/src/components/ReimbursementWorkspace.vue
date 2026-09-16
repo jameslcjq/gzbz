@@ -33,7 +33,7 @@ const router = useRouter()
 
 const navItems: ReimbursementNavItem[] = [
   { key: 'invoice', label: '发票登记', path: '/reimbursement/invoice', icon: Document },
-  { key: 'archived', label: '已报发票', path: '/reimbursement/archived', icon: FolderOpened },
+  { key: 'archived', label: '已报账批次', path: '/reimbursement/archived', icon: FolderOpened },
   { key: 'travel', label: '差旅报账', path: '/reimbursement/travel', icon: Van },
   { key: 'bank', label: '银行账号', path: '/reimbursement/bank', icon: CreditCard },
   { key: 'subject', label: '记账科目', path: '/reimbursement/subject', icon: Tickets }
