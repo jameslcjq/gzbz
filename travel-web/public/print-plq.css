@@ -1,0 +1,52 @@
+/*
+ * PLQ-30K / 针式打印机打印适配。
+ *
+ * PLQ-30K 单页纸最大宽度 245mm，A4 必须以 210mm 边进纸；
+ * 因此这里使用明确的 210mm × 297mm 页面尺寸，避免浏览器/驱动
+ * 将网页打印方向误判为横向。
+ */
+
+:root {
+  --dot-matrix-print-font: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif;
+}
+
+.print-page {
+  font-family: var(--dot-matrix-print-font);
+  color: #000;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+/*
+ * 针打对 1px 网页细线的栅格化不稳定，改用物理尺寸线宽。
+ * 0.35mm 在 PLQ-30K 的点阵输出上比 1px 更不容易出现断续。
+ */
+.sp-table td,
+.bx-table td {
+  border-color: #000;
+  border-style: solid;
+  border-width: 0.35mm;
+}
+
+@media print {
+  @page {
+    size: 210mm 297mm;
+    margin: 0;
+  }
+
+  html,
+  body,
+  .print-pages {
+    width: 210mm;
+    min-width: 210mm;
+  }
+
+  .print-page,
+  .pg-a4 {
+    width: 210mm;
+    height: 297mm;
+    max-width: 210mm;
+    transform: none;
+    rotate: none;
+  }
+}
