@@ -33,14 +33,15 @@ const TRAVEL_PRINT_LAYOUT_KEY = 'reimbursement.print.travel.layout'
 // 版面本身是按 A4 排的自然尺寸（mm），实际单据是凭证大小，打印时按两者的比例整体缩过去。
 // 数值取自下面打印样式里的固定尺寸：登记单一联 .sp-half 高 148mm；报销单表高约 152mm、
 // 页宽沿用 210mm（表格列宽是写死的 mm，改页宽会挤掉「说明」那一列）；两张学校表宽 267mm。
-// 报销单高度是按样式里的固定值加出来的：13(上边距)+8.89(标题 24pt×1.05)
-// +10.96(信息行 4.5+4.66+1.8)+119.2(表格 7.4+10.6+7.4+10×7.4+7.4+12.4)+6.66(页脚)=158.7mm。
-// 两张学校表是在浏览器里实测的 267×161.9 / 267×161.1。都往上取整留一点余量。
+// 宽度是版面里写死的：登记单/报销单的页宽 210mm，两张学校表 .school-form 宽 267mm。
+// 高度只作兜底——真实高度在打印前实测（见 measureDesignHeight）。
+// 手算过一次并且算错了：把报销单的 6 行明细当成 10 行，高度多算 30mm，
+// 纵向拉伸比例从 1.077 变成 0.875，整张表被压扁 19%，套打必然错行。
 const FORM_DESIGN_SIZE: Record<SingleFormType, { width: number; height: number }> = {
   approval: { width: 210, height: 148 },
-  reimbursement: { width: 210, height: 160 },
-  'school-expense': { width: 267, height: 163 },
-  'school-audit': { width: 267, height: 163 }
+  reimbursement: { width: 210, height: 130 },
+  'school-expense': { width: 267, height: 162 },
+  'school-audit': { width: 267, height: 162 }
 }
 
 // 实际单据尺寸（用户量的）：出差登记单、差旅费报销单 230×140；学校报销单、财务支出审核监督表 225×135。
@@ -60,12 +61,12 @@ function defaultLayout(type: SingleFormType): FormLayout {
 // 单据是印刷好的，格线铺满整张纸；等比缩只保证放得下，横向会空出一截，
 // 格子就跟印刷的对不上了。我们的版面与实际单据行列结构相同，按比例拉满
 // 才能让每条格线落到对应位置。再乘上「打印设置」里的微调百分比。
-function effectiveScales(type: SingleFormType, layout: FormLayout): { x: number; y: number } {
+function effectiveScales(type: SingleFormType, layout: FormLayout, designHeight: number): { x: number; y: number } {
   const design = FORM_DESIGN_SIZE[type]
   const manual = (layout.scale || 100) / 100
   return {
     x: (layout.width / design.width) * manual,
-    y: (layout.height / design.height) * manual
+    y: (layout.height / (designHeight || design.height)) * manual
   }
 }
 
@@ -117,14 +118,32 @@ async function savePrintLayouts(): Promise<void> {
 
 // 屏幕上用不上，但打印时要把纸张尺寸和偏移送给 CSS。
 const activeType = ref<SingleFormType>('approval')
+const printRootRef = ref<HTMLElement | null>(null)
+// 版面内容的实际高度，打印前量出来；量不到时退回 FORM_DESIGN_SIZE 里的兜底值。
+const designHeight = ref(FORM_DESIGN_SIZE.approval.height)
+
+// 行数、字号一改，版面自然高度就跟着变，手算迟早会错（已经错过一次）。
+// 打印前把打印根临时挪到屏幕外、放开高度限制，量出内容实际占多高，再据此算纵向拉伸。
+async function measureDesignHeight(type: SingleFormType): Promise<number> {
+  const fallback = FORM_DESIGN_SIZE[type].height
+  const root = printRootRef.value
+  if (!root) return fallback
+  root.classList.add('tv-measuring')
+  await nextTick()
+  const el = root.querySelector('.print-page, .school-form') as HTMLElement | null
+  const px = el ? el.scrollHeight : 0
+  root.classList.remove('tv-measuring')
+  const mm = px * 25.4 / 96
+  return mm > 10 ? mm : fallback
+}
 
 const printRootStyle = computed(() => {
   const design = FORM_DESIGN_SIZE[activeType.value]
-  const scales = effectiveScales(activeType.value, activeLayout.value)
+  const scales = effectiveScales(activeType.value, activeLayout.value, designHeight.value)
   return {
     // 版面盒子仍按自然尺寸排（列宽行高都是写死的毫米值），再拉到实际单据大小。
     '--tv-page-w': `${design.width}mm`,
-    '--tv-page-h': `${design.height}mm`,
+    '--tv-page-h': `${designHeight.value || design.height}mm`,
     '--tv-offset-x': `${activeLayout.value.offsetX}mm`,
     '--tv-offset-y': `${activeLayout.value.offsetY}mm`,
     '--tv-scale-x': String(scales.x),
@@ -579,10 +598,13 @@ async function printOneForm(type: SingleFormType, list: TravelApplication[]): Pr
   const layout = printLayouts[type]
   activeType.value = type
   activeLayout.value = layout
+  designHeight.value = FORM_DESIGN_SIZE[type].height
   printHtml.value = buildPages(type, list)
   const removeStyle = installTravelPrintPageStyle(layout)
   try {
     // 等 v-html 真的落到 DOM 上再发打印；只等一帧 requestAnimationFrame 不保证 Vue 已经更新。
+    await nextTick()
+    designHeight.value = await measureDesignHeight(type)
     await nextTick()
     const res = await window.api.print.currentView({
       // 差旅单据和报销凭证同一台票据打印机；没配过就留空，走系统打印对话框。
@@ -735,6 +757,7 @@ onMounted(async () => {
 
     <!-- 打印内容：屏幕隐藏，仅打印时可见 -->
     <div
+      ref="printRootRef"
       class="travel-print-root"
       :class="{ 'tv-overprint': activeLayout.overprint }"
       :style="printRootStyle"
@@ -795,6 +818,21 @@ onMounted(async () => {
 /* 打印内容在屏幕上隐藏 */
 .travel-print-root {
   display: none;
+}
+
+/* 量版面自然高度用的临时状态：挪到屏幕外、放开高度限制，
+   宽度仍照版面自然宽度，否则量出来的高度不作数。用完立即移除。 */
+.travel-print-root.tv-measuring {
+  display: block !important;
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.travel-print-root.tv-measuring :deep(.print-page) {
+  height: auto !important;
 }
 
 /* 发票登记、已报发票两个页面都是被工作区静态 import 进来的，
