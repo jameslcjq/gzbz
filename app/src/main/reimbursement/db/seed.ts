@@ -21,11 +21,10 @@ export function runSeed() {
   const upsertSetting = db.prepare(
     `INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING`
   )
-  upsertSetting.run('unit', JSON.stringify({
-    unitFullName: '沭阳县扎下中心小学',
-    unitImportCode: '019052',
-    unitShort: '扎下中心小学',
-  }))
+  // 这里原来把「沭阳县扎下中心小学 / 019052」种进单位设置。新装的机器会带着别人的
+  // 单位代码起步，而且因为有值，生成报账表时「未设置单位代码」的拦截根本不会触发，
+  // 导入表会安安静静地报到别人单位名下。单位信息只能由用户在「单位设置」里填，
+  // 不种任何默认值：没填就让它明确报错。
   upsertSetting.run('watch_dir', getWatchDir())
   console.log(`Seeded ${SUBJECTS.length} subjects`)
 }
