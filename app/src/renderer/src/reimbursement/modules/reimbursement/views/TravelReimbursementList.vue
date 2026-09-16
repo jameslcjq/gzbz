@@ -26,7 +26,7 @@ const FORM_LABELS: Record<SingleFormType, string> = {
 
 // 套打版面参数：每种单据一组。单据是印刷好的，纸张尺寸各不相同，
 // 所以纸宽纸高和两个方向的偏移都要能分开调；调好一次存起来，与报销凭证那套同一个思路。
-type FormLayout = { overprint: boolean; width: number; height: number; offsetX: number; offsetY: number; scale: number }
+type FormLayout = { overprint: boolean; landscape: boolean; width: number; height: number; offsetX: number; offsetY: number; scale: number }
 
 const TRAVEL_PRINT_LAYOUT_KEY = 'reimbursement.print.travel.layout'
 
@@ -45,10 +45,15 @@ const FORM_DESIGN_SIZE: Record<SingleFormType, { width: number; height: number }
 }
 
 // 实际单据尺寸（用户量的）：出差登记单、差旅费报销单 230×140；学校报销单、财务支出审核监督表 225×135。
+// 四张单据都是印刷好的，所以套打默认就开着——正常用法就是只把登记内容打上去。
+// landscape 默认关：纸张尺寸本身就是横的（宽>高），@page 已经把版面摆成横向，
+// 报账凭证那张 230×132 就是这么打通的，同一台机器同一类纸，照抄即可。
+// 只有实际打出来被转了 90 度时才需要打开它。
 function defaultLayout(type: SingleFormType): FormLayout {
   const small = type === 'school-expense' || type === 'school-audit'
   return {
-    overprint: false,
+    overprint: true,
+    landscape: false,
     width: small ? 225 : 230,
     height: small ? 135 : 140,
     offsetX: 0,
@@ -101,7 +106,9 @@ async function loadPrintLayouts(force = false): Promise<void> {
     if (!one) continue
     const base = defaultLayout(type)
     printLayouts[type] = {
-      overprint: Boolean(one.overprint),
+      // 存过的设置里没有这两个字段时按默认走：套打开、方向不额外旋转。
+      overprint: one.overprint !== false,
+      landscape: one.landscape === true,
       width: clampNumber(one.width, base.width, 50, 420),
       height: clampNumber(one.height, base.height, 50, 420),
       offsetX: clampNumber(one.offsetX, 0, -50, 50),
@@ -609,6 +616,7 @@ async function printOneForm(type: SingleFormType, list: TravelApplication[]): Pr
     const res = await window.api.print.currentView({
       // 差旅单据和报销凭证同一台票据打印机；没配过就留空，走系统打印对话框。
       printerName: reimbursementPrintSettings.voucherPrinterName || undefined,
+      landscape: layout.landscape || undefined,
       scaleFactor: 100
     })
     // print:currentView 失败时是 resolve({ success:false })，不抛异常，必须看返回值，
@@ -677,20 +685,21 @@ onMounted(async () => {
           <el-button size="small" @click="doPrint('school-expense')">学校报销单</el-button>
           <el-button size="small" @click="doPrint('school-audit')">财务支出审核监督表</el-button>
           <el-button size="small" type="primary" plain @click="doPrint('all')">全部打印</el-button>
-          <el-popover :width="600" trigger="click" placement="bottom-end" @show="loadPrintLayouts()">
+          <el-popover :width="660" trigger="click" placement="bottom-end" @show="loadPrintLayouts()">
             <template #reference>
               <el-button size="small" text>打印设置</el-button>
             </template>
             <div class="travel-print-setting">
               <div class="travel-config-tip">
-                套打用于印刷好的单据：只打填写的内容，表格线、标题和固定文字不打。
+                四张单据都是印刷好的，所以套打默认开着：只打填写的内容，表格线、标题和固定文字不打。
                 版面会拉满填的纸张尺寸，缩放填 100 就是拉满的结果，对不准时在这个基础上加减，位置用偏移调。
-                票据打印机要先在 Windows「打印服务器属性」里建好对应尺寸的自定义纸张，否则驱动会按默认纸走纸。
+                票据打印机要先在 Windows「打印服务器属性」里按表里的宽×高建好自定义纸张（宽大于高，就是横着的），
+                否则驱动会按默认纸走纸。「转 90°」平时不要开，只有打出来真被旋转了才开。
                 打印机跟随报销凭证那台票据打印机：{{ reimbursementPrintSettings.voucherPrinterName || '尚未读取' }}。要换打印机到报销凭证的打印弹窗里改。
               </div>
               <table class="travel-print-grid">
                 <thead>
-                  <tr><th>单据</th><th>套打</th><th>纸宽 mm</th><th>纸高 mm</th><th>左右 mm</th><th>上下 mm</th><th>缩放 %</th></tr>
+                  <tr><th>单据</th><th>套打</th><th>纸宽 mm</th><th>纸高 mm</th><th>左右 mm</th><th>上下 mm</th><th>缩放 %</th><th>转 90°</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="type in ALL_PRINT_ORDER" :key="type">
@@ -701,6 +710,7 @@ onMounted(async () => {
                     <td><el-input-number v-model="printLayouts[type].offsetX" size="small" :min="-50" :max="50" :step="0.5" controls-position="right" @change="savePrintLayouts" /></td>
                     <td><el-input-number v-model="printLayouts[type].offsetY" size="small" :min="-50" :max="50" :step="0.5" controls-position="right" @change="savePrintLayouts" /></td>
                     <td><el-input-number v-model="printLayouts[type].scale" size="small" :min="30" :max="200" :step="1" controls-position="right" @change="savePrintLayouts" /></td>
+                    <td><el-switch v-model="printLayouts[type].landscape" size="small" @change="savePrintLayouts" /></td>
                   </tr>
                 </tbody>
               </table>
