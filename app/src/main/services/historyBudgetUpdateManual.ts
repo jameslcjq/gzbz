@@ -141,7 +141,8 @@ async function applyLatestPensionAndHousing(
       const nextHousing = calculateRetiredHousingSubsidyAmount(pension, previousHousing)
       if (columns.has('提租补贴') && amount(row['提租补贴']) !== nextHousing) values['提租补贴'] = nextHousing
       if (columns.has('改革性补贴') && amount(row['改革性补贴']) !== nextHousing) values['改革性补贴'] = nextHousing
-    } else if (!recalculateHousingSubsidy) {
+    } else {
+      // 未勾选重算，或该退休人员在最新人员明细中没有养老金：房补必须恢复更新前原值，绝不误覆盖。
       const original = previousById.get(Number(row.id))
       if (original) {
         if (columns.has('提租补贴') && original.rentSubsidy !== undefined && row['提租补贴'] !== original.rentSubsidy) {
