@@ -1,3 +1,5 @@
+import { TRAVEL_SUBJECT_ERROR, isTravelReimbursementSubject } from '../../../shared/travelReimbursement'
+
 export type SourceReimbursementItem = {
   batchNo: string
   date: string
@@ -14,11 +16,9 @@ export type SourceReimbursementItem = {
   remark?: string
 }
 
-const TRAVEL_REIMBURSEMENT_SUBJECTS = new Set(['差旅费', '培训费'])
-
 export function saveSourceReimbursementItem(db: any, item: SourceReimbursementItem): void {
-  if (item.sourceType === 'travel' && !TRAVEL_REIMBURSEMENT_SUBJECTS.has(String(item.reimbursementSubject || '').trim())) {
-    throw new Error('差旅报账记账科目只能选择“差旅费”或“培训费”')
+  if (item.sourceType === 'travel' && !isTravelReimbursementSubject(item.reimbursementSubject)) {
+    throw new Error(`差旅报账${TRAVEL_SUBJECT_ERROR}`)
   }
   const existing = db.prepare(`
     SELECT id, batch_no FROM reimbursement_source_item
@@ -91,10 +91,17 @@ export function sourceAlreadyReimbursed(db: any, sourceType: string, sourceId: n
   return row ? { batchNo: String(row.batch_no || '') } : null
 }
 
-export function batchHasExternalSources(db: any, batchNo: string): boolean {
-  const row = db.prepare(`
-    SELECT COUNT(*) AS c FROM reimbursement_source_item
+/**
+ * 撤销批次里所有非发票来源的明细。跟发票分期一样是软撤销：行留着，cancelled 置 1。
+ *
+ * 撤销后 (source_type, source_id) 的分部唯一索引随之让开，这条差旅登记就能重新报账 ——
+ * 这也是两台机器各自报了同一条时唯一的出口：撤掉其中一边，卡住的同步包下次就能进来。
+ */
+export function cancelSourceReimbursementBatch(db: any, batchNo: string): number {
+  const info = db.prepare(`
+    UPDATE reimbursement_source_item
+    SET cancelled = 1, cancelled_at = datetime('now')
     WHERE batch_no = ? AND cancelled = 0
-  `).get(batchNo) as any
-  return Number(row?.c || 0) > 0
+  `).run(batchNo)
+  return Number(info?.changes || 0)
 }

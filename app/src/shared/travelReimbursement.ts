@@ -85,3 +85,74 @@ export interface TravelListQuery {
   school_code?: string
   keyword?: string
 }
+
+// === 差旅执行报账 ===
+
+// 差旅报账只能记这两个科目 —— 同一个城市、同一个财政局、同一套导入格式，
+// 这是口径不是配置项。原先这份名单在主进程两处、渲染层一处各写了一遍，
+// 改口径要同时改三处，漏一处就变成"界面选得出、后端存不进"。
+// travel-web 那份（public/travel-subject-guard.js）是另一个部署单元，只能各留各的。
+export const TRAVEL_REIMBURSEMENT_SUBJECTS = ['差旅费', '培训费'] as const
+export type TravelReimbursementSubject = (typeof TRAVEL_REIMBURSEMENT_SUBJECTS)[number]
+
+export function isTravelReimbursementSubject(value: unknown): value is TravelReimbursementSubject {
+  const text = String(value ?? '').trim() as TravelReimbursementSubject
+  return TRAVEL_REIMBURSEMENT_SUBJECTS.includes(text)
+}
+
+/** 记账科目选错时的统一提示，主进程和界面用同一句。 */
+export const TRAVEL_SUBJECT_ERROR = '记账科目只能选择“差旅费”或“培训费”'
+
+// 差旅系统是「登记+打印模式」，不记录报账状态。报账这件事只发生在本机的统一批次里
+// （reimbursement_source_item + reimbursement_batch），差旅那边永远显示「已登记」。
+
+// 缺银行信息的人：不把整批挡在外面，交回界面当场补录，存进「银行账号」表后重试。
+export interface TravelMissingBankRow {
+  payeeName: string
+  payeeBank: string
+  payeeAccount: string
+  bankAccountId?: number
+}
+
+export interface TravelReimbursementDetailRow {
+  seq: number
+  id: number
+  sourceType: string
+  sourceId: number
+  sourceNo: string
+  invoiceNo: string
+  payeeName: string
+  reimbursementSubject: string
+  amount: number
+  summary: string
+  remark: string
+  payeeBank: string
+  payeeAccount: string
+  deptEcoClass: string
+}
+
+export interface TravelReimbursementPackage {
+  batchNo: string
+  date: string
+  unitCode: string
+  unitName: string
+  unitShort: string
+  count: number
+  totalAmount: number
+  detailRows: TravelReimbursementDetailRow[]
+  importPath: string
+  reportFingerprint: string
+  needsBankInfo?: false
+}
+
+export interface TravelReimbursementBankGap {
+  needsBankInfo: true
+  missingBanks: TravelMissingBankRow[]
+  batchNo: string
+  date: string
+}
+
+// 生成报账表的两种结局：出表，或者"先把这几个人的银行信息补上"。
+export type TravelReimbursementPreparation =
+  | TravelReimbursementPackage
+  | TravelReimbursementBankGap

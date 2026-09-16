@@ -1,5 +1,5 @@
 import { invoiceInstallments, invoiceProgress, moneyCents } from '../../../shared/invoiceInstallments'
-import { activeSourceBatchDetails, batchHasExternalSources } from './sourceReimbursementService'
+import { activeSourceBatchDetails, cancelSourceReimbursementBatch } from './sourceReimbursementService'
 
 export function assertInvoiceOverwriteAllowed(db: any, row: any): void {
   const matches = db.prepare(`SELECT * FROM invoice WHERE
@@ -34,11 +34,15 @@ export function activeBatchDetails(db: any, batchNo?: string): any[] {
   return [...invoiceDetails, ...activeSourceBatchDetails(db, batchNo)]
 }
 
+/**
+ * 撤销一个批次，发票分期和非发票来源（当前是差旅登记）一起撤，同一个事务，不能只撤一半。
+ *
+ * 这里原来见到差旅明细就抛「请先在来源业务中处理状态后再撤销」，但全仓库没有任何一处
+ * 把 cancelled 置过 1 —— 那条提示指向的"来源业务处理"根本不存在，差旅批次一旦确认就
+ * 再也撤不回来：日期填错、科目选错、人勾错，或者财政那边退回，都只能改库。
+ */
 export function cancelInstallmentBatch(db: any, batchNo: string): number {
   if (!batchNo) throw new Error('批次号为空')
-  if (batchHasExternalSources(db, batchNo)) {
-    throw new Error('该批次包含差旅等外部来源记录，当前不能直接撤销；请先在来源业务中处理状态后再撤销')
-  }
   return db.transaction(() => {
     const rows = db.prepare("SELECT id, reimbursement_entries FROM invoice WHERE reimbursement_entries <> '[]'").all()
     let affected = 0
@@ -51,6 +55,6 @@ export function cancelInstallmentBatch(db: any, batchNo: string): number {
         .run(JSON.stringify(entries), row.id)
       affected++
     }
-    return affected
+    return affected + cancelSourceReimbursementBatch(db, batchNo)
   })()
 }

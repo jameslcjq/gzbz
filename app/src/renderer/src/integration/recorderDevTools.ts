@@ -39,11 +39,14 @@ type RecorderApi = {
     mainFrameOk?: boolean
     reason?: string
   }>
-  drainAllPortalFrames: (webContentsId: number, code: string) => Promise<{
-    ok: boolean
-    results: Array<{ value?: unknown }>
-    reason?: string
-  }>
+  // 与 preload 的真实签名保持一致：失败分支没有 results。
+  // 之前这里写成 results 必填，preload 那边却是个联合类型，两者对不上；
+  // 因为 vite-env.d.ts 引 preload 的相对路径多了一级，window.salaryApi 整体退化成 any，
+  // 这个不一致一直没人发现。路径修好后它是唯一暴露出来的问题。
+  drainAllPortalFrames: (webContentsId: number, code: string) => Promise<
+    | { ok: true; results: Array<{ value?: unknown }> }
+    | { ok: false; reason: string }
+  >
   savePortalRecording: (
     json: string,
     defaultFileName?: string
@@ -372,7 +375,7 @@ export function mountPortalRecorderDevTools(options: {
           const res = await withTimeout(
             options.api.drainAllPortalFrames(webContentsId, code),
             FRAME_SCRIPT_TIMEOUT_MS,
-            { ok: false, results: [], reason: 'frame 事件捞取超时' }
+            { ok: false, reason: 'frame 事件捞取超时' }
           )
           if (!res.ok) return
           const added = appendEvents(res.results)

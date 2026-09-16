@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
 import { invoiceProgress, selectInstallmentAmount, historicalInvoiceEntries } from '../../src/shared/invoiceInstallments'
 import { activeBatchDetails, assertInvoiceOverwriteAllowed, cancelInstallmentBatch, saveInstallment } from '../../src/main/reimbursement/services/invoiceInstallmentService'
+import { saveSourceReimbursementItem, sourceAlreadyReimbursed } from '../../src/main/reimbursement/services/sourceReimbursementService'
 
 const state = vi.hoisted(() => ({ db: null as any, handlers: new Map<string, (...args: any[]) => any>() }))
 vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: any) => state.handlers.set(name, fn) }, shell: {} }))
@@ -68,6 +69,58 @@ describe('报账导入表的单位代码', () => {
     const res = await call('prepareBatchPackage', [1], '2026-09-15')
     expect(res.success).toBe(false)
     expect(String(res.error)).toContain('未设置单位代码')
+  })
+
+  // *单位名称 和 *单位代码 一样是导入表的必填列。原先只拦了代码，名称空着照样出表，
+  // 报上去就是一张单位名为空的导入表。
+  it('没设置单位名称时同样明确报错，不出一张单位名为空的导入表', async () => {
+    state.db.exec(`UPDATE app_settings SET value = '{"unitImportCode":"019124"}' WHERE key = 'unit'`)
+    const res = await call('prepareBatchPackage', [1], '2026-09-15')
+    expect(res.success).toBe(false)
+    expect(String(res.error)).toContain('未设置单位名称')
+  })
+})
+
+describe('差旅等非发票来源的批次撤销', () => {
+  // 这里原来见到差旅明细就抛「请先在来源业务中处理状态后再撤销」，但全仓库没有任何一处
+  // 把 cancelled 置过 1 —— 那条提示指向的"来源业务处理"根本不存在，差旅批次一旦确认
+  // 就再也撤不回来。撤销同时也是两台机器各自报了同一条时唯一的出口。
+  const travel = (sourceId: number, batchNo: string) => ({
+    batchNo, date: '2026-09-15', sourceType: 'travel', sourceId, sourceNo: `CL${sourceId}`,
+    payeeName: '张三', amount: 360, payeeBank: '农行沭阳支行', payeeAccount: '6228001',
+    reimbursementSubject: '差旅费', summary: '支付差旅费', deptEcoClass: '30213', remark: ''
+  })
+
+  it('撤销后能重新报账，且是软撤销：行留着，只是 cancelled 置 1', () => {
+    saveSourceReimbursementItem(state.db, travel(5, 'T1'))
+    expect(sourceAlreadyReimbursed(state.db, 'travel', 5)).toEqual({ batchNo: 'T1' })
+    // 没撤销之前，唯一索引把重复报账挡死 —— 撤销是唯一的出口。
+    expect(() => saveSourceReimbursementItem(state.db, travel(5, 'T2'))).toThrow('已进入报账批次 T1')
+
+    expect(cancelInstallmentBatch(state.db, 'T1')).toBe(1)
+    expect(sourceAlreadyReimbursed(state.db, 'travel', 5)).toBeNull()
+    expect(activeBatchDetails(state.db, 'T1')).toHaveLength(0)
+
+    const stored = state.db.prepare("SELECT * FROM reimbursement_source_item WHERE batch_no = 'T1'").get() as any
+    expect(stored.cancelled).toBe(1)
+    expect(String(stored.cancelled_at || '')).not.toBe('')
+    expect(Number(stored.amount)).toBe(360)
+
+    // 撤完就能重报，进新批次。
+    expect(() => saveSourceReimbursementItem(state.db, travel(5, 'T2'))).not.toThrow()
+    expect(sourceAlreadyReimbursed(state.db, 'travel', 5)).toEqual({ batchNo: 'T2' })
+  })
+
+  it('同一批次里的发票和差旅一起撤，撤销数是两者之和', () => {
+    saveInstallment(state.db, 1, '2026-09-15', 'MIX', detail())
+    saveSourceReimbursementItem(state.db, travel(7, 'MIX'))
+    saveSourceReimbursementItem(state.db, travel(8, 'MIX'))
+    expect(activeBatchDetails(state.db, 'MIX')).toHaveLength(3)
+
+    expect(cancelInstallmentBatch(state.db, 'MIX')).toBe(3)
+    expect(activeBatchDetails(state.db, 'MIX')).toHaveLength(0)
+    expect(row().status).toBe('待报销')
+    expect(cancelInstallmentBatch(state.db, 'MIX')).toBe(0)
   })
 })
 

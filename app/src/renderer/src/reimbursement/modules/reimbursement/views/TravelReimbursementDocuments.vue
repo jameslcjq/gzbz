@@ -1,5 +1,13 @@
 <script setup lang="ts">
 import { renderSchoolForms } from '@shared/travelSchoolForms'
+// 转义、套打值包装、人民币大写与两张学校样表共用一份实现；
+// 金额格式各留各的：这里要"整数不带小数位"对齐印刷格子，学校样表要两位小数。
+import {
+  escapeFormHtml as esc,
+  printedValue as v,
+  rmbUpper,
+  toFiniteNumber as numVal
+} from '@shared/travelFormPrimitives'
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type {
@@ -227,30 +235,24 @@ function statusTagType(status: string): 'success' | 'warning' | 'info' {
   return 'warning'
 }
 
-function esc(value: unknown): string {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;')
-}
 
-// 套打（单据是印刷好的）时只打填写的内容：值一律包一层 .tv-v，
-// 打印侧把整页 visibility:hidden、只放行 .tv-v。用 visibility 而不是 display，
-// 因为隐藏的表格线和固定文字仍然占位，值才能落在原来那个格子上。
-function v(content: unknown): string {
-  const text = String(content ?? '')
-  return text === '' ? '' : `<span class="tv-v">${text}</span>`
-}
 
 function yuan(value: unknown): string {
   const num = Number(value ?? 0)
   return Number.isFinite(num) ? num.toFixed(2) : '0.00'
 }
 
+// 学校设置只有这一个来源判断：printOnly 时本组件不拉数据（onMounted 直接 return），
+// settingsBySchool 永远是空的，必须用父页面传进来的那份。
+// 原先只有 settingsFor 这么判断，两张学校表在 buildPages 里直接读了 settingsBySchool，
+// 于是从差旅页工具栏打印时，「报销内容（按照会计科目分类）」是空白、抬头单位名也退回
+// school_name —— 同一个按钮走抽屉正常、走工具栏不正常。来源判断只留这一处。
+function schoolSettingsSource(): Record<string, TravelSchoolSettings> {
+  return props.printOnly ? (props.schoolSettings || {}) : settingsBySchool.value
+}
+
 function settingsFor(app: TravelApplication): TravelSchoolSettings {
-  const source = props.printOnly ? (props.schoolSettings || {}) : settingsBySchool.value
+  const source = schoolSettingsSource()
   return (app.school_id != null && source[String(app.school_id)]) || {}
 }
 
@@ -318,10 +320,6 @@ type TripLine = TravelApplication['lines'][number]
 type BxEntry = { app: TravelApplication; line: TripLine }
 type BxForm = { app: TravelApplication; entries: BxEntry[] }
 
-function numVal(value: unknown): number {
-  const n = Number(value || 0)
-  return Number.isFinite(n) ? n : 0
-}
 
 // 金额显示：0/空显示空白，整数不带小数位（对齐纸质模板显示效果）
 function amt(value: unknown): string {
@@ -330,50 +328,6 @@ function amt(value: unknown): string {
   return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100)
 }
 
-// 人民币大写：240 → 贰佰肆拾元整
-function rmbUpper(value: number): string {
-  const cents = Math.round(numVal(value) * 100)
-  if (cents <= 0) return '零元整'
-  const D = '零壹贰叁肆伍陆柒捌玖'
-  const U1 = ['', '拾', '佰', '仟']
-  const U2 = ['', '万', '亿']
-  let yuanPart = Math.floor(cents / 100)
-  const jiao = Math.floor((cents % 100) / 10)
-  const fen = cents % 10
-  let text = ''
-  let sec = 0
-  let needZero = false
-  while (yuanPart > 0) {
-    const part = yuanPart % 10000
-    if (part > 0) {
-      let partText = ''
-      let p = part
-      let zero = false
-      for (let i = 0; p > 0; i++) {
-        const d = p % 10
-        if (d === 0) {
-          if (partText) zero = true
-        } else {
-          partText = D[d] + U1[i] + (zero ? '零' : '') + partText
-          zero = false
-        }
-        p = Math.floor(p / 10)
-      }
-      text = partText + U2[sec] + (needZero ? '零' : '') + text
-      needZero = part < 1000
-    } else if (text) {
-      needZero = true
-    }
-    yuanPart = Math.floor(yuanPart / 10000)
-    sec += 1
-  }
-  let result = (text || '零') + '元'
-  if (jiao === 0 && fen === 0) return result + '整'
-  if (jiao > 0) result += D[jiao] + '角'
-  else result += '零'
-  if (fen > 0) result += D[fen] + '分'
-  return result
-}
 
 function datePartsOf(value?: string): { y: number; m: number; d: number } | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value || ''))
@@ -626,7 +580,7 @@ function bxFormHtml(form: BxForm): string {
 
 function buildPages(type: PrintType, list: TravelApplication[]): string {
   if (type === 'all') return ALL_PRINT_ORDER.map((one) => buildPages(one, list)).join('')
-  if (type === 'school-expense' || type === 'school-audit') return renderSchoolForms(type, list, settingsBySchool.value)
+  if (type === 'school-expense' || type === 'school-audit') return renderSchoolForms(type, list, schoolSettingsSource())
   const pages: string[] = []
   if (type === 'approval') pages.push(...approvalPagesHtml(list))
   if (type === 'reimbursement') pages.push(...buildReimbursementForms(list).map((form) => bxFormHtml(form)))
@@ -682,11 +636,13 @@ async function printOneForm(type: SingleFormType, list: TravelApplication[]): Pr
 }
 
 async function doPrint(type: PrintType): Promise<void> {
-  const list = props.printOnly
-    ? (props.rows || [])
-    : (selectedRows.value.length ? selectedRows.value : applications.value)
+  // 打印范围只认勾选，不勾就不打。这四张单据是套打在印刷好的纸上的，
+  // 误打整批直接废掉几十张空白单据 —— 以前"没勾就打当前列表全部"就出过这个事，
+  // 于是在抽屉外面加了一层拦截；但工具栏那条路没跟着改，同一个按钮两种行为。
+  // 规则收进组件自己这里，外面不用再嗅探 DOM 里有几个勾。
+  const list = props.printOnly ? (props.rows || []) : selectedRows.value
   if (!list.length) {
-    ElMessage.warning('没有可打印的差旅申请')
+    ElMessage.warning('请先勾选需要打印的差旅登记')
     return
   }
   await loadTravelPrinterOptions()

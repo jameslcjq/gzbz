@@ -39,6 +39,10 @@ import {
 } from '../../../shared/sync/runtime'
 import { isSyncableSettingKey } from '../../../shared/sync/appSettingsPolicy'
 import {
+  describeUniqueCollision,
+  parseUniqueConstraintError
+} from '../../../shared/sync/uniqueCollision'
+import {
   isUnifiedSyncPackageFileName,
   ownIncrementalPackageLastSequence,
   syncPackageFileName
@@ -318,13 +322,46 @@ async function upsertIncomingRow(
   }
   const entries = Object.entries(values)
   const columns = [...entries.map(([column]) => column), 'sync_uid']
-  await run(
-    database,
-    `INSERT INTO ${quoteIdentifier(registration.tableName)}
-       (${columns.map(quoteIdentifier).join(', ')})
-     VALUES (${columns.map(() => '?').join(', ')})`,
-    [...entries.map(([, value]) => value), syncUid]
+  try {
+    await run(
+      database,
+      `INSERT INTO ${quoteIdentifier(registration.tableName)}
+         (${columns.map(quoteIdentifier).join(', ')})
+       VALUES (${columns.map(() => '?').join(', ')})`,
+      [...entries.map(([, value]) => value), syncUid]
+    )
+  } catch (error) {
+    // 业务唯一键撞车：两台机器各自记了同一件事。整包回滚是对的（两条都收下就是重复
+    // 记账），但 SQLite 原话是 `UNIQUE constraint failed: index 'idx_xxx'`，操作员
+    // 看不出撞的是哪条、也不知道该做什么，而这个包每次同步都会重试、每次同样失败。
+    const explained = await explainUniqueCollision(database, registration.tableName, values, error)
+    throw explained ?? error
+  }
+}
+
+/** 拿到撞车的业务列和对方那一行的值，翻成一句能照着做的话；认不出来就返回 null 按原样抛。 */
+async function explainUniqueCollision(
+  database: DatabaseConnection,
+  tableName: string,
+  values: Record<string, unknown>,
+  error: unknown
+): Promise<Error | null> {
+  const target = parseUniqueConstraintError(
+    error instanceof Error ? error.message : String(error)
   )
+  if (!target) return null
+  let columns: string[] = []
+  if (target.kind === 'columns') {
+    columns = target.columns
+  } else {
+    const info = await all<{ name: string }>(
+      database,
+      `PRAGMA index_info(${quoteIdentifier(target.indexName)})`
+    ).catch(() => [])
+    columns = info.map((one) => one.name).filter(Boolean)
+  }
+  const key = columns.map((column) => ({ column, value: values[column] }))
+  return new Error(describeUniqueCollision(tableName, key))
 }
 
 async function deleteIncomingRow(

@@ -263,7 +263,6 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "township-sync:preview-master": {"module":"payroll","action":"township-sync:preview-master","permission":"payroll.edit","audit":true,"sensitiveLevel":"sensitive"},
   "travel-reimb:confirm-reimbursement": {"module":"reimbursement","action":"travel-reimb.confirm-reimbursement","permission":"reimbursement.submit","audit":true,"sensitiveLevel":"restricted"},
   "travel-reimb:list": {"module":"reimbursement","action":"travel-reimb.list","permission":"reimbursement.view","sensitiveLevel":"sensitive"},
-  "travel-reimb:mark-reimbursed": {"module":"reimbursement","action":"travel-reimb.mark-reimbursed","permission":"reimbursement.submit","audit":true,"sensitiveLevel":"restricted"},
   "travel-reimb:prepare-reimbursement": {"module":"reimbursement","action":"travel-reimb.prepare-reimbursement","permission":"reimbursement.view","sensitiveLevel":"sensitive"},
   "travel-reimb:status": {"module":"reimbursement","action":"travel-reimb.status","permission":"reimbursement.view","sensitiveLevel":"internal"},
   "travel-reimb:test": {"module":"reimbursement","action":"travel-reimb.test","permission":"reimbursement.view","audit":true,"sensitiveLevel":"sensitive"},

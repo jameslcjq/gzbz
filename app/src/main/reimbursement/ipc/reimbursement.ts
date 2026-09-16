@@ -2,47 +2,20 @@ import { ipcMain, shell } from 'electron'
 import { selectInstallmentAmount } from '../../../shared/invoiceInstallments'
 import { activeBatchDetails, cancelInstallmentBatch, saveInstallment } from '../services/invoiceInstallmentService'
 import { getDb } from '../db/client'
-import ExcelJS from 'exceljs'
 import fs from 'fs'
 import path from 'path'
 import { createHash } from 'crypto'
 import { getReimbursementExportDir } from '../paths'
-import { getSetting as getAppSetting } from '../services/settingsService'
 import { readReimbursementAccountingCheckData } from '../services/accountingCheckDataService'
 import {
-  buildIntegratedMappingNotes,
-  mapSubjectForIntegratedImport
-} from '../services/integratedSubjectMapping'
+  buildReimbursementPackage,
+  nextBatchNo,
+  readReimbursementUnit,
+  reportFingerprint,
+  writeImportWorkbook
+} from '../services/reimbursementPackage'
 
-// 批次号格式：YYYYMMDD + 3位序号。生成下一个序号 = 当天已存在的最大序号 + 1。
-function nextBatchNo(dateStr: string): string {
-  const ymd = dateStr.replace(/-/g, '')
-  const prefix = ymd
-  const db = getDb()
-  const row = db.prepare(
-    `SELECT MAX(batch_no) as max_no FROM (SELECT batch_no FROM invoice UNION SELECT batch_no FROM reimbursement_batch) WHERE batch_no LIKE ?`
-  ).get(`${prefix}%`) as { max_no?: string } | undefined
-  if (!row?.max_no) return `${prefix}001`
-  const seq = parseInt(row.max_no.slice(-3), 10) + 1
-  if (seq > 999) throw new Error('当天报账批次已达上限')
-  return `${prefix}${String(seq).padStart(3, '0')}`
-}
 
-const IMPORT_HEADERS = [
-  '*单位代码',
-  '*单位名称',
-  '*部门经济科目代码',
-  '*部门经济科目名称',
-  '摘要',
-  '*金额',
-  '*收款账户名称',
-  '*收款账户开户行',
-  '*收款账户账号',
-  '经办人',
-  '审核人',
-  '支付业务类型',
-  '确认不是政府采购项目支付',
-]
 
 type ReimbursementOverride = {
   amount?: number
@@ -99,16 +72,7 @@ type DirectPayRawRecord = {
   is_gov_pur_pay: string
 }
 
-function getSetting(db: any, key: string, fallback = ''): string {
-  const value = getAppSetting(key)
-  if (value) return value
-  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as any
-  return row?.value || fallback
-}
 
-function reportFingerprint(data: any): string {
-  return createHash('sha256').update(JSON.stringify([data.date, data.batchNo, data.detailRows])).digest('hex')
-}
 
 function asPushString(value: any): string {
   if (value === null || value === undefined) return ''
@@ -163,14 +127,7 @@ function getOverride(overrides: ReimbursementOverrides | undefined, id: any): Re
 function buildPackageData(invoiceRows: any[], dateStr: string, batchNo: string, overrides?: ReimbursementOverrides) {
   const db = getDb()
   const subjectMap = getSubjectMap(db)
-  // 单位信息以「单位设置」里的统一 unit 配置为准（app_settings 的 unit 这个 JSON）。
-  // 这里原先直接读扁平的 unit_code 行，而单位设置根本不写那一行，于是每次都退回
-  // 写死的默认值 —— 那是另一所学校的代码，会把本单位的款项报到别人单位名下。
-  // 取不到就明确报错，不允许拿别人的单位代码顶上。
-  const unitCode = getAppSetting('unit_code').trim()
-  if (!unitCode) throw new Error('未设置单位代码，请先在「单位设置」里填写单位代码，再生成报账表')
-  const unitName = getAppSetting('unit_name').trim()
-  const unitShort = getAppSetting('unit_short').trim() || unitName
+  const unit = readReimbursementUnit()
   const errors: string[] = []
 
   const detailRows = invoiceRows.map((row, index) => {
@@ -205,107 +162,16 @@ function buildPackageData(invoiceRows: any[], dateStr: string, batchNo: string, 
     return item
   })
 
-  const voucherMap = new Map<string, any>()
-  for (const row of detailRows) {
-    const key = row.reimbursementSubject || '未分类'
-    const current = voucherMap.get(key) || {
-      reimbursementSubject: key,
-      amount: 0,
-      deptEcoClass: row.deptEcoClass,
-      summary: row.summary,
-    }
-    current.amount += row.amount
-    voucherMap.set(key, current)
-  }
-  const voucherRows = Array.from(voucherMap.values()).map((row, index) => ({ seq: index + 1, ...row }))
-
-  // 导入表/推送数据用映射后的科目（一体化不认办公设备购置等科目），
-  // detailRows/voucherRows/发票行保留真实科目，作为固定资产跟踪的检查依据。
-  const mappingResults = detailRows.map(row =>
-    mapSubjectForIntegratedImport(row.reimbursementSubject, row.deptEcoClass, name =>
-      String(subjectMap.get(name)?.dept_eco_class || '')
-    )
-  )
-  const importRows = detailRows.map((row, index) => ({
-    '*单位代码': unitCode,
-    '*单位名称': unitName,
-    '*部门经济科目代码': mappingResults[index].deptEcoClass,
-    '*部门经济科目名称': mappingResults[index].subject,
-    '摘要': row.summary,
-    '*金额': row.amount,
-    '*收款账户名称': row.payeeName,
-    '*收款账户开户行': row.payeeBank,
-    '*收款账户账号': row.payeeAccount,
-    '经办人': '',
-    '审核人': '',
-    '支付业务类型': '',
-    '确认不是政府采购项目支付': '是',
-  }))
-  const mappingNotes = buildIntegratedMappingNotes(mappingResults, detailRows.map(row => row.amount))
-
-  const totalAmount = detailRows.reduce((sum, row) => sum + row.amount, 0)
-  return {
+  return buildReimbursementPackage({
     batchNo,
     date: dateStr,
-    unitCode,
-    unitName,
-    unitShort,
-    count: detailRows.length,
-    totalAmount,
+    unit,
     detailRows,
-    voucherRows,
-    importHeaders: IMPORT_HEADERS,
-    importRows,
-    mappingNotes,
     errors,
-  }
-}
-
-function styleHeaderRow(row: ExcelJS.Row) {
-  row.font = { bold: true }
-  row.alignment = { vertical: 'middle', horizontal: 'center' }
-  row.eachCell(cell => {
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEAF2FF' } }
-    cell.border = {
-      top: { style: 'thin' }, left: { style: 'thin' },
-      bottom: { style: 'thin' }, right: { style: 'thin' },
-    }
+    lookupDeptEcoClass: name => String(subjectMap.get(name)?.dept_eco_class || '')
   })
 }
 
-function styleDataRange(sheet: ExcelJS.Worksheet, startRow: number, endRow: number, endCol: number) {
-  for (let r = startRow; r <= endRow; r++) {
-    for (let c = 1; c <= endCol; c++) {
-      const cell = sheet.getCell(r, c)
-      cell.border = {
-        top: { style: 'thin' }, left: { style: 'thin' },
-        bottom: { style: 'thin' }, right: { style: 'thin' },
-      }
-      cell.alignment = { vertical: 'middle', wrapText: true }
-    }
-  }
-}
-
-function writeImportSheet(workbook: ExcelJS.Workbook, data: any) {
-  const sheet = workbook.addWorksheet('导入用')
-  sheet.columns = IMPORT_HEADERS.map(header => ({ header, key: header, width: Math.max(14, header.length + 4) }))
-  for (const row of data.importRows) sheet.addRow(row)
-  styleHeaderRow(sheet.getRow(1))
-  sheet.getColumn('*金额').numFmt = '#,##0.00'
-  sheet.views = [{ state: 'frozen', ySplit: 1 }]
-  styleDataRange(sheet, 1, Math.max(1, data.importRows.length + 1), IMPORT_HEADERS.length)
-}
-
-async function writeImportWorkbook(data: any, outputDir: string): Promise<string> {
-  const workbook = new ExcelJS.Workbook()
-  workbook.creator = '账务辅助'
-  workbook.created = new Date()
-  workbook.modified = new Date()
-  writeImportSheet(workbook, data)
-  const filePath = path.join(outputDir, `报账导入_${data.batchNo}.xlsx`)
-  await workbook.xlsx.writeFile(filePath)
-  return filePath
-}
 
 function buildDirectPayRawRecords(data: any): DirectPayRawRecord[] {
   const rows = Array.isArray(data?.importRows) ? data.importRows : []

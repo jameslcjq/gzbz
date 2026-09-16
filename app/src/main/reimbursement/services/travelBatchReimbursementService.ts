@@ -1,49 +1,19 @@
-import ExcelJS from 'exceljs'
 import fs from 'fs'
-import path from 'path'
 import { createHash } from 'crypto'
 import type { TravelApplication, TravelApplicationListResult, TravelSchoolSettings } from '../../../shared/travelReimbursement'
-import { getSetting as getUnitSetting } from './settingsService'
+import { TRAVEL_SUBJECT_ERROR, isTravelReimbursementSubject } from '../../../shared/travelReimbursement'
 import { getDb } from '../db/client'
-import { getReimbursementExportDir } from '../paths'
-import { buildIntegratedMappingNotes, mapSubjectForIntegratedImport } from './integratedSubjectMapping'
 import { saveSourceReimbursementItem, sourceAlreadyReimbursed } from './sourceReimbursementService'
-import { listTravelApplications, markTravelReimbursed } from '../../services/travel-reimbursement/travelReimbursementService'
+import {
+  buildReimbursementPackage,
+  nextBatchNo,
+  readReimbursementUnit,
+  reportFingerprint,
+  writeImportWorkbook
+} from './reimbursementPackage'
+import { listTravelApplications } from '../../services/travel-reimbursement/travelReimbursementService'
 
-const IMPORT_HEADERS = [
-  '*单位代码', '*单位名称', '*部门经济科目代码', '*部门经济科目名称', '摘要', '*金额',
-  '*收款账户名称', '*收款账户开户行', '*收款账户账号', '经办人', '审核人', '支付业务类型',
-  '确认不是政府采购项目支付'
-]
-
-const TRAVEL_REIMBURSEMENT_SUBJECTS = new Set(['差旅费', '培训费'])
 export type TravelReimbursementSubjectSelections = Record<string, string>
-
-function getSetting(db: any, key: string, fallback = ''): string {
-  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as any
-  return String(row?.value || fallback)
-}
-
-function nextBatchNo(dateStr: string): string {
-  const prefix = String(dateStr || '').replace(/-/g, '')
-  if (!/^\d{8}$/.test(prefix)) throw new Error('报账日期无效')
-  const db = getDb()
-  const row = db.prepare(`
-    SELECT MAX(batch_no) AS max_no
-    FROM (
-      SELECT batch_no FROM invoice
-      UNION ALL
-      SELECT batch_no FROM reimbursement_batch
-      UNION ALL
-      SELECT batch_no FROM reimbursement_source_item
-    )
-    WHERE batch_no LIKE ?
-  `).get(`${prefix}%`) as any
-  if (!row?.max_no) return `${prefix}001`
-  const seq = Number.parseInt(String(row.max_no).slice(-3), 10) + 1
-  if (!Number.isFinite(seq) || seq > 999) throw new Error('当天报账批次已达上限')
-  return `${prefix}${String(seq).padStart(3, '0')}`
-}
 
 function schoolSettings(settingsBySchool: Record<string, TravelSchoolSettings>, app: TravelApplication): TravelSchoolSettings {
   if (app.school_id == null) return {}
@@ -72,9 +42,6 @@ function exactBankAccount(db: any, name: string): any {
   return rows[0]
 }
 
-function reportFingerprint(data: any): string {
-  return createHash('sha256').update(JSON.stringify([data.date, data.batchNo, data.detailRows])).digest('hex')
-}
 
 function hashFile(filePath: string): string {
   if (!filePath || !fs.existsSync(filePath)) return ''
@@ -93,14 +60,8 @@ function buildTravelPackage(
   const apps = applicationIds.map(id => byId.get(Number(id))).filter(Boolean) as TravelApplication[]
   if (apps.length !== applicationIds.length) throw new Error('部分差旅登记不存在或已不属于未报账状态，请刷新后重试')
 
-  // 单位信息以「单位设置」里的统一 unit 配置为准（app_settings 的 unit 这个 JSON）。
-  // 这里原先直接读扁平的 unit_code 行，而单位设置根本不写那一行，于是每次都退回
-  // 写死的默认值 —— 那是另一所学校的代码，会把本单位的款项报到别人单位名下。
-  // 取不到就明确报错，不允许拿别人的单位代码顶上。
-  const unitCode = getUnitSetting('unit_code').trim()
-  if (!unitCode) throw new Error('未设置单位代码，请先在「单位设置」里填写单位代码，再生成报账表')
-  const unitName = getUnitSetting('unit_name').trim() || String(apps[0]?.unit_name || '')
-  const unitShort = getUnitSetting('unit_short').trim() || unitName
+  // 单位设置没填就报错；差旅这边额外允许用差旅登记带回来的单位名兜底。
+  const unit = readReimbursementUnit(String(apps[0]?.unit_name || ''))
   const subjectRows = db.prepare('SELECT * FROM account_subject').all() as any[]
   const subjectMap = new Map(subjectRows.map(row => [String(row.name || '').trim(), row]))
   const errors: string[] = []
@@ -155,82 +116,27 @@ function buildTravelPackage(
         })
       }
     }
-    if (!TRAVEL_REIMBURSEMENT_SUBJECTS.has(item.reimbursementSubject)) {
-      errors.push(`${prefix}记账科目只能选择“差旅费”或“培训费”`)
+    if (!isTravelReimbursementSubject(item.reimbursementSubject)) {
+      errors.push(`${prefix}${TRAVEL_SUBJECT_ERROR}`)
     }
     if (item.reimbursementSubject && !subjectInfo.id) errors.push(`${prefix}记账科目「${item.reimbursementSubject}」不在报账科目表中`)
     if (!item.deptEcoClass) errors.push(`${prefix}缺部门经济科目代码`)
     return item
   })
 
-  const voucherMap = new Map<string, any>()
-  for (const row of detailRows) {
-    const key = row.reimbursementSubject || '差旅费'
-    const current = voucherMap.get(key) || {
-      reimbursementSubject: key,
-      amount: 0,
-      deptEcoClass: row.deptEcoClass,
-      summary: row.summary,
-    }
-    current.amount += row.amount
-    voucherMap.set(key, current)
-  }
-  const voucherRows = Array.from(voucherMap.values()).map((row, index) => ({ seq: index + 1, ...row }))
-
-  const mappingResults = detailRows.map(row =>
-    mapSubjectForIntegratedImport(row.reimbursementSubject, row.deptEcoClass, name =>
-      String(subjectMap.get(name)?.dept_eco_class || '')
-    )
-  )
-  const importRows = detailRows.map((row, index) => ({
-    '*单位代码': unitCode,
-    '*单位名称': unitName,
-    '*部门经济科目代码': mappingResults[index].deptEcoClass,
-    '*部门经济科目名称': mappingResults[index].subject,
-    '摘要': row.summary,
-    '*金额': row.amount,
-    '*收款账户名称': row.payeeName,
-    '*收款账户开户行': row.payeeBank,
-    '*收款账户账号': row.payeeAccount,
-    '经办人': '',
-    '审核人': '',
-    '支付业务类型': '',
-    '确认不是政府采购项目支付': '是',
-  }))
-
   return {
-    batchNo,
-    date: dateStr,
-    unitCode,
-    unitName,
-    unitShort,
-    count: detailRows.length,
-    totalAmount: detailRows.reduce((sum, row) => sum + Number(row.amount || 0), 0),
-    detailRows,
-    voucherRows,
-    importHeaders: IMPORT_HEADERS,
-    importRows,
-    mappingNotes: buildIntegratedMappingNotes(mappingResults, detailRows.map(row => row.amount)),
-    errors,
-    missingBanks,
+    ...buildReimbursementPackage({
+      batchNo,
+      date: dateStr,
+      unit,
+      detailRows,
+      errors,
+      lookupDeptEcoClass: name => String(subjectMap.get(name)?.dept_eco_class || '')
+    }),
+    missingBanks
   }
 }
 
-async function writeImportWorkbook(data: any): Promise<string> {
-  const workbook = new ExcelJS.Workbook()
-  workbook.creator = '账务辅助'
-  const sheet = workbook.addWorksheet('导入用')
-  sheet.columns = IMPORT_HEADERS.map(header => ({ header, key: header, width: Math.max(14, header.length + 4) }))
-  for (const row of data.importRows) sheet.addRow(row)
-  sheet.getRow(1).font = { bold: true }
-  sheet.getRow(1).alignment = { vertical: 'middle', horizontal: 'center' }
-  sheet.getColumn('*金额').numFmt = '#,##0.00'
-  sheet.views = [{ state: 'frozen', ySplit: 1 }]
-  const outputDir = getReimbursementExportDir()
-  const filePath = path.join(outputDir, `报账导入_${data.batchNo}.xlsx`)
-  await workbook.xlsx.writeFile(filePath)
-  return filePath
-}
 
 function upsertBatchReport(db: any, data: any, importPath: string): void {
   db.prepare(`
@@ -282,7 +188,7 @@ export async function confirmTravelReimbursement(
   batchNo: string,
   generated?: { importPath?: string; reportFingerprint?: string },
   subjectSelections: TravelReimbursementSubjectSelections = {}
-): Promise<{ batchNo: string; count: number; syncWarnings: string[] }> {
+): Promise<{ batchNo: string; count: number }> {
   if (!Array.isArray(applicationIds) || !applicationIds.length) throw new Error('未选择差旅登记')
   if (!batchNo) throw new Error('批次号为空，请重新生成报账表')
   const db = getDb()
@@ -304,6 +210,8 @@ export async function confirmTravelReimbursement(
     ? generated.importPath
     : await writeImportWorkbook(data)
 
+  // 落批次就是报账这件事的全部。差旅系统不记录报账状态（登记+打印模式），
+  // 不往回写，也就没有"回写失败"这种半成品状态要处理。
   db.transaction(() => {
     for (const row of data.detailRows) {
       saveSourceReimbursementItem(db, {
@@ -325,29 +233,17 @@ export async function confirmTravelReimbursement(
     upsertBatchReport(db, data, importPath)
   })()
 
-  const syncWarnings: string[] = []
-  for (const id of applicationIds) {
-    try {
-      await markTravelReimbursed(Number(id), batchNo)
-    } catch (error) {
-      syncWarnings.push(`差旅登记 #${id} 状态回写失败：${(error as Error).message}`)
-    }
-  }
-  return { batchNo, count: applicationIds.length, syncWarnings }
+  return { batchNo, count: applicationIds.length }
 }
 
-export async function syncKnownTravelReimbursementStatuses(result: TravelApplicationListResult): Promise<TravelApplicationListResult> {
+// 差旅列表里的「已报账」按本机批次标注：唯一的事实来源就是 reimbursement_source_item。
+export function applyLocalReimbursedStatus(result: TravelApplicationListResult): TravelApplicationListResult {
   const db = getDb()
-  await Promise.all(result.applications.map(async app => {
-    if (app.status === 'reimbursed' || app.status === 'archived') return
+  for (const app of result.applications) {
     const local = sourceAlreadyReimbursed(db, 'travel', Number(app.id))
-    if (!local?.batchNo) return
-    try {
-      const updated = await markTravelReimbursed(Number(app.id), local.batchNo)
-      Object.assign(app, updated)
-    } catch {
-      // 本地批次已经是会计事实；远端偶发失败时下次刷新继续自动补写，不另造“待推送”业务状态。
-    }
-  }))
+    if (!local?.batchNo) continue
+    app.status = 'reimbursed'
+    app.batch_no = local.batchNo
+  }
   return result
 }

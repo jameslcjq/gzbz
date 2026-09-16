@@ -4,9 +4,17 @@ import { ElMessage } from 'element-plus'
 import type {
   TravelApplication,
   TravelIntegrationStatus,
+  TravelMissingBankRow,
+  TravelReimbursementPackage,
+  TravelReimbursementSubject,
   TravelSchoolSettings
 } from '../../../../../../shared/travelReimbursement'
+import {
+  TRAVEL_REIMBURSEMENT_SUBJECTS,
+  isTravelReimbursementSubject
+} from '../../../../../../shared/travelReimbursement'
 import TravelReimbursementDocuments from './TravelReimbursementDocuments.vue'
+import { saveBankAccountRows } from './travelBankAccountSave'
 import {
   loadReimbursementPrintOptions,
   printReimbursementTab,
@@ -17,30 +25,6 @@ import {
 } from './reimbursementPrint'
 
 type TravelFilter = 'unreimbursed' | 'reimbursed' | 'all'
-type TravelSubject = '差旅费' | '培训费'
-type TravelBatchPackage = {
-  batchNo: string
-  date: string
-  unitName: string
-  count: number
-  totalAmount: number
-  detailRows: Array<{
-    id: number
-    sourceId: number
-    sourceNo: string
-    payeeName: string
-    amount: number
-    payeeBank: string
-    payeeAccount: string
-    reimbursementSubject: string
-    summary: string
-    deptEcoClass: string
-  }>
-  importPath: string
-  reportFingerprint: string
-}
-
-const TRAVEL_SUBJECTS: TravelSubject[] = ['差旅费', '培训费']
 const status = ref<TravelIntegrationStatus>({ centerUrl: '', licensed: false })
 const loading = ref(false)
 const testing = ref(false)
@@ -52,24 +36,21 @@ const month = ref('')
 const keyword = ref('')
 const documentsVisible = ref(false)
 // 缺银行信息时不再把人挡在外面：把缺的人列出来当场补录，存进「银行账号」表后自动重试。
-type MissingBankRow = { payeeName: string; payeeBank: string; payeeAccount: string; bankAccountId?: number }
 const bankDialogVisible = ref(false)
-const bankRows = ref<MissingBankRow[]>([])
+const bankRows = ref<TravelMissingBankRow[]>([])
 const bankSaving = ref(false)
-const documentsHostRef = ref<HTMLElement | null>(null)
 
 const reimburseDialogVisible = ref(false)
 const reimbursePreparing = ref(false)
 const reimburseSubmitting = ref(false)
 const reimburseDate = ref(todayText())
 const reimburseSelected = ref<TravelApplication[]>([])
-const reimbursePackage = ref<TravelBatchPackage | null>(null)
-const reimburseSubjectSelections = ref<Record<string, TravelSubject>>({})
+const reimbursePackage = ref<TravelReimbursementPackage | null>(null)
+const reimburseSubjectSelections = ref<Record<string, TravelReimbursementSubject>>({})
 
-// 打印范围：勾了就打勾的，没勾就打当前筛选出来的全部。
-const rowsForPrint = computed(() =>
-  selectedRows.value.length ? selectedRows.value : filteredApplications.value
-)
+// 打印范围只认勾选。规则在 TravelReimbursementDocuments 的 doPrint 里，
+// 这里只负责把勾中的行递过去；没勾时递空数组，那边会提示先勾选。
+const rowsForPrint = computed(() => selectedRows.value)
 
 const filteredApplications = computed(() => applications.value.filter((app) => {
   const current = String(app.status || '')
@@ -120,10 +101,10 @@ function statusType(app: TravelApplication): 'success' | 'warning' | 'info' {
   return 'info'
 }
 
-function defaultTravelSubject(app: TravelApplication): TravelSubject {
+function defaultTravelSubject(app: TravelApplication): TravelReimbursementSubject {
   const settings = app.school_id == null ? undefined : settingsBySchool.value[String(app.school_id)]
   const configured = String(settings?.reimbursementSubject || '').trim()
-  return TRAVEL_SUBJECTS.includes(configured as TravelSubject) ? configured as TravelSubject : '差旅费'
+  return isTravelReimbursementSubject(configured) ? configured : '差旅费'
 }
 
 async function loadStatus(): Promise<void> {
@@ -141,7 +122,7 @@ async function loadList(): Promise<void> {
   }
   loading.value = true
   try {
-    // 状态在桌面端统一过滤：本地已经确认、但远端暂时未回写成功的记录也能立即显示为已报账。
+    // 「已报账」由主进程按本机批次标注：差旅系统只管登记和打印，不记录报账状态。
     const result = await window.salaryApi.listTravelApplications({
       month: month.value,
       keyword: keyword.value,
@@ -185,25 +166,24 @@ function openReimbursement(): void {
   reimburseSelected.value = [...selectedRows.value]
   reimburseSubjectSelections.value = Object.fromEntries(
     reimburseSelected.value.map(row => [String(row.id), defaultTravelSubject(row)])
-  ) as Record<string, TravelSubject>
+  ) as Record<string, TravelReimbursementSubject>
   reimburseDate.value = todayText()
   reimbursePackage.value = null
   reimburseDialogVisible.value = true
 }
 
-async function travelReimbursementCommand<T>(payload: any): Promise<T> {
-  const invoke = window.salaryApi.markTravelReimbursed as unknown as (command: any) => Promise<T>
-  // subjectSelections 这类字段直接取自 ref/reactive，取出来的是 Vue 的 Proxy。
-  // Electron IPC 用结构化克隆传参，克隆不了 Proxy，会抛「An object could not be cloned」。
-  // 在这个唯一出口处统一深拷成普通对象，调用方就不必各自记得 toRaw；
-  // 负载全是数字、字符串和纯记录，JSON 往返是安全的，而且能把嵌套层的 Proxy 一起剥掉。
-  return invoke(JSON.parse(JSON.stringify(payload)))
+// subjectSelections 这类字段直接取自 ref/reactive，取出来的是 Vue 的 Proxy。
+// Electron IPC 用结构化克隆传参，克隆不了 Proxy，会抛「An object could not be cloned」。
+// 过一遍 JSON 深拷成普通对象，嵌套层的 Proxy 也一起剥掉；里面全是数字、字符串和纯记录，
+// JSON 往返是安全的。
+function plain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value))
 }
 
 async function generateReimbursementPackage(): Promise<void> {
   if (!reimburseSelected.value.length) return
   const invalidSubject = reimburseSelected.value.find(row =>
-    !TRAVEL_SUBJECTS.includes(reimburseSubjectSelections.value[String(row.id)])
+    !isTravelReimbursementSubject(reimburseSubjectSelections.value[String(row.id)])
   )
   if (invalidSubject) {
     ElMessage.warning(`请为 ${invalidSubject.applicant_name || invalidSubject.application_no} 选择差旅费或培训费`)
@@ -211,15 +191,13 @@ async function generateReimbursementPackage(): Promise<void> {
   }
   reimbursePreparing.value = true
   try {
-    const data = await travelReimbursementCommand<TravelBatchPackage>({
-      action: 'prepare',
-      applicationIds: reimburseSelected.value.map((row) => Number(row.id)),
-      dateStr: reimburseDate.value,
-      subjectSelections: reimburseSubjectSelections.value,
-    })
-    const pending = data as unknown as { needsBankInfo?: boolean; missingBanks?: MissingBankRow[] }
-    if (pending?.needsBankInfo) {
-      bankRows.value = (pending.missingBanks || []).map(one => ({ ...one }))
+    const data = await window.salaryApi.prepareTravelReimbursement(
+      reimburseSelected.value.map((row) => Number(row.id)),
+      reimburseDate.value,
+      plain(reimburseSubjectSelections.value)
+    )
+    if (data.needsBankInfo) {
+      bankRows.value = data.missingBanks.map(one => ({ ...one }))
       bankDialogVisible.value = true
       return
     }
@@ -240,18 +218,9 @@ async function saveBankRowsAndRetry(): Promise<void> {
   }
   bankSaving.value = true
   try {
-    for (const row of bankRows.value) {
-      const payload = {
-        payee_name: row.payeeName,
-        payee_bank: row.payeeBank.trim(),
-        payee_account: row.payeeAccount.trim()
-      }
-      // 已有记录只是缺字段就更新，没有记录才新增，避免同名重复行。
-      const res = row.bankAccountId
-        ? await window.api.crud.update('bankAccount', row.bankAccountId, payload)
-        : await window.api.crud.insert('bankAccount', { ...payload, created_at: new Date().toISOString() })
-      if (!res.success) throw new Error(`${row.payeeName}：${res.error}`)
-    }
+    // 保存循环连同"新增成功就回填 id、重试走 update"的幂等约定都在 travelBankAccountSave 里，
+    // 单测直接跑那一份，不需要把整个视图挂起来。
+    await saveBankAccountRows(bankRows.value, window.api.crud)
     bankDialogVisible.value = false
     ElMessage.success('银行信息已保存，正在重新生成报账表')
     await generateReimbursementPackage()
@@ -267,27 +236,19 @@ async function confirmReimbursement(): Promise<void> {
   if (!pkg) return
   reimburseSubmitting.value = true
   try {
-    const result = await travelReimbursementCommand<{ batchNo: string; count: number; syncWarnings?: string[] }>({
-      action: 'confirm',
-      applicationIds: reimburseSelected.value.map((row) => Number(row.id)),
-      dateStr: reimburseDate.value,
-      batchNo: pkg.batchNo,
-      generated: {
-        importPath: pkg.importPath,
-        reportFingerprint: pkg.reportFingerprint,
-      },
-      subjectSelections: reimburseSubjectSelections.value,
-    })
+    const result = await window.salaryApi.confirmTravelReimbursement(
+      reimburseSelected.value.map((row) => Number(row.id)),
+      reimburseDate.value,
+      pkg.batchNo,
+      { importPath: pkg.importPath, reportFingerprint: pkg.reportFingerprint },
+      plain(reimburseSubjectSelections.value)
+    )
     reimburseDialogVisible.value = false
     reimbursePackage.value = null
     reimburseSelected.value = []
     reimburseSubjectSelections.value = {}
     selectedRows.value = []
-    if (result.syncWarnings?.length) {
-      ElMessage.warning(`批次 ${result.batchNo} 已确认；差旅状态将在刷新时继续自动回写`)
-    } else {
-      ElMessage.success(`批次 ${result.batchNo} 已确认并进入已报账批次`)
-    }
+    ElMessage.success(`批次 ${result.batchNo} 已确认并进入已报账批次`)
     await loadList()
   } catch (error) {
     ElMessage.error('确认报账失败：' + (error as Error).message)
@@ -313,19 +274,6 @@ function openDocuments(): void {
   documentsVisible.value = true
 }
 
-// 旧页面此前“未勾选时打印当前列表全部记录”。现把它作为只负责单据打印的子页保留，
-// 外层捕获打印点击：没有勾选任何行时直接拦截，避免误打印整批。
-function guardDocumentPrint(event: MouseEvent): void {
-  const button = (event.target as HTMLElement | null)?.closest('button')
-  const text = String(button?.textContent || '').replace(/\s+/g, '')
-  if (!button || !/打印登记单|打印报销单|学校报销单|财务审核监督表|全部打印/.test(text)) return
-  const host = documentsHostRef.value
-  const checked = host?.querySelectorAll('.el-table__body-wrapper .el-checkbox.is-checked').length || 0
-  if (checked > 0) return
-  event.preventDefault()
-  event.stopPropagation()
-  ElMessage.warning('请先勾选需要打印的差旅登记')
-}
 
 onMounted(async () => {
   await loadStatus()
@@ -434,7 +382,7 @@ onMounted(async () => {
           <el-table-column label="记账科目" width="140">
             <template #default="{ row }">
               <el-select v-model="reimburseSubjectSelections[String(row.id)]" size="small" style="width: 110px">
-                <el-option v-for="subject in TRAVEL_SUBJECTS" :key="subject" :label="subject" :value="subject" />
+                <el-option v-for="subject in TRAVEL_REIMBURSEMENT_SUBJECTS" :key="subject" :label="subject" :value="subject" />
               </el-select>
             </template>
           </el-table-column>
@@ -488,7 +436,7 @@ onMounted(async () => {
               </thead>
               <tbody>
                 <tr v-for="row in reimbursePackage.detailRows" :key="row.sourceId">
-                  <td>{{ row.id ? reimbursePackage.detailRows.indexOf(row) + 1 : '' }}</td>
+                  <td>{{ row.seq }}</td>
                   <td>{{ row.payeeName }}</td>
                   <td>{{ row.reimbursementSubject }}</td>
                   <td class="money-cell">{{ money(row.amount) }}</td>
@@ -541,7 +489,7 @@ onMounted(async () => {
     </el-dialog>
 
     <el-drawer v-model="documentsVisible" title="差旅单据查看与打印" size="96%" destroy-on-close>
-      <div ref="documentsHostRef" class="travel-documents-host" @click.capture="guardDocumentPrint">
+      <div class="travel-documents-host">
         <TravelReimbursementDocuments />
       </div>
     </el-drawer>

@@ -610,7 +610,7 @@ async function revertBatch() {
   if (!batchNo.value) return
   try {
     const { value: confirmText } = await ElMessageBox.prompt(
-      `确认要撤销批次 ${batchNo.value} 吗？此操作会把所有发票退回"待报销"状态。请输入 ok 确认：`,
+      `确认要撤销批次 ${batchNo.value} 吗？此操作会把批次里的发票退回"待报销"、差旅登记退回"未报账"，两者都可以重新报账。请输入 ok 确认：`,
       '撤销报账',
       {
         confirmButtonText: '确认撤销',
@@ -621,7 +621,7 @@ async function revertBatch() {
     )
     const res = await window.api.reimbursement.revertBatch(batchNo.value, confirmText || '')
     if (!res.success) { ElMessage.error(res.error || '撤销失败'); return }
-    ElMessage.success(`已撤销 ${res.data?.affected} 张发票`)
+    ElMessage.success(`已撤销 ${res.data?.affected} 条报账记录`)
     batchNo.value = ''
     await loadBatches()
     await loadData()

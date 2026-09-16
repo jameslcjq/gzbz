@@ -2,10 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { PortalFrameExecutionResult } from '../shared/portalAutomationInstall'
 import type { PayrollInstanceSummary } from '../shared/payrollInstance'
 import type {
-  TravelApplication,
   TravelApplicationListResult,
   TravelIntegrationStatus,
-  TravelListQuery
+  TravelListQuery,
+  TravelReimbursementPreparation
 } from '../shared/travelReimbursement'
 import type {
   AppSummary,
@@ -707,8 +707,29 @@ const salaryApi = {
     ipcRenderer.invoke('travel-reimb:test'),
   listTravelApplications: (query?: TravelListQuery): Promise<TravelApplicationListResult> =>
     ipcRenderer.invoke('travel-reimb:list', query ?? {}),
-  markTravelReimbursed: (id: number, batchNo?: string): Promise<TravelApplication> =>
-    ipcRenderer.invoke('travel-reimb:mark-reimbursed', id, batchNo),
+  // 差旅系统是「登记+打印模式」，不记录报账状态：没有"标记已报销"这个动作，
+  // 报账事实只在本机的统一批次里（reimbursement_source_item）。
+  prepareTravelReimbursement: (
+    applicationIds: number[],
+    dateStr: string,
+    subjectSelections?: Record<string, string>
+  ): Promise<TravelReimbursementPreparation> =>
+    ipcRenderer.invoke('travel-reimb:prepare-reimbursement', applicationIds, dateStr, subjectSelections),
+  confirmTravelReimbursement: (
+    applicationIds: number[],
+    dateStr: string,
+    batchNo: string,
+    generated?: { importPath?: string; reportFingerprint?: string },
+    subjectSelections?: Record<string, string>
+  ): Promise<{ batchNo: string; count: number }> =>
+    ipcRenderer.invoke(
+      'travel-reimb:confirm-reimbursement',
+      applicationIds,
+      dateStr,
+      batchNo,
+      generated,
+      subjectSelections
+    ),
 
   // === 邮件附件下载 ===
   listMailAccounts: (): Promise<MailAccountView[]> =>

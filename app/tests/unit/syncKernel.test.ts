@@ -38,6 +38,10 @@ import {
   sha256Hex
 } from '../../src/main/services/sync/syncPackageCrypto'
 import { isSynchronizedBusinessColumn } from '../../src/shared/sync/columnPolicy'
+import {
+  describeUniqueCollision,
+  parseUniqueConstraintError
+} from '../../src/shared/sync/uniqueCollision'
 import { randomBytes } from 'node:crypto'
 
 const local: LocalSyncIdentity = {
@@ -339,5 +343,65 @@ describe('同步载荷加解密', () => {
 
   it('非法密钥长度抛错', () => {
     expect(() => sealPayload(Buffer.from('x'), randomBytes(16))).toThrow()
+  })
+})
+
+describe('同步导入撞上业务唯一键', () => {
+  // 两台机器各自把同一件业务事实记了一遍（同一条差旅报两次、同号批次两份、同一个
+  // 收款账号录两遍）。整包回滚是对的 —— 两条都收下就是重复记账。问题在报错本身：
+  // SQLite 原话是一句英文，操作员看不出撞的是哪条、也不知道该做什么，而这个包不会
+  // 被删掉，每次同步都重试、每次同样失败，包里捎带的其他变更全被扣在后面。
+  it('认得出 SQLite 两种唯一约束报错写法', () => {
+    // 分部唯一索引（差旅明细那条）实际报的是列名形式，不是索引名形式。
+    expect(parseUniqueConstraintError(
+      'UNIQUE constraint failed: reimbursement_source_item.source_type, reimbursement_source_item.source_id'
+    )).toEqual({ kind: 'columns', columns: ['source_type', 'source_id'] })
+
+    expect(parseUniqueConstraintError('UNIQUE constraint failed: bank_account.payee_account'))
+      .toEqual({ kind: 'columns', columns: ['payee_account'] })
+
+    expect(parseUniqueConstraintError("UNIQUE constraint failed: index 'idx_reimbursement_source_active'"))
+      .toEqual({ kind: 'index', indexName: 'idx_reimbursement_source_active' })
+  })
+
+  it('不是唯一约束的错误不认领，按原样抛回去', () => {
+    expect(parseUniqueConstraintError('NOT NULL constraint failed: invoice.payee_name')).toBeNull()
+    expect(parseUniqueConstraintError('database is locked')).toBeNull()
+    expect(parseUniqueConstraintError('')).toBeNull()
+  })
+
+  it('差旅明细撞车时说清楚撞的是哪条、去哪儿撤', () => {
+    const message = describeUniqueCollision('reimbursement_source_item', [
+      { column: 'source_type', value: 'travel' },
+      { column: 'source_id', value: 5 }
+    ])
+    expect(message).toContain('source_type=travel')
+    expect(message).toContain('source_id=5')
+    expect(message).toContain('撤销该批')
+    expect(message).toContain('重新同步')
+    expect(message).not.toContain('UNIQUE')
+  })
+
+  it('批次号和银行账号各给各的处理办法', () => {
+    expect(describeUniqueCollision('reimbursement_batch', [{ column: 'batch_no', value: '20260917001' }]))
+      .toContain('同一天各自生成了同号批次')
+    expect(describeUniqueCollision('bank_account', [{ column: 'payee_account', value: '6228001' }]))
+      .toContain('「银行账号」页')
+  })
+
+  it('认不出的表、拿不到索引信息时也给一句能用的话，不把英文漏出去', () => {
+    const message = describeUniqueCollision('some_new_table', [])
+    expect(message).toContain('some_new_table')
+    expect(message).toContain('撤销或删除其中一条')
+    expect(message).not.toContain('UNIQUE')
+  })
+
+  it('sync_uid 不算业务键，不往说明里写', () => {
+    const message = describeUniqueCollision('reimbursement_batch', [
+      { column: 'sync_uid', value: 'abc' },
+      { column: 'batch_no', value: '20260917001' }
+    ])
+    expect(message).not.toContain('sync_uid')
+    expect(message).toContain('batch_no=20260917001')
   })
 })

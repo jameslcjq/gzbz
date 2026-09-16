@@ -3,7 +3,6 @@
 // 授权中心再转发差旅系统(travel-web)。客户端无需配置额外令牌。
 import { getLicenseServerUrl, getSavedLicenseKey } from '../licenseService'
 import type {
-  TravelApplication,
   TravelApplicationListResult,
   TravelIntegrationStatus,
   TravelListQuery
@@ -75,16 +74,11 @@ export async function listTravelApplications(
   }
 }
 
-export async function markTravelReimbursed(
-  id: number,
-  batchNo?: string
-): Promise<TravelApplication> {
-  if (!Number.isFinite(Number(id))) throw new Error('差旅登记编号无效')
-  return callCenter<TravelApplication>(`/travel/applications/${Number(id)}/reimbursed`, {
-    method: 'POST',
-    body: { batch_no: batchNo || '' }
-  })
-}
+// 这里没有「标记已报销」。差旅系统是登记+打印模式，服务端的状态流转（setStatus /
+// markIntegrationReimbursed）在 b76e9d6 就整体关掉了，回写过去只会拿到 500。
+// 报账事实由本机的统一批次持有：reimbursement_source_item 的
+// (source_type, source_id) 唯一索引挡重复报账，列表按本地批次显示「已报账」。
+// 别再把 POST 加回来 —— 除非同时把 travel-web 的服务端实现也做回来。
 
 export async function testTravelIntegration(): Promise<{ ok: boolean; count: number }> {
   const result = await listTravelApplications({})

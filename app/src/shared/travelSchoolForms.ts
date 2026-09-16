@@ -1,58 +1,16 @@
 // 网页端和桌面端共用两张学校纸质样表；不改变审批状态，也不生成签名。
+// 转义、套打值包装、人民币大写三件套与桌面端的单据渲染共用一份实现，见 travelFormPrimitives。
+// 金额格式没有共用：这两张表要两位小数，登记单/报销单要"整数不带小数位"对齐印刷格子。
+import {
+  escapeFormHtml as esc,
+  printedValue as v,
+  rmbUpper,
+  toFiniteNumber as num
+} from './travelFormPrimitives'
+
 export type SchoolFormType = 'school-expense' | 'school-audit'
-const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!))
-const num = (value: unknown) => Number.isFinite(Number(value)) ? Number(value) : 0
 const amt = (value: unknown) => num(value) ? num(value).toFixed(2) : ''
-// 套打（单据是印刷好的）时只打填写的内容：值一律包一层 .tv-v，
-// 打印侧把整页 visibility:hidden、只放行 .tv-v，版面几何一点不动。
-const v = (content: unknown) => {
-  const text = String(content ?? '')
-  return text === '' ? '' : `<span class="tv-v">${text}</span>`
-}
 const sum = (lines: any[], key: string) => lines.reduce((total, line) => total + Math.round(num(line[key]) * 100), 0) / 100
-function rmbUpper(value: number) {
-  const cents = Math.round(num(value) * 100)
-  if (cents <= 0) return '零元整'
-  const D = '零壹贰叁肆伍陆柒捌玖'
-  const U1 = ['', '拾', '佰', '仟']
-  const U2 = ['', '万', '亿']
-  let yuanPart = Math.floor(cents / 100)
-  const jiao = Math.floor((cents % 100) / 10)
-  const fen = cents % 10
-  let text = ''
-  let sec = 0
-  let needZero = false
-  while (yuanPart > 0) {
-    const part = yuanPart % 10000
-    if (part > 0) {
-      let partText = ''
-      let p = part
-      let zero = false
-      for (let i = 0; p > 0; i++) {
-        const d = p % 10
-        if (d === 0) {
-          if (partText) zero = true
-        } else {
-          partText = D[d] + U1[i] + (zero ? '零' : '') + partText
-          zero = false
-        }
-        p = Math.floor(p / 10)
-      }
-      text = partText + U2[sec] + (needZero ? '零' : '') + text
-      needZero = part < 1000
-    } else if (text) {
-      needZero = true
-    }
-    yuanPart = Math.floor(yuanPart / 10000)
-    sec += 1
-  }
-  let result = (text || '零') + '元'
-  if (jiao === 0 && fen === 0) return result + '整'
-  if (jiao > 0) result += D[jiao] + '角'
-  else result += '零'
-  if (fen > 0) result += D[fen] + '分'
-  return result
-}
 
 
 export const schoolFormCss = `
