@@ -271,9 +271,9 @@ describe('出差登记单的套打口径', () => {
   })
 
   it('最下方申请日期只打数字，年月日三个字留在 v() 外面', () => {
-    expect(doc).toContain(
-      '申请日期：${v(applyParts ? applyParts.y : \'\')} 年 ${v(applyParts ? applyParts.m : \'\')} 月 ${v(applyParts ? applyParts.d : \'\')} 日'
-    )
+    // 年月日三个字留在 v()/vAt() 外面：不打印，但仍然占位，数字才落得准。
+    // 位移参数是对纸调出来的，这里只关心「三个字没被包进值里」。
+    expect(doc).toMatch(/申请日期：\$\{vAt\(applyParts[^}]*\}\s*年\s*\$\{vAt\(applyParts[^}]*\}\s*月\s*\$\{vAt\(applyParts[^}]*\}\s*日/)
     // 拼好的「2026年9月16日」整串打进去会和纸上印好的年月日重叠。
     expect(doc).not.toContain('function dateCn')
   })

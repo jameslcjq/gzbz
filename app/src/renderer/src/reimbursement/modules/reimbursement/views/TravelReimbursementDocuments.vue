@@ -143,11 +143,13 @@ const FORM_DESIGN_SIZE: Record<SingleFormType, { width: number; height: number }
 // 整体偏移的默认值按实际打样定：登记单左上各挪 5mm，报销单上移 1cm，
 // 学校报销单下移 1cm，审核监督表不动（它只有字段级微调）。
 // 负数向左/向上。已经在「打印设置」里存过值的，存的那份优先。
+// 这些值是一轮轮对着实际单据打样调出来的，累计结果，不是一次拍定的。
+// 负数向左/向上。注意：这是**默认值**，「打印设置」里存过偏移的机器以存的为准。
 const DEFAULT_OFFSET: Record<SingleFormType, { x: number; y: number }> = {
   approval: { x: -5, y: -5 },
-  reimbursement: { x: 0, y: -10 },
-  'school-expense': { x: 0, y: 10 },
-  'school-audit': { x: 0, y: 0 }
+  reimbursement: { x: 10, y: -20 },
+  'school-expense': { x: 20, y: 20 },
+  'school-audit': { x: 20, y: 0 }
 }
 
 function defaultLayout(type: SingleFormType): FormLayout {
@@ -337,9 +339,10 @@ function approvalHalfHtml(app: TravelApplication): string {
   const purposes = [...new Set(lines.map((l) => String(l.purpose || '').trim()).filter(Boolean))]
   const applyParts = datePartsOf(first?.travel_date) || datePartsOf(app.submitted_at || app.created_at)
   const routes = approvalRouteRows(lines)
+  // 出差地点整列向右 1cm。
   const routeCell = (line: TripLine | null): string =>
     line
-      ? `${v(esc(lastPlaceSegment(line.start_place)))} 至 ${v(esc(lastPlaceSegment(line.end_place)))}`
+      ? `${vAt(esc(lastPlaceSegment(line.start_place)), 10)} 至 ${vAt(esc(lastPlaceSegment(line.end_place)), 10)}`
       : '至'
   return `
     <div class="sp-half">
@@ -350,7 +353,7 @@ function approvalHalfHtml(app: TravelApplication): string {
         </colgroup>
         <tr class="sp-r-head">
           <td class="sp-label">工作单位</td>
-          <td>${v(esc(app.unit_name))}</td>
+          <td>${vAt(esc(app.unit_name), 5)}</td>
           <td class="sp-label">出差人</td>
           <td class="sp-center">${v(esc(app.applicant_name))}</td>
         </tr>
@@ -358,16 +361,16 @@ function approvalHalfHtml(app: TravelApplication): string {
           <td class="sp-label" rowspan="4">出差地点</td>
           <td class="sp-center">${routeCell(routes[0])}</td>
           <td class="sp-label" rowspan="4">出差事由</td>
-          <td class="sp-reason" rowspan="4">${v(esc(purposes.join('；')))}</td>
+          <td class="sp-reason" rowspan="4">${vAt(esc(purposes.join('；')), 10)}</td>
         </tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[1])}</td></tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[2])}</td></tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[3])}</td></tr>
         <tr class="sp-r-time">
           <td class="sp-label">出差时间</td>
-          <td class="sp-center">自 ${v(fp ? fp.m : '')} 月 ${v(fp ? fp.d : '')} 日 至 ${v(lp ? lp.m : '')}月${v(lp ? lp.d : '')}日</td>
+          <td class="sp-center">自 ${vAt(fp ? fp.m : '', 10, -5)} 月 ${vAt(fp ? fp.d : '', 10, -5)} 日 至 ${vAt(lp ? lp.m : '', 10, -5)}月${vAt(lp ? lp.d : '', 10, -5)}日</td>
           <td class="sp-label">拟乘坐的<br>交通工具</td>
-          <td class="sp-center">${v(esc(app.transport || settings.defaultTransport || ''))}</td>
+          <td class="sp-center">${vAt(esc(app.transport || settings.defaultTransport || ''), 0, -5)}</td>
         </tr>
         <tr class="sp-r-approve">
           <td class="sp-label">登记备注</td>
@@ -385,11 +388,11 @@ function approvalHalfHtml(app: TravelApplication): string {
         </tr>
       </table>
       <div class="sp-sign">
-        <span>申请人：${v(esc(app.applicant_name))}</span>
+        <span>申请人：${vAt(esc(app.applicant_name), 10)}</span>
         <!-- 「年」「月」「日」纸上已经印好了，只把数字打进对应的空档：
              这三个字放在 v() 外面，不打印但仍然占位，数字才落得准。
              与上面出差时间那一行同一个做法。 -->
-        <span>申请日期：${v(applyParts ? applyParts.y : '')} 年 ${v(applyParts ? applyParts.m : '')} 月 ${v(applyParts ? applyParts.d : '')} 日</span>
+        <span>申请日期：${vAt(applyParts ? applyParts.y : '', 10)} 年 ${vAt(applyParts ? applyParts.m : '', 10)} 月 ${vAt(applyParts ? applyParts.d : '', 10)} 日</span>
       </div>
       <div class="sp-footnote">注：出差人员出差前需填写本单，办理差旅费报销手续时作为“差旅费报销单”附件。</div>
     </div>
