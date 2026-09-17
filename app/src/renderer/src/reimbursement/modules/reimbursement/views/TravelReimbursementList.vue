@@ -59,6 +59,16 @@ const filteredApplications = computed(() => applications.value.filter((app) => {
 }))
 
 const selectedTotal = computed(() => selectedRows.value.reduce((sum, row) => sum + Number(row.total_amount || 0), 0))
+
+// 已报账的单据要能补打，所以列表允许勾选；能不能继续报账在这里把关。
+// 勾选里只要掺了已报账的，就不给点「执行报账」，并在旁边说清楚为什么。
+function canReimburse(app: TravelApplication): boolean {
+  return app.status === 'registered' || app.status === 'approved'
+}
+const reimbursedSelectedCount = computed(() => selectedRows.value.filter((row) => !canReimburse(row)).length)
+const canReimburseSelection = computed(
+  () => selectedRows.value.length > 0 && reimbursedSelectedCount.value === 0
+)
 const reimburseDraftTotal = computed(() => reimburseSelected.value.reduce((sum, row) => sum + Number(row.total_amount || 0), 0))
 const printMonth = computed(() => {
   const date = reimbursePackage.value?.date || reimburseDate.value
@@ -157,9 +167,10 @@ function openReimbursement(): void {
     ElMessage.warning('请先勾选需要报账的差旅登记')
     return
   }
-  const invalid = selectedRows.value.find((row) => !['registered', 'approved'].includes(String(row.status || '')))
+  // 界面上按钮已经禁用了，这里是防误调用的兜底。
+  const invalid = selectedRows.value.find((row) => !canReimburse(row))
   if (invalid) {
-    ElMessage.warning(`登记 ${invalid.application_no || invalid.id} 不是未报账状态`)
+    ElMessage.warning(`登记 ${invalid.application_no || invalid.id} 已报账，不能再次报账；补打单据请直接用上方打印按钮`)
     return
   }
   reimburseSelected.value = [...selectedRows.value]
@@ -321,7 +332,15 @@ onMounted(async () => {
 
     <div v-if="selectedRows.length" class="travel-batch-bar">
       <span>已选 {{ selectedRows.length }} 条，合计 <b>{{ money(selectedTotal) }}</b></span>
-      <el-button type="primary" size="small" @click="openReimbursement">执行报账</el-button>
+      <span v-if="reimbursedSelectedCount" class="travel-batch-note">
+        其中 {{ reimbursedSelectedCount }} 条已报账，可以补打单据，但不能再次报账
+      </span>
+      <el-button
+        type="primary"
+        size="small"
+        :disabled="!canReimburseSelection"
+        @click="openReimbursement"
+      >执行报账</el-button>
     </div>
 
     <el-table
@@ -332,7 +351,8 @@ onMounted(async () => {
       style="width: 100%"
       @selection-change="handleSelectionChange"
     >
-      <el-table-column type="selection" width="42" :selectable="(row: TravelApplication) => row.status === 'registered' || row.status === 'approved'" />
+      <!-- 所有行都能勾：已报账的单据也要能补打。能不能继续报账由「执行报账」那边把关。 -->
+      <el-table-column type="selection" width="42" />
       <el-table-column prop="application_no" label="登记单号" width="170" show-overflow-tooltip />
       <el-table-column prop="applicant_name" label="姓名" width="120" />
       <el-table-column label="出差日期" min-width="190">
@@ -525,6 +545,11 @@ onMounted(async () => {
 .travel-summary-row {
   justify-content: flex-start;
   margin-bottom: 12px;
+}
+
+.travel-batch-note {
+  font-size: 12px;
+  color: var(--el-color-warning);
 }
 
 .travel-hint {

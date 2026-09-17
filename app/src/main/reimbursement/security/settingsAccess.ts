@@ -18,6 +18,8 @@ export const RENDERER_SETTING_KEYS = new Set([
   // 默认打印机。新增渲染层设置键时，tests/unit/rendererSettingsKeys.test.ts
   // 会扫一遍有没有漏登记。
   'reimbursement.print.travel.printer',
+  // 本校实际在用哪几种差旅单据（JSON 数组）。多数学校只有登记单和报销单。
+  'reimbursement.print.travel.forms',
 ])
 
 export function assertRendererSettingKey(key: unknown): asserts key is string {

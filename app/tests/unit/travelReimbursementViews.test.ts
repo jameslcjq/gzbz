@@ -289,3 +289,61 @@ describe('桌面端单据的打印字体', () => {
     expect(doc).toContain('font-size: 24pt')
   })
 })
+
+describe('已报账的差旅单可以补打，但不能再次报账', () => {
+  // 原来列表用 :selectable 把已报账的行挡住了，于是筛出「已报账」后一条也勾不上，
+  // 打印范围只认勾选 —— 结果就是已报账的单据根本没法补打。
+  // 能不能报账应该由报账那一步把关，而不是靠禁止勾选顺带实现。
+  const list = source(`${VIEW_DIR}/TravelReimbursementList.vue`)
+
+  it('列表不再按状态禁止勾选', () => {
+    expect(list).not.toContain(':selectable=')
+  })
+
+  it('勾选里掺了已报账的，「执行报账」不可点，并说明原因', () => {
+    expect(list).toContain('const canReimburseSelection = computed(')
+    expect(list).toContain(':disabled="!canReimburseSelection"')
+    expect(list).toContain('可以补打单据，但不能再次报账')
+  })
+
+  it('主进程那一侧的重复报账防线还在，不是只靠界面', () => {
+    const source_ = source('src/main/reimbursement/services/sourceReimbursementService.ts')
+    expect(source_).toContain('已进入报账批次')
+    // 分部唯一索引是最后一道：界面绕过去了，库也挡得住。
+    const migration = source('src/main/reimbursement/db/migrations/033_reimbursement_source_items.sql')
+    expect(migration).toContain('CREATE UNIQUE INDEX')
+    expect(migration).toContain('WHERE cancelled = 0')
+  })
+})
+
+describe('按学校启用哪几种单据', () => {
+  // 多数学校只用出差登记单 + 差旅费报销单，两张学校表是另一部分学校才有的。
+  // 默认只开这两张：工具栏只出这两个按钮，「全部打印」也只打这两张。本机一份设置。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('默认只启用登记单和报销单', () => {
+    expect(doc).toContain("const DEFAULT_ENABLED_FORMS: SingleFormType[] = ['approval', 'reimbursement']")
+  })
+
+  it('工具栏按钮和「全部打印」都跟着启用集合走，不再写死四个', () => {
+    expect(doc).toContain('v-for="type in activeForms"')
+    expect(doc).toContain("const types = type === 'all' ? activeForms.value : [type]")
+    // 写死四个按钮的老写法不该再出现。
+    expect(doc).not.toContain(">学校报销单</el-button>")
+    expect(doc).not.toContain(">财务支出审核监督表</el-button>")
+  })
+
+  it('按固定顺序输出，不跟着勾选先后跑', () => {
+    expect(doc).toContain('ALL_PRINT_ORDER.filter((type) => enabledForms.value.includes(type))')
+  })
+
+  it('一张都不勾会退回默认，避免工具栏空掉没法自救', () => {
+    expect(doc).toContain('至少要启用一种单据，已恢复为默认的两张')
+    expect(doc).toContain('valid.length ? valid : [...DEFAULT_ENABLED_FORMS]')
+  })
+
+  it('设置键已登记进允许清单', () => {
+    const access = source('src/main/reimbursement/security/settingsAccess.ts')
+    expect(access).toContain("'reimbursement.print.travel.forms'")
+  })
+})

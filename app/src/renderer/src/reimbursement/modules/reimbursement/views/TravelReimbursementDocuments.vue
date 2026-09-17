@@ -40,6 +40,16 @@ type FormLayout = { overprint: boolean; landscape: boolean; width: number; heigh
 
 const TRAVEL_PRINT_LAYOUT_KEY = 'reimbursement.print.travel.layout'
 const TRAVEL_PRINT_PRINTER_KEY = 'reimbursement.print.travel.printer'
+const TRAVEL_PRINT_FORMS_KEY = 'reimbursement.print.travel.forms'
+
+// 启用哪几种单据。多数学校只用出差登记单 + 差旅费报销单，两张学校表是另一部分学校才有的，
+// 所以默认只开这两张：工具栏只出这两个按钮，「全部打印」也只打这两张。
+// 要用学校报销单 / 财务支出审核监督表的，在「打印设置」里勾上即可。本机一份设置。
+const DEFAULT_ENABLED_FORMS: SingleFormType[] = ['approval', 'reimbursement']
+const enabledForms = ref<SingleFormType[]>([...DEFAULT_ENABLED_FORMS])
+
+// 按工具栏固定顺序输出，别跟着用户勾选的先后次序跑。
+const activeForms = computed(() => ALL_PRINT_ORDER.filter((type) => enabledForms.value.includes(type)))
 
 const travelPrinters = ref<TravelPrinter[]>([])
 const travelPrinterName = ref('')
@@ -73,13 +83,42 @@ async function loadTravelPrinterOptions(force = false): Promise<void> {
   travelPrinterLoaded.value = true
 }
 
+async function loadEnabledForms(): Promise<void> {
+  const res = await window.api.settings.get(TRAVEL_PRINT_FORMS_KEY)
+  if (!res.success) {
+    ElMessage.error('读取启用单据设置失败：' + res.error)
+    return
+  }
+  const raw = String(res.data || '').trim()
+  if (!raw) return
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return
+    const valid = ALL_PRINT_ORDER.filter((type) => parsed.includes(type))
+    // 一张都不留会让工具栏变空、没法自救，这种存量值按默认处理。
+    enabledForms.value = valid.length ? valid : [...DEFAULT_ENABLED_FORMS]
+  } catch {
+    // 值坏了就按默认走，不打断打印。
+  }
+}
+
+async function saveEnabledForms(): Promise<void> {
+  if (!enabledForms.value.length) {
+    // 全取消会让工具栏一个按钮都没有，退不回来。至少留一张。
+    enabledForms.value = [...DEFAULT_ENABLED_FORMS]
+    ElMessage.warning('至少要启用一种单据，已恢复为默认的两张')
+  }
+  const res = await window.api.settings.set(TRAVEL_PRINT_FORMS_KEY, JSON.stringify(activeForms.value))
+  if (!res.success) ElMessage.error('保存启用单据失败：' + res.error)
+}
+
 async function saveTravelPrinter(): Promise<void> {
   const res = await window.api.settings.set(TRAVEL_PRINT_PRINTER_KEY, travelPrinterName.value || '')
   if (!res.success) ElMessage.error('保存差旅打印机失败：' + res.error)
 }
 
 async function openTravelPrintSettings(): Promise<void> {
-  await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions(true)])
+  await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions(true), loadEnabledForms()])
 }
 
 // 版面本身是按 A4 排的自然尺寸（mm），实际单据是凭证大小，打印时按两者的比例整体缩过去。
@@ -589,7 +628,7 @@ async function doPrint(type: PrintType): Promise<void> {
     ElMessage.warning('请先在“打印设置”中选择打印机')
     return
   }
-  const types = type === 'all' ? ALL_PRINT_ORDER : [type]
+  const types = type === 'all' ? activeForms.value : [type]
   const done: string[] = []
   for (const one of types) {
     if (!(await printOneForm(one, list))) return
@@ -602,7 +641,7 @@ async function doPrint(type: PrintType): Promise<void> {
 
 onMounted(async () => {
   // 授权状态和列表都由父页面负责，这里只准备打印参数。
-  await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions()])
+  await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions(), loadEnabledForms()])
 })
 </script>
 
@@ -611,11 +650,19 @@ onMounted(async () => {
     <div class="travel-no-print">
       <div class="travel-toolbar">
         <div class="travel-actions">
-          <el-button size="small" @click="doPrint('approval')">打印登记单</el-button>
-          <el-button size="small" @click="doPrint('reimbursement')">打印报销单</el-button>
-          <el-button size="small" @click="doPrint('school-expense')">学校报销单</el-button>
-          <el-button size="small" @click="doPrint('school-audit')">财务支出审核监督表</el-button>
-          <el-button size="small" type="primary" plain @click="doPrint('all')">全部打印</el-button>
+          <el-button
+            v-for="type in activeForms"
+            :key="type"
+            size="small"
+            @click="doPrint(type)"
+          >打印{{ FORM_LABELS[type] }}</el-button>
+          <el-button
+            v-if="activeForms.length > 1"
+            size="small"
+            type="primary"
+            plain
+            @click="doPrint('all')"
+          >全部打印</el-button>
           <el-popover :width="700" trigger="click" placement="bottom-end" @show="openTravelPrintSettings">
             <template #reference>
               <el-button size="small" text>打印设置</el-button>
@@ -645,6 +692,18 @@ onMounted(async () => {
                 版面会拉满填写的纸张尺寸，缩放填 100 就是拉满的结果，对不准时在这个基础上加减，位置用偏移调。
                 应用会直接按表里的实际纸张尺寸提交打印任务，通常不需要预先在 Windows 建自定义纸张；只有个别驱动不接受应用尺寸时再作为兼容设置。
                 「转 90°」平时不要开，只有打出来真被旋转了才开。
+              </div>
+              <div class="travel-printer-setting-row">
+                <span class="travel-printer-setting-label">启用单据</span>
+                <el-checkbox-group v-model="enabledForms" size="small" @change="saveEnabledForms">
+                  <el-checkbox v-for="type in ALL_PRINT_ORDER" :key="type" :value="type">
+                    {{ FORM_LABELS[type] }}
+                  </el-checkbox>
+                </el-checkbox-group>
+              </div>
+              <div class="travel-config-tip">
+                只勾本校实际在用的单据：工具栏只出这几个按钮，「全部打印」也只打这几张。
+                多数学校只有出差登记单和差旅费报销单，所以默认就是这两张。
               </div>
               <table class="travel-print-grid">
                 <thead>
