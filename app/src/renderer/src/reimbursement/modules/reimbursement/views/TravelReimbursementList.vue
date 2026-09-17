@@ -34,7 +34,6 @@ const selectedRows = ref<TravelApplication[]>([])
 const filterStatus = ref<TravelFilter>('unreimbursed')
 const month = ref('')
 const keyword = ref('')
-const documentsVisible = ref(false)
 // 缺银行信息时不再把人挡在外面：把缺的人列出来当场补录，存进「银行账号」表后自动重试。
 const bankDialogVisible = ref(false)
 const bankRows = ref<TravelMissingBankRow[]>([])
@@ -270,10 +269,6 @@ async function printBatchDetail(): Promise<void> {
   await printReimbursementTab('detail')
 }
 
-function openDocuments(): void {
-  documentsVisible.value = true
-}
-
 
 onMounted(async () => {
   await loadStatus()
@@ -315,13 +310,11 @@ onMounted(async () => {
       <div class="travel-toolbar-right">
         <!-- 打印按钮就放在这条工具栏上，不要藏进二级面板。
              单据渲染和套打参数都在 TravelReimbursementDocuments 里，
-             这里用 printOnly 只借它的打印能力，打哪些行跟着本页勾选走。 -->
+             打哪些行跟着本页勾选走。 -->
         <TravelReimbursementDocuments
-          print-only
           :rows="rowsForPrint"
           :school-settings="settingsBySchool"
         />
-        <el-button size="small" @click="openDocuments">查看全部单据</el-button>
         <el-button size="small" :loading="testing" @click="testConnection">测试连接</el-button>
       </div>
     </div>
@@ -487,12 +480,6 @@ onMounted(async () => {
         <el-button type="primary" :loading="bankSaving" @click="saveBankRowsAndRetry">保存并继续</el-button>
       </template>
     </el-dialog>
-
-    <el-drawer v-model="documentsVisible" title="差旅单据查看与打印" size="96%" destroy-on-close>
-      <div class="travel-documents-host">
-        <TravelReimbursementDocuments />
-      </div>
-    </el-drawer>
   </div>
 </template>
 

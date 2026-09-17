@@ -27,9 +27,18 @@ var TravelSchoolForms = (() => {
   });
 
   // ../app/src/shared/travelFormPrimitives.ts
+  var ADMIN_SUFFIX = /(?:壮族自治区|回族自治区|维吾尔自治区|特别行政区|自治区|自治县|自治州|街道|地区|盟|旗|省|市|区|县|镇|乡)$/u;
   function lastPlaceSegment(value) {
     const parts = String(value ?? "").trim().split(/\s+/).filter(Boolean);
-    return parts.length ? parts[parts.length - 1] : "";
+    const last = parts.length ? parts[parts.length - 1] : "";
+    const trimmed = last.replace(ADMIN_SUFFIX, "");
+    return trimmed || last;
+  }
+  function printedValueAt(content, dx = 0, dy = 0) {
+    const text = String(content ?? "");
+    if (text === "") return "";
+    if (!dx && !dy) return printedValue(text);
+    return `<span class="tv-v" style="position:relative;left:${dx}mm;top:${dy}mm">${text}</span>`;
   }
   function toFiniteNumber(value) {
     const n = Number(value ?? 0);
@@ -125,7 +134,7 @@ var TravelSchoolForms = (() => {
   }
   function metadata(app) {
     const date = String(app.created_at || "").slice(0, 10).replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$1 \u5E74 $2 \u6708 $3 \u65E5");
-    return `<div class="sf-meta"><span>\u62A5\u9500\u90E8\u95E8\uFF1A${printedValue(escapeFormHtml(app.department || ""))}</span><span>${printedValue(escapeFormHtml(date))}</span><span>\u62A5\u9500\u5F62\u5F0F\uFF1A\u73B0\u3000\u3000\u94F6</span></div>`;
+    return `<div class="sf-meta"><span>\u62A5\u9500\u90E8\u95E8\uFF1A${printedValueAt(escapeFormHtml(app.department || ""), 20)}</span><span>${printedValueAt(escapeFormHtml(date), -20)}</span><span>\u62A5\u9500\u5F62\u5F0F\uFF1A\u73B0\u3000\u3000\u94F6</span></div>`;
   }
   function expense(app, settings, lines, page, pages) {
     const totals = lines.map((line) => toFiniteNumber(line.allowance_amount) + toFiniteNumber(line.city_transport_fee) + toFiniteNumber(line.transport_fee) + toFiniteNumber(line.hotel_fee) + toFiniteNumber(line.meal_allowance) + toFiniteNumber(line.insurance_fee) + toFiniteNumber(line.ticket_fee));
@@ -158,11 +167,11 @@ var TravelSchoolForms = (() => {
   function audit(app, settings) {
     const lines = app.lines || [];
     const purpose = [...new Set(lines.map((line) => line.purpose).filter(Boolean))].join("\uFF1B");
-    return `<section class="school-form"><h1>${title(app, settings, "\u8D22\u52A1\u652F\u51FA\u5BA1\u6838\u76D1\u7763\u8868")}</h1><div class="sf-meta" style="justify-content:flex-end">${printedValue(escapeFormHtml(String(app.created_at || "").slice(0, 10)))}</div>
+    return `<section class="school-form"><h1>${title(app, settings, "\u8D22\u52A1\u652F\u51FA\u5BA1\u6838\u76D1\u7763\u8868")}</h1><div class="sf-meta" style="justify-content:flex-end">${printedValueAt(escapeFormHtml(String(app.created_at || "").slice(0, 10)), -30)}</div>
     <table class="sf-audit"><tr><td colspan="2">\u62A5\u9500\u5185\u5BB9\uFF08\u6309\u7167\u4F1A\u8BA1\u79D1\u76EE\u5206\u7C7B\uFF09\uFF1A${printedValue(escapeFormHtml(settings.reimbursementSubject || ""))}</td></tr>
-    <tr><td>\u62A5\u9500\u91D1\u989D\uFF1A\u5927\u5199\u3000${printedValue(rmbUpper(toFiniteNumber(app.total_amount)))}</td><td>\u5C0F\u5199\u3000${printedValue(toFiniteNumber(app.total_amount).toFixed(2))}</td></tr>
+    <tr><td>\u62A5\u9500\u91D1\u989D\uFF1A\u5927\u5199\u3000${printedValueAt(rmbUpper(toFiniteNumber(app.total_amount)), 30)}</td><td>\u5C0F\u5199\u3000${printedValueAt(toFiniteNumber(app.total_amount).toFixed(2), 30)}</td></tr>
     <tr><td>\u5355\u636E\u3000\u3000\u3000\u5F20</td><td>\u9644\u4EF6\u3000\u3000\u3000\u5F20</td></tr>
-    <tr class="sf-purpose"><td colspan="2">\u652F\u51FA\u7528\u9014\u8BF4\u660E\uFF1A${printedValue(escapeFormHtml(app.applicant_name))}\u3000${printedValue(escapeFormHtml(purpose))}<br><br><br>\u7ECF\u529E\u4EBA\uFF1A\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u590D\u6838\u4EBA\uFF1A</td></tr>
+    <tr class="sf-purpose"><td colspan="2">\u652F\u51FA\u7528\u9014\u8BF4\u660E\uFF1A${printedValueAt(escapeFormHtml(app.applicant_name), 40)}\u3000${printedValueAt(escapeFormHtml(purpose), 40)}<br><br><br>\u7ECF\u529E\u4EBA\uFF1A\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u590D\u6838\u4EBA\uFF1A</td></tr>
     <tr class="sf-review"><td colspan="2">\u5355\u4F4D\u6C11\u4E3B\u7406\u8D22\u5C0F\u7EC4\u5BA1\u6838\u5E76\u7B7E\u5B57\uFF1A</td></tr>
     <tr><td colspan="2">\u516C\u793A\u65F6\u95F4\u53CA\u60C5\u51B5\uFF1A</td></tr><tr><td colspan="2">\u90E8\u95E8\u6279\u51C6\u4EBA\uFF1A</td></tr></table>
     <div class="sf-note">\uFF08\u6CE8\uFF1A\u590D\u6838\u4EBA\u4E3A\u53D1\u751F\u652F\u51FA\u79D1\u5BA4\u4E3B\u8981\u8D1F\u8D23\u4EBA\uFF09</div></section>`;

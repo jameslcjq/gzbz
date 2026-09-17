@@ -21,26 +21,23 @@ function codeLines(text: string): string[] {
 }
 
 describe('差旅单据打印的学校设置来源', () => {
-  // printOnly 时组件不拉数据（onMounted 直接 return），settingsBySchool 永远是空的，
-  // 必须用父页面传进来的那份。原先只有 settingsFor 这么判断，两张学校表在 buildPages
-  // 里直接读了 settingsBySchool，于是从差旅页工具栏打印时「报销内容（按照会计科目
-  // 分类）」是空白、抬头单位名退回 school_name —— 同一个按钮走抽屉正常、走工具栏不正常。
+  // 组件不拉数据，学校设置只能来自父页面。曾经有两个来源（自己拉的 / 父页面传的），
+  // 两张学校表漏走了判断，于是从工具栏打印时「报销内容（按照会计科目分类）」是空白。
+  // 「查看全部单据」抽屉删掉后，组件自带的那套列表也没了，来源只剩一个。
   const doc = codeLines(source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`))
 
-  it('两张学校表用与 settingsFor 相同的来源，不直接读 settingsBySchool', () => {
+  it('两张学校表用与 settingsFor 相同的来源', () => {
     expect(doc.join('\n')).toContain('renderSchoolForms(type, list, schoolSettingsSource())')
   })
 
-  it('printOnly 的来源判断只有一处，新增读取点会被这条拦住', () => {
-    const reads = doc.filter(
-      (line) => line.includes('settingsBySchool.value') && !/settingsBySchool\.value\s*=/.test(line)
-    )
-    expect(reads, `settingsBySchool 只应在 schoolSettingsSource 里读一次，实际：\n${reads.join('\n')}`)
-      .toHaveLength(1)
-    expect(reads[0]).toContain('props.printOnly')
+  it('组件不再自己拉列表，学校设置只有父页面这一个来源', () => {
+    const text = doc.join('\n')
+    expect(text).toContain('return props.schoolSettings || {}')
+    expect(text).not.toContain('settingsBySchool')
+    expect(text).not.toContain('listTravelApplications')
   })
 
-  it('父页面把自己那份学校设置传给了 printOnly 的打印组件', () => {
+  it('父页面把自己那份学校设置传给了打印组件', () => {
     const list = source(`${VIEW_DIR}/TravelReimbursementList.vue`)
     expect(list).toContain(':school-settings="settingsBySchool"')
   })
@@ -233,14 +230,23 @@ describe('单据打印范围只认勾选', () => {
   // 抽屉里那条拦截是后来专门加的，工具栏那条路没跟着改 —— 同一个按钮两种行为。
   it('没勾选就不打印，且规则在组件里，不靠嗅探 DOM 里有几个勾', () => {
     const docs = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
-    expect(docs).toContain('const list = props.printOnly ? (props.rows || []) : selectedRows.value')
+    expect(docs).toContain('const list = props.rows || []')
     expect(docs).toContain('请先勾选需要打印的差旅登记')
-    expect(docs).not.toContain('applications.value)')
 
     const list = source(`${VIEW_DIR}/TravelReimbursementList.vue`)
     expect(list).not.toContain('guardDocumentPrint')
     expect(list).not.toContain('is-checked')
     expect(list).toContain('const rowsForPrint = computed(() => selectedRows.value)')
+  })
+
+  it('「查看全部单据」抽屉已删除：主界面的筛选已经覆盖它', () => {
+    const list = source(`${VIEW_DIR}/TravelReimbursementList.vue`)
+    expect(list).not.toContain('查看全部单据')
+    expect(list).not.toContain('el-drawer')
+    // 主界面仍然能按未报账/已报账/全部筛选 —— 这是抽屉可以删掉的前提。
+    expect(list).toContain('value="unreimbursed"')
+    expect(list).toContain('value="reimbursed"')
+    expect(list).toContain('value="all"')
   })
 })
 

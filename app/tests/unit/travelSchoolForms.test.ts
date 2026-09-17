@@ -64,17 +64,18 @@ describe('travel-web 用的打包产物', () => {
 })
 
 describe('两张学校样表的地点口径', () => {
-  // 四张单据一致：地点格子窄，只打末一级。
-  it('起讫地点只打末一级，拆不出层级的自由文本原样保留', () => {
+  // 四张单据一致：地点格子窄，只取末一级，再去掉省/市/县/区/镇/乡/街道这些后缀。
+  it('起讫地点只打末一级并去掉行政区划后缀', () => {
     const multi = { travel_date: '2026-09-16', start_place: '江苏省 宿迁市 沭阳县 扎下镇', end_place: '江苏省 南京市 鼓楼区', days: 1, transport_fee: 100 }
     const plain = { travel_date: '2026-09-17', start_place: '北京市', end_place: '沭阳县桑墟镇', days: 1, transport_fee: 50 }
     const html = renderSchoolForms('school-expense', [
       { school_id: 1, school_name: '某校', applicant_name: '张老师', total_amount: 150, lines: [multi, plain] }
     ])
-    expect(html).toContain('<span class="tv-v">扎下镇</span>')
-    expect(html).toContain('<span class="tv-v">鼓楼区</span>')
-    expect(html).toContain('<span class="tv-v">北京市</span>')
-    expect(html).toContain('<span class="tv-v">沭阳县桑墟镇</span>')
+    expect(html).toContain('<span class="tv-v">扎下</span>')
+    expect(html).toContain('<span class="tv-v">鼓楼</span>')
+    expect(html).toContain('<span class="tv-v">北京</span>')
+    // 自由文本拆不出层级，只去尾缀。
+    expect(html).toContain('<span class="tv-v">沭阳县桑墟</span>')
     expect(html).not.toContain('江苏省')
   })
 })

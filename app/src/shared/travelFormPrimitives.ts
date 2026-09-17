@@ -8,12 +8,32 @@
 // 注意：**金额显示格式没有合并**。学校样表要两位小数，登记单/报销单要"整数不带小数位"
 // 以对齐印刷好的格子，这是两套不同的纸面要求，不是重复。
 
+// 行政区划后缀。省/市/县/镇/街道 是用户点名要省的，区/乡/自治区 是同一类东西，
+// 一起省掉才不会出现「扎下」和「鼓楼区」混在一张表上。长的放前面，免得
+// 「内蒙古自治区」先被「区」吃掉一个字。
+const ADMIN_SUFFIX = /(?:壮族自治区|回族自治区|维吾尔自治区|特别行政区|自治区|自治县|自治州|街道|地区|盟|旗|省|市|区|县|镇|乡)$/u
+
 // 出差地点录入时是空格分级的（「江苏省 宿迁市 沭阳县 扎下镇」「江苏省 南京市」「北京市」），
-// 四张单据的地点格子都很窄，一律只打末一级：扎下镇 / 南京市 / 北京市。
-// 手填的自由文本没有分隔符（比如「沭阳县桑墟镇」），拆不出层级就原样保留，不瞎截。
+// 四张单据的地点格子都很窄：只取末一级，再把行政区划后缀去掉 —— 扎下 / 南京 / 北京。
+// 手填的自由文本没有分隔符（比如「沭阳县桑墟镇」），拆不出层级就只去尾缀，不瞎截。
+// 整串就是一个后缀时（「市」「北京市」里的「市」这种极端情况）保留原值，别打出空白。
 export function lastPlaceSegment(value: unknown): string {
   const parts = String(value ?? '').trim().split(/\s+/).filter(Boolean)
-  return parts.length ? parts[parts.length - 1] : ''
+  const last = parts.length ? parts[parts.length - 1] : ''
+  const trimmed = last.replace(ADMIN_SUFFIX, '')
+  return trimmed || last
+}
+
+/**
+ * 套打微调：把某个值单独挪一点，用于纸上格子和版面对不齐的地方。
+ * 用 position:relative —— 只动这个值打出来的位置，不影响版面几何，
+ * 旁边的格线和其他值一点不动。dx 正数向右、dy 正数向下，单位 mm。
+ */
+export function printedValueAt(content: unknown, dx = 0, dy = 0): string {
+  const text = String(content ?? '')
+  if (text === '') return ''
+  if (!dx && !dy) return printedValue(text)
+  return `<span class="tv-v" style="position:relative;left:${dx}mm;top:${dy}mm">${text}</span>`
 }
 
 export function toFiniteNumber(value: unknown): number {

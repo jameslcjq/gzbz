@@ -5,6 +5,7 @@ import {
   escapeFormHtml as esc,
   lastPlaceSegment,
   printedValue as v,
+  printedValueAt as vAt,
   rmbUpper,
   toFiniteNumber as num
 } from './travelFormPrimitives'
@@ -47,7 +48,8 @@ function title(app: any, settings: any, suffix: string) {
 }
 function metadata(app: any) {
   const date = String(app.created_at || '').slice(0, 10).replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$1 年 $2 月 $3 日')
-  return `<div class="sf-meta"><span>报销部门：${v(esc(app.department || ''))}</span><span>${v(esc(date))}</span><span>报销形式：现　　银</span></div>`
+  // 套打微调（对纸实测）：报销部门向右 2cm，日期向左 2cm。
+  return `<div class="sf-meta"><span>报销部门：${vAt(esc(app.department || ''), 20)}</span><span>${vAt(esc(date), -20)}</span><span>报销形式：现　　银</span></div>`
 }
 function expense(app: any, settings: any, lines: any[], page: number, pages: number): string {
   const totals = lines.map(line => num(line.allowance_amount) + num(line.city_transport_fee) + num(line.transport_fee) + num(line.hotel_fee) + num(line.meal_allowance) + num(line.insurance_fee) + num(line.ticket_fee))
@@ -80,11 +82,11 @@ function expense(app: any, settings: any, lines: any[], page: number, pages: num
 function audit(app: any, settings: any): string {
   const lines = app.lines || []
   const purpose = [...new Set(lines.map((line: any) => line.purpose).filter(Boolean))].join('；')
-  return `<section class="school-form"><h1>${title(app, settings, '财务支出审核监督表')}</h1><div class="sf-meta" style="justify-content:flex-end">${v(esc(String(app.created_at || '').slice(0, 10)))}</div>
+  return `<section class="school-form"><h1>${title(app, settings, '财务支出审核监督表')}</h1><div class="sf-meta" style="justify-content:flex-end">${vAt(esc(String(app.created_at || '').slice(0, 10)), -30)}</div>
     <table class="sf-audit"><tr><td colspan="2">报销内容（按照会计科目分类）：${v(esc(settings.reimbursementSubject || ''))}</td></tr>
-    <tr><td>报销金额：大写　${v(rmbUpper(num(app.total_amount)))}</td><td>小写　${v(num(app.total_amount).toFixed(2))}</td></tr>
+    <tr><td>报销金额：大写　${vAt(rmbUpper(num(app.total_amount)), 30)}</td><td>小写　${vAt(num(app.total_amount).toFixed(2), 30)}</td></tr>
     <tr><td>单据　　　张</td><td>附件　　　张</td></tr>
-    <tr class="sf-purpose"><td colspan="2">支出用途说明：${v(esc(app.applicant_name))}　${v(esc(purpose))}<br><br><br>经办人：　　　　　　　　　　　　　　　复核人：</td></tr>
+    <tr class="sf-purpose"><td colspan="2">支出用途说明：${vAt(esc(app.applicant_name), 40)}　${vAt(esc(purpose), 40)}<br><br><br>经办人：　　　　　　　　　　　　　　　复核人：</td></tr>
     <tr class="sf-review"><td colspan="2">单位民主理财小组审核并签字：</td></tr>
     <tr><td colspan="2">公示时间及情况：</td></tr><tr><td colspan="2">部门批准人：</td></tr></table>
     <div class="sf-note">（注：复核人为发生支出科室主要负责人）</div></section>`

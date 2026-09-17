@@ -6,6 +6,7 @@ import {
   escapeFormHtml as esc,
   lastPlaceSegment,
   printedValue as v,
+  printedValueAt as vAt,
   rmbUpper,
   toFiniteNumber as numVal
 } from '@shared/travelFormPrimitives'
@@ -100,6 +101,16 @@ const FORM_DESIGN_SIZE: Record<SingleFormType, { width: number; height: number }
 // landscape 默认关：纸张尺寸本身就是横的（宽>高），@page 已经把版面摆成横向，
 // 报账凭证那张 230×132 就是这么打通的，同一台机器同一类纸，照抄即可。
 // 只有实际打出来被转了 90 度时才需要打开它。
+// 整体偏移的默认值按实际打样定：登记单左上各挪 5mm，报销单上移 1cm，
+// 学校报销单下移 1cm，审核监督表不动（它只有字段级微调）。
+// 负数向左/向上。已经在「打印设置」里存过值的，存的那份优先。
+const DEFAULT_OFFSET: Record<SingleFormType, { x: number; y: number }> = {
+  approval: { x: -5, y: -5 },
+  reimbursement: { x: 0, y: -10 },
+  'school-expense': { x: 0, y: 10 },
+  'school-audit': { x: 0, y: 0 }
+}
+
 function defaultLayout(type: SingleFormType): FormLayout {
   const small = type === 'school-expense' || type === 'school-audit'
   return {
@@ -107,8 +118,8 @@ function defaultLayout(type: SingleFormType): FormLayout {
     landscape: false,
     width: small ? 225 : 230,
     height: small ? 135 : 140,
-    offsetX: 0,
-    offsetY: 0,
+    offsetX: DEFAULT_OFFSET[type].x,
+    offsetY: DEFAULT_OFFSET[type].y,
     scale: 100
   }
 }
@@ -162,8 +173,9 @@ async function loadPrintLayouts(force = false): Promise<void> {
       landscape: one.landscape === true,
       width: clampNumber(one.width, base.width, 50, 420),
       height: clampNumber(one.height, base.height, 50, 420),
-      offsetX: clampNumber(one.offsetX, 0, -50, 50),
-      offsetY: clampNumber(one.offsetY, 0, -50, 50),
+      // 缺字段时退回这张单据的默认偏移，不要退回 0 —— 默认值本身就是实测出来的。
+      offsetX: clampNumber(one.offsetX, base.offsetX, -50, 50),
+      offsetY: clampNumber(one.offsetY, base.offsetY, -50, 50),
       scale: clampNumber(one.scale, 100, 30, 200)
     }
   }
@@ -209,111 +221,26 @@ const printRootStyle = computed(() => {
   }
 })
 
-// 差旅报账页要把打印按钮放回自己的工具栏，所以这个组件支持「只出打印动作」的用法：
-// printOnly 时不渲染筛选和列表、也不自己拉数据，打印哪些行由父页面用 rows 传进来。
+// 这个组件只做一件事：把父页面勾中的行渲染成四种单据并打印。
+// 它以前还带一套自己的筛选、列表和授权提示（「查看全部单据」抽屉里那一套），
+// 而主界面本来就能按未报账/已报账/全部筛选 —— 重复的那一套连同抽屉一起删了。
 const props = defineProps<{
-  printOnly?: boolean
   rows?: TravelApplication[]
   schoolSettings?: Record<string, TravelSchoolSettings>
 }>()
 
-const status = reactive<TravelIntegrationStatus>({ centerUrl: '', licensed: false })
-const loading = ref(false)
-const testing = ref(false)
-const applications = ref<TravelApplication[]>([])
-const settingsBySchool = ref<Record<string, TravelSchoolSettings>>({})
-const selectedRows = ref<TravelApplication[]>([])
 const printHtml = ref('')
 
-const filters = reactive({
-  status: '',
-  month: '',
-  keyword: ''
-})
-
-const statusOptions = [{ value: '', label: '全部登记' }, { value: 'registered', label: '已登记' }]
-const statusLabels: Record<string, string> = { registered: '已登记', draft: '历史登记', submitted: '历史登记', approved: '历史登记', returned: '历史登记', reimbursed: '历史已报销', archived: '历史已归档' }
-
-function statusTagType(status: string): 'success' | 'warning' | 'info' {
-  if (status === 'reimbursed') return 'success'
-  if (status === 'submitted') return 'info'
-  return 'warning'
-}
-
-
-
-function yuan(value: unknown): string {
-  const num = Number(value ?? 0)
-  return Number.isFinite(num) ? num.toFixed(2) : '0.00'
-}
-
-// 学校设置只有这一个来源判断：printOnly 时本组件不拉数据（onMounted 直接 return），
-// settingsBySchool 永远是空的，必须用父页面传进来的那份。
-// 原先只有 settingsFor 这么判断，两张学校表在 buildPages 里直接读了 settingsBySchool，
-// 于是从差旅页工具栏打印时，「报销内容（按照会计科目分类）」是空白、抬头单位名也退回
-// school_name —— 同一个按钮走抽屉正常、走工具栏不正常。来源判断只留这一处。
+// 学校设置一律用父页面传进来的那份，本组件不拉数据。
+// 曾经这里有两个来源（自己拉的 / 父页面传的），两张学校表漏走了判断，
+// 于是从工具栏打印时「报销内容（按照会计科目分类）」是空白。现在只剩一个来源。
 function schoolSettingsSource(): Record<string, TravelSchoolSettings> {
-  return props.printOnly ? (props.schoolSettings || {}) : settingsBySchool.value
+  return props.schoolSettings || {}
 }
 
 function settingsFor(app: TravelApplication): TravelSchoolSettings {
   const source = schoolSettingsSource()
   return (app.school_id != null && source[String(app.school_id)]) || {}
-}
-
-async function loadStatus(): Promise<void> {
-  try {
-    const result = await window.salaryApi.getTravelIntegrationStatus()
-    status.centerUrl = result.centerUrl
-    status.licensed = result.licensed
-  } catch (error) {
-    ElMessage.error('读取授权状态失败：' + (error as Error).message)
-  }
-}
-
-async function testConnection(): Promise<void> {
-  testing.value = true
-  try {
-    const result = await window.salaryApi.testTravelIntegration()
-    ElMessage.success(`连接正常，当前可读取 ${result.count} 条差旅登记`)
-  } catch (error) {
-    ElMessage.error('连接失败：' + (error as Error).message)
-  } finally {
-    testing.value = false
-  }
-}
-
-async function loadList(): Promise<void> {
-  if (!status.licensed) {
-    ElMessage.warning('未检测到有效授权，请先在「授权」页激活工资报账授权')
-    return
-  }
-  loading.value = true
-  try {
-    const result = await window.salaryApi.listTravelApplications({
-      status: filters.status,
-      month: filters.month,
-      keyword: filters.keyword
-    })
-    applications.value = result.applications
-    settingsBySchool.value = result.settingsBySchool
-  } catch (error) {
-    ElMessage.error('加载差旅数据失败：' + (error as Error).message)
-  } finally {
-    loading.value = false
-  }
-}
-
-function handleSelectionChange(rows: TravelApplication[]): void {
-  selectedRows.value = rows
-}
-
-function dateRange(app: TravelApplication): string {
-  const dates = (app.lines || []).map((line) => line.travel_date).filter(Boolean).sort()
-  if (!dates.length) return ''
-  const start = dates[0].slice(5)
-  const end = dates[dates.length - 1].slice(5)
-  return start === end ? start : `${start} ~ ${end}`
 }
 
 // ===== 打印：版式对齐沭阳县纸质模板（与差旅系统 print 页一致）。
@@ -340,9 +267,10 @@ function datePartsOf(value?: string): { y: number; m: number; d: number } | null
   return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) }
 }
 
-function todayCn(): string {
+// 填报日期按年月日拆开：纸上「年」「月」「日」已经印好，只打数字。
+function todayParts(): { y: number; m: number; d: number } {
   const d = new Date()
-  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+  return { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() }
 }
 
 function sortedLines(app: TravelApplication): TripLine[] {
@@ -405,7 +333,8 @@ function approvalHalfHtml(app: TravelApplication): string {
         <tr class="sp-r-approve">
           <td class="sp-label">登记备注</td>
           <td colspan="3">
-            <span class="sp-agree">${v('同意')}</span>
+            <!-- 「同意」不打印，纸面留白。 -->
+            <span class="sp-agree"></span>
             <span class="sp-signer">登记人（签字）</span>
             <!-- 审批意见这一栏的日期不打，留空由签字人手填。 -->
             <span class="sp-approve-date"></span>
@@ -503,14 +432,17 @@ function bxFormHtml(form: BxForm): string {
   const purposes = [...new Set(lines.map((l) => String(l.purpose || '').trim()).filter(Boolean))]
   const topReason = purposes.length === 1 ? purposes[0] : '开会培训送材料等'
   const topPlace = lines[0] ? lastPlaceSegment(lines[0].end_place) : ''
+  const today = todayParts()
   const rows: string[] = []
   for (let i = 0; i < MAX_BX_LINES; i++) rows.push(bxLineRow(entries[i]))
   return `
     <section class="print-page pg-a4 bx-page">
       <div class="bx-title">${esc(settings.reimbursementTitle || '差旅费报销单')}</div>
       <div class="bx-info">
-        <span class="bx-info-name">出差人员姓名：${v(esc(form.app.applicant_name))}</span>
-        <span class="bx-info-date">${v(todayCn())} 填报</span>
+        <span class="bx-info-name">出差人员姓名：${vAt(esc(form.app.applicant_name), 20)}</span>
+        <!-- 「年」「月」「日」纸上印好了，只打数字；三个字留在 v() 外面，
+             不打印但仍然占位。再各加一点间距，数字之间别挤在一起。 -->
+        <span class="bx-info-date">${v(today.y)}<span class="bx-date-gap"> 年 </span>${v(today.m)}<span class="bx-date-gap"> 月 </span>${v(today.d)}<span class="bx-date-gap"> 日 </span>填报</span>
         <span class="bx-info-attach">附件　　　张</span>
       </div>
       <table class="bx-table">
@@ -555,7 +487,7 @@ function bxFormHtml(form: BxForm): string {
           <td>次数</td><td>金额</td>
         </tr>
         ${rows.join('')}
-        <tr class="bx-r-data">
+        <tr class="bx-r-data bx-shift-up">
           <td colspan="7" class="bx-subtotal-label">小　　　　计</td>
           <td colspan="2">${v(amt(totalTransport))}</td>
           <td></td><td>${v(amt(totalHotel))}</td>
@@ -564,7 +496,7 @@ function bxFormHtml(form: BxForm): string {
           <td colspan="2"></td><td colspan="2">${v(amt(totalInsurance))}</td>
           <td></td><td>${v(amt(totalTicket))}</td>
         </tr>
-        <tr class="bx-r-total">
+        <tr class="bx-r-total bx-shift-up">
           <td colspan="2">以　上<br>差旅费</td>
           <td colspan="3">合计（大写）</td>
           <td colspan="7" class="bx-upper">${v(esc(rmbUpper(totalAmount)))}</td>
@@ -646,7 +578,7 @@ async function doPrint(type: PrintType): Promise<void> {
   // 误打整批直接废掉几十张空白单据 —— 以前"没勾就打当前列表全部"就出过这个事，
   // 于是在抽屉外面加了一层拦截；但工具栏那条路没跟着改，同一个按钮两种行为。
   // 规则收进组件自己这里，外面不用再嗅探 DOM 里有几个勾。
-  const list = props.printOnly ? (props.rows || []) : selectedRows.value
+  const list = props.rows || []
   if (!list.length) {
     ElMessage.warning('请先勾选需要打印的差旅登记')
     return
@@ -669,36 +601,15 @@ async function doPrint(type: PrintType): Promise<void> {
 }
 
 onMounted(async () => {
-  // printOnly 只借打印能力，授权状态和列表都由父页面负责，这里只准备打印参数。
-  if (props.printOnly) {
-    await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions()])
-    return
-  }
-  await loadStatus()
+  // 授权状态和列表都由父页面负责，这里只准备打印参数。
   await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions()])
-  if (status.licensed) await loadList()
 })
 </script>
 
 <template>
-  <div class="travel-page" :class="{ 'travel-print-only': printOnly }">
+  <div class="travel-page travel-print-only">
     <div class="travel-no-print">
       <div class="travel-toolbar">
-        <div v-if="!printOnly" class="travel-filters">
-          <el-select v-model="filters.status" size="small" class="travel-status" @change="loadList">
-            <el-option v-for="opt in statusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
-          </el-select>
-          <el-input v-model="filters.month" size="small" placeholder="月份 YYYY-MM" class="travel-month" clearable />
-          <el-input
-            v-model="filters.keyword"
-            size="small"
-            placeholder="编号 / 出差人 / 单位"
-            class="travel-keyword"
-            clearable
-            @keyup.enter="loadList"
-          />
-          <el-button size="small" type="primary" :loading="loading" @click="loadList">查询</el-button>
-        </div>
         <div class="travel-actions">
           <el-button size="small" @click="doPrint('approval')">打印登记单</el-button>
           <el-button size="small" @click="doPrint('reimbursement')">打印报销单</el-button>
@@ -754,54 +665,10 @@ onMounted(async () => {
               </table>
             </div>
           </el-popover>
-          <el-button v-if="!printOnly" size="small" text :loading="testing" @click="testConnection">检测连接</el-button>
         </div>
       </div>
 
-      <el-alert
-        v-if="!printOnly && !status.licensed"
-        type="warning"
-        show-icon
-        :closable="false"
-        title="未检测到有效授权"
-        description="差旅报账凭工资报账授权自动读取本校数据。请先在「授权」页激活工资报账授权，无需单独填写令牌。"
-        class="travel-alert"
-      />
 
-      <el-table
-        v-if="!printOnly"
-        :data="applications"
-        size="small"
-        border
-        height="100%"
-        class="travel-table"
-        @selection-change="handleSelectionChange"
-      >
-        <el-table-column type="selection" width="42" />
-        <el-table-column prop="application_no" label="申请编号" width="150" />
-        <el-table-column label="状态" width="90">
-          <template #default="{ row }">
-            <el-tag size="small" :type="statusTagType(row.status)">
-              {{ statusLabels[row.status] || row.status }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="applicant_name" label="出差人" width="90" />
-        <el-table-column prop="school_name" label="学校/单位" min-width="160" show-overflow-tooltip />
-        <el-table-column label="行程" width="130">
-          <template #default="{ row }">{{ dateRange(row) }}</template>
-        </el-table-column>
-        <el-table-column label="天数" width="70" align="right">
-          <template #default="{ row }">{{ yuan(row.total_days) }}</template>
-        </el-table-column>
-        <el-table-column label="金额" width="100" align="right">
-          <template #default="{ row }">{{ yuan(row.total_amount) }}</template>
-        </el-table-column>
-        <el-table-column prop="batch_no" label="报账批次" width="130" show-overflow-tooltip />
-        <el-table-column label="登记时间" width="150">
-          <template #default="{ row }">{{ (row.created_at || '').slice(0, 16) }}</template>
-        </el-table-column>
-      </el-table>
     </div>
 
     <!-- 打印内容：屏幕隐藏，仅打印时可见 -->
@@ -816,7 +683,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-/* printOnly 时这个组件只是父页面工具栏里的一组按钮：三层包装都退出布局，
+/* 这个组件就是父页面工具栏里的一组按钮：三层包装都退出布局，
    让 .travel-actions 直接排进父工具栏，不带自己的页面留白和高度。 */
 .travel-page.travel-print-only,
 .travel-page.travel-print-only .travel-no-print,
@@ -1127,6 +994,17 @@ onMounted(async () => {
 }
 
 .travel-print-root :deep(.bx-upper) { letter-spacing: 0.1em; }
+
+/* 小计行与合计（大写）行整体再上移 1cm。用 relative 只挪打出来的内容，
+   表格几何不动，上面的明细行照旧落在原来的格子里。 */
+.travel-print-root :deep(.bx-shift-up td) {
+  position: relative;
+  top: -10mm;
+}
+
+/* 填报日期：数字之间留出间距，别挤成一团。这三个字本身不打印（不在 .tv-v 里），
+   但仍然占位，数字才落得准。 */
+.travel-print-root :deep(.bx-date-gap) { padding: 0 2mm; }
 
 .travel-print-root :deep(.bx-footer) {
   display: flex;
