@@ -347,3 +347,42 @@ describe('按学校启用哪几种单据', () => {
     expect(access).toContain("'reimbursement.print.travel.forms'")
   })
 })
+
+describe('A4 套打（激光打印机不用建自定义纸张）', () => {
+  // 思路取自 stcw 的凭证打印：voucher-paper（页=单据尺寸）/ a4-top-left（页=A4，内容贴角）。
+  // 单据宽 230mm 超过 A4 纵向的 210mm，所以纵向送纸时内容必须转 90° 才放得下 ——
+  // 这正是「单据纵向放进打印机」的物理含义：短边先进。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('每张单据各自选纸张模式，默认仍是单据纸', () => {
+    expect(doc).toContain("type FormPaper = 'sheet' | 'a4'")
+    expect(doc).toContain("paper: 'sheet',")
+    expect(doc).toContain('<el-option label="A4" value="a4" />')
+  })
+
+  it('A4 模式按 A4 纵向提交，不再用单据尺寸当纸张', () => {
+    expect(doc).toContain("layout.paper === 'a4'")
+    expect(doc).toContain('const A4_WIDTH_MM = 210')
+    expect(doc).toContain('const A4_HEIGHT_MM = 297')
+    expect(doc).toContain('`${A4_WIDTH_MM}mm ${A4_HEIGHT_MM}mm`')
+  })
+
+  it('A4 模式把内容转 90° 并右移一个单据高度推回页面内', () => {
+    expect(doc).toContain("'--tv-rotate': activeLayout.value.paper === 'a4' ? '90deg' : '0deg'")
+    expect(doc).toContain('`${activeLayout.value.height}mm`')
+    // 旋转要排在缩放之前、平移之后，否则偏移量就不是纸面毫米了。
+    expect(doc).toMatch(/translate\(var\(--tv-offset-x[\s\S]*?translateX\(var\(--tv-rotate-shift[\s\S]*?rotate\(var\(--tv-rotate[\s\S]*?scale\(var\(--tv-scale-x/)
+  })
+
+  it('A4 模式不再把 landscape 传给驱动，避免转回去', () => {
+    expect(doc).toContain("landscape: layout.paper === 'a4' ? undefined : (layout.landscape || undefined)")
+  })
+
+  it('单据纸模式行为不变：不转、不位移', () => {
+    // 默认值里 rotate 是 0deg、shift 是 0mm，transform 退化成原来的「平移+缩放」。
+    expect(doc).toContain("'0deg'")
+    expect(doc).toContain("'0mm'")
+    expect(doc).toContain('var(--tv-rotate, 0deg)')
+    expect(doc).toContain('var(--tv-rotate-shift, 0mm)')
+  })
+})

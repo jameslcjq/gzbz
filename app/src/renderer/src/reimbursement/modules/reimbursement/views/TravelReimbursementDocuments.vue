@@ -36,7 +36,17 @@ const FORM_LABELS: Record<SingleFormType, string> = {
 
 // 套打版面参数：每种单据一组。单据是印刷好的，纸张尺寸各不相同，
 // 所以纸宽纸高和两个方向的偏移都要能分开调；调好一次存起来，与报销凭证那套同一个思路。
-type FormLayout = { overprint: boolean; landscape: boolean; width: number; height: number; offsetX: number; offsetY: number; scale: number }
+// paper：'sheet' = 按单据实际尺寸提交打印任务（针打/能自定义纸张的机器）；
+//        'a4'    = 按 A4 纵向提交，单据内容整体转 90° 贴在页面左上角。
+// A4 模式是为激光打印机准备的：不用在 Windows 里建自定义纸张，选 A4 就行。
+// 单据宽 230mm 超过 A4 纵向的 210mm，所以纵向送纸时内容必须转 90° 才放得下 ——
+// 这也正是「单据纵向放进打印机」的物理含义：短边先进。
+// 思路取自 stcw 的凭证打印（voucher-paper / a4-top-left 两种模式）。
+type FormPaper = 'sheet' | 'a4'
+type FormLayout = { overprint: boolean; landscape: boolean; paper: FormPaper; width: number; height: number; offsetX: number; offsetY: number; scale: number }
+
+const A4_WIDTH_MM = 210
+const A4_HEIGHT_MM = 297
 
 const TRAVEL_PRINT_LAYOUT_KEY = 'reimbursement.print.travel.layout'
 const TRAVEL_PRINT_PRINTER_KEY = 'reimbursement.print.travel.printer'
@@ -157,6 +167,8 @@ function defaultLayout(type: SingleFormType): FormLayout {
   return {
     overprint: true,
     landscape: false,
+    // 默认仍按单据纸走（现在两台机器就是这么用的）；激光打印机在打印设置里改成 A4。
+    paper: 'sheet',
     width: small ? 225 : 230,
     height: small ? 135 : 140,
     offsetX: DEFAULT_OFFSET[type].x,
@@ -212,6 +224,7 @@ async function loadPrintLayouts(force = false): Promise<void> {
       // 存过的设置里没有这两个字段时按默认走：套打开、方向不额外旋转。
       overprint: one.overprint !== false,
       landscape: one.landscape === true,
+      paper: one.paper === 'a4' ? 'a4' : 'sheet',
       width: clampNumber(one.width, base.width, 50, 420),
       height: clampNumber(one.height, base.height, 50, 420),
       // 缺字段时退回这张单据的默认偏移，不要退回 0 —— 默认值本身就是实测出来的。
@@ -258,7 +271,11 @@ const printRootStyle = computed(() => {
     '--tv-offset-x': `${activeLayout.value.offsetX}mm`,
     '--tv-offset-y': `${activeLayout.value.offsetY}mm`,
     '--tv-scale-x': String(scales.x),
-    '--tv-scale-y': String(scales.y)
+    '--tv-scale-y': String(scales.y),
+    // A4 纵向套打：内容整体顺时针转 90°。绕左上角转完之后内容跑到页面左边外侧，
+    // 再右移一个「单据高度」推回页面内，于是它在 A4 上占 高×宽 = 140×230。
+    '--tv-rotate': activeLayout.value.paper === 'a4' ? '90deg' : '0deg',
+    '--tv-rotate-shift': activeLayout.value.paper === 'a4' ? `${activeLayout.value.height}mm` : '0mm'
   }
 })
 
@@ -573,10 +590,14 @@ function installTravelPrintPageStyle(layout: FormLayout): () => void {
   // 两张学校表在自己的样式里声明了具名页 `@page schoolForm`，这里必须一并覆盖，
   // 否则它们不吃这个尺寸。样式挂到 body 末尾而不是 head：学校表那段 <style> 是
   // v-html 插进 body 的，挂 head 会排在它前面、同名 @page 规则打不过它。
+  // A4 模式固定按 A4 纵向提交，驱动里选 A4 即可，不用建自定义纸张。
+  const pageSize = layout.paper === 'a4'
+    ? `${A4_WIDTH_MM}mm ${A4_HEIGHT_MM}mm`
+    : `${layout.width}mm ${layout.height}mm`
   style.textContent = `
 @media print {
-  @page { size: ${layout.width}mm ${layout.height}mm; margin: 0; }
-  @page schoolForm { size: ${layout.width}mm ${layout.height}mm; margin: 0; }
+  @page { size: ${pageSize}; margin: 0; }
+  @page schoolForm { size: ${pageSize}; margin: 0; }
 }`
   document.body.appendChild(style)
   return () => style.remove()
@@ -596,7 +617,9 @@ async function printOneForm(type: SingleFormType, list: TravelApplication[]): Pr
     await nextTick()
     const res = await window.api.print.currentView({
       printerName: travelPrinterName.value || undefined,
-      landscape: layout.landscape || undefined,
+      // A4 模式下方向固定纵向：转 90° 是我们自己在内容上做的，
+      // 再让驱动转一次就正好转回去了。
+      landscape: layout.paper === 'a4' ? undefined : (layout.landscape || undefined),
       scaleFactor: 100
     })
     // print:currentView 失败时是 resolve({ success:false })，不抛异常，必须看返回值，
@@ -696,6 +719,12 @@ onMounted(async () => {
                 应用会直接按表里的实际纸张尺寸提交打印任务，通常不需要预先在 Windows 建自定义纸张；只有个别驱动不接受应用尺寸时再作为兼容设置。
                 「转 90°」平时不要开，只有打出来真被旋转了才开。
               </div>
+              <div class="travel-config-tip">
+                「纸张」选 <b>单据纸</b> 时按单据实际尺寸提交打印任务，针式打印机和能自定义纸张的机器用这个。
+                选 <b>A4</b> 是给激光打印机准备的：按 A4 纵向提交，驱动里选 A4 就行，不用在 Windows 里建自定义纸张；
+                单据短边朝前、纵向放进纸盒，内容会自动转 90° 贴在页面左上角。位置仍然用左右/上下偏移调。
+                A4 模式下「转 90°」不起作用（内容已经转过了，再让驱动转一次正好转回去）。
+              </div>
               <div class="travel-printer-setting-row">
                 <span class="travel-printer-setting-label">启用单据</span>
                 <el-checkbox-group v-model="enabledForms" size="small" @change="saveEnabledForms">
@@ -710,12 +739,18 @@ onMounted(async () => {
               </div>
               <table class="travel-print-grid">
                 <thead>
-                  <tr><th>单据</th><th>套打</th><th>纸宽 mm</th><th>纸高 mm</th><th>左右 mm</th><th>上下 mm</th><th>缩放 %</th><th>转 90°</th></tr>
+                  <tr><th>单据</th><th>套打</th><th>纸张</th><th>纸宽 mm</th><th>纸高 mm</th><th>左右 mm</th><th>上下 mm</th><th>缩放 %</th><th>转 90°</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="type in ALL_PRINT_ORDER" :key="type">
                     <td>{{ FORM_LABELS[type] }}</td>
                     <td><el-switch v-model="printLayouts[type].overprint" size="small" @change="savePrintLayouts" /></td>
+                    <td>
+                      <el-select v-model="printLayouts[type].paper" size="small" style="width: 92px" @change="savePrintLayouts">
+                        <el-option label="单据纸" value="sheet" />
+                        <el-option label="A4" value="a4" />
+                      </el-select>
+                    </td>
                     <td><el-input-number v-model="printLayouts[type].width" size="small" :min="50" :max="420" :step="1" controls-position="right" @change="savePrintLayouts" /></td>
                     <td><el-input-number v-model="printLayouts[type].height" size="small" :min="50" :max="420" :step="1" controls-position="right" @change="savePrintLayouts" /></td>
                     <td><el-input-number v-model="printLayouts[type].offsetX" size="small" :min="-50" :max="50" :step="0.5" controls-position="right" @change="savePrintLayouts" /></td>
@@ -876,7 +911,11 @@ onMounted(async () => {
      这样偏移量始终是纸面上的毫米数，不会被缩放放大。 */
   .travel-print-root :deep(.print-page),
   .travel-print-root :deep(.school-form) {
-    transform: translate(var(--tv-offset-x, 0mm), var(--tv-offset-y, 0mm)) scale(var(--tv-scale-x, 1), var(--tv-scale-y, 1));
+    transform:
+      translate(var(--tv-offset-x, 0mm), var(--tv-offset-y, 0mm))
+      translateX(var(--tv-rotate-shift, 0mm))
+      rotate(var(--tv-rotate, 0deg))
+      scale(var(--tv-scale-x, 1), var(--tv-scale-y, 1));
     transform-origin: top left;
   }
 
