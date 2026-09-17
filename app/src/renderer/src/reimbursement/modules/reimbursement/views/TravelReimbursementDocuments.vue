@@ -447,6 +447,17 @@ function buildReimbursementForms(list: TravelApplication[]): BxForm[] {
   return forms
 }
 
+/**
+ * 住宿晚数：登记时填了就用填的（表单里可以手改），没有就按「出差天数 − 1」推算 ——
+ * 当天来回不住宿，今天去明天回住一晚。负数按 0。
+ * 老数据没有 hotel_nights 这一列，走的就是兜底这一路。
+ */
+function lodgingNights(line: TripLine): number {
+  const nights = Number(line.hotel_nights)
+  if (Number.isFinite(nights) && nights >= 0) return nights
+  return Math.max(numVal(line.days) - 1, 0)
+}
+
 function bxLineRow(entry?: BxEntry): string {
   if (!entry) {
     return `
@@ -461,13 +472,17 @@ function bxLineRow(entry?: BxEntry): string {
   const p = datePartsOf(line.travel_date)
   // 每日补助（天数×标准）与市内交通费合并记入“市内交通费”列，对齐学校纸质模板口径
   const cityAmount = numVal(line.allowance_amount) + numVal(line.city_transport_fee)
+  // 三个「天数」列都要填：住宿费(第10列)、伙食补助费(第12列)、市内交通费(第14列)。
+  // 住宿天数取登记时填的住宿晚数；老数据没有这个字段，按「出差天数 − 1」兜底
+  // （当天来回不住宿，今天去明天回住一晚）。
+  const stayDays = lodgingNights(line)
   return `
     <tr class="bx-r-data bx-line-shift">
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(lastPlaceSegment(line.start_place)))}</td>
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(lastPlaceSegment(line.end_place)))}</td>
       <td>${v('1')}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
-      <td></td><td>${v(amt(line.hotel_fee))}</td>
-      <td></td><td>${v(amt(line.meal_allowance))}</td>
+      <td>${v(amt(stayDays))}</td><td>${v(amt(line.hotel_fee))}</td>
+      <td>${v(amt(line.days))}</td><td>${v(amt(line.meal_allowance))}</td>
       <td>${v(amt(line.days))}</td><td>${v(amt(cityAmount))}</td>
       <td colspan="2"></td><td colspan="2">${v(amt(line.insurance_fee))}</td>
       <td></td><td>${v(amt(line.ticket_fee))}</td>
@@ -481,6 +496,7 @@ function bxFormHtml(form: BxForm): string {
   const lines = entries.map((e) => e.line)
   const sum = (fn: (line: TripLine) => number): number => lines.reduce((acc, line) => acc + fn(line), 0)
   const totalDays = sum((l) => numVal(l.days))
+  const totalStayDays = sum((l) => lodgingNights(l))
   const totalTransport = sum((l) => numVal(l.transport_fee))
   const totalHotel = sum((l) => numVal(l.hotel_fee))
   const totalMeal = sum((l) => numVal(l.meal_allowance))
@@ -550,8 +566,8 @@ function bxFormHtml(form: BxForm): string {
         <tr class="bx-r-data bx-shift-up">
           <td colspan="7" class="bx-subtotal-label">小　　　　计</td>
           <td colspan="2">${v(amt(totalTransport))}</td>
-          <td></td><td>${v(amt(totalHotel))}</td>
-          <td></td><td>${v(amt(totalMeal))}</td>
+          <td>${v(amt(totalStayDays))}</td><td>${v(amt(totalHotel))}</td>
+          <td>${v(amt(totalDays))}</td><td>${v(amt(totalMeal))}</td>
           <td>${v(amt(totalDays))}</td><td>${v(amt(totalCity))}</td>
           <td colspan="2"></td><td colspan="2">${v(amt(totalInsurance))}</td>
           <td></td><td>${v(amt(totalTicket))}</td>

@@ -17,6 +17,9 @@ export interface TravelTripLine {
   end_place: string
   purpose: string
   days: number
+  // 住宿晚数。登记表单里可以手改；没填时服务端按「出差天数 − 1」推算存下来
+  // （当天来回不住宿，今天去明天回住一晚）。老数据没有这一列，读不到按同样规则兜底。
+  hotel_nights?: number
   allowance_standard: number
   allowance_amount: number
   transport_fee: number

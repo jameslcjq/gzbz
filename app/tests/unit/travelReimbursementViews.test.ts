@@ -386,3 +386,52 @@ describe('A4 套打（激光打印机不用建自定义纸张）', () => {
     expect(doc).toContain('var(--tv-rotate-shift, 0mm)')
   })
 })
+
+describe('差旅费报销单的三个天数列', () => {
+  // 子表头 21 列里有三个「天数」：第 10 列住宿费、第 12 列伙食补助费、第 14 列市内交通费。
+  // 原来只填了第 14 列（每日补助并入市内交通费时顺带放的），10 和 12 是空的 ——
+  // 结果伙食补助费有金额没天数，看着像漏打。三列都要填。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('三个天数列都填：住宿取住宿晚数，伙食与市内交通取出差天数', () => {
+    expect(doc).toContain('<td>${v(amt(stayDays))}</td><td>${v(amt(line.hotel_fee))}</td>')
+    expect(doc).toContain('<td>${v(amt(line.days))}</td><td>${v(amt(line.meal_allowance))}</td>')
+    expect(doc).toContain('<td>${v(amt(line.days))}</td><td>${v(amt(cityAmount))}</td>')
+  })
+
+  it('小计行的三个天数也跟着合计', () => {
+    expect(doc).toContain('<td>${v(amt(totalStayDays))}</td><td>${v(amt(totalHotel))}</td>')
+    expect(doc).toContain('<td>${v(amt(totalDays))}</td><td>${v(amt(totalMeal))}</td>')
+    expect(doc).toContain('const totalStayDays = sum((l) => lodgingNights(l))')
+  })
+
+  it('住宿晚数以登记时填的为准，没有才按出差天数减一兜底', () => {
+    expect(doc).toContain('const nights = Number(line.hotel_nights)')
+    expect(doc).toContain('if (Number.isFinite(nights) && nights >= 0) return nights')
+    expect(doc).toContain('return Math.max(numVal(line.days) - 1, 0)')
+  })
+})
+
+describe('住宿晚数要能从登记表单一路传到打印', () => {
+  // 表单里一直算得出也能手改，但服务端从来没存过这一列，于是桌面端打印时
+  // 「住宿费·天数」永远是空的。链路：表单输入 → server 落库 → 集成接口 → 打印。
+  it('共享类型里有 hotel_nights', () => {
+    expect(source('src/shared/travelReimbursement.ts')).toContain('hotel_nights?: number')
+  })
+
+  it('travel-web 建了列、写了值，并且默认按出差天数减一推算', () => {
+    const server = readFileSync(resolve(process.cwd(), '../travel-web/server.js'), 'utf8')
+    expect(server).toContain("ensureColumn('travel_trip_lines', 'hotel_nights', 'REAL')")
+    expect(server).toContain('line_amount, sort_order, hotel_nights')
+    expect(server).toContain('defaultHotelNights(line)')
+    expect(server).toContain('Math.max(days - 1, 0)')
+  })
+
+  it('登记表单里这一格可以手填', () => {
+    const form = readFileSync(resolve(process.cwd(), '../travel-web/public/public-form.js'), 'utf8')
+    expect(form).toContain('住宿晚数<input type="number"')
+    expect(form).toContain('name="hotel_nights"')
+    // 手改过就不再被自动推算覆盖。
+    expect(form).toContain("const manualInputs = ['hotel_nights', 'meal_allowance', 'city_transport_fee']")
+  })
+})

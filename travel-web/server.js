@@ -234,6 +234,10 @@ function initDb() {
     CREATE INDEX IF NOT EXISTS idx_travel_trip_lines_date ON travel_trip_lines(travel_date);
   `)
 
+  // 住宿晚数：表单里一直算得出也能手改，但从来没存过，于是桌面端打报销单时
+  // 「住宿费·天数」那一格永远是空的。补一列存下来。
+  // 默认按「出差天数 − 1」推算（当天来回不住宿，今天去明天回住一晚），手改优先。
+  ensureColumn('travel_trip_lines', 'hotel_nights', 'REAL')
   ensureColumn('travel_applications', 'school_id', 'INTEGER')
   ensureColumn('schools', 'qr_slug', 'TEXT')
   ensureColumn('schools', 'auth_source', 'TEXT')
@@ -1083,8 +1087,8 @@ function insertLines(applicationId, lines) {
       application_id, travel_date, start_place, end_place, purpose, days,
       allowance_standard, allowance_amount, transport_fee, hotel_fee,
       meal_allowance, city_transport_fee, insurance_fee, ticket_fee,
-      line_amount, sort_order
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      line_amount, sort_order, hotel_nights
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   for (const line of lines) {
     stmt.run(
@@ -1103,9 +1107,24 @@ function insertLines(applicationId, lines) {
       line.insurance_fee,
       line.ticket_fee,
       line.line_amount,
-      line.sort_order
+      line.sort_order,
+      defaultHotelNights(line)
     )
   }
+}
+
+/**
+ * 住宿晚数：表单填了就用表单的（允许手改），没填按「出差天数 − 1」推算 ——
+ * 当天来回不住宿，今天去明天回住一晚。负数按 0。
+ */
+function defaultHotelNights(line) {
+  const raw = line.hotel_nights
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const value = Number(raw)
+    if (Number.isFinite(value) && value >= 0) return value
+  }
+  const days = Number(line.days)
+  return Number.isFinite(days) ? Math.max(days - 1, 0) : 0
 }
 
 function createApplication(payload, user, options = {}) {
