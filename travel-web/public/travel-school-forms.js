@@ -100,7 +100,6 @@ var TravelSchoolForms = (() => {
 
   // ../app/src/shared/travelSchoolForms.ts
   var amt = (value) => toFiniteNumber(value) ? toFiniteNumber(value).toFixed(2) : "";
-  var sum = (lines, key) => lines.reduce((total, line) => total + Math.round(toFiniteNumber(line[key]) * 100), 0) / 100;
   var schoolFormCss = `
 @page schoolForm { size: A4 landscape; margin: 12mm; }
 /* \u6253\u5370\u5B57\u4F53\u4E0E E:\u6253\u5370 \u9879\u76EE\uFF08\u5FAE\u8F6F\u96C5\u9ED1\u5E38\u89C4\uFF09\u53CA\u7F51\u9875\u7AEF\u9488\u6253 print-plq.css \u540C\u4E00\u53E3\u5F84\uFF1A
@@ -113,37 +112,72 @@ var TravelSchoolForms = (() => {
 .school-form td, .school-form th { border:1px solid #000; padding: 1mm; font-weight:normal; text-align:center; overflow-wrap:anywhere; }
 .school-form .sf-sign td { height: 10mm; }
 .school-form .sf-reason td { height: 8mm; }
-.school-form .sf-trip td { height: 8mm; }
+.school-form .sf-trip td { height: 7mm; }
 .school-form .sf-trip .sf-money { white-space:nowrap; font-size:12px; padding:0.5mm; }
 .school-form .sf-total td { height: 9mm; }
 /* \u5408\u8BA1\uFF08\u5927\u5199\uFF09\uFF1A\u7EB8\u4E0A\u5370\u597D\u4E86\u300C\u4EDF\u4F70\u62FE\u4E07\u4EDF\u4F70\u62FE\u5143\u89D2\u5206\u300D\uFF0C\u53EA\u6253\u6570\u5B57\u3002
    \u6574\u6392\u4ECE\u5206\u4F4D\u8D77\u53F3\u5BF9\u9F50\uFF0C\u6BCF\u4E2A\u6570\u5B57\u5360\u4E00\u4E2A\u56FA\u5B9A\u5BBD\u5EA6\u7684\u683C\uFF0C\u548C\u5370\u597D\u7684\u5355\u4F4D\u4E00\u4E00\u5BF9\u4E0A\u3002
-   --sf-upper-slot \u662F\u683C\u5BBD\uFF0C--sf-upper-right \u662F\u6574\u6392\u8DDD\u53F3\u8FB9\u7684\u8DDD\u79BB\uFF1B
+   \u548C\u53F3\u8FB9\u7684\u91D1\u989D\u683C\u4E00\u4E2A\u9053\u7406\uFF1A\u5148\u5BF9\u51C6\u6700\u53F3\u7684\u300C\u5206\u300D\uFF0C\u518D\u8C03\u5B57\u95F4\u8DDD\u3002
+   --sf-upper-right \u662F\u300C\u5206\u300D\u90A3\u4E2A\u5B57\u7684\u4E2D\u5FC3\u8DDD\u683C\u5B50\u53F3\u8FB9\u7684\u8DDD\u79BB\uFF0C--sf-upper-slot \u662F\u683C\u5BBD\uFF08\u5B57\u95F4\u8DDD\uFF09\uFF1B
+   \u6574\u6392\u53F3\u5BF9\u9F50\u65F6\u53C8\u591A\u63A8\u4E86\u534A\u683C\uFF0C\u6240\u4EE5\u6539\u683C\u5BBD\u4E0D\u4F1A\u628A\u300C\u5206\u300D\u5E26\u7740\u8DD1\uFF0C\u4E24\u4E2A\u503C\u4E92\u4E0D\u5E72\u6270\u3002
    \u5B9E\u9645\u7EB8\u5F20\u5BF9\u4E0D\u51C6\u65F6\u6539\u8FD9\u4E24\u4E2A\u503C\uFF0C\u4E0D\u8981\u53BB\u52A8\u91D1\u989D\u6216\u5927\u5199\u7684\u7B97\u6CD5\u3002 */
 .school-form .sf-upper-cell { position: relative; }
 .school-form .sf-upper-digits {
   position: absolute;
-  right: var(--sf-upper-right, 6mm);
+  right: calc(var(--sf-upper-right, 6mm) - var(--sf-upper-slot, 14mm) / 2);
   top: 0;
   display: flex;
   flex-direction: row;
 }
 .school-form .sf-upper-slot {
   display: inline-block;
-  width: var(--sf-upper-slot, 7mm);
+  width: var(--sf-upper-slot, 14mm);
   text-align: center;
 }
 /* \u884C\u7EA7\u5957\u6253\u5FAE\u8C03\uFF08\u5BF9\u7EB8\u5B9E\u6D4B\uFF09\u3002\u7528 relative \u53EA\u632A\u6253\u51FA\u6765\u7684\u5185\u5BB9\uFF0C\u8868\u683C\u51E0\u4F55\u4E0D\u52A8\u3002
-   \u62A5\u9500\u4E8B\u7531\u6458\u8981 +3cm\uFF1B\u660E\u7EC6\u884C\u518D +2cm\uFF1B\u5408\u8BA1\u884C\u4E0A\u79FB 2cm\uFF1B\u62A5\u9500\u4EBA\u4E0A\u79FB 2cm\uFF1B
-   \u53F3\u8FB9\u90A3\u6392\u91D1\u989D\u6570\u5B57\u683C\u6574\u4F53\u5DE6\u79FB 2cm\u3002 */
-.school-form .sf-shift-reason td { position: relative; left: 30mm; }
-.school-form .sf-trip td { position: relative; left: 20mm; }
-.school-form .sf-total td { position: relative; top: -20mm; }
-/* \u5199\u6210 td.sf-amount-cell \u662F\u4E3A\u4E86\u548C .sf-trip td \u540C\u4F18\u5148\u7EA7\u3001\u4E14\u6392\u5728\u5B83\u540E\u9762\uFF1A
-   \u91D1\u989D\u683C\u5728\u660E\u7EC6\u884C\u91CC\uFF0C\u4E0D\u5199 td \u4F1A\u88AB\u660E\u7EC6\u884C\u90A3\u6761 left:20mm \u76D6\u6389\u3002
-   \u91D1\u989D\u8FD9\u4E00\u5217\u4E0D\u8DDF\u660E\u7EC6\u884C\u53F3\u79FB\uFF0C\u5B83\u81EA\u5DF1\u5F80\u5DE6 2cm\u3002 */
-.school-form td.sf-amount-cell { position: relative; left: -20mm; }
+   \u5177\u4F53\u6570\u503C\u4EE5\u4E0B\u9762\u5404\u884C\u4E3A\u51C6 \u2014\u2014 \u8FD9\u91CC\u4E0D\u518D\u590D\u8FF0\uFF0C\u514D\u5F97\u6539\u4E86\u503C\u5FD8\u4E86\u6539\u6CE8\u91CA\u3002 */
+.school-form .sf-shift-reason td { position: relative; left: 35mm; }
+.school-form .sf-trip td { position: relative; left: var(--sf-trip-left, 30mm); top: 1.2mm; }
+.school-form .sf-total td { position: relative; top: 3mm; }
+/* \u660E\u7EC6\u884C\u91CC\u6309\u5217\u5FAE\u8C03\u3002\u540C\u6837\u5199\u6210 td.xxx\uFF0C\u4E0E .sf-trip td \u540C\u4F18\u5148\u7EA7\u4E14\u6392\u5728\u5176\u540E\uFF0C
+   \u6240\u4EE5\u80FD\u76D6\u8FC7\u884C\u57FA\u51C6\u3002\u62EC\u53F7\u91CC\u53EA\u5199\u8FD9\u4E00\u5217\u81EA\u5DF1\u6BD4\u57FA\u51C6\u591A\u51FA\u6765\u7684\u90A3\u70B9\uFF0C
+   \u6539 --sf-trip-left \u662F\u6574\u6392\u4E00\u8D77\u632A\uFF0C\u6539\u62EC\u53F7\u91CC\u7684\u6570\u662F\u5355\u72EC\u632A\u8FD9\u4E00\u5217\uFF0C\u4E24\u4E2A\u65B9\u5411\u4E0D\u6253\u67B6\u3002 */
+.school-form td.sf-c-start-date { position: relative; left: calc(var(--sf-trip-left, 30mm) + 2.19mm); }  /* \u8D77\u70B9 \u6708/\u65E5 */
+.school-form td.sf-c-persons { position: relative; left: calc(var(--sf-trip-left, 30mm) - 1mm); }     /* \u4EBA\u6570 */
+.school-form td.sf-c-meal { position: relative; left: calc(var(--sf-trip-left, 30mm) - 2mm); }        /* \u4F19\u98DF\u8865\u52A9\u8D39 */
+.school-form td.sf-c-transport { position: relative; left: calc(var(--sf-trip-left, 30mm) + 3.38mm); }   /* \u8F66\u8239\u8D39 */
+.school-form td.sf-c-hotel { position: relative; left: calc(var(--sf-trip-left, 30mm) + 2.38mm); }     /* \u4F4F\u5BBF\u8D39 */
+.school-form td.sf-c-city { position: relative; left: calc(var(--sf-trip-left, 30mm) + 1.19mm); }      /* \u5E02\u5185\u4EA4\u901A\u8D39 */
+
+/* \u91D1\u989D\u683C\uFF08\u767E\u5341\u4E07\u5343\u767E\u5341\u5143\u89D2\u5206\uFF09\u3002\u7EB8\u4E0A\u8FD9\u6392\u683C\u5B50\u6BCF\u5217 5mm\uFF0C\u800C\u7248\u9762\u91CC\u4E00\u5217\u6709 8.9mm
+   \uFF08267mm \u5BBD\u7684\u8868\u6309 3.333% \u5206 9 \u5217\uFF09\uFF0C\u7167\u7248\u9762\u6253\u4F1A\u644A\u6210 67.5mm\uFF0C\u53EA\u6709\u4E00\u4E24\u4F4D\u80FD\u5BF9\u4E0A\u3002
+   \u91D1\u989D\u662F\u4ECE\u53F3\u5F80\u5DE6\u586B\u7684\uFF0C\u6240\u4EE5\u4EE5\u6700\u53F3\u7684\u300C\u5206\u300D\u4E3A\u57FA\u51C6\uFF1A--sf-amt-left \u5B9A\u4F4F\u300C\u5206\u300D\u90A3\u4E00\u5217\uFF0C
+   --sf-amt-pitch \u8BA9\u6BCF\u4E00\u683C\u6309\u300C\u79BB\u5206\u51E0\u683C\u300D\uFF08digitCells \u5199\u5728 --sf-a \u91CC\uFF09\u5F80\u53F3\u6536\uFF0C\u628A\u5217\u8DDD\u538B\u56DE 5mm\u3002
+   \u4E24\u4E2A\u503C\u90FD\u662F\u6309\u7EB8\u9762\u5C3A\u5BF8\u6362\u7B97\u8FC7\u6765\u7684\uFF1A\u7EB8\u5BBD 225 / \u7248\u9762 267 = 0.843\uFF0C\u7EB8\u9762 1mm \u2248 \u7248\u9762 1.187mm\u3002
+   \u300C\u6253\u5370\u8BBE\u7F6E\u300D\u91CC\u6539\u4E86\u7EB8\u5BBD\uFF0C\u8FD9\u4E24\u4E2A\u503C\u8981\u8DDF\u7740\u91CD\u7B97\u3002
+   \uFF08\u5199\u6210 td.sf-amount-cell \u662F\u4E3A\u4E86\u548C .sf-trip td \u540C\u4F18\u5148\u7EA7\u3001\u4E14\u6392\u5728\u5B83\u540E\u9762\uFF1A
+   \u91D1\u989D\u683C\u5728\u660E\u7EC6\u884C\u91CC\uFF0C\u4E0D\u5199 td \u5C31\u4F1A\u88AB\u660E\u7EC6\u884C\u90A3\u6761\u884C\u57FA\u51C6\u76D6\u6389\u3002\uFF09 */
+/* \u56DB\u4E2A\u6574\u6392\u57FA\u51C6\u96C6\u4E2D\u5728\u8FD9\u91CC\uFF0C\u6362\u673A\u5668/\u6362\u6253\u5370\u673A\u5148\u6539\u8FD9\u51E0\u4E2A\u503C\u3002
+   \u90FD\u662F\u7248\u9762 mm\uFF1B\u6A2A\u5411\u7EB8\u9762 1mm \u2248 \u7248\u9762 1.187mm\uFF08\u7EB8\u5BBD 225 / \u7248\u9762 267\uFF09\u3002 */
+.school-form {
+  --sf-trip-left: 31.19mm;   /* \u660E\u7EC6\u884C\u5DE6\u534A\uFF08\u5DEE\u65C5\u8D39\u301C\u5E02\u5185\u4EA4\u901A\u8D39\uFF09\u6574\u6392\u7684\u57FA\u51C6 */
+  --sf-amt-left: 8.30mm;     /* \u6700\u53F3\u7684\u300C\u5206\u300D\u5217\uFF1B\u91D1\u989D\u6574\u6392\u8DDF\u7740\u5B83\u8D70 */
+  --sf-amt-pitch: 2.966mm;   /* \u6BCF\u683C\u5411\u53F3\u6536 2.5mm\uFF08\u7EB8\u9762\uFF09\uFF0C\u5217\u8DDD 7.5mm \u2192 5mm */
+  --sf-upper-right: -20.23mm; /* \u5408\u8BA1\u5927\u5199\u300C\u5206\u300D\u5B57\u7684\u4E2D\u5FC3\uFF0C\u8C03\u5927\u5F80\u5DE6\uFF1B\u8D1F\u6570\u5C31\u662F\u8D8A\u8FC7\u6458\u8981\u683C\u53F3\u8FB9\u7F18 */
+  --sf-upper-slot: 17.21mm;  /* \u5408\u8BA1\u5927\u5199\u7684\u683C\u5BBD\uFF1A\u7EB8\u9762 14.5mm\u3002\u7EB8\u4E0A\u300C\u4E07\u4EDF\u4F70\u62FE\u5143\u89D2\u5206\u300D\u662F\u5370\u597D\u7684\u7B49\u8DDD\u5B57\uFF0C
+                                \u5927\u5199\u6570\u5B57\u586B\u5728\u5B57\u4E0E\u5B57\u4E2D\u95F4\uFF1B\u8FD9\u4E2A\u503C\u662F\u5BF9\u7EB8\u9010\u8F6E\u9038\u51FA\u6765\u7684\uFF0C
+                                \u6539\u5B83\u4E0D\u5F71\u54CD\u300C\u5206\u300D\u7684\u4F4D\u7F6E */
+}
+.school-form td.sf-amount-cell {
+  position: relative;
+  left: calc(var(--sf-amt-left, 0mm) + var(--sf-amt-pitch, 0mm) * var(--sf-a, 0));
+}
 .school-form .sf-footer .sf-payer { position: relative; top: -20mm; }
+/* \u5B57\u53F7\u53EA\u6539\u6253\u51FA\u6765\u7684\u503C\uFF0C\u4E0D\u52A8\u5355\u5143\u683C\u5B57\u53F7 \u2014\u2014 \u5355\u5143\u683C\u5B57\u53F7\u4E00\u52A8\u884C\u9AD8\u5C31\u53D8\uFF0C\u683C\u5B50\u5168\u4E32\u4F4D\u3002
+   \u57FA\u51C6 14px \u2248 10.5pt\uFF1A\u62A5\u9500\u90E8\u95E8\u3001\u62A5\u9500\u4E8B\u7531\u6458\u8981 +2 \u53F7\uFF1B\u5408\u8BA1\u5927\u5199 +1 \u53F7\u3002 */
+.school-form .sf-meta span:first-child .tv-v { font-size: 12.5pt; }
+.school-form .sf-shift-reason .tv-v { font-size: 12.5pt; }
+.school-form .sf-upper-slot .tv-v { font-size: 11.5pt; }
 .school-form .sf-left { text-align:left; }
 /* \u5BA1\u6838\u76D1\u7763\u8868\u7684\u5B57\u653E\u5927 2 \u53F7\uFF08\u57FA\u51C6 14px \u2248 10.5pt\uFF0C\u8FD9\u91CC 12.5pt\uFF09\u3002
    \u53EA\u653E\u5927\u6253\u51FA\u6765\u7684\u503C\uFF0C\u4E0D\u52A8\u5355\u5143\u683C\u5B57\u53F7 \u2014\u2014 \u5355\u5143\u683C\u5B57\u53F7\u4E00\u52A8\u884C\u9AD8\u5C31\u53D8\uFF0C\u683C\u5B50\u5168\u4E32\u4F4D\u3002 */
@@ -165,49 +199,52 @@ var TravelSchoolForms = (() => {
   function digitCells(amount) {
     const cents = Math.round(amount * 100);
     if (cents < 0 || cents > 999999999) throw new Error("\u91D1\u989D\u8D85\u51FA\u5B66\u6821\u62A5\u9500\u5355\u91D1\u989D\u683C\u8303\u56F4");
-    return String(cents).padStart(9, " ").split("").map((d) => `<td class="sf-amount-cell">${printedValue(d.trim())}</td>`).join("");
+    const digits = String(cents).padStart(9, " ").split("");
+    const first = digits.findIndex((d) => d !== " ");
+    if (first > 0) digits[first - 1] = "\xA5";
+    return digits.map((d, i) => `<td class="sf-amount-cell" style="--sf-a:${digits.length - 1 - i}">${printedValue(d.trim())}</td>`).join("");
   }
   function title(app, settings, suffix) {
     return escapeFormHtml((settings.unitName || app.school_name || app.unit_name || "") + suffix);
   }
   function metadata(app) {
     const date = String(app.created_at || "").slice(0, 10).replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$1 \u5E74 $2 \u6708 $3 \u65E5");
-    return `<div class="sf-meta"><span>\u62A5\u9500\u90E8\u95E8\uFF1A${printedValueAt(escapeFormHtml(app.department || ""), 20)}</span><span>${escapeFormHtml(date)}</span><span>\u62A5\u9500\u5F62\u5F0F\uFF1A\u73B0\u3000\u3000\u94F6</span></div>`;
+    return `<div class="sf-meta"><span>\u62A5\u9500\u90E8\u95E8\uFF1A${printedValueAt(escapeFormHtml(app.department || ""), 41.87, -10)}</span><span>${escapeFormHtml(date)}</span><span>\u62A5\u9500\u5F62\u5F0F\uFF1A\u73B0\u3000\u3000\u94F6</span></div>`;
   }
   function expense(app, settings, lines, page, pages) {
     const totals = lines.map((line) => toFiniteNumber(line.allowance_amount) + toFiniteNumber(line.city_transport_fee) + toFiniteNumber(line.transport_fee) + toFiniteNumber(line.hotel_fee) + toFiniteNumber(line.meal_allowance) + toFiniteNumber(line.insurance_fee) + toFiniteNumber(line.ticket_fee));
     const total = totals.reduce((n, v) => n + Math.round(v * 100), 0) / 100;
-    const other = sum(lines, "insurance_fee") + sum(lines, "ticket_fee");
     const reason = [...new Set(lines.map((line) => line.purpose).filter(Boolean))].join("\uFF1B");
     const rows = [];
     for (let i = 0; i < 4; i++) {
       const l = lines[i];
       const date = String(l?.travel_date || "").split("-");
-      const amount = l ? totals[i] - toFiniteNumber(l.insurance_fee) - toFiniteNumber(l.ticket_fee) : 0;
+      const transport = l ? toFiniteNumber(l.transport_fee) + toFiniteNumber(l.insurance_fee) + toFiniteNumber(l.ticket_fee) : 0;
+      const amount = l ? totals[i] : 0;
       rows.push(`<tr class="sf-trip">${i === 0 ? '<td rowspan="4">\u5DEE<br>\u65C5<br>\u8D39</td>' : ""}
-      <td>${printedValue(escapeFormHtml(date[1] || ""))}</td><td>${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValue(escapeFormHtml(lastPlaceSegment(l?.start_place)))}</td>
+      <td class="sf-c-start-date">${printedValue(escapeFormHtml(date[1] || ""))}</td><td class="sf-c-start-date">${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValue(escapeFormHtml(lastPlaceSegment(l?.start_place)))}</td>
       <td>${printedValue(escapeFormHtml(date[1] || ""))}</td><td>${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValue(escapeFormHtml(lastPlaceSegment(l?.end_place)))}</td>
-      <td>${printedValue(l ? "1" : "")}</td><td>${printedValue(l ? escapeFormHtml(l.days) : "")}</td><td colspan="2">${printedValue(amt(l?.meal_allowance))}</td>
-      <td class="sf-money">${printedValue(amt(l?.transport_fee))}</td><td class="sf-money">${printedValue(amt(l?.hotel_fee))}</td><td class="sf-money">${printedValue(l ? amt(toFiniteNumber(l.allowance_amount) + toFiniteNumber(l.city_transport_fee)) : "")}</td><td></td>${l ? digitCells(amount) : "<td></td>".repeat(9)}</tr>`);
+      <td class="sf-c-persons">${printedValue(l ? "1" : "")}</td><td>${printedValue(l ? escapeFormHtml(l.days) : "")}</td><td colspan="2" class="sf-c-meal">${printedValue(amt(l?.meal_allowance))}</td>
+      <td class="sf-money sf-c-transport">${printedValue(l ? amt(transport) : "")}</td><td class="sf-money sf-c-hotel">${printedValue(amt(l?.hotel_fee))}</td><td class="sf-money sf-c-city">${printedValue(l ? amt(toFiniteNumber(l.allowance_amount) + toFiniteNumber(l.city_transport_fee)) : "")}</td><td></td>${l ? digitCells(amount) : "<td></td>".repeat(9)}</tr>`);
     }
     return `<section class="school-form"><h1>${title(app, settings, "\u62A5\u9500\u5355")}</h1>${metadata(app)}
     <table class="sf-sign"><tr><td>\u90E8\u95E8\u8D1F\u8D23\u4EBA</td><td></td><td>\u5206\u7BA1\u9886\u5BFC\u4EBA</td><td></td><td rowspan="2">\u6821\u957F<br>\u5BA1\u6279</td><td rowspan="2"></td></tr><tr><td>\u76F8\u5173\u90E8\u95E8\u8D1F\u8D23\u4EBA</td><td></td><td>\u8D22\u52A1\u8D1F\u8D23\u4EBA</td><td></td></tr></table>
     <table><colgroup>${[3, 2.5, 2.5, 7, 2.5, 2.5, 7, 3, 4, 4, 4, 7, 7, 7, 7].map((width) => `<col style="width:${width}%">`).join("")}${'<col style="width:3.333%">'.repeat(9)}</colgroup>
     <tr><td colspan="15">\u62A5\u3000\u9500\u3000\u4E8B\u3000\u7531\u3000\u6458\u3000\u8981</td><td colspan="9">\u91D1\u3000\u989D</td></tr>
     <tr class="sf-reason sf-shift-reason"><td colspan="15" class="sf-left">${printedValue(escapeFormHtml(reason))}</td>${"<td></td>".repeat(9)}</tr>
-    <tr class="sf-reason"><td colspan="15" class="sf-left">${other ? `\u4EA4\u901A\u4FDD\u9669\u8D39 ${printedValue(amt(sum(lines, "insurance_fee")) || "0.00")} \u5143\uFF1B\u8BA2\uFF08\u9000\uFF09\u7968\u8D39 ${printedValue(amt(sum(lines, "ticket_fee")) || "0.00")} \u5143` : ""}</td>${other ? digitCells(other) : "<td></td>".repeat(9)}</tr>
+    <tr class="sf-reason"><td colspan="15" class="sf-left"></td>${"<td></td>".repeat(9)}</tr>
     <tr><td rowspan="2"></td><td colspan="3">\u8D77\u70B9</td><td colspan="3">\u7EC8\u70B9</td><td rowspan="2">\u4EBA\u6570</td><td rowspan="2">\u51FA\u5DEE\u5929\u6570</td><td colspan="2">\u4F19\u98DF\u8865\u52A9\u8D39</td><td rowspan="2">\u8F66\u8239\u8D39</td><td rowspan="2">\u4F4F\u5BBF\u8D39</td><td rowspan="2">\u5E02\u5185\u4EA4\u901A\u8D39</td><td rowspan="2">\u4F1A\u52A1\u8D39</td>${"\u767E\u5341\u4E07\u5343\u767E\u5341\u5143\u89D2\u5206".split("").map((x) => `<td rowspan="2">${x}</td>`).join("")}</tr>
     <tr><td>\u6708</td><td>\u65E5</td><td>\u5730\u70B9</td><td>\u6708</td><td>\u65E5</td><td>\u5730\u70B9</td><td>\u9014\u4E2D</td><td>\u4F4F\u52E4</td></tr>${rows.join("")}
     <tr class="sf-total"><td colspan="15" class="sf-left sf-upper-cell">\u5408\u8BA1\uFF08\u5927\u5199\uFF09\uFF1A${upperAmountDigits(total)}</td>${digitCells(total)}</tr></table>
-    <div class="sf-footer"><span>\u590D\u6838\uFF1A</span><span>\u51FA\u7EB3\uFF1A</span><span>\u5BA1\u6838\uFF1A</span><span class="sf-payer">\u62A5\u9500\u4EBA\uFF1A${printedValue(escapeFormHtml(app.applicant_name))}</span><span>\u9644\u4EF6\u3000\u3000\u3000\u5F20</span></div>
-    <div class="sf-note">${pages > 1 ? `\u7B2C ${page} / ${pages} \u5F20\uFF08\u672C\u9875\u91D1\u989D\uFF09\u3000` : ""}\u4F19\u98DF\u8865\u52A9\u672A\u533A\u5206\u9014\u4E2D\u3001\u4F4F\u52E4\uFF0C\u6309\u539F\u767B\u8BB0\u5408\u8BA1\u663E\u793A\uFF1B\u4F1A\u52A1\u8D39\u672A\u767B\u8BB0\u65F6\u7559\u7A7A\u3002</div></section>`;
+    <div class="sf-footer"><span>\u590D\u6838\uFF1A</span><span>\u51FA\u7EB3\uFF1A</span><span>\u5BA1\u6838\uFF1A</span><span class="sf-payer">\u62A5\u9500\u4EBA\uFF1A</span><span>\u9644\u4EF6\u3000\u3000\u3000\u5F20</span></div>
+    <div class="sf-note">${pages > 1 ? `\u7B2C ${page} / ${pages} \u5F20\uFF08\u672C\u9875\u91D1\u989D\uFF09\u3000` : ""}\u4F19\u98DF\u8865\u52A9\u672A\u533A\u5206\u9014\u4E2D\u3001\u4F4F\u52E4\uFF0C\u6309\u539F\u767B\u8BB0\u5408\u8BA1\u663E\u793A\uFF1B\u4EA4\u901A\u4FDD\u9669\u8D39\u3001\u8BA2\uFF08\u9000\uFF09\u7968\u8D39\u5E76\u5165\u8F66\u8239\u8D39\uFF1B\u4F1A\u52A1\u8D39\u672A\u767B\u8BB0\u65F6\u7559\u7A7A\u3002</div></section>`;
   }
   function audit(app, settings) {
     const lines = app.lines || [];
     const purpose = [...new Set(lines.map((line) => line.purpose).filter(Boolean))].join("\uFF1B");
     return `<section class="school-form"><h1>${title(app, settings, "\u8D22\u52A1\u652F\u51FA\u5BA1\u6838\u76D1\u7763\u8868")}</h1><div class="sf-meta" style="justify-content:flex-end">${escapeFormHtml(String(app.created_at || "").slice(0, 10))}</div>
-    <table class="sf-audit"><tr><td colspan="2">\u62A5\u9500\u5185\u5BB9\uFF08\u6309\u7167\u4F1A\u8BA1\u79D1\u76EE\u5206\u7C7B\uFF09\uFF1A${printedValueAt(escapeFormHtml(settings.reimbursementSubject || ""), 20)}</td></tr>
-    <tr><td>\u62A5\u9500\u91D1\u989D\uFF1A\u5927\u5199\u3000${printedValueAt(rmbUpper(toFiniteNumber(app.total_amount)), 30)}</td><td>\u5C0F\u5199\u3000${printedValueAt(toFiniteNumber(app.total_amount).toFixed(2), 30)}</td></tr>
+    <table class="sf-audit"><tr><td colspan="2">\u62A5\u9500\u5185\u5BB9\uFF08\u6309\u7167\u4F1A\u8BA1\u79D1\u76EE\u5206\u7C7B\uFF09\uFF1A${printedValueAt(escapeFormHtml(settings.reimbursementSubject || ""), 60)}</td></tr>
+    <tr><td>\u62A5\u9500\u91D1\u989D\uFF1A\u5927\u5199\u3000${printedValueAt(rmbUpper(toFiniteNumber(app.total_amount)), 50)}</td><td>\u5C0F\u5199\u3000${printedValueAt(toFiniteNumber(app.total_amount).toFixed(2), 50)}</td></tr>
     <tr><td>\u5355\u636E\u3000\u3000\u3000\u5F20</td><td>\u9644\u4EF6\u3000\u3000\u3000\u5F20</td></tr>
     <tr class="sf-purpose"><td colspan="2">\u652F\u51FA\u7528\u9014\u8BF4\u660E\uFF1A${printedValueAt(escapeFormHtml(purpose), 40)}<br><br><br>\u7ECF\u529E\u4EBA\uFF1A\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u590D\u6838\u4EBA\uFF1A</td></tr>
     <tr class="sf-review"><td colspan="2">\u5355\u4F4D\u6C11\u4E3B\u7406\u8D22\u5C0F\u7EC4\u5BA1\u6838\u5E76\u7B7E\u5B57\uFF1A</td></tr>

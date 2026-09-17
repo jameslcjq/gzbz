@@ -27,37 +27,72 @@ export const schoolFormCss = `
 .school-form td, .school-form th { border:1px solid #000; padding: 1mm; font-weight:normal; text-align:center; overflow-wrap:anywhere; }
 .school-form .sf-sign td { height: 10mm; }
 .school-form .sf-reason td { height: 8mm; }
-.school-form .sf-trip td { height: 8mm; }
+.school-form .sf-trip td { height: 7mm; }
 .school-form .sf-trip .sf-money { white-space:nowrap; font-size:12px; padding:0.5mm; }
 .school-form .sf-total td { height: 9mm; }
 /* 合计（大写）：纸上印好了「仟佰拾万仟佰拾元角分」，只打数字。
    整排从分位起右对齐，每个数字占一个固定宽度的格，和印好的单位一一对上。
-   --sf-upper-slot 是格宽，--sf-upper-right 是整排距右边的距离；
+   和右边的金额格一个道理：先对准最右的「分」，再调字间距。
+   --sf-upper-right 是「分」那个字的中心距格子右边的距离，--sf-upper-slot 是格宽（字间距）；
+   整排右对齐时又多推了半格，所以改格宽不会把「分」带着跑，两个值互不干扰。
    实际纸张对不准时改这两个值，不要去动金额或大写的算法。 */
 .school-form .sf-upper-cell { position: relative; }
 .school-form .sf-upper-digits {
   position: absolute;
-  right: var(--sf-upper-right, 6mm);
+  right: calc(var(--sf-upper-right, 6mm) - var(--sf-upper-slot, 14mm) / 2);
   top: 0;
   display: flex;
   flex-direction: row;
 }
 .school-form .sf-upper-slot {
   display: inline-block;
-  width: var(--sf-upper-slot, 7mm);
+  width: var(--sf-upper-slot, 14mm);
   text-align: center;
 }
 /* 行级套打微调（对纸实测）。用 relative 只挪打出来的内容，表格几何不动。
-   报销事由摘要 +3cm；明细行再 +2cm；合计行上移 2cm；报销人上移 2cm；
-   右边那排金额数字格整体左移 2cm。 */
-.school-form .sf-shift-reason td { position: relative; left: 30mm; }
-.school-form .sf-trip td { position: relative; left: 20mm; }
-.school-form .sf-total td { position: relative; top: -20mm; }
-/* 写成 td.sf-amount-cell 是为了和 .sf-trip td 同优先级、且排在它后面：
-   金额格在明细行里，不写 td 会被明细行那条 left:20mm 盖掉。
-   金额这一列不跟明细行右移，它自己往左 2cm。 */
-.school-form td.sf-amount-cell { position: relative; left: -20mm; }
+   具体数值以下面各行为准 —— 这里不再复述，免得改了值忘了改注释。 */
+.school-form .sf-shift-reason td { position: relative; left: 35mm; }
+.school-form .sf-trip td { position: relative; left: var(--sf-trip-left, 30mm); top: 1.2mm; }
+.school-form .sf-total td { position: relative; top: 3mm; }
+/* 明细行里按列微调。同样写成 td.xxx，与 .sf-trip td 同优先级且排在其后，
+   所以能盖过行基准。括号里只写这一列自己比基准多出来的那点，
+   改 --sf-trip-left 是整排一起挪，改括号里的数是单独挪这一列，两个方向不打架。 */
+.school-form td.sf-c-start-date { position: relative; left: calc(var(--sf-trip-left, 30mm) + 2.19mm); }  /* 起点 月/日 */
+.school-form td.sf-c-persons { position: relative; left: calc(var(--sf-trip-left, 30mm) - 1mm); }     /* 人数 */
+.school-form td.sf-c-meal { position: relative; left: calc(var(--sf-trip-left, 30mm) - 2mm); }        /* 伙食补助费 */
+.school-form td.sf-c-transport { position: relative; left: calc(var(--sf-trip-left, 30mm) + 3.38mm); }   /* 车船费 */
+.school-form td.sf-c-hotel { position: relative; left: calc(var(--sf-trip-left, 30mm) + 2.38mm); }     /* 住宿费 */
+.school-form td.sf-c-city { position: relative; left: calc(var(--sf-trip-left, 30mm) + 1.19mm); }      /* 市内交通费 */
+
+/* 金额格（百十万千百十元角分）。纸上这排格子每列 5mm，而版面里一列有 8.9mm
+   （267mm 宽的表按 3.333% 分 9 列），照版面打会摊成 67.5mm，只有一两位能对上。
+   金额是从右往左填的，所以以最右的「分」为基准：--sf-amt-left 定住「分」那一列，
+   --sf-amt-pitch 让每一格按「离分几格」（digitCells 写在 --sf-a 里）往右收，把列距压回 5mm。
+   两个值都是按纸面尺寸换算过来的：纸宽 225 / 版面 267 = 0.843，纸面 1mm ≈ 版面 1.187mm。
+   「打印设置」里改了纸宽，这两个值要跟着重算。
+   （写成 td.sf-amount-cell 是为了和 .sf-trip td 同优先级、且排在它后面：
+   金额格在明细行里，不写 td 就会被明细行那条行基准盖掉。） */
+/* 四个整排基准集中在这里，换机器/换打印机先改这几个值。
+   都是版面 mm；横向纸面 1mm ≈ 版面 1.187mm（纸宽 225 / 版面 267）。 */
+.school-form {
+  --sf-trip-left: 31.19mm;   /* 明细行左半（差旅费〜市内交通费）整排的基准 */
+  --sf-amt-left: 8.30mm;     /* 最右的「分」列；金额整排跟着它走 */
+  --sf-amt-pitch: 2.966mm;   /* 每格向右收 2.5mm（纸面），列距 7.5mm → 5mm */
+  --sf-upper-right: -20.23mm; /* 合计大写「分」字的中心，调大往左；负数就是越过摘要格右边缘 */
+  --sf-upper-slot: 17.21mm;  /* 合计大写的格宽：纸面 14.5mm。纸上「万仟佰拾元角分」是印好的等距字，
+                                大写数字填在字与字中间；这个值是对纸逐轮逸出来的，
+                                改它不影响「分」的位置 */
+}
+.school-form td.sf-amount-cell {
+  position: relative;
+  left: calc(var(--sf-amt-left, 0mm) + var(--sf-amt-pitch, 0mm) * var(--sf-a, 0));
+}
 .school-form .sf-footer .sf-payer { position: relative; top: -20mm; }
+/* 字号只改打出来的值，不动单元格字号 —— 单元格字号一动行高就变，格子全串位。
+   基准 14px ≈ 10.5pt：报销部门、报销事由摘要 +2 号；合计大写 +1 号。 */
+.school-form .sf-meta span:first-child .tv-v { font-size: 12.5pt; }
+.school-form .sf-shift-reason .tv-v { font-size: 12.5pt; }
+.school-form .sf-upper-slot .tv-v { font-size: 11.5pt; }
 .school-form .sf-left { text-align:left; }
 /* 审核监督表的字放大 2 号（基准 14px ≈ 10.5pt，这里 12.5pt）。
    只放大打出来的值，不动单元格字号 —— 单元格字号一动行高就变，格子全串位。 */
@@ -91,51 +126,59 @@ function upperAmountDigits(amount: number): string {
 function digitCells(amount: number): string {
   const cents = Math.round(amount * 100)
   if (cents < 0 || cents > 999999999) throw new Error('金额超出学校报销单金额格范围')
-  return String(cents).padStart(9, ' ').split('').map(d => `<td class="sf-amount-cell">${v(d.trim())}</td>`).join('')
+  const digits = String(cents).padStart(9, ' ').split('')
+  // 首位数字前面补一个人民币符号，堵住前面的空格 —— 纸质单据的惯例，防止被添数字。
+  // 九位全满时没有空格可放，就不补。
+  const first = digits.findIndex(d => d !== ' ')
+  if (first > 0) digits[first - 1] = '¥'
+  // --sf-a 是这一格离最右「分」几格，CSS 拿它把版面的列距压成纸上印好的 5mm。
+  return digits.map((d, i) => `<td class="sf-amount-cell" style="--sf-a:${digits.length - 1 - i}">${v(d.trim())}</td>`).join('')
 }
 function title(app: any, settings: any, suffix: string) {
   return esc((settings.unitName || app.school_name || app.unit_name || '') + suffix)
 }
 function metadata(app: any) {
   const date = String(app.created_at || '').slice(0, 10).replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$1 年 $2 月 $3 日')
-  // 套打微调（对纸实测）：报销部门向右 2cm。
+  // 套打微调（对纸实测）：报销部门的位移见 vAt 的参数。
   // 日期不打印，留空手填 —— 日期本身仍然渲染出来占位，否则这一行的三段会重新分布。
-  return `<div class="sf-meta"><span>报销部门：${vAt(esc(app.department || ''), 20)}</span><span>${esc(date)}</span><span>报销形式：现　　银</span></div>`
+  return `<div class="sf-meta"><span>报销部门：${vAt(esc(app.department || ''), 41.87, -10)}</span><span>${esc(date)}</span><span>报销形式：现　　银</span></div>`
 }
 function expense(app: any, settings: any, lines: any[], page: number, pages: number): string {
   const totals = lines.map(line => num(line.allowance_amount) + num(line.city_transport_fee) + num(line.transport_fee) + num(line.hotel_fee) + num(line.meal_allowance) + num(line.insurance_fee) + num(line.ticket_fee))
   const total = totals.reduce((n, v) => n + Math.round(v * 100), 0) / 100
-  const other = sum(lines, 'insurance_fee') + sum(lines, 'ticket_fee')
   const reason = [...new Set(lines.map(line => line.purpose).filter(Boolean))].join('；')
   const rows: string[] = []
   for (let i = 0; i < 4; i++) {
     const l = lines[i]
     const date = String(l?.travel_date || '').split('-')
-    const amount = l ? totals[i] - num(l.insurance_fee) - num(l.ticket_fee) : 0
+    // 这张表上没有「交通保险费」「订（退）票费」两列，两项合计并进车船费，
+    // 所以明细金额也不再把它们扣掉 —— 扣掉的话金额格和车船费就对不上了。
+    const transport = l ? num(l.transport_fee) + num(l.insurance_fee) + num(l.ticket_fee) : 0
+    const amount = l ? totals[i] : 0
     rows.push(`<tr class="sf-trip">${i === 0 ? '<td rowspan="4">差<br>旅<br>费</td>' : ''}
-      <td>${v(esc(date[1] || ''))}</td><td>${v(esc(date[2] || ''))}</td><td>${v(esc(lastPlaceSegment(l?.start_place)))}</td>
+      <td class="sf-c-start-date">${v(esc(date[1] || ''))}</td><td class="sf-c-start-date">${v(esc(date[2] || ''))}</td><td>${v(esc(lastPlaceSegment(l?.start_place)))}</td>
       <td>${v(esc(date[1] || ''))}</td><td>${v(esc(date[2] || ''))}</td><td>${v(esc(lastPlaceSegment(l?.end_place)))}</td>
-      <td>${v(l ? '1' : '')}</td><td>${v(l ? esc(l.days) : '')}</td><td colspan="2">${v(amt(l?.meal_allowance))}</td>
-      <td class="sf-money">${v(amt(l?.transport_fee))}</td><td class="sf-money">${v(amt(l?.hotel_fee))}</td><td class="sf-money">${v(l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : '')}</td><td></td>${l ? digitCells(amount) : '<td></td>'.repeat(9)}</tr>`)
+      <td class="sf-c-persons">${v(l ? '1' : '')}</td><td>${v(l ? esc(l.days) : '')}</td><td colspan="2" class="sf-c-meal">${v(amt(l?.meal_allowance))}</td>
+      <td class="sf-money sf-c-transport">${v(l ? amt(transport) : '')}</td><td class="sf-money sf-c-hotel">${v(amt(l?.hotel_fee))}</td><td class="sf-money sf-c-city">${v(l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : '')}</td><td></td>${l ? digitCells(amount) : '<td></td>'.repeat(9)}</tr>`)
   }
   return `<section class="school-form"><h1>${title(app, settings, '报销单')}</h1>${metadata(app)}
     <table class="sf-sign"><tr><td>部门负责人</td><td></td><td>分管领导人</td><td></td><td rowspan="2">校长<br>审批</td><td rowspan="2"></td></tr><tr><td>相关部门负责人</td><td></td><td>财务负责人</td><td></td></tr></table>
     <table><colgroup>${[3,2.5,2.5,7,2.5,2.5,7,3,4,4,4,7,7,7,7].map(width => `<col style="width:${width}%">`).join('')}${'<col style="width:3.333%">'.repeat(9)}</colgroup>
     <tr><td colspan="15">报　销　事　由　摘　要</td><td colspan="9">金　额</td></tr>
     <tr class="sf-reason sf-shift-reason"><td colspan="15" class="sf-left">${v(esc(reason))}</td>${'<td></td>'.repeat(9)}</tr>
-    <tr class="sf-reason"><td colspan="15" class="sf-left">${other ? `交通保险费 ${v(amt(sum(lines, 'insurance_fee')) || '0.00')} 元；订（退）票费 ${v(amt(sum(lines, 'ticket_fee')) || '0.00')} 元` : ''}</td>${other ? digitCells(other) : '<td></td>'.repeat(9)}</tr>
+    <tr class="sf-reason"><td colspan="15" class="sf-left"></td>${'<td></td>'.repeat(9)}</tr>
     <tr><td rowspan="2"></td><td colspan="3">起点</td><td colspan="3">终点</td><td rowspan="2">人数</td><td rowspan="2">出差天数</td><td colspan="2">伙食补助费</td><td rowspan="2">车船费</td><td rowspan="2">住宿费</td><td rowspan="2">市内交通费</td><td rowspan="2">会务费</td>${'百十万千百十元角分'.split('').map(x => `<td rowspan="2">${x}</td>`).join('')}</tr>
     <tr><td>月</td><td>日</td><td>地点</td><td>月</td><td>日</td><td>地点</td><td>途中</td><td>住勤</td></tr>${rows.join('')}
     <tr class="sf-total"><td colspan="15" class="sf-left sf-upper-cell">合计（大写）：${upperAmountDigits(total)}</td>${digitCells(total)}</tr></table>
-    <div class="sf-footer"><span>复核：</span><span>出纳：</span><span>审核：</span><span class="sf-payer">报销人：${v(esc(app.applicant_name))}</span><span>附件　　　张</span></div>
-    <div class="sf-note">${pages > 1 ? `第 ${page} / ${pages} 张（本页金额）　` : ''}伙食补助未区分途中、住勤，按原登记合计显示；会务费未登记时留空。</div></section>`
+    <div class="sf-footer"><span>复核：</span><span>出纳：</span><span>审核：</span><span class="sf-payer">报销人：</span><span>附件　　　张</span></div>
+    <div class="sf-note">${pages > 1 ? `第 ${page} / ${pages} 张（本页金额）　` : ''}伙食补助未区分途中、住勤，按原登记合计显示；交通保险费、订（退）票费并入车船费；会务费未登记时留空。</div></section>`
 }
 function audit(app: any, settings: any): string {
   const lines = app.lines || []
   const purpose = [...new Set(lines.map((line: any) => line.purpose).filter(Boolean))].join('；')
   return `<section class="school-form"><h1>${title(app, settings, '财务支出审核监督表')}</h1><div class="sf-meta" style="justify-content:flex-end">${esc(String(app.created_at || '').slice(0, 10))}</div>
-    <table class="sf-audit"><tr><td colspan="2">报销内容（按照会计科目分类）：${vAt(esc(settings.reimbursementSubject || ''), 20)}</td></tr>
-    <tr><td>报销金额：大写　${vAt(rmbUpper(num(app.total_amount)), 30)}</td><td>小写　${vAt(num(app.total_amount).toFixed(2), 30)}</td></tr>
+    <table class="sf-audit"><tr><td colspan="2">报销内容（按照会计科目分类）：${vAt(esc(settings.reimbursementSubject || ''), 60)}</td></tr>
+    <tr><td>报销金额：大写　${vAt(rmbUpper(num(app.total_amount)), 50)}</td><td>小写　${vAt(num(app.total_amount).toFixed(2), 50)}</td></tr>
     <tr><td>单据　　　张</td><td>附件　　　张</td></tr>
     <tr class="sf-purpose"><td colspan="2">支出用途说明：${vAt(esc(purpose), 40)}<br><br><br>经办人：　　　　　　　　　　　　　　　复核人：</td></tr>
     <tr class="sf-review"><td colspan="2">单位民主理财小组审核并签字：</td></tr>

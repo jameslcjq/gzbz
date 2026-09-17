@@ -157,9 +157,9 @@ const FORM_DESIGN_SIZE: Record<SingleFormType, { width: number; height: number }
 // 负数向左/向上。注意：这是**默认值**，「打印设置」里存过偏移的机器以存的为准。
 const DEFAULT_OFFSET: Record<SingleFormType, { x: number; y: number }> = {
   approval: { x: -5, y: -5 },
-  reimbursement: { x: 35, y: -5 },
-  'school-expense': { x: 30, y: 30 },
-  'school-audit': { x: 60, y: 0 }
+  reimbursement: { x: 18, y: 18 },
+  'school-expense': { x: 2, y: 15 },
+  'school-audit': { x: 40, y: 10 }
 }
 
 function defaultLayout(type: SingleFormType): FormLayout {
@@ -205,17 +205,31 @@ function clampNumber(value: unknown, fallback: number, min: number, max: number)
   return Math.min(max, Math.max(min, num))
 }
 
+/**
+ * 默认偏移的版本号。DEFAULT_OFFSET 一改就把它加 1。
+ *
+ * 存档里的 offsetX/offsetY 优先于默认值，这本来是对的 —— 用户自己调过的不能被覆盖。
+ * 但代价是：新装或升级后，代码里调好的默认偏移会被一份「全是 0」的旧存档挡住，
+ * 现象就是「改了默认值一点效果都没有」。实际就这么踩过：库里四张单据的偏移都是 0，
+ * 连着几轮改 DEFAULT_OFFSET 一次都没生效。
+ * 所以存档记下它是按哪一版默认值存的：版本对不上就说明默认值在这之后改过，
+ * 这一次以新默认值为准，之后用户再调再存，版本对齐，就不会被覆盖了。
+ */
+const DEFAULT_OFFSET_VERSION = 7
+
 async function loadPrintLayouts(force = false): Promise<void> {
   if (printLayoutsLoaded.value && !force) return
   printLayoutsLoaded.value = true
   const res = await window.api.settings.get(TRAVEL_PRINT_LAYOUT_KEY)
   if (!res.success || !res.data) return
-  let saved: Record<string, Partial<FormLayout>> = {}
+  let saved: Record<string, Partial<FormLayout>> & { offsetVersion?: number } = {}
   try {
     saved = JSON.parse(String(res.data)) || {}
   } catch {
     return
   }
+  // 存档比当前默认值旧：这一次的偏移用新默认值，其余（纸张、尺寸、缩放）仍用存档的。
+  const useDefaultOffset = Number(saved.offsetVersion || 0) !== DEFAULT_OFFSET_VERSION
   for (const type of ALL_PRINT_ORDER) {
     const one = saved[type]
     if (!one) continue
@@ -228,15 +242,17 @@ async function loadPrintLayouts(force = false): Promise<void> {
       width: clampNumber(one.width, base.width, 50, 420),
       height: clampNumber(one.height, base.height, 50, 420),
       // 缺字段时退回这张单据的默认偏移，不要退回 0 —— 默认值本身就是实测出来的。
-      offsetX: clampNumber(one.offsetX, base.offsetX, -50, 50),
-      offsetY: clampNumber(one.offsetY, base.offsetY, -50, 50),
+      offsetX: useDefaultOffset ? base.offsetX : clampNumber(one.offsetX, base.offsetX, -50, 50),
+      offsetY: useDefaultOffset ? base.offsetY : clampNumber(one.offsetY, base.offsetY, -50, 50),
       scale: clampNumber(one.scale, 100, 30, 200)
     }
   }
 }
 
 async function savePrintLayouts(): Promise<void> {
-  const res = await window.api.settings.set(TRAVEL_PRINT_LAYOUT_KEY, JSON.stringify(printLayouts))
+  // 带上版本号：存下来的就是「按这一版默认值调过的」，下次不会再被默认值顶掉。
+  const payload = { ...printLayouts, offsetVersion: DEFAULT_OFFSET_VERSION }
+  const res = await window.api.settings.set(TRAVEL_PRINT_LAYOUT_KEY, JSON.stringify(payload))
   if (!res.success) ElMessage.error('保存打印设置失败：' + res.error)
 }
 
@@ -303,7 +319,14 @@ function settingsFor(app: TravelApplication): TravelSchoolSettings {
 
 // ===== 打印：版式对齐沭阳县纸质模板（与差旅系统 print 页一致）。
 // 审批单一页上下两联；报销单同一学校同一出差人合并，每张最多 6 行明细，超出自动分单。
-const MAX_BX_LINES = 6
+// 差旅费报销单一页最多 6 行明细，学校报销单一页最多 4 行 —— 两张表是配套的，
+// 同一个人同一次报销要页页对得上。所以启用了学校报销单就一律按 4 行切，
+// 取两者里小的那个；不启用学校报销单才用满 6 行。
+const BX_LINES_FULL = 6
+const SCHOOL_LINES_PER_PAGE = 4
+const linesPerPage = computed(() =>
+  activeForms.value.includes('school-expense') ? SCHOOL_LINES_PER_PAGE : BX_LINES_FULL
+)
 const MAX_SP_ROUTES = 4
 
 type TripLine = TravelApplication['lines'][number]
@@ -429,22 +452,54 @@ function approvalPagesHtml(list: TravelApplication[]): string[] {
 
 // ----- 差旅费报销单（同一人汇总，每张最多 6 行）-----
 
-function buildReimbursementForms(list: TravelApplication[]): BxForm[] {
-  const groups = new Map<string, { app: TravelApplication; entries: BxEntry[] }>()
+type PersonGroup = { app: TravelApplication; entries: BxEntry[]; totalAmount: number }
+
+/**
+ * 按「学校 + 出差人」把选中的登记合并成一组，行程按日期排序。
+ *
+ * 三张单据都用这一个分组：差旅费报销单、学校报销单按同样的组和同样的每页行数切页，
+ * 才能页页对得上；审核监督表一个人只出一张，金额是这一组的合计。
+ * 学校报销单原来是「按每张登记单、每 4 行一页」，与报销单的「按人、每 6 行一页」
+ * 既不同组也不同页长，两张表根本配不成对。
+ */
+function groupByPerson(list: TravelApplication[]): PersonGroup[] {
+  const groups = new Map<string, PersonGroup>()
   for (const app of list) {
     const key = `${app.school_id}|${app.applicant_name}`
-    if (!groups.has(key)) groups.set(key, { app, entries: [] })
+    if (!groups.has(key)) groups.set(key, { app, entries: [], totalAmount: 0 })
     const group = groups.get(key)!
+    group.totalAmount += numVal(app.total_amount)
     for (const line of app.lines || []) group.entries.push({ app, line })
   }
-  const forms: BxForm[] = []
   for (const group of groups.values()) {
     group.entries.sort((a, b) => String(a.line.travel_date).localeCompare(String(b.line.travel_date)))
-    for (let i = 0; i < group.entries.length; i += MAX_BX_LINES) {
-      forms.push({ app: group.app, entries: group.entries.slice(i, i + MAX_BX_LINES) })
+  }
+  return [...groups.values()]
+}
+
+function buildReimbursementForms(list: TravelApplication[]): BxForm[] {
+  const forms: BxForm[] = []
+  const perPage = linesPerPage.value
+  for (const group of groupByPerson(list)) {
+    for (let i = 0; i < group.entries.length; i += perPage) {
+      forms.push({ app: group.app, entries: group.entries.slice(i, i + perPage) })
     }
   }
   return forms
+}
+
+/**
+ * 两张学校表的数据源：把同一个人的多张登记合并成一条，行程接在一起、金额合计。
+ * 学校报销单据此每 4 行切一页，与差旅费报销单页页对应；
+ * 审核监督表一个人一张，金额是合计、支出用途是各次事由拼接。
+ */
+function buildSchoolFormSource(list: TravelApplication[]): TravelApplication[] {
+  return groupByPerson(list).map((group) => ({
+    ...group.app,
+    total_amount: group.totalAmount,
+    total_days: group.entries.reduce((sum, one) => sum + numVal(one.line.days), 0),
+    lines: group.entries.map((one) => one.line)
+  }))
 }
 
 /**
@@ -456,6 +511,48 @@ function lodgingNights(line: TripLine): number {
   const nights = Number(line.hotel_nights)
   if (Number.isFinite(nights) && nights >= 0) return nights
   return Math.max(numVal(line.days) - 1, 0)
+}
+
+/**
+ * 抬头那一格的「出差地点」：把各条行程的目的地拼起来。
+ * 原来只取第一条行程的终点，多段出差时后面几个地方根本看不见。
+ * 去重后按原顺序取前 3 个、顿号分隔，还有更多就加「等」—— 那一格很窄，放不下更多。
+ */
+// 抬头两格的可用宽度，按 colgroup 里的列宽累加得来（留 1mm 余量，避免顶到格线）。
+// 出差地点 = 第 3~9 列 61.6mm；出差事由 = 第 12~17 列 55.2mm。
+const BX_TOP_PLACE_WIDTH_MM = 60.6
+const BX_TOP_REASON_WIDTH_MM = 54.2
+
+/**
+ * 一行装不下就缩字号，不换行。
+ *
+ * 这一格高度只有 7.4mm，换行等于第二行落到格线外面，看着就是「右边还空着却断了」。
+ * 全角字宽约等于字号（1em），pt→mm 取 0.3528；半角按半个字算。
+ * 有下限，缩到看不清就没意义了 —— 真装不下应该减少条目（最多 3 个，多了加「等」）。
+ */
+function fitFontPt(text: string, widthMm: number, basePt: number, minPt = 6): number {
+  const units = [...text].reduce((sum, ch) => sum + (/[\x00-\xff]/.test(ch) ? 0.5 : 1), 0)
+  if (!units) return basePt
+  const fit = widthMm / (units * 0.3528)
+  return Math.max(minPt, Math.min(basePt, Math.floor(fit * 2) / 2))
+}
+
+/** 抬头那两格专用：不换行 + 按宽度自适应字号 + 套打位移。 */
+function vFitTop(text: string, widthMm: number, dx: number, dy: number, basePt = 8.5): string {
+  if (!text) return ''
+  const pt = fitFontPt(text, widthMm, basePt)
+  return `<span class="tv-v bx-top-value" style="position:relative;left:${dx}mm;top:${dy}mm;font-size:${pt}pt">${text}</span>`
+}
+
+function joinShortList(values: string[]): string {
+  const items = [...new Set(values.map((one) => String(one || '').trim()).filter(Boolean))]
+  if (!items.length) return ''
+  const shown = items.slice(0, 3).join('、')
+  return items.length > 3 ? `${shown}等` : shown
+}
+
+function joinTravelPlaces(lines: TripLine[]): string {
+  return joinShortList(lines.map((line) => lastPlaceSegment(line.end_place)))
 }
 
 function bxLineRow(entry?: BxEntry): string {
@@ -481,11 +578,11 @@ function bxLineRow(entry?: BxEntry): string {
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(lastPlaceSegment(line.start_place)))}</td>
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(lastPlaceSegment(line.end_place)))}</td>
       <td>${v('1')}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
-      <td>${v(amt(stayDays))}</td><td>${v(amt(line.hotel_fee))}</td>
-      <td>${v(amt(line.days))}</td><td>${v(amt(line.meal_allowance))}</td>
-      <td>${v(amt(line.days))}</td><td>${v(amt(cityAmount))}</td>
-      <td colspan="2"></td><td colspan="2">${v(amt(line.insurance_fee))}</td>
-      <td></td><td>${v(amt(line.ticket_fee))}</td>
+      <td class="bx-c-hotel-days">${v(amt(stayDays))}</td><td class="bx-c-hotel-amount">${v(amt(line.hotel_fee))}</td>
+      <td class="bx-c-meal-days">${v(amt(line.days))}</td><td class="bx-c-meal-amount">${v(amt(line.meal_allowance))}</td>
+      <td class="bx-c-city-days">${v(amt(line.days))}</td><td class="bx-c-city-amount">${v(amt(cityAmount))}</td>
+      <td colspan="2" class="bx-c-insurance-count"></td><td colspan="2" class="bx-c-insurance-amount">${v(amt(line.insurance_fee))}</td>
+      <td class="bx-c-ticket-count"></td><td class="bx-c-ticket-amount">${v(amt(line.ticket_fee))}</td>
     </tr>
   `
 }
@@ -505,16 +602,22 @@ function bxFormHtml(form: BxForm): string {
   const totalTicket = sum((l) => numVal(l.ticket_fee))
   const totalAmount = totalTransport + totalHotel + totalMeal + totalCity + totalInsurance + totalTicket
   const purposes = [...new Set(lines.map((l) => String(l.purpose || '').trim()).filter(Boolean))]
-  const topReason = purposes.length === 1 ? purposes[0] : '开会培训送材料等'
-  const topPlace = lines[0] ? lastPlaceSegment(lines[0].end_place) : ''
+  // 原来多段行程时打的是写死的「开会培训送材料等」，跟实际事由无关。
+  // 改成和出差地点同一个口径：去重拼接，最多 3 条，还有更多加「等」。
+  const topReason = joinShortList(purposes)
+  const topPlace = joinTravelPlaces(lines)
   const today = todayParts()
   const rows: string[] = []
-  for (let i = 0; i < MAX_BX_LINES; i++) rows.push(bxLineRow(entries[i]))
+  // 明细格子永远画满 6 行 —— 纸上那张表就是印死的 6 行，格子数不能跟着每页装几条走。
+  // 整张表是按比例拉伸到纸高的：少画 2 行会让设计总高从 129.5mm 掉到 114.7mm，
+  // 拉伸比从 1.081 变成 1.221，行高就从纸上的 8.0mm 变成 9.0mm，整张表错行。
+  // 每页装几条（4 或 6，取决于有没有启用学校报销单）只决定填几行，多出来的留空。
+  for (let i = 0; i < BX_LINES_FULL; i++) rows.push(bxLineRow(entries[i]))
   return `
     <section class="print-page pg-a4 bx-page">
       <div class="bx-title">${esc(settings.reimbursementTitle || '差旅费报销单')}</div>
       <div class="bx-info">
-        <span class="bx-info-name">出差人员姓名：${vAt(esc(form.app.applicant_name), 30, -10)}</span>
+        <span class="bx-info-name">出差人员姓名：${vAt(esc(form.app.applicant_name), 10, -20)}</span>
         <!-- 「年」「月」「日」纸上印好了，只打数字；三个字留在 v() 外面，
              不打印但仍然占位。再各加一点间距，数字之间别挤在一起。 -->
         <!-- 填报日期不打印，留空手填；数字仍然渲染出来占位，否则这一行三段会重新分布。 -->
@@ -534,9 +637,9 @@ function bxFormHtml(form: BxForm): string {
         </colgroup>
         <tr class="bx-r-top">
           <td colspan="2" class="bx-mini">出差地点</td>
-          <td colspan="7">${vAt(esc(topPlace), 10, -10)}</td>
+          <td colspan="7">${vFitTop(esc(topPlace), BX_TOP_PLACE_WIDTH_MM, 0, -20)}</td>
           <td colspan="2">出差事由</td>
-          <td colspan="6">${v(esc(topReason))}</td>
+          <td colspan="6">${vFitTop(esc(topReason), BX_TOP_REASON_WIDTH_MM, -10, -20)}</td>
           <td colspan="3">往返天数</td>
           <td></td>
           <td class="bx-note-head">说明</td>
@@ -566,11 +669,11 @@ function bxFormHtml(form: BxForm): string {
         <tr class="bx-r-data bx-line-shift">
           <td colspan="7" class="bx-subtotal-label">小　　　　计</td>
           <td colspan="2">${v(amt(totalTransport))}</td>
-          <td>${v(amt(totalStayDays))}</td><td>${v(amt(totalHotel))}</td>
-          <td>${v(amt(totalDays))}</td><td>${v(amt(totalMeal))}</td>
-          <td>${v(amt(totalDays))}</td><td>${v(amt(totalCity))}</td>
-          <td colspan="2"></td><td colspan="2">${v(amt(totalInsurance))}</td>
-          <td></td><td>${v(amt(totalTicket))}</td>
+          <td class="bx-c-hotel-days">${v(amt(totalStayDays))}</td><td class="bx-c-hotel-amount">${v(amt(totalHotel))}</td>
+          <td class="bx-c-meal-days">${v(amt(totalDays))}</td><td class="bx-c-meal-amount">${v(amt(totalMeal))}</td>
+          <td class="bx-c-city-days">${v(amt(totalDays))}</td><td class="bx-c-city-amount">${v(amt(totalCity))}</td>
+          <td colspan="2" class="bx-c-insurance-count"></td><td colspan="2" class="bx-c-insurance-amount">${v(amt(totalInsurance))}</td>
+          <td class="bx-c-ticket-count"></td><td class="bx-c-ticket-amount">${v(amt(totalTicket))}</td>
         </tr>
         <tr class="bx-r-total bx-shift-up">
           <td colspan="2">以　上<br>差旅费</td>
@@ -586,7 +689,8 @@ function bxFormHtml(form: BxForm): string {
       </table>
       <div class="bx-footer">
         <span>批准人意见:</span>
-        <span>报销经手人：${v(esc(form.app.applicant_name))}</span>
+        <!-- 报销经手人不打印，留空手写。 -->
+        <span>报销经手人：</span>
       </div>
     </section>
   `
@@ -594,7 +698,9 @@ function bxFormHtml(form: BxForm): string {
 
 function buildPages(type: PrintType, list: TravelApplication[]): string {
   if (type === 'all') return ALL_PRINT_ORDER.map((one) => buildPages(one, list)).join('')
-  if (type === 'school-expense' || type === 'school-audit') return renderSchoolForms(type, list, schoolSettingsSource())
+  if (type === 'school-expense' || type === 'school-audit') {
+    return renderSchoolForms(type, buildSchoolFormSource(list), schoolSettingsSource())
+  }
   const pages: string[] = []
   if (type === 'approval') pages.push(...approvalPagesHtml(list))
   if (type === 'reimbursement') pages.push(...buildReimbursementForms(list).map((form) => bxFormHtml(form)))
@@ -945,6 +1051,17 @@ onMounted(async () => {
   .travel-print-root.tv-overprint :deep(.tv-v) {
     visibility: visible !important;
   }
+
+  /* 套打时单元格不裁剪。
+     .bx-table td / .sp-table td 上有 overflow:hidden（防止满版打印时长文本撑破格子），
+     但 vAt() 是把 position:relative 加在格子里的 span 上 —— 值一挪出格子就被裁掉，
+     一个字都打不出来。出差地点、出差事由上移 1cm 后整个不见了，就是栽在这里。
+     （明细行那些位移加在 td 自身，整格连内容一起挪，不受裁剪影响，所以一直是好的。）
+     套打模式下格线和固定文字本来就不打印，放开裁剪不会有东西"溢出来"；
+     非套打的满版打印仍然保留裁剪。 */
+  .travel-print-root.tv-overprint :deep(td) {
+    overflow: visible !important;
+  }
 }
 
 .travel-print-setting {
@@ -1113,13 +1230,19 @@ onMounted(async () => {
 
 .travel-print-root :deep(.bx-upper) { letter-spacing: 0.1em; }
 
-/* 明细行（有起点/讫点那几行）和小计行用同一套位移 —— 小计要和明细对齐。
-   合计（大写）行不跟着动，它另有位移（.bx-shift-up）。 */
+/* 报销单各处的套打位移。
+   每一条都写成**独立的绝对值**，不从别的规则叠加上来 ——
+   要调哪一处就只改它自己这几行，不会牵动其它元素。 */
+
+/* 明细行 + 小计行。两者在纸上是连在一起的一块（小计就在明细正下方、共用同样的列），
+   表格本身已经排好相对位置，所以位移必须相同 —— 各调各的只会让它们脱节。 */
 .travel-print-root :deep(.bx-line-shift td) {
   position: relative;
-  top: 0mm;
-  left: 30mm;
+  top: -19mm;
+  left: 13mm;
 }
+
+
 
 /* 明细行的字号比表格基准（10.5pt）小 2 号。
    只改打出来的值（.tv-v），不改单元格字号 —— 单元格字号一动，行高跟着变，
@@ -1130,9 +1253,37 @@ onMounted(async () => {
 
 /* 小计行与合计（大写）行整体再上移 1cm。用 relative 只挪打出来的内容，
    表格几何不动，上面的明细行照旧落在原来的格子里。 */
+/* 明细行里按列分组的横向位移。写成绝对值、排在行级规则之后：
+   同优先级后写的赢，所以明细行和小计行的同一列吃同一个值，列不会错开。
+   每一列各调各的，互不影响。 */
+.travel-print-root :deep(td.bx-c-hotel-days) { position: relative; left: 9mm; }        /* 住宿费 天数 */
+.travel-print-root :deep(td.bx-c-hotel-amount) { position: relative; left: 8mm; }     /* 住宿费 金额 */
+.travel-print-root :deep(td.bx-c-meal-days) { position: relative; left: 5mm; }        /* 伙食补助费 天数 */
+.travel-print-root :deep(td.bx-c-meal-amount) { position: relative; left: 3mm; }      /* 伙食补助费 金额 */
+.travel-print-root :deep(td.bx-c-city-days) { position: relative; left: 3mm; }        /* 市内交通费 天数 */
+.travel-print-root :deep(td.bx-c-city-amount) { position: relative; left: 1mm; }      /* 市内交通费 金额 */
+.travel-print-root :deep(td.bx-c-insurance-count) { position: relative; left: -7mm; } /* 交通保险费 次数 */
+.travel-print-root :deep(td.bx-c-insurance-amount) { position: relative; left: -2mm; }/* 交通保险费 金额 */
+.travel-print-root :deep(td.bx-c-ticket-count) { position: relative; left: -7mm; }    /* 订（退）票费 次数 */
+.travel-print-root :deep(td.bx-c-ticket-amount) { position: relative; left: -4mm; }   /* 订（退）票费 金额 */
+
+/* 抬头行（出差地点、出差事由）的值：不换行，字号由 vFitTop 按可用宽度内联算出。
+   这一格高 7.4mm，换行等于第二行落到格线外面。
+   只改打出来的值，不动单元格字号 —— 单元格字号一动行高就变，下面所有行串位。 */
+.travel-print-root :deep(.bx-top-value) {
+  white-space: nowrap;
+}
+
+/* 出差人员姓名比抬头那行基准（11pt）小一号 */
+.travel-print-root :deep(.bx-info-name .tv-v) {
+  font-size: 10pt;
+}
+
+/* 合计（大写）行 */
 .travel-print-root :deep(.bx-shift-up td) {
   position: relative;
-  top: -10mm;
+  top: -20mm;
+  left: 0mm;
 }
 
 /* 填报日期：数字之间留出间距，别挤成一团。这三个字本身不打印（不在 .tv-v 里），

@@ -27,7 +27,7 @@ describe('差旅单据打印的学校设置来源', () => {
   const doc = codeLines(source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`))
 
   it('两张学校表用与 settingsFor 相同的来源', () => {
-    expect(doc.join('\n')).toContain('renderSchoolForms(type, list, schoolSettingsSource())')
+    expect(doc.join('\n')).toContain('renderSchoolForms(type, buildSchoolFormSource(list), schoolSettingsSource())')
   })
 
   it('组件不再自己拉列表，学校设置只有父页面这一个来源', () => {
@@ -259,8 +259,8 @@ describe('出差登记单的套打口径', () => {
     // 录入值是空格分级的「江苏省 宿迁市 沭阳县 扎下镇」，格子很窄，只打「扎下镇」。
     expect(doc).toContain('v(esc(lastPlaceSegment(line.start_place)))')
     expect(doc).toContain('v(esc(lastPlaceSegment(line.end_place)))')
-    // 报销单抬头的到达地点同样只取末级。
-    expect(doc).toContain('lastPlaceSegment(lines[0].end_place)')
+    // 报销单抬头的到达地点改成了拼接多条行程的目的地，每个仍走末级截取。
+    expect(doc).toContain('lastPlaceSegment(line.end_place)')
     // 不能再有裸取地点的写法。
     expect(doc).not.toMatch(/esc\((?:line|l)\.(?:start|end)_place\)/)
   })
@@ -394,14 +394,15 @@ describe('差旅费报销单的三个天数列', () => {
   const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
 
   it('三个天数列都填：住宿取住宿晚数，伙食与市内交通取出差天数', () => {
-    expect(doc).toContain('<td>${v(amt(stayDays))}</td><td>${v(amt(line.hotel_fee))}</td>')
-    expect(doc).toContain('<td>${v(amt(line.days))}</td><td>${v(amt(line.meal_allowance))}</td>')
-    expect(doc).toContain('<td>${v(amt(line.days))}</td><td>${v(amt(cityAmount))}</td>')
+    // 这三组单元格带 bx-fee 类（住宿费/伙食补助费/市内交通费要能整组左右微调）。
+    expect(doc).toContain('<td class="bx-c-hotel-days">${v(amt(stayDays))}</td><td class="bx-c-hotel-amount">${v(amt(line.hotel_fee))}</td>')
+    expect(doc).toContain('<td class="bx-c-meal-days">${v(amt(line.days))}</td><td class="bx-c-meal-amount">${v(amt(line.meal_allowance))}</td>')
+    expect(doc).toContain('<td class="bx-c-city-days">${v(amt(line.days))}</td><td class="bx-c-city-amount">${v(amt(cityAmount))}</td>')
   })
 
   it('小计行的三个天数也跟着合计', () => {
-    expect(doc).toContain('<td>${v(amt(totalStayDays))}</td><td>${v(amt(totalHotel))}</td>')
-    expect(doc).toContain('<td>${v(amt(totalDays))}</td><td>${v(amt(totalMeal))}</td>')
+    expect(doc).toContain('<td class="bx-c-hotel-days">${v(amt(totalStayDays))}</td><td class="bx-c-hotel-amount">${v(amt(totalHotel))}</td>')
+    expect(doc).toContain('<td class="bx-c-meal-days">${v(amt(totalDays))}</td><td class="bx-c-meal-amount">${v(amt(totalMeal))}</td>')
     expect(doc).toContain('const totalStayDays = sum((l) => lodgingNights(l))')
   })
 
@@ -433,5 +434,244 @@ describe('住宿晚数要能从登记表单一路传到打印', () => {
     expect(form).toContain('name="hotel_nights"')
     // 手改过就不再被自动推算覆盖。
     expect(form).toContain("const manualInputs = ['hotel_nights', 'meal_allowance', 'city_transport_fee']")
+  })
+})
+
+describe('差旅费报销单抬头的出差地点', () => {
+  // 原来只取第一条行程的终点，多段出差时后面几个地方根本看不见 —— 看着像没打印。
+  // 改成把各条行程的目的地拼起来；那一格很窄，最多 3 个，还有更多就加「等」。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('抬头取的是拼接结果，不再只取第一条', () => {
+    expect(doc).toContain('const topPlace = joinTravelPlaces(lines)')
+    expect(doc).not.toContain('lines[0] ? lastPlaceSegment(lines[0].end_place)')
+  })
+
+  it('去重、按原顺序取前 3 个、顿号分隔、超出加「等」', () => {
+    // 拼接口径抽成了 joinShortList，地点和事由共用。
+    expect(doc).toContain("items.slice(0, 3).join('、')")
+    expect(doc).toContain("items.length > 3 ? `${shown}等` : shown")
+    expect(doc).toContain('return joinShortList(lines.map((line) => lastPlaceSegment(line.end_place)))')
+  })
+})
+
+describe('报销单的套打位移各自独立，不叠加', () => {
+  // 反复微调时最怕的是「动一处牵动一片」：小计行原来继承明细行那套位移，
+  // 调明细行会把小计一起带跑。现在每一条都是独立的绝对值。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('小计行与明细行锁在一起：同一个位移类，永远同进同退', () => {
+    // 小计就在明细正下方、共用同样的列，表格已经排好相对位置，
+    // 位移必须相同 —— 各调各的只会让这两块脱节。
+    expect(doc).toContain('<tr class="bx-r-data bx-line-shift">')
+    expect(doc).not.toContain('bx-subtotal-shift')
+  })
+
+  it('明细+小计、合计大写行各自写全 top 和 left', () => {
+    for (const sel of ['.bx-line-shift td', '.bx-shift-up td']) {
+      const at = doc.indexOf(`:deep(${sel}) {`)
+      expect(at, `${sel} 应该有独立规则`).toBeGreaterThan(0)
+      const block = doc.slice(at, doc.indexOf('}', at))
+      expect(block, sel).toContain('position: relative')
+      expect(block, sel).toContain('top:')
+      expect(block, sel).toContain('left:')
+    }
+  })
+
+  it('各费用列按列分组、各调各的，明细行和小计行吃同一套值', () => {
+    for (const cls of [
+      'bx-c-hotel-days', 'bx-c-hotel-amount',
+      'bx-c-meal-days', 'bx-c-meal-amount',
+      'bx-c-city-days', 'bx-c-city-amount',
+      'bx-c-insurance-count', 'bx-c-insurance-amount',
+      'bx-c-ticket-count', 'bx-c-ticket-amount'
+    ]) {
+      expect(doc, cls).toContain(`td.${cls}) { position: relative; left:`)
+      expect(doc, cls).toContain(`class="${cls}"`)
+    }
+    // 列规则要排在行规则之后：同优先级后写的赢，明细行和小计行才不会错开。
+    expect(doc.indexOf('td.bx-c-hotel-days)')).toBeGreaterThan(doc.indexOf('.bx-line-shift td) {'))
+  })
+
+  it('报销经手人不打印，留手写', () => {
+    expect(doc).toContain('<span>报销经手人：</span>')
+    expect(doc).not.toContain('报销经手人：${v(')
+  })
+})
+
+describe('差旅费报销单与学校报销单配套', () => {
+  // 两张表是配套的：同一个人同一次报销，页页要对得上。
+  // 原来它们既不同组也不同页长 —— 报销单按「人」合并每 6 行一页，
+  // 学校报销单按「每张登记单」每 4 行一页，根本配不成对。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('每页行数随启用单据联动：启用学校报销单就取小的 4 行', () => {
+    expect(doc).toContain('const BX_LINES_FULL = 6')
+    expect(doc).toContain('const SCHOOL_LINES_PER_PAGE = 4')
+    expect(doc).toContain("activeForms.value.includes('school-expense') ? SCHOOL_LINES_PER_PAGE : BX_LINES_FULL")
+    // 但格子数**不能**跟着走：纸上那张表印死 6 行，少画会让整表被拉高、行高对不上。
+    expect(doc).toContain('for (let i = 0; i < BX_LINES_FULL; i++)')
+    expect(doc).not.toContain('for (let i = 0; i < linesPerPage.value; i++)')
+  })
+
+  it('两张表用同一个按人分组，学校表拿的是合并后的数据源', () => {
+    expect(doc).toContain('function groupByPerson(')
+    expect(doc).toContain('for (const group of groupByPerson(list))')
+    expect(doc).toContain('renderSchoolForms(type, buildSchoolFormSource(list), schoolSettingsSource())')
+  })
+
+  it('合并数据源把金额和天数一起合计，审核监督表才能按人出一张', () => {
+    expect(doc).toContain('total_amount: group.totalAmount')
+    expect(doc).toContain('lines: group.entries.map((one) => one.line)')
+  })
+})
+
+describe('两张学校表这一轮的位移与不打印项', () => {
+  const forms = source('src/shared/travelSchoolForms.ts')
+
+  it('审核监督表：报销内容 +6cm，大写/小写 +5cm', () => {
+    expect(forms).toContain("报销内容（按照会计科目分类）：${vAt(esc(settings.reimbursementSubject || ''), 60)}")
+    expect(forms).toContain('${vAt(rmbUpper(num(app.total_amount)), 50)}')
+    expect(forms).toContain('${vAt(num(app.total_amount).toFixed(2), 50)}')
+  })
+
+  it('学校报销单的报销人不打印，留手写', () => {
+    expect(forms).toContain('<span class="sf-payer">报销人：</span>')
+    expect(forms).not.toContain('报销人：${v(')
+  })
+})
+
+describe('差旅列表按姓名排序', () => {
+  // 同一个人的多张登记排到一起，勾选和打印顺序跟着表格走，
+  // 合并出来的报销单/学校表也就按人成组。
+  it('姓名列可排序，并且按中文比较', () => {
+    const list = source(`${VIEW_DIR}/TravelReimbursementList.vue`)
+    expect(list).toContain('prop="applicant_name"')
+    expect(list).toContain('sortable')
+    expect(list).toContain("'zh-CN'")
+  })
+})
+
+describe('报销单抬头的出差事由', () => {
+  // 原来只要有多条行程，打的就是写死的「开会培训送材料等」，跟实际事由无关。
+  // 改成和出差地点同一个口径：去重拼接、最多 3 条、还有更多加「等」。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('不再打写死的「开会培训送材料等」', () => {
+    expect(doc).not.toContain("'开会培训送材料等'")
+    expect(doc).toContain('const topReason = joinShortList(purposes)')
+  })
+
+  it('地点和事由共用同一个拼接口径', () => {
+    expect(doc).toContain('function joinShortList(values: string[]): string')
+    expect(doc).toContain('return joinShortList(lines.map((line) => lastPlaceSegment(line.end_place)))')
+  })
+
+  it('出差人员姓名比抬头基准小一号', () => {
+    expect(doc).toContain('.bx-info-name .tv-v)')
+    expect(doc).toContain('font-size: 10pt')
+  })
+})
+
+describe('套打时单元格不裁剪', () => {
+  // 出差地点、出差事由上移 1cm 后整个不见了：表格 td 上有 overflow:hidden，
+  // 而 vAt() 是把 position:relative 加在格子里的 span 上，值一挪出格子就被裁掉。
+  // 明细行那些位移加在 td 自身（整格连内容一起挪），所以一直是好的 —— 同一套写法两种结果。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('套打模式下放开 td 裁剪，非套打的满版打印仍保留', () => {
+    expect(doc).toContain('.travel-print-root.tv-overprint :deep(td)')
+    expect(doc).toContain('overflow: visible !important')
+    // 表格本身的 overflow:hidden 要保留，满版打印还靠它防止长文本撑破格子。
+    expect(doc).toContain('overflow: hidden')
+  })
+
+  it('抬头的出差地点、出差事由确实带纵向位移（会被裁的那种写法）', () => {
+    expect(doc).toMatch(/vFitTop\(esc\(topPlace\), BX_TOP_PLACE_WIDTH_MM, -?\d+, -?\d+\)/)
+    expect(doc).toMatch(/vFitTop\(esc\(topReason\), BX_TOP_REASON_WIDTH_MM, -?\d+, -?\d+\)/)
+  })
+})
+
+describe('报销单抬头两格：不换行，装不下就缩字号', () => {
+  // 这一格高 7.4mm，换行等于第二行落到格线外面 —— 现象就是「右边还空着却断了」。
+  // 条目数已经按最多 3 个、多了加「等」控制；宽度上再兜一层：不换行 + 按可用宽度缩字号。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('可用宽度按 colgroup 列宽算出来，不是拍脑袋', () => {
+    expect(doc).toContain('const BX_TOP_PLACE_WIDTH_MM = 60.6')
+    expect(doc).toContain('const BX_TOP_REASON_WIDTH_MM = 54.2')
+  })
+
+  it('不换行，字号由可用宽度算出，且有下限', () => {
+    expect(doc).toContain('white-space: nowrap')
+    expect(doc).toContain('function fitFontPt(text: string, widthMm: number, basePt: number, minPt = 6)')
+    expect(doc).toContain('Math.max(minPt, Math.min(basePt, Math.floor(fit * 2) / 2))')
+    // 半角按半个字宽算，pt→mm 取 0.3528。
+    expect(doc).toContain('0.3528')
+  })
+
+  it('两格都走自适应，各带自己的左右/上下偏移', () => {
+    expect(doc).toMatch(/vFitTop\(esc\(topPlace\), BX_TOP_PLACE_WIDTH_MM, -?\d+, -?\d+\)/)
+    expect(doc).toMatch(/vFitTop\(esc\(topReason\), BX_TOP_REASON_WIDTH_MM, -?\d+, -?\d+\)/)
+  })
+
+  it('条目上限仍是 3 个、多了加「等」', () => {
+    expect(doc).toContain("items.slice(0, 3).join('、')")
+    expect(doc).toContain("items.length > 3 ? `${shown}等` : shown")
+  })
+})
+
+describe('默认偏移不被旧存档挡住', () => {
+  // 存档里的 offsetX/offsetY 优先于默认值 —— 用户自己调过的不能被覆盖，这是对的。
+  // 但代价是：代码里调好的默认偏移会被一份「全是 0」的旧存档挡住，
+  // 现象就是「改了默认值一点效果都没有」。实际踩过：库里四张单据偏移都是 0，
+  // 连着几轮改 DEFAULT_OFFSET 一次都没生效。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('存档记版本号，版本对不上就以新默认值为准', () => {
+    // 改一次 DEFAULT_OFFSET 就要把版本号加 1，否则新默认值会被上一次的存档挡住。
+    expect(doc).toMatch(/const DEFAULT_OFFSET_VERSION = \d+/)
+    expect(doc).toContain("const useDefaultOffset = Number(saved.offsetVersion || 0) !== DEFAULT_OFFSET_VERSION")
+    expect(doc).toContain('offsetX: useDefaultOffset ? base.offsetX : clampNumber(one.offsetX, base.offsetX, -50, 50)')
+    expect(doc).toContain('offsetY: useDefaultOffset ? base.offsetY : clampNumber(one.offsetY, base.offsetY, -50, 50)')
+  })
+
+  it('保存时带上版本号，用户调过的下次不会再被默认值顶掉', () => {
+    expect(doc).toContain('const payload = { ...printLayouts, offsetVersion: DEFAULT_OFFSET_VERSION }')
+  })
+
+  it('只有偏移走这个规则，纸张/尺寸/缩放仍以存档为准', () => {
+    expect(doc).toContain('width: clampNumber(one.width, base.width, 50, 420)')
+    expect(doc).toContain("paper: one.paper === 'a4' ? 'a4' : 'sheet'")
+    expect(doc).toContain('scale: clampNumber(one.scale, 100, 30, 200)')
+  })
+})
+
+describe('小计行字号与明细行一致', () => {
+  it('小计行并入明细行那一组，字号自然一致', () => {
+    const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+    expect(doc).toContain('.travel-print-root :deep(.bx-line-shift .tv-v) {')
+    expect(doc).toContain('font-size: 8.5pt')
+  })
+})
+
+describe('报销单明细格子恒为 6 行', () => {
+  // 整张表是按比例拉伸到纸高 140mm 的，所以「设计里写多少毫米」≠「纸上多少毫米」。
+  // 纸上印死 6 行明细格：格子照画 6 行时设计总高 129.5mm、拉伸 1.081、行高 7.4→8.0mm（对）；
+  // 为配对学校报销单把格子也减到 4 行时总高只剩 114.7mm、拉伸 1.221、行高变 9.0mm（错行）。
+  // 每页装几条只决定填几行，多出来的留空。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('渲染的行数用固定上限，不跟着每页条数走', () => {
+    expect(doc).toContain('for (let i = 0; i < BX_LINES_FULL; i++) rows.push(bxLineRow(entries[i]))')
+  })
+
+  it('分页仍按 linesPerPage 切，两者是两件事', () => {
+    expect(doc).toContain('const perPage = linesPerPage.value')
+    expect(doc).toContain('group.entries.slice(i, i + perPage)')
+  })
+
+  it('设计行高保持 7.4mm —— 拉伸后正好是纸上的 8mm，别直接改成 8', () => {
+    expect(doc).toContain('.bx-r-data td) { height: 7.4mm; }')
   })
 })

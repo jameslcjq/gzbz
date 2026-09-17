@@ -394,6 +394,18 @@ function createWindow(): void {
     mainWindow.webContents.openDevTools({ mode: 'detach' })
   }
 
+  // 开发期排障：把渲染层的 console 和未捕获错误转发到主进程终端。
+  // 渲染层报错平时只落在 DevTools 里，终端看不到，出问题时很难定位。
+  // 仅开发模式生效，打包版走不到这里。
+  if (isDev) {
+    mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+      if (level >= 2) console.error(`[渲染层] ${message}  (${sourceId}:${line})`)
+    })
+    mainWindow.webContents.on('render-process-gone', (_event, details) => {
+      console.error('[渲染层] 进程异常退出：', details.reason)
+    })
+  }
+
   // 拦截 webview 内的弹窗（window.open / target=_blank），转成宿主侧 "新标签" 请求
   mainWindow.webContents.on('did-attach-webview', (_event, guestWebContents) => {
     guestWebContents.setWindowOpenHandler(({ url, disposition }) => {

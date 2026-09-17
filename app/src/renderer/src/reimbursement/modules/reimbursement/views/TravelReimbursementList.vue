@@ -146,6 +146,23 @@ async function loadList(): Promise<void> {
   }
 }
 
+// 仅开发版：载入示例数据试打单据版式。差旅数据来自 travel-web 的生产库，
+// 上面挂着十几所真实学校，不能往那里塞测试登记。
+// import.meta.env.DEV 在生产构建里是 false，这段连同动态 import 的那个模块
+// 一起被 Vite 剔除 —— 打包出来的程序里没有这个按钮，也没有那份假数据。
+const isDev = import.meta.env.DEV
+
+async function loadSampleData(): Promise<void> {
+  if (!isDev) return
+  const { buildTravelSampleApplications } = await import('./travelSampleData')
+  const sample = buildTravelSampleApplications(8)
+  applications.value = sample.applications
+  settingsBySchool.value = sample.settingsBySchool
+  selectedRows.value = []
+  filterStatus.value = 'all'
+  ElMessage.success(`已载入 ${sample.applications.length} 条示例登记（仅开发版，未写入任何真实数据）`)
+}
+
 async function testConnection(): Promise<void> {
   testing.value = true
   try {
@@ -327,6 +344,8 @@ onMounted(async () => {
           :school-settings="settingsBySchool"
         />
         <el-button size="small" :loading="testing" @click="testConnection">测试连接</el-button>
+        <!-- 仅开发版可见；生产构建会被整段剔除。 -->
+        <el-button v-if="isDev" size="small" type="warning" plain @click="loadSampleData">载入示例数据</el-button>
       </div>
     </div>
 
@@ -354,7 +373,16 @@ onMounted(async () => {
       <!-- 所有行都能勾：已报账的单据也要能补打。能不能继续报账由「执行报账」那边把关。 -->
       <el-table-column type="selection" width="42" />
       <el-table-column prop="application_no" label="登记单号" width="170" show-overflow-tooltip />
-      <el-table-column prop="applicant_name" label="姓名" width="120" />
+      <!-- 按姓名排序：同一个人的多张登记排到一起，勾选和打印顺序跟着表格走，
+           合并出来的报销单/学校表也就按人成组，不会东一张西一张。 -->
+      <el-table-column
+        prop="applicant_name"
+        label="姓名"
+        width="120"
+        sortable
+        :sort-method="(a: TravelApplication, b: TravelApplication) =>
+          String(a.applicant_name || '').localeCompare(String(b.applicant_name || ''), 'zh-CN')"
+      />
       <el-table-column label="出差日期" min-width="190">
         <template #default="{ row }">{{ dateRange(row) }}</template>
       </el-table-column>
