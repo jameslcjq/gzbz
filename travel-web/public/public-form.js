@@ -4,6 +4,7 @@ const publicState = {
   school: null,
   settings: {},
   lines: [],
+  transportFeeTotal: '',
   submitted: null,
   toastTimer: null
 }
@@ -157,7 +158,8 @@ function lineFromRow(row) {
     purpose: readInput(row, 'purpose'),
     days: result.days,
     allowance_standard: 0,
-    transport_fee: readInput(row, 'transport_fee'),
+    // 扫码端只填一次城市间交通费总额；提交时统一写入第一条明细，保持现有后端/打印数据结构兼容。
+    transport_fee: 0,
     hotel_fee: readInput(row, 'hotel_fee'),
     meal_allowance: isManual(row, 'meal_allowance') ? n(readInput(row, 'meal_allowance')) : result.mealTotal,
     city_transport_fee: isManual(row, 'city_transport_fee') ? n(readInput(row, 'city_transport_fee')) : result.cityTransportTotal,
@@ -226,7 +228,8 @@ function updatePublicTotals() {
   rows.forEach(updateRuleSummary)
   const lines = rows.map(lineFromRow)
   const totalDays = lines.reduce((sum, line) => sum + n(line.days), 0)
-  const totalAmount = lines.reduce((sum, line) => sum + lineAmount(line), 0)
+  const transportFeeTotal = n(document.querySelector('[name="transport_fee_total"]')?.value)
+  const totalAmount = transportFeeTotal + lines.reduce((sum, line) => sum + lineAmount(line), 0)
   const daysNode = document.querySelector('.public-total-days')
   const amountNode = document.querySelector('.public-total-amount')
   if (daysNode) daysNode.textContent = yuan(totalDays)
@@ -274,7 +277,7 @@ function formHtml() {
         <label class="wide">工作单位<input value="${esc(publicState.school.school_name)}" disabled></label>
         <label>出差人<input name="applicant_name" required autocomplete="name"></label>
         <label>部门<input name="department"></label>
-        <label>交通工具<input name="transport" value="${esc(publicState.settings.defaultTransport || '')}"></label>
+        <label>城市间交通费（总额）<input type="number" min="0" step="0.01" inputmode="decimal" name="transport_fee_total" value="${esc(publicState.transportFeeTotal)}"></label>
         <label class="full">备注<textarea name="remark"></textarea></label>
       </div>
       <div class="section-title">
@@ -313,7 +316,6 @@ function publicLineHtml(line, index) {
         <label>讫点<input name="end_place" value="${esc(line.end_place || '')}" placeholder="如：南京市鼓楼区" required></label>
         <label class="wide">事由<input name="purpose" value="${esc(line.purpose || '')}" required></label>
         <label>住宿晚数<input type="number" min="0" step="1" name="hotel_nights" value="${esc(hotelNights)}" data-touched="${line.hotel_nights_touched ? '1' : '0'}"></label>
-        <label>城市间交通费<input type="number" min="0" step="0.01" name="transport_fee" value="${esc(line.transport_fee || '')}"></label>
         <label>住宿费<input type="number" min="0" step="0.01" name="hotel_fee" value="${esc(line.hotel_fee || '')}"></label>
         <label>伙食补助费<input type="number" min="0" step="0.01" name="meal_allowance" value="${esc(line.meal_allowance ?? '')}" data-touched="${line.meal_manual ? '1' : '0'}"></label>
         <label>市内交通费<input type="number" min="0" step="0.01" name="city_transport_fee" value="${esc(line.city_transport_fee ?? '')}" data-touched="${line.city_manual ? '1' : '0'}"></label>
@@ -343,6 +345,11 @@ function successHtml() {
 
 function bindForm() {
   document.getElementById('publicTravelForm').addEventListener('submit', submitPublicForm)
+  const transportFeeInput = document.querySelector('[name="transport_fee_total"]')
+  transportFeeInput?.addEventListener('input', () => {
+    publicState.transportFeeTotal = transportFeeInput.value
+    updatePublicTotals()
+  })
   document.getElementById('addPublicLine').addEventListener('click', () => {
     publicState.lines = currentLinesFromDom()
     publicState.lines.push(defaultLine())
@@ -385,6 +392,7 @@ function bindForm() {
 function bindSuccess() {
   document.getElementById('newPublicForm').addEventListener('click', () => {
     publicState.submitted = null
+    publicState.transportFeeTotal = ''
     publicState.lines = [defaultLine()]
     render()
   })
@@ -399,6 +407,11 @@ async function submitPublicForm(event) {
     toast('请检查起始日期和结束日期')
     return
   }
+  const transportFeeTotal = n(form.get('transport_fee_total'))
+  const submitLines = lines.map((line, index) => ({
+    ...line,
+    transport_fee: index === 0 ? transportFeeTotal : 0
+  }))
   submitButton.disabled = true
   try {
     publicState.submitted = await api('/api/public/applications', {
@@ -408,9 +421,9 @@ async function submitPublicForm(event) {
         unit_name: publicState.school.school_name,
         applicant_name: form.get('applicant_name'),
         department: form.get('department'),
-        transport: form.get('transport'),
+        transport: '',
         remark: form.get('remark'),
-        lines
+        lines: submitLines
       })
     })
     render()
