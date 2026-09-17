@@ -59,6 +59,9 @@ export const schoolFormCss = `
 .school-form td.sf-amount-cell { position: relative; left: -20mm; }
 .school-form .sf-footer .sf-payer { position: relative; top: -20mm; }
 .school-form .sf-left { text-align:left; }
+/* 审核监督表的字放大 2 号（基准 14px ≈ 10.5pt，这里 12.5pt）。
+   只放大打出来的值，不动单元格字号 —— 单元格字号一动行高就变，格子全串位。 */
+.school-form .sf-audit .tv-v { font-size: 12.5pt; }
 .school-form .sf-audit td { text-align:left; padding: 2mm; }
 .school-form .sf-audit tr { height: 12mm; }
 .school-form .sf-audit .sf-purpose { height: 32mm; vertical-align:top; }

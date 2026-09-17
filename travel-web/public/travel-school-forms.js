@@ -145,6 +145,9 @@ var TravelSchoolForms = (() => {
 .school-form td.sf-amount-cell { position: relative; left: -20mm; }
 .school-form .sf-footer .sf-payer { position: relative; top: -20mm; }
 .school-form .sf-left { text-align:left; }
+/* \u5BA1\u6838\u76D1\u7763\u8868\u7684\u5B57\u653E\u5927 2 \u53F7\uFF08\u57FA\u51C6 14px \u2248 10.5pt\uFF0C\u8FD9\u91CC 12.5pt\uFF09\u3002
+   \u53EA\u653E\u5927\u6253\u51FA\u6765\u7684\u503C\uFF0C\u4E0D\u52A8\u5355\u5143\u683C\u5B57\u53F7 \u2014\u2014 \u5355\u5143\u683C\u5B57\u53F7\u4E00\u52A8\u884C\u9AD8\u5C31\u53D8\uFF0C\u683C\u5B50\u5168\u4E32\u4F4D\u3002 */
+.school-form .sf-audit .tv-v { font-size: 12.5pt; }
 .school-form .sf-audit td { text-align:left; padding: 2mm; }
 .school-form .sf-audit tr { height: 12mm; }
 .school-form .sf-audit .sf-purpose { height: 32mm; vertical-align:top; }

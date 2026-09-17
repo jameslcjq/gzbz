@@ -157,9 +157,9 @@ const FORM_DESIGN_SIZE: Record<SingleFormType, { width: number; height: number }
 // 负数向左/向上。注意：这是**默认值**，「打印设置」里存过偏移的机器以存的为准。
 const DEFAULT_OFFSET: Record<SingleFormType, { x: number; y: number }> = {
   approval: { x: -5, y: -5 },
-  reimbursement: { x: 15, y: -25 },
+  reimbursement: { x: 35, y: -5 },
   'school-expense': { x: 30, y: 30 },
-  'school-audit': { x: 40, y: 0 }
+  'school-audit': { x: 60, y: 0 }
 }
 
 function defaultLayout(type: SingleFormType): FormLayout {
@@ -514,7 +514,7 @@ function bxFormHtml(form: BxForm): string {
     <section class="print-page pg-a4 bx-page">
       <div class="bx-title">${esc(settings.reimbursementTitle || '差旅费报销单')}</div>
       <div class="bx-info">
-        <span class="bx-info-name">出差人员姓名：${vAt(esc(form.app.applicant_name), 20)}</span>
+        <span class="bx-info-name">出差人员姓名：${vAt(esc(form.app.applicant_name), 30, -10)}</span>
         <!-- 「年」「月」「日」纸上印好了，只打数字；三个字留在 v() 外面，
              不打印但仍然占位。再各加一点间距，数字之间别挤在一起。 -->
         <!-- 填报日期不打印，留空手填；数字仍然渲染出来占位，否则这一行三段会重新分布。 -->
@@ -534,7 +534,7 @@ function bxFormHtml(form: BxForm): string {
         </colgroup>
         <tr class="bx-r-top">
           <td colspan="2" class="bx-mini">出差地点</td>
-          <td colspan="7">${v(esc(topPlace))}</td>
+          <td colspan="7">${vAt(esc(topPlace), 10, -10)}</td>
           <td colspan="2">出差事由</td>
           <td colspan="6">${v(esc(topReason))}</td>
           <td colspan="3">往返天数</td>
@@ -563,7 +563,7 @@ function bxFormHtml(form: BxForm): string {
           <td>次数</td><td>金额</td>
         </tr>
         ${rows.join('')}
-        <tr class="bx-r-data bx-shift-up">
+        <tr class="bx-r-data bx-line-shift">
           <td colspan="7" class="bx-subtotal-label">小　　　　计</td>
           <td colspan="2">${v(amt(totalTransport))}</td>
           <td>${v(amt(totalStayDays))}</td><td>${v(amt(totalHotel))}</td>
@@ -1113,12 +1113,19 @@ onMounted(async () => {
 
 .travel-print-root :deep(.bx-upper) { letter-spacing: 0.1em; }
 
-/* 明细行（有起点/讫点那几行）整体上移 2cm、右移 1cm。
-   小计行和合计（大写）行不跟着动，它们各自另有位移。 */
+/* 明细行（有起点/讫点那几行）和小计行用同一套位移 —— 小计要和明细对齐。
+   合计（大写）行不跟着动，它另有位移（.bx-shift-up）。 */
 .travel-print-root :deep(.bx-line-shift td) {
   position: relative;
-  top: -20mm;
-  left: 10mm;
+  top: 0mm;
+  left: 30mm;
+}
+
+/* 明细行的字号比表格基准（10.5pt）小 2 号。
+   只改打出来的值（.tv-v），不改单元格字号 —— 单元格字号一动，行高跟着变，
+   下面所有行都会串位。套打只在乎落到纸上的那几个字有多大。 */
+.travel-print-root :deep(.bx-line-shift .tv-v) {
+  font-size: 8.5pt;
 }
 
 /* 小计行与合计（大写）行整体再上移 1cm。用 relative 只挪打出来的内容，
