@@ -116,6 +116,23 @@ var TravelSchoolForms = (() => {
 .school-form .sf-trip td { height: 8mm; }
 .school-form .sf-trip .sf-money { white-space:nowrap; font-size:12px; padding:0.5mm; }
 .school-form .sf-total td { height: 9mm; }
+/* \u5408\u8BA1\uFF08\u5927\u5199\uFF09\uFF1A\u7EB8\u4E0A\u5370\u597D\u4E86\u300C\u4EDF\u4F70\u62FE\u4E07\u4EDF\u4F70\u62FE\u5143\u89D2\u5206\u300D\uFF0C\u53EA\u6253\u6570\u5B57\u3002
+   \u6574\u6392\u4ECE\u5206\u4F4D\u8D77\u53F3\u5BF9\u9F50\uFF0C\u6BCF\u4E2A\u6570\u5B57\u5360\u4E00\u4E2A\u56FA\u5B9A\u5BBD\u5EA6\u7684\u683C\uFF0C\u548C\u5370\u597D\u7684\u5355\u4F4D\u4E00\u4E00\u5BF9\u4E0A\u3002
+   --sf-upper-slot \u662F\u683C\u5BBD\uFF0C--sf-upper-right \u662F\u6574\u6392\u8DDD\u53F3\u8FB9\u7684\u8DDD\u79BB\uFF1B
+   \u5B9E\u9645\u7EB8\u5F20\u5BF9\u4E0D\u51C6\u65F6\u6539\u8FD9\u4E24\u4E2A\u503C\uFF0C\u4E0D\u8981\u53BB\u52A8\u91D1\u989D\u6216\u5927\u5199\u7684\u7B97\u6CD5\u3002 */
+.school-form .sf-upper-cell { position: relative; }
+.school-form .sf-upper-digits {
+  position: absolute;
+  right: var(--sf-upper-right, 6mm);
+  top: 0;
+  display: flex;
+  flex-direction: row;
+}
+.school-form .sf-upper-slot {
+  display: inline-block;
+  width: var(--sf-upper-slot, 7mm);
+  text-align: center;
+}
 .school-form .sf-left { text-align:left; }
 .school-form .sf-audit td { text-align:left; padding: 2mm; }
 .school-form .sf-audit tr { height: 12mm; }
@@ -124,6 +141,13 @@ var TravelSchoolForms = (() => {
 .school-form .sf-note { margin-top: 3mm; font-size:12px; }
 @media screen { .school-form { margin:12px auto; padding:12px; border:1px solid #ddd; } }
 `;
+  var UPPER_DIGITS = "\u96F6\u58F9\u8D30\u53C1\u8086\u4F0D\u9646\u67D2\u634C\u7396";
+  function upperAmountDigits(amount) {
+    const cents = Math.round(toFiniteNumber(amount) * 100);
+    if (cents <= 0) return "";
+    const slots = String(cents).split("").map((d) => UPPER_DIGITS[Number(d)]);
+    return `<span class="sf-upper-digits">${slots.map((ch) => `<span class="sf-upper-slot">${printedValue(ch)}</span>`).join("")}</span>`;
+  }
   function digitCells(amount) {
     const cents = Math.round(amount * 100);
     if (cents < 0 || cents > 999999999) throw new Error("\u91D1\u989D\u8D85\u51FA\u5B66\u6821\u62A5\u9500\u5355\u91D1\u989D\u683C\u8303\u56F4");
@@ -160,7 +184,7 @@ var TravelSchoolForms = (() => {
     <tr class="sf-reason"><td colspan="15" class="sf-left">${other ? `\u4EA4\u901A\u4FDD\u9669\u8D39 ${printedValue(amt(sum(lines, "insurance_fee")) || "0.00")} \u5143\uFF1B\u8BA2\uFF08\u9000\uFF09\u7968\u8D39 ${printedValue(amt(sum(lines, "ticket_fee")) || "0.00")} \u5143` : ""}</td>${other ? digitCells(other) : "<td></td>".repeat(9)}</tr>
     <tr><td rowspan="2"></td><td colspan="3">\u8D77\u70B9</td><td colspan="3">\u7EC8\u70B9</td><td rowspan="2">\u4EBA\u6570</td><td rowspan="2">\u51FA\u5DEE\u5929\u6570</td><td colspan="2">\u4F19\u98DF\u8865\u52A9\u8D39</td><td rowspan="2">\u8F66\u8239\u8D39</td><td rowspan="2">\u4F4F\u5BBF\u8D39</td><td rowspan="2">\u5E02\u5185\u4EA4\u901A\u8D39</td><td rowspan="2">\u4F1A\u52A1\u8D39</td>${"\u767E\u5341\u4E07\u5343\u767E\u5341\u5143\u89D2\u5206".split("").map((x) => `<td rowspan="2">${x}</td>`).join("")}</tr>
     <tr><td>\u6708</td><td>\u65E5</td><td>\u5730\u70B9</td><td>\u6708</td><td>\u65E5</td><td>\u5730\u70B9</td><td>\u9014\u4E2D</td><td>\u4F4F\u52E4</td></tr>${rows.join("")}
-    <tr class="sf-total"><td colspan="15" class="sf-left">\u5408\u8BA1\uFF08\u5927\u5199\uFF09\uFF1A${printedValue(rmbUpper(total))}</td>${digitCells(total)}</tr></table>
+    <tr class="sf-total"><td colspan="15" class="sf-left sf-upper-cell">\u5408\u8BA1\uFF08\u5927\u5199\uFF09\uFF1A${upperAmountDigits(total)}</td>${digitCells(total)}</tr></table>
     <div class="sf-footer"><span>\u590D\u6838\uFF1A</span><span>\u51FA\u7EB3\uFF1A</span><span>\u5BA1\u6838\uFF1A</span><span>\u62A5\u9500\u4EBA\uFF1A</span><span>\u9644\u4EF6\u3000\u3000\u3000\u5F20</span></div>
     <div class="sf-note">${pages > 1 ? `\u7B2C ${page} / ${pages} \u5F20\uFF08\u672C\u9875\u91D1\u989D\uFF09\u3000` : ""}\u4F19\u98DF\u8865\u52A9\u672A\u533A\u5206\u9014\u4E2D\u3001\u4F4F\u52E4\uFF0C\u6309\u539F\u767B\u8BB0\u5408\u8BA1\u663E\u793A\uFF1B\u4F1A\u52A1\u8D39\u672A\u767B\u8BB0\u65F6\u7559\u7A7A\u3002</div></section>`;
   }

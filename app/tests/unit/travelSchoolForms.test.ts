@@ -9,7 +9,10 @@ describe('两张学校差旅样表', () => {
   it('报销单各项合计包含保险订退票费，签字不预填', () => {
     const html = renderSchoolForms('school-expense', [app])
     expect(html).toContain('沭阳塘沟高级中学报销单')
-    expect(html).toContain('叁佰陆拾柒元整')
+    // 合计（大写）只打数字，单位字纸上已印好：367.00 → 百3 十6 元7 角0 分0
+    expect(html).toContain('<span class="tv-v">叁</span>')
+    expect(html).toContain('<span class="tv-v">陆</span>')
+    expect(html).toContain('<span class="tv-v">柒</span>')
     // 套打契约：填写的值都包在 .tv-v 里，固定文字不包——
     // 打印时整页 visibility:hidden、只放行 .tv-v，单据是印刷好的只补值。
     expect(html).toContain('交通保险费 <span class="tv-v">5.00</span> 元')
@@ -19,7 +22,10 @@ describe('两张学校差旅样表', () => {
   it('每张最多四行，长行程分单，不丢数据', () => {
     const html = renderSchoolForms('school-expense', [{ ...app, lines: Array(5).fill(line) }])
     expect(html.match(/<section /g)).toHaveLength(2)
-    expect(html).toContain('壹仟肆佰陆拾捌元整')
+    // 首页 4 行合计 1468.00 → 壹肆陆捌零零
+    const firstTotal = /<tr class="sf-total">([\s\S]*?)<\/tr>/.exec(html)![1]
+    const digits = [...firstTotal.matchAll(/sf-upper-slot"><span class="tv-v">([^<]*)</g)].map((m) => m[1]).join('')
+    expect(digits).toBe('壹肆陆捌零零')
     expect(html).toContain('第 2 / 2 张')
   })
   it('监督表按学校设置输出标题、科目与总额', () => {
@@ -93,5 +99,43 @@ describe('打印字体口径', () => {
       expect(line, line).toContain('"Microsoft YaHei"')
       expect(line, line).not.toContain('SimSun')
     }
+  })
+})
+
+describe('学校报销单的合计（大写）', () => {
+  // 纸上已经印好「仟佰拾万仟佰拾元角分」这排单位字，所以只打大写数字，一个数字对一个单位格。
+  // 整串「叁佰陆拾柒元整」打上去会和印好的单位字叠在一起。
+  const digitsOf = (amount: number): string => {
+    const html = renderSchoolForms('school-expense', [{
+      school_id: 1, school_name: '某校', applicant_name: '张老师', total_amount: amount,
+      lines: [{ travel_date: '2026-09-16', start_place: '甲', end_place: '乙', days: 1, transport_fee: amount }]
+    }])
+    const row = /<tr class="sf-total">([\s\S]*?)<\/tr>/.exec(html)![1]
+    return [...row.matchAll(/sf-upper-slot"><span class="tv-v">([^<]*)</g)].map((m) => m[1]).join('')
+  }
+
+  it('按位打大写数字，最后一位始终落在「分」上', () => {
+    expect(digitsOf(367)).toBe('叁陆柒零零')      // 百3 十6 元7 角0 分0
+    expect(digitsOf(305)).toBe('叁零伍零零')      // 中间的 0 也要占位
+    expect(digitsOf(367.85)).toBe('叁陆柒捌伍')
+    expect(digitsOf(12345.6)).toBe('壹贰叁肆伍陆零')
+    expect(digitsOf(0.05)).toBe('伍')             // 右对齐，只落在分位
+  })
+
+  it('不再把「元整」那种整串大写打上去', () => {
+    const html = renderSchoolForms('school-expense', [{
+      school_id: 1, school_name: '某校', applicant_name: '张老师', total_amount: 367,
+      lines: [{ travel_date: '2026-09-16', start_place: '甲', end_place: '乙', days: 1, transport_fee: 367 }]
+    }])
+    expect(html).not.toContain('<span class="tv-v">叁佰陆拾柒元整</span>')
+    // 「合计（大写）：」是纸上的固定文字，不包在 .tv-v 里，不打印。
+    expect(html).toContain('合计（大写）：<span class="sf-upper-digits">')
+  })
+
+  it('审核监督表的大写不受影响，那张仍然整串打', () => {
+    const html = renderSchoolForms('school-audit', [{
+      school_id: 1, school_name: '某校', applicant_name: '张老师', total_amount: 367, lines: []
+    }])
+    expect(html).toContain('叁佰陆拾柒元整')
   })
 })
