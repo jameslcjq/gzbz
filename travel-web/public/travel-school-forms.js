@@ -133,6 +133,17 @@ var TravelSchoolForms = (() => {
   width: var(--sf-upper-slot, 7mm);
   text-align: center;
 }
+/* \u884C\u7EA7\u5957\u6253\u5FAE\u8C03\uFF08\u5BF9\u7EB8\u5B9E\u6D4B\uFF09\u3002\u7528 relative \u53EA\u632A\u6253\u51FA\u6765\u7684\u5185\u5BB9\uFF0C\u8868\u683C\u51E0\u4F55\u4E0D\u52A8\u3002
+   \u62A5\u9500\u4E8B\u7531\u6458\u8981 +3cm\uFF1B\u660E\u7EC6\u884C\u518D +2cm\uFF1B\u5408\u8BA1\u884C\u4E0A\u79FB 2cm\uFF1B\u62A5\u9500\u4EBA\u4E0A\u79FB 2cm\uFF1B
+   \u53F3\u8FB9\u90A3\u6392\u91D1\u989D\u6570\u5B57\u683C\u6574\u4F53\u5DE6\u79FB 2cm\u3002 */
+.school-form .sf-shift-reason td { position: relative; left: 30mm; }
+.school-form .sf-trip td { position: relative; left: 20mm; }
+.school-form .sf-total td { position: relative; top: -20mm; }
+/* \u5199\u6210 td.sf-amount-cell \u662F\u4E3A\u4E86\u548C .sf-trip td \u540C\u4F18\u5148\u7EA7\u3001\u4E14\u6392\u5728\u5B83\u540E\u9762\uFF1A
+   \u91D1\u989D\u683C\u5728\u660E\u7EC6\u884C\u91CC\uFF0C\u4E0D\u5199 td \u4F1A\u88AB\u660E\u7EC6\u884C\u90A3\u6761 left:20mm \u76D6\u6389\u3002
+   \u91D1\u989D\u8FD9\u4E00\u5217\u4E0D\u8DDF\u660E\u7EC6\u884C\u53F3\u79FB\uFF0C\u5B83\u81EA\u5DF1\u5F80\u5DE6 2cm\u3002 */
+.school-form td.sf-amount-cell { position: relative; left: -20mm; }
+.school-form .sf-footer .sf-payer { position: relative; top: -20mm; }
 .school-form .sf-left { text-align:left; }
 .school-form .sf-audit td { text-align:left; padding: 2mm; }
 .school-form .sf-audit tr { height: 12mm; }
@@ -151,7 +162,7 @@ var TravelSchoolForms = (() => {
   function digitCells(amount) {
     const cents = Math.round(amount * 100);
     if (cents < 0 || cents > 999999999) throw new Error("\u91D1\u989D\u8D85\u51FA\u5B66\u6821\u62A5\u9500\u5355\u91D1\u989D\u683C\u8303\u56F4");
-    return String(cents).padStart(9, " ").split("").map((d) => `<td>${printedValue(d.trim())}</td>`).join("");
+    return String(cents).padStart(9, " ").split("").map((d) => `<td class="sf-amount-cell">${printedValue(d.trim())}</td>`).join("");
   }
   function title(app, settings, suffix) {
     return escapeFormHtml((settings.unitName || app.school_name || app.unit_name || "") + suffix);
@@ -180,12 +191,12 @@ var TravelSchoolForms = (() => {
     <table class="sf-sign"><tr><td>\u90E8\u95E8\u8D1F\u8D23\u4EBA</td><td></td><td>\u5206\u7BA1\u9886\u5BFC\u4EBA</td><td></td><td rowspan="2">\u6821\u957F<br>\u5BA1\u6279</td><td rowspan="2"></td></tr><tr><td>\u76F8\u5173\u90E8\u95E8\u8D1F\u8D23\u4EBA</td><td></td><td>\u8D22\u52A1\u8D1F\u8D23\u4EBA</td><td></td></tr></table>
     <table><colgroup>${[3, 2.5, 2.5, 7, 2.5, 2.5, 7, 3, 4, 4, 4, 7, 7, 7, 7].map((width) => `<col style="width:${width}%">`).join("")}${'<col style="width:3.333%">'.repeat(9)}</colgroup>
     <tr><td colspan="15">\u62A5\u3000\u9500\u3000\u4E8B\u3000\u7531\u3000\u6458\u3000\u8981</td><td colspan="9">\u91D1\u3000\u989D</td></tr>
-    <tr class="sf-reason"><td colspan="15" class="sf-left">${printedValue(escapeFormHtml(reason))}</td>${"<td></td>".repeat(9)}</tr>
+    <tr class="sf-reason sf-shift-reason"><td colspan="15" class="sf-left">${printedValue(escapeFormHtml(reason))}</td>${"<td></td>".repeat(9)}</tr>
     <tr class="sf-reason"><td colspan="15" class="sf-left">${other ? `\u4EA4\u901A\u4FDD\u9669\u8D39 ${printedValue(amt(sum(lines, "insurance_fee")) || "0.00")} \u5143\uFF1B\u8BA2\uFF08\u9000\uFF09\u7968\u8D39 ${printedValue(amt(sum(lines, "ticket_fee")) || "0.00")} \u5143` : ""}</td>${other ? digitCells(other) : "<td></td>".repeat(9)}</tr>
     <tr><td rowspan="2"></td><td colspan="3">\u8D77\u70B9</td><td colspan="3">\u7EC8\u70B9</td><td rowspan="2">\u4EBA\u6570</td><td rowspan="2">\u51FA\u5DEE\u5929\u6570</td><td colspan="2">\u4F19\u98DF\u8865\u52A9\u8D39</td><td rowspan="2">\u8F66\u8239\u8D39</td><td rowspan="2">\u4F4F\u5BBF\u8D39</td><td rowspan="2">\u5E02\u5185\u4EA4\u901A\u8D39</td><td rowspan="2">\u4F1A\u52A1\u8D39</td>${"\u767E\u5341\u4E07\u5343\u767E\u5341\u5143\u89D2\u5206".split("").map((x) => `<td rowspan="2">${x}</td>`).join("")}</tr>
     <tr><td>\u6708</td><td>\u65E5</td><td>\u5730\u70B9</td><td>\u6708</td><td>\u65E5</td><td>\u5730\u70B9</td><td>\u9014\u4E2D</td><td>\u4F4F\u52E4</td></tr>${rows.join("")}
     <tr class="sf-total"><td colspan="15" class="sf-left sf-upper-cell">\u5408\u8BA1\uFF08\u5927\u5199\uFF09\uFF1A${upperAmountDigits(total)}</td>${digitCells(total)}</tr></table>
-    <div class="sf-footer"><span>\u590D\u6838\uFF1A</span><span>\u51FA\u7EB3\uFF1A</span><span>\u5BA1\u6838\uFF1A</span><span>\u62A5\u9500\u4EBA\uFF1A${printedValue(escapeFormHtml(app.applicant_name))}</span><span>\u9644\u4EF6\u3000\u3000\u3000\u5F20</span></div>
+    <div class="sf-footer"><span>\u590D\u6838\uFF1A</span><span>\u51FA\u7EB3\uFF1A</span><span>\u5BA1\u6838\uFF1A</span><span class="sf-payer">\u62A5\u9500\u4EBA\uFF1A${printedValue(escapeFormHtml(app.applicant_name))}</span><span>\u9644\u4EF6\u3000\u3000\u3000\u5F20</span></div>
     <div class="sf-note">${pages > 1 ? `\u7B2C ${page} / ${pages} \u5F20\uFF08\u672C\u9875\u91D1\u989D\uFF09\u3000` : ""}\u4F19\u98DF\u8865\u52A9\u672A\u533A\u5206\u9014\u4E2D\u3001\u4F4F\u52E4\uFF0C\u6309\u539F\u767B\u8BB0\u5408\u8BA1\u663E\u793A\uFF1B\u4F1A\u52A1\u8D39\u672A\u767B\u8BB0\u65F6\u7559\u7A7A\u3002</div></section>`;
   }
   function audit(app, settings) {

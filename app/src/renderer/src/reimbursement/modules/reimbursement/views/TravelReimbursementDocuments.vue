@@ -157,9 +157,9 @@ const FORM_DESIGN_SIZE: Record<SingleFormType, { width: number; height: number }
 // 负数向左/向上。注意：这是**默认值**，「打印设置」里存过偏移的机器以存的为准。
 const DEFAULT_OFFSET: Record<SingleFormType, { x: number; y: number }> = {
   approval: { x: -5, y: -5 },
-  reimbursement: { x: 10, y: -20 },
-  'school-expense': { x: 20, y: 20 },
-  'school-audit': { x: 20, y: 0 }
+  reimbursement: { x: 15, y: -25 },
+  'school-expense': { x: 30, y: 30 },
+  'school-audit': { x: 40, y: 0 }
 }
 
 function defaultLayout(type: SingleFormType): FormLayout {
@@ -385,9 +385,9 @@ function approvalHalfHtml(app: TravelApplication): string {
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[3])}</td></tr>
         <tr class="sp-r-time">
           <td class="sp-label">出差时间</td>
-          <td class="sp-center">自 ${vAt(fp ? fp.m : '', 10, -5)} 月 ${vAt(fp ? fp.d : '', 10, -5)} 日 至 ${vAt(lp ? lp.m : '', 10, -5)}月${vAt(lp ? lp.d : '', 10, -5)}日</td>
+          <td class="sp-center">自 ${vAt(fp ? fp.m : '', 10)} 月 ${vAt(fp ? fp.d : '', 10)} 日 至 ${vAt(lp ? lp.m : '', 10)}月${vAt(lp ? lp.d : '', 10)}日</td>
           <td class="sp-label">拟乘坐的<br>交通工具</td>
-          <td class="sp-center">${vAt(esc(app.transport || settings.defaultTransport || ''), 0, -5)}</td>
+          <td class="sp-center">${v(esc(app.transport || settings.defaultTransport || ''))}</td>
         </tr>
         <tr class="sp-r-approve">
           <td class="sp-label">登记备注</td>
@@ -450,7 +450,7 @@ function buildReimbursementForms(list: TravelApplication[]): BxForm[] {
 function bxLineRow(entry?: BxEntry): string {
   if (!entry) {
     return `
-      <tr class="bx-r-data">
+      <tr class="bx-r-data bx-line-shift">
         <td></td><td></td><td></td><td></td><td></td><td></td><td></td><td colspan="2"></td>
         <td></td><td></td><td></td><td></td><td></td><td></td>
         <td colspan="2"></td><td colspan="2"></td><td></td><td></td>
@@ -462,7 +462,7 @@ function bxLineRow(entry?: BxEntry): string {
   // 每日补助（天数×标准）与市内交通费合并记入“市内交通费”列，对齐学校纸质模板口径
   const cityAmount = numVal(line.allowance_amount) + numVal(line.city_transport_fee)
   return `
-    <tr class="bx-r-data">
+    <tr class="bx-r-data bx-line-shift">
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(lastPlaceSegment(line.start_place)))}</td>
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(lastPlaceSegment(line.end_place)))}</td>
       <td>${v('1')}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
@@ -501,7 +501,8 @@ function bxFormHtml(form: BxForm): string {
         <span class="bx-info-name">出差人员姓名：${vAt(esc(form.app.applicant_name), 20)}</span>
         <!-- 「年」「月」「日」纸上印好了，只打数字；三个字留在 v() 外面，
              不打印但仍然占位。再各加一点间距，数字之间别挤在一起。 -->
-        <span class="bx-info-date">${v(today.y)}<span class="bx-date-gap"> 年 </span>${v(today.m)}<span class="bx-date-gap"> 月 </span>${v(today.d)}<span class="bx-date-gap"> 日 </span>填报</span>
+        <!-- 填报日期不打印，留空手填；数字仍然渲染出来占位，否则这一行三段会重新分布。 -->
+        <span class="bx-info-date">${today.y}<span class="bx-date-gap"> 年 </span>${today.m}<span class="bx-date-gap"> 月 </span>${today.d}<span class="bx-date-gap"> 日 </span>填报</span>
         <span class="bx-info-attach">附件　　　张</span>
       </div>
       <table class="bx-table">
@@ -1095,6 +1096,14 @@ onMounted(async () => {
 }
 
 .travel-print-root :deep(.bx-upper) { letter-spacing: 0.1em; }
+
+/* 明细行（有起点/讫点那几行）整体上移 2cm、右移 1cm。
+   小计行和合计（大写）行不跟着动，它们各自另有位移。 */
+.travel-print-root :deep(.bx-line-shift td) {
+  position: relative;
+  top: -20mm;
+  left: 10mm;
+}
 
 /* 小计行与合计（大写）行整体再上移 1cm。用 relative 只挪打出来的内容，
    表格几何不动，上面的明细行照旧落在原来的格子里。 */

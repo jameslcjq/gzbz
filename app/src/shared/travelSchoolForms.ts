@@ -47,6 +47,17 @@ export const schoolFormCss = `
   width: var(--sf-upper-slot, 7mm);
   text-align: center;
 }
+/* 行级套打微调（对纸实测）。用 relative 只挪打出来的内容，表格几何不动。
+   报销事由摘要 +3cm；明细行再 +2cm；合计行上移 2cm；报销人上移 2cm；
+   右边那排金额数字格整体左移 2cm。 */
+.school-form .sf-shift-reason td { position: relative; left: 30mm; }
+.school-form .sf-trip td { position: relative; left: 20mm; }
+.school-form .sf-total td { position: relative; top: -20mm; }
+/* 写成 td.sf-amount-cell 是为了和 .sf-trip td 同优先级、且排在它后面：
+   金额格在明细行里，不写 td 会被明细行那条 left:20mm 盖掉。
+   金额这一列不跟明细行右移，它自己往左 2cm。 */
+.school-form td.sf-amount-cell { position: relative; left: -20mm; }
+.school-form .sf-footer .sf-payer { position: relative; top: -20mm; }
 .school-form .sf-left { text-align:left; }
 .school-form .sf-audit td { text-align:left; padding: 2mm; }
 .school-form .sf-audit tr { height: 12mm; }
@@ -77,7 +88,7 @@ function upperAmountDigits(amount: number): string {
 function digitCells(amount: number): string {
   const cents = Math.round(amount * 100)
   if (cents < 0 || cents > 999999999) throw new Error('金额超出学校报销单金额格范围')
-  return String(cents).padStart(9, ' ').split('').map(d => `<td>${v(d.trim())}</td>`).join('')
+  return String(cents).padStart(9, ' ').split('').map(d => `<td class="sf-amount-cell">${v(d.trim())}</td>`).join('')
 }
 function title(app: any, settings: any, suffix: string) {
   return esc((settings.unitName || app.school_name || app.unit_name || '') + suffix)
@@ -108,12 +119,12 @@ function expense(app: any, settings: any, lines: any[], page: number, pages: num
     <table class="sf-sign"><tr><td>部门负责人</td><td></td><td>分管领导人</td><td></td><td rowspan="2">校长<br>审批</td><td rowspan="2"></td></tr><tr><td>相关部门负责人</td><td></td><td>财务负责人</td><td></td></tr></table>
     <table><colgroup>${[3,2.5,2.5,7,2.5,2.5,7,3,4,4,4,7,7,7,7].map(width => `<col style="width:${width}%">`).join('')}${'<col style="width:3.333%">'.repeat(9)}</colgroup>
     <tr><td colspan="15">报　销　事　由　摘　要</td><td colspan="9">金　额</td></tr>
-    <tr class="sf-reason"><td colspan="15" class="sf-left">${v(esc(reason))}</td>${'<td></td>'.repeat(9)}</tr>
+    <tr class="sf-reason sf-shift-reason"><td colspan="15" class="sf-left">${v(esc(reason))}</td>${'<td></td>'.repeat(9)}</tr>
     <tr class="sf-reason"><td colspan="15" class="sf-left">${other ? `交通保险费 ${v(amt(sum(lines, 'insurance_fee')) || '0.00')} 元；订（退）票费 ${v(amt(sum(lines, 'ticket_fee')) || '0.00')} 元` : ''}</td>${other ? digitCells(other) : '<td></td>'.repeat(9)}</tr>
     <tr><td rowspan="2"></td><td colspan="3">起点</td><td colspan="3">终点</td><td rowspan="2">人数</td><td rowspan="2">出差天数</td><td colspan="2">伙食补助费</td><td rowspan="2">车船费</td><td rowspan="2">住宿费</td><td rowspan="2">市内交通费</td><td rowspan="2">会务费</td>${'百十万千百十元角分'.split('').map(x => `<td rowspan="2">${x}</td>`).join('')}</tr>
     <tr><td>月</td><td>日</td><td>地点</td><td>月</td><td>日</td><td>地点</td><td>途中</td><td>住勤</td></tr>${rows.join('')}
     <tr class="sf-total"><td colspan="15" class="sf-left sf-upper-cell">合计（大写）：${upperAmountDigits(total)}</td>${digitCells(total)}</tr></table>
-    <div class="sf-footer"><span>复核：</span><span>出纳：</span><span>审核：</span><span>报销人：${v(esc(app.applicant_name))}</span><span>附件　　　张</span></div>
+    <div class="sf-footer"><span>复核：</span><span>出纳：</span><span>审核：</span><span class="sf-payer">报销人：${v(esc(app.applicant_name))}</span><span>附件　　　张</span></div>
     <div class="sf-note">${pages > 1 ? `第 ${page} / ${pages} 张（本页金额）　` : ''}伙食补助未区分途中、住勤，按原登记合计显示；会务费未登记时留空。</div></section>`
 }
 function audit(app: any, settings: any): string {
