@@ -61,6 +61,10 @@ async function loadTravelPrinterOptions(force = false): Promise<void> {
   if (settingRes.success) {
     const saved = String(settingRes.data || '').trim()
     if (saved) travelPrinterName.value = saved
+  } else {
+    // 读不到就退回默认打印机，界面上看不出任何异常 —— 这正是「打印机键没登记进
+    // 允许清单」那个 bug 一直没被发现的原因：只有保存时才报错。读失败也要出声。
+    ElMessage.error('读取差旅打印机设置失败：' + settingRes.error)
   }
   if (!travelPrinterName.value) {
     travelPrinterName.value = travelPrinters.value.find((printer) => printer.isDefault)?.name || ''
