@@ -7,6 +7,7 @@ import {
   lastPlaceSegment,
   printedValue as v,
   printedValueAt as vAt,
+  printedValueFit as vFit,
   rmbUpper,
   toFiniteNumber as numVal
 } from '@shared/travelFormPrimitives'
@@ -127,8 +128,22 @@ async function saveTravelPrinter(): Promise<void> {
   if (!res.success) ElMessage.error('保存差旅打印机失败：' + res.error)
 }
 
+// 打印设置面板的开关自己控。
+// el-select 的下拉默认 teleport 到 body，点里面的选项会被 popover
+// 当成「点了外面」而收起 —— 每选一项面板就消失一次，得重新点开。
+// 两个 select 都改成 :teleported=false 就地渲染，就不算外面了。
+const printSettingsVisible = ref(false)
+
 async function openTravelPrintSettings(): Promise<void> {
   await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions(true), loadEnabledForms()])
+}
+
+// 值本来就是改一项存一项（误点外面也不会丢），
+// 这个按钮再整体存一次并把面板收起。
+async function savePrintSettingsAndClose(): Promise<void> {
+  await Promise.all([savePrintLayouts(), saveEnabledForms(), saveTravelPrinter()])
+  printSettingsVisible.value = false
+  ElMessage.success('打印设置已保存')
 }
 
 // 版面本身是按 A4 排的自然尺寸（mm），实际单据是凭证大小，打印时按两者的比例整体缩过去。
@@ -379,10 +394,10 @@ function approvalHalfHtml(app: TravelApplication): string {
   const purposes = [...new Set(lines.map((l) => String(l.purpose || '').trim()).filter(Boolean))]
   const applyParts = datePartsOf(first?.travel_date) || datePartsOf(app.submitted_at || app.created_at)
   const routes = approvalRouteRows(lines)
-  // 出差地点整列向右 1cm。
+  // 出差地点整列向右 1cm、向上 1cm（纸面；版面 148 拉到纸高 140，纸面 1mm ≈ 版面 1.06mm）。
   const routeCell = (line: TripLine | null): string =>
     line
-      ? `${vAt(esc(lastPlaceSegment(line.start_place)), 10)} 至 ${vAt(esc(lastPlaceSegment(line.end_place)), 10)}`
+      ? `${vFit(lastPlaceSegment(line.start_place), SP_FIT.place, 10.5, { dx: 10, dy: -10.6 })} 至 ${vFit(lastPlaceSegment(line.end_place), SP_FIT.place, 10.5, { dx: 10, dy: -10.6 })}`
       : '至'
   return `
     <div class="sp-half">
@@ -393,7 +408,7 @@ function approvalHalfHtml(app: TravelApplication): string {
         </colgroup>
         <tr class="sp-r-head">
           <td class="sp-label">工作单位</td>
-          <td>${vAt(esc(app.unit_name), 5)}</td>
+          <td>${vFit(app.unit_name, SP_FIT.unit, 10.5, { dx: 5 })}</td>
           <td class="sp-label">出差人</td>
           <td class="sp-center">${v(esc(app.applicant_name))}</td>
         </tr>
@@ -401,7 +416,7 @@ function approvalHalfHtml(app: TravelApplication): string {
           <td class="sp-label" rowspan="4">出差地点</td>
           <td class="sp-center">${routeCell(routes[0])}</td>
           <td class="sp-label" rowspan="4">出差事由</td>
-          <td class="sp-reason" rowspan="4">${vAt(esc(purposes.join('；')), 10)}</td>
+          <td class="sp-reason" rowspan="4">${vFit(joinShortList(purposes), SP_FIT.reason, 10, { dx: 10 })}</td>
         </tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[1])}</td></tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[2])}</td></tr>
@@ -410,7 +425,7 @@ function approvalHalfHtml(app: TravelApplication): string {
           <td class="sp-label">出差时间</td>
           <td class="sp-center">自 ${vAt(fp ? fp.m : '', 10)} 月 ${vAt(fp ? fp.d : '', 10)} 日 至 ${vAt(lp ? lp.m : '', 10)}月${vAt(lp ? lp.d : '', 10)}日</td>
           <td class="sp-label">拟乘坐的<br>交通工具</td>
-          <td class="sp-center">${v(esc(app.transport || settings.defaultTransport || ''))}</td>
+          <td class="sp-center">${vFit(app.transport || settings.defaultTransport || '', SP_FIT.transport, 10.5)}</td>
         </tr>
         <tr class="sp-r-approve">
           <td class="sp-label">登记备注</td>
@@ -424,7 +439,7 @@ function approvalHalfHtml(app: TravelApplication): string {
         </tr>
         <tr class="sp-r-remark">
           <td class="sp-label">备　　注</td>
-          <td colspan="3">${v(esc(app.remark || ''))}</td>
+          <td colspan="3">${vFit(app.remark || '', SP_FIT.remark, 10.5)}</td>
         </tr>
       </table>
       <div class="sp-sign">
@@ -524,24 +539,22 @@ const BX_TOP_PLACE_WIDTH_MM = 60.6
 const BX_TOP_REASON_WIDTH_MM = 54.2
 
 /**
- * 一行装不下就缩字号，不换行。
- *
- * 这一格高度只有 7.4mm，换行等于第二行落到格线外面，看着就是「右边还空着却断了」。
- * 全角字宽约等于字号（1em），pt→mm 取 0.3528；半角按半个字算。
- * 有下限，缩到看不清就没意义了 —— 真装不下应该减少条目（最多 3 个，多了加「等」）。
+ * 可用格宽（版面 mm，已扣内边距）。四张单据都是印刷好的，哪一格都不能换行：
+ * 第二行落到格线外，而且行一变高就把下面所有行顶下去，整张表的纵向拉伸比例跟着变。
+ * 值按这个宽度缩字号，缩到下限还放不下就截断，见 printedValueFit。
  */
-function fitFontPt(text: string, widthMm: number, basePt: number, minPt = 6): number {
-  const units = [...text].reduce((sum, ch) => sum + (/[\x00-\xff]/.test(ch) ? 0.5 : 1), 0)
-  if (!units) return basePt
-  const fit = widthMm / (units * 0.3528)
-  return Math.max(minPt, Math.min(basePt, Math.floor(fit * 2) / 2))
+const SP_FIT = {
+  unit: 53,       // 工作单位：第 2 列 61mm 减内边距和 5mm 右移
+  place: 20,      // 起讫地点：第 2 列里两个地点各占一半
+  reason: 76,     // 出差事由：第 4 列 90mm 减内边距和 10mm 右移
+  transport: 86,  // 拟乘坐的交通工具：第 4 列 90mm 减内边距
+  remark: 181,    // 备注：colspan 3
+  bxPlace: 10.5   // 报销单明细行的起讫地点：12.1 / 12.6mm 减内边距
 }
 
 /** 抬头那两格专用：不换行 + 按宽度自适应字号 + 套打位移。 */
 function vFitTop(text: string, widthMm: number, dx: number, dy: number, basePt = 8.5): string {
-  if (!text) return ''
-  const pt = fitFontPt(text, widthMm, basePt)
-  return `<span class="tv-v bx-top-value" style="position:relative;left:${dx}mm;top:${dy}mm;font-size:${pt}pt">${text}</span>`
+  return vFit(text, widthMm, basePt, { dx, dy, className: 'bx-top-value' })
 }
 
 function joinShortList(values: string[]): string {
@@ -575,8 +588,8 @@ function bxLineRow(entry?: BxEntry): string {
   const stayDays = lodgingNights(line)
   return `
     <tr class="bx-r-data bx-line-shift">
-      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(lastPlaceSegment(line.start_place)))}</td>
-      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${v(esc(lastPlaceSegment(line.end_place)))}</td>
+      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.start_place), SP_FIT.bxPlace, 9)}</td>
+      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.end_place), SP_FIT.bxPlace, 9)}</td>
       <td>${v('1')}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
       <td class="bx-c-hotel-days">${v(amt(stayDays))}</td><td class="bx-c-hotel-amount">${v(amt(line.hotel_fee))}</td>
       <td class="bx-c-meal-days">${v(amt(line.days))}</td><td class="bx-c-meal-amount">${v(amt(line.meal_allowance))}</td>
@@ -637,9 +650,9 @@ function bxFormHtml(form: BxForm): string {
         </colgroup>
         <tr class="bx-r-top">
           <td colspan="2" class="bx-mini">出差地点</td>
-          <td colspan="7">${vFitTop(esc(topPlace), BX_TOP_PLACE_WIDTH_MM, 0, -20)}</td>
+          <td colspan="7">${vFitTop(topPlace, BX_TOP_PLACE_WIDTH_MM, 0, -20)}</td>
           <td colspan="2">出差事由</td>
-          <td colspan="6">${vFitTop(esc(topReason), BX_TOP_REASON_WIDTH_MM, -10, -20)}</td>
+          <td colspan="6">${vFitTop(topReason, BX_TOP_REASON_WIDTH_MM, -10, -20)}</td>
           <td colspan="3">往返天数</td>
           <td></td>
           <td class="bx-note-head">说明</td>
@@ -812,7 +825,13 @@ onMounted(async () => {
             plain
             @click="doPrint('all')"
           >全部打印</el-button>
-          <el-popover :width="700" trigger="click" placement="bottom-end" @show="openTravelPrintSettings">
+          <el-popover
+            v-model:visible="printSettingsVisible"
+            :width="700"
+            trigger="click"
+            placement="bottom-end"
+            @show="openTravelPrintSettings"
+          >
             <template #reference>
               <el-button size="small" text>打印设置</el-button>
             </template>
@@ -825,6 +844,7 @@ onMounted(async () => {
                   filterable
                   placeholder="请选择打印机"
                   class="travel-printer-select"
+                  :teleported="false"
                   @change="saveTravelPrinter"
                 >
                   <el-option
@@ -869,7 +889,13 @@ onMounted(async () => {
                     <td>{{ FORM_LABELS[type] }}</td>
                     <td><el-switch v-model="printLayouts[type].overprint" size="small" @change="savePrintLayouts" /></td>
                     <td>
-                      <el-select v-model="printLayouts[type].paper" size="small" style="width: 92px" @change="savePrintLayouts">
+                      <el-select
+                        v-model="printLayouts[type].paper"
+                        size="small"
+                        style="width: 92px"
+                        :teleported="false"
+                        @change="savePrintLayouts"
+                      >
                         <el-option label="单据纸" value="sheet" />
                         <el-option label="A4" value="a4" />
                       </el-select>
@@ -883,6 +909,10 @@ onMounted(async () => {
                   </tr>
                 </tbody>
               </table>
+              <div class="travel-print-setting-actions">
+                <span class="travel-config-tip">改一项存一项，误点外面不会丢；这个按钮只是整体存一次再收起面板。</span>
+                <el-button size="small" type="primary" @click="savePrintSettingsAndClose">保存并关闭</el-button>
+              </div>
             </div>
           </el-popover>
         </div>
@@ -957,6 +987,14 @@ onMounted(async () => {
 .travel-config-tip {
   font-size: 12px;
   color: var(--text-2, #888);
+}
+
+.travel-print-setting-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 10px;
 }
 
 .travel-printer-setting-row {
@@ -1108,6 +1146,9 @@ onMounted(async () => {
   color: #000;
   page-break-after: always;
   box-sizing: border-box;
+  /* 印刷好的单据：**整页不允许换行**。放在页根上，
+     表格外的注释行、签字行这些 div 也一并管住。 */
+  white-space: nowrap;
   /* 打印字体与 E:\打印 项目的 AppFontPolicy（微软雅黑常规）以及网页端针打
      print-plq.css 保持同一口径。原来用宋体：笔画细，套打到印刷好的单据上发虚、
      针打尤其明显。字号一概不动 —— 格子是印死的，字号一改就可能顶出格。
@@ -1144,7 +1185,9 @@ onMounted(async () => {
   padding: 0.5mm 1.5mm;
   vertical-align: middle;
   overflow: hidden;
-  white-space: normal;
+  /* 印刷好的单据：不换行。原来这里是 normal，出差事由一长就换行，
+     而那一格是 rowspan 4，行一高就把出差地点以下整块顶下去。 */
+  white-space: nowrap;
 }
 
 .travel-print-root :deep(.sp-label) { text-align: center; }
@@ -1208,6 +1251,9 @@ onMounted(async () => {
   padding: 0.3mm 0.5mm;
   overflow: hidden;
   line-height: 1.25;
+  /* 印刷好的单据：不换行。地点、金额一长就换行，
+     行一变高把下面所有行顶下去，整张表的纵向比例跟着变。 */
+  white-space: nowrap;
 }
 
 .travel-print-root :deep(.bx-r-top td) { height: 7.4mm; }

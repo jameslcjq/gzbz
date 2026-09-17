@@ -34,11 +34,38 @@ var TravelSchoolForms = (() => {
     const trimmed = last.replace(ADMIN_SUFFIX, "");
     return trimmed || last;
   }
-  function printedValueAt(content, dx = 0, dy = 0) {
-    const text = String(content ?? "");
-    if (text === "") return "";
-    if (!dx && !dy) return printedValue(text);
-    return `<span class="tv-v" style="position:relative;left:${dx}mm;top:${dy}mm">${text}</span>`;
+  var MM_PER_PT = 0.3528;
+  function textUnits(text) {
+    return [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) < 256 ? 0.5 : 1), 0);
+  }
+  function fitFontPt(text, widthMm, basePt, minPt = 6) {
+    const units = textUnits(text);
+    if (!units || !(widthMm > 0)) return basePt;
+    const fit = widthMm / (units * MM_PER_PT);
+    return Math.max(minPt, Math.min(basePt, Math.floor(fit * 2) / 2));
+  }
+  function clipToWidth(text, widthMm, pt) {
+    if (!(widthMm > 0) || !(pt > 0)) return text;
+    const budget = widthMm / (pt * MM_PER_PT);
+    if (textUnits(text) <= budget) return text;
+    let used = 1;
+    let kept = "";
+    for (const ch of text) {
+      const width = ch.charCodeAt(0) < 256 ? 0.5 : 1;
+      if (used + width > budget) break;
+      used += width;
+      kept += ch;
+    }
+    return kept + "\u2026";
+  }
+  function printedValueFit(content, widthMm, basePt, options = {}) {
+    const raw = String(content ?? "");
+    if (raw === "") return "";
+    const { minPt = 6, dx = 0, dy = 0, className = "" } = options;
+    const pt = fitFontPt(raw, widthMm, basePt, minPt);
+    const text = escapeFormHtml(clipToWidth(raw, widthMm, pt));
+    const shift = dx || dy ? `position:relative;left:${dx}mm;top:${dy}mm;` : "";
+    return `<span class="tv-v${className ? " " + className : ""}" style="${shift}font-size:${pt}pt">${text}</span>`;
   }
   function toFiniteNumber(value) {
     const n = Number(value ?? 0);
@@ -104,12 +131,19 @@ var TravelSchoolForms = (() => {
 @page schoolForm { size: A4 landscape; margin: 12mm; }
 /* \u6253\u5370\u5B57\u4F53\u4E0E E:\u6253\u5370 \u9879\u76EE\uFF08\u5FAE\u8F6F\u96C5\u9ED1\u5E38\u89C4\uFF09\u53CA\u7F51\u9875\u7AEF\u9488\u6253 print-plq.css \u540C\u4E00\u53E3\u5F84\uFF1A
    \u5B8B\u4F53\u7B14\u753B\u7EC6\uFF0C\u5957\u6253\u5230\u5370\u5237\u597D\u7684\u5355\u636E\u4E0A\u53D1\u865A\u3002\u5B57\u53F7\u4FDD\u6301\u4E0D\u53D8\uFF0C\u683C\u5B50\u662F\u5370\u6B7B\u7684\u3002 */
-.school-form { page: schoolForm; width: 267mm; box-sizing: border-box; margin: 0 auto; padding: 5mm 0; color:#000; background:#fff; font: 14px "Microsoft YaHei", "\u5FAE\u8F6F\u96C5\u9ED1", "Microsoft YaHei UI", sans-serif; break-after: page; }
+.school-form { page: schoolForm; width: 267mm; box-sizing: border-box; margin: 0 auto; padding: 5mm 0; color:#000; background:#fff; font: 14px "Microsoft YaHei", "\u5FAE\u8F6F\u96C5\u9ED1", "Microsoft YaHei UI", sans-serif; break-after: page;
+  /* \u5370\u5237\u597D\u7684\u5355\u636E\uFF1A**\u6574\u5F20\u8868\u4E0D\u5141\u8BB8\u6362\u884C**\u3002\u653E\u5728\u6839\u8282\u70B9\u4E0A\uFF0C
+     td\u3001\u5E95\u90E8\u8BF4\u660E\u3001\u7B7E\u5B57\u884C\u8FD9\u4E9B div \u548C span \u4E00\u5E76\u7BA1\u4F4F\u3002 */
+  white-space: nowrap; }
 .school-form:last-child { break-after: auto; }
 .school-form h1 { text-align:center; font: bold 27px "Microsoft YaHei", "\u5FAE\u8F6F\u96C5\u9ED1", "Microsoft YaHei UI", sans-serif; margin: 0 0 8mm; letter-spacing: 3px; }
 .school-form .sf-meta, .school-form .sf-footer { display:flex; justify-content:space-between; margin: 3mm 0; }
 .school-form table { width:100%; border-collapse:collapse; table-layout:fixed; }
-.school-form td, .school-form th { border:1px solid #000; padding: 1mm; font-weight:normal; text-align:center; overflow-wrap:anywhere; }
+/* \u5370\u5237\u597D\u7684\u5355\u636E\uFF1A**\u4EFB\u4F55\u4E00\u683C\u90FD\u4E0D\u6362\u884C**\u3002\u7B2C\u4E8C\u884C\u843D\u5230\u683C\u7EBF\u5916\uFF0C
+   \u800C\u4E14\u884C\u4E00\u53D8\u9AD8\u5C31\u628A\u4E0B\u9762\u6240\u6709\u884C\u9876\u4E0B\u53BB\uFF0C\u7248\u9762\u603B\u9AD8\u4E00\u53D8\u6574\u5F20\u8868\u7684\u7EB5\u5411\u6BD4\u4F8B\u5C31\u53D8\u4E86\u3002
+   \u539F\u6765\u8FD9\u91CC\u5199\u7684\u662F overflow-wrap:anywhere\uFF0C\u6BD4\u666E\u901A\u6362\u884C\u8FD8\u6FC0\u8FDB\uFF0C\u80FD\u4ECE\u6570\u5B57\u4E2D\u95F4\u65AD\u5F00\u3002
+   \u6587\u672C\u503C\u6539\u4E3A\u6309\u683C\u5BBD\u7F29\u5B57\u53F7\u3001\u653E\u4E0D\u4E0B\u5C31\u622A\u65AD\uFF0C\u89C1 FIT \u548C printedValueFit\u3002 */
+.school-form td, .school-form th { border:1px solid #000; padding: 1mm; font-weight:normal; text-align:center; white-space:nowrap; }
 .school-form .sf-sign td { height: 10mm; }
 .school-form .sf-reason td { height: 8mm; }
 .school-form .sf-trip td { height: 7mm; }
@@ -136,16 +170,16 @@ var TravelSchoolForms = (() => {
 }
 /* \u884C\u7EA7\u5957\u6253\u5FAE\u8C03\uFF08\u5BF9\u7EB8\u5B9E\u6D4B\uFF09\u3002\u7528 relative \u53EA\u632A\u6253\u51FA\u6765\u7684\u5185\u5BB9\uFF0C\u8868\u683C\u51E0\u4F55\u4E0D\u52A8\u3002
    \u5177\u4F53\u6570\u503C\u4EE5\u4E0B\u9762\u5404\u884C\u4E3A\u51C6 \u2014\u2014 \u8FD9\u91CC\u4E0D\u518D\u590D\u8FF0\uFF0C\u514D\u5F97\u6539\u4E86\u503C\u5FD8\u4E86\u6539\u6CE8\u91CA\u3002 */
-.school-form .sf-shift-reason td { position: relative; left: 35mm; }
-.school-form .sf-trip td { position: relative; left: var(--sf-trip-left, 30mm); top: 1.2mm; }
-.school-form .sf-total td { position: relative; top: 3mm; }
+.school-form .sf-shift-reason td { position: relative; left: 35mm; top: var(--sf-body-top, 0mm); }
+.school-form .sf-trip td { position: relative; left: var(--sf-trip-left, 30mm); top: calc(var(--sf-body-top, 0mm) + 1.2mm); }
+.school-form .sf-total td { position: relative; top: calc(var(--sf-body-top, 0mm) + 3mm); }
 /* \u660E\u7EC6\u884C\u91CC\u6309\u5217\u5FAE\u8C03\u3002\u540C\u6837\u5199\u6210 td.xxx\uFF0C\u4E0E .sf-trip td \u540C\u4F18\u5148\u7EA7\u4E14\u6392\u5728\u5176\u540E\uFF0C
    \u6240\u4EE5\u80FD\u76D6\u8FC7\u884C\u57FA\u51C6\u3002\u62EC\u53F7\u91CC\u53EA\u5199\u8FD9\u4E00\u5217\u81EA\u5DF1\u6BD4\u57FA\u51C6\u591A\u51FA\u6765\u7684\u90A3\u70B9\uFF0C
    \u6539 --sf-trip-left \u662F\u6574\u6392\u4E00\u8D77\u632A\uFF0C\u6539\u62EC\u53F7\u91CC\u7684\u6570\u662F\u5355\u72EC\u632A\u8FD9\u4E00\u5217\uFF0C\u4E24\u4E2A\u65B9\u5411\u4E0D\u6253\u67B6\u3002 */
 .school-form td.sf-c-start-date { position: relative; left: calc(var(--sf-trip-left, 30mm) + 2.19mm); }  /* \u8D77\u70B9 \u6708/\u65E5 */
 .school-form td.sf-c-persons { position: relative; left: calc(var(--sf-trip-left, 30mm) - 1mm); }     /* \u4EBA\u6570 */
 .school-form td.sf-c-meal { position: relative; left: calc(var(--sf-trip-left, 30mm) - 2mm); }        /* \u4F19\u98DF\u8865\u52A9\u8D39 */
-.school-form td.sf-c-transport { position: relative; left: calc(var(--sf-trip-left, 30mm) + 3.38mm); }   /* \u8F66\u8239\u8D39 */
+.school-form td.sf-c-transport { position: relative; left: calc(var(--sf-trip-left, 30mm) + 4.57mm); }   /* \u8F66\u8239\u8D39 */
 .school-form td.sf-c-hotel { position: relative; left: calc(var(--sf-trip-left, 30mm) + 2.38mm); }     /* \u4F4F\u5BBF\u8D39 */
 .school-form td.sf-c-city { position: relative; left: calc(var(--sf-trip-left, 30mm) + 1.19mm); }      /* \u5E02\u5185\u4EA4\u901A\u8D39 */
 
@@ -160,8 +194,10 @@ var TravelSchoolForms = (() => {
 /* \u56DB\u4E2A\u6574\u6392\u57FA\u51C6\u96C6\u4E2D\u5728\u8FD9\u91CC\uFF0C\u6362\u673A\u5668/\u6362\u6253\u5370\u673A\u5148\u6539\u8FD9\u51E0\u4E2A\u503C\u3002
    \u90FD\u662F\u7248\u9762 mm\uFF1B\u6A2A\u5411\u7EB8\u9762 1mm \u2248 \u7248\u9762 1.187mm\uFF08\u7EB8\u5BBD 225 / \u7248\u9762 267\uFF09\u3002 */
 .school-form {
-  --sf-trip-left: 31.19mm;   /* \u660E\u7EC6\u884C\u5DE6\u534A\uFF08\u5DEE\u65C5\u8D39\u301C\u5E02\u5185\u4EA4\u901A\u8D39\uFF09\u6574\u6392\u7684\u57FA\u51C6 */
-  --sf-amt-left: 8.30mm;     /* \u6700\u53F3\u7684\u300C\u5206\u300D\u5217\uFF1B\u91D1\u989D\u6574\u6392\u8DDF\u7740\u5B83\u8D70 */
+  --sf-body-top: -6mm;       /* \u6458\u8981\u884C\u53CA\u4EE5\u4E0B\uFF08\u6458\u8981/\u660E\u7EC6/\u5408\u8BA1/\u62A5\u9500\u4EBA\uFF09\u6574\u5757\u7684\u7EB5\u5411\u57FA\u51C6\uFF0C\u8D1F\u6570\u5411\u4E0A\u3002
+                                \u7EB5\u5411\u7EB8\u9762 1mm \u2248 \u7248\u9762 1.2mm\uFF08\u7248\u9762 162 \u538B\u5230\u7EB8\u9AD8 135\uFF09 */
+  --sf-trip-left: 32.38mm;   /* \u660E\u7EC6\u884C\u5DE6\u534A\uFF08\u5DEE\u65C5\u8D39\u301C\u5E02\u5185\u4EA4\u901A\u8D39\uFF09\u6574\u6392\u7684\u57FA\u51C6 */
+  --sf-amt-left: 7.11mm;     /* \u6700\u53F3\u7684\u300C\u5206\u300D\u5217\uFF1B\u91D1\u989D\u6574\u6392\u8DDF\u7740\u5B83\u8D70 */
   --sf-amt-pitch: 2.966mm;   /* \u6BCF\u683C\u5411\u53F3\u6536 2.5mm\uFF08\u7EB8\u9762\uFF09\uFF0C\u5217\u8DDD 7.5mm \u2192 5mm */
   --sf-upper-right: -20.23mm; /* \u5408\u8BA1\u5927\u5199\u300C\u5206\u300D\u5B57\u7684\u4E2D\u5FC3\uFF0C\u8C03\u5927\u5F80\u5DE6\uFF1B\u8D1F\u6570\u5C31\u662F\u8D8A\u8FC7\u6458\u8981\u683C\u53F3\u8FB9\u7F18 */
   --sf-upper-slot: 17.21mm;  /* \u5408\u8BA1\u5927\u5199\u7684\u683C\u5BBD\uFF1A\u7EB8\u9762 14.5mm\u3002\u7EB8\u4E0A\u300C\u4E07\u4EDF\u4F70\u62FE\u5143\u89D2\u5206\u300D\u662F\u5370\u597D\u7684\u7B49\u8DDD\u5B57\uFF0C
@@ -172,23 +208,45 @@ var TravelSchoolForms = (() => {
   position: relative;
   left: calc(var(--sf-amt-left, 0mm) + var(--sf-amt-pitch, 0mm) * var(--sf-a, 0));
 }
-.school-form .sf-footer .sf-payer { position: relative; top: -20mm; }
+.school-form .sf-footer .sf-payer { position: relative; top: calc(var(--sf-body-top, 0mm) - 20mm); }
 /* \u5B57\u53F7\u53EA\u6539\u6253\u51FA\u6765\u7684\u503C\uFF0C\u4E0D\u52A8\u5355\u5143\u683C\u5B57\u53F7 \u2014\u2014 \u5355\u5143\u683C\u5B57\u53F7\u4E00\u52A8\u884C\u9AD8\u5C31\u53D8\uFF0C\u683C\u5B50\u5168\u4E32\u4F4D\u3002
    \u57FA\u51C6 14px \u2248 10.5pt\uFF1A\u62A5\u9500\u90E8\u95E8\u3001\u62A5\u9500\u4E8B\u7531\u6458\u8981 +2 \u53F7\uFF1B\u5408\u8BA1\u5927\u5199 +1 \u53F7\u3002 */
-.school-form .sf-meta span:first-child .tv-v { font-size: 12.5pt; }
-.school-form .sf-shift-reason .tv-v { font-size: 12.5pt; }
+/* \u62A5\u9500\u90E8\u95E8\u3001\u62A5\u9500\u4E8B\u7531\u6458\u8981\u3001\u5BA1\u6838\u76D1\u7763\u8868\u90A3\u51E0\u4E2A\u503C\u7684\u5B57\u53F7\u4E0D\u5728\u8FD9\u91CC\uFF1A
+   \u5B83\u4EEC\u8D70 printedValueFit\uFF0C\u5B57\u53F7\u662F\u6309\u683C\u5BBD\u7B97\u51FA\u6765\u7684\u884C\u5185\u6837\u5F0F\uFF0C\u57FA\u51C6\u5B57\u53F7\u89C1 FIT_PT\u3002
+   \u5927\u5199\u6570\u5B57\u662F\u5355\u5B57\uFF0C\u4E0D\u9700\u8981\u81EA\u9002\u5E94\uFF0C\u5B57\u53F7\u7559\u5728\u8FD9\u91CC\u3002 */
 .school-form .sf-upper-slot .tv-v { font-size: 11.5pt; }
 .school-form .sf-left { text-align:left; }
-/* \u5BA1\u6838\u76D1\u7763\u8868\u7684\u5B57\u653E\u5927 2 \u53F7\uFF08\u57FA\u51C6 14px \u2248 10.5pt\uFF0C\u8FD9\u91CC 12.5pt\uFF09\u3002
-   \u53EA\u653E\u5927\u6253\u51FA\u6765\u7684\u503C\uFF0C\u4E0D\u52A8\u5355\u5143\u683C\u5B57\u53F7 \u2014\u2014 \u5355\u5143\u683C\u5B57\u53F7\u4E00\u52A8\u884C\u9AD8\u5C31\u53D8\uFF0C\u683C\u5B50\u5168\u4E32\u4F4D\u3002 */
-.school-form .sf-audit .tv-v { font-size: 12.5pt; }
 .school-form .sf-audit td { text-align:left; padding: 2mm; }
 .school-form .sf-audit tr { height: 12mm; }
 .school-form .sf-audit .sf-purpose { height: 32mm; vertical-align:top; }
 .school-form .sf-audit .sf-review { height: 32mm; vertical-align:top; }
 .school-form .sf-note { margin-top: 3mm; font-size:12px; }
-@media screen { .school-form { margin:12px auto; padding:12px; border:1px solid #ddd; } }
+/* \u5C4F\u5E55\u9884\u89C8\u53EA\u52A0\u5916\u8FB9\u8DDD\u548C\u8FB9\u6846\u3002**\u4E0D\u8981\u5728\u8FD9\u91CC\u8986\u76D6 padding**\uFF1A
+   \u7248\u9762\u9AD8\u5EA6\u662F\u5728\u5C4F\u5E55\u4E0A\u5B9E\u6D4B\u7684\uFF08measureDesignHeight\uFF09\uFF0C\u8FD9\u91CC\u4E00\u6539\u5185\u8FB9\u8DDD\uFF0C
+   \u91CF\u51FA\u6765\u7684\u5C31\u548C\u6253\u5370\u65F6\u4E0D\u662F\u540C\u4E00\u4E2A\u76D2\u5B50\uFF1A\u539F\u6765\u8FD9\u6761\u5199 padding:12px\uFF08\u4E0A\u4E0B\u5171 6.35mm\uFF09\uFF0C
+   \u800C\u6253\u5370\u65F6\u662F 5mm 0\uFF08\u4E0A\u4E0B\u5171 10mm\uFF09\uFF0C\u5B9E\u6D4B\u503C\u6C38\u8FDC\u6BD4\u771F\u5B9E\u9AD8\u5EA6\u5C0F 3.65mm\uFF0C
+   \u7EB5\u5411\u6BD4\u4F8B\u56E0\u6B64\u504F\u5927 2.3%\uFF0C\u6574\u5F20\u8868\u8D8A\u5F80\u4E0B\u5370\u5F97\u8D8A\u4F4E\u3002 */
+@media screen { .school-form { margin:12px auto; border:1px solid #ddd; } }
 `;
+  var FIT = {
+    reason: 184.9,
+    // 报销事由摘要：colspan 15 = 70% × 267
+    place: 16.7,
+    // 起点/终点地点：7% × 267
+    meal: 19.4,
+    // 伙食补助费：colspan 2 = 8% × 267
+    money: 17.7,
+    // 车船费/住宿费/市内交通费：7% × 267（这三格内边距 0.5mm）
+    department: 60,
+    // 报销部门：sf-meta 第一段，右移之后的余量
+    auditSubject: 135,
+    // 审核监督表 报销内容：整行减固定文字和 60mm 右移
+    auditAmount: 44,
+    // 大写 / 小写：半行减固定文字和 50mm 右移
+    auditPurpose: 190
+    // 支出用途说明：整行减固定文字和 40mm 右移
+  };
+  var FIT_PT = { meta: 12.5, cell: 10.5, money: 9, audit: 12.5 };
   var UPPER_DIGITS = "\u96F6\u58F9\u8D30\u53C1\u8086\u4F0D\u9646\u67D2\u634C\u7396";
   function upperAmountDigits(amount) {
     const cents = Math.round(toFiniteNumber(amount) * 100);
@@ -209,7 +267,7 @@ var TravelSchoolForms = (() => {
   }
   function metadata(app) {
     const date = String(app.created_at || "").slice(0, 10).replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$1 \u5E74 $2 \u6708 $3 \u65E5");
-    return `<div class="sf-meta"><span>\u62A5\u9500\u90E8\u95E8\uFF1A${printedValueAt(escapeFormHtml(app.department || ""), 41.87, -10)}</span><span>${escapeFormHtml(date)}</span><span>\u62A5\u9500\u5F62\u5F0F\uFF1A\u73B0\u3000\u3000\u94F6</span></div>`;
+    return `<div class="sf-meta"><span>\u62A5\u9500\u90E8\u95E8\uFF1A${printedValueFit(app.department, FIT.department, FIT_PT.meta, { dx: 41.87, dy: -10 })}</span><span>${escapeFormHtml(date)}</span><span>\u62A5\u9500\u5F62\u5F0F\uFF1A\u73B0\u3000\u3000\u94F6</span></div>`;
   }
   function expense(app, settings, lines, page, pages) {
     const totals = lines.map((line) => toFiniteNumber(line.allowance_amount) + toFiniteNumber(line.city_transport_fee) + toFiniteNumber(line.transport_fee) + toFiniteNumber(line.hotel_fee) + toFiniteNumber(line.meal_allowance) + toFiniteNumber(line.insurance_fee) + toFiniteNumber(line.ticket_fee));
@@ -222,16 +280,16 @@ var TravelSchoolForms = (() => {
       const transport = l ? toFiniteNumber(l.transport_fee) + toFiniteNumber(l.insurance_fee) + toFiniteNumber(l.ticket_fee) : 0;
       const amount = l ? totals[i] : 0;
       rows.push(`<tr class="sf-trip">${i === 0 ? '<td rowspan="4">\u5DEE<br>\u65C5<br>\u8D39</td>' : ""}
-      <td class="sf-c-start-date">${printedValue(escapeFormHtml(date[1] || ""))}</td><td class="sf-c-start-date">${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValue(escapeFormHtml(lastPlaceSegment(l?.start_place)))}</td>
-      <td>${printedValue(escapeFormHtml(date[1] || ""))}</td><td>${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValue(escapeFormHtml(lastPlaceSegment(l?.end_place)))}</td>
-      <td class="sf-c-persons">${printedValue(l ? "1" : "")}</td><td>${printedValue(l ? escapeFormHtml(l.days) : "")}</td><td colspan="2" class="sf-c-meal">${printedValue(amt(l?.meal_allowance))}</td>
-      <td class="sf-money sf-c-transport">${printedValue(l ? amt(transport) : "")}</td><td class="sf-money sf-c-hotel">${printedValue(amt(l?.hotel_fee))}</td><td class="sf-money sf-c-city">${printedValue(l ? amt(toFiniteNumber(l.allowance_amount) + toFiniteNumber(l.city_transport_fee)) : "")}</td><td></td>${l ? digitCells(amount) : "<td></td>".repeat(9)}</tr>`);
+      <td class="sf-c-start-date">${printedValue(escapeFormHtml(date[1] || ""))}</td><td class="sf-c-start-date">${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValueFit(lastPlaceSegment(l?.start_place), FIT.place, FIT_PT.cell)}</td>
+      <td>${printedValue(escapeFormHtml(date[1] || ""))}</td><td>${printedValue(escapeFormHtml(date[2] || ""))}</td><td>${printedValueFit(lastPlaceSegment(l?.end_place), FIT.place, FIT_PT.cell)}</td>
+      <td class="sf-c-persons">${printedValue(l ? "1" : "")}</td><td>${printedValue(l ? escapeFormHtml(l.days) : "")}</td><td colspan="2" class="sf-c-meal">${printedValueFit(amt(l?.meal_allowance), FIT.meal, FIT_PT.cell)}</td>
+      <td class="sf-money sf-c-transport">${printedValueFit(l ? amt(transport) : "", FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-hotel">${printedValueFit(amt(l?.hotel_fee), FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-city">${printedValueFit(l ? amt(toFiniteNumber(l.allowance_amount) + toFiniteNumber(l.city_transport_fee)) : "", FIT.money, FIT_PT.money)}</td><td></td>${l ? digitCells(amount) : "<td></td>".repeat(9)}</tr>`);
     }
     return `<section class="school-form"><h1>${title(app, settings, "\u62A5\u9500\u5355")}</h1>${metadata(app)}
     <table class="sf-sign"><tr><td>\u90E8\u95E8\u8D1F\u8D23\u4EBA</td><td></td><td>\u5206\u7BA1\u9886\u5BFC\u4EBA</td><td></td><td rowspan="2">\u6821\u957F<br>\u5BA1\u6279</td><td rowspan="2"></td></tr><tr><td>\u76F8\u5173\u90E8\u95E8\u8D1F\u8D23\u4EBA</td><td></td><td>\u8D22\u52A1\u8D1F\u8D23\u4EBA</td><td></td></tr></table>
     <table><colgroup>${[3, 2.5, 2.5, 7, 2.5, 2.5, 7, 3, 4, 4, 4, 7, 7, 7, 7].map((width) => `<col style="width:${width}%">`).join("")}${'<col style="width:3.333%">'.repeat(9)}</colgroup>
     <tr><td colspan="15">\u62A5\u3000\u9500\u3000\u4E8B\u3000\u7531\u3000\u6458\u3000\u8981</td><td colspan="9">\u91D1\u3000\u989D</td></tr>
-    <tr class="sf-reason sf-shift-reason"><td colspan="15" class="sf-left">${printedValue(escapeFormHtml(reason))}</td>${"<td></td>".repeat(9)}</tr>
+    <tr class="sf-reason sf-shift-reason"><td colspan="15" class="sf-left">${printedValueFit(reason, FIT.reason, FIT_PT.meta)}</td>${"<td></td>".repeat(9)}</tr>
     <tr class="sf-reason"><td colspan="15" class="sf-left"></td>${"<td></td>".repeat(9)}</tr>
     <tr><td rowspan="2"></td><td colspan="3">\u8D77\u70B9</td><td colspan="3">\u7EC8\u70B9</td><td rowspan="2">\u4EBA\u6570</td><td rowspan="2">\u51FA\u5DEE\u5929\u6570</td><td colspan="2">\u4F19\u98DF\u8865\u52A9\u8D39</td><td rowspan="2">\u8F66\u8239\u8D39</td><td rowspan="2">\u4F4F\u5BBF\u8D39</td><td rowspan="2">\u5E02\u5185\u4EA4\u901A\u8D39</td><td rowspan="2">\u4F1A\u52A1\u8D39</td>${"\u767E\u5341\u4E07\u5343\u767E\u5341\u5143\u89D2\u5206".split("").map((x) => `<td rowspan="2">${x}</td>`).join("")}</tr>
     <tr><td>\u6708</td><td>\u65E5</td><td>\u5730\u70B9</td><td>\u6708</td><td>\u65E5</td><td>\u5730\u70B9</td><td>\u9014\u4E2D</td><td>\u4F4F\u52E4</td></tr>${rows.join("")}
@@ -243,10 +301,10 @@ var TravelSchoolForms = (() => {
     const lines = app.lines || [];
     const purpose = [...new Set(lines.map((line) => line.purpose).filter(Boolean))].join("\uFF1B");
     return `<section class="school-form"><h1>${title(app, settings, "\u8D22\u52A1\u652F\u51FA\u5BA1\u6838\u76D1\u7763\u8868")}</h1><div class="sf-meta" style="justify-content:flex-end">${escapeFormHtml(String(app.created_at || "").slice(0, 10))}</div>
-    <table class="sf-audit"><tr><td colspan="2">\u62A5\u9500\u5185\u5BB9\uFF08\u6309\u7167\u4F1A\u8BA1\u79D1\u76EE\u5206\u7C7B\uFF09\uFF1A${printedValueAt(escapeFormHtml(settings.reimbursementSubject || ""), 60)}</td></tr>
-    <tr><td>\u62A5\u9500\u91D1\u989D\uFF1A\u5927\u5199\u3000${printedValueAt(rmbUpper(toFiniteNumber(app.total_amount)), 50)}</td><td>\u5C0F\u5199\u3000${printedValueAt(toFiniteNumber(app.total_amount).toFixed(2), 50)}</td></tr>
+    <table class="sf-audit"><tr><td colspan="2">\u62A5\u9500\u5185\u5BB9\uFF08\u6309\u7167\u4F1A\u8BA1\u79D1\u76EE\u5206\u7C7B\uFF09\uFF1A${printedValueFit(settings.reimbursementSubject, FIT.auditSubject, FIT_PT.audit, { dx: 60 })}</td></tr>
+    <tr><td>\u62A5\u9500\u91D1\u989D\uFF1A\u5927\u5199\u3000${printedValueFit(rmbUpper(toFiniteNumber(app.total_amount)), FIT.auditAmount, FIT_PT.audit, { dx: 50 })}</td><td>\u5C0F\u5199\u3000${printedValueFit(toFiniteNumber(app.total_amount).toFixed(2), FIT.auditAmount, FIT_PT.audit, { dx: 50 })}</td></tr>
     <tr><td>\u5355\u636E\u3000\u3000\u3000\u5F20</td><td>\u9644\u4EF6\u3000\u3000\u3000\u5F20</td></tr>
-    <tr class="sf-purpose"><td colspan="2">\u652F\u51FA\u7528\u9014\u8BF4\u660E\uFF1A${printedValueAt(escapeFormHtml(purpose), 40)}<br><br><br>\u7ECF\u529E\u4EBA\uFF1A\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u590D\u6838\u4EBA\uFF1A</td></tr>
+    <tr class="sf-purpose"><td colspan="2">\u652F\u51FA\u7528\u9014\u8BF4\u660E\uFF1A${printedValueFit(purpose, FIT.auditPurpose, FIT_PT.audit, { dx: 40 })}<br><br><br>\u7ECF\u529E\u4EBA\uFF1A\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u3000\u590D\u6838\u4EBA\uFF1A</td></tr>
     <tr class="sf-review"><td colspan="2">\u5355\u4F4D\u6C11\u4E3B\u7406\u8D22\u5C0F\u7EC4\u5BA1\u6838\u5E76\u7B7E\u5B57\uFF1A</td></tr>
     <tr><td colspan="2">\u516C\u793A\u65F6\u95F4\u53CA\u60C5\u51B5\uFF1A</td></tr><tr><td colspan="2">\u90E8\u95E8\u6279\u51C6\u4EBA\uFF1A</td></tr></table>
     <div class="sf-note">\uFF08\u6CE8\uFF1A\u590D\u6838\u4EBA\u4E3A\u53D1\u751F\u652F\u51FA\u79D1\u5BA4\u4E3B\u8981\u8D1F\u8D23\u4EBA\uFF09</div></section>`;

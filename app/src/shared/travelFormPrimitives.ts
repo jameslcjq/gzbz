@@ -36,6 +36,66 @@ export function printedValueAt(content: unknown, dx = 0, dy = 0): string {
   return `<span class="tv-v" style="position:relative;left:${dx}mm;top:${dy}mm">${text}</span>`
 }
 
+// 四张单据都是印刷好的，格子是纸上一个固定的物理框。
+// **任何一格都不允许换行**：第二行必然落到格线外，而且行一变高就把下面
+// 所有行顶下去——版面总高跟着变，纵向拉伸比例跟着变，整张表错行。
+// （真出过：示例数据事由短、不换行，真实数据事由长、换了行，
+// 同一套参数打出来差 5mm。）
+//
+// 所以文本值统一走这三步：不换行 → 按格宽缩字号 → 缩到下限还放不下就截断。
+// 字宽估算：全角字宽≈字号（1em），pt→mm 取 0.3528，半角按半个算。
+const MM_PER_PT = 0.3528
+
+export function textUnits(text: string): number {
+  return [...text].reduce((sum, ch) => sum + ((ch.charCodeAt(0) < 256) ? 0.5 : 1), 0)
+}
+
+/** 一行装不下就缩字号，不换行。有下限，缩到看不清就没意义了。 */
+export function fitFontPt(text: string, widthMm: number, basePt: number, minPt = 6): number {
+  const units = textUnits(text)
+  if (!units || !(widthMm > 0)) return basePt
+  const fit = widthMm / (units * MM_PER_PT)
+  return Math.max(minPt, Math.min(basePt, Math.floor(fit * 2) / 2))
+}
+
+/** 缩到下限还装不下：按这个字号能放的字数截断，末尾加「…」。 */
+export function clipToWidth(text: string, widthMm: number, pt: number): string {
+  if (!(widthMm > 0) || !(pt > 0)) return text
+  const budget = widthMm / (pt * MM_PER_PT)
+  if (textUnits(text) <= budget) return text
+  let used = 1 // 省略号自己占一个全角位
+  let kept = ''
+  for (const ch of text) {
+    const width = (ch.charCodeAt(0) < 256) ? 0.5 : 1
+    if (used + width > budget) break
+    used += width
+    kept += ch
+  }
+  return kept + '…'
+}
+
+/**
+ * 印刷单据上的一格：不换行 + 按格宽自适应字号 + 装不下就截断 + 可选套打微调。
+ *
+ * 传进来的是**原文**，转义在内部做：先截断后转义，否则会把 &amp; 这类实体
+ * 切成半截；字宽也得按原文算，按转义后的算会把一个字当成五个。
+ * 字号写成行内样式，会盖过 CSS 里同一个值的 font-size——要改基准字号改 basePt。
+ */
+export function printedValueFit(
+  content: unknown,
+  widthMm: number,
+  basePt: number,
+  options: { minPt?: number; dx?: number; dy?: number; className?: string } = {}
+): string {
+  const raw = String(content ?? '')
+  if (raw === '') return ''
+  const { minPt = 6, dx = 0, dy = 0, className = '' } = options
+  const pt = fitFontPt(raw, widthMm, basePt, minPt)
+  const text = escapeFormHtml(clipToWidth(raw, widthMm, pt))
+  const shift = dx || dy ? `position:relative;left:${dx}mm;top:${dy}mm;` : ''
+  return `<span class="tv-v${className ? ' ' + className : ''}" style="${shift}font-size:${pt}pt">${text}</span>`
+}
+
 export function toFiniteNumber(value: unknown): number {
   const n = Number(value ?? 0)
   return Number.isFinite(n) ? n : 0

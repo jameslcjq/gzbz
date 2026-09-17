@@ -257,8 +257,8 @@ describe('出差登记单的套打口径', () => {
 
   it('登记单与报销单的地点只打末一级', () => {
     // 录入值是空格分级的「江苏省 宿迁市 沭阳县 扎下镇」，格子很窄，只打「扎下镇」。
-    expect(doc).toContain('v(esc(lastPlaceSegment(line.start_place)))')
-    expect(doc).toContain('v(esc(lastPlaceSegment(line.end_place)))')
+    expect(doc).toContain('vFit(lastPlaceSegment(line.start_place), SP_FIT.bxPlace')
+    expect(doc).toContain('vFit(lastPlaceSegment(line.end_place), SP_FIT.bxPlace')
     // 报销单抬头的到达地点改成了拼接多条行程的目的地，每个仍走末级截取。
     expect(doc).toContain('lastPlaceSegment(line.end_place)')
     // 不能再有裸取地点的写法。
@@ -530,9 +530,9 @@ describe('两张学校表这一轮的位移与不打印项', () => {
   const forms = source('src/shared/travelSchoolForms.ts')
 
   it('审核监督表：报销内容 +6cm，大写/小写 +5cm', () => {
-    expect(forms).toContain("报销内容（按照会计科目分类）：${vAt(esc(settings.reimbursementSubject || ''), 60)}")
-    expect(forms).toContain('${vAt(rmbUpper(num(app.total_amount)), 50)}')
-    expect(forms).toContain('${vAt(num(app.total_amount).toFixed(2), 50)}')
+    expect(forms).toContain("报销内容（按照会计科目分类）：${vFit(settings.reimbursementSubject, FIT.auditSubject, FIT_PT.audit, { dx: 60 })}")
+    expect(forms).toContain('${vFit(rmbUpper(num(app.total_amount)), FIT.auditAmount, FIT_PT.audit, { dx: 50 })}')
+    expect(forms).toContain('${vFit(num(app.total_amount).toFixed(2), FIT.auditAmount, FIT_PT.audit, { dx: 50 })}')
   })
 
   it('学校报销单的报销人不打印，留手写', () => {
@@ -587,8 +587,8 @@ describe('套打时单元格不裁剪', () => {
   })
 
   it('抬头的出差地点、出差事由确实带纵向位移（会被裁的那种写法）', () => {
-    expect(doc).toMatch(/vFitTop\(esc\(topPlace\), BX_TOP_PLACE_WIDTH_MM, -?\d+, -?\d+\)/)
-    expect(doc).toMatch(/vFitTop\(esc\(topReason\), BX_TOP_REASON_WIDTH_MM, -?\d+, -?\d+\)/)
+    expect(doc).toMatch(/vFitTop\(topPlace, BX_TOP_PLACE_WIDTH_MM, -?\d+, -?\d+\)/)
+    expect(doc).toMatch(/vFitTop\(topReason, BX_TOP_REASON_WIDTH_MM, -?\d+, -?\d+\)/)
   })
 })
 
@@ -604,15 +604,18 @@ describe('报销单抬头两格：不换行，装不下就缩字号', () => {
 
   it('不换行，字号由可用宽度算出，且有下限', () => {
     expect(doc).toContain('white-space: nowrap')
-    expect(doc).toContain('function fitFontPt(text: string, widthMm: number, basePt: number, minPt = 6)')
-    expect(doc).toContain('Math.max(minPt, Math.min(basePt, Math.floor(fit * 2) / 2))')
+    // 字宽估算挪进了公共实现，两边共用一套 —— 两套估算迟早分岔。
+    expect(doc).toContain('printedValueFit as vFit')
+    const primitives = source('src/shared/travelFormPrimitives.ts')
+    expect(primitives).toContain('export function fitFontPt(text: string, widthMm: number, basePt: number, minPt = 6)')
+    expect(primitives).toContain('Math.max(minPt, Math.min(basePt, Math.floor(fit * 2) / 2))')
     // 半角按半个字宽算，pt→mm 取 0.3528。
-    expect(doc).toContain('0.3528')
+    expect(primitives).toContain('0.3528')
   })
 
   it('两格都走自适应，各带自己的左右/上下偏移', () => {
-    expect(doc).toMatch(/vFitTop\(esc\(topPlace\), BX_TOP_PLACE_WIDTH_MM, -?\d+, -?\d+\)/)
-    expect(doc).toMatch(/vFitTop\(esc\(topReason\), BX_TOP_REASON_WIDTH_MM, -?\d+, -?\d+\)/)
+    expect(doc).toMatch(/vFitTop\(topPlace, BX_TOP_PLACE_WIDTH_MM, -?\d+, -?\d+\)/)
+    expect(doc).toMatch(/vFitTop\(topReason, BX_TOP_REASON_WIDTH_MM, -?\d+, -?\d+\)/)
   })
 
   it('条目上限仍是 3 个、多了加「等」', () => {
@@ -673,5 +676,29 @@ describe('报销单明细格子恒为 6 行', () => {
 
   it('设计行高保持 7.4mm —— 拉伸后正好是纸上的 8mm，别直接改成 8', () => {
     expect(doc).toContain('.bx-r-data td) { height: 7.4mm; }')
+  })
+})
+
+describe('打印设置面板不会选一项就消失', () => {
+  // el-select 的下拉默认 teleport 到 body，点里面的选项会被 popover 当成「点了外面」而收起。
+  // 现象就是每选一个选项面板就消失一次，得反复点开。就地渲染就不算外面了。
+  const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
+
+  it('面板里的两个下拉都就地渲染', () => {
+    // 打印机一个、每张单据的「纸张」一个。
+    expect(doc.match(/:teleported="false"/g)).toHaveLength(2)
+  })
+
+  it('面板开关自己控，并且有保存并关闭', () => {
+    expect(doc).toContain('v-model:visible="printSettingsVisible"')
+    expect(doc).toContain('savePrintSettingsAndClose')
+    expect(doc).toContain('printSettingsVisible.value = false')
+  })
+
+  it('值仍然改一项存一项，误点外面不丢', () => {
+    // 保存按钮只是整体再存一次并收起面板，不是唯一的落盘时机。
+    expect(doc).toContain('@change="savePrintLayouts"')
+    expect(doc).toContain('@change="saveEnabledForms"')
+    expect(doc).toContain('@change="saveTravelPrinter"')
   })
 })

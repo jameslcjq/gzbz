@@ -80,11 +80,14 @@ describe('两张学校样表的地点口径', () => {
     const html = renderSchoolForms('school-expense', [
       { school_id: 1, school_name: '某校', applicant_name: '张老师', total_amount: 150, lines: [multi, plain] }
     ])
-    expect(html).toContain('<span class="tv-v">扎下</span>')
-    expect(html).toContain('<span class="tv-v">鼓楼</span>')
-    expect(html).toContain('<span class="tv-v">北京</span>')
+    // 值带着按格宽算出的行内 font-size（印刷单据不换行，改成缩字号），
+    // 比的是标签里的文本，不再比整串 span。
+    const values = [...html.matchAll(/<span class="tv-v"[^>]*>([^<]*)<\/span>/g)].map((m) => m[1])
+    expect(values).toContain('扎下')
+    expect(values).toContain('鼓楼')
+    expect(values).toContain('北京')
     // 自由文本拆不出层级，只去尾缀。
-    expect(html).toContain('<span class="tv-v">沭阳县桑墟</span>')
+    expect(values).toContain('沭阳县桑墟')
     expect(html).not.toContain('江苏省')
   })
 })
@@ -159,7 +162,7 @@ describe('学校报销单没有保险费和订退票费两列', () => {
   it('车船费 = 车船费 + 保险费 + 订退票费', () => {
     // sf-money 三格依次是：车船费、住宿费、市内交通费。只看第一格。
     // 车船费那格还带列微调的类，正则要允许附加 class。
-    const money = [...html.matchAll(/<td class="sf-money[^"]*">(?:<span class="tv-v">([^<]*)<\/span>)?/g)]
+    const money = [...html.matchAll(/<td class="sf-money[^"]*">(?:<span class="tv-v"[^>]*>([^<]*)<\/span>)?/g)]
       .map((m) => m[1] || '')
     expect(money[0], '车船费应为 100+5+2.5').toBe('107.50')
     expect(money[1], '住宿费').toBe('180.00')

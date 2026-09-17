@@ -5,7 +5,7 @@ import {
   escapeFormHtml as esc,
   lastPlaceSegment,
   printedValue as v,
-  printedValueAt as vAt,
+  printedValueFit as vFit,
   rmbUpper,
   toFiniteNumber as num
 } from './travelFormPrimitives'
@@ -19,12 +19,19 @@ export const schoolFormCss = `
 @page schoolForm { size: A4 landscape; margin: 12mm; }
 /* 打印字体与 E:\打印 项目（微软雅黑常规）及网页端针打 print-plq.css 同一口径：
    宋体笔画细，套打到印刷好的单据上发虚。字号保持不变，格子是印死的。 */
-.school-form { page: schoolForm; width: 267mm; box-sizing: border-box; margin: 0 auto; padding: 5mm 0; color:#000; background:#fff; font: 14px "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif; break-after: page; }
+.school-form { page: schoolForm; width: 267mm; box-sizing: border-box; margin: 0 auto; padding: 5mm 0; color:#000; background:#fff; font: 14px "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif; break-after: page;
+  /* 印刷好的单据：**整张表不允许换行**。放在根节点上，
+     td、底部说明、签字行这些 div 和 span 一并管住。 */
+  white-space: nowrap; }
 .school-form:last-child { break-after: auto; }
 .school-form h1 { text-align:center; font: bold 27px "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif; margin: 0 0 8mm; letter-spacing: 3px; }
 .school-form .sf-meta, .school-form .sf-footer { display:flex; justify-content:space-between; margin: 3mm 0; }
 .school-form table { width:100%; border-collapse:collapse; table-layout:fixed; }
-.school-form td, .school-form th { border:1px solid #000; padding: 1mm; font-weight:normal; text-align:center; overflow-wrap:anywhere; }
+/* 印刷好的单据：**任何一格都不换行**。第二行落到格线外，
+   而且行一变高就把下面所有行顶下去，版面总高一变整张表的纵向比例就变了。
+   原来这里写的是 overflow-wrap:anywhere，比普通换行还激进，能从数字中间断开。
+   文本值改为按格宽缩字号、放不下就截断，见 FIT 和 printedValueFit。 */
+.school-form td, .school-form th { border:1px solid #000; padding: 1mm; font-weight:normal; text-align:center; white-space:nowrap; }
 .school-form .sf-sign td { height: 10mm; }
 .school-form .sf-reason td { height: 8mm; }
 .school-form .sf-trip td { height: 7mm; }
@@ -51,16 +58,16 @@ export const schoolFormCss = `
 }
 /* 行级套打微调（对纸实测）。用 relative 只挪打出来的内容，表格几何不动。
    具体数值以下面各行为准 —— 这里不再复述，免得改了值忘了改注释。 */
-.school-form .sf-shift-reason td { position: relative; left: 35mm; }
-.school-form .sf-trip td { position: relative; left: var(--sf-trip-left, 30mm); top: 1.2mm; }
-.school-form .sf-total td { position: relative; top: 3mm; }
+.school-form .sf-shift-reason td { position: relative; left: 35mm; top: var(--sf-body-top, 0mm); }
+.school-form .sf-trip td { position: relative; left: var(--sf-trip-left, 30mm); top: calc(var(--sf-body-top, 0mm) + 1.2mm); }
+.school-form .sf-total td { position: relative; top: calc(var(--sf-body-top, 0mm) + 3mm); }
 /* 明细行里按列微调。同样写成 td.xxx，与 .sf-trip td 同优先级且排在其后，
    所以能盖过行基准。括号里只写这一列自己比基准多出来的那点，
    改 --sf-trip-left 是整排一起挪，改括号里的数是单独挪这一列，两个方向不打架。 */
 .school-form td.sf-c-start-date { position: relative; left: calc(var(--sf-trip-left, 30mm) + 2.19mm); }  /* 起点 月/日 */
 .school-form td.sf-c-persons { position: relative; left: calc(var(--sf-trip-left, 30mm) - 1mm); }     /* 人数 */
 .school-form td.sf-c-meal { position: relative; left: calc(var(--sf-trip-left, 30mm) - 2mm); }        /* 伙食补助费 */
-.school-form td.sf-c-transport { position: relative; left: calc(var(--sf-trip-left, 30mm) + 3.38mm); }   /* 车船费 */
+.school-form td.sf-c-transport { position: relative; left: calc(var(--sf-trip-left, 30mm) + 4.57mm); }   /* 车船费 */
 .school-form td.sf-c-hotel { position: relative; left: calc(var(--sf-trip-left, 30mm) + 2.38mm); }     /* 住宿费 */
 .school-form td.sf-c-city { position: relative; left: calc(var(--sf-trip-left, 30mm) + 1.19mm); }      /* 市内交通费 */
 
@@ -75,8 +82,10 @@ export const schoolFormCss = `
 /* 四个整排基准集中在这里，换机器/换打印机先改这几个值。
    都是版面 mm；横向纸面 1mm ≈ 版面 1.187mm（纸宽 225 / 版面 267）。 */
 .school-form {
-  --sf-trip-left: 31.19mm;   /* 明细行左半（差旅费〜市内交通费）整排的基准 */
-  --sf-amt-left: 8.30mm;     /* 最右的「分」列；金额整排跟着它走 */
+  --sf-body-top: -6mm;       /* 摘要行及以下（摘要/明细/合计/报销人）整块的纵向基准，负数向上。
+                                纵向纸面 1mm ≈ 版面 1.2mm（版面 162 压到纸高 135） */
+  --sf-trip-left: 32.38mm;   /* 明细行左半（差旅费〜市内交通费）整排的基准 */
+  --sf-amt-left: 7.11mm;     /* 最右的「分」列；金额整排跟着它走 */
   --sf-amt-pitch: 2.966mm;   /* 每格向右收 2.5mm（纸面），列距 7.5mm → 5mm */
   --sf-upper-right: -20.23mm; /* 合计大写「分」字的中心，调大往左；负数就是越过摘要格右边缘 */
   --sf-upper-slot: 17.21mm;  /* 合计大写的格宽：纸面 14.5mm。纸上「万仟佰拾元角分」是印好的等距字，
@@ -87,23 +96,41 @@ export const schoolFormCss = `
   position: relative;
   left: calc(var(--sf-amt-left, 0mm) + var(--sf-amt-pitch, 0mm) * var(--sf-a, 0));
 }
-.school-form .sf-footer .sf-payer { position: relative; top: -20mm; }
+.school-form .sf-footer .sf-payer { position: relative; top: calc(var(--sf-body-top, 0mm) - 20mm); }
 /* 字号只改打出来的值，不动单元格字号 —— 单元格字号一动行高就变，格子全串位。
    基准 14px ≈ 10.5pt：报销部门、报销事由摘要 +2 号；合计大写 +1 号。 */
-.school-form .sf-meta span:first-child .tv-v { font-size: 12.5pt; }
-.school-form .sf-shift-reason .tv-v { font-size: 12.5pt; }
+/* 报销部门、报销事由摘要、审核监督表那几个值的字号不在这里：
+   它们走 printedValueFit，字号是按格宽算出来的行内样式，基准字号见 FIT_PT。
+   大写数字是单字，不需要自适应，字号留在这里。 */
 .school-form .sf-upper-slot .tv-v { font-size: 11.5pt; }
 .school-form .sf-left { text-align:left; }
-/* 审核监督表的字放大 2 号（基准 14px ≈ 10.5pt，这里 12.5pt）。
-   只放大打出来的值，不动单元格字号 —— 单元格字号一动行高就变，格子全串位。 */
-.school-form .sf-audit .tv-v { font-size: 12.5pt; }
 .school-form .sf-audit td { text-align:left; padding: 2mm; }
 .school-form .sf-audit tr { height: 12mm; }
 .school-form .sf-audit .sf-purpose { height: 32mm; vertical-align:top; }
 .school-form .sf-audit .sf-review { height: 32mm; vertical-align:top; }
 .school-form .sf-note { margin-top: 3mm; font-size:12px; }
-@media screen { .school-form { margin:12px auto; padding:12px; border:1px solid #ddd; } }
+/* 屏幕预览只加外边距和边框。**不要在这里覆盖 padding**：
+   版面高度是在屏幕上实测的（measureDesignHeight），这里一改内边距，
+   量出来的就和打印时不是同一个盒子：原来这条写 padding:12px（上下共 6.35mm），
+   而打印时是 5mm 0（上下共 10mm），实测值永远比真实高度小 3.65mm，
+   纵向比例因此偏大 2.3%，整张表越往下印得越低。 */
+@media screen { .school-form { margin:12px auto; border:1px solid #ddd; } }
 `
+// 可用格宽（版面 mm，已扣掉内边距）和基准字号。表宽 267mm，列宽看 colgroup 里的百分比。
+// 印刷单据不换行：值按这个宽度缩字号，缩到下限（6pt）还放不下就截断加「…」。
+const FIT = {
+  reason: 184.9,      // 报销事由摘要：colspan 15 = 70% × 267
+  place: 16.7,        // 起点/终点地点：7% × 267
+  meal: 19.4,         // 伙食补助费：colspan 2 = 8% × 267
+  money: 17.7,        // 车船费/住宿费/市内交通费：7% × 267（这三格内边距 0.5mm）
+  department: 60,     // 报销部门：sf-meta 第一段，右移之后的余量
+  auditSubject: 135,  // 审核监督表 报销内容：整行减固定文字和 60mm 右移
+  auditAmount: 44,    // 大写 / 小写：半行减固定文字和 50mm 右移
+  auditPurpose: 190   // 支出用途说明：整行减固定文字和 40mm 右移
+}
+// 基准字号。只管打出来的值，单元格字号一律不动——一动行高就变，格子全串位。
+const FIT_PT = { meta: 12.5, cell: 10.5, money: 9, audit: 12.5 }
+
 const UPPER_DIGITS = '零壹贰叁肆伍陆柒捌玖'
 
 /**
@@ -141,7 +168,7 @@ function metadata(app: any) {
   const date = String(app.created_at || '').slice(0, 10).replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$1 年 $2 月 $3 日')
   // 套打微调（对纸实测）：报销部门的位移见 vAt 的参数。
   // 日期不打印，留空手填 —— 日期本身仍然渲染出来占位，否则这一行的三段会重新分布。
-  return `<div class="sf-meta"><span>报销部门：${vAt(esc(app.department || ''), 41.87, -10)}</span><span>${esc(date)}</span><span>报销形式：现　　银</span></div>`
+  return `<div class="sf-meta"><span>报销部门：${vFit(app.department, FIT.department, FIT_PT.meta, { dx: 41.87, dy: -10 })}</span><span>${esc(date)}</span><span>报销形式：现　　银</span></div>`
 }
 function expense(app: any, settings: any, lines: any[], page: number, pages: number): string {
   const totals = lines.map(line => num(line.allowance_amount) + num(line.city_transport_fee) + num(line.transport_fee) + num(line.hotel_fee) + num(line.meal_allowance) + num(line.insurance_fee) + num(line.ticket_fee))
@@ -156,16 +183,16 @@ function expense(app: any, settings: any, lines: any[], page: number, pages: num
     const transport = l ? num(l.transport_fee) + num(l.insurance_fee) + num(l.ticket_fee) : 0
     const amount = l ? totals[i] : 0
     rows.push(`<tr class="sf-trip">${i === 0 ? '<td rowspan="4">差<br>旅<br>费</td>' : ''}
-      <td class="sf-c-start-date">${v(esc(date[1] || ''))}</td><td class="sf-c-start-date">${v(esc(date[2] || ''))}</td><td>${v(esc(lastPlaceSegment(l?.start_place)))}</td>
-      <td>${v(esc(date[1] || ''))}</td><td>${v(esc(date[2] || ''))}</td><td>${v(esc(lastPlaceSegment(l?.end_place)))}</td>
-      <td class="sf-c-persons">${v(l ? '1' : '')}</td><td>${v(l ? esc(l.days) : '')}</td><td colspan="2" class="sf-c-meal">${v(amt(l?.meal_allowance))}</td>
-      <td class="sf-money sf-c-transport">${v(l ? amt(transport) : '')}</td><td class="sf-money sf-c-hotel">${v(amt(l?.hotel_fee))}</td><td class="sf-money sf-c-city">${v(l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : '')}</td><td></td>${l ? digitCells(amount) : '<td></td>'.repeat(9)}</tr>`)
+      <td class="sf-c-start-date">${v(esc(date[1] || ''))}</td><td class="sf-c-start-date">${v(esc(date[2] || ''))}</td><td>${vFit(lastPlaceSegment(l?.start_place), FIT.place, FIT_PT.cell)}</td>
+      <td>${v(esc(date[1] || ''))}</td><td>${v(esc(date[2] || ''))}</td><td>${vFit(lastPlaceSegment(l?.end_place), FIT.place, FIT_PT.cell)}</td>
+      <td class="sf-c-persons">${v(l ? '1' : '')}</td><td>${v(l ? esc(l.days) : '')}</td><td colspan="2" class="sf-c-meal">${vFit(amt(l?.meal_allowance), FIT.meal, FIT_PT.cell)}</td>
+      <td class="sf-money sf-c-transport">${vFit(l ? amt(transport) : '', FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-hotel">${vFit(amt(l?.hotel_fee), FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-city">${vFit(l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : '', FIT.money, FIT_PT.money)}</td><td></td>${l ? digitCells(amount) : '<td></td>'.repeat(9)}</tr>`)
   }
   return `<section class="school-form"><h1>${title(app, settings, '报销单')}</h1>${metadata(app)}
     <table class="sf-sign"><tr><td>部门负责人</td><td></td><td>分管领导人</td><td></td><td rowspan="2">校长<br>审批</td><td rowspan="2"></td></tr><tr><td>相关部门负责人</td><td></td><td>财务负责人</td><td></td></tr></table>
     <table><colgroup>${[3,2.5,2.5,7,2.5,2.5,7,3,4,4,4,7,7,7,7].map(width => `<col style="width:${width}%">`).join('')}${'<col style="width:3.333%">'.repeat(9)}</colgroup>
     <tr><td colspan="15">报　销　事　由　摘　要</td><td colspan="9">金　额</td></tr>
-    <tr class="sf-reason sf-shift-reason"><td colspan="15" class="sf-left">${v(esc(reason))}</td>${'<td></td>'.repeat(9)}</tr>
+    <tr class="sf-reason sf-shift-reason"><td colspan="15" class="sf-left">${vFit(reason, FIT.reason, FIT_PT.meta)}</td>${'<td></td>'.repeat(9)}</tr>
     <tr class="sf-reason"><td colspan="15" class="sf-left"></td>${'<td></td>'.repeat(9)}</tr>
     <tr><td rowspan="2"></td><td colspan="3">起点</td><td colspan="3">终点</td><td rowspan="2">人数</td><td rowspan="2">出差天数</td><td colspan="2">伙食补助费</td><td rowspan="2">车船费</td><td rowspan="2">住宿费</td><td rowspan="2">市内交通费</td><td rowspan="2">会务费</td>${'百十万千百十元角分'.split('').map(x => `<td rowspan="2">${x}</td>`).join('')}</tr>
     <tr><td>月</td><td>日</td><td>地点</td><td>月</td><td>日</td><td>地点</td><td>途中</td><td>住勤</td></tr>${rows.join('')}
@@ -177,10 +204,10 @@ function audit(app: any, settings: any): string {
   const lines = app.lines || []
   const purpose = [...new Set(lines.map((line: any) => line.purpose).filter(Boolean))].join('；')
   return `<section class="school-form"><h1>${title(app, settings, '财务支出审核监督表')}</h1><div class="sf-meta" style="justify-content:flex-end">${esc(String(app.created_at || '').slice(0, 10))}</div>
-    <table class="sf-audit"><tr><td colspan="2">报销内容（按照会计科目分类）：${vAt(esc(settings.reimbursementSubject || ''), 60)}</td></tr>
-    <tr><td>报销金额：大写　${vAt(rmbUpper(num(app.total_amount)), 50)}</td><td>小写　${vAt(num(app.total_amount).toFixed(2), 50)}</td></tr>
+    <table class="sf-audit"><tr><td colspan="2">报销内容（按照会计科目分类）：${vFit(settings.reimbursementSubject, FIT.auditSubject, FIT_PT.audit, { dx: 60 })}</td></tr>
+    <tr><td>报销金额：大写　${vFit(rmbUpper(num(app.total_amount)), FIT.auditAmount, FIT_PT.audit, { dx: 50 })}</td><td>小写　${vFit(num(app.total_amount).toFixed(2), FIT.auditAmount, FIT_PT.audit, { dx: 50 })}</td></tr>
     <tr><td>单据　　　张</td><td>附件　　　张</td></tr>
-    <tr class="sf-purpose"><td colspan="2">支出用途说明：${vAt(esc(purpose), 40)}<br><br><br>经办人：　　　　　　　　　　　　　　　复核人：</td></tr>
+    <tr class="sf-purpose"><td colspan="2">支出用途说明：${vFit(purpose, FIT.auditPurpose, FIT_PT.audit, { dx: 40 })}<br><br><br>经办人：　　　　　　　　　　　　　　　复核人：</td></tr>
     <tr class="sf-review"><td colspan="2">单位民主理财小组审核并签字：</td></tr>
     <tr><td colspan="2">公示时间及情况：</td></tr><tr><td colspan="2">部门批准人：</td></tr></table>
     <div class="sf-note">（注：复核人为发生支出科室主要负责人）</div></section>`
