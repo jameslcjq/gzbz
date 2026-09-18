@@ -21,7 +21,6 @@
     "check:scripts": "node scripts/check-injection-scripts.mjs",
     "test:monthly-payroll-reconciliation": "node scripts/run-monthly-payroll-reconciliation-test.mjs",
     "test:monthly-payroll-voucher": "node scripts/run-monthly-payroll-voucher-sheet-test.mjs",
-    "dist:unsigned-test": "npm run build && electron-builder --win nsis --config installer/electron-builder.unsigned-test.cjs",
     "test:electron-security": "node scripts/run-electron-security-test.mjs"
   },
   "build": {
@@ -126,8 +125,7 @@
       "installerIcon": "installer/assets/app-icon.ico",
       "uninstallerIcon": "installer/assets/app-icon.ico",
       "include": "installer/installer.nsh"
-    },
-    "forceCodeSigning": true
+    }
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",
