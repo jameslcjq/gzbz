@@ -101,6 +101,22 @@ export function toFiniteNumber(value: unknown): number {
   return Number.isFinite(n) ? n : 0
 }
 
+/**
+ * 费用金额的显示口径：0 留空，整数不带小数位，有小数才打两位以内（不补尾零）。
+ *
+ * 差旅费报销单和学校报销单**是配套打印、钉在一起的同一笔报销**，所以必须共用一份：
+ * 两边各留一份拷贝的话，哪天有人改了其中一份，同一笔 320 元就会在两张纸上
+ * 印成 `320` 和 `320.00`。人民币大写当初就是这么合并的，理由一模一样。
+ *
+ * 注意这只管**费用列**。金额格（学校表的 digitCells）和合计大写仍按「分」逐位拆，
+ * 因为纸上那排格子本来就印了「角」「分」两列，必须逐位对上。
+ */
+export function printedAmount(value: unknown): string {
+  const n = toFiniteNumber(value)
+  if (n === 0) return ''
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100)
+}
+
 export function escapeFormHtml(value: unknown): string {
   return String(value ?? '').replace(
     /[&<>"']/g,

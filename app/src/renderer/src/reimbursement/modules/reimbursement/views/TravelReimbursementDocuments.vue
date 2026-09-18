@@ -5,6 +5,7 @@ import { renderSchoolForms } from '@shared/travelSchoolForms'
 import {
   escapeFormHtml as esc,
   lastPlaceSegment,
+  printedAmount as amt,
   printedValue as v,
   printedValueAt as vAt,
   printedValueFit as vFit,
@@ -380,12 +381,6 @@ type BxEntry = { app: TravelApplication; line: TripLine }
 type BxForm = { app: TravelApplication; entries: BxEntry[] }
 
 
-// 金额显示：0/空显示空白，整数不带小数位（对齐纸质模板显示效果）
-function amt(value: unknown): string {
-  const n = numVal(value)
-  if (n === 0) return ''
-  return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100)
-}
 
 
 function datePartsOf(value?: string): { y: number; m: number; d: number } | null {

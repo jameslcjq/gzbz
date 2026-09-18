@@ -1,11 +1,10 @@
 // 网页端和桌面端共用两张学校纸质样表；不改变审批状态，也不生成签名。
 // 转义、套打值包装、人民币大写三件套与桌面端的单据渲染共用一份实现，见 travelFormPrimitives。
-// 金额格式两边现在是同一个口径了（都是"整数不带小数位"），但仍是两份实现：
-// 这里的 amt 和 TravelReimbursementDocuments.vue 里的 amt。要合并的话往
-// travelFormPrimitives 里放一份，两边都引它 —— 在那之前，改一处必须改另一处。
+// 金额格式两边共用一份（printedAmount），和转义、套打值包装、人民币大写一样。
 import {
   escapeFormHtml as esc,
   lastPlaceSegment,
+  printedAmount as amt,
   printedValue as v,
   printedValueFit as vFit,
   rmbUpper,
@@ -13,15 +12,6 @@ import {
 } from './travelFormPrimitives'
 
 export type SchoolFormType = 'school-expense' | 'school-audit'
-// 费用列的显示口径：0/空白留空，整数不带小数位，有小数才打两位以内。
-// 与差旅费报销单的 amt 完全一致（那边在 TravelReimbursementDocuments.vue 里）。
-// 注意这只管**费用列**；金额格（digitCells）和合计大写仍按分算，
-// 因为纸上那排格子本来就印了「角」「分」两列，必须逐位对上。
-const amt = (value: unknown): string => {
-  const n = num(value)
-  if (n === 0) return ''
-  return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100)
-}
 const sum = (lines: any[], key: string) => lines.reduce((total, line) => total + Math.round(num(line[key]) * 100), 0) / 100
 
 
