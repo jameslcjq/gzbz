@@ -51,8 +51,12 @@ export function buildTravelSampleApplications(count = 8): {
 } {
   const applications: TravelApplication[] = []
   for (let i = 0; i < count; i++) {
-    // 前 6 条压在两个人身上，正好把「同一人 6 行明细」那张报销单塞满并溢出一张。
-    const name = i < 6 ? NAMES[i % 2] : NAMES[2 + (i % 4)]
+    // 前 7 条全压在同一个人身上。报销单按「学校 + 出差人」一人一张：
+    // 6 行明细正好塞满第一张，第 7 行溢出到第二张 —— 这样「满页 + 自动分单」才测得到。
+    // 原来写的是 i % 2 在两个人之间交替，每人只有 3 条，这两条分支一条都走不到，
+    // 而上面的注释却声称"正好塞满并溢出"。改成真的压在一个人身上。
+    // （启用学校报销单时每页 4 行，同一份数据就是 4 + 3 两张，与学校表页页配对。）
+    const name = i < 7 ? NAMES[0] : NAMES[1]
     const days = (i % 3) + 1
     const nights = Math.max(days - 1, 0)
     const day = String(10 + i).padStart(2, '0')
