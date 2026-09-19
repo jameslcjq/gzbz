@@ -474,7 +474,7 @@
         <template #default="{ row }">
           <div class="payee-type-cell">
             <el-tag size="small" :type="row.payee_type === 'advance' ? 'warning' : 'info'">
-              {{ row.payee_type === 'advance' ? '个人垫付' : '对公' }}
+              {{ row.payee_type === 'advance' ? '个人垫付' : '直接支付' }}
             </el-tag>
           </div>
         </template>
@@ -574,6 +574,12 @@
         </el-alert>
 
         <!-- 核心字段：录入时只需要这些 -->
+        <el-form-item label="收款类型">
+          <el-radio-group v-model="form.payee_type" size="small" @change="handlePayeeTypeChange">
+            <el-radio-button value="vendor">直接支付</el-radio-button>
+            <el-radio-button value="advance">个人垫付</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
         <!-- 开票日期放在最前面：它是查重三要素里唯一需要看着票面抄的，
              录的时候第一眼就在票据右上角；而且第 4 层软查重
              （收款人 + 开票日期 + 金额）缺它就整个不查，见 invoiceDedup.ts。
@@ -593,12 +599,6 @@
         <el-form-item v-if="formDupHint" label=" ">
           <span :class="formDupHintArchived ? 'dup-hit-archived' : 'dup-hit'">{{ formDupHint }}</span>
         </el-form-item>
-        <el-form-item label="收款类型">
-          <el-radio-group v-model="form.payee_type" size="small" @change="handlePayeeTypeChange">
-            <el-radio-button value="vendor">对公收款</el-radio-button>
-            <el-radio-button value="advance">个人垫付</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
         <el-form-item v-if="form.payee_type === 'advance'" label="垫付人">
           <el-autocomplete
             v-model="form.reimburser_name"
@@ -611,7 +611,7 @@
           />
         </el-form-item>
         <el-form-item v-if="form.payee_type === 'advance'" label="原收款人/销方">
-          <el-input v-model="form.seller_name" placeholder="发票销方/原对公收款人" />
+          <el-input v-model="form.seller_name" placeholder="发票销方/原收款人" />
         </el-form-item>
         <el-form-item v-else label="收款人">
           <el-autocomplete
@@ -1772,7 +1772,7 @@ async function importMobileItem(item: any) {
     const payeeType = item.payeeType === 'advance' ? 'advance' : 'vendor'
     const advancePayeeName = payeeType === 'advance' ? String(item.advancePayeeName || '').trim() : ''
     if (payeeType === 'advance' && !advancePayeeName) {
-      ElMessage.warning('个人垫付需要填写垫付人，或切换为对公收款')
+      ElMessage.warning('个人垫付需要填写垫付人，或切换为直接支付')
       return
     }
     const res = await window.api.mobileSync.importCapture({

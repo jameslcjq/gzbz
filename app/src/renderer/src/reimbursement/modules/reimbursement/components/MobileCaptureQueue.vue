@@ -16,7 +16,7 @@
         <span>购方：{{ item.buyer_name || '-' }}</span>
         <span>附件：{{ item.attachment_count || 0 }} 张</span>
         <span class="pending-mobile-payee-hint">
-          收款：{{ item.payeeType === 'advance' ? (item.advancePayeeName || item.reimburser_name || '待填垫付人') : (item.proxy_payee_name || item.seller_name || '对公') }}
+          收款：{{ item.payeeType === 'advance' ? (item.advancePayeeName || item.reimburser_name || '待填垫付人') : (item.proxy_payee_name || item.seller_name || '直接支付') }}
         </span>
       </div>
       <div v-if="item.buyer_mismatch" class="pending-mobile-warning">
@@ -25,7 +25,7 @@
     </div>
     <div v-if="!item.buyer_mismatch" class="pending-mobile-payee">
       <el-radio-group v-model="item.payeeType" size="small" class="pending-mobile-payee-type" @change="$emit('payee-change', item)">
-        <el-radio-button value="vendor">对公</el-radio-button>
+        <el-radio-button value="vendor">直接支付</el-radio-button>
         <el-radio-button value="advance">垫付</el-radio-button>
       </el-radio-group>
       <el-input
