@@ -1,4 +1,5 @@
 import { defaultInvoiceSubjectSummary, shouldReplaceInvoiceSubjectSummary } from './invoiceSubjectSummary'
+import { parseInvoiceDate } from './invoiceDate'
 
 export interface InvoiceEntryRow {
   reimbursement_subject: string
@@ -6,7 +7,17 @@ export interface InvoiceEntryRow {
   pay_amount?: number
   summary: string
   invoice_no: string
+  /** 录入时可以敲 8 位数字；保存前由 parseInvoiceDate 规范成 YYYY-MM-DD。 */
   invoice_date: string
+  /**
+   * 「日期不清」：票面日期看不清或手上没有原件时的**有意**例外。
+   *
+   * 勾上后 invoice_date 存空，这张票不参与第 4 层软查重（三要素缺一就不查）。
+   * 不落回「收款人+金额」的弱口径——弱口径的误报会随历史库线性增长，
+   * 拿它去污染那个可靠的 ⚠，最后的结果是人对提醒整体脱敏。
+   * 宁可诚实地标成"这张没有查重保护"，也不给半吊子提醒。
+   */
+  date_unknown?: boolean
   notes: string
   savedId?: number
   error?: string
@@ -45,20 +56,59 @@ export function invoiceEntryPayload(common: InvoiceEntryCommon, row: InvoiceEntr
     payee_type: 'vendor', status: '待报销', invoice_type: '普通发票', verify_status: 'manual',
     invoice_code: '',
     pay_amount: row.pay_amount, summary: row.summary.trim(), invoice_no: row.invoice_no.trim(),
-    invoice_date: row.invoice_date || '', notes: row.notes.trim()
+    // 勾了「日期不清」就存空；否则一律是规范化后的 YYYY-MM-DD（校验已保证能解析）。
+    invoice_date: row.date_unknown ? '' : (normalizeEntryDate(row) ?? ''),
+    notes: row.notes.trim()
   }
 }
 
+/** 行上的日期规范成 YYYY-MM-DD；认不出返回 undefined（校验会先拦下）。 */
+export function normalizeEntryDate(row: InvoiceEntryRow): string | undefined {
+  const result = parseInvoiceDate(row.invoice_date)
+  return result.ok ? result.value : undefined
+}
+
+/**
+ * 逐行校验。除了原有的金额/摘要/票号重复，这里还管两件和重复报账直接相关的事：
+ *
+ * 1. **开票日期必填**（除非明确勾了「日期不清」）。它是第 4 层软查重
+ *    「收款人 + 开票日期 + 金额」的鉴别力来源：没有它，key 退化成 收款人+金额，
+ *    误报会随历史库线性增长，整套提醒很快就没人看了。
+ *
+ * 2. **批内行间查重**：同一次录入里，同日期 + 同金额的两行直接拦下。
+ *    一叠票录着录着被打断、回来接着录导致重复，是最高发的情形——真实库里那两组
+ *    （幸福路小殷便利店 2400、快购达 900）都是同一天同一批次录进去的。
+ *    这一条是纯前端、不查库，却挡住了最常见的那种错。
+ *    注意这里**不看记账科目**：同一张票计办公费还是维修费都成立，
+ *    把科目放进判断会让"两次选了不同科目"的重复漏过去。
+ */
 export function validateInvoiceEntries(rows: InvoiceEntryRow[]): string[] {
   const numbers = new Map<string, number>()
+  const dateAmountKeys = new Map<string, number>()
   return rows.map((row, index) => {
     const number = row.invoice_no.trim()
     const previous = number ? numbers.get(number) : undefined
     if (number) numbers.set(number, index + 1)
+
+    const normalizedDate = row.date_unknown ? '' : normalizeEntryDate(row)
+    const amountValid = typeof row.pay_amount === 'number' && Number.isFinite(row.pay_amount)
+    const dateAmountKey = normalizedDate && amountValid
+      ? `${normalizedDate}|${Math.round((row.pay_amount as number) * 100)}`
+      : ''
+    const sameDateAmountRow = dateAmountKey ? dateAmountKeys.get(dateAmountKey) : undefined
+    if (dateAmountKey) dateAmountKeys.set(dateAmountKey, index + 1)
+
     if (row.savedId) return ''
-    if (typeof row.pay_amount !== 'number' || !Number.isFinite(row.pay_amount)) return '请填写金额'
+    if (!amountValid) return '请填写金额'
     if (!row.summary.trim()) return '请填写摘要'
+    if (!row.date_unknown) {
+      const dateResult = parseInvoiceDate(row.invoice_date)
+      if (!dateResult.ok) return dateResult.message
+    }
     if (previous !== undefined) return `发票号码与第 ${previous} 行重复`
+    if (sameDateAmountRow !== undefined) {
+      return `与第 ${sameDateAmountRow} 行的开票日期和金额都相同，疑似同一张票录了两遍`
+    }
     return ''
   })
 }

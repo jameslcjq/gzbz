@@ -105,6 +105,9 @@ async function processInvoiceWorkbookFromWatch(filePath: string) {
       status: result.importedCount > 0 ? 'excel-imported' : 'excel-skipped',
       importedCount: result.importedCount,
       skippedCount: result.skippedCount,
+      // 因开票日期为空/写错被拦下的行单独报，别混进 skippedCount 让人以为是格式问题。
+      missingDateCount: result.missingDateCount,
+      dateIssues: result.dateIssues,
       sheetName: result.sheetName,
       reason: result.reason,
       movedTo,

@@ -435,10 +435,16 @@
           </div>
         </template>
       </el-table-column>
-      <el-table-column label="标记" width="56" align="center">
+      <el-table-column label="标记" width="72" align="center">
         <template #default="{ row }">
           <el-tooltip v-if="row.dup_warning_id" :content="dupWarningText(row)" placement="top">
             <span :class="dupWarningClass(row)" style="cursor:pointer" @click="showDupDetail(row)">⚠</span>
+          </el-tooltip>
+          <!-- 没有开票日期 = 查重三要素缺一 = 这张票不参与重复检查。
+               标出来是为了让盲区看得见：不标的话，它和「已经查过、没有重复」长得一样。 -->
+          <el-tooltip v-if="!hasInvoiceDedupCover(row.invoice_date)" placement="top"
+            content="这张发票没有开票日期，不参与重复报账检查。补上开票日期后即可恢复检查。">
+            <span class="dup-nocover">无日期</span>
           </el-tooltip>
         </template>
       </el-table-column>
@@ -801,6 +807,7 @@ import {
   defaultInvoiceSubjectSummary,
   shouldReplaceInvoiceSubjectSummary
 } from '@shared/invoiceSubjectSummary'
+import { hasInvoiceDedupCover, normalizeInvoiceDate } from '@shared/invoiceDate'
 import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, displayActualPayee, formatAmount, formatCurrency, formatGridAmount, formatImportCell, reimbursementVoucherTemplateItems, statusLabel, stepLabel, valuesEqualForDisplay, voucherTemplateItemStyle, voucherTemplateItemText } from './invoiceListHelpers'
 import type { VoucherTemplateItem } from './invoiceListHelpers'
 import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
@@ -1836,6 +1843,28 @@ async function handleSave(addAnother = false) {
     data.reimburser_name = ''
   }
   if (data.verify_status === 'conflict') data.verify_status = 'manual'
+
+  // 开票日期必填：它是第 4 层软查重（收款人 + 开票日期 + 金额）的鉴别力来源，
+  // 没有它这张票就不参与重复报账检查。确实看不清时可以留空——但要明确确认一次，
+  // 而不是顺手跳过；留空的票会在列表里标成「无日期」。
+  if (!hasInvoiceDedupCover(data.invoice_date)) {
+    try {
+      await ElMessageBox.confirm(
+        '这张发票没有填开票日期，将不参与重复报账检查（列表里会标「无日期」）。确认这样保存吗？',
+        '开票日期为空',
+        { type: 'warning', confirmButtonText: '确认保存', cancelButtonText: '回去补填' }
+      )
+    } catch {
+      return
+    }
+  } else {
+    const normalized = normalizeInvoiceDate(data.invoice_date)
+    if (!normalized) {
+      ElMessage.warning('开票日期认不出来，请填 8 位数字，如 20260915')
+      return
+    }
+    data.invoice_date = normalized
+  }
   delete data.id
 
   // 来自待处理队列的发票，保存前才真正归档（之前为了取消能撤回，一直没动原文件）。
@@ -1979,16 +2008,25 @@ async function handleBatchDelete() {
 }
 
 // 软挡警告的展示逻辑：按金额分级；同时给出疑似重复的关联记录信息。
+//
+// 分级读 pay_amount 而不是 total_amount：价税合计只有扫码票才有值，
+// 手工录入的票那一列全空，按它分级会把一张 2400 元的重复票标成「低风险」。
+//
+// 金额分级同时是两件事：金额越大**损失越大**，金额越小也**越可能只是巧合**
+//（同一天同一家便利店两笔 50 元很正常，两笔 2400 元基本不可能）。
+function dupWarningAmount(row: Invoice): number {
+  return Number(row.pay_amount || row.total_amount || 0)
+}
 function dupWarningText(row: Invoice): string {
   const ref = row.dup_warning_id
-  const amount = Number(row.total_amount || 0)
+  const amount = dupWarningAmount(row)
   let level = '提示'
   if (amount >= 1000) level = '高风险'
   else if (amount >= 100) level = '中风险'
-  return `疑似与记录 #${ref} 重复（销方+开票日期+金额完全一致，${level}）。\n点击图标可消除此警告。`
+  return `疑似与记录 #${ref} 重复（收款人+开票日期+金额完全一致，${level}）。\n点击图标可消除此警告。`
 }
 function dupWarningClass(row: Invoice): string {
-  const amount = Number(row.total_amount || 0)
+  const amount = dupWarningAmount(row)
   if (amount >= 1000) return 'dup-warn-high'
   if (amount >= 100) return 'dup-warn-mid'
   return 'dup-warn-low'
@@ -2002,7 +2040,7 @@ async function showDupDetail(row: Invoice) {
   dupInfo.value = {
     current: row,
     existingId: row.dup_warning_id!,
-    amountLevel: Number(row.total_amount || 0) >= 1000 ? '高风险' : Number(row.total_amount || 0) >= 100 ? '中风险' : '低风险',
+    amountLevel: dupWarningAmount(row) >= 1000 ? '高风险' : dupWarningAmount(row) >= 100 ? '中风险' : '低风险',
   }
   dupDialogVisible.value = true
 }
@@ -2148,6 +2186,19 @@ async function handleProcessItemDone(result: any) {
   if (result.status === 'excel-imported') {
     await fetchData()
     ElMessage.success(`已从${result.sheetName ? `“${result.sheetName}”` : '表格'}导入 ${result.importedCount || 0} 条发票登记`)
+    // 因开票日期空/写错被拦下的行必须单独说，否则用户只看到「导入 N 条」，
+    // 不会意识到还有几行根本没进来。
+    if (result.missingDateCount > 0) {
+      const detail = (result.dateIssues || [])
+        .slice(0, 5)
+        .map((issue: { rowNumber: number; message: string }) => `第 ${issue.rowNumber} 行：${issue.message}`)
+        .join('\n')
+      ElMessage.warning({
+        message: `其中 ${result.missingDateCount} 行因开票日期为空或写错未导入。${detail ? `\n${detail}` : ''}`,
+        duration: 10000,
+        showClose: true
+      })
+    }
     return
   }
   if (result.status === 'excel-skipped') {
@@ -2677,6 +2728,9 @@ onUnmounted(() => {
 .dup-warn-high   { color: #f56c6c; font-size: 16px; font-weight: bold; }
 .dup-warn-mid    { color: #e6a23c; font-size: 16px; }
 .dup-warn-low    { color: #909399; font-size: 14px; }
+/* 「无日期」= 没有查重保护。灰字、不刺眼：它是允许的状态，不是错误；
+   但必须看得见，否则盲区就成了隐形的。 */
+.dup-nocover     { color: #909399; font-size: 11px; border: 1px solid #dcdfe6; border-radius: 3px; padding: 0 3px; cursor: default; }
 .field-mismatch-warn { color: #e6a23c; font-weight: bold; }
 .missing-account-warn { color: #f56c6c; font-weight: bold; }
 .amount-need-check { color: #f56c6c; font-weight: bold; }
