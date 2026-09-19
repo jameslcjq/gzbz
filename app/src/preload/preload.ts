@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { PortalFrameExecutionResult } from '../shared/portalAutomationInstall'
 import type { PayrollInstanceSummary } from '../shared/payrollInstance'
 import type {
+  TravelApplicationDeleteResult,
   TravelApplicationListResult,
   TravelIntegrationStatus,
   TravelListQuery,
@@ -692,6 +693,10 @@ const salaryApi = {
     ipcRenderer.invoke('travel-reimb:test'),
   listTravelApplications: (query?: TravelListQuery): Promise<TravelApplicationListResult> =>
     ipcRenderer.invoke('travel-reimb:list', query ?? {}),
+  // 删除一条登记错了的差旅：发到服务端软删除，网页和本地一起看不见。
+  // 已进有效批次的会被主进程拦下，提示先撤销批次。
+  deleteTravelApplication: (applicationId: number): Promise<TravelApplicationDeleteResult> =>
+    ipcRenderer.invoke('travel-reimb:delete', applicationId),
   // 差旅系统是「登记+打印模式」，不记录报账状态：没有"标记已报销"这个动作，
   // 报账事实只在本机的统一批次里（reimbursement_source_item）。
   prepareTravelReimbursement: (

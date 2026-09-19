@@ -1,6 +1,11 @@
 import fs from 'fs'
 import { createHash } from 'crypto'
-import type { TravelApplication, TravelApplicationListResult, TravelSchoolSettings } from '../../../shared/travelReimbursement'
+import type {
+  TravelApplication,
+  TravelApplicationDeleteResult,
+  TravelApplicationListResult,
+  TravelSchoolSettings
+} from '../../../shared/travelReimbursement'
 import { TRAVEL_SUBJECT_ERROR, isTravelReimbursementSubject } from '../../../shared/travelReimbursement'
 import { getDb } from '../db/client'
 import { saveSourceReimbursementItem, sourceAlreadyReimbursed } from './sourceReimbursementService'
@@ -11,7 +16,10 @@ import {
   reportFingerprint,
   writeImportWorkbook
 } from './reimbursementPackage'
-import { listTravelApplications } from '../../services/travel-reimbursement/travelReimbursementService'
+import {
+  deleteTravelApplication,
+  listTravelApplications
+} from '../../services/travel-reimbursement/travelReimbursementService'
 
 export type TravelReimbursementSubjectSelections = Record<string, string>
 
@@ -246,4 +254,23 @@ export function applyLocalReimbursedStatus(result: TravelApplicationListResult):
     app.batch_no = local.batchNo
   }
   return result
+}
+
+/**
+ * 删除一条登记错了的差旅。
+ *
+ * 先拦已报账的：这条登记要是还挂在一个有效批次里，删掉上游就会在批次里留一条没有来源
+ * 的明细 —— 报账表已经生成、可能已经报上去了，对不上账。出口是先去「已报发票」撤销那个
+ * 批次（差旅明细随之退回「未报账」），再回来删。
+ *
+ * 顺序也要紧：先查本地、再发远端。反过来的话，远端删了、本地才发现拦不住，那条登记就
+ * 既删不回来又还挂在批次里。
+ */
+export async function removeTravelApplication(id: number): Promise<TravelApplicationDeleteResult> {
+  const applicationId = Number(id)
+  const local = sourceAlreadyReimbursed(getDb(), 'travel', applicationId)
+  if (local?.batchNo) {
+    throw new Error(`该差旅登记已进入报账批次 ${local.batchNo}，请先在「已报发票」撤销该批次，再删除登记`)
+  }
+  return deleteTravelApplication(applicationId)
 }

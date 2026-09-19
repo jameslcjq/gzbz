@@ -239,6 +239,10 @@ function initDb() {
   // 默认按「出差天数 − 1」推算（当天来回不住宿，今天去明天回住一晚），手改优先。
   ensureColumn('travel_trip_lines', 'hotel_nights', 'REAL')
   ensureColumn('travel_applications', 'school_id', 'INTEGER')
+  // 报账端删除错误登记：软删除。行留着，deleted_at 一置，网页列表、集成拉取、
+  // 详情、编辑、附件、打印全都当它不存在。误删还能靠改库捞回来，application_no
+  // 也不会被重新占用。
+  ensureColumn('travel_applications', 'deleted_at', 'TEXT')
   ensureColumn('schools', 'qr_slug', 'TEXT')
   ensureColumn('schools', 'auth_source', 'TEXT')
   ensureColumn('schools', 'auth_product_key', 'TEXT')
@@ -1183,7 +1187,8 @@ function createApplication(payload, user, options = {}) {
 }
 
 function updateApplication(id, payload, user) {
-  const current = db.prepare('SELECT * FROM travel_applications WHERE id = ?').get(id)
+  const current = db.prepare('SELECT * FROM travel_applications WHERE id = ? AND deleted_at IS NULL').get(id)
+  if (!current) throw new Error('差旅登记不存在或已删除')
   assertCanEditApplication(current, user)
   if (current.status === 'archived') throw new Error('已归档申请不能修改')
   const { app, lines } = validateApplicationPayload(payload, current.school_id)
@@ -1235,6 +1240,7 @@ function listApplications(query, user) {
   const params = []
   clauses.push('a.school_id = ?')
   params.push(schoolId)
+  clauses.push('a.deleted_at IS NULL')
   if (query.status) {
     clauses.push('a.status = ?')
     params.push(query.status)
@@ -1293,7 +1299,7 @@ function integrationTokenOk(req) {
 
 // 报账业务集成：拉取已审批/已报销的差旅申请（含明细与所属学校打印设置）。
 function listIntegrationApplications(query = {}) {
-  const clauses = []
+  const clauses = ['a.deleted_at IS NULL']
   const params = []
   const statuses = text(query.status)
     ? text(query.status).split(',').map((s) => s.trim()).filter(Boolean)
@@ -1340,12 +1346,41 @@ function markIntegrationReimbursed() {
   throw new Error('差旅已改为登记打印模式，不再标记报销状态')
 }
 
+// 报账业务集成：删除一条登记错了的差旅（软删除）。
+//
+// 集成令牌是全局一把，拿到它就能点名任意 id，所以这里必须再按 school_code 兜一道：
+// 授权中心是按 license_key 认出学校的，删除只允许发生在同一所学校自己的登记上。
+// 少了这道校验，一个串号的 id 就能删掉别的学校的数据。
+function deleteIntegrationApplication(id, schoolCode) {
+  const code = text(schoolCode)
+  if (!code) throw new Error('缺少 school_code，无法确认删除范围')
+  const app = db.prepare(`
+    SELECT a.id, a.application_no, a.applicant_name, a.unit_name, a.total_amount,
+           a.deleted_at, s.school_code
+    FROM travel_applications a
+    LEFT JOIN schools s ON s.id = a.school_id
+    WHERE a.id = ?
+  `).get(Number(id))
+  if (!app || app.deleted_at) throw new Error('差旅登记不存在或已删除')
+  if (text(app.school_code) !== code) throw new Error('该差旅登记不属于本校，不能删除')
+  const now = nowText()
+  db.prepare('UPDATE travel_applications SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, app.id)
+  return {
+    id: app.id,
+    application_no: app.application_no,
+    applicant_name: app.applicant_name,
+    unit_name: app.unit_name,
+    total_amount: Number(app.total_amount || 0),
+    deleted_at: now
+  }
+}
+
 function getApplicationDetail(id) {
   const app = db.prepare(`
     SELECT a.*, s.school_code, s.school_name
     FROM travel_applications a
     LEFT JOIN schools s ON s.id = a.school_id
-    WHERE a.id = ?
+    WHERE a.id = ? AND a.deleted_at IS NULL
   `).get(id)
   if (!app) return null
   app.lines = db.prepare('SELECT * FROM travel_trip_lines WHERE application_id = ? ORDER BY sort_order, id').all(id)
@@ -1406,7 +1441,8 @@ function markPrinted(ids, type, user) {
 
 function saveAttachment(payload, user) {
   const applicationId = Number(payload.application_id)
-  const app = db.prepare('SELECT id, school_id FROM travel_applications WHERE id = ?').get(applicationId)
+  const app = db.prepare('SELECT id, school_id FROM travel_applications WHERE id = ? AND deleted_at IS NULL').get(applicationId)
+  if (!app) throw new Error('差旅登记不存在或已删除')
   assertCanEditApplication(app, user)
   const fileName = text(payload.file_name) || 'attachment.bin'
   const dataUrl = String(payload.data_url || '')
@@ -1578,6 +1614,19 @@ async function handleApi(req, res, url) {
       }
       const body = await readJson(req)
       sendJson(res, 200, { success: true, data: markIntegrationReimbursed(integrationReimbId, body.batch_no, body.school_code) })
+      return
+    }
+
+    const integrationDeleteId = parseIdPath(pathname, '/api/integration/applications/')
+    if (integrationDeleteId && req.method === 'DELETE') {
+      if (!integrationTokenOk(req)) {
+        sendJson(res, 403, { success: false, error: '集成令牌无效或未配置' })
+        return
+      }
+      sendJson(res, 200, {
+        success: true,
+        data: deleteIntegrationApplication(integrationDeleteId, url.searchParams.get('school_code'))
+      })
       return
     }
 

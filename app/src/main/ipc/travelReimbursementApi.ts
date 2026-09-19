@@ -14,6 +14,7 @@ import {
   applyLocalReimbursedStatus,
   confirmTravelReimbursement,
   prepareTravelReimbursement,
+  removeTravelApplication,
   type TravelReimbursementSubjectSelections
 } from '../reimbursement/services/travelBatchReimbursementService'
 
@@ -25,6 +26,10 @@ export function registerTravelReimbursementIpc(): void {
     const result = await listTravelApplications(query ?? {})
     return applyLocalReimbursedStatus(result)
   })
+  // 登记错了只能删到服务端去：本地是投影，删了下次刷新又回来。已进批次的会被拦下。
+  ipcMain.handle('travel-reimb:delete', (_event, applicationId: number) =>
+    removeTravelApplication(applicationId)
+  )
   ipcMain.handle(
     'travel-reimb:prepare-reimbursement',
     (_event, applicationIds: number[], dateStr: string, subjectSelections?: TravelReimbursementSubjectSelections) =>

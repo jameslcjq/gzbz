@@ -109,6 +109,16 @@ export const TRAVEL_SUBJECT_ERROR = '记账科目只能选择“差旅费”或�
 // 差旅系统是「登记+打印模式」，不记录报账状态。报账这件事只发生在本机的统一批次里
 // （reimbursement_source_item + reimbursement_batch），差旅那边永远显示「已登记」。
 
+/** 删除一条差旅登记后，服务端回报的摘要（用于提示与操作日志）。 */
+export interface TravelApplicationDeleteResult {
+  id: number
+  application_no: string
+  applicant_name: string
+  unit_name: string
+  total_amount: number
+  deleted_at: string
+}
+
 // 缺银行信息的人：不把整批挡在外面，交回界面当场补录，存进「银行账号」表后重试。
 export interface TravelMissingBankRow {
   payeeName: string

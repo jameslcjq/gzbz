@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import type {
   TravelApplication,
   TravelIntegrationStatus,
@@ -38,6 +38,7 @@ const keyword = ref('')
 const bankDialogVisible = ref(false)
 const bankRows = ref<TravelMissingBankRow[]>([])
 const bankSaving = ref(false)
+const deletingId = ref(0)
 
 const reimburseDialogVisible = ref(false)
 const reimbursePreparing = ref(false)
@@ -143,6 +144,40 @@ async function loadList(): Promise<void> {
     ElMessage.error('加载差旅数据失败：' + (error as Error).message)
   } finally {
     loading.value = false
+  }
+}
+
+/**
+ * 删除一条登记错了的差旅。
+ *
+ * 主本在 travel-web，所以删除是发到服务端去的（软删除），网页端和这里一起看不见 ——
+ * 只在本地藏起来没有意义，下次刷新又回来。已经进了有效报账批次的会被主进程拦下，
+ * 提示先去「已报发票」撤销批次。
+ *
+ * 这是本项目里少数几个还留确认框的地方：对方机器上的数据、用户这边撤不回来，
+ * 属于「确实有风险且无法恢复」那一类。
+ */
+async function deleteApplication(row: TravelApplication): Promise<void> {
+  const label = `${row.application_no || row.id}　${row.applicant_name || ''}　${money(row.total_amount)} 元`
+  try {
+    await ElMessageBox.confirm(
+      `确定删除这条差旅登记吗？删除后网页端也看不到这条登记了。　${label}`,
+      '删除差旅登记',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  deletingId.value = Number(row.id)
+  try {
+    const deleted = await window.salaryApi.deleteTravelApplication(Number(row.id))
+    applications.value = applications.value.filter((item) => Number(item.id) !== Number(row.id))
+    selectedRows.value = selectedRows.value.filter((item) => Number(item.id) !== Number(row.id))
+    ElMessage.success(`已删除登记 ${deleted.application_no || row.application_no || row.id}`)
+  } catch (error) {
+    ElMessage.error('删除失败：' + (error as Error).message)
+  } finally {
+    deletingId.value = 0
   }
 }
 
@@ -396,6 +431,18 @@ onMounted(async () => {
         </template>
       </el-table-column>
       <el-table-column prop="batch_no" label="报账批次" width="150" show-overflow-tooltip />
+      <!-- 删除发到服务端（软删除），网页端和这里一起看不见。已进有效批次的会被主进程拦下。 -->
+      <el-table-column label="操作" width="80" align="center" fixed="right">
+        <template #default="{ row }">
+          <el-button
+            link
+            type="danger"
+            size="small"
+            :loading="deletingId === Number(row.id)"
+            @click="deleteApplication(row)"
+          >删除</el-button>
+        </template>
+      </el-table-column>
       <template #empty>
         <el-empty :description="filterStatus === 'unreimbursed' ? '当前没有未报账差旅登记' : '没有符合条件的差旅登记'" />
       </template>
