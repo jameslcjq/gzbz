@@ -25,7 +25,7 @@ Three top-level, sibling business folders (do not bury outputs back inside `gzbz
 
 1. `数据导入` — inputs (monitor root; `下载待识别` staging under it).
 2. `数据输出` — every generated output **except** monthly payroll: 社保个税 / 绩效 / 统计报表 /
-   乡镇补贴 / 预算三张表 / 回传一体化 / 凭证合并 PDF / 报账业务导出. **Flat — no subdirectories**,
+   乡镇补贴 / 回传一体化 / 凭证合并 PDF / 报账业务导出. **Flat — no subdirectories**,
    so producers must embed period/timestamp in the filename and never overwrite (auto `(n)` suffix
    via `getUniqueDataOutputPath`). **No exceptions.** (经费年报 used to be the one exception, keeping
    `经费年报\<年>\`; that whole module was deleted on 2026-08-08 — only the two `funding_report*`
@@ -69,6 +69,31 @@ systems (`backup.ts` full backup, `globalBackupService.ts`) must include the two
 - 新的业务表、新的导入/导出格式
 - 新的外部集成（门户接口、站点对接、云端服务）
 - 给已有功能加"顺便还能……"的额外能力
+
+## 预算模块已删除（2026-09-19）
+
+预算三张表（事业在职在编 / 事业退休 / 其他人员）报给财政局，一年报一次、口径每年变，
+而改一行就要升版本、打包、两台机器都装、两端版本严格一致才能同步——维护成本和使用
+频率完全不成比例。实际工作已改由 `D:\预算` 下的 VBS 脚本完成：输入是一体化**原样下载**
+的预算人员表（4 个 sheet，含 `sourceElementSheetName29/97` 这类系统内部 sheet）+ 工资条 +
+人员明细导出，就地更新后输出「核对后」工作簿和「核对差异」清单，整条链路不经过本程序。
+那份脚本已迭代到 v17，差异清单覆盖了原「更新预算」的全部类别（跨表自动新增、人员类别
+变化、同名不同证件只记差异不改数据），口径的真实归属已经在它那边。
+
+做法与 2026-08-08 的经费年报一致：**删功能、留表**。
+
+- 已删除：更新预算 / 生成预算表格两个工作流、预算 xls 导入与门户被动拦截入库、
+  预算在职→人事信息主表同步、预算受控字段规整、预算三表的 md_status 状态视图与手工设置、
+  工资卡从预算回填人事信息、工资年报「学历」回退到预算在职的第三顺位。
+- 保留：`预算在职` / `预算退休` / `预算其他` / `预算行政在职` / `预算行政离退休` /
+  `退休养老金` 六张表的**数据**。它们已从 `docs/data/worksheets-retained.json` 移除，
+  因此必须在 `syncTableRegistry.ts` 的 `STATIC_TABLE_RULES` 里静态登记为 `deprecated`——
+  否则老库里表还在、`classifySyncTable` 认不出，启动时的严格校验会直接把程序拦停。
+- 不受影响：`人员明细导出`（核算新房补要用）、一体化门户的「预算执行模块」页签与
+  预算项目编码读取（那是报账凭证用的）、人员经费预算录入（salaryPlanInput）。
+- 门户下载到的预算人员表现在只落「下载待识别」，不再自动入库，界面提示改为让用户取给 VBS。
+
+要恢复预算模块就是重新加入口，属于新功能，按上面的功能冻结规则先确认。
 
 ## General
 
@@ -171,7 +196,7 @@ These rules are critical. Do not undo them during refactors.
    - The retirement detail import split currently uses `备注一`: matching non-empty rows route to `其他工资`, and the rest remain `退休工资`.
 7. File-name aliases (`fileNameAliases` in `worksheetInference.ts`) are candidates only, never final decisions.
    - After a name alias hits, confirm the workbook content before routing (the multi-row title row must contain the config's `titleKeyword`).
-   - If content verification fails, fall through to normal content inference. This keeps broad keywords such as `其他人员` from hijacking integrated salary detail into a budget worksheet.
+   - If content verification fails, fall through to normal content inference. This is what keeps a broad keyword such as `其他人员` from hijacking integrated salary detail. (The budget aliases that motivated this rule are gone with the module; the rule stands for whatever aliases exist.)
 8. **The three salary tables (`在职工资`, `退休工资`, `其他工资`) are the local authoritative source.
    Import never modifies an existing row: empty table ⇒ full import, non-empty ⇒ append-only.**
    (`app/src/shared/integratedSalaryImportMode.ts`, applied in `insertRowsAsBatch`; the plan is
@@ -227,13 +252,18 @@ look meaningful while pointing users at buttons that no longer existed.
    - **a `local` period must never be overwritten by an integrated sync.** Without this,
      one "resync this month" silently destroys the local master. This is the single real trap
      found by the raw_json inventory; keep its regression coverage.
-5. Salary→HR write-back (`hrSalaryWriteback.ts`) may only run for the period the three tables are
-   currently on.
-   Historical workflows (更新预算, 生成工资年报) read by period and must never write HR data —
-   using last December's amounts would push already-promoted staff back to old grades.
+5. **There is no salary→HR write-back.** `hrSalaryWriteback.ts` / `hrSalaryDerivation.ts`
+   (工资金额反查 ③区: 薪级/职称/职级/岗位职务/乡镇工作年限) were written and tested but never
+   wired to any IPC channel, workflow or button; they were deleted on 2026-09-19 as dead code.
+   The rule they existed to enforce still stands and applies to anything that might replace them:
+   only the period the three tables are **currently** on may update 人事信息, because HR is a
+   "latest value" table. Historical workflows (生成工资年报) read by period and must never write
+   HR data — using last December's amounts would push already-promoted staff back to old grades.
+   Re-adding the write-back means re-adding an entry point, i.e. a new feature: see the feature
+   freeze above.
 6. Field ownership follows the golden-source model: **工资看期间, 人事看最新.** Salary values are
    read for the selected period; HR attributes are read as the current value from 人事信息.
-   Derived tables (预算三表, 工资年报) never write back into 人事信息.
+   Derived tables (工资年报) never write back into 人事信息.
 
 ## Relevant Code
 
@@ -257,15 +287,19 @@ Monthly-close / local-master code:
 
 - `app/src/shared/salaryPeriod.ts` (period tuple + `nextPeriod`; the cutover switch that used to live here is gone)
 - `app/src/shared/integratedSalaryImportMode.ts` (空表全量 / 非空只增不改 — the overwrite protection)
-- `app/src/shared/salaryReconcile.ts` (pure月结验收比对: pairing, 0.005 tolerance, four diff states)
-- `app/src/shared/localReconcileState.ts` (验收留痕 + 封存门禁: 内容指纹、三种拦截、人工核对确认)
+- `app/src/shared/localReconcileState.ts` (三张表内容指纹；月结重跑时判断"封存后又改过没有")
 - `app/src/shared/historySalary.ts` (`historyPeriodWriteRejection` — sealed / local-owned write gate)
-- `app/src/shared/hrSalaryDerivation.ts` (③区字段推导; empty lookup result must write nothing)
 - `app/src/main/services/localSalarySnapshot.ts` (三张表 → 历史工资档案的映射)
-- `app/src/main/services/localSalaryCycle.ts` (月份滚动 + 验收比对 + 人工核对确认 + 封存门禁)
-- `app/src/main/services/hrSalaryWriteback.ts` (当月工资 → 人事信息③区)
+- `app/src/main/services/localSalaryCycle.ts` (`resolveCurrentSalaryPeriod`：三张表当前停在哪个月)
 - `app/src/main/services/integratedSalaryExportFile.ts` (生成一体化回传文件)
-- `app/scripts/local-master-cycle-harness.ts` (`npm run test:local-master-cycle` 端到端回归)
+- `npm run test:local-master-cycle` 跑 `tests/unit/monthlyPayrollLifecyclePersistence.test.ts`
+  与 `tests/unit/integratedSalaryImportMode.test.ts`（此前文档里写的
+  `app/scripts/local-master-cycle-harness.ts` 早已不存在）
+
+已删除的模块，不要再照文档去找：`shared/salaryReconcile.ts`、`shared/localMonthCloseState.ts`、
+`shared/hrSalaryDerivation.ts`、`main/services/hrSalaryWriteback.ts`，以及 `localReconcileState.ts`
+里的验收留痕与封存门禁（`evaluateSealReconcileGate` 等）。普通工资月结**不要求验收比对**是
+已确认的业务规则，那套门禁从未接上任何调用路径，2026-09-19 一并清理。
 
 ## Validation
 

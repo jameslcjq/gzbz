@@ -28,7 +28,6 @@ export async function createRecord(
   const worksheet = getWorksheetById(worksheetId)
   const tableName = quoteIdentifier(worksheet.name)
   const sanitized = sanitizeValues(worksheet, values)
-  applyManualBudgetStatusCreateValues(worksheet, sanitized)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   applyIntegratedComputedFieldsToRows(worksheet, [sanitized], monthlyPayrollSettings.taxField)
 
@@ -71,7 +70,6 @@ export async function updateRecord(
   const tableName = quoteIdentifier(worksheet.name)
   const sanitized = sanitizeValues(worksheet, values)
   const database = await getDatabase()
-  await applyManualBudgetStatusUpdateValues(database, worksheet, recordId, sanitized)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   await applyIntegratedComputedFieldsForUpdate(
     database,
@@ -429,9 +427,6 @@ export function getViewCondition(worksheet: WorksheetMeta, view: string): string
   const personnelCondition = getPersonnelStatusViewCondition(worksheet, view)
   if (personnelCondition) return personnelCondition
 
-  const budgetCondition = getBudgetStatusViewCondition(worksheet, view)
-  if (budgetCondition) return budgetCondition
-
   const integratedBatchCondition = getIntegratedBatchViewCondition(worksheet, view)
   if (integratedBatchCondition) return integratedBatchCondition
 
@@ -478,40 +473,6 @@ function getIntegratedBatchViewCondition(worksheet: WorksheetMeta, view: string)
   )
   if (!batchColumn) return ''
   return `${quoteIdentifier(batchColumn.columnName)} = '${code}'`
-}
-
-function getBudgetStatusViewCondition(worksheet: WorksheetMeta, view: string): string {
-  if (!view || view === '全部') return ''
-  const budgetStatusViews = new Map<string, Map<string, string>>([
-    [
-      '预算在职',
-      new Map([
-        ['正常', '正常'],
-        ['调出人员', '调出人员']
-      ])
-    ],
-    [
-      '预算退休',
-      new Map([
-        ['正常', '正常'],
-        ['去世', '去世']
-      ])
-    ],
-    [
-      '预算其他',
-      new Map([
-        ['正常', '正常'],
-        ['去世', '去世']
-      ])
-    ]
-  ])
-  const status = budgetStatusViews.get(worksheet.name)?.get(view)
-  if (!status) return ''
-
-  if (status === '正常') {
-    return `("md_status" IS NULL OR "md_status" = '' OR "md_status" = '正常')`
-  }
-  return `"md_status" = '${status.replaceAll("'", "''")}'`
 }
 
 export type PersonnelChildRecords = {
@@ -564,7 +525,6 @@ function sanitizeValues(
   values: Record<string, WorksheetRecordValue>
 ): Record<string, WorksheetRecordValue> {
   const allowed = new Set(getWorksheetLocalColumns(worksheet).map((column) => column.columnName))
-  if (isBudgetStatusWorksheet(worksheet.name)) allowed.add('md_status')
   const result: Record<string, WorksheetRecordValue> = {}
   for (const [key, value] of Object.entries(values)) {
     if (!allowed.has(key)) continue
@@ -572,40 +532,6 @@ function sanitizeValues(
     result[key] = value === '' ? null : value
   }
   return result
-}
-
-function isBudgetStatusWorksheet(worksheetName: string): boolean {
-  return worksheetName === '预算在职' || worksheetName === '预算退休' || worksheetName === '预算其他'
-}
-
-function applyManualBudgetStatusCreateValues(
-  worksheet: WorksheetMeta,
-  values: Record<string, WorksheetRecordValue>
-): void {
-  if (!isBudgetStatusWorksheet(worksheet.name) || !hasOwn(values, 'md_status')) return
-  values.md_status_changed_at = new Date().toISOString()
-  values.md_status_reason = '手工设置'
-}
-
-async function applyManualBudgetStatusUpdateValues(
-  database: Awaited<ReturnType<typeof getDatabase>>,
-  worksheet: WorksheetMeta,
-  recordId: number,
-  values: Record<string, WorksheetRecordValue>
-): Promise<void> {
-  if (!isBudgetStatusWorksheet(worksheet.name) || !hasOwn(values, 'md_status')) return
-
-  const current = await get<{ md_status: string | null; md_status_reason: string | null }>(
-    database,
-    `SELECT "md_status", "md_status_reason" FROM ${quoteIdentifier(worksheet.name)} WHERE "id" = ?`,
-    [recordId]
-  )
-  const nextStatus = String(values.md_status ?? '')
-  const currentStatus = String(current?.md_status ?? '')
-  if (nextStatus === currentStatus) return
-
-  values.md_status_changed_at = new Date().toISOString()
-  values.md_status_reason = '手工设置'
 }
 
 function hasOwn(values: Record<string, WorksheetRecordValue>, key: string): boolean {

@@ -13,7 +13,7 @@ import type {
 } from '../../shared/types'
 import { commitExcelImport } from './excelImport'
 import { inferWorksheet } from './worksheetInference'
-import { isPersonnelExpensePlanWorkbook } from './budget/personnelExpensePlanPrefill'
+import { isPersonnelExpensePlanWorkbook } from './personnelExpensePlanPrefill'
 import { importFailedFolder, importFolder, importSucceededFolder } from '../config/paths'
 import { isValidIdCard, normalizeHeader, text } from './monthly-payroll/monthlyPayrollUtils'
 

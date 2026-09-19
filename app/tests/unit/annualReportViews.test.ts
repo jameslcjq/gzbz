@@ -32,7 +32,8 @@ describe('工资年报的可见视图', () => {
   })
 
   it('其他单一视图表保持原状', () => {
-    for (const name of ['一体化退休', '一体化其他', '绩效工资', '人员明细导出', '新房补']) {
+    // 一体化退休 / 一体化其他 是改名前的旧表名，元数据里早就没有了；现名是退休工资 / 其他工资。
+    for (const name of ['退休工资', '其他工资', '绩效工资', '人员明细导出', '新房补']) {
       expect(getVisibleViews(worksheet(name)).map((view) => view.name), name).toEqual(['全部'])
     }
   })

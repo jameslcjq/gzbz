@@ -3,7 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { buildArchiveName, hashFile, uniquePath } from '../services/invoiceFileUtils'
 import { getDb } from '../db/client'
-import { findHardDuplicate } from '../services/invoiceDedup'
+import { findHardDuplicate, listSoftDuplicates } from '../services/invoiceDedup'
 import type { ItemResult, ProcessorProgress } from '../services/invoiceProcessor'
 import { loadPendingFiles, removePendingFileRecord, isPendingFileProcessed, savePendingFile } from '../services/pendingFileStore'
 import { getInvoiceArchiveDir, getWatchDir } from '../paths'
@@ -105,6 +105,9 @@ async function processInvoiceWorkbookFromWatch(filePath: string) {
       status: result.importedCount > 0 ? 'excel-imported' : 'excel-skipped',
       importedCount: result.importedCount,
       skippedCount: result.skippedCount,
+      // 因开票日期为空/写错被拦下的行单独报，别混进 skippedCount 让人以为是格式问题。
+      missingDateCount: result.missingDateCount,
+      dateIssues: result.dateIssues,
       sheetName: result.sheetName,
       reason: result.reason,
       movedTo,
@@ -231,6 +234,29 @@ export function setupInvoiceIpc() {
       const hash = await hashFile(safePath)
       const hit = findHardDuplicate({ fileHash: hash })
       return { success: true, data: { hash, duplicate: !!hit, layer: hit?.layer || null, existing: hit?.existing || null } }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  /**
+   * 按软查重三要素（收款人 + 开票日期 + 金额）查**全部**命中，见 invoiceDedup.ts。
+   *
+   * 两个地方用它：
+   *   - 发票登记页点开 ⚠ 的详情弹窗——dup_warning_id 只存得下一个 id，
+   *     一张票撞上历史里好几张时要在这里查全；
+   *   - 批量录入弹窗逐行失焦时的实时提示。
+   *
+   * 只读，不改任何数据；三要素缺一就返回空数组（不查也不猜）。
+   */
+  ipcMain.handle('invoice:findSoftDuplicates', async (_event, input: {
+    payeeName?: string | null
+    invoiceDate?: string | null
+    payAmount?: number | null
+    excludeId?: number | null
+  }) => {
+    try {
+      return { success: true, data: listSoftDuplicates(input ?? {}) }
     } catch (error: any) {
       return { success: false, error: error.message }
     }

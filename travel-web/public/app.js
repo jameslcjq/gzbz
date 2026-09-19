@@ -224,12 +224,6 @@ function travelHtml() {
     <div class="toolbar">
       <div class="toolbar-left">
         ${canEditSelectedSchool() ? '<button class="primary" id="newApplicationBtn">新增登记</button>' : ''}
-        <div class="batch-actions">
-          <button data-print="approval" ${selectedCount ? '' : 'disabled'}>批量打印登记单</button>
-          <button data-print="reimbursement" ${selectedCount ? '' : 'disabled'}>批量打印报销单</button>
-          <button data-print="school-expense" ${selectedCount ? '' : 'disabled'}>学校报销单</button><button data-print="school-audit" ${selectedCount ? '' : 'disabled'}>财务支出审核监督表</button>
-          <button data-print="both" ${selectedCount ? '' : 'disabled'}>登记单 + 报销单</button>
-        </div>
       </div>
       <div class="filters">
         <input type="month" id="monthFilter" value="${esc(state.filters.month)}">
@@ -457,9 +451,6 @@ function bindShell() {
     if (event.key === 'Enter') applyFilters()
   })
 
-  document.querySelectorAll('[data-print]').forEach((button) => {
-    button.addEventListener('click', () => openPrint(button.dataset.print))
-  })
 
   const selectAll = document.getElementById('selectAll')
   if (selectAll) {
@@ -550,15 +541,6 @@ async function handleRowAction(action, id) {
   if (action !== 'edit') return
   try { showApplicationForm(await api(`/api/travel/applications/${id}`)) }
   catch (error) { toast(error.message) }
-}
-
-function openPrint(type) {
-  const ids = [...state.selected]
-  if (!ids.length) {
-    toast('请先选择差旅登记')
-    return
-  }
-  window.open(appUrl(`/print.html?type=${encodeURIComponent(type)}&ids=${ids.join(',')}&school_id=${state.selectedSchoolId || ''}`), '_blank')
 }
 
 function showApplicationForm(detail = null) {

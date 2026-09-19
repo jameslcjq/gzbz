@@ -224,6 +224,10 @@ export async function normalizeTownshipAllowanceImportedRows(
     `
   )
 
+  // 补齐年限后必须把「执行时间」一并推到当年：它是"这行已经算到哪一年"的唯一标记，
+  // 年度递增（increaseTownshipYears）就靠它算 yearDelta。只补年限不动执行时间的话，
+  // 这批行在下一次跨年递增时会被按原始执行时间再算一遍——2026 年导入的 2024.01 行
+  // 已经补到 2026 口径，2027 年开机又会 +3，整整多两年，乡镇补贴直接查成高档位。
   await run(
     database,
     `
@@ -233,11 +237,13 @@ export async function normalizeTownshipAllowanceImportedRows(
         ${quoteIdentifier(workYearsColumn)} =
           COALESCE(CAST(NULLIF(${quoteIdentifier(workYearsColumn)}, '') AS REAL), 0) + ${yearDelta},
         ${quoteIdentifier(yearsColumn)} =
-          COALESCE(CAST(NULLIF(${quoteIdentifier(yearsColumn)}, '') AS REAL), 0) + ${yearDelta}
+          COALESCE(CAST(NULLIF(${quoteIdentifier(yearsColumn)}, '') AS REAL), 0) + ${yearDelta},
+        ${quoteIdentifier(effectiveTimeColumn)} = ?
       WHERE ${batchFilter}
         AND ${effectiveYear} BETWEEN 1900 AND ${currentYear}
         AND ${yearDelta} > 0
-    `
+    `,
+    [`${currentYear}.01`]
   )
 
   const refreshed = await refreshTownshipStandards({

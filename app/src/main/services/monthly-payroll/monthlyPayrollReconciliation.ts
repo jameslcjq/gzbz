@@ -51,7 +51,7 @@ export async function reconcileMonthlyPayrollReport(
     otherAggregates,
     activeIdentityAliases
   ] = await Promise.all([
-    loadIntegratedRows('在职工资').catch(() => []),
+    loadIntegratedRows('在职工资'),
     Promise.resolve(input.integratedActiveAggregates ?? loadIntegratedActiveAggregates()),
     Promise.resolve(input.integratedRetiredAggregates ?? loadIntegratedSimpleAggregates('退休工资')),
     Promise.resolve(input.integratedOtherAggregates ?? loadIntegratedSimpleAggregates('其他工资')),

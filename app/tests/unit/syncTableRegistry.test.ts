@@ -12,10 +12,11 @@ import {
 } from '../../src/shared/sync/columnPolicy'
 
 // 当前系统中实际存在的工作表业务表（docs/data/worksheets-retained.json 的表名）。
+// 与 docs/data/worksheets-retained.json 保持一致。预算六张表已于 2026-09-19 从元数据移除，
+// 因此**不在这里**——它们只能靠 STATIC_TABLE_RULES 的静态登记被认出来，见下面那条用例。
 const WORKSHEET_TABLES = new Set<string>([
   '在职工资', '退休工资', '其他工资',
-  '预算在职', '预算退休', '预算其他', '预算行政在职', '预算行政离退休',
-  '退休养老金', '工资年报', '绩效工资', '乡镇补贴', '新房补',
+  '工资年报', '绩效工资', '乡镇补贴', '新房补',
   '岗位工资对照', '薪级工资对照', '乡镇工作年限对照', '学校对照表',
   '人员明细导出',
   '在编教职工基本信息', '人事信息', '教职工学历', '教职工教师资格',
@@ -63,6 +64,20 @@ describe('同步表分类登记', () => {
       const rule = classifySyncTable(table, WORKSHEET_TABLES)
       expect(rule?.syncClass, `${table} 不应参与同步`).toBe('local')
       expect(rule?.deprecated, `${table} 应标记为历史遗留`).toBe(true)
+    }
+  })
+
+  // ★预算模块 2026-09-19 整体删除，六张表已从 worksheets-retained.json 移除，
+  // 因此它们**不再是工作表业务表**，只能靠 STATIC_TABLE_RULES 里的静态登记被认出来。
+  // 删掉这几行登记 = 所有升级上来的老库（表还在）在严格校验下开不了机。
+  it('已删除的预算相关表必须保持静态登记，且不再参与同步', () => {
+    const removed = ['预算在职', '预算退休', '预算其他', '预算行政在职', '预算行政离退休', '退休养老金']
+    // 关键：这里故意用**不含**这些表的工作表集合，模拟删除后的元数据
+    expect(findUnclassifiedTables(removed, WORKSHEET_TABLES)).toEqual([])
+    for (const table of removed) {
+      const rule = classifySyncTable(table, WORKSHEET_TABLES)
+      expect(rule, `${table} 必须仍有静态登记`).toBeTruthy()
+      expect(rule?.deprecated, `${table} 应标记为已停用`).toBe(true)
     }
   })
 

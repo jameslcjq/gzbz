@@ -1,6 +1,6 @@
 {
   "name": "gongzi-reimbursement-electron",
-  "version": "2.6.29",
+  "version": "2.6.34",
   "private": true,
   "productName": "老九工资报账系统",
   "description": "工资报账与账务辅助合并桌面程序",
@@ -21,7 +21,6 @@
     "check:scripts": "node scripts/check-injection-scripts.mjs",
     "test:monthly-payroll-reconciliation": "node scripts/run-monthly-payroll-reconciliation-test.mjs",
     "test:monthly-payroll-voucher": "node scripts/run-monthly-payroll-voucher-sheet-test.mjs",
-    "dist:unsigned-test": "npm run build && electron-builder --win nsis --config installer/electron-builder.unsigned-test.cjs",
     "test:electron-security": "node scripts/run-electron-security-test.mjs"
   },
   "build": {
@@ -126,8 +125,7 @@
       "installerIcon": "installer/assets/app-icon.ico",
       "uninstallerIcon": "installer/assets/app-icon.ico",
       "include": "installer/installer.nsh"
-    },
-    "forceCodeSigning": true
+    }
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",

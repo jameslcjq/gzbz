@@ -1,5 +1,12 @@
-import { all, getDatabase } from '../../db/connection'
-import type { LookupFailureEntry } from '../../../shared/types'
+/**
+ * 「对照查找失败」诊断记录的查询。
+ *
+ * 这张 lookup_failures 表不是预算专用的：写它的是核算新房补和工作流统一收尾
+ * （workflowRegistry），界面在「查找失败」面板里读。原先文件长在 services/budget/ 下，
+ * 预算模块 2026-09-19 删除时把它单独留了出来。
+ */
+import { all, getDatabase } from '../db/connection'
+import type { LookupFailureEntry } from '../../shared/types'
 
 export interface LookupFailureQuery {
   workflow?: string

@@ -9,7 +9,7 @@
  *       展示层第 2 级回退同样命中；
  *     · rawValues 也以本地列名为 code 写入，保住记录详情的「原始字段」列表；
  *   - salary_category 取「工资类别名称」列原值（如 006事业退休），保留归类关键字，
- *     预算归类的 resolveHistoryBudgetCategoryLabel 回退链可直接接住。
+ *     年报与工资条打印的 resolveHistorySalaryCategoryLabel 回退链可直接接住。
  *
  * 写入门禁由 historySalary.savePeriod → assertHistoryPeriodWritable 统一把守：
  * 已封存月份只读；本地快照月份不会被一体化同步覆盖。普通工资月结的自动结转
@@ -335,7 +335,7 @@ async function collectLocalSnapshot(period: HistorySalaryPeriod): Promise<{
         year: period.year,
         month: period.month,
         salaryTypeId,
-        // 保留「006事业退休」这类原值：预算归类靠其中的关键字
+        // 保留「006事业退休」这类原值：年报与工资条打印的分类靠其中的关键字
         salaryCategory: text(categoryColumn ? row[categoryColumn] : '') || worksheetName,
         batchId: text(batchCodeColumn ? row[batchCodeColumn] : '') || '1',
         batchName: text(batchNameColumn ? row[batchNameColumn] : '') || '[001]工资',

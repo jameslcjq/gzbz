@@ -199,6 +199,13 @@ export async function preprocessMonthlyPayroll(
       }
     }
 
+    // 预处理是**会写三张工资表的**（重算退休/其他工资、回写个税、重算在职应发实发），
+    // 所以期间核对必须排在写库之前，和生成报表那一步用同一句。
+    // 曾经只有生成报表做这个核对：万一三张表已经前滚到下月而这里还在处理上月，
+    // 上月的税额会先被写进下月的行、下月实发被按上月口径重算一遍，
+    // 然后才在生成报表时被拦下 —— 用户看到的是「月份不一致」，被改坏的却是下月的钱。
+    await assertIntegratedTablesMatchPeriod(targetDate)
+
     const [socialSecurity, tax] = await Promise.all([
       input.socialSecurityWorkbookPath
         ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath)

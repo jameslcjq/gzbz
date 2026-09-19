@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { changeInvoiceEntrySubject, invoiceEntryPayload, saveInvoiceEntries, validateInvoiceEntries, type InvoiceEntryRow } from '../../src/shared/invoiceBatchEntry'
 
+// 开票日期自 2026-09 起必填（它是查重 key 的鉴别力来源），所以基准行要带一个。
 const row = (patch: Partial<InvoiceEntryRow> = {}): InvoiceEntryRow => ({
-  pay_amount: 12.35, reimbursement_subject: '', summary: '采购纸张', invoice_no: '', invoice_date: '', notes: '', ...patch
+  pay_amount: 12.35, reimbursement_subject: '', summary: '采购纸张', invoice_no: '',
+  invoice_date: '20260915', notes: '', ...patch
 })
 
 describe('发票批量录入', () => {
@@ -34,10 +36,45 @@ describe('发票批量录入', () => {
     expect(second.reimbursement_subject).toBe('')
     expect(second.summary).toBe('第二张独立摘要')
   })
-  it('只要求金额和非空摘要，允许其他信息均为空以及零金额、负数金额', () => {
+  it('要求金额、非空摘要和开票日期，仍允许零金额与负数金额', () => {
+    // 三行金额不同，不会触发批内的「同日期+同金额」查重。
     expect(validateInvoiceEntries([row(), row({ pay_amount: 0 }), row({ pay_amount: -20 })])).toEqual(['', '', ''])
     expect(validateInvoiceEntries([row({ pay_amount: undefined }), row({ pay_amount: NaN }), row({ summary: '  ' })]))
       .toEqual(['请填写金额', '请填写金额', '请填写摘要'])
+  })
+
+  it('开票日期必填，8 位数字即可；认不出来要说清楚', () => {
+    expect(validateInvoiceEntries([row({ invoice_date: '' })])[0]).toContain('请填写开票日期')
+    expect(validateInvoiceEntries([row({ invoice_date: '2026-09-15' })])).toEqual([''])
+    expect(validateInvoiceEntries([row({ invoice_date: '20260230' })])[0]).toContain('不是一个真实存在的日期')
+  })
+
+  it('「日期不清」是有意的例外：放行，且这张票不参与查重', () => {
+    expect(validateInvoiceEntries([row({ invoice_date: '', date_unknown: true })])).toEqual([''])
+    const data = invoiceEntryPayload(
+      { payee_name: '某单位', payee_bank: '', payee_account: '' },
+      row({ invoice_date: '', date_unknown: true })
+    )
+    expect(data.invoice_date, '存空即代表没有查重保护，不另设标记列').toBe('')
+  })
+
+  it('**批内行间查重**：同日期 + 同金额直接拦下，且不看记账科目', () => {
+    // 真实库里那两组重复（幸福路小殷便利店 2400、快购达 900）都是同一天同一批次录进去的。
+    // 科目不参与判断：同一张票计办公费还是维修费都成立，看科目会让这种重复漏过去。
+    expect(validateInvoiceEntries([
+      row({ pay_amount: 2400, reimbursement_subject: '办公费' }),
+      row({ pay_amount: 2400, reimbursement_subject: '维修费' })
+    ])).toEqual(['', '与第 1 行的开票日期和金额都相同，疑似同一张票录了两遍'])
+    // 日期不同就不是重复
+    expect(validateInvoiceEntries([
+      row({ pay_amount: 2400 }),
+      row({ pay_amount: 2400, invoice_date: '20260916' })
+    ])).toEqual(['', ''])
+    // 勾了「日期不清」的行不参与批内比对（没有日期就没有可比的 key）
+    expect(validateInvoiceEntries([
+      row({ pay_amount: 2400, invoice_date: '', date_unknown: true }),
+      row({ pay_amount: 2400, invoice_date: '', date_unknown: true })
+    ])).toEqual(['', ''])
   })
   it('票号可空，填写后检查同批重复', () => {
     expect(validateInvoiceEntries([row({ invoice_no: '123' }), row({ invoice_no: ' 123 ' })]))
@@ -45,7 +82,7 @@ describe('发票批量录入', () => {
   })
   it('生成独立发票，只传业务字段，空代码遵守现有票号唯一索引', () => {
     const data = invoiceEntryPayload({ payee_name: ' 某单位 ', payee_bank: '', payee_account: '' }, row({ savedId: 9, error: '失败' }))
-    expect(data).toMatchObject({ payee_name: '某单位', seller_name: '某单位', pay_amount: 12.35, summary: '采购纸张', invoice_code: '', invoice_no: '', status: '待报销' })
+    expect(data).toMatchObject({ payee_name: '某单位', seller_name: '某单位', pay_amount: 12.35, summary: '采购纸张', invoice_code: '', invoice_no: '', status: '待报销', invoice_date: '2026-09-15' })
     expect(data).not.toHaveProperty('savedId')
     expect(data).not.toHaveProperty('sync_uid')
     expect(data).not.toHaveProperty('error')

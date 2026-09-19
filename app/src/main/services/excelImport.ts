@@ -5,7 +5,6 @@ import { basename } from 'node:path'
 import * as XLSX from 'xlsx'
 import {
   all,
-  backfillHrBankFieldsFromBudget,
   get,
   getDatabase,
   loadPersonnelStatusIdentitySets,
@@ -14,17 +13,10 @@ import {
   runWithLastId
 } from '../db/connection'
 import {
-  isBudgetFinancialImportField,
-  isBudgetWorksheetName
-} from '../../shared/budgetImportPolicy'
-import { budgetInsuranceDefaults } from '../../shared/budgetInsuranceDefaults'
-import {
   decideIntegratedSalaryImportMode,
   describeAppendOnlyResult,
   isIntegratedSalaryWorksheet
 } from '../../shared/integratedSalaryImportMode'
-import { normalizeBudgetRowControlledFields } from './controlledFieldNormalize'
-import { loadJobBudgetLookup } from './budgetControlledFieldSweep'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readWorksheetMetadata } from '../db/metadata'
 import {
@@ -37,7 +29,6 @@ import {
 import {
   findSheetForWorksheet,
   isNumericCell,
-  readBudgetWorkbookImports,
   readWorkbookRows,
   shouldUseMultiRowConfig
 } from './excelWorkbookRows'
@@ -62,7 +53,6 @@ import {
   getIdentityColumnName,
   getPersonnelStatusColumnName,
   isPersonnelStatusTargetWorksheet,
-  resolveBudgetWorksheetStatus,
   resolvePersonnelStatus
 } from './personnelStatus'
 import type {
@@ -160,36 +150,6 @@ function pickRowValueByField(row: Record<string, unknown>, fieldName: string): u
   return undefined
 }
 
-// 预算三张表导入时，按人员属性硬规则覆盖 4 个参保属性字段（唯一权威见 budgetInsuranceDefaults）。
-// 覆盖而非填空：导入文件里这几列的值一律以硬规则为准；非预算三表直接跳过。
-function applyBudgetInsuranceDefaultsToRows(
-  worksheet: WorksheetMeta,
-  rows: Array<Record<string, WorksheetRecordValue>>
-): void {
-  const defaults = budgetInsuranceDefaults(worksheet.name)
-  if (!defaults) return
-  const norm = (name: string): string => name.replace(/\*/g, '').replace(/\s+/g, '')
-  const targets: Array<{ column: string; value: string }> = []
-  for (const column of getWorksheetLocalColumns(worksheet)) {
-    const value = defaults[norm(column.field.name)]
-    if (value !== undefined) targets.push({ column: column.columnName, value })
-  }
-  if (targets.length === 0) return
-  for (const row of rows) {
-    for (const target of targets) row[target.column] = target.value
-  }
-}
-
-// 直接导入预算三张表时，把受控字段（民族/学历/薪级/岗位）规整成预算口径（与更新预算收尾同一套逻辑）。
-async function applyBudgetControlledFieldNormalization(
-  database: Awaited<ReturnType<typeof getDatabase>>,
-  worksheet: WorksheetMeta,
-  rows: Array<Record<string, WorksheetRecordValue>>
-): Promise<void> {
-  if (!isBudgetWorksheetName(worksheet.name)) return
-  const jobLookup = await loadJobBudgetLookup(database)
-  for (const row of rows) normalizeBudgetRowControlledFields(row, jobLookup)
-}
 
 type ImportRowPlan = {
   row: Record<string, WorksheetRecordValue>
@@ -247,9 +207,8 @@ const unitCodeHeaderNames = new Set([
 ])
 
 // \u540c\u4e00\u8868\u5185\uff0c\u9664\u552f\u4e00\u5217\u5916\u8fd8\u9700\u4f5c\u4e3a\u53bb\u91cd\u7ef4\u5ea6\u7684\u5b57\u6bb5\u3002
-// \u4f8b\uff1a\u4e00\u4f53\u5316\u5728\u804c \u540c\u4e00\u4eba\u4f1a\u540c\u65f6\u5b58\u5728 \u5de5\u8d44\u6279\u6b21 001/002 \u4e24\u7b14\u8bb0\u5f55\uff0c\u53bb\u91cd\u5fc5\u987b\u6309 (\u8bc1\u4ef6\u53f7\u7801, \u5de5\u8d44\u6279\u6b21) \u800c\u975e\u4ec5 \u8bc1\u4ef6\u53f7\u7801\u3002
+// 例：在职工资 同一人会同时存在 工资批次编码 001/002 两笔记录，去重必须按 (证件号码, 工资批次编码) 而非仅 证件号码。
 const worksheetPartitionFieldNames = new Map<string, string[]>([
-  ['\u4e00\u4f53\u5316\u5728\u804c', ['\u5de5\u8d44\u6279\u6b21']],
   ['在职工资', ['工资批次编码']],
   ['退休工资', ['工资批次编码']],
   ['其他工资', ['工资批次编码']]
@@ -359,8 +318,6 @@ export async function previewExcelFile(
   await applyPersonnelStatusToRows(database, worksheet, sanitizedRows)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   applyIntegratedComputedFieldsToRows(worksheet, sanitizedRows, monthlyPayrollSettings.taxField)
-  applyBudgetInsuranceDefaultsToRows(worksheet, sanitizedRows)
-  await applyBudgetControlledFieldNormalization(database, worksheet, sanitizedRows)
   const diff = await buildImportDiff(database, worksheet, columns, sanitizedRows, uniqueColumnName, partitionColumnNames)
 
   return {
@@ -427,24 +384,6 @@ async function commitExcelImportInternal(
 
   const sourceName = basename(filePath)
 
-  const budgetWorkbookImports = await readBudgetWorkbookImports(filePath, worksheet, worksheets)
-  if (budgetWorkbookImports.length > 1) {
-    const summaries: ImportBatchSummary[] = []
-    for (const item of budgetWorkbookImports) {
-      summaries.push(await insertRowsAsBatch(sourceName, item.worksheet, item.rows, options))
-    }
-    const database = await getDatabase()
-    await refreshAllPersonnelStatuses(database)
-
-    const primary =
-      summaries.find((item) => item.worksheetName === worksheet.name) ?? summaries[0]
-    const totalRows = summaries.reduce((total, item) => total + item.rowCount, 0)
-    primary.rowCount = totalRows
-    primary.message = summaries
-      .map((item) => `${item.worksheetName} ${item.rowCount} \u884c`)
-      .join('\uff1b')
-    return primary
-  }
 
   const rows = await readWorkbookRows(filePath, worksheet)
   const splitConfig = getSplitConfig(worksheet.name)
@@ -668,7 +607,6 @@ async function insertRowsAsBatch(
   applyHrDetailDerivedFields(worksheet, columns, sanitizedRows)
   await applyTownshipUnitFullNames(database, worksheet, columns, sanitizedRows)
   const retainedImportCleanup = sanitizeRetainedImportRows(worksheet, columns, sanitizedRows)
-  const budgetAlignmentMessages = await buildBudgetAlignmentMessages(database, worksheet, sanitizedRows)
   await applyPersonnelStatusToRows(database, worksheet, sanitizedRows)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   const integratedComputedSummary = applyIntegratedComputedFieldsToRows(
@@ -676,8 +614,6 @@ async function insertRowsAsBatch(
     sanitizedRows,
     monthlyPayrollSettings.taxField
   )
-  applyBudgetInsuranceDefaultsToRows(worksheet, sanitizedRows)
-  await applyBudgetControlledFieldNormalization(database, worksheet, sanitizedRows)
   const rawImportPlan = await buildImportPlan(database, worksheet, columns, sanitizedRows, uniqueColumnName, partitionColumnNames)
   // 三张工资表是本地权威来源：非空时导入只增不改，已有行一律不动。
   // 整体换数据的正规路径是「先清空该表，再导入」。详见 integratedSalaryImportMode.ts。
@@ -797,9 +733,6 @@ async function insertRowsAsBatch(
       updatedRows += 1
     }
 
-    if (insertedRows > 0 || updatedRows > 0) {
-      await backfillHrBankFieldsFromImportedBudgetRows(database, worksheet, columns, sanitizedRows)
-    }
     if (worksheet.name === '\u4e61\u9547\u8865\u8d34') {
       townshipAdjustment = await normalizeTownshipAllowanceImportedRows(batchId)
     }
@@ -817,9 +750,6 @@ async function insertRowsAsBatch(
     throw error
   }
 
-  if (isBudgetWorksheetName(worksheet.name)) {
-    await backfillHrBankFieldsFromBudget(database)
-  }
 
   const message = buildImportMessage(
     worksheet.name,
@@ -828,7 +758,6 @@ async function insertRowsAsBatch(
     rankResumeAdjustment,
     retainedImportCleanup,
     [
-      ...budgetAlignmentMessages,
       ...buildIntegratedComputedMessages(integratedComputedSummary)
     ]
   )
@@ -1115,22 +1044,8 @@ async function applyPersonnelStatusToRows(
   if (!identityColumn || !statusColumn) return
 
   const { activeIds, retiredIds, otherIds } = await loadPersonnelStatusIdentitySets(database)
-  const now = new Date().toISOString()
   for (const row of rows) {
-    const budgetStatus = resolveBudgetWorksheetStatus(
-      worksheet.name,
-      row[identityColumn],
-      activeIds,
-      retiredIds,
-      otherIds
-    )
-    if (budgetStatus) {
-      row.md_status = budgetStatus
-      row.md_status_changed_at = now
-      row.md_status_reason = '按三张工资表刷新人员状态'
-    } else {
-      row[statusColumn] = resolvePersonnelStatus(row[identityColumn], activeIds, retiredIds, otherIds)
-    }
+    row[statusColumn] = resolvePersonnelStatus(row[identityColumn], activeIds, retiredIds, otherIds)
   }
 }
 
@@ -1145,20 +1060,6 @@ function sanitizeRetainedImportRows(
   columns: Array<{ field: WorksheetMeta['fields'][number]; columnName: string }>,
   rows: Array<Record<string, WorksheetRecordValue>>
 ): RetainedImportCleanup | undefined {
-  if (isBudgetWorksheetName(worksheet.name)) {
-    const financialColumns = columns.filter((column) =>
-      isBudgetFinancialImportField(worksheet.name, column.field)
-    )
-    for (const row of rows) {
-      for (const column of financialColumns) row[column.columnName] = null
-    }
-    return {
-      retainedFieldCount: columns.length - financialColumns.length,
-      clearedFieldCount: financialColumns.length,
-      label: '保留全部非金额字段'
-    }
-  }
-
   const retainedFields = retainedImportFieldNames.get(worksheet.name)
   if (!retainedFields) return undefined
 
@@ -1178,149 +1079,6 @@ function sanitizeRetainedImportRows(
     retainedFieldCount: retainedColumns.size,
     clearedFieldCount: Math.max(0, columns.length - retainedColumns.size)
   }
-}
-
-async function backfillHrBankFieldsFromImportedBudgetRows(
-  database: Awaited<ReturnType<typeof getDatabase>>,
-  worksheet: ReturnType<typeof readWorksheetMetadata>[number],
-  columns: Array<{ field: WorksheetMeta['fields'][number]; columnName: string }>,
-  rows: Array<Record<string, WorksheetRecordValue>>
-): Promise<void> {
-  if (!isBudgetWorksheetName(worksheet.name) || rows.length === 0) return
-
-  const idColumn = findIdentityColumnFromColumns(columns)
-  const bankNameColumn = columns.find((column) =>
-    column.field.name === '工资卡开户银行*' || column.field.name === '工资卡开户银行'
-  )?.columnName
-  const bankCardColumn = columns.find((column) =>
-    column.field.name === '工资卡卡号*' || column.field.name === '工资卡卡号'
-  )?.columnName
-  if (!idColumn || !bankNameColumn || !bankCardColumn) return
-
-  const worksheets = readWorksheetMetadata()
-  const hr = worksheets.find((item) => item.name === '人事信息')
-  if (!hr) return
-  const hrColumns = getWorksheetLocalColumns(hr)
-  const hrIdColumn = hrColumns.find((column) => column.field.name === '身份证号码')?.columnName
-  const hrBankNameColumn = hrColumns.find((column) => column.field.name === '工资卡开户银行')?.columnName
-  const hrBankCardColumn = hrColumns.find((column) => column.field.name === '工资卡卡号')?.columnName
-  if (!hrIdColumn || !hrBankNameColumn || !hrBankCardColumn) return
-
-  const bankByIdCard = new Map<string, { bankName: string; bankCard: string }>()
-  for (const row of rows) {
-    const idCard = normalizeUniqueValue(row[idColumn])
-    if (!idCard) continue
-    const bankName = String(row[bankNameColumn] ?? '').trim()
-    const bankCard = String(row[bankCardColumn] ?? '').trim()
-    if (!bankName && !bankCard) continue
-    const current = bankByIdCard.get(idCard) ?? { bankName: '', bankCard: '' }
-    bankByIdCard.set(idCard, {
-      bankName: bankName || current.bankName,
-      bankCard: bankCard || current.bankCard
-    })
-  }
-  if (bankByIdCard.size === 0) return
-
-  const hrRows = await all<Record<string, unknown>>(
-    database,
-    `SELECT "id", ${quoteIdentifier(hrIdColumn)} AS id_card,
-            ${quoteIdentifier(hrBankNameColumn)} AS bank_name,
-            ${quoteIdentifier(hrBankCardColumn)} AS bank_card
-     FROM ${quoteIdentifier(hr.name)}`
-  )
-  for (const row of hrRows) {
-    const idCard = normalizeUniqueValue(row.id_card as WorksheetRecordValue | undefined)
-    const bank = idCard ? bankByIdCard.get(idCard) : undefined
-    if (!bank) continue
-    const currentBankName = String(row.bank_name ?? '').trim()
-    const currentBankCard = String(row.bank_card ?? '').trim()
-    const nextBankName = currentBankName || bank.bankName
-    const nextBankCard = currentBankCard || bank.bankCard
-    if (nextBankName === currentBankName && nextBankCard === currentBankCard) continue
-    await run(
-      database,
-      `UPDATE ${quoteIdentifier(hr.name)}
-       SET ${quoteIdentifier(hrBankNameColumn)} = ?,
-           ${quoteIdentifier(hrBankCardColumn)} = ?,
-           "md_updated_at" = ?
-       WHERE "id" = ?`,
-      [nextBankName, nextBankCard, new Date().toISOString(), row.id]
-    )
-  }
-}
-
-async function buildBudgetAlignmentMessages(
-  database: Awaited<ReturnType<typeof getDatabase>>,
-  worksheet: ReturnType<typeof readWorksheetMetadata>[number],
-  rows: Array<Record<string, WorksheetRecordValue>>
-): Promise<string[]> {
-  if (!isBudgetWorksheetName(worksheet.name)) return []
-
-  const worksheets = readWorksheetMetadata()
-  const columns = getWorksheetLocalColumns(worksheet)
-  const idColumn = findIdentityColumnFromColumns(columns)
-  if (!idColumn) return ['人员对齐：预算底稿缺少证件号码字段，未执行校验']
-
-  const budgetIds = new Set(
-    rows
-      .map((row) => normalizeUniqueValue(row[idColumn]))
-      .filter((value): value is string => Boolean(value))
-  )
-  if (budgetIds.size === 0) return ['人员对齐：预算底稿没有可识别的证件号码，未执行校验']
-
-  if (worksheet.name === '预算在职') {
-    const activeIds = await loadWorksheetIdentitySet(database, worksheets, '在职工资')
-    const retiredIds = await loadWorksheetIdentitySet(database, worksheets, '退休工资')
-    const otherIds = await loadWorksheetIdentitySet(database, worksheets, '其他工资')
-    if (activeIds.size === 0) return ['人员对齐：未检测到在职工资数据，预算在职底稿暂未校验']
-
-    const newInIntegrated = countMissing(activeIds, budgetIds)
-    const movedToRetired = countWhere(budgetIds, (id) => !activeIds.has(id) && retiredIds.has(id))
-    const movedToOther = countWhere(budgetIds, (id) => !activeIds.has(id) && otherIds.has(id))
-    const notFound = countWhere(
-      budgetIds,
-      (id) => !activeIds.has(id) && !retiredIds.has(id) && !otherIds.has(id)
-    )
-    if (newInIntegrated === 0 && movedToRetired === 0 && movedToOther === 0 && notFound === 0) {
-      return ['人员对齐：预算在职底稿与在职工资一致']
-    }
-    return [
-      `人员对齐：在职工资新增 ${newInIntegrated} 人；底稿中 ${movedToRetired} 人已在退休工资、${movedToOther} 人已在其他工资、${notFound} 人未在三张工资表找到`
-    ]
-  }
-
-  if (worksheet.name === '预算退休' || worksheet.name === '预算其他') {
-    const activeIds = await loadWorksheetIdentitySet(database, worksheets, '在职工资')
-    const retiredIds = await loadWorksheetIdentitySet(database, worksheets, '退休工资')
-    const otherIds = await loadWorksheetIdentitySet(database, worksheets, '其他工资')
-    const sourceName = worksheet.name === '预算退休' ? '退休工资' : '其他工资'
-    const sourceIds = worksheet.name === '预算退休' ? retiredIds : otherIds
-    const wrongActive = countWhere(budgetIds, (id) => !sourceIds.has(id) && activeIds.has(id))
-    const wrongRetired =
-      worksheet.name === '预算退休'
-        ? 0
-        : countWhere(budgetIds, (id) => !sourceIds.has(id) && retiredIds.has(id))
-    const wrongOther =
-      worksheet.name === '预算其他'
-        ? 0
-        : countWhere(budgetIds, (id) => !sourceIds.has(id) && otherIds.has(id))
-
-    if (sourceIds.size === 0) return [`人员对齐：未检测到${sourceName}数据，${worksheet.name}底稿暂未校验`]
-
-    const newInIntegrated = countMissing(sourceIds, budgetIds)
-    const notFound = countWhere(
-      budgetIds,
-      (id) => !activeIds.has(id) && !retiredIds.has(id) && !otherIds.has(id)
-    )
-    if (newInIntegrated === 0 && wrongActive === 0 && wrongRetired === 0 && wrongOther === 0 && notFound === 0) {
-      return [`人员对齐：${worksheet.name}底稿与${sourceName}一致`]
-    }
-    return [
-      `人员对齐：${sourceName}新增 ${newInIntegrated} 人；底稿中 ${wrongActive} 人已在在职工资、${wrongRetired} 人已在退休工资、${wrongOther} 人已在其他工资、${notFound} 人未在三张工资表找到`
-    ]
-  }
-
-  return []
 }
 
 async function loadWorksheetIdentitySet(

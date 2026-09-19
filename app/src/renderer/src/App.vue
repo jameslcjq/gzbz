@@ -28,7 +28,6 @@ const AnnualAdjustmentPage = defineAsyncComponent(() => import('./components/Ann
 const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/MonthlyPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
 const HistorySalaryPage = defineAsyncComponent(() => import('./components/HistorySalaryPage.vue'))
-const BudgetUpdateDialog = defineAsyncComponent(() => import('./components/BudgetUpdateDialog.vue'))
 const PivotPage = defineAsyncComponent(() => import('./components/PivotPage.vue'))
 const ReimbursementWorkspace = defineAsyncComponent(() => import('./components/ReimbursementWorkspace.vue'))
 const StatReportPage = defineAsyncComponent(() => import('./components/StatReportPage.vue'))
@@ -46,7 +45,6 @@ import {
 import type { PermissionId } from '@shared/permissions'
 import {
   appendSyncSummaryWarnings,
-  buildBudgetActiveMasterSyncWarnings,
   buildHrMasterSyncWarnings,
   buildTeacherDetailMasterSyncWarnings,
   buildTownshipMasterSyncWarnings,
@@ -56,7 +54,6 @@ import {
 import type {
   AnnualReportWorkflowInput,
   AppSummary,
-  BudgetWorkbookExportFileResult,
   ExcelImportLog,
   ImportBatchSummary,
   ImportWatcherStatus,
@@ -141,7 +138,7 @@ const hasVisitedPayrollModule = ref(activeModuleKey.value === 'payroll')
 const hasVisitedIntegrationModule = ref(activeModuleKey.value === 'integration')
 const hasVisitedPivotModule = ref(activeModuleKey.value === 'pivot')
 const hasVisitedReimbursementModule = ref(activeModuleKey.value === 'reimbursement')
-// 工资表格大块（工资数据/预算/年报/乡镇/房补/人事）共用一个 WorksheetView；
+// 工资表格大块（工资数据/年报/乡镇/房补/人事）共用一个 WorksheetView；
 // 一体化、工资业务、统计分析这三个模块没有自己的工作表侧栏。
 const showWorksheetGroup = computed(() => !nonWorksheetModuleKeys.has(activeModuleKey.value))
 const hasVisitedWorksheetGroup = ref(showWorksheetGroup.value)
@@ -158,7 +155,6 @@ const workflowRunningKey = ref('')
 const annualReportDialogVisible = ref(false)
 const annualReportHistoryPeriods = ref<HistorySalaryPeriodSummary[]>([])
 const annualReportHistoryPeriodKey = ref('')
-const budgetUpdateDialogVisible = ref(false)
 const annualReportForm = ref<AnnualReportWorkflowInput>({
   historyPeriod: { year: new Date().getFullYear() - 1, month: 12 },
   totalPerformance: 0,
@@ -174,7 +170,6 @@ let importWatcherInitialized = false
 let importWatcherTimer: ReturnType<typeof setInterval> | undefined
 let hrMasterSyncPrompting = false
 let townshipSyncPrompting = false
-let budgetActiveSyncPrompting = false
 let teacherDetailSyncPrompting = false
 
 const syncDiffDialogVisible = ref(false)
@@ -360,9 +355,6 @@ watch(activeModuleKey, () => {
 })
 
 const defaultViewByWorksheet: Record<string, string> = {
-  '预算在职': '全部',
-  '预算退休': '全部',
-  '预算其他': '全部',
   '在职工资': '全部'
 }
 
@@ -588,12 +580,6 @@ async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
     await openAnnualReportDialog()
     return
   }
-  if (workflowKey === 'budget.update') {
-    // 弹出期间选择；对话框自行带 payload 执行工作流并展示结果。
-    budgetUpdateDialogVisible.value = true
-    return
-  }
-
   // 核算新房补按月取数：人员明细导出按费款所属期、退休工资按业务年月筛选。
   // 留空则沿用旧行为（全表取数），保证既有用法不受影响。
   let effectivePayload = payload
@@ -606,28 +592,6 @@ async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
   workflowRunningKey.value = workflowKey
   try {
     const result = await window.salaryApi.runWorkflow(workflowKey, effectivePayload)
-    if (result.budgetExport) {
-      const summary = result.budgetExport.files
-        .map((file: BudgetWorkbookExportFileResult) => `${file.worksheetName} ${file.rowCount} 人`)
-        .join('，')
-      ElMessage.success(`预算三张表已生成：${summary}`)
-      try {
-        await ElMessageBox.confirm(
-          `文件已生成到：${result.budgetExport.outputDir}\n${summary}`,
-          '预算三张表生成完成',
-          {
-            confirmButtonText: '打开文件夹',
-            cancelButtonText: '关闭',
-            type: 'success'
-          }
-        )
-        const openError = await window.salaryApi.openLocalPath(result.budgetExport.outputDir)
-        if (openError) ElMessage.error(`打开文件夹失败：${openError}`)
-      } catch {
-        // 用户关闭结果提示，不影响已经生成的文件。
-      }
-      return
-    }
     pushWorkflowNotice(result)
     if (result.ok && result.warnings.length === 0) {
       ElMessage.success(`${result.workflowName}执行完成，影响 ${result.affectedRows} 行`)
@@ -997,7 +961,6 @@ async function handleImportedWorksheetName(worksheetName?: string) {
     await handleTownshipImported()
     return
   }
-  // 预算在职导入后不再自动比对/更新人事信息主表（按业务要求，预算数据不回流人事管理）
   if (worksheetName === '在编教职工基本信息') {
     await promptTeacherDetailMasterSync()
   }
@@ -1044,38 +1007,6 @@ async function promptHrMasterSync() {
     ElMessage.error(error instanceof Error ? error.message : '人事信息更新失败')
   } finally {
     hrMasterSyncPrompting = false
-  }
-}
-
-async function promptBudgetActiveMasterSync() {
-  if (budgetActiveSyncPrompting) return
-  budgetActiveSyncPrompting = true
-  try {
-    const preview = await window.salaryApi.previewBudgetActiveMasterSync()
-    const warnings = buildBudgetActiveMasterSyncWarnings(preview)
-    if (preview.updatableRows === 0) {
-      await showIdCardLookupNotice('预算在职身份证匹配提醒', warnings)
-      return
-    }
-
-    const title = preview.masterRows === 0 ? '更新人事信息主表' : '发现人事信息差异'
-    const selections = await openSyncDiffDialog(
-      title,
-      appendSyncSummaryWarnings(`预算在职：新增 ${preview.insertRows} 人，更新 ${preview.updateRows} 人`, warnings),
-      flattenSyncDiffRows('预算在职', preview.diffs, 'budgetRecordId')
-    )
-    if (!selections) return
-
-    const result = await window.salaryApi.applyBudgetActiveMasterSync(selections)
-    ElMessage.success(
-      `已更新人事信息：新增 ${result.insertedRows} 人，更新 ${result.updatedRows} 人`
-    )
-    await loadRecords()
-  } catch (error) {
-    if (error === 'cancel' || error === 'close') return
-    ElMessage.error(error instanceof Error ? error.message : '预算在职同步失败')
-  } finally {
-    budgetActiveSyncPrompting = false
   }
 }
 
@@ -1478,14 +1409,6 @@ async function promptPendingMasterSyncs() {
     }
   } catch {
     // 启动补偿检查只做机会性提醒，缺表或对照数据未准备好时不打断主界面。
-  }
-  try {
-    const preview = await window.salaryApi.previewBudgetActiveMasterSync()
-    if (preview.masterRows === 0 && preview.updatableRows > 0) {
-      await promptBudgetActiveMasterSync()
-    }
-  } catch {
-    // 同上：预算在职尚未导入时不打断主界面。
   }
   try {
     const preview = await window.salaryApi.previewTeacherDetailMasterSync()
@@ -2085,7 +2008,6 @@ onUnmounted(() => {
       </template>
     </el-dialog>
 
-    <BudgetUpdateDialog v-model="budgetUpdateDialogVisible" @completed="loadRecords" />
 
     <el-dialog v-model="lookupFailureDialogVisible" :title="lookupFailureTitle" width="980px">
       <el-table

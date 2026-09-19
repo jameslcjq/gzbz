@@ -1,6 +1,7 @@
 import { readExternalWorkbook } from '../../services/readExternalWorkbook'
 import * as XLSX from 'xlsx'
 import { excelCellToValue } from '../../services/excelIo'
+import { parseInvoiceDate } from '../../../shared/invoiceDate'
 
 type DbStatement = {
   all: (...params: any[]) => any[]
@@ -16,6 +17,7 @@ export type InvoiceWorkbookField =
   | 'payee_name'
   | 'reimbursement_subject'
   | 'pay_amount'
+  | 'invoice_date'
   | 'summary'
   | 'payee_account'
   | 'payee_bank'
@@ -43,6 +45,10 @@ export type InvoiceWorkbookExtractResult = {
   headerRowNumber?: number
   rows: InvoiceWorkbookExtractedRow[]
   skippedCount: number
+  /** 其中因为开票日期缺失或写错而被跳过的行数，单独报告，别混在 skippedCount 里说不清。 */
+  missingDateCount: number
+  /** 被跳过的行号与原因，最多留前若干条供界面回显。 */
+  dateIssues: Array<{ rowNumber: number; message: string }>
   reason?: string
 }
 
@@ -51,10 +57,20 @@ export type InvoiceWorkbookImportResult = InvoiceWorkbookExtractResult & {
   insertedIds: number[]
 }
 
+// 用于**识别**这是不是一张发票登记表。开票日期故意不在这里：
+// 老模板没有那一列，加进来会让整个工作簿识别不出、被路由去别的模块，
+// 用户看到的会是"未找到工作表"之类完全不相干的报错。
+// 识别照旧，然后在 extract 阶段单独检查开票日期列，给一句能照着做的话。
 const REQUIRED_FIELDS = ['payee_name', 'reimbursement_subject', 'pay_amount'] as const
+
+// 开票日期是第 4 层软查重（收款人 + 开票日期 + 金额）的鉴别力来源，见 invoiceDedup.ts。
+// 缺这一列就整表拒收：批量导入是最容易一次性灌进几十张无保护发票的入口，
+// 在这里放行等于把查重的窟窿开到最大。
+const REQUIRED_DATE_FIELD: InvoiceWorkbookField = 'invoice_date'
 
 const HEADER_ALIASES: Record<InvoiceWorkbookField, string[]> = {
   payee_name: ['收款人姓名', '收款人名称', '实际收款人', '收款人', '收款单位'],
+  invoice_date: ['开票日期', '发票日期', '开票时间', '发票时间'],
   reimbursement_subject: ['记账科目', '报账科目', '报销科目', '支出科目'],
   pay_amount: ['支付金额', '报销金额', '付款金额', '金额'],
   summary: ['摘要', '用途', '事由'],
@@ -98,21 +114,31 @@ function detectHeaderField(value: unknown): InvoiceWorkbookField | null {
   return null
 }
 
-function sheetRows(sheet: XLSX.WorkSheet): Array<{ rowNumber: number; values: unknown[] }> {
+/**
+ * 逐行取值。`values` 用单元格的**显示值**（`cell.w`），这是金额等字段一直以来的口径。
+ *
+ * 但日期不能用显示值：Excel 把日期存成序列号，`w` 是按本地格式渲染出来的
+ * `9/15/26` 这种——月日顺序随区域设置变，解析它等于猜。所以额外带一份
+ * `rawValues`（`cell.v`），日期列专走这一份：cellDates 打开时它是 Date 对象，
+ * 关着时是序列号，两种 parseInvoiceDate 都认得。
+ */
+function sheetRows(sheet: XLSX.WorkSheet): Array<{ rowNumber: number; values: unknown[]; rawValues: unknown[] }> {
   const ref = sheet['!ref']
   if (!ref) return []
   const range = XLSX.utils.decode_range(ref)
-  const rows: Array<{ rowNumber: number; values: unknown[] }> = []
+  const rows: Array<{ rowNumber: number; values: unknown[]; rawValues: unknown[] }> = []
   for (let rowIndex = range.s.r; rowIndex <= range.e.r; rowIndex += 1) {
     const values: unknown[] = []
+    const rawValues: unknown[] = []
     let hasValue = false
     for (let colIndex = range.s.c; colIndex <= range.e.c; colIndex += 1) {
       const cell = sheet[XLSX.utils.encode_cell({ r: rowIndex, c: colIndex })] as XLSX.CellObject | undefined
       const value = cell?.w ?? cell?.v ?? ''
       if (text(value)) hasValue = true
       values.push(value)
+      rawValues.push(cell?.v ?? cell?.w ?? '')
     }
-    if (hasValue) rows.push({ rowNumber: rowIndex + 1, values })
+    if (hasValue) rows.push({ rowNumber: rowIndex + 1, values, rawValues })
   }
   return rows
 }
@@ -218,9 +244,25 @@ export function extractInvoiceWorkbookRows(workbook: XLSX.WorkBook): InvoiceWork
       matched: false,
       rows: [],
       skippedCount: 0,
+      missingDateCount: 0,
+      dateIssues: [],
       reason: hasInvoiceSheet
         ? '找到“发票登记”表，但前20行没有同时包含“收款人姓名/记账科目/支付金额”的表头'
         : '未找到“发票登记”表，且没有同时包含“收款人姓名/记账科目/支付金额”的表头',
+    }
+  }
+
+  if (candidate.headerMap[REQUIRED_DATE_FIELD] === undefined) {
+    return {
+      matched: false,
+      rows: [],
+      skippedCount: 0,
+      missingDateCount: 0,
+      dateIssues: [],
+      reason:
+        `“${candidate.sheetName}”缺少「开票日期」列，不能导入。` +
+        '请在表里加一列「开票日期」（8 位数字即可，如 20260915）后重新导入——' +
+        '没有开票日期的发票不参与重复报账检查。',
     }
   }
 
@@ -229,6 +271,8 @@ export function extractInvoiceWorkbookRows(workbook: XLSX.WorkBook): InvoiceWork
   const headerIndex = rows.findIndex((row) => row.rowNumber === candidate.headerRowNumber)
   const importedRows: InvoiceWorkbookExtractedRow[] = []
   let skippedCount = 0
+  let missingDateCount = 0
+  const dateIssues: Array<{ rowNumber: number; message: string }> = []
 
   for (const row of rows.slice(headerIndex + 1)) {
     const payeeName = text(getValue(row.values, candidate.headerMap, 'payee_name'))
@@ -254,10 +298,25 @@ export function extractInvoiceWorkbookRows(workbook: XLSX.WorkBook): InvoiceWork
       continue
     }
 
+    // 开票日期逐行必填。批量导入不给「日期不清」的出口：那是手工录入时
+    // 针对单张票的**有意**例外，而这里一个空单元格多半是漏填，
+    // 放行就等于悄悄灌进一批没有查重保护的发票。
+    const rawDate = getValue(row.rawValues, candidate.headerMap, 'invoice_date')
+    const dateResult = parseInvoiceDate(
+      text(rawDate) ? rawDate : getValue(row.values, candidate.headerMap, 'invoice_date')
+    )
+    if (!dateResult.ok) {
+      skippedCount += 1
+      missingDateCount += 1
+      if (dateIssues.length < 10) dateIssues.push({ rowNumber: row.rowNumber, message: dateResult.message })
+      continue
+    }
+
     const data: Record<string, any> = {
       payee_name: payeeName,
       reimbursement_subject: subjectName,
       pay_amount: amount,
+      invoice_date: dateResult.value,
       status: '待报销',
       archived: 0,
       verify_status: 'manual',
@@ -281,7 +340,13 @@ export function extractInvoiceWorkbookRows(workbook: XLSX.WorkBook): InvoiceWork
     headerRowNumber: candidate.headerRowNumber,
     rows: importedRows,
     skippedCount,
-    reason: importedRows.length ? undefined : '识别到发票登记表，但没有可导入的数据行',
+    missingDateCount,
+    dateIssues,
+    reason: importedRows.length
+      ? undefined
+      : missingDateCount > 0
+        ? `识别到发票登记表，但 ${missingDateCount} 行的开票日期为空或写错，没有可导入的数据行`
+        : '识别到发票登记表，但没有可导入的数据行',
   }
 }
 

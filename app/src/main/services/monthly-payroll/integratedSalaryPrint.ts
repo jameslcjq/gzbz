@@ -6,7 +6,7 @@ import { readUnitSettings } from '../unitSettings'
 import type { SalaryPeriod } from '../../../shared/salaryPeriod'
 import type { HistorySalaryRecord } from '../../../shared/historySalary'
 import type { SalaryExtraSheet } from './salaryPrintHtml'
-import { resolveHistoryBudgetCategoryLabel } from '../../../shared/historyBudgetComparison'
+import { resolveHistorySalaryCategoryLabel } from '../../../shared/historySalary'
 
 export const INTEGRATED_PRINT_SHEETS = ['在职工资', '退休工资', '其他工资'] as const
 type SheetName = typeof INTEGRATED_PRINT_SHEETS[number]
@@ -20,7 +20,7 @@ export function historyPrintRows(records: HistorySalaryRecord[], name: SheetName
       if (value !== undefined) values[column.name] = value
     }
     const localType = { 'local-active': '在职工资', 'local-retired': '退休工资', 'local-other': '其他工资' }[record.salaryTypeId]
-    const category = String(values['工资类别名称'] ?? resolveHistoryBudgetCategoryLabel(record.salaryCategory, record.rawValues))
+    const category = String(values['工资类别名称'] ?? resolveHistorySalaryCategoryLabel(record.salaryCategory, record.rawValues))
     const retired = /退休|离休/.test(category)
     // 一体化回补的退休明细仍沿用导入拆分规则：备注一非空归其他工资。
     const target = localType ?? (/其他|遗属|遗补/.test(category) || (retired && String(values['备注一'] ?? '').trim())

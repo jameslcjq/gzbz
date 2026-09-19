@@ -1,6 +1,6 @@
 import { getDb } from '../db/client'
 import { historicalInvoiceEntries, invoiceInstallments, withInvoiceProgress } from '../../../shared/invoiceInstallments'
-import { findSoftDuplicate, normalizeBlanksForInsert } from '../services/invoiceDedup'
+import { SOFT_DUP_KEY_COLUMNS, findSoftDuplicate, normalizeBlanksForInsert } from '../services/invoiceDedup'
 
 const columnCache = new Map<string, Set<string>>()
 
@@ -88,11 +88,11 @@ function createInvoiceRepo() {
       delete normalized.sync_uid
       if (!normalized.dup_warning_id) {
         const hit = findSoftDuplicate({
-          sellerName: normalized.seller_name,
+          payeeName: normalized.payee_name,
           invoiceDate: normalized.invoice_date,
-          totalAmount: typeof normalized.total_amount === 'number'
-            ? normalized.total_amount
-            : Number(normalized.total_amount),
+          payAmount: typeof normalized.pay_amount === 'number'
+            ? normalized.pay_amount
+            : Number(normalized.pay_amount),
         })
         if (hit) normalized.dup_warning_id = hit.id
       }
@@ -115,19 +115,19 @@ function createInvoiceRepo() {
           throw new Error('该字段关联报账记录，请先撤销相关批次再修改')
         }
       }
-      // 只有当编辑动到了三要素之一才重新查
-      const keysTouched = ['seller_name', 'invoice_date', 'total_amount'].some((k) => k in normalized)
+      // 只有当编辑动到了三要素之一才重新查（三项即 SOFT_DUP_KEY_COLUMNS）
+      const keysTouched = SOFT_DUP_KEY_COLUMNS.some((k) => k in normalized)
       if (keysTouched && !('dup_warning_id' in normalized)) {
         const current = getDb().prepare(
-          'SELECT seller_name, invoice_date, total_amount FROM invoice WHERE id = ?'
+          `SELECT ${SOFT_DUP_KEY_COLUMNS.join(', ')} FROM invoice WHERE id = ?`
         ).get(id) as any
         const merged = { ...current, ...normalized }
         const hit = findSoftDuplicate({
-          sellerName: merged.seller_name,
+          payeeName: merged.payee_name,
           invoiceDate: merged.invoice_date,
-          totalAmount: typeof merged.total_amount === 'number'
-            ? merged.total_amount
-            : Number(merged.total_amount),
+          payAmount: typeof merged.pay_amount === 'number'
+            ? merged.pay_amount
+            : Number(merged.pay_amount),
           excludeId: id,
         })
         normalized.dup_warning_id = hit ? hit.id : null

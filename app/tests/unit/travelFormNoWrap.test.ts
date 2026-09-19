@@ -73,20 +73,24 @@ describe('版面高度与数据无关', () => {
       }
     ])
 
+  // 2.6.30 起版面就是纸面尺寸（225×135mm，零缩放），字号写的也是纸上的 pt：
+  // 基准 FIT_PT.meta = 10.12（原版面 12.5 × 0.81），下限 MIN_PT = 5（原版面 6 × 0.833）。
+  // 事由格还从 colspan=15 单格变成 rowspan=2 + .sf-reason-wrap（纸上本来就印了两行）。
   const reasonPt = (html: string): number => {
-    const matched = /<td colspan="15" class="sf-left"><span class="tv-v" style="font-size:([\d.]+)pt"/.exec(html)
+    const matched =
+      /<td colspan="15"[^>]*class="[^"]*sf-reason-cell[^"]*"[^>]*><span class="tv-v sf-reason-wrap" style="font-size:([\d.]+)pt"/.exec(html)
     expect(matched, '报销事由摘要那一格应该带按格宽算出来的字号').toBeTruthy()
     return Number(matched![1])
   }
 
   it('事由越长字号越小，不靠换行消化', () => {
-    expect(reasonPt(render('参加培训'))).toBe(12.5)
-    expect(reasonPt(render('参加县教育局组织的教学能力提升专项培训并送报表'.repeat(3)))).toBeLessThan(12.5)
+    expect(reasonPt(render('参加培训'))).toBe(10.12)
+    expect(reasonPt(render('参加县教育局组织的教学能力提升专项培训并送报表'.repeat(3)))).toBeLessThan(10.12)
   })
 
   it('长到极限也只是截断，仍然一行', () => {
     const html = render('参加会议'.repeat(80))
     expect(html).toContain('…')
-    expect(reasonPt(html)).toBe(6)
+    expect(reasonPt(html)).toBe(5)
   })
 })

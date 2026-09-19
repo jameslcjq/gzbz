@@ -13,6 +13,7 @@ import type {
   HistorySalarySnapshotSource
 } from '../../shared/historySalary'
 import { historyPeriodWriteRejection } from '../../shared/historySalary'
+import { createOperationBatch, logRowsBeforeDelete } from './operationLog'
 import {
   mergeHistorySalaryFieldColumns,
   selectHistorySalaryFieldConfigs,
@@ -136,7 +137,7 @@ export async function queryHistorySalaryRecords(
   // 这里**不取 raw_json**：它平均 6.9 KB/行，一页 100 行就是 ~700 KB，解析完还要经 IPC
   // 序列化给渲染层——而界面上只有「原始字段」面板会用它，且只用当前点开的那一条。
   // 需要时由 readHistorySalaryRawValues 按 id 单条取。
-  // （不分页的 listHistorySalaryRecords 不能这么改：年报、预算比对、绩效资格都要读 rawValues。）
+  // （不分页的 listHistorySalaryRecords 不能这么改：年报、绩效资格都要读 rawValues。）
   const rows = await all<StoredRecordRow>(
     database,
     `SELECT r.id, p.year, p.month, r.salary_type_id, r.salary_category, r.batch_id, r.batch_name,
@@ -178,6 +179,18 @@ export async function queryHistorySalaryRecords(
   }
 }
 
+/**
+ * 清空全部历史工资档案。
+ *
+ * 这是**破坏性的独立动作**，和三张工资表的清空同一档次，所以必须同样带操作日志和
+ * 回收站快照：`historyPeriodWriteRejection` 只管"写入"，管不住 DELETE；封存月份
+ * 在这里是能被删掉的，而月结封存的本地快照删掉之后**没有任何地方能重新同步回来**
+ * （三张表已经前滚到下月，源数据不在了）。
+ *
+ * 因此这里做两件事：
+ *   1. 删除前把两张表整表快照进 record_change_logs，挂在一个 operation_batch 下；
+ *   2. 数出其中有多少个「本地封存」月份并回给界面，让确认文案能说实话。
+ */
 export async function clearAllHistorySalary(): Promise<HistorySalaryClearResult> {
   const database = await getDatabase()
   await ensureHistorySalaryTables()
@@ -189,8 +202,36 @@ export async function clearAllHistorySalary(): Promise<HistorySalaryClearResult>
     database,
     'SELECT COUNT(*) AS total FROM history_salary_records'
   )
+  const sealedLocalCount = await all<{ total: number }>(
+    database,
+    `SELECT COUNT(*) AS total FROM history_salary_periods
+      WHERE snapshot_source = 'local' AND sealed = 1`
+  )
+  const deletedPeriods = Number(periodCount[0]?.total ?? 0)
+  const deletedRows = Number(recordCount[0]?.total ?? 0)
+  const deletedSealedLocalPeriods = Number(sealedLocalCount[0]?.total ?? 0)
+
+  const batchId = await createOperationBatch(database, {
+    kind: 'history-salary.clear-all',
+    targetType: 'history-salary',
+    targetName: '全部月份',
+    reason: '清空全部历史工资档案',
+    meta: { deletedPeriods, deletedRows, deletedSealedLocalPeriods }
+  })
+
   await run(database, 'BEGIN TRANSACTION')
   try {
+    // 先留快照再删：封存的本地月结档案一旦删掉就没有第二个来源了。
+    await logRowsBeforeDelete(database, {
+      batchId,
+      tableName: 'history_salary_records',
+      action: 'clear'
+    })
+    await logRowsBeforeDelete(database, {
+      batchId,
+      tableName: 'history_salary_periods',
+      action: 'clear'
+    })
     await run(database, 'DELETE FROM history_salary_records')
     await run(database, 'DELETE FROM history_salary_periods')
     await run(database, 'COMMIT')
@@ -198,10 +239,7 @@ export async function clearAllHistorySalary(): Promise<HistorySalaryClearResult>
     await run(database, 'ROLLBACK')
     throw error
   }
-  return {
-    deletedPeriods: Number(periodCount[0]?.total ?? 0),
-    deletedRows: Number(recordCount[0]?.total ?? 0)
-  }
+  return { deletedPeriods, deletedRows, deletedSealedLocalPeriods }
 }
 
 export async function ensureHistorySalaryTables(): Promise<void> {

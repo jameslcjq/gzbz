@@ -340,6 +340,13 @@ declare global {
           hash?: string;
         }>;
         checkDuplicate: (sourcePath: string) => Promise<IpcResponse<any>>;
+        /** 按 收款人 + 开票日期 + 金额 查疑似重复的全部命中（只读，三要素缺一返回空数组）。 */
+        findSoftDuplicates: (input: {
+            payeeName?: string | null;
+            invoiceDate?: string | null;
+            payAmount?: number | null;
+            excludeId?: number | null;
+        }) => Promise<IpcResponse<any[]>>;
         quarantineFromWatch: (filePath: string) => Promise<IpcResponse<string | null>>;
         removeFromWatch: (filePath: string) => Promise<IpcResponse>;
         openFile: (filePath: string) => Promise<IpcResponse>;

@@ -4,7 +4,6 @@ import { getWorksheetLocalColumns } from '../db/schema'
 import { writeAoaWorkbook } from './excelIo'
 import { getWorksheetById, tableNameOf } from './worksheetTable'
 import { getViewCondition } from './worksheetRecords'
-import { isBudgetWorksheetName } from '../../shared/budgetImportPolicy'
 
 export async function exportWorksheetToExcel(
   worksheetId: string,
@@ -40,10 +39,7 @@ export async function exportWorksheetToExcel(
     dialogResult.filePath,
     worksheet.name,
     [
-      columns.map(({ field }) => isBudgetWorksheetName(worksheet.name) &&
-        worksheet.fields.filter((candidate) => candidate.name === field.name).length > 1
-        ? field.importSource ?? field.name
-        : field.name),
+      columns.map(({ field }) => field.name),
       ...rows.map((row) => columns.map((column) => row[column.columnName] ?? ''))
     ]
   )

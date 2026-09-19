@@ -34,7 +34,6 @@ export const importFailedFolder = join(importFolder, '导入失败')
 // 导入监听器只监控 importFolder 根目录（depth: 0），不会抢先读取该子目录。
 export const portalDownloadStagingFolder = join(importFolder, '下载待识别')
 export const portalDownloadPendingFolder = join(importFolder, '待确认')
-export const budgetExportFolder = join(importFolder, '预算导出')
 // 顶层「工资数据」：只放每月工资报账月结归档（YYYY-MM）。与「数据导入」平级。
 export const salaryOutputRoot = payrollInstance.salaryOutputRoot
 // 顶层「数据输出」：除工资报账外的一切输出，平铺不建子目录。
@@ -154,7 +153,6 @@ export function ensureBusinessFolders(): void {
     importFailedFolder,
     portalDownloadStagingFolder,
     portalDownloadPendingFolder,
-    budgetExportFolder,
     salaryOutputRoot,
     dataOutputRoot,
     tempRoot,

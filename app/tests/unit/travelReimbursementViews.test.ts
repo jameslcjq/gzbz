@@ -218,10 +218,23 @@ describe('人民币大写只有一份实现', () => {
     }
   })
 
-  it('金额显示格式没有被顺手合并 —— 两张纸的要求本来就不同', () => {
-    // 学校样表两位小数；登记单/报销单整数不带小数位，对齐印刷好的格子。
-    expect(source('src/shared/travelSchoolForms.ts')).toContain('num(value).toFixed(2)')
-    expect(source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)).toContain('Number.isInteger(n) ? String(n)')
+  it('费用金额也只有一份实现：两张纸配套打印，口径必须一致', () => {
+    // 曾经是两份 amt：学校样表补两位小数、登记单/报销单整数不带小数位。
+    // 2026-09 业务口径统一（两张纸是同一笔报销、钉在一起交上去，印成 320 和 320.00
+    // 就是明显的不一致），合并进 travelFormPrimitives.printedAmount，两边 import。
+    const primitives = source('src/shared/travelFormPrimitives.ts')
+    expect(primitives).toContain('export function printedAmount(value: unknown): string')
+    expect(primitives).toContain('Number.isInteger(n) ? String(n)')
+    for (const path of [
+      'src/shared/travelSchoolForms.ts',
+      `${VIEW_DIR}/TravelReimbursementDocuments.vue`
+    ]) {
+      const text = source(path)
+      expect(text, `${path} 应引用公共的 printedAmount`).toContain('printedAmount as amt')
+      expect(text, `${path} 不应再自己实现金额格式`).not.toContain('const amt = (value: unknown)')
+    }
+    // 金额格（学校表 digitCells）和合计大写不受影响，仍按「分」逐位拆。
+    expect(source('src/shared/travelSchoolForms.ts')).toContain('function digitCells')
   })
 })
 
@@ -273,7 +286,10 @@ describe('出差登记单的套打口径', () => {
   it('最下方申请日期只打数字，年月日三个字留在 v() 外面', () => {
     // 年月日三个字留在 v()/vAt() 外面：不打印，但仍然占位，数字才落得准。
     // 位移参数是对纸调出来的，这里只关心「三个字没被包进值里」。
-    expect(doc).toMatch(/申请日期：\$\{vAt\(applyParts[^}]*\}\s*年\s*\$\{vAt\(applyParts[^}]*\}\s*月\s*\$\{vAt\(applyParts[^}]*\}\s*日/)
+    // 2.6.30 起「年月日」三个字包在 .sp-date-gap 里控制间距，但仍在 vAt() 外面。
+    expect(doc).toMatch(
+      /申请日期：\$\{vAt\(applyParts[^}]*\}<span class="sp-date-gap">\s*年\s*<\/span>\$\{vAt\(applyParts[^}]*\}<span class="sp-date-gap">\s*月\s*<\/span>\$\{vAt\(applyParts[^}]*\}<span class="sp-date-gap">\s*日\s*<\/span>/
+    )
     // 拼好的「2026年9月16日」整串打进去会和纸上印好的年月日重叠。
     expect(doc).not.toContain('function dateCn')
   })
@@ -285,8 +301,10 @@ describe('桌面端单据的打印字体', () => {
     expect(doc).toContain('font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif;')
     expect(doc).not.toContain('"SimSun"')
     // 套打格子是印死的，字号一改就可能顶出格 —— 这几个尺寸不许跟着字体一起动。
-    expect(doc).toContain('font-size: 22pt')
-    expect(doc).toContain('font-size: 24pt')
+    // 2.6.30 版面改为纸面尺寸、零缩放后，这里写的就是落到纸上的 pt（原来的 22 / 24
+    // 是缩放前的版面值，乘完 0.8333 之后纸上其实是这两个数）。
+    expect(doc).toContain('font-size: 20.81pt')
+    expect(doc).toContain('font-size: 24.24pt')
   })
 })
 
@@ -529,10 +547,19 @@ describe('差旅费报销单与学校报销单配套', () => {
 describe('两张学校表这一轮的位移与不打印项', () => {
   const forms = source('src/shared/travelSchoolForms.ts')
 
-  it('审核监督表：报销内容 +6cm，大写/小写 +5cm', () => {
-    expect(forms).toContain("报销内容（按照会计科目分类）：${vFit(settings.reimbursementSubject, FIT.auditSubject, FIT_PT.audit, { dx: 60 })}")
-    expect(forms).toContain('${vFit(rmbUpper(num(app.total_amount)), FIT.auditAmount, FIT_PT.audit, { dx: 50 })}')
-    expect(forms).toContain('${vFit(num(app.total_amount).toFixed(2), FIT.auditAmount, FIT_PT.audit, { dx: 50 })}')
+  it('审核监督表：报销内容与大写/小写都带右移，且能按格宽缩字号', () => {
+    // 位移值是对着纸调出来的，2.6.30 零缩放后换成纸面实测 mm（原来的 60 / 50 是
+    // 缩放前的版面值）。这里钉的是「三处都走 vFit + 带 dx + 有字号下限」，
+    // 具体毫米数留给对纸微调，不在测试里写死。
+    expect(forms).toMatch(
+      /报销内容（按照会计科目分类）：\$\{vFit\(settings\.reimbursementSubject, FIT\.auditSubject, FIT_PT\.audit, \{ dx: -?[\d.]+, minPt: MIN_PT \}\)\}/
+    )
+    expect(forms).toMatch(
+      /\$\{vFit\(rmbUpper\(num\(app\.total_amount\)\), FIT\.auditAmount, FIT_PT\.audit, \{ dx: -?[\d.]+, minPt: MIN_PT \}\)\}/
+    )
+    expect(forms).toMatch(
+      /\$\{vFit\(num\(app\.total_amount\)\.toFixed\(2\), FIT\.auditAmount, FIT_PT\.audit, \{ dx: -?[\d.]+, minPt: MIN_PT \}\)\}/
+    )
   })
 
   it('学校报销单的报销人不打印，留手写', () => {
@@ -569,7 +596,8 @@ describe('报销单抬头的出差事由', () => {
 
   it('出差人员姓名比抬头基准小一号', () => {
     expect(doc).toContain('.bx-info-name .tv-v)')
-    expect(doc).toContain('font-size: 10pt')
+    // 抬头基准 11.11pt，姓名小一号 → 10.1pt（2.6.30 纸面实测值）。
+    expect(doc).toContain('font-size: 10.1pt')
   })
 })
 
@@ -587,8 +615,8 @@ describe('套打时单元格不裁剪', () => {
   })
 
   it('抬头的出差地点、出差事由确实带纵向位移（会被裁的那种写法）', () => {
-    expect(doc).toMatch(/vFitTop\(topPlace, BX_TOP_PLACE_WIDTH_MM, -?\d+, -?\d+\)/)
-    expect(doc).toMatch(/vFitTop\(topReason, BX_TOP_REASON_WIDTH_MM, -?\d+, -?\d+\)/)
+    expect(doc).toMatch(/vFitTop\(topPlace, BX_TOP_PLACE_WIDTH_MM, -?[\d.]+, -?[\d.]+\)/)
+    expect(doc).toMatch(/vFitTop\(topReason, BX_TOP_REASON_WIDTH_MM, -?[\d.]+, -?[\d.]+\)/)
   })
 })
 
@@ -598,8 +626,9 @@ describe('报销单抬头两格：不换行，装不下就缩字号', () => {
   const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
 
   it('可用宽度按 colgroup 列宽算出来，不是拍脑袋', () => {
-    expect(doc).toContain('const BX_TOP_PLACE_WIDTH_MM = 60.6')
-    expect(doc).toContain('const BX_TOP_REASON_WIDTH_MM = 54.2')
+    // 2.6.30 零缩放后换成纸面实测列宽（原 60.6 / 54.2 是缩放前的版面宽）。
+    expect(doc).toContain('const BX_TOP_PLACE_WIDTH_MM = 66.37')
+    expect(doc).toContain('const BX_TOP_REASON_WIDTH_MM = 59.36')
   })
 
   it('不换行，字号由可用宽度算出，且有下限', () => {
@@ -614,8 +643,8 @@ describe('报销单抬头两格：不换行，装不下就缩字号', () => {
   })
 
   it('两格都走自适应，各带自己的左右/上下偏移', () => {
-    expect(doc).toMatch(/vFitTop\(topPlace, BX_TOP_PLACE_WIDTH_MM, -?\d+, -?\d+\)/)
-    expect(doc).toMatch(/vFitTop\(topReason, BX_TOP_REASON_WIDTH_MM, -?\d+, -?\d+\)/)
+    expect(doc).toMatch(/vFitTop\(topPlace, BX_TOP_PLACE_WIDTH_MM, -?[\d.]+, -?[\d.]+\)/)
+    expect(doc).toMatch(/vFitTop\(topReason, BX_TOP_REASON_WIDTH_MM, -?[\d.]+, -?[\d.]+\)/)
   })
 
   it('条目上限仍是 3 个、多了加「等」', () => {
@@ -654,7 +683,7 @@ describe('小计行字号与明细行一致', () => {
   it('小计行并入明细行那一组，字号自然一致', () => {
     const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
     expect(doc).toContain('.travel-print-root :deep(.bx-line-shift .tv-v) {')
-    expect(doc).toContain('font-size: 8.5pt')
+    expect(doc).toContain('font-size: 8.58pt')
   })
 })
 
@@ -674,8 +703,10 @@ describe('报销单明细格子恒为 6 行', () => {
     expect(doc).toContain('group.entries.slice(i, i + perPage)')
   })
 
-  it('设计行高保持 7.4mm —— 拉伸后正好是纸上的 8mm，别直接改成 8', () => {
-    expect(doc).toContain('.bx-r-data td) { height: 7.4mm; }')
+  it('明细行行高写的就是纸面高度，不再有拉伸换算', () => {
+    // 2.6.30 之前版面按比例拉伸到纸高，所以设计里写 7.4mm 才等于纸上 8mm。
+    // 零缩放之后版面就是纸，这里写多少纸上就是多少 —— 别再拿 7.4 这个换算前的数。
+    expect(doc).toContain('.bx-r-data td) { height: 8.47mm; }')
   })
 })
 

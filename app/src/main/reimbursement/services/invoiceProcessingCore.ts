@@ -279,10 +279,12 @@ export async function completeParsedInvoiceFile(parsed: InvoiceParseBundle): Pro
   applyBusinessDefaults(invoiceData, parsedFields)
 
   // 查重（先查硬重复 via 归档，这里查软重复）
+  // payee_name / pay_amount 由上一行的 applyBusinessDefaults → applyParsedInvoiceDefaults
+  // 补齐（销方回落收款人、价税合计回落支付金额），此处三项已就位。
   const softDup = findSoftDuplicate({
-    sellerName: invoiceData.seller_name,
+    payeeName: invoiceData.payee_name,
     invoiceDate: invoiceData.invoice_date,
-    totalAmount: invoiceData.total_amount,
+    payAmount: invoiceData.pay_amount,
   })
   if (softDup) invoiceData.dup_warning_id = softDup.id
 
@@ -293,7 +295,7 @@ export async function completeParsedInvoiceFile(parsed: InvoiceParseBundle): Pro
       ocrEngineVersion: OCR_ENGINE_VERSION, ruleVersion: RULE_VERSION,
       parseType: 'warning', parseReason: `疑似重复(#${softDup.id})`, parsedData: invoiceData })
     return { filePath, status: 'manual-needed',
-      reason: `疑似重复：销方+日期+金额与记录 #${softDup.id} 一致，请人工确认`,
+      reason: `疑似重复：收款人+开票日期+金额与记录 #${softDup.id} 一致，请人工确认`,
       parsedData: invoiceData, mismatchFields }
   }
 

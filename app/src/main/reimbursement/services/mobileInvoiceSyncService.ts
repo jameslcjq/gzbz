@@ -779,7 +779,7 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
   const notes: string[] = []
 
   if (requestedPayeeType === 'advance' && !advancePayeeName) {
-    notes.push('[代付款] 未填写代付款，按对公收款人入库。')
+    notes.push('[代付款] 未填写代付款，按直接支付的收款人入库。')
   }
 
   if (payeeType === 'advance') {

@@ -161,20 +161,64 @@
     </el-dialog>
 
     <!-- 疑似重复详情确认对话框 -->
-    <el-dialog v-model="dupDialogVisible" title="疑似重复发票 - 请确认" width="560px" class="dup-dialog">
+    <el-dialog v-model="dupDialogVisible" title="疑似重复发票 - 请人工核对" width="760px" class="dup-dialog">
       <div class="dup-detail-info">
-        <p><b>当前发票：</b>{{ dupInfo.current?.seller_name || '未知销方' }} | {{ dupInfo.current?.invoice_date || '未知日期' }} | ¥{{ Number(dupInfo.current?.total_amount || 0).toFixed(2) }}</p>
-        <p><b>疑似重复记录 #{{ dupInfo.existingId }}：</b>{{ dupInfo.amountLevel || '' }}</p>
-        <p style="color: #e6a23c;">该发票的销方、开票日期、价税合计与已有记录完全一致，可能是重复报销。</p>
-        <p>请确认：</p>
-        <ul style="padding-left: 20px; line-height: 2;">
-          <li>确认不是重复 → 点击<b>"确认入库"</b></li>
-          <li>确认是重复 → 点击<b>"取消"</b>，然后手动删除</li>
+        <p>
+          <b>当前发票 #{{ dupInfo.current?.id }}：</b>
+          {{ dupInfo.current?.payee_name || '未知收款人' }}
+          ｜ {{ dupInfo.current?.invoice_date || '无开票日期' }}
+          ｜ ¥{{ Number(dupInfo.current?.pay_amount || 0).toFixed(2) }}
+          ｜ {{ dupInfo.current?.reimbursement_subject || '未选科目' }}
+          <el-tag size="small" :type="dupInfo.amountLevel === '高风险' ? 'danger' : dupInfo.amountLevel === '中风险' ? 'warning' : 'info'">
+            {{ dupInfo.amountLevel }}
+          </el-tag>
+        </p>
+        <p class="dup-key-note">
+          收款人、开票日期、金额三项完全一致才会提醒。<b>记账科目不参与判断</b>——
+          同一张票计办公费还是维修费都成立，看科目会让「两次选了不同科目」的重复漏过去。
+        </p>
+        <el-table v-loading="dupMatchesLoading" :data="dupMatches" size="small" border max-height="260">
+          <el-table-column label="记录" width="72">
+            <template #default="{ row }">#{{ row.id }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="96">
+            <template #default="{ row }">
+              <!-- 撞上「已报销」意味着这笔钱已经付过一次，和撞上待报销完全不是一回事 -->
+              <el-tag size="small" :type="row.status === '已报销' ? 'danger' : 'warning'">
+                {{ row.status || '未知' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="报账批次" width="140">
+            <template #default="{ row }">{{ row.batch_no || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="报账日期" width="110">
+            <template #default="{ row }">{{ row.reimbursement_date || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="记账科目" width="110">
+            <template #default="{ row }">{{ row.reimbursement_subject || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="summary" label="摘要" min-width="150" show-overflow-tooltip />
+          <el-table-column label="发票号码" min-width="140" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.invoice_no || '（无）' }}</template>
+          </el-table-column>
+        </el-table>
+        <!-- 三要素后来被改过（比如有人改了开票日期）时会查不到。说实话比空着好。 -->
+        <p v-if="!dupMatchesLoading && !dupMatches.length" class="dup-key-note">
+          按当前的收款人 / 开票日期 / 金额已经查不到匹配记录（标记指向 #{{ dupInfo.existingId }}）。
+          多半是打上标记之后有人改过这三项之一，核对无误就可以消除标记。
+        </p>
+        <p v-if="dupMatchesHasArchived" class="dup-warn-strong">
+          其中有<b>已报销</b>的记录：如果确实是同一张发票，这一次就是重复付款，请先核对原件。
+        </p>
+        <ul class="dup-actions-hint">
+          <li>核对后确认<b>不是</b>重复 → 点「不是重复，消除标记」（会在备注里留一行核对留痕）</li>
+          <li>确认<b>是</b>重复 → 点「关闭」，回列表删掉这张，或撤销对应报账批次</li>
         </ul>
       </div>
       <template #footer>
-        <el-button @click="dupDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="confirmDupWarning">确认入库</el-button>
+        <el-button @click="dupDialogVisible = false">关闭</el-button>
+        <el-button type="primary" @click="confirmDupWarning">不是重复，消除标记</el-button>
       </template>
     </el-dialog>
 
@@ -430,15 +474,21 @@
         <template #default="{ row }">
           <div class="payee-type-cell">
             <el-tag size="small" :type="row.payee_type === 'advance' ? 'warning' : 'info'">
-              {{ row.payee_type === 'advance' ? '个人垫付' : '对公' }}
+              {{ row.payee_type === 'advance' ? '个人垫付' : '直接支付' }}
             </el-tag>
           </div>
         </template>
       </el-table-column>
-      <el-table-column label="标记" width="56" align="center">
+      <el-table-column label="标记" width="72" align="center">
         <template #default="{ row }">
           <el-tooltip v-if="row.dup_warning_id" :content="dupWarningText(row)" placement="top">
             <span :class="dupWarningClass(row)" style="cursor:pointer" @click="showDupDetail(row)">⚠</span>
+          </el-tooltip>
+          <!-- 没有开票日期 = 查重三要素缺一 = 这张票不参与重复检查。
+               标出来是为了让盲区看得见：不标的话，它和「已经查过、没有重复」长得一样。 -->
+          <el-tooltip v-if="!hasInvoiceDedupCover(row.invoice_date)" placement="top"
+            content="这张发票没有开票日期，不参与重复报账检查。补上开票日期后即可恢复检查。">
+            <span class="dup-nocover">无日期</span>
           </el-tooltip>
         </template>
       </el-table-column>
@@ -526,9 +576,28 @@
         <!-- 核心字段：录入时只需要这些 -->
         <el-form-item label="收款类型">
           <el-radio-group v-model="form.payee_type" size="small" @change="handlePayeeTypeChange">
-            <el-radio-button value="vendor">对公收款</el-radio-button>
+            <el-radio-button value="vendor">直接支付</el-radio-button>
             <el-radio-button value="advance">个人垫付</el-radio-button>
           </el-radio-group>
+        </el-form-item>
+        <!-- 开票日期放在最前面：它是查重三要素里唯一需要看着票面抄的，
+             录的时候第一眼就在票据右上角；而且第 4 层软查重
+             （收款人 + 开票日期 + 金额）缺它就整个不查，见 invoiceDedup.ts。
+             与批量录入同一套：敲 8 位数字，失焦规范成 YYYY-MM-DD。 -->
+        <el-form-item label="开票日期" :class="{ 'conflict-field': isFieldConflict('invoice_date') }">
+          <el-input
+            v-model="form.invoice_date"
+            inputmode="numeric"
+            maxlength="10"
+            placeholder="8 位数字，如 20260915；看不清可留空"
+            @blur="formatInvoiceDateInput(); void checkFormDuplicate()"
+          />
+        </el-form-item>
+        <!-- 录入当场的跨库提醒，和批量录入同一套：这时手里还捏着那张纸，
+             翻出来核对最省事；等保存完回列表看 ⚠，人已经切走了。
+             只提示、不拦保存——真是重复的话人自己会放弃这一张。 -->
+        <el-form-item v-if="formDupHint" label=" ">
+          <span :class="formDupHintArchived ? 'dup-hit-archived' : 'dup-hit'">{{ formDupHint }}</span>
         </el-form-item>
         <el-form-item v-if="form.payee_type === 'advance'" label="垫付人">
           <el-autocomplete
@@ -542,7 +611,7 @@
           />
         </el-form-item>
         <el-form-item v-if="form.payee_type === 'advance'" label="原收款人/销方">
-          <el-input v-model="form.seller_name" placeholder="发票销方/原对公收款人" />
+          <el-input v-model="form.seller_name" placeholder="发票销方/原收款人" />
         </el-form-item>
         <el-form-item v-else label="收款人">
           <el-autocomplete
@@ -552,7 +621,7 @@
             placeholder="输入收款人名称"
             style="width: 100%"
             @select="handlePayeeSelect"
-            @blur="handlePayeeBlur"
+            @blur="handlePayeeBlur(); void checkFormDuplicate()"
           />
         </el-form-item>
         <el-form-item :label="form.payee_type === 'advance' ? '垫付人开户行' : '收款人开户行'">
@@ -582,7 +651,7 @@
           </el-select>
         </el-form-item>
         <el-form-item label="支付金额" :class="{ 'conflict-field': /\[金额需核对\]/.test(form.notes || '') }">
-          <el-input-number v-model="form.pay_amount" :precision="2" :controls="false" style="width: 100%" />
+          <el-input-number v-model="form.pay_amount" :precision="2" :controls="false" style="width: 100%" @blur="void checkFormDuplicate()" />
         </el-form-item>
         <el-form-item label="摘要">
           <el-input v-model="form.summary" />
@@ -613,11 +682,6 @@
             <el-col :span="8">
               <el-form-item label="发票代码" :class="{ 'conflict-field': isFieldConflict('invoice_code') }">
                 <el-input v-model="form.invoice_code" placeholder="全电票可空" />
-              </el-form-item>
-            </el-col>
-            <el-col :span="8">
-              <el-form-item label="开票日期" :class="{ 'conflict-field': isFieldConflict('invoice_date') }">
-                <el-date-picker v-model="form.invoice_date" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
               </el-form-item>
             </el-col>
           </el-row>
@@ -801,6 +865,7 @@ import {
   defaultInvoiceSubjectSummary,
   shouldReplaceInvoiceSubjectSummary
 } from '@shared/invoiceSubjectSummary'
+import { hasInvoiceDedupCover, normalizeInvoiceDate } from '@shared/invoiceDate'
 import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, displayActualPayee, formatAmount, formatCurrency, formatGridAmount, formatImportCell, reimbursementVoucherTemplateItems, statusLabel, stepLabel, valuesEqualForDisplay, voucherTemplateItemStyle, voucherTemplateItemText } from './invoiceListHelpers'
 import type { VoucherTemplateItem } from './invoiceListHelpers'
 import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
@@ -1298,6 +1363,9 @@ const form = reactive<Invoice>(emptyForm())
 function resetForm(patch: Partial<Invoice> = {}) {
   for (const key of Object.keys(form)) delete (form as any)[key]
   Object.assign(form, emptyForm(), patch)
+  // 换一张票就把上一张的查重提示清掉，别留一条对不上号的红字。
+  formDupHint.value = ''
+  formDupHintArchived.value = false
 }
 const subjectList = ref<any[]>([])
 const formShowMoreSubjects = ref(false)
@@ -1704,7 +1772,7 @@ async function importMobileItem(item: any) {
     const payeeType = item.payeeType === 'advance' ? 'advance' : 'vendor'
     const advancePayeeName = payeeType === 'advance' ? String(item.advancePayeeName || '').trim() : ''
     if (payeeType === 'advance' && !advancePayeeName) {
-      ElMessage.warning('个人垫付需要填写垫付人，或切换为对公收款')
+      ElMessage.warning('个人垫付需要填写垫付人，或切换为直接支付')
       return
     }
     const res = await window.api.mobileSync.importCapture({
@@ -1836,6 +1904,28 @@ async function handleSave(addAnother = false) {
     data.reimburser_name = ''
   }
   if (data.verify_status === 'conflict') data.verify_status = 'manual'
+
+  // 开票日期必填：它是第 4 层软查重（收款人 + 开票日期 + 金额）的鉴别力来源，
+  // 没有它这张票就不参与重复报账检查。确实看不清时可以留空——但要明确确认一次，
+  // 而不是顺手跳过；留空的票会在列表里标成「无日期」。
+  if (!hasInvoiceDedupCover(data.invoice_date)) {
+    try {
+      await ElMessageBox.confirm(
+        '这张发票没有填开票日期，将不参与重复报账检查（列表里会标「无日期」）。确认这样保存吗？',
+        '开票日期为空',
+        { type: 'warning', confirmButtonText: '确认保存', cancelButtonText: '回去补填' }
+      )
+    } catch {
+      return
+    }
+  } else {
+    const normalized = normalizeInvoiceDate(data.invoice_date)
+    if (!normalized) {
+      ElMessage.warning('开票日期认不出来，请填 8 位数字，如 20260915')
+      return
+    }
+    data.invoice_date = normalized
+  }
   delete data.id
 
   // 来自待处理队列的发票，保存前才真正归档（之前为了取消能撤回，一直没动原文件）。
@@ -1979,16 +2069,68 @@ async function handleBatchDelete() {
 }
 
 // 软挡警告的展示逻辑：按金额分级；同时给出疑似重复的关联记录信息。
+//
+// 分级读 pay_amount 而不是 total_amount：价税合计只有扫码票才有值，
+// 手工录入的票那一列全空，按它分级会把一张 2400 元的重复票标成「低风险」。
+//
+// 金额分级同时是两件事：金额越大**损失越大**，金额越小也**越可能只是巧合**
+//（同一天同一家便利店两笔 50 元很正常，两笔 2400 元基本不可能）。
+// 单张录入的跨库查重提示。和批量录入弹窗是同一条通道、同一套规矩：
+// 三要素（收款人 + 开票日期 + 金额）缺一不查，编辑现有记录时排除自己，
+// 只提示不拦保存，查询失败静默跳过——它是提醒，不是门禁。
+const formDupHint = ref('')
+const formDupHintArchived = ref(false)
+
+async function checkFormDuplicate() {
+  formDupHint.value = ''
+  formDupHintArchived.value = false
+  const payeeName = String(form.payee_name ?? '').trim()
+  const invoiceDate = normalizeInvoiceDate(form.invoice_date)
+  const payAmount = Number(form.pay_amount)
+  if (!payeeName || !invoiceDate || !Number.isFinite(payAmount) || payAmount === 0) return
+  try {
+    const res = await window.api.invoice.findSoftDuplicates({
+      payeeName,
+      invoiceDate,
+      payAmount,
+      // 编辑已有发票时别把自己算成重复
+      excludeId: editingId.value ?? null,
+    })
+    const hits: any[] = res?.success ? (res.data ?? []) : []
+    if (!hits.length) return
+    const archived = hits.filter((hit) => hit.status === '已报销')
+    formDupHintArchived.value = archived.length > 0
+    const ids = hits.slice(0, 3).map((hit) => `#${hit.id}`).join('、')
+    const more = hits.length > 3 ? ` 等 ${hits.length} 张` : ''
+    formDupHint.value = archived.length
+      ? `疑似与已报销的 ${ids}${more} 重复，请核对原件`
+      : `疑似与 ${ids}${more} 重复`
+  } catch {
+    formDupHint.value = ''
+  }
+}
+
+// 开票日期敲完失焦就地变成 2026-09-15；认不出来原样留着，
+// 由保存时的校验说清原因——在输入框里悄悄清空比留着错值更让人摸不着头脑。
+// 与批量录入弹窗共用 shared/invoiceDate 的同一份实现。
+function formatInvoiceDateInput() {
+  const normalized = normalizeInvoiceDate(form.invoice_date)
+  if (normalized) form.invoice_date = normalized
+}
+
+function dupWarningAmount(row: Invoice): number {
+  return Number(row.pay_amount || row.total_amount || 0)
+}
 function dupWarningText(row: Invoice): string {
   const ref = row.dup_warning_id
-  const amount = Number(row.total_amount || 0)
+  const amount = dupWarningAmount(row)
   let level = '提示'
   if (amount >= 1000) level = '高风险'
   else if (amount >= 100) level = '中风险'
-  return `疑似与记录 #${ref} 重复（销方+开票日期+金额完全一致，${level}）。\n点击图标可消除此警告。`
+  return `疑似与记录 #${ref} 重复（收款人+开票日期+金额完全一致，${level}）。\n点击图标可消除此警告。`
 }
 function dupWarningClass(row: Invoice): string {
-  const amount = Number(row.total_amount || 0)
+  const amount = dupWarningAmount(row)
   if (amount >= 1000) return 'dup-warn-high'
   if (amount >= 100) return 'dup-warn-mid'
   return 'dup-warn-low'
@@ -1997,21 +2139,50 @@ function dupWarningClass(row: Invoice): string {
 // 疑似重复确认对话框
 const dupDialogVisible = ref(false)
 const dupInfo = ref<{ current?: Invoice; existingId?: number; amountLevel?: string }>({})
+// dup_warning_id 只存得下一个 id，而一张新票撞上历史里好几张是常态
+// （快购达 900 元在现有库里就有 3 张）。标记保持单值不动表结构，
+// 展开详情时按同一个 key 实时查全，见 invoiceDedup.listSoftDuplicates。
+const dupMatches = ref<any[]>([])
+const dupMatchesLoading = ref(false)
+const dupMatchesHasArchived = computed(() => dupMatches.value.some((row) => row.status === '已报销'))
 
 async function showDupDetail(row: Invoice) {
   dupInfo.value = {
     current: row,
     existingId: row.dup_warning_id!,
-    amountLevel: Number(row.total_amount || 0) >= 1000 ? '高风险' : Number(row.total_amount || 0) >= 100 ? '中风险' : '低风险',
+    amountLevel: dupWarningAmount(row) >= 1000 ? '高风险' : dupWarningAmount(row) >= 100 ? '中风险' : '低风险',
   }
+  dupMatches.value = []
   dupDialogVisible.value = true
+  dupMatchesLoading.value = true
+  try {
+    const res = await window.api.invoice.findSoftDuplicates({
+      payeeName: row.payee_name,
+      invoiceDate: row.invoice_date,
+      payAmount: Number(row.pay_amount ?? row.total_amount ?? 0),
+      excludeId: row.id,
+    })
+    dupMatches.value = res?.success ? (res.data ?? []) : []
+  } catch {
+    dupMatches.value = []
+  } finally {
+    dupMatchesLoading.value = false
+  }
 }
 
 async function confirmDupWarning() {
   const row = dupInfo.value.current
   if (!row) return
-  await window.api.crud.update('invoice', row.id!, { dup_warning_id: null })
-  ElMessage.success('已确认，疑似重复标记已消除')
+  // 消除标记要留痕：否则习惯性点掉之后，没人知道这张票被谁在什么时候判成「不是重复」，
+  // 这道防线也就废了。写进已有的 notes 列，不加列、跟着同步走。
+  const stamp = new Date().toISOString().slice(0, 10)
+  const matched = dupMatches.value.length
+    ? dupMatches.value.map((item) => `#${item.id}`).join('、')
+    : `#${row.dup_warning_id ?? '?'}`
+  const note = `${stamp} 人工核对：与 ${matched} 不是重复，已消除疑似重复标记`
+  const notes = [String(row.notes ?? '').trim(), note].filter(Boolean).join('\n')
+  await window.api.crud.update('invoice', row.id!, { dup_warning_id: null, notes })
+  ElMessage.success('已消除疑似重复标记，核对记录写入备注')
   dupDialogVisible.value = false
   fetchData()
 }
@@ -2148,6 +2319,19 @@ async function handleProcessItemDone(result: any) {
   if (result.status === 'excel-imported') {
     await fetchData()
     ElMessage.success(`已从${result.sheetName ? `“${result.sheetName}”` : '表格'}导入 ${result.importedCount || 0} 条发票登记`)
+    // 因开票日期空/写错被拦下的行必须单独说，否则用户只看到「导入 N 条」，
+    // 不会意识到还有几行根本没进来。
+    if (result.missingDateCount > 0) {
+      const detail = (result.dateIssues || [])
+        .slice(0, 5)
+        .map((issue: { rowNumber: number; message: string }) => `第 ${issue.rowNumber} 行：${issue.message}`)
+        .join('\n')
+      ElMessage.warning({
+        message: `其中 ${result.missingDateCount} 行因开票日期为空或写错未导入。${detail ? `\n${detail}` : ''}`,
+        duration: 10000,
+        showClose: true
+      })
+    }
     return
   }
   if (result.status === 'excel-skipped') {
@@ -2677,6 +2861,16 @@ onUnmounted(() => {
 .dup-warn-high   { color: #f56c6c; font-size: 16px; font-weight: bold; }
 .dup-warn-mid    { color: #e6a23c; font-size: 16px; }
 .dup-warn-low    { color: #909399; font-size: 14px; }
+/* 录入当场的行内提醒：撞上待报销橙色（撤一条就行），
+   撞上已报销红色（钱已经付过一次了）。与批量录入弹窗同一口径。 */
+.dup-hit          { color: var(--el-color-warning); font-size: 12px; line-height: 1.6; }
+.dup-hit-archived { color: var(--el-color-danger); font-size: 12px; line-height: 1.6; font-weight: 600; }
+.dup-key-note    { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.7; margin: 6px 0; }
+.dup-warn-strong { color: #f56c6c; font-size: 13px; margin: 8px 0 0; }
+.dup-actions-hint{ padding-left: 20px; line-height: 1.9; margin: 8px 0 0; }
+/* 「无日期」= 没有查重保护。灰字、不刺眼：它是允许的状态，不是错误；
+   但必须看得见，否则盲区就成了隐形的。 */
+.dup-nocover     { color: #909399; font-size: 11px; border: 1px solid #dcdfe6; border-radius: 3px; padding: 0 3px; cursor: default; }
 .field-mismatch-warn { color: #e6a23c; font-weight: bold; }
 .missing-account-warn { color: #f56c6c; font-weight: bold; }
 .amount-need-check { color: #f56c6c; font-weight: bold; }

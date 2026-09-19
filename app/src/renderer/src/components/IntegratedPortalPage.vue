@@ -53,7 +53,6 @@ import {
 } from '../integration/integrationPushPreflightScript'
 import { type IntegrationModuleTarget } from '../integration/integrationModuleNavigationScript';
 import type {
-  BudgetImportResult,
   IntegratedSalaryInitializationResult,
   MonthlyPayrollPushStatus,
   SalaryQuotaMatchLocalSummary,
@@ -1408,63 +1407,6 @@ watch(
   { immediate: false }
 )
 
-async function confirmBudgetImport(filePath: string): Promise<void> {
-  let preview: BudgetImportResult
-  try {
-    preview = await window.salaryApi.previewBudgetImport(filePath)
-  } catch (error) {
-    ElMessage.error(`预算 xls 预览失败：${error instanceof Error ? error.message : String(error)}`)
-    return
-  }
-
-  const summary = formatBudgetImportSummary(preview, false)
-  try {
-    await ElMessageBox.confirm(
-      `${summary}\n\n确认后才会写入预算表。`,
-      '确认预算 xls 入库',
-      {
-        type: preview.ok ? 'warning' : 'error',
-        confirmButtonText: '确认入库',
-        cancelButtonText: '暂不入库',
-        dangerouslyUseHTMLString: false
-      }
-    )
-  } catch {
-    ElMessage.info('已取消预算 xls 入库，文件已保留在本地')
-    return
-  }
-
-  try {
-    const result = await window.salaryApi.commitBudgetImport(filePath)
-    if (result.ok) {
-      ElMessage.success({
-        message: formatBudgetImportSummary(result, true),
-        duration: 10000
-      })
-    } else {
-      ElMessage.error(`预算入库失败：${result.message || '详见明细'}`)
-    }
-  } catch (error) {
-    ElMessage.error(`预算入库失败：${error instanceof Error ? error.message : String(error)}`)
-  }
-}
-
-function formatBudgetImportSummary(result: BudgetImportResult, committed: boolean): string {
-  const action = committed ? '入库完成' : '预览结果'
-  const head =
-    `预算 xls ${action}：${committed ? '插入' : '将插入'} ${result.totalInserted}，` +
-    `${committed ? '更新' : '将更新'} ${result.totalUpdated}，跳过 ${result.totalSkipped}`
-  const lines = result.sheets
-    .filter((sheet) => sheet.inserted + sheet.updated + sheet.skipped > 0 || sheet.status !== 'empty')
-    .map((sheet) => {
-      const status = sheet.status === 'ok' ? '' : `（${sheet.message || sheet.status}）`
-      return `${sheet.worksheetName}: ${committed ? '新增' : '将新增'} ${sheet.inserted} / ${committed ? '更新' : '将更新'} ${sheet.updated} / 跳过 ${sheet.skipped}${status}`
-    })
-  return [head, ...lines.slice(0, 8), lines.length > 8 ? `其余 ${lines.length - 8} 张表略` : '']
-    .filter(Boolean)
-    .join('\n')
-}
-
 function logDirectPaymentSyncTrace(runId: number, result: SyncDirectPaymentExportsResult): void {
   if (result.traceText) {
     logStepTrace(runId, '导出直接支付', undefined, result.traceText)
@@ -1595,7 +1537,6 @@ onMounted(() => {
     url: string
     kind?: string
     period?: { year: number; month: number }
-    isBudget?: boolean
     reason?: string
     unitName?: string
     externalSite?: boolean
@@ -1614,12 +1555,11 @@ onMounted(() => {
       return
     }
     if (payload.ok) {
-      if (payload.isBudget) {
-        ElMessage.success(`预算 xls 已存档：${payload.savedPath}；等待确认入库`)
-        void confirmBudgetImport(payload.savedPath)
+      if (payload.kind === 'budget-personnel') {
+        ElMessage.info(`预算人员表已下载到「下载待识别」：${payload.savedPath}。预算三张表由 VBS 脚本处理（D 盘「预算」文件夹），请自行取用。`)
       } else if (payload.kind === 'history-salary') {
         const period = payload.period ? `${payload.period.year}年${payload.period.month}月` : '该期间'
-        ElMessage.info(`历史工资文件（${period}）已保留在下载待识别；“更新预算”使用历史工资信息表，请先在该页面同步所需月份`)
+        ElMessage.info(`历史工资文件（${period}）已保留在下载待识别，可在历史工资页面同步入库`)
       } else if (payload.kind === 'unknown') {
         ElMessage.warning(`下载文件未识别，已移到待确认：${payload.reason || payload.savedPath}`)
       } else {

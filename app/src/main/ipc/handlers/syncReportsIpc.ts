@@ -1,7 +1,5 @@
 import type {
   BackupSummary,
-  BudgetActiveMasterSyncApplyResult,
-  BudgetActiveMasterSyncPreview,
   FullBackupSummary,
   HrMasterSyncApplyResult,
   HrMasterSyncPreview,
@@ -21,17 +19,16 @@ import type {
   TownshipMasterSyncPreview
 } from '../../../shared/types'
 import type { IpcMain } from 'electron'
-import type { LookupFailureQuery } from '../../services/budget/archiveQueries'
+import type { LookupFailureQuery } from '../../services/lookupFailureQueries'
 import type { PivotConfigSummary } from '../../services/pivot'
 import { STAT_REPORT_DEFS, drillStatReport, exportStatReport, runStatReport } from '../../services/statReports'
-import { applyBudgetActiveMasterSync, previewBudgetActiveMasterSync } from '../../services/budgetActiveHrSync'
 import { applyHrMasterSyncFromIntegrated, previewHrMasterSyncFromIntegrated } from '../../services/hrMasterSync'
 import { applyTeacherDetailMasterSync, previewTeacherDetailMasterSync } from '../../services/teacherDetailHrSync'
 import { applyTownshipMasterSync, fillTownshipIdCardsByHrName, previewTownshipMasterSync } from '../../services/townshipHrSync'
 import { createBackup, createFullBackup, listBackups, listFullBackups, restoreBackup, restoreFullBackup } from '../../services/backup'
 import { deletePivotConfig, detectIdCardField, getPivotConfig, listPivotConfigs, runPivot, savePivotConfig } from '../../services/pivot'
 import { exportPivotToExcel } from '../../services/pivotExport'
-import { listLookupFailures } from '../../services/budget/archiveQueries'
+import { listLookupFailures } from '../../services/lookupFailureQueries'
 import { readWorksheetMetadata } from '../../db/metadata'
 import { rollbackImportBatch } from '../../services/excelImport'
 
@@ -46,17 +43,6 @@ export function registerSyncReportsIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     'hr-master-sync:apply-integrated',
     (_event, selections?: MasterSyncSelectionItem[]): Promise<HrMasterSyncApplyResult> =>
       applyHrMasterSyncFromIntegrated(selections)
-  )
-
-  ipcMain.handle(
-    'budget-active-sync:preview-master',
-    (): Promise<BudgetActiveMasterSyncPreview> => previewBudgetActiveMasterSync()
-  )
-
-  ipcMain.handle(
-    'budget-active-sync:apply-master',
-    (_event, selections?: MasterSyncSelectionItem[]): Promise<BudgetActiveMasterSyncApplyResult> =>
-      applyBudgetActiveMasterSync(selections)
   )
 
   ipcMain.handle(

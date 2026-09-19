@@ -1,4 +1,3 @@
-forceCodeSigning: true
 appId: com.laojiu.gongzibaozhang2
 productName: 老九工资报账系统2
 directories:

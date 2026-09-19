@@ -5,6 +5,7 @@ import { renderSchoolForms } from '@shared/travelSchoolForms'
 import {
   escapeFormHtml as esc,
   lastPlaceSegment,
+  printedAmount as amt,
   printedValue as v,
   printedValueAt as vAt,
   printedValueFit as vFit,
@@ -146,18 +147,21 @@ async function savePrintSettingsAndClose(): Promise<void> {
   ElMessage.success('打印设置已保存')
 }
 
-// 版面本身是按 A4 排的自然尺寸（mm），实际单据是凭证大小，打印时按两者的比例整体缩过去。
-// 数值取自下面打印样式里的固定尺寸：登记单一联 .sp-half 高 148mm；报销单表高约 152mm、
-// 页宽沿用 210mm（表格列宽是写死的 mm，改页宽会挤掉「说明」那一列）；两张学校表宽 267mm。
-// 宽度是版面里写死的：登记单/报销单的页宽 210mm，两张学校表 .school-form 宽 267mm。
-// 高度只作兜底——真实高度在打印前实测（见 measureDesignHeight）。
-// 手算过一次并且算错了：把报销单的 6 行明细当成 10 行，高度多算 30mm，
-// 纵向拉伸比例从 1.077 变成 0.875，整张表被压扁 19%，套打必然错行。
-const FORM_DESIGN_SIZE: Record<SingleFormType, { width: number; height: number }> = {
-  approval: { width: 210, height: 148 },
-  reimbursement: { width: 210, height: 130 },
-  'school-expense': { width: 267, height: 162 },
-  'school-audit': { width: 267, height: 162 }
+// **版面尺寸就是纸面尺寸：四张单据都按实际单据的毫米数排版，打印时不缩放。**
+//
+// 以前版面按 A4 自然尺寸排（登记单 210×148、报销单 210×130、学校表 267×162），
+// 打印时用 CSS transform 横竖分别拉到单据尺寸。代价是字形被非等比缩放：
+// 字号落在非整数的设备点行上，hinting 和 stem snapping 失效，横笔画随机丢失，
+// 在票据打印机（针打）上打出来像断针 —— 同一台机器打报销凭证（按 230×132 真尺寸
+// 排版、只平移不缩放）却是清楚的，差别就在这里。
+//
+// 所以整套版面改成直接按纸面毫米排：下面打印样式里每一个 mm 都是纸上量得到的毫米，
+// effectiveScales 在默认参数下返回 1，不产生任何 transform 缩放。
+const FORM_NATIVE_SIZE: Record<SingleFormType, { width: number; height: number }> = {
+  approval: { width: 230, height: 140 },
+  reimbursement: { width: 230, height: 140 },
+  'school-expense': { width: 225, height: 135 },
+  'school-audit': { width: 225, height: 135 }
 }
 
 // 实际单据尺寸（用户量的）：出差登记单、差旅费报销单 230×140；学校报销单、财务支出审核监督表 225×135。
@@ -178,30 +182,36 @@ const DEFAULT_OFFSET: Record<SingleFormType, { x: number; y: number }> = {
 }
 
 function defaultLayout(type: SingleFormType): FormLayout {
-  const small = type === 'school-expense' || type === 'school-audit'
   return {
     overprint: true,
     landscape: false,
     // 默认仍按单据纸走（现在两台机器就是这么用的）；激光打印机在打印设置里改成 A4。
     paper: 'sheet',
-    width: small ? 225 : 230,
-    height: small ? 135 : 140,
+    // 纸张尺寸直接取版面尺寸 —— 两者本来就是同一个数，分开写迟早会分岔，
+    // 而一旦分岔 effectiveScales 就不再返回 1，缩放会悄悄回来。
+    width: FORM_NATIVE_SIZE[type].width,
+    height: FORM_NATIVE_SIZE[type].height,
     offsetX: DEFAULT_OFFSET[type].x,
     offsetY: DEFAULT_OFFSET[type].y,
     scale: 100
   }
 }
 
-// 横竖两个方向分别拉到纸面尺寸，而不是等比缩放。
-// 单据是印刷好的，格线铺满整张纸；等比缩只保证放得下，横向会空出一截，
-// 格子就跟印刷的对不上了。我们的版面与实际单据行列结构相同，按比例拉满
-// 才能让每条格线落到对应位置。再乘上「打印设置」里的微调百分比。
-function effectiveScales(type: SingleFormType, layout: FormLayout, designHeight: number): { x: number; y: number } {
-  const design = FORM_DESIGN_SIZE[type]
+/**
+ * 打印缩放比。**默认参数下横竖都精确等于 1，不产生任何缩放** —— 版面已经是纸面尺寸。
+ *
+ * 只有用户在「打印设置」里改了纸张尺寸或缩放百分比，才会退回旧的拉伸做法。
+ * 那是用户自己要的变形：纸真的换了尺寸，格线位置只能靠拉伸去凑。
+ * 但要知道代价——一旦不是 1，字形又会被非等比缩放，针打上就会开始掉笔画。
+ * 所以这两个输入框的默认值必须保持原样，不要拿它们做日常微调，
+ * 日常对位用左右/上下偏移（平移不影响字形渲染）。
+ */
+function effectiveScales(type: SingleFormType, layout: FormLayout): { x: number; y: number } {
+  const native = FORM_NATIVE_SIZE[type]
   const manual = (layout.scale || 100) / 100
   return {
-    x: (layout.width / design.width) * manual,
-    y: (layout.height / (designHeight || design.height)) * manual
+    x: (layout.width / native.width) * manual,
+    y: (layout.height / native.height) * manual
   }
 }
 
@@ -274,31 +284,53 @@ async function savePrintLayouts(): Promise<void> {
 // 屏幕上用不上，但打印时要把纸张尺寸和偏移送给 CSS。
 const activeType = ref<SingleFormType>('approval')
 const printRootRef = ref<HTMLElement | null>(null)
-// 版面内容的实际高度，打印前量出来；量不到时退回 FORM_DESIGN_SIZE 里的兜底值。
-const designHeight = ref(FORM_DESIGN_SIZE.approval.height)
 
-// 行数、字号一改，版面自然高度就跟着变，手算迟早会错（已经错过一次）。
-// 打印前把打印根临时挪到屏幕外、放开高度限制，量出内容实际占多高，再据此算纵向拉伸。
-async function measureDesignHeight(type: SingleFormType): Promise<number> {
-  const fallback = FORM_DESIGN_SIZE[type].height
+// 版面高度一旦偏离纸高，套打就会整体错行。以前的做法是打印前实测、再按比例把整页
+// 纵向拉到纸高 —— 错行是不会错了，但那个拉伸正是针打掉笔画的根源，所以拉伸取消了。
+// 测量本身保留：行数、字号、行高改动会让自然高度漂移，这是当年手算错过一次才加的保护。
+// 现在测出来只做告警，不再改变输出 —— 出现告警就去调行高，别去调缩放。
+const LAYOUT_DRIFT_TOLERANCE_MM = 0.8
+
+async function warnIfLayoutDrifts(type: SingleFormType): Promise<void> {
   const root = printRootRef.value
-  if (!root) return fallback
+  if (!root) return
   root.classList.add('tv-measuring')
   await nextTick()
   const el = root.querySelector('.print-page, .school-form') as HTMLElement | null
-  const px = el ? el.scrollHeight : 0
+  // 量**内容最低点**，不是 scrollHeight —— scrollHeight 含下内边距，
+  // 而内边距溢出纸面是不打印也不裁到任何东西的，拿它报警就是误报。
+  // 真正要盯的是「最后一行内容会不会被纸边切掉」。
+  let px = 0
+  if (el) {
+    const top = el.getBoundingClientRect().top
+    el.querySelectorAll('*').forEach((node) => {
+      const bottom = node.getBoundingClientRect().bottom - top
+      if (bottom > px) px = bottom
+    })
+  }
   root.classList.remove('tv-measuring')
   const mm = px * 25.4 / 96
-  return mm > 10 ? mm : fallback
+  if (mm <= 10) return
+  const expected = FORM_NATIVE_SIZE[type].height
+  const overflow = mm - expected
+  // 只在**超出纸面**时报警。内容没铺满纸不是毛病（末尾那行说明文字本来就离纸边有距离），
+  // 双向报警会天天误报，误报多了就没人看了。超出才是真出事：纸边会切掉最后几行。
+  if (overflow > LAYOUT_DRIFT_TOLERANCE_MM) {
+    console.warn(
+      `[套打] ${FORM_LABELS[type]}的内容最低点在 ${mm.toFixed(2)}mm，已超出纸高 ${expected}mm ` +
+      `${overflow.toFixed(2)}mm，纸边会切掉这部分。请调行高把它收回纸内，` +
+      `不要用缩放去凑——缩放会让针打掉笔画。`
+    )
+  }
 }
 
 const printRootStyle = computed(() => {
-  const design = FORM_DESIGN_SIZE[activeType.value]
-  const scales = effectiveScales(activeType.value, activeLayout.value, designHeight.value)
+  const native = FORM_NATIVE_SIZE[activeType.value]
+  const scales = effectiveScales(activeType.value, activeLayout.value)
   return {
-    // 版面盒子仍按自然尺寸排（列宽行高都是写死的毫米值），再拉到实际单据大小。
-    '--tv-page-w': `${design.width}mm`,
-    '--tv-page-h': `${designHeight.value || design.height}mm`,
+    // 版面盒子直接就是纸面尺寸，不再有「自然尺寸 → 纸面尺寸」这一步。
+    '--tv-page-w': `${native.width}mm`,
+    '--tv-page-h': `${native.height}mm`,
     '--tv-offset-x': `${activeLayout.value.offsetX}mm`,
     '--tv-offset-y': `${activeLayout.value.offsetY}mm`,
     '--tv-scale-x': String(scales.x),
@@ -349,12 +381,6 @@ type BxEntry = { app: TravelApplication; line: TripLine }
 type BxForm = { app: TravelApplication; entries: BxEntry[] }
 
 
-// 金额显示：0/空显示空白，整数不带小数位（对齐纸质模板显示效果）
-function amt(value: unknown): string {
-  const n = numVal(value)
-  if (n === 0) return ''
-  return Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100)
-}
 
 
 function datePartsOf(value?: string): { y: number; m: number; d: number } | null {
@@ -394,21 +420,21 @@ function approvalHalfHtml(app: TravelApplication): string {
   const purposes = [...new Set(lines.map((l) => String(l.purpose || '').trim()).filter(Boolean))]
   const applyParts = datePartsOf(first?.travel_date) || datePartsOf(app.submitted_at || app.created_at)
   const routes = approvalRouteRows(lines)
-  // 出差地点整列向右 1cm、向上 1cm（纸面；版面 148 拉到纸高 140，纸面 1mm ≈ 版面 1.06mm）。
+  // 出差地点整列向右 1cm、向上 1cm。版面就是纸面，写的就是纸上的毫米，不再换算。
   const routeCell = (line: TripLine | null): string =>
     line
-      ? `${vFit(lastPlaceSegment(line.start_place), SP_FIT.place, 10.5, { dx: 10, dy: -10.6 })} 至 ${vFit(lastPlaceSegment(line.end_place), SP_FIT.place, 10.5, { dx: 10, dy: -10.6 })}`
+      ? `${vFit(lastPlaceSegment(line.start_place), SP_FIT.place, 9.93, { dx: 8.95, dy: -8.03 })} 至 ${vFit(lastPlaceSegment(line.end_place), SP_FIT.place, 9.93, { dx: 8.95, dy: -8.03 })}`
       : '至'
   return `
     <div class="sp-half">
       <div class="sp-title">${esc((settings.approvalTitle || '出差登记单').replace(/审批/g, '登记'))}</div>
       <table class="sp-table">
         <colgroup>
-          <col style="width:25.3mm"><col style="width:61mm"><col style="width:33.7mm"><col>
+          <col style="width:27.71mm"><col style="width:66.81mm"><col style="width:36.91mm"><col>
         </colgroup>
         <tr class="sp-r-head">
           <td class="sp-label">工作单位</td>
-          <td>${vFit(app.unit_name, SP_FIT.unit, 10.5, { dx: 5 })}</td>
+          <td>${vFit(app.unit_name, SP_FIT.unit, 9.93, { dx: 5.48 })}</td>
           <td class="sp-label">出差人</td>
           <td class="sp-center">${v(esc(app.applicant_name))}</td>
         </tr>
@@ -416,16 +442,16 @@ function approvalHalfHtml(app: TravelApplication): string {
           <td class="sp-label" rowspan="4">出差地点</td>
           <td class="sp-center">${routeCell(routes[0])}</td>
           <td class="sp-label" rowspan="4">出差事由</td>
-          <td class="sp-reason" rowspan="4">${vFit(joinShortList(purposes), SP_FIT.reason, 10, { dx: 10 })}</td>
+          <td class="sp-reason" rowspan="4">${vFit(joinShortList(purposes), SP_FIT.reason, 9.46, { dx: 10.95 })}</td>
         </tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[1])}</td></tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[2])}</td></tr>
         <tr class="sp-r-route"><td class="sp-center">${routeCell(routes[3])}</td></tr>
         <tr class="sp-r-time">
           <td class="sp-label">出差时间</td>
-          <td class="sp-center">自 ${vAt(fp ? fp.m : '', 10)} 月 ${vAt(fp ? fp.d : '', 10)} 日 至 ${vAt(lp ? lp.m : '', 10)}月${vAt(lp ? lp.d : '', 10)}日</td>
+          <td class="sp-center">自 ${vAt(fp ? fp.m : '', 8.95, -2)} 月 ${vAt(fp ? fp.d : '', 8.95, -2)} 日 至 ${vAt(lp ? lp.m : '', 8.95, -2)}月${vAt(lp ? lp.d : '', 8.95, -2)}日</td>
           <td class="sp-label">拟乘坐的<br>交通工具</td>
-          <td class="sp-center">${vFit(app.transport || settings.defaultTransport || '', SP_FIT.transport, 10.5)}</td>
+          <td class="sp-center">${vFit(app.transport || settings.defaultTransport || '', SP_FIT.transport, 9.93)}</td>
         </tr>
         <tr class="sp-r-approve">
           <td class="sp-label">登记备注</td>
@@ -439,15 +465,15 @@ function approvalHalfHtml(app: TravelApplication): string {
         </tr>
         <tr class="sp-r-remark">
           <td class="sp-label">备　　注</td>
-          <td colspan="3">${vFit(app.remark || '', SP_FIT.remark, 10.5)}</td>
+          <td colspan="3">${vFit(app.remark || '', SP_FIT.remark, 9.93)}</td>
         </tr>
       </table>
       <div class="sp-sign">
-        <span>申请人：${vAt(esc(app.applicant_name), 10)}</span>
+        <span>申请人：${vAt(esc(app.applicant_name), 10.95)}</span>
         <!-- 「年」「月」「日」纸上已经印好了，只把数字打进对应的空档：
              这三个字放在 v() 外面，不打印但仍然占位，数字才落得准。
              与上面出差时间那一行同一个做法。 -->
-        <span>申请日期：${vAt(applyParts ? applyParts.y : '', 10)} 年 ${vAt(applyParts ? applyParts.m : '', 10)} 月 ${vAt(applyParts ? applyParts.d : '', 10)} 日</span>
+        <span>申请日期：${vAt(applyParts ? applyParts.y : '', 10.95)}<span class="sp-date-gap"> 年 </span>${vAt(applyParts ? applyParts.m : '', 10.95)}<span class="sp-date-gap"> 月 </span>${vAt(applyParts ? applyParts.d : '', 10.95)}<span class="sp-date-gap"> 日 </span></span>
       </div>
       <div class="sp-footnote">注：出差人员出差前需填写本单，办理差旅费报销手续时作为“差旅费报销单”附件。</div>
     </div>
@@ -456,8 +482,8 @@ function approvalHalfHtml(app: TravelApplication): string {
 
 function approvalPagesHtml(list: TravelApplication[]): string[] {
   const halves = list.map((app) => approvalHalfHtml(app))
-  // 一联 148mm。A4 一页装两联；凭证纸（140mm 高）只装得下一联，一页一张。
-  const perPage = printLayouts.approval.height >= 2 * FORM_DESIGN_SIZE.approval.height ? 2 : 1
+  // 一联就是一张单据纸的高度（140mm）。纸高够两联才一页两联；凭证纸一页一张。
+  const perPage = printLayouts.approval.height >= 2 * FORM_NATIVE_SIZE.approval.height ? 2 : 1
   const pages: string[] = []
   for (let i = 0; i < halves.length; i += perPage) {
     pages.push(`<section class="print-page pg-a4">${halves.slice(i, i + perPage).join('')}</section>`)
@@ -534,26 +560,26 @@ function lodgingNights(line: TripLine): number {
  * 去重后按原顺序取前 3 个、顿号分隔，还有更多就加「等」—— 那一格很窄，放不下更多。
  */
 // 抬头两格的可用宽度，按 colgroup 里的列宽累加得来（留 1mm 余量，避免顶到格线）。
-// 出差地点 = 第 3~9 列 61.6mm；出差事由 = 第 12~17 列 55.2mm。
-const BX_TOP_PLACE_WIDTH_MM = 60.6
-const BX_TOP_REASON_WIDTH_MM = 54.2
+// 出差地点 = 第 3~9 列 67.47mm；出差事由 = 第 12~17 列 60.46mm。
+const BX_TOP_PLACE_WIDTH_MM = 66.37
+const BX_TOP_REASON_WIDTH_MM = 59.36
 
 /**
- * 可用格宽（版面 mm，已扣内边距）。四张单据都是印刷好的，哪一格都不能换行：
- * 第二行落到格线外，而且行一变高就把下面所有行顶下去，整张表的纵向拉伸比例跟着变。
+ * 可用格宽（**纸面 mm**，已扣内边距）。四张单据都是印刷好的，哪一格都不能换行：
+ * 第二行落到格线外，而且行一变高就把下面所有行顶下去，整张表往下全部串位。
  * 值按这个宽度缩字号，缩到下限还放不下就截断，见 printedValueFit。
  */
 const SP_FIT = {
-  unit: 53,       // 工作单位：第 2 列 61mm 减内边距和 5mm 右移
-  place: 20,      // 起讫地点：第 2 列里两个地点各占一半
-  reason: 76,     // 出差事由：第 4 列 90mm 减内边距和 10mm 右移
-  transport: 86,  // 拟乘坐的交通工具：第 4 列 90mm 减内边距
-  remark: 181,    // 备注：colspan 3
-  bxPlace: 10.5   // 报销单明细行的起讫地点：12.1 / 12.6mm 减内边距
+  unit: 58.05,    // 工作单位：第 2 列 66.81mm 减内边距和 5.48mm 右移
+  place: 21.9,    // 起讫地点：第 2 列里两个地点各占一半
+  reason: 83.24,  // 出差事由：第 4 列 98.57mm 减内边距和 10.95mm 右移
+  transport: 94.19, // 拟乘坐的交通工具：第 4 列 98.57mm 减内边距
+  remark: 198.24, // 备注：colspan 3
+  bxPlace: 11.5   // 报销单明细行的起讫地点：13.25 / 13.8mm 减内边距
 }
 
 /** 抬头那两格专用：不换行 + 按宽度自适应字号 + 套打位移。 */
-function vFitTop(text: string, widthMm: number, dx: number, dy: number, basePt = 8.5): string {
+function vFitTop(text: string, widthMm: number, dx: number, dy: number, basePt = 8.58): string {
   return vFit(text, widthMm, basePt, { dx, dy, className: 'bx-top-value' })
 }
 
@@ -588,8 +614,8 @@ function bxLineRow(entry?: BxEntry): string {
   const stayDays = lodgingNights(line)
   return `
     <tr class="bx-r-data bx-line-shift">
-      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.start_place), SP_FIT.bxPlace, 9)}</td>
-      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.end_place), SP_FIT.bxPlace, 9)}</td>
+      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.start_place), SP_FIT.bxPlace, 9.09)}</td>
+      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.end_place), SP_FIT.bxPlace, 9.09)}</td>
       <td>${v('1')}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
       <td class="bx-c-hotel-days">${v(amt(stayDays))}</td><td class="bx-c-hotel-amount">${v(amt(line.hotel_fee))}</td>
       <td class="bx-c-meal-days">${v(amt(line.days))}</td><td class="bx-c-meal-amount">${v(amt(line.meal_allowance))}</td>
@@ -622,15 +648,15 @@ function bxFormHtml(form: BxForm): string {
   const today = todayParts()
   const rows: string[] = []
   // 明细格子永远画满 6 行 —— 纸上那张表就是印死的 6 行，格子数不能跟着每页装几条走。
-  // 整张表是按比例拉伸到纸高的：少画 2 行会让设计总高从 129.5mm 掉到 114.7mm，
-  // 拉伸比从 1.081 变成 1.221，行高就从纸上的 8.0mm 变成 9.0mm，整张表错行。
+  // 行高是写死的 8.0mm（纸面实测），少画 2 行整张表就短 16mm，
+  // 合计行、批准人意见这些跟在后面的东西全部上移，落不到印好的格子里。
   // 每页装几条（4 或 6，取决于有没有启用学校报销单）只决定填几行，多出来的留空。
   for (let i = 0; i < BX_LINES_FULL; i++) rows.push(bxLineRow(entries[i]))
   return `
     <section class="print-page pg-a4 bx-page">
       <div class="bx-title">${esc(settings.reimbursementTitle || '差旅费报销单')}</div>
       <div class="bx-info">
-        <span class="bx-info-name">出差人员姓名：${vAt(esc(form.app.applicant_name), 10, -20)}</span>
+        <span class="bx-info-name">出差人员姓名：${vAt(esc(form.app.applicant_name), 15.95, -18.2)}</span>
         <!-- 「年」「月」「日」纸上印好了，只打数字；三个字留在 v() 外面，
              不打印但仍然占位。再各加一点间距，数字之间别挤在一起。 -->
         <!-- 填报日期不打印，留空手填；数字仍然渲染出来占位，否则这一行三段会重新分布。 -->
@@ -639,20 +665,20 @@ function bxFormHtml(form: BxForm): string {
       </div>
       <table class="bx-table">
         <colgroup>
-          <col style="width:6.5mm"><col style="width:6.9mm"><col style="width:12.1mm">
-          <col style="width:6.7mm"><col style="width:6.7mm"><col style="width:12.6mm">
-          <col style="width:9.1mm"><col style="width:7.2mm"><col style="width:7.2mm">
-          <col style="width:9.3mm"><col style="width:13.3mm"><col style="width:11.7mm">
-          <col style="width:11.7mm"><col style="width:9.7mm"><col style="width:11.7mm">
-          <col style="width:5.2mm"><col style="width:5.2mm"><col style="width:7.8mm">
-          <col style="width:3.9mm"><col style="width:9.6mm"><col style="width:11.9mm">
+          <col style="width:7.12mm"><col style="width:7.56mm"><col style="width:13.25mm">
+          <col style="width:7.34mm"><col style="width:7.34mm"><col style="width:13.8mm">
+          <col style="width:9.97mm"><col style="width:7.89mm"><col style="width:7.89mm">
+          <col style="width:10.19mm"><col style="width:14.57mm"><col style="width:12.81mm">
+          <col style="width:12.81mm"><col style="width:10.62mm"><col style="width:12.81mm">
+          <col style="width:5.7mm"><col style="width:5.7mm"><col style="width:8.54mm">
+          <col style="width:4.27mm"><col style="width:10.51mm"><col style="width:13.03mm">
           <col>
         </colgroup>
         <tr class="bx-r-top">
           <td colspan="2" class="bx-mini">出差地点</td>
-          <td colspan="7">${vFitTop(topPlace, BX_TOP_PLACE_WIDTH_MM, 0, -20)}</td>
+          <td colspan="7">${vFitTop(topPlace, BX_TOP_PLACE_WIDTH_MM, 0, -20.2)}</td>
           <td colspan="2">出差事由</td>
-          <td colspan="6">${vFitTop(topReason, BX_TOP_REASON_WIDTH_MM, -10, -20)}</td>
+          <td colspan="6">${vFitTop(topReason, BX_TOP_REASON_WIDTH_MM, -10.95, -20.2)}</td>
           <td colspan="3">往返天数</td>
           <td></td>
           <td class="bx-note-head">说明</td>
@@ -743,13 +769,12 @@ async function printOneForm(type: SingleFormType, list: TravelApplication[]): Pr
   const layout = printLayouts[type]
   activeType.value = type
   activeLayout.value = layout
-  designHeight.value = FORM_DESIGN_SIZE[type].height
   printHtml.value = buildPages(type, list)
   const removeStyle = installTravelPrintPageStyle(layout)
   try {
     // 等 v-html 真的落到 DOM 上再发打印；只等一帧 requestAnimationFrame 不保证 Vue 已经更新。
     await nextTick()
-    designHeight.value = await measureDesignHeight(type)
+    await warnIfLayoutDrifts(type)
     await nextTick()
     const res = await window.api.print.currentView({
       printerName: travelPrinterName.value || undefined,
@@ -858,7 +883,8 @@ onMounted(async () => {
               </div>
               <div class="travel-config-tip">
                 打印机选择后会自动保存，下次打开继续使用。四张单据都是印刷好的，所以套打默认开着：只打填写的内容，表格线、标题和固定文字不打。
-                版面会拉满填写的纸张尺寸，缩放填 100 就是拉满的结果，对不准时在这个基础上加减，位置用偏移调。
+                版面已经按单据实际尺寸排好，<b>纸宽、纸高和缩放请保持默认值</b>：这三项一改就会重新启用缩放，
+                针式打印机上笔画会开始丢失（看起来像断针）。对不准一律用左右/上下偏移调，平移不影响清晰度。
                 应用会直接按表里的实际纸张尺寸提交打印任务，通常不需要预先在 Windows 建自定义纸张；只有个别驱动不接受应用尺寸时再作为兼容设置。
                 「转 90°」平时不要开，只有打出来真被旋转了才开。
               </div>
@@ -1063,13 +1089,24 @@ onMounted(async () => {
     display: none !important;
   }
 
-  /* 纸张尺寸和偏移都由「打印设置」按单据给，屏幕上用不到。 */
-  .travel-print-root :deep(.print-page) {
+  /* 纸张尺寸和偏移都由「打印设置」按单据给，屏幕上用不到。
+     两张学校表的根元素是 .school-form（自己的样式里只定了宽），这里一并把高钉上。 */
+  .travel-print-root :deep(.print-page),
+  .travel-print-root :deep(.school-form) {
     width: var(--tv-page-w, 210mm);
     height: var(--tv-page-h, 296mm);
+    /* **不许溢出到第二页**。版面高度以前是实测出来再整体拉到纸高的，盒子永远正好装下；
+       现在按固定毫米排版，超出哪怕 0.2mm 都会分页 —— 而分出来的第二页会吃掉一张
+       印刷好的单据。实测就出过：报销单 140.23mm、学校报销单 135.20mm，两张都多吐一张纸。
+       版面漂了要去调行高（warnIfLayoutDrifts 会在控制台报出来），这里只是最后一道闸。 */
+    overflow: hidden;
   }
-  /* 先按纸面毫米平移，再整体缩到单据大小；transform-origin 固定左上，
-     这样偏移量始终是纸面上的毫米数，不会被缩放放大。 */
+  /* **默认情况下这里只有平移**：--tv-scale-x/y 都是 1、--tv-rotate 是 0deg，
+     合成矩阵就是一个纯位移，字形按最终尺寸矢量渲染，针打上笔画完整。
+     报账凭证那条打印路径一直就是这样（只 translate），打出来一直是清楚的。
+     scale 只在用户改了纸张尺寸或缩放百分比时才不为 1 —— 那会重新引入非等比缩放，
+     字形落不到设备点行上，针打会开始掉笔画，看起来像断针。所以日常对位一律用偏移。
+     transform-origin 固定左上，偏移量始终是纸面上的毫米数。 */
   .travel-print-root :deep(.print-page),
   .travel-print-root :deep(.school-form) {
     transform:
@@ -1146,6 +1183,15 @@ onMounted(async () => {
   color: #000;
   page-break-after: always;
   box-sizing: border-box;
+}
+
+/* 最后一张之后不要再断页，否则会多吐一张空白单据。
+   以前版面盒子比纸略矮（高度取的是实测自然高度），末尾那次强制断页被浏览器
+   当成空页省掉了；现在盒子正好等于纸高，这一断就实打实多出一页。
+   两张学校表的样式里早就有同一条（.school-form:last-child { break-after: auto }），
+   .print-page 一直漏了。 */
+.travel-print-root :deep(.print-page:last-child) {
+  page-break-after: auto;
   /* 印刷好的单据：**整页不允许换行**。放在页根上，
      表格外的注释行、签字行这些 div 也一并管住。 */
   white-space: nowrap;
@@ -1158,31 +1204,35 @@ onMounted(async () => {
 
 /* ----- 出差审批单：一页上下两联 ----- */
 
+/* 下面每一个 mm / pt 都是**纸面实测值**：版面尺寸就是单据尺寸（230×140mm），
+   打印时不缩放。以前这些数是 A4 版面里的设计值，再靠 transform 横 1.095 / 纵 0.946
+   拉到纸上 —— 那个非等比缩放就是针打掉笔画的根源，见 FORM_NATIVE_SIZE 的说明。
+   要往下挪 1mm 就写 1mm，不用再换算。 */
 .travel-print-root :deep(.sp-half) {
-  height: 148mm;
-  padding: 16mm 13.5mm 0 30mm;
+  height: 140mm;
+  padding: 15.14mm 14.79mm 0 32.86mm;
   box-sizing: border-box;
   overflow: hidden;
 }
 
 .travel-print-root :deep(.sp-title) {
   text-align: center;
-  font-size: 22pt;
+  font-size: 20.81pt;
   font-weight: 700;
   line-height: 1.1;
-  margin-bottom: 11mm;
+  margin-bottom: 10.41mm;
 }
 
 .travel-print-root :deep(.sp-table) {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  font-size: 11pt;
+  font-size: 10.41pt;
 }
 
 .travel-print-root :deep(.sp-table td) {
   border: 1px solid #000;
-  padding: 0.5mm 1.5mm;
+  padding: 0.47mm 1.64mm;
   vertical-align: middle;
   overflow: hidden;
   /* 印刷好的单据：不换行。原来这里是 normal，出差事由一长就换行，
@@ -1192,34 +1242,41 @@ onMounted(async () => {
 
 .travel-print-root :deep(.sp-label) { text-align: center; }
 .travel-print-root :deep(.sp-center) { text-align: center; }
-.travel-print-root :deep(.sp-reason) { line-height: 1.4; font-size: 10pt; padding: 1mm 2mm; }
+.travel-print-root :deep(.sp-reason) { line-height: 1.4; font-size: 9.46pt; padding: 0.95mm 2.19mm; }
 
-.travel-print-root :deep(.sp-r-head td) { height: 8mm; }
-.travel-print-root :deep(.sp-r-route td) { height: 7.9mm; }
-.travel-print-root :deep(.sp-r-time td) { height: 9.6mm; }
-.travel-print-root :deep(.sp-r-approve td) { height: 13.1mm; }
-.travel-print-root :deep(.sp-r-remark td) { height: 9.4mm; }
+.travel-print-root :deep(.sp-r-head td) { height: 7.57mm; }
+.travel-print-root :deep(.sp-r-route td) { height: 7.47mm; }
+.travel-print-root :deep(.sp-r-time td) { height: 9.08mm; }
+.travel-print-root :deep(.sp-r-approve td) { height: 12.39mm; }
+.travel-print-root :deep(.sp-r-remark td) { height: 8.89mm; }
 
-.travel-print-root :deep(.sp-agree) { margin-left: 6mm; }
-.travel-print-root :deep(.sp-signer) { margin-left: 10mm; }
-.travel-print-root :deep(.sp-approve-date) { float: right; margin-right: 8mm; }
+.travel-print-root :deep(.sp-agree) { margin-left: 6.57mm; }
+.travel-print-root :deep(.sp-signer) { margin-left: 10.95mm; }
+.travel-print-root :deep(.sp-approve-date) { float: right; margin-right: 8.76mm; }
 
 .travel-print-root :deep(.sp-sign) {
   display: flex;
-  margin-top: 3mm;
-  font-size: 11pt;
+  margin-top: 2.84mm;
+  font-size: 10.41pt;
 }
-.travel-print-root :deep(.sp-sign span:first-child) { width: 97mm; }
-.travel-print-root :deep(.sp-footnote) { margin-top: 7mm; font-size: 10.5pt; }
+.travel-print-root :deep(.sp-sign span:first-child) { width: 106.24mm; }
+/* 申请日期三个数字之间的间距。年/月/日 是纸上印好的字，套打时不打印但仍占位，
+   给它们加左右内边距就把后面的数字往右推。一个数字比前一个多推 2×这个值。
+   要改间距只改这一个数。（报销单的填报日期是同一套做法，见 .bx-date-gap） */
+.travel-print-root :deep(.sp-date-gap) { padding: 0 1.6mm; }
+.travel-print-root :deep(.sp-footnote) { margin-top: 6.62mm; font-size: 9.93pt; }
 
 /* ----- 差旅费报销单：一页一张，最多 6 行明细 ----- */
 
-.travel-print-root :deep(.bx-page) { padding: 13mm 0 0 6mm; }
+/* 同上：下面全是**纸面实测毫米**。这张表以前的设计值要乘 横 1.095 / 纵 1.081
+   才落到纸上（旧注释里那句「行高从纸上的 8.0mm 变成 9.0mm」说的就是这个比例），
+   现在直接写最终值，打印时零缩放。 */
+.travel-print-root :deep(.bx-page) { padding: 13.13mm 0 0 6.57mm; }
 
 .travel-print-root :deep(.bx-title) {
-  width: 193.2mm;
+  width: 211.6mm;
   text-align: center;
-  font-size: 24pt;
+  font-size: 24.24pt;
   font-weight: 700;
   letter-spacing: 1em;
   text-indent: 1em;
@@ -1229,26 +1286,26 @@ onMounted(async () => {
 .travel-print-root :deep(.bx-info) {
   display: flex;
   align-items: baseline;
-  width: 193.2mm;
-  margin: 4.5mm 0 1.8mm;
-  font-size: 11pt;
+  width: 211.6mm;
+  margin: 4.54mm 0 1.82mm;
+  font-size: 11.11pt;
 }
-.travel-print-root :deep(.bx-info-name) { width: 79mm; }
-.travel-print-root :deep(.bx-info-date) { width: 78mm; }
+.travel-print-root :deep(.bx-info-name) { width: 86.52mm; }
+.travel-print-root :deep(.bx-info-date) { width: 85.43mm; }
 .travel-print-root :deep(.bx-info-attach) { margin-left: auto; }
 
 .travel-print-root :deep(.bx-table) {
   border-collapse: collapse;
   table-layout: fixed;
-  width: 193.2mm;
-  font-size: 10.5pt;
+  width: 211.6mm;
+  font-size: 10.6pt;
 }
 
 .travel-print-root :deep(.bx-table td) {
   border: 1px solid #000;
   text-align: center;
   vertical-align: middle;
-  padding: 0.3mm 0.5mm;
+  padding: 0.3mm 0.55mm;
   overflow: hidden;
   line-height: 1.25;
   /* 印刷好的单据：不换行。地点、金额一长就换行，
@@ -1256,19 +1313,19 @@ onMounted(async () => {
   white-space: nowrap;
 }
 
-.travel-print-root :deep(.bx-r-top td) { height: 7.4mm; }
-.travel-print-root :deep(.bx-r-group td) { height: 10.6mm; }
-.travel-print-root :deep(.bx-r-sub td) { height: 7.4mm; }
-.travel-print-root :deep(.bx-r-data td) { height: 7.4mm; }
-.travel-print-root :deep(.bx-r-total td) { height: 12.4mm; }
+.travel-print-root :deep(.bx-r-top td) { height: 7.47mm; }
+.travel-print-root :deep(.bx-r-group td) { height: 10.7mm; }
+.travel-print-root :deep(.bx-r-sub td) { height: 7.47mm; }
+.travel-print-root :deep(.bx-r-data td) { height: 8.47mm; }
+.travel-print-root :deep(.bx-r-total td) { height: 12.52mm; }
 
-.travel-print-root :deep(.bx-note-head) { font-size: 9.5pt; white-space: nowrap; }
-.travel-print-root :deep(.bx-mini) { font-size: 8.5pt; white-space: nowrap; letter-spacing: -0.02em; }
+.travel-print-root :deep(.bx-note-head) { font-size: 9.59pt; white-space: nowrap; }
+.travel-print-root :deep(.bx-mini) { font-size: 8.58pt; white-space: nowrap; letter-spacing: -0.02em; }
 
 .travel-print-root :deep(.bx-note-cell) {
   writing-mode: vertical-rl;
-  font-size: 9pt;
-  padding: 2mm 0.8mm;
+  font-size: 9.09pt;
+  padding: 2.02mm 0.88mm;
   letter-spacing: 0.15em;
   line-height: 1.55;
   text-align: start;
@@ -1284,17 +1341,17 @@ onMounted(async () => {
    表格本身已经排好相对位置，所以位移必须相同 —— 各调各的只会让它们脱节。 */
 .travel-print-root :deep(.bx-line-shift td) {
   position: relative;
-  top: -19mm;
-  left: 13mm;
+  top: -19.19mm;
+  left: 14.24mm;
 }
 
 
 
-/* 明细行的字号比表格基准（10.5pt）小 2 号。
+/* 明细行的字号比表格基准（11.35pt）小 2 号。
    只改打出来的值（.tv-v），不改单元格字号 —— 单元格字号一动，行高跟着变，
    下面所有行都会串位。套打只在乎落到纸上的那几个字有多大。 */
 .travel-print-root :deep(.bx-line-shift .tv-v) {
-  font-size: 8.5pt;
+  font-size: 8.58pt;
 }
 
 /* 小计行与合计（大写）行整体再上移 1cm。用 relative 只挪打出来的内容，
@@ -1302,16 +1359,16 @@ onMounted(async () => {
 /* 明细行里按列分组的横向位移。写成绝对值、排在行级规则之后：
    同优先级后写的赢，所以明细行和小计行的同一列吃同一个值，列不会错开。
    每一列各调各的，互不影响。 */
-.travel-print-root :deep(td.bx-c-hotel-days) { position: relative; left: 9mm; }        /* 住宿费 天数 */
-.travel-print-root :deep(td.bx-c-hotel-amount) { position: relative; left: 8mm; }     /* 住宿费 金额 */
-.travel-print-root :deep(td.bx-c-meal-days) { position: relative; left: 5mm; }        /* 伙食补助费 天数 */
-.travel-print-root :deep(td.bx-c-meal-amount) { position: relative; left: 3mm; }      /* 伙食补助费 金额 */
-.travel-print-root :deep(td.bx-c-city-days) { position: relative; left: 3mm; }        /* 市内交通费 天数 */
-.travel-print-root :deep(td.bx-c-city-amount) { position: relative; left: 1mm; }      /* 市内交通费 金额 */
-.travel-print-root :deep(td.bx-c-insurance-count) { position: relative; left: -7mm; } /* 交通保险费 次数 */
-.travel-print-root :deep(td.bx-c-insurance-amount) { position: relative; left: -2mm; }/* 交通保险费 金额 */
-.travel-print-root :deep(td.bx-c-ticket-count) { position: relative; left: -7mm; }    /* 订（退）票费 次数 */
-.travel-print-root :deep(td.bx-c-ticket-amount) { position: relative; left: -4mm; }   /* 订（退）票费 金额 */
+.travel-print-root :deep(td.bx-c-hotel-days) { position: relative; left: 9.86mm; }      /* 住宿费 天数 */
+.travel-print-root :deep(td.bx-c-hotel-amount) { position: relative; left: 8.76mm; }    /* 住宿费 金额 */
+.travel-print-root :deep(td.bx-c-meal-days) { position: relative; left: 5.48mm; }       /* 伙食补助费 天数 */
+.travel-print-root :deep(td.bx-c-meal-amount) { position: relative; left: 3.29mm; }     /* 伙食补助费 金额 */
+.travel-print-root :deep(td.bx-c-city-days) { position: relative; left: 3.29mm; }       /* 市内交通费 天数 */
+.travel-print-root :deep(td.bx-c-city-amount) { position: relative; left: 1.1mm; }      /* 市内交通费 金额 */
+.travel-print-root :deep(td.bx-c-insurance-count) { position: relative; left: -7.67mm; }/* 交通保险费 次数 */
+.travel-print-root :deep(td.bx-c-insurance-amount) { position: relative; left: -2.19mm; }/* 交通保险费 金额 */
+.travel-print-root :deep(td.bx-c-ticket-count) { position: relative; left: -7.67mm; }   /* 订（退）票费 次数 */
+.travel-print-root :deep(td.bx-c-ticket-amount) { position: relative; left: -4.38mm; }  /* 订（退）票费 金额 */
 
 /* 抬头行（出差地点、出差事由）的值：不换行，字号由 vFitTop 按可用宽度内联算出。
    这一格高 7.4mm，换行等于第二行落到格线外面。
@@ -1320,31 +1377,35 @@ onMounted(async () => {
   white-space: nowrap;
 }
 
-/* 出差人员姓名比抬头那行基准（11pt）小一号 */
+/* 出差人员姓名比抬头那行基准（11.89pt）小一号 */
 .travel-print-root :deep(.bx-info-name .tv-v) {
-  font-size: 10pt;
+  font-size: 10.1pt;
 }
 
 /* 合计（大写）行 */
 .travel-print-root :deep(.bx-shift-up td) {
   position: relative;
-  top: -20mm;
+  top: -20.2mm;
   left: 0mm;
 }
 
 /* 填报日期：数字之间留出间距，别挤成一团。这三个字本身不打印（不在 .tv-v 里），
    但仍然占位，数字才落得准。 */
-.travel-print-root :deep(.bx-date-gap) { padding: 0 2mm; }
+.travel-print-root :deep(.bx-date-gap) { padding: 0 2.19mm; }
 
+/* 上边距比按比例换算出来的 2.02mm 小一点：版面自然高度要**留在纸高以内**。
+   超出一丝就会分页，而分出来的第二页会吃掉一张印刷好的单据 —— 以前版面是按实测
+   高度整体拉到纸高的，盒子永远正好装下，钉成固定毫米之后这个余量必须自己留。
+   收在这里不影响任何套打位置：批准人意见这一行是固定文字，套打时根本不打印。 */
 .travel-print-root :deep(.bx-footer) {
   display: flex;
-  width: 193.2mm;
-  margin-top: 2mm;
-  font-size: 11pt;
+  width: 211.6mm;
+  margin-top: 1.6mm;
+  font-size: 11.11pt;
 }
 .travel-print-root :deep(.bx-footer span:first-child) {
-  width: 134mm;
-  padding-left: 2mm;
+  width: 146.76mm;
+  padding-left: 2.19mm;
   box-sizing: border-box;
 }
 </style>

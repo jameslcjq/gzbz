@@ -1,15 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { historyPeriodWriteRejection, historySalaryFieldDisplayValue } from '../../src/shared/historySalary'
-import { resolveHistoryBudgetCategoryLabel, resolveHistoryBudgetWorksheet } from '../../src/shared/historyBudgetComparison'
+import {
+  historyPeriodWriteRejection,
+  historySalaryFieldDisplayValue,
+  resolveHistorySalaryCategoryLabel
+} from '../../src/shared/historySalary'
 import type { HistorySalaryFieldColumn, HistorySalaryRecord } from '../../src/shared/historySalary'
 
 // 本地主本改造 · 阶段 1 回归。
 //
 // 本地三张表的快照没有一体化内部字段（hold/sf/saltype 等原始列），因此必须验证
 // docs/raw_json消费者盘点.md 里认定的两条兜底确实成立，否则历史页会整片空白、
-// 预算归类会误判：
+// 年报与工资条打印的分类会误判：
 //   1. 展示层 historySalaryFieldDisplayValue 的「rawValues[code] → values[列名]」回退；
-//   2. 预算归类 resolveHistoryBudgetCategoryLabel 的「saltype_name → salary_category」回退。
+//   2. 工资类别名称 resolveHistorySalaryCategoryLabel 的「saltype_name → salary_category」回退。
 
 /** 复刻 localSalarySnapshot 的映射：code 取本地列名，values 以字段名为键。 */
 function buildLocalSnapshotRecord(row: Record<string, unknown>): {
@@ -80,20 +83,15 @@ describe('本地快照映射：无一体化原始字段时的兜底', () => {
     expect(historySalaryFieldDisplayValue(stripped, housingColumn)).not.toBe('')
   })
 
-  it('预算归类靠 salary_category 回退，无 saltype_name 也能判对', () => {
+  it('工资类别名称靠 salary_category 回退，无 saltype_name 也能取到带语义的名称', () => {
     const { record } = buildLocalSnapshotRecord(LOCAL_ROW)
-    // 本地快照没有 saltype_name / saltype_codename
-    const label = resolveHistoryBudgetCategoryLabel(record.salaryCategory, record.rawValues)
-    expect(label).toBe('006事业退休')
-    expect(resolveHistoryBudgetWorksheet(label, { 其他一: 0 })).toBe('预算退休')
-    // 其他一有金额时仍按既有规则拆到预算其他
-    expect(resolveHistoryBudgetWorksheet(label, { 其他一: 1050 })).toBe('预算其他')
+    // 本地快照没有 saltype_name / saltype_codename，只能回退到 salary_category
+    expect(resolveHistorySalaryCategoryLabel(record.salaryCategory, record.rawValues)).toBe('006事业退休')
   })
 
-  it('在职类别的本地快照归入预算在职', () => {
+  it('在职类别同样取到原值', () => {
     const { record } = buildLocalSnapshotRecord({ ...LOCAL_ROW, 工资类别名称: '002事业' })
-    const label = resolveHistoryBudgetCategoryLabel(record.salaryCategory, record.rawValues)
-    expect(resolveHistoryBudgetWorksheet(label, { 其他一: 0 })).toBe('预算在职')
+    expect(resolveHistorySalaryCategoryLabel(record.salaryCategory, record.rawValues)).toBe('002事业')
   })
 })
 

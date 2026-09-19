@@ -25,6 +25,26 @@ export function historyPeriodWriteRejection(
   return undefined
 }
 
+/**
+ * 历史工资行的「工资类别名称」。
+ *
+ * 一体化回补的行里，`salary_category` 可能只是类别代码（如 "5"），真正带
+ * 「退休 / 离休 / 其他」语义的名称藏在原始行的 `saltype_name`（"事业退休"）或
+ * `saltype_codename`（"006事业退休"）里；本地月结快照没有这些内部列，
+ * `salary_category` 本身就是带语义的原值。所以优先取原始名称，取不到再回退。
+ *
+ * 工资年报和工资条打印都要按这个名称分类，回退链断一环就会整片归错类。
+ * （原名 `resolveHistoryBudgetCategoryLabel`，随预算模块删除后改到这里并更名。）
+ */
+export function resolveHistorySalaryCategoryLabel(
+  salaryCategory: string,
+  rawValues: Record<string, unknown> | undefined | null
+): string {
+  const raw = rawValues ?? {}
+  const pick = (key: string): string => String(raw[key] ?? '').trim()
+  return pick('saltype_name') || pick('saltype_codename') || String(salaryCategory ?? '').trim()
+}
+
 export type HistorySalaryPeriodSummary = HistorySalaryPeriod & {
   rowCount: number
   validRowCount: number
@@ -95,6 +115,13 @@ export type HistorySalarySyncResult = {
 export type HistorySalaryClearResult = {
   deletedPeriods: number
   deletedRows: number
+  /**
+   * 其中有多少个月是「本地三张表月结封存」的快照。
+   *
+   * 这些月份**不能从一体化重新同步回来**——月结之后三张表已经前滚，源数据不在了。
+   * 界面必须在清空前把这个数说清楚，不能只说"以后可重新从一体化同步"。
+   */
+  deletedSealedLocalPeriods: number
 }
 
 function text(value: unknown): string {

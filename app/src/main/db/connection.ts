@@ -19,7 +19,6 @@ import {
   normalizeIdentityValue,
   otherPersonnelStatus,
   retiredPersonnelStatus,
-  resolveBudgetWorksheetStatus,
   resolvePersonnelStatus
 } from '../services/personnelStatus'
 import { ensurePackagedLookupSeeds } from '../services/lookupSeeds'
@@ -73,8 +72,6 @@ async function initDatabase(): Promise<DatabaseConnection> {
     await ensureHistorySalarySchema(database)
     await syncWorksheetColumns(database)
     await ensurePackagedLookupSeeds(database)
-    await backfillHrBankFieldsFromBudget(database)
-    await ensureBudgetStatusColumns(database)
     await refreshAllPersonnelStatuses(database)
     await ensurePerformanceIndexes(database)
     await ensureIdentityUniqueIndexes(database)
@@ -87,31 +84,6 @@ async function initDatabase(): Promise<DatabaseConnection> {
       console.error('[db] 初始化失败后关闭连接失败', closeError)
     }
     throw error
-  }
-}
-
-async function ensureBudgetStatusColumns(database: DatabaseConnection): Promise<void> {
-  const targets = ['预算在职', '预算退休', '预算其他']
-  const statusColumns = [
-    { name: 'md_status', definition: 'TEXT' },
-    { name: 'md_status_changed_at', definition: 'TEXT' },
-    { name: 'md_status_reason', definition: 'TEXT' }
-  ]
-  for (const tableName of targets) {
-    const existing = await all<{ name: string }>(
-      database,
-      `PRAGMA table_info(${quoteIdentifier(tableName)})`
-    )
-    if (existing.length === 0) continue
-    const existingNames = new Set(existing.map((column) => column.name))
-    for (const column of statusColumns) {
-      if (!existingNames.has(column.name)) {
-        await exec(
-          database,
-          `ALTER TABLE ${quoteIdentifier(tableName)} ADD COLUMN ${quoteIdentifier(column.name)} ${column.definition}`
-        )
-      }
-    }
   }
 }
 
@@ -134,105 +106,6 @@ async function syncWorksheetColumns(database: DatabaseConnection): Promise<void>
     }
   }
 }
-
-export async function backfillHrBankFieldsFromBudget(database: DatabaseConnection): Promise<void> {
-  const worksheets = readWorksheetMetadata()
-  const hr = worksheets.find((item) => item.name === '人事信息')
-  if (!hr) return
-
-  const hrIdColumn = worksheetColumnName(hr, '身份证号码')
-  const hrBankNameColumn = worksheetColumnName(hr, '工资卡开户银行')
-  const hrBankCardColumn = worksheetColumnName(hr, '工资卡卡号')
-  if (!hrIdColumn || !hrBankNameColumn || !hrBankCardColumn) return
-  if (!(await hasColumns(database, hr.name, [hrIdColumn, hrBankNameColumn, hrBankCardColumn]))) return
-
-  const bankByIdCard = new Map<string, { bankName: string; bankCard: string }>()
-  const sources = [
-    { name: '预算在职', idField: '证件号码*', bankNameField: '工资卡开户银行*', bankCardField: '工资卡卡号*' },
-    { name: '预算退休', idField: '证件号码*', bankNameField: '工资卡开户银行*', bankCardField: '工资卡卡号*' },
-    { name: '预算其他', idField: '证件号码', bankNameField: '工资卡开户银行', bankCardField: '工资卡卡号' }
-  ]
-
-  for (const source of sources) {
-    const worksheet = worksheets.find((item) => item.name === source.name)
-    if (!worksheet) continue
-    const idColumn = worksheetColumnName(worksheet, source.idField)
-    const bankNameColumn = worksheetColumnName(worksheet, source.bankNameField)
-    const bankCardColumn = worksheetColumnName(worksheet, source.bankCardField)
-    if (!idColumn || !bankNameColumn || !bankCardColumn) continue
-    if (!(await hasColumns(database, worksheet.name, [idColumn, bankNameColumn, bankCardColumn]))) continue
-
-    const rows = await all<Record<string, unknown>>(
-      database,
-      `SELECT "id", ${quoteIdentifier(idColumn)} AS id_card,
-              ${quoteIdentifier(bankNameColumn)} AS bank_name,
-              ${quoteIdentifier(bankCardColumn)} AS bank_card
-       FROM ${quoteIdentifier(worksheet.name)}
-       ORDER BY "id" ASC`
-    )
-    for (const row of rows) {
-      const idCard = normalizeIdentityValue(row.id_card)
-      if (!idCard) continue
-      const existing = bankByIdCard.get(idCard) ?? { bankName: '', bankCard: '' }
-      const bankName = String(row.bank_name ?? '').trim()
-      const bankCard = String(row.bank_card ?? '').trim()
-      bankByIdCard.set(idCard, {
-        bankName: bankName || existing.bankName,
-        bankCard: bankCard || existing.bankCard
-      })
-    }
-  }
-
-  if (bankByIdCard.size === 0) return
-
-  const hrRows = await all<Record<string, unknown>>(
-    database,
-    `SELECT "id", ${quoteIdentifier(hrIdColumn)} AS id_card,
-            ${quoteIdentifier(hrBankNameColumn)} AS bank_name,
-            ${quoteIdentifier(hrBankCardColumn)} AS bank_card
-     FROM ${quoteIdentifier(hr.name)}`
-  )
-  for (const row of hrRows) {
-    const idCard = normalizeIdentityValue(row.id_card)
-    const bank = idCard ? bankByIdCard.get(idCard) : undefined
-    if (!bank) continue
-    const currentBankName = String(row.bank_name ?? '').trim()
-    const currentBankCard = String(row.bank_card ?? '').trim()
-    const nextBankName = currentBankName || bank.bankName
-    const nextBankCard = currentBankCard || bank.bankCard
-    if (nextBankName === currentBankName && nextBankCard === currentBankCard) continue
-    await run(
-      database,
-      `UPDATE ${quoteIdentifier(hr.name)}
-       SET ${quoteIdentifier(hrBankNameColumn)} = ?,
-           ${quoteIdentifier(hrBankCardColumn)} = ?,
-           "md_updated_at" = ?
-       WHERE "id" = ?`,
-      [nextBankName, nextBankCard, new Date().toISOString(), row.id]
-    )
-  }
-}
-
-function worksheetColumnName(
-  worksheet: ReturnType<typeof readWorksheetMetadata>[number],
-  fieldName: string
-): string | undefined {
-  return getWorksheetLocalColumns(worksheet).find((column) => column.field.name === fieldName)?.columnName
-}
-
-async function hasColumns(
-  database: DatabaseConnection,
-  tableName: string,
-  columnNames: string[]
-): Promise<boolean> {
-  const existing = await all<{ name: string }>(
-    database,
-    `PRAGMA table_info(${quoteIdentifier(tableName)})`
-  )
-  const existingNames = new Set(existing.map((column) => column.name))
-  return columnNames.every((columnName) => existingNames.has(columnName))
-}
-
 
 export function getDatabasePath(): string {
   return databasePath || getDataPath('salary-system.sqlite')
@@ -833,13 +706,9 @@ async function ensurePerformanceIndexes(database: DatabaseConnection): Promise<v
     { table: '在职工资', column: '证件号码' },
     { table: '退休工资', column: '证件号码' },
     { table: '其他工资', column: '证件号码' },
-    { table: '预算在职', column: '证件号码*' },
-    { table: '预算退休', column: '证件号码*' },
-    { table: '预算其他', column: '证件号码' },
     { table: '工资年报', column: '证件号码*' },
     { table: '绩效工资', column: '证件号码*' },
     { table: '乡镇补贴', column: '证件号码*' },
-    { table: '人员明细导出', column: '证件号码*' },
     { table: '新房补', column: '证件号码' }
   ]
 
@@ -858,20 +727,6 @@ async function ensurePerformanceIndexes(database: DatabaseConnection): Promise<v
     )
   }
 
-  // 给预算表的 md_status 列加索引（用于视图筛选）
-  const statusTables = ['预算在职', '预算退休', '预算其他']
-  for (const table of statusTables) {
-    const existing = await all<{ name: string }>(
-      database,
-      `PRAGMA table_info(${quoteIdentifier(table)})`
-    )
-    if (existing.some((col) => col.name === 'md_status')) {
-      await exec(
-        database,
-        `CREATE INDEX IF NOT EXISTS ${quoteIdentifier(`idx_${table}_md_status`)} ON ${quoteIdentifier(table)} ("md_status")`
-      )
-    }
-  }
 
   const worksheets = readWorksheetMetadata().filter(isPersonnelStatusTargetWorksheet)
   for (const worksheet of worksheets) {
@@ -1192,22 +1047,15 @@ export async function refreshWorksheetPersonnelStatus(
   const existingNames = new Set(existing.map((column) => column.name))
   if (!existingNames.has(identityColumn) || !existingNames.has(statusColumn)) return
 
-  const hasBudgetStatus = existingNames.has('md_status')
-  const budgetStatusExpr = hasBudgetStatus ? `"md_status" AS current_budget_status` : `NULL AS current_budget_status`
-  const budgetStatusReasonExpr = hasBudgetStatus ? `"md_status_reason" AS current_budget_status_reason` : `NULL AS current_budget_status_reason`
   const rows = await all<{
     id: number
     id_value: unknown
     current_status: string | null
-    current_budget_status: string | null
-    current_budget_status_reason: string | null
   }>(
     database,
     `SELECT "id",
             ${quoteIdentifier(identityColumn)} AS id_value,
-            ${quoteIdentifier(statusColumn)} AS current_status,
-            ${budgetStatusExpr},
-            ${budgetStatusReasonExpr}
+            ${quoteIdentifier(statusColumn)} AS current_status
      FROM ${quoteIdentifier(worksheet.name)}`
   )
   // 整表刷新的逐行 UPDATE 放进一个事务：大表上从 N 次自动提交（N 次 fsync）降到 1 次，
@@ -1216,33 +1064,9 @@ export async function refreshWorksheetPersonnelStatus(
   try {
     for (const row of rows) {
       const status = resolvePersonnelStatus(row.id_value, activeIds, retiredIds, otherIds)
-      const budgetStatus = resolveBudgetWorksheetStatus(
-        worksheet.name,
-        row.id_value,
-        activeIds,
-        retiredIds,
-        otherIds
-      )
-      if (budgetStatus && hasBudgetStatus && row.current_budget_status_reason === '手工设置') {
-        continue
-      }
-      if (budgetStatus && hasBudgetStatus && (row.current_budget_status ?? '') === budgetStatus) {
-        continue
-      }
-      if (!budgetStatus && (row.current_status ?? '') === status) {
-        continue
-      }
-      const assignments: string[] = []
-      const params: unknown[] = []
-      if (!budgetStatus) {
-        assignments.push(`${quoteIdentifier(statusColumn)} = ?`)
-        params.push(status)
-      }
-      if (budgetStatus && hasBudgetStatus) {
-        assignments.push(`"md_status" = ?`, `"md_status_changed_at" = ?`, `"md_status_reason" = ?`)
-        params.push(budgetStatus, new Date().toISOString(), '按三张工资表刷新人员状态')
-      }
-      if (assignments.length === 0) continue
+      if ((row.current_status ?? '') === status) continue
+      const assignments: string[] = [`${quoteIdentifier(statusColumn)} = ?`]
+      const params: unknown[] = [status]
       params.push(new Date().toISOString(), row.id)
       await run(
         database,

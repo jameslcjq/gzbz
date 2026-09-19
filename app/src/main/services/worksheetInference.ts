@@ -4,16 +4,13 @@ import * as XLSX from 'xlsx'
 import { readWorksheetMetadata } from '../db/metadata'
 import type { WorksheetMeta } from '../../shared/types'
 
+// 表名。一体化在职/退休/其他是改名前的旧名（现为 在职工资/退休工资/其他工资）；
+// 预算在职/退休/其他随预算模块在 2026-09-19 删除。两批都已从元数据里移除，
+// 留着别名和多级表头配置只会命中一张不存在的表。
 const N = {
-  integratedActive: '\u4e00\u4f53\u5316\u5728\u804c',
-  integratedRetired: '\u4e00\u4f53\u5316\u9000\u4f11',
-  integratedOther: '\u4e00\u4f53\u5316\u5176\u4ed6',
   activeSalary: '\u5728\u804c\u5de5\u8d44',
   retiredSalary: '\u9000\u4f11\u5de5\u8d44',
   otherSalary: '\u5176\u4ed6\u5de5\u8d44',
-  budgetActive: '\u9884\u7b97\u5728\u804c',
-  budgetRetired: '\u9884\u7b97\u9000\u4f11',
-  budgetOther: '\u9884\u7b97\u5176\u4ed6',
   annualReport: '\u5de5\u8d44\u5e74\u62a5',
   townshipAllowance: '\u4e61\u9547\u8865\u8d34',
   hrDetail: '\u5728\u7f16\u6559\u804c\u5de5\u57fa\u672c\u4fe1\u606f',
@@ -24,45 +21,10 @@ const F = {
   unitFullName: '\u5355\u4f4d\u5168\u79f0',
   unitName: '\u5355\u4f4d\u540d\u79f0',
   salaryTypeName: '\u5de5\u8d44\u7c7b\u522b\u540d\u79f0',
-  salaryBatch: '\u5de5\u8d44\u6279\u6b21',
-  salaryBatchCode: '\u5de5\u8d44\u6279\u6b21\u7f16\u7801',
-  newRentSubsidyOld: '\u65b0\u804c\u5de5\u9010\u6708\u8865\u8d34',
-  newRentSubsidy: '\u65b0\u804c\u5de5\u63d0\u79df\u8865\u8d34',
-  postSalaryLevel: '\u5c97\u4f4d\u5de5\u8d44\u7ea7\u522b',
-  postSalaryLevelRequired: '\u5c97\u4f4d\u5de5\u8d44\u7ea7\u522b*',
-  salaryGrade: '\u5de5\u8d44\u85aa\u7ea7',
-  workYears: '\u5de5\u9f84',
-  workYearsRequired: '\u5de5\u9f84\uff08\u5e74\uff09*',
-  livingSubsidy: '\u751f\u6d3b\u6027\u8865\u8d34',
-  retiredSubsidy: '\u9000\u4f11\u8865\u8d34',
-  otherSubsidyOld: '\u5176\u4ed6\u8865\u8d34\u52a0\u57fa\u7840\u7ee9\u6548\u5956',
-  otherSubsidy: '\u5176\u4ed6\u8865\u8d34',
   remark1: '\u5907\u6ce8\u4e00',
-  ethnicity: '\u6c11\u65cf',
-  ethnicityRequired: '\u6c11\u65cf*'
 }
 
 const headerAliases: Record<string, Record<string, string>> = {
-  [N.integratedActive]: {
-    [F.salaryBatchCode]: F.salaryBatch
-  },
-  [N.integratedRetired]: {
-    [F.salaryBatchCode]: F.salaryBatch
-  },
-  [N.budgetActive]: {
-    [F.newRentSubsidyOld]: F.newRentSubsidy,
-    [F.postSalaryLevel]: F.postSalaryLevelRequired,
-    [F.salaryGrade]: F.salaryGrade,
-    [F.workYears]: F.workYearsRequired,
-    // 预算导出 xls 叶子表头写「民族」，而字段名是「民族*」；不加别名该列会被整列丢弃
-    [F.ethnicity]: F.ethnicityRequired
-  },
-  [N.budgetRetired]: {
-    [F.livingSubsidy]: F.retiredSubsidy,
-    [F.otherSubsidyOld]: F.otherSubsidy,
-    [F.workYears]: F.workYearsRequired,
-    [F.ethnicity]: F.ethnicityRequired
-  },
   [N.hrDetail]: {
     [F.unitFullName]: F.unitName
   },
@@ -72,12 +34,6 @@ const headerAliases: Record<string, Record<string, string>> = {
 }
 
 const fileNameAliases: Array<{ keyword: string; worksheetName: string }> = [
-  { keyword: '\u4e8b\u4e1a\u5728\u804c\u5728\u7f16\u4eba\u5458\u4fe1\u606f\u60c5\u51b5\u8868', worksheetName: N.budgetActive },
-  { keyword: '\u4e8b\u4e1a\u9000\u4f11\u4eba\u5458\u4fe1\u606f\u60c5\u51b5\u8868', worksheetName: N.budgetRetired },
-  { keyword: '\u5176\u4ed6\u4eba\u5458', worksheetName: N.budgetOther },
-  { keyword: '\u9884\u7b97\u5728\u7f16', worksheetName: N.budgetActive },
-  { keyword: '\u9884\u7b97\u9000\u4f11', worksheetName: N.budgetRetired },
-  { keyword: '\u9884\u7b97\u5176\u4ed6', worksheetName: N.budgetOther },
   { keyword: '\u5de5\u8d44\u5e74\u62a5', worksheetName: N.annualReport }
 ]
 
@@ -94,30 +50,6 @@ export type MultiRowConfig = {
 }
 
 export const multiRowConfigs: MultiRowConfig[] = [
-  {
-    worksheetName: N.budgetActive,
-    titleRow: 0,
-    titleKeyword: '\u4e8b\u4e1a\u5728\u804c\u5728\u7f16',
-    leafHeaderRow: 6,
-    dataStartRow: 7,
-    firstColumnMustBeNumeric: true
-  },
-  {
-    worksheetName: N.budgetRetired,
-    titleRow: 0,
-    titleKeyword: '\u4e8b\u4e1a\u9000\u4f11\u4eba\u5458',
-    leafHeaderRow: 4,
-    dataStartRow: 5,
-    firstColumnMustBeNumeric: true
-  },
-  {
-    worksheetName: N.budgetOther,
-    titleRow: 0,
-    titleKeyword: '\u5176\u4ed6\u4eba\u5458',
-    leafHeaderRow: 3,
-    dataStartRow: 4,
-    firstColumnMustBeNumeric: true
-  },
   {
     worksheetName: N.townshipAllowance,
     titleRow: 0,
@@ -214,14 +146,6 @@ export type SplitConfig = {
 
 export const splitConfigs: SplitConfig[] = [
   {
-    worksheetName: N.integratedRetired,
-    field: F.remark1,
-    rules: [
-      { match: 'non-empty', target: N.integratedOther },
-      { match: 'empty', target: N.integratedRetired }
-    ]
-  },
-  {
     worksheetName: N.retiredSalary,
     field: F.remark1,
     rules: [
@@ -269,9 +193,17 @@ export async function inferWorksheet(filePath: string): Promise<WorksheetInferen
   }
 
   const matches = getSignatureMatches(headerRow.headers, worksheets)
+  // 混了多种工资类别的工作簿一律拒收：整本只能落进一张表，按第一行猜就会把
+  // 在职和退休拌在一起写进同一张表，而且写进去之后没有任何地方看得出来。
+  const salaryCategories = collectSalaryWorksheetTargets(aoa, headerRow)
+  if (salaryCategories.length > 1) {
+    return {
+      reason: `工作簿同时包含多种工资类别（${salaryCategories.join('、')}），无法确定应导入哪张工资表。请在一体化按工资类别分别导出后再导入。`
+    }
+  }
   if (matches.length === 1) return { worksheet: matches[0].worksheet }
   if (matches.length > 1) {
-    const salaryMatch = pickSalaryWorksheetMatch(aoa, headerRow, matches)
+    const salaryMatch = pickSalaryWorksheetMatch(aoa, headerRow, matches, salaryCategories[0])
     if (salaryMatch) return { worksheet: salaryMatch }
     const best = pickUniqueBestMatch(matches)
     if (best) return { worksheet: best }
@@ -376,34 +308,43 @@ function pickUniqueBestMatch(matches: SignatureMatch[]): WorksheetMeta | undefin
 function pickSalaryWorksheetMatch(
   aoa: unknown[][],
   headerRow: { rowIndex: number; headers: string[] },
-  matches: SignatureMatch[]
+  matches: SignatureMatch[],
+  targetName: string | undefined
 ): WorksheetMeta | undefined {
   const salaryMatches = matches.filter((item) =>
     [N.activeSalary, N.retiredSalary, N.otherSalary].includes(item.worksheet.name)
   )
   if (salaryMatches.length < 2) return undefined
-
-  const targetName = inferSalaryWorksheetName(aoa, headerRow)
   if (!targetName) return undefined
   return salaryMatches.find((item) => item.worksheet.name === targetName)?.worksheet
 }
 
-function inferSalaryWorksheetName(
+/**
+ * 按「工资类别名称」列逐行判断这本工作簿要落到哪张工资表，返回**去重后的全部**目标。
+ *
+ * 以前这里读到第一条非空就 return，整本按第一行定去向。一体化哪天把在职和退休导在
+ * 同一个 sheet 里，全部行就会一起写进第一行所属的那张表——金额照样算、报表照样出，
+ * 没有任何地方会提示。所以改成看完全表：出现两种及以上就交给调用方拒收。
+ *
+ * 归类口径见 AGENTS.md「Salary Import Rules」第 5 条：
+ * 退休/离休 → 退休工资；其他/遗属/遗补 也走退休工资导入路径，再由 备注一 分流出其他工资。
+ */
+function collectSalaryWorksheetTargets(
   aoa: unknown[][],
   headerRow: { rowIndex: number; headers: string[] }
-): string | undefined {
+): string[] {
   const typeIndex = headerRow.headers.findIndex((header) => header === normalize(F.salaryTypeName))
-  if (typeIndex === -1) return undefined
+  if (typeIndex === -1) return []
 
+  const targets = new Set<string>()
   for (let rowIndex = headerRow.rowIndex + 1; rowIndex < aoa.length; rowIndex += 1) {
     const salaryTypeName = normalize(aoa[rowIndex]?.[typeIndex])
     if (!salaryTypeName) continue
-    if (/退休|离休/.test(salaryTypeName)) return N.retiredSalary
-    if (/其他|遗属|遗补/.test(salaryTypeName)) return N.retiredSalary
-    return N.activeSalary
+    targets.add(
+      /退休|离休|其他|遗属|遗补/.test(salaryTypeName) ? N.retiredSalary : N.activeSalary
+    )
   }
-
-  return undefined
+  return Array.from(targets)
 }
 
 function findClosest(
