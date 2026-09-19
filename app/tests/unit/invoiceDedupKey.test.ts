@@ -154,3 +154,31 @@ describe('软查重 key = 收款人 + 开票日期 + 金额', () => {
     })?.id, '单值标记取最早一条').toBe(1)
   })
 })
+
+describe('listSoftDuplicates 供界面展开与录入实时提示', () => {
+  it('带出对方的状态与批次——撞上已报销和撞上待报销不是一回事', () => {
+    seed([
+      { payee: '某供应商', date: '2026-07-01', amount: 1500, status: '已报销', batch: '20260701001' },
+      { payee: '某供应商', date: '2026-07-01', amount: 1500, status: '待报销' }
+    ])
+    const all = listSoftDuplicates({ payeeName: '某供应商', invoiceDate: '2026-07-01', payAmount: 1500 })
+    expect(all).toHaveLength(2)
+    expect(all.map((row) => row.status)).toEqual(['已报销', '待报销'])
+    expect(all[0].batch_no).toBe('20260701001')
+    expect(all.some((row) => row.status === '已报销'), '界面据此标红').toBe(true)
+  })
+
+  it('三要素缺一返回空数组，不查也不猜', () => {
+    seed([{ payee: '某供应商', date: '2026-07-01', amount: 1500 }])
+    expect(listSoftDuplicates({ payeeName: '某供应商', invoiceDate: '', payAmount: 1500 })).toEqual([])
+    expect(listSoftDuplicates({ payeeName: '', invoiceDate: '2026-07-01', payAmount: 1500 })).toEqual([])
+    expect(listSoftDuplicates({ payeeName: '某供应商', invoiceDate: '2026-07-01', payAmount: null })).toEqual([])
+  })
+
+  it('录入当场查重要排除还没保存的自己：库里没有就没有提示', () => {
+    seed([{ payee: '某供应商', date: '2026-07-01', amount: 1500 }])
+    // 正在录的这一行还没入库，查的是历史库，命中的只能是别人
+    const hits = listSoftDuplicates({ payeeName: '某供应商', invoiceDate: '2026-07-01', payAmount: 1500 })
+    expect(hits.map((row) => row.id)).toEqual([1])
+  })
+})

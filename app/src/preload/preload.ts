@@ -884,6 +884,13 @@ const reimbursementApi = {
     archiveFile: (sourcePath: string, ctx?: unknown) =>
       reimbursementInvoke('invoice:archiveFile', sourcePath, ctx),
     checkDuplicate: (sourcePath: string) => reimbursementInvoke('invoice:checkDuplicate', sourcePath),
+    /** 按 收款人 + 开票日期 + 金额 查疑似重复的全部命中（只读）。 */
+    findSoftDuplicates: (input: {
+      payeeName?: string | null
+      invoiceDate?: string | null
+      payAmount?: number | null
+      excludeId?: number | null
+    }) => reimbursementInvoke('invoice:findSoftDuplicates', input),
     quarantineFromWatch: (filePath: string) => reimbursementInvoke('invoice:quarantineFromWatch', filePath),
     removeFromWatch: (filePath: string) => reimbursementInvoke('invoice:removeFromWatch', filePath),
     openFile: (filePath: string) => reimbursementInvoke('invoice:openFile', filePath),

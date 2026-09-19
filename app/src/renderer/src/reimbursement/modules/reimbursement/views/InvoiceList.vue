@@ -161,20 +161,64 @@
     </el-dialog>
 
     <!-- 疑似重复详情确认对话框 -->
-    <el-dialog v-model="dupDialogVisible" title="疑似重复发票 - 请确认" width="560px" class="dup-dialog">
+    <el-dialog v-model="dupDialogVisible" title="疑似重复发票 - 请人工核对" width="760px" class="dup-dialog">
       <div class="dup-detail-info">
-        <p><b>当前发票：</b>{{ dupInfo.current?.seller_name || '未知销方' }} | {{ dupInfo.current?.invoice_date || '未知日期' }} | ¥{{ Number(dupInfo.current?.total_amount || 0).toFixed(2) }}</p>
-        <p><b>疑似重复记录 #{{ dupInfo.existingId }}：</b>{{ dupInfo.amountLevel || '' }}</p>
-        <p style="color: #e6a23c;">该发票的销方、开票日期、价税合计与已有记录完全一致，可能是重复报销。</p>
-        <p>请确认：</p>
-        <ul style="padding-left: 20px; line-height: 2;">
-          <li>确认不是重复 → 点击<b>"确认入库"</b></li>
-          <li>确认是重复 → 点击<b>"取消"</b>，然后手动删除</li>
+        <p>
+          <b>当前发票 #{{ dupInfo.current?.id }}：</b>
+          {{ dupInfo.current?.payee_name || '未知收款人' }}
+          ｜ {{ dupInfo.current?.invoice_date || '无开票日期' }}
+          ｜ ¥{{ Number(dupInfo.current?.pay_amount || 0).toFixed(2) }}
+          ｜ {{ dupInfo.current?.reimbursement_subject || '未选科目' }}
+          <el-tag size="small" :type="dupInfo.amountLevel === '高风险' ? 'danger' : dupInfo.amountLevel === '中风险' ? 'warning' : 'info'">
+            {{ dupInfo.amountLevel }}
+          </el-tag>
+        </p>
+        <p class="dup-key-note">
+          收款人、开票日期、金额三项完全一致才会提醒。<b>记账科目不参与判断</b>——
+          同一张票计办公费还是维修费都成立，看科目会让「两次选了不同科目」的重复漏过去。
+        </p>
+        <el-table v-loading="dupMatchesLoading" :data="dupMatches" size="small" border max-height="260">
+          <el-table-column label="记录" width="72">
+            <template #default="{ row }">#{{ row.id }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="96">
+            <template #default="{ row }">
+              <!-- 撞上「已报销」意味着这笔钱已经付过一次，和撞上待报销完全不是一回事 -->
+              <el-tag size="small" :type="row.status === '已报销' ? 'danger' : 'warning'">
+                {{ row.status || '未知' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="报账批次" width="140">
+            <template #default="{ row }">{{ row.batch_no || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="报账日期" width="110">
+            <template #default="{ row }">{{ row.reimbursement_date || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="记账科目" width="110">
+            <template #default="{ row }">{{ row.reimbursement_subject || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="summary" label="摘要" min-width="150" show-overflow-tooltip />
+          <el-table-column label="发票号码" min-width="140" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.invoice_no || '（无）' }}</template>
+          </el-table-column>
+        </el-table>
+        <!-- 三要素后来被改过（比如有人改了开票日期）时会查不到。说实话比空着好。 -->
+        <p v-if="!dupMatchesLoading && !dupMatches.length" class="dup-key-note">
+          按当前的收款人 / 开票日期 / 金额已经查不到匹配记录（标记指向 #{{ dupInfo.existingId }}）。
+          多半是打上标记之后有人改过这三项之一，核对无误就可以消除标记。
+        </p>
+        <p v-if="dupMatchesHasArchived" class="dup-warn-strong">
+          其中有<b>已报销</b>的记录：如果确实是同一张发票，这一次就是重复付款，请先核对原件。
+        </p>
+        <ul class="dup-actions-hint">
+          <li>核对后确认<b>不是</b>重复 → 点「不是重复，消除标记」（会在备注里留一行核对留痕）</li>
+          <li>确认<b>是</b>重复 → 点「关闭」，回列表删掉这张，或撤销对应报账批次</li>
         </ul>
       </div>
       <template #footer>
-        <el-button @click="dupDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="confirmDupWarning">确认入库</el-button>
+        <el-button @click="dupDialogVisible = false">关闭</el-button>
+        <el-button type="primary" @click="confirmDupWarning">不是重复，消除标记</el-button>
       </template>
     </el-dialog>
 
@@ -2035,6 +2079,12 @@ function dupWarningClass(row: Invoice): string {
 // 疑似重复确认对话框
 const dupDialogVisible = ref(false)
 const dupInfo = ref<{ current?: Invoice; existingId?: number; amountLevel?: string }>({})
+// dup_warning_id 只存得下一个 id，而一张新票撞上历史里好几张是常态
+// （快购达 900 元在现有库里就有 3 张）。标记保持单值不动表结构，
+// 展开详情时按同一个 key 实时查全，见 invoiceDedup.listSoftDuplicates。
+const dupMatches = ref<any[]>([])
+const dupMatchesLoading = ref(false)
+const dupMatchesHasArchived = computed(() => dupMatches.value.some((row) => row.status === '已报销'))
 
 async function showDupDetail(row: Invoice) {
   dupInfo.value = {
@@ -2042,14 +2092,37 @@ async function showDupDetail(row: Invoice) {
     existingId: row.dup_warning_id!,
     amountLevel: dupWarningAmount(row) >= 1000 ? '高风险' : dupWarningAmount(row) >= 100 ? '中风险' : '低风险',
   }
+  dupMatches.value = []
   dupDialogVisible.value = true
+  dupMatchesLoading.value = true
+  try {
+    const res = await window.api.invoice.findSoftDuplicates({
+      payeeName: row.payee_name,
+      invoiceDate: row.invoice_date,
+      payAmount: Number(row.pay_amount ?? row.total_amount ?? 0),
+      excludeId: row.id,
+    })
+    dupMatches.value = res?.success ? (res.data ?? []) : []
+  } catch {
+    dupMatches.value = []
+  } finally {
+    dupMatchesLoading.value = false
+  }
 }
 
 async function confirmDupWarning() {
   const row = dupInfo.value.current
   if (!row) return
-  await window.api.crud.update('invoice', row.id!, { dup_warning_id: null })
-  ElMessage.success('已确认，疑似重复标记已消除')
+  // 消除标记要留痕：否则习惯性点掉之后，没人知道这张票被谁在什么时候判成「不是重复」，
+  // 这道防线也就废了。写进已有的 notes 列，不加列、跟着同步走。
+  const stamp = new Date().toISOString().slice(0, 10)
+  const matched = dupMatches.value.length
+    ? dupMatches.value.map((item) => `#${item.id}`).join('、')
+    : `#${row.dup_warning_id ?? '?'}`
+  const note = `${stamp} 人工核对：与 ${matched} 不是重复，已消除疑似重复标记`
+  const notes = [String(row.notes ?? '').trim(), note].filter(Boolean).join('\n')
+  await window.api.crud.update('invoice', row.id!, { dup_warning_id: null, notes })
+  ElMessage.success('已消除疑似重复标记，核对记录写入备注')
   dupDialogVisible.value = false
   fetchData()
 }
@@ -2728,6 +2801,9 @@ onUnmounted(() => {
 .dup-warn-high   { color: #f56c6c; font-size: 16px; font-weight: bold; }
 .dup-warn-mid    { color: #e6a23c; font-size: 16px; }
 .dup-warn-low    { color: #909399; font-size: 14px; }
+.dup-key-note    { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.7; margin: 6px 0; }
+.dup-warn-strong { color: #f56c6c; font-size: 13px; margin: 8px 0 0; }
+.dup-actions-hint{ padding-left: 20px; line-height: 1.9; margin: 8px 0 0; }
 /* 「无日期」= 没有查重保护。灰字、不刺眼：它是允许的状态，不是错误；
    但必须看得见，否则盲区就成了隐形的。 */
 .dup-nocover     { color: #909399; font-size: 11px; border: 1px solid #dcdfe6; border-radius: 3px; padding: 0 3px; cursor: default; }

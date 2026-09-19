@@ -159,6 +159,7 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "reimbursement:invoice:attachFileToRecord": {"module":"reimbursement","action":"invoice:attachFileToRecord","permission":"reimbursement.edit","audit":false,"sensitiveLevel":"sensitive"},
   "reimbursement:invoice:checkDuplicate": {"module":"reimbursement","action":"invoice:checkDuplicate","permission":"reimbursement.edit","audit":false,"sensitiveLevel":"sensitive"},
   "reimbursement:invoice:deleteFile": {"module":"reimbursement","action":"invoice:deleteFile","permission":"reimbursement.edit","audit":true,"sensitiveLevel":"sensitive"},
+  "reimbursement:invoice:findSoftDuplicates": {"module":"reimbursement","action":"invoice:findSoftDuplicates","permission":"reimbursement.view","audit":false,"sensitiveLevel":"internal"},
   "reimbursement:invoice:enqueueProcess": {"module":"reimbursement","action":"invoice:enqueueProcess","permission":"reimbursement.edit","audit":true,"sensitiveLevel":"sensitive"},
   "reimbursement:invoice:getPendingFiles": {"module":"reimbursement","action":"invoice:getPendingFiles","permission":"reimbursement.edit","audit":false,"sensitiveLevel":"sensitive"},
   "reimbursement:invoice:getProcessProgress": {"module":"reimbursement","action":"invoice:getProcessProgress","permission":"reimbursement.edit","audit":true,"sensitiveLevel":"sensitive"},
