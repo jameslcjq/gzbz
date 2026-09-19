@@ -3,31 +3,42 @@ import type { WorksheetMeta } from '../../shared/types'
 
 // 工作表「可见视图」顺序编排：app:get-summary 与 worksheet:list-records 共用的共享助手。
 
+/**
+ * 只保留「全部」一个视图的工作表。
+ *
+ * 这些表都没有「人员状态」列，本来也不会被 getPersonnelStatusViews 加上状态视图；
+ * 列在这里是为了**把口径写明白**，尤其是工资年报那条——它按「选定历史月份」生成，
+ * 是那一年的历史报表；人员状态是「当前最新」口径，两者不同源。若按当前状态筛选，
+ * 当年在职、之后退休的人会在界面上凭空消失（表里其实有）。
+ *
+ * 一体化退休 / 一体化其他两个旧表名曾经也在这份名单里，它们早已改名为
+ * 退休工资 / 其他工资，名单却没跟着改（2026-09-19 清理）。改名后这两张表落到了
+ * 下面的兜底分支，好在它们是人员状态的**来源表**、不是目标表，
+ * getPersonnelStatusViews 对来源表直接返回元数据里声明的视图，行为没有变化。
+ */
+const allOnlyWorksheetNames = new Set([
+  '退休工资',
+  '其他工资',
+  '绩效工资',
+  '人员明细导出',
+  '新房补',
+  '工资年报'
+])
+
 export function getVisibleViews(item: WorksheetMeta): Array<{
   viewId?: string
   name?: string
 }> {
-  const allOnlyWorksheetNames = new Set([
-    '\u4e00\u4f53\u5316\u9000\u4f11',
-    '\u4e00\u4f53\u5316\u5176\u4ed6',
-    '\u7ee9\u6548\u5de5\u8d44',
-    '\u4eba\u5458\u660e\u7ec6\u5bfc\u51fa',
-    '\u65b0\u623f\u8865',
-    // \u5de5\u8d44\u5e74\u62a5\u6309\u300c\u9009\u5b9a\u5386\u53f2\u6708\u4efd\u300d\u751f\u6210\uff0c\u662f\u90a3\u4e00\u5e74\u7684\u5386\u53f2\u62a5\u8868\uff1b
-    // \u4eba\u5458\u72b6\u6001\u662f\u300c\u5f53\u524d\u6700\u65b0\u300d\u53e3\u5f84\uff0c\u4e24\u8005\u4e0d\u540c\u6e90\u3002\u82e5\u6309\u5f53\u524d\u72b6\u6001\u7b5b\u9009\uff0c
-    // \u5f53\u5e74\u5728\u804c\u3001\u4e4b\u540e\u9000\u4f11\u7684\u4eba\u4f1a\u5728\u754c\u9762\u4e0a\u51ed\u7a7a\u6d88\u5931\uff08\u8868\u91cc\u5176\u5b9e\u6709\uff09\u3002\u6545\u53ea\u4fdd\u7559\u300c\u5168\u90e8\u300d\u3002
-    '\u5de5\u8d44\u5e74\u62a5'
-  ])
-  if (item.name === '\u5728\u804c\u5de5\u8d44') {
-    return getOrderedViews(item, ['\u5168\u90e8', '\u5de5\u8d44(001)', '\u6570\u5e01(002)'])
+  if (item.name === '在职工资') {
+    return getOrderedViews(item, ['全部', '工资(001)', '数币(002)'])
   }
   if (allOnlyWorksheetNames.has(item.name)) {
-    return getOrderedViews(item, ['\u5168\u90e8'])
+    return getOrderedViews(item, ['全部'])
   }
-  if (item.name === '\u4e61\u9547\u8865\u8d34') {
-    return getOrderedViews(item, ['\u5728\u804c', '\u5f53\u5e74\u5e94\u8c03\u6574', '\u5168\u90e8'])
+  if (item.name === '乡镇补贴') {
+    return getOrderedViews(item, ['在职', '当年应调整', '全部'])
   }
-  return getPersonnelStatusViews(item).filter((view) => !view.name?.includes('\u590d\u5236'))
+  return getPersonnelStatusViews(item).filter((view) => !view.name?.includes('复制'))
 }
 
 function getOrderedViews(

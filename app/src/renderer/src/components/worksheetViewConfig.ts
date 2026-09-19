@@ -9,18 +9,12 @@ export const nonSortableFields = new Set([
 export const personnelDrawerTables = new Set([
   '人事信息',
   '在编教职工基本信息',
-  '预算在职',
-  '预算退休',
-  '预算其他',
   '在职工资',
   '退休工资',
   '其他工资'
 ])
 
 export const plainAllFieldTables = new Set([
-  '预算在职',
-  '预算退休',
-  '预算其他',
   '在职工资',
   '退休工资',
   '其他工资'

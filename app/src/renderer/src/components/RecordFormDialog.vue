@@ -30,12 +30,6 @@ const localColumnNames = computed(() => new Map(
   getLocalWorksheetColumns(props.fields).map((column) => [column.field.fieldId, column.columnName])
 ))
 
-const budgetStatusOptions = computed(() => {
-  if (props.worksheetName === '预算在职') return ['正常', '调出人员']
-  if (props.worksheetName === '预算退休' || props.worksheetName === '预算其他') return ['正常', '去世']
-  return []
-})
-
 watch(
   () => props.modelValue,
   (visible) => {
@@ -45,9 +39,6 @@ watch(
       const columnName = localColumnNames.value.get(field.fieldId) ?? field.fieldId
       const initial = props.initialValues?.[columnName]
       formState.values[columnName] = initial ?? null
-    }
-    if (budgetStatusOptions.value.length > 0) {
-      formState.values.md_status = props.initialValues?.md_status ?? '正常'
     }
   },
   { immediate: true }
@@ -87,22 +78,6 @@ function hasOptions(field: WorksheetField): boolean {
     @update:model-value="close"
   >
     <el-form label-position="top" class="record-form-grid">
-      <el-form-item v-if="budgetStatusOptions.length > 0" label="状态">
-        <el-select
-          v-model="(formState.values.md_status as string)"
-          clearable
-          filterable
-          style="width: 100%"
-          placeholder="请选择状态"
-        >
-          <el-option
-            v-for="option in budgetStatusOptions"
-            :key="option"
-            :label="option"
-            :value="option"
-          />
-        </el-select>
-      </el-form-item>
       <el-form-item v-for="field in visibleFields" :key="field.fieldId" :label="field.name">
         <el-select
           v-if="hasOptions(field)"

@@ -1,8 +1,7 @@
 import type { IpcMain } from 'electron'
 import { assertInsideBusinessRoots } from '../../config/paths'
-import { importBudgetXls, previewBudgetXls } from '../../services/budgetExcelImport'
 
-// 凭证/保险推送解析、预算导入（从 appApi.ts 抽出）
+// 凭证/保险推送解析（从 appApi.ts 抽出）
 export function registerPushImportIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   ipcMain.handle(
     'voucher-push:read-xlsx',
@@ -54,14 +53,5 @@ export function registerPushImportIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     }
   )
 
-  ipcMain.handle(
-    'budget-import:preview',
-    async (_event, filePath: string) => (await previewBudgetXls(filePath))
-  )
-
-  ipcMain.handle(
-    'budget-import:commit',
-    async (_event, filePath: string) => (await importBudgetXls(filePath))
-  )
 
 }

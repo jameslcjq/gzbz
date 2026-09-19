@@ -1,5 +1,4 @@
 import type {
-  BudgetActiveMasterSyncPreview,
   HrMasterSyncPreview,
   MasterSyncSelectionItem,
   TeacherDetailMasterSyncPreview,
@@ -59,11 +58,6 @@ export function buildHrMasterSyncWarnings(preview: HrMasterSyncPreview): string[
   ]
 }
 
-export function buildBudgetActiveMasterSyncWarnings(preview: BudgetActiveMasterSyncPreview): string[] {
-  return preview.missingIdCardRows
-    ? [`预算在职有 ${preview.missingIdCardRows} 条缺少证件号码，未纳入人事信息匹配。`]
-    : []
-}
 
 export function buildTeacherDetailMasterSyncWarnings(preview: TeacherDetailMasterSyncPreview): string[] {
   return preview.missingIdCardRows

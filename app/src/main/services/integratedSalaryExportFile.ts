@@ -23,7 +23,7 @@ import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkboo
 import type { PayrollPerson, SalarySummary } from './monthly-payroll/monthlyPayrollTypes'
 import type { SalaryPeriod } from '../../shared/salaryPeriod'
 import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 
 type Row = Record<string, unknown>
 
@@ -129,6 +129,9 @@ export async function exportIntegratedSalaryFile(period: SalaryPeriod): Promise<
   )
   const rowCount = await writeSalaryImportWorkbook(filePath, summary)
   if (!rowCount) {
+    // 写入是先落盘再数行数的。一行都没有时必须把这个空壳删掉：否则「数据输出」里
+    // 躺着一个 0 行的回传文件，而用户收到的提示是"未生成"——下次很容易被当成好的那份发出去。
+    rmSync(filePath, { force: true })
     throw new Error('没有可写入的人员，回传文件未生成。')
   }
 

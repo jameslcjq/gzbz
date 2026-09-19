@@ -277,9 +277,17 @@ async function resyncCurrentPeriod(): Promise<void> {
 async function clearAllHistorySalary(): Promise<void> {
   const periodCount = periods.value.length
   const rowCount = periods.value.reduce((sum, period) => sum + period.rowCount, 0)
+  // 「以后可重新从一体化同步」只对一体化回补的月份成立。月结封存的本地快照没有第二个
+  // 来源：三张表早就前滚到下月了，删掉就是删掉。确认框必须把这个数单独点出来。
+  const sealedLocalCount = periods.value.filter(
+    (period) => period.snapshotSource === 'local' && period.sealed
+  ).length
+  const sealedLocalHint = sealedLocalCount
+    ? `其中 ${sealedLocalCount} 个月是本地月结封存的工资档案，删除后无法从一体化同步回来。`
+    : '这些月份来自一体化回补，以后可重新同步。'
   try {
     await ElMessageBox.confirm(
-      `将清空全部历史工资数据（${periodCount} 个月、${rowCount} 条明细）。清空结果会通过统一同步传到另一端；以后可重新从一体化同步。`,
+      `将清空全部历史工资数据（${periodCount} 个月、${rowCount} 条明细）。${sealedLocalHint}清空结果会通过统一同步传到另一端。`,
       '清空历史工资',
       {
         type: 'warning',
@@ -299,7 +307,12 @@ async function clearAllHistorySalary(): Promise<void> {
     keyword.value = ''
     page.value = 1
     await load()
-    ElMessage.success(`已清空 ${result.deletedPeriods} 个月、${result.deletedRows} 条历史工资明细`)
+    ElMessage.success(
+      `已清空 ${result.deletedPeriods} 个月、${result.deletedRows} 条历史工资明细` +
+        (result.deletedSealedLocalPeriods
+          ? `（含 ${result.deletedSealedLocalPeriods} 个本地月结封存月份，已留操作日志快照）`
+          : '')
+    )
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '清空历史工资失败')
   } finally {

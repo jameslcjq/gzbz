@@ -8,7 +8,7 @@ import { registerAdjustmentIpc } from './handlers/adjustmentIpc'
 import { registerPrintAndRunsIpc } from './handlers/printAndRunsIpc'
 import { registerPushImportIpc } from './handlers/pushImportIpc'
 import { registerIntegrationIpc } from './handlers/integrationIpc'
-import { registerHistoryBudgetCompareIpc } from './handlers/historyBudgetCompareIpc'
+import { registerHistorySalaryIpc } from './handlers/historySalaryIpc'
 import { registerUnifiedSyncIpc } from './handlers/unifiedSyncIpc'
 
 import { getDatabase, getDatabasePath, run } from '../db/connection'
@@ -58,7 +58,7 @@ import {
 } from '../services/automation/automationHelper'
 
 
-import { readPersonnelExpensePlanPrefill } from '../services/budget/personnelExpensePlanPrefill'
+import { readPersonnelExpensePlanPrefill } from '../services/personnelExpensePlanPrefill'
 
 import type {
   AppSummary,
@@ -293,7 +293,7 @@ export function registerAppIpc(): void {
   registerIntegrationIpc(ipcMain)
 
   registerPushImportIpc(ipcMain)
-  registerHistoryBudgetCompareIpc(ipcMain)
+  registerHistorySalaryIpc(ipcMain)
 
   ipcMain.handle('app:open-path', async (_event, path: string): Promise<string> => {
     return shell.openPath(path)

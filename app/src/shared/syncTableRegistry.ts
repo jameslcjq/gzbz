@@ -162,6 +162,26 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   { table: 'reimbursement_push_inbox', syncClass: 'local', deprecated: true, note: '旧报账推送收件箱，随下线（第 2.1 节）。' },
   { table: 'reimbursement_migrations', syncClass: 'local', note: '报账迁移追踪表，基础设施。' },
 
+  // ── 预算模块（**2026-09-19 已删除**，表保留）─────────────────────────
+  //
+  // 预算三张表报给财政局，一年一次、口径每年变，维护成本远高于使用频率；实际工作
+  // 已改由 D 盘「预算」下的 VBS 脚本完成（一体化原样下载的预算人员表 + 工资条 +
+  // 人员明细，就地更新后回传），那条链路根本不经过本程序。模块整体删除，做法与
+  // 2026-08-08 的经费年报一致：**删功能、留表**。
+  //
+  // 这几行登记必须留着，而且必须是静态登记：这些表已经从
+  // docs/data/worksheets-retained.json 里移除，不再是「工作表业务表」，
+  // classifySyncTable 认不出它们；老库里表还在，启动时的严格校验会直接把程序拦停。
+  // 新装的库里根本没有这些表，多登记几行无害。
+  //
+  // 退休养老金同批删除：它在代码里只剩一致性审计提过一次，生产库 0 行。
+  { table: '预算在职', syncClass: 'sync', deprecated: true, note: '历史预算三表之一；预算模块已移除，旧数据继续保留。' },
+  { table: '预算退休', syncClass: 'sync', deprecated: true, note: '历史预算三表之一；预算模块已移除，旧数据继续保留。' },
+  { table: '预算其他', syncClass: 'sync', deprecated: true, note: '历史预算三表之一；预算模块已移除，旧数据继续保留。' },
+  { table: '预算行政在职', syncClass: 'sync', deprecated: true, note: '历史行政预算表；生产库从未写入过，预算模块已移除。' },
+  { table: '预算行政离退休', syncClass: 'sync', deprecated: true, note: '历史行政预算表；生产库从未写入过，预算模块已移除。' },
+  { table: '退休养老金', syncClass: 'sync', deprecated: true, note: '历史表；生产库 0 行，随预算模块一并停用。' },
+
   // ── 历史遗留表（本版本已不再创建，只存在于升级上来的旧库）──────────────
   //
   // 独立报账版时期的本机手机同步服务端 + 旧同步方案 + 旧科目表命名，代码里已无任何

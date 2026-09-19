@@ -8,10 +8,6 @@ export const otherPersonnelStatus = '其他'
 export const transferredPersonnelStatus = '调出'
 
 const sourceWorksheetNames = new Set(['在职工资', '退休工资', '其他工资'])
-const budgetWorksheetNames = new Set(['预算在职', '预算退休', '预算其他'])
-// 预算三表原有的「正常 / 调出人员 / 去世」筛选标签依赖一体化明细（在职/退休/其他工资）。
-// 明细缺失时会把整表误标成调出/去世，这些标签因此不可靠，已按业务决定移除。
-const budgetStatusViewNames = new Set(['正常', '调出人员', '去世'])
 const identityFieldNames = new Set([
   '证件号码*',
   '证件号码',
@@ -62,29 +58,10 @@ export function resolvePersonnelStatus(
   return transferredPersonnelStatus
 }
 
-export function resolveBudgetWorksheetStatus(
-  worksheetName: string,
-  idValue: WorksheetRecordValue | unknown,
-  activeIds: Set<string>,
-  retiredIds: Set<string>,
-  otherIds: Set<string> = new Set()
-): string | undefined {
-  if (!budgetWorksheetNames.has(worksheetName)) return undefined
-  const personnelStatus = resolvePersonnelStatus(idValue, activeIds, retiredIds, otherIds)
-  if (worksheetName === '预算在职') return personnelStatus === activePersonnelStatus ? '正常' : '调出人员'
-  if (worksheetName === '预算退休') return personnelStatus === retiredPersonnelStatus ? '正常' : '去世'
-  if (worksheetName === '预算其他') return personnelStatus === otherPersonnelStatus ? '正常' : '去世'
-  return undefined
-}
-
 export function getPersonnelStatusViews(
   worksheet: WorksheetMeta
 ): Array<{ viewId?: string; name?: string }> {
   if (!isPersonnelStatusTargetWorksheet(worksheet)) return worksheet.views ?? []
-  if (budgetWorksheetNames.has(worksheet.name)) {
-    // 去掉「正常 / 调出人员 / 去世」标签，仅保留“全部”等非状态视图。
-    return (worksheet.views ?? []).filter((view) => !budgetStatusViewNames.has(view.name ?? ''))
-  }
 
   const preferred = [
     { viewId: 'personnel-active', name: activePersonnelStatus },

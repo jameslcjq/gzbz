@@ -1,11 +1,11 @@
-import { readExternalWorkbook } from '../readExternalWorkbook'
+import { readExternalWorkbook } from './readExternalWorkbook'
 import { mkdirSync, readdirSync, renameSync, statSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import * as XLSX from 'xlsx'
 import type {
   PersonnelExpensePlanPrefillResult,
   PersonnelExpensePlanPrefillRow
-} from '../../../shared/types'
+} from '../../shared/types'
 
 const importableExtensions = new Set(['.xlsx', '.xls'])
 

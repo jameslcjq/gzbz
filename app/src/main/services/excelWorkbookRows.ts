@@ -3,17 +3,10 @@ import * as XLSX from 'xlsx'
 import { getWorksheetLocalColumns } from '../db/schema'
 import { getHeaderAliases, getMultiRowConfig } from './worksheetInference'
 import type { WorksheetMeta } from '../../shared/types'
-import { alignBudgetHeaders } from './budgetHeaders'
 
 type ReadWorkbookRowsOptions = {
   allowUnknownHeaders?: boolean
 }
-
-const budgetWorkbookWorksheetNames = new Set([
-  '预算在职',
-  '预算退休',
-  '预算其他'
-])
 
 export async function readWorkbookRows(
   filePath: string,
@@ -22,26 +15,6 @@ export async function readWorkbookRows(
 ): Promise<Array<Record<string, unknown>>> {
   const workbook = (await readExternalWorkbook(filePath, { cellDates: false, type: 'buffer' }))
   return readWorkbookRowsFromWorkbook(workbook, worksheet, options)
-}
-
-export async function readBudgetWorkbookImports(
-  filePath: string,
-  selectedWorksheet: WorksheetMeta,
-  worksheets: WorksheetMeta[]
-): Promise<Array<{ worksheet: WorksheetMeta; rows: Array<Record<string, unknown>> }>> {
-  if (!budgetWorkbookWorksheetNames.has(selectedWorksheet.name)) return []
-
-  const workbook = (await readExternalWorkbook(filePath, { cellDates: false, type: 'buffer' }))
-  const imports: Array<{ worksheet: WorksheetMeta; rows: Array<Record<string, unknown>> }> = []
-  for (const worksheetName of budgetWorkbookWorksheetNames) {
-    const worksheet = worksheets.find((item) => item.name === worksheetName)
-    if (!worksheet) continue
-    const sheet = findSheetForWorksheet(workbook, worksheet, true)
-    if (!sheet) continue
-    const rows = readWorkbookRowsFromSheet(sheet, worksheet)
-    if (rows.length > 0) imports.push({ worksheet, rows })
-  }
-  return imports
 }
 
 function readWorkbookRowsFromWorkbook(
@@ -129,9 +102,7 @@ function readMultiRowSheet(
       throw new Error(`未找到第 ${config.leafHeaderRow + 1} 行表头`)
     }
     headers = trimEmptyHeaders(headerRow.map((value) => normalizeCell(value)))
-    headers = budgetWorkbookWorksheetNames.has(worksheet.name)
-      ? alignBudgetHeaders(sheet, worksheet, config.leafHeaderRow, getHeaderAliases(worksheet.name))
-      : alignHeadersToWorksheetColumns(headers, worksheet)
+    headers = alignHeadersToWorksheetColumns(headers, worksheet)
   }
 
   const rows: Array<Record<string, unknown>> = []
@@ -166,12 +137,6 @@ function readSimpleSheet(
   })
   const headerRow = aoa[0] as unknown[] | undefined
   if (!headerRow) throw new Error('Excel 中没有可读取的表头')
-  if (budgetWorkbookWorksheetNames.has(worksheet.name)) {
-    const headers = alignBudgetHeaders(sheet, worksheet, 0, getHeaderAliases(worksheet.name), 0)
-    return aoa.slice(1).filter((row) => row.some((value) => value !== null && value !== '')).map((row) =>
-      Object.fromEntries(headers.flatMap((header, index) => header ? [[header, row[index] ?? null]] : []))
-    )
-  }
   validateSimpleSheetHeaders(trimEmptyHeaders(headerRow.map((value) => normalizeCell(value))), worksheet, options)
   return XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: null, raw: false })
 }

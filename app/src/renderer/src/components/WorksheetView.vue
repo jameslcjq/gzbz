@@ -501,9 +501,6 @@ const moduleWorkflows = computed(() => {
     在职工资: '在职工资',
     退休工资: '在职工资',
     其他工资: '在职工资',
-    预算在职: '预算',
-    预算退休: '预算',
-    预算其他: '预算',
     工资年报: '工资年报',
     绩效工资: '绩效工资',
     乡镇补贴: '乡镇补贴'
@@ -1233,7 +1230,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
   margin-right: auto;
   display: inline-flex;
   align-items: center;
-  /* 两个预算按钮（更新预算 / 生成预算表格）之间留约 50px，避免误点 */
+  /* 同模块多个工作流按钮之间留约 50px，避免误点 */
   gap: 50px;
 }
 

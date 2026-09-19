@@ -88,3 +88,9 @@ app/.codex-dev/
 app/.tmp-script-check/
 app/.tmp-userscript-build/
 app/.codex-dev/
+
+# 本机工作目录：travel-web 的发布用 git worktree、一次性脚本与产物
+/.publish-travel-web/
+/.codex-doc-temp/
+/outputs/
+app/.sync-capture-test-*/

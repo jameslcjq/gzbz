@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
   computeLocalReconcileFingerprint,
-  evaluateSealReconcileGate,
-  parseReconcileBatchMeta,
-  reconcileMethodLabel
+  type ReconcileRow
 } from '../../src/shared/localReconcileState'
-import type { ReconcileRow } from '../../src/shared/salaryReconcile'
 
 /**
- * 月结封存的验收门禁。
+ * 三张工资表的内容指纹。
  *
- * 业务规则只有一句：**一体化与本地完全一致后才能封存**。要兑现它，光比对一次不够——
- * 结果得留痕，而且通过之后再改数据，那次通过必须作废。这里锁的就是这三种拦截。
+ * 它现在只服务一件事：月结自动结转历史时，若该月已封存过，用指纹判断"三张表后来
+ * 有没有又被改动"——改过就拒绝直接月结，不拿新数据盖旧档案。
+ * 指纹必须与查询顺序、数字写法无关，否则会假报"改过"，把正常的重跑月结堵死。
+ *
+ * 原先这里还测「月结验收比对留痕 + 封存门禁」，那套东西没有任何调用路径，
+ * 已随 2026-09-19 的死代码清理一起删除（普通月结不要求验收比对）。
  */
 
 function row(idCard: string, values: Record<string, unknown>): ReconcileRow {
@@ -60,104 +61,5 @@ describe('三张表内容指纹', () => {
     expect(computeLocalReconcileFingerprint(left)).not.toBe(
       computeLocalReconcileFingerprint(right)
     )
-  })
-})
-
-describe('封存门禁', () => {
-  const fingerprint = computeLocalReconcileFingerprint(baseRows)
-
-  it('从未比对过：拦下，并说清要先做什么', () => {
-    const rejection = evaluateSealReconcileGate(undefined, fingerprint)
-    expect(rejection?.reason).toBe('never-reconciled')
-    expect(rejection?.message).toContain('月结验收比对')
-  })
-
-  it('比对过但没通过：拦下，并报出差异人数', () => {
-    const rejection = evaluateSealReconcileGate(
-      { consistent: false, diffCount: 3, fingerprint },
-      fingerprint
-    )
-    expect(rejection?.reason).toBe('not-consistent')
-    expect(rejection?.message).toContain('3 人')
-  })
-
-  it('通过之后又改了数据：那次验收作废，必须重新比对', () => {
-    const rejection = evaluateSealReconcileGate(
-      { consistent: true, diffCount: 0, fingerprint },
-      computeLocalReconcileFingerprint([
-        row('321322198903100085', { 实发工资合计: 5300, 岗位工资: 1800 }),
-        baseRows[1]
-      ])
-    )
-    expect(rejection?.reason).toBe('stale')
-  })
-
-  it('老记录没有指纹字段时按"作废"处理，不能因为字段缺失就放行', () => {
-    expect(evaluateSealReconcileGate({ consistent: true, diffCount: 0 }, fingerprint)?.reason).toBe(
-      'stale'
-    )
-  })
-
-  it('通过且数据未变：放行', () => {
-    expect(evaluateSealReconcileGate({ consistent: true, diffCount: 0, fingerprint }, fingerprint)).toBeNull()
-  })
-})
-
-/**
- * 人工核对确认：内外网隔离时外网拿不到一体化导出文件，核对是在一体化界面上做的。
- * 它比机器比对弱，但**指纹作废这条对两者一视同仁**——这是门禁最值钱的一半。
- */
-describe('人工核对确认', () => {
-  const fingerprint = computeLocalReconcileFingerprint(baseRows)
-
-  it('签字即放行封存，与机器比对同等效力', () => {
-    expect(
-      evaluateSealReconcileGate({ consistent: true, diffCount: 0, fingerprint, bySignoff: true }, fingerprint)
-    ).toBeNull()
-  })
-
-  it('★签完字再改工资，这次签字照样作废', () => {
-    const afterEdit = computeLocalReconcileFingerprint([
-      row('321322198903100085', { 实发工资合计: 5201, 岗位工资: 1800 }),
-      baseRows[1]
-    ])
-    expect(
-      evaluateSealReconcileGate(
-        { consistent: true, diffCount: 0, fingerprint, bySignoff: true },
-        afterEdit
-      )?.reason
-    ).toBe('stale')
-  })
-
-  it('留痕必须分得清两种验收方式，事后才知道这个月验到什么程度', () => {
-    expect(reconcileMethodLabel({ consistent: true, bySignoff: true })).toBe('人工核对确认')
-    expect(reconcileMethodLabel({ consistent: true })).toBe('机器逐字段比对')
-    expect(reconcileMethodLabel(undefined)).toBe('未验收')
-  })
-
-  it('bySignoff 能从 meta_json 原样读回', () => {
-    const meta = parseReconcileBatchMeta(
-      JSON.stringify({ consistent: true, fingerprint, bySignoff: true, signoffNote: '总额与人数已核' })
-    )
-    expect(meta.bySignoff).toBe(true)
-    expect(meta.signoffNote).toBe('总额与人数已核')
-    expect(reconcileMethodLabel(meta)).toBe('人工核对确认')
-  })
-})
-
-describe('验收记录的解析', () => {
-  it('meta_json 损坏时按"没比对过"处理，绝不放行', () => {
-    const meta = parseReconcileBatchMeta('{ 坏掉的 json')
-    expect(meta.consistent).toBe(false)
-    expect(evaluateSealReconcileGate(meta, 'x')?.reason).toBe('not-consistent')
-  })
-
-  it('正常读回 consistent / fingerprint / diffCount', () => {
-    const meta = parseReconcileBatchMeta(
-      JSON.stringify({ consistent: true, fingerprint: 'abc', diffCount: 0, filePath: 'D:/x.xls' })
-    )
-    expect(meta.consistent).toBe(true)
-    expect(meta.fingerprint).toBe('abc')
-    expect(meta.filePath).toBe('D:/x.xls')
   })
 })

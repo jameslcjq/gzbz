@@ -1,5 +1,4 @@
 import type { IpcMain } from 'electron'
-import { listHistoryBudgetPeriods } from '../../services/historyBudgetComparison'
 import {
   clearAllHistorySalary,
   listHistorySalaryPeriods,
@@ -11,10 +10,10 @@ import { resyncHistorySalaryPeriod, syncMissingHistorySalary } from '../../integ
 import { importHistorySalaryFiles } from '../../services/historySalaryFileImport'
 import type { HistorySalaryPeriod, HistorySalaryRecordQuery } from '../../../shared/historySalary'
 
-// “更新预算”走指定历史月份核对工作流（budget.update，经 app:run-workflow 执行）。
-// 这里只保留期间选择器和历史工资信息表需要的接口。
-export function registerHistoryBudgetCompareIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
-  ipcMain.handle('budget-update:list-periods', (): Promise<string[]> => listHistoryBudgetPeriods())
+// 历史工资信息表（按月档案）的读写接口。
+// 原名 historyBudgetCompareIpc：它当初是为「更新预算」的期间选择器建的，
+// 预算模块 2026-09-19 删除后只剩历史工资这一摊，随之更名。
+export function registerHistorySalaryIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   ipcMain.handle('history-salary:list-periods', () => listHistorySalaryPeriods())
   ipcMain.handle('history-salary:list-records', (_event, period: HistorySalaryPeriod) => listHistorySalaryRecords(period))
   ipcMain.handle('history-salary:query-records', (_event, query: HistorySalaryRecordQuery) => queryHistorySalaryRecords(query))

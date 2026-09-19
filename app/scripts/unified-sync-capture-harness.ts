@@ -317,6 +317,23 @@ function openIntegrationDatabase(
       summary TEXT, dept_eco_class TEXT, reimbursement_entries TEXT NOT NULL DEFAULT '[]', sync_uid TEXT
     );
     CREATE UNIQUE INDEX uniq_invoice_sync_uid ON invoice(sync_uid) WHERE sync_uid IS NOT NULL;
+    -- 分批报账撤销（cancelInstallmentBatch）会连带撤销同批次的非发票来源明细（当前是差旅登记），
+    -- 所以这张表必须建，否则整个用例在 cancel 那一步炸在 "no such table"。
+    -- 结构与 reimbursement/db/migrations/033_reimbursement_source_items.sql 一致。
+    CREATE TABLE reimbursement_source_item (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_no TEXT NOT NULL, reimbursement_date TEXT NOT NULL,
+      source_type TEXT NOT NULL, source_id INTEGER NOT NULL, source_no TEXT,
+      payee_name TEXT NOT NULL, amount REAL NOT NULL,
+      payee_bank TEXT NOT NULL, payee_account TEXT NOT NULL,
+      reimbursement_subject TEXT NOT NULL, summary TEXT NOT NULL, dept_eco_class TEXT NOT NULL,
+      remark TEXT, cancelled INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')), cancelled_at TEXT, sync_uid TEXT
+    );
+    CREATE UNIQUE INDEX idx_reimbursement_source_active
+      ON reimbursement_source_item(source_type, source_id) WHERE cancelled = 0;
+    CREATE UNIQUE INDEX uniq_reimbursement_source_item_sync_uid
+      ON reimbursement_source_item(sync_uid) WHERE sync_uid IS NOT NULL;
     CREATE TABLE mobile_invoice_captures (
       id TEXT PRIMARY KEY,
       raw_json TEXT NOT NULL,

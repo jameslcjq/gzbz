@@ -31,21 +31,6 @@ export type RuleResult = {
   messageTooltips?: WorkflowMessageTooltip[]
   monthlyPayrollWriteBack?: MonthlyPayrollWriteBackPreview
   monthlyPayrollReport?: MonthlyPayrollReportResult
-  budgetUpdate?: import('./historyBudgetComparison').HistoryBudgetUpdateResult
-  budgetExport?: BudgetWorkbookExportResult
-}
-
-export type BudgetWorkbookExportFileResult = {
-  worksheetName: '预算在职' | '预算退休' | '预算其他'
-  fileName: string
-  filePath: string
-  rowCount: number
-}
-
-export type BudgetWorkbookExportResult = {
-  outputDir: string
-  totalRows: number
-  files: BudgetWorkbookExportFileResult[]
 }
 
 export type WorkflowMessageTooltip = {
@@ -64,7 +49,6 @@ export type AnnualReportWorkflowInput = {
 export type WorkflowRunPayload = {
   annualReport?: AnnualReportWorkflowInput
   monthlyPayroll?: MonthlyPayrollWorkflowInput
-  budgetUpdate?: import('./historyBudgetComparison').HistoryBudgetUpdateInput
   /** 核算新房补所依据的月份（人员明细导出的费款所属期 + 退休工资的业务年月） */
   housingSubsidy?: { year: number; month: number }
 }
@@ -482,26 +466,6 @@ export type SalaryQuotaMatchLocalSummary = {
    * 一体化页面把它并入「津贴补贴实发」工资项，故该项校验金额 = 教龄津贴 + 本字段。
    */
   activeTraffic001Total?: number
-  message?: string
-}
-
-export type BudgetSheetImportResult = {
-  sheetName: string
-  worksheetName: string
-  inserted: number
-  updated: number
-  skipped: number
-  status: 'ok' | 'no-target-worksheet' | 'empty' | 'no-key' | 'error'
-  message?: string
-}
-
-export type BudgetImportResult = {
-  ok: boolean
-  filePath: string
-  sheets: BudgetSheetImportResult[]
-  totalInserted: number
-  totalUpdated: number
-  totalSkipped: number
   message?: string
 }
 
@@ -1275,38 +1239,6 @@ export type TownshipMasterSyncPreview = {
 }
 
 export type TownshipMasterSyncApplyResult = {
-  updatedRows: number
-  affectedRows: number
-}
-
-export type BudgetActiveMasterSyncChange = {
-  fieldName: '性别' | '民族' | '参加工作时间'
-  sourceFieldName: '性别*' | '民族*' | '参加工作时间*'
-  currentValue: string
-  nextValue: string
-}
-
-export type BudgetActiveMasterSyncDiff = {
-  idCard: string
-  name: string
-  budgetRecordId: number
-  masterRecordId?: number
-  action: 'insert' | 'update'
-  changes: BudgetActiveMasterSyncChange[]
-}
-
-export type BudgetActiveMasterSyncPreview = {
-  sourceRows: number
-  masterRows: number
-  updatableRows: number
-  insertRows: number
-  updateRows: number
-  missingIdCardRows: number
-  diffs: BudgetActiveMasterSyncDiff[]
-}
-
-export type BudgetActiveMasterSyncApplyResult = {
-  insertedRows: number
   updatedRows: number
   affectedRows: number
 }

@@ -64,7 +64,6 @@ const activeStatusTexts = new Set(['在职', '在岗', '正常'])
 const inactiveStatusTexts = ['退休', '其他', '调出', '调出人员', '去世']
 const activeAuditWorksheetNames = new Set([
   '在职工资',
-  '预算在职',
   '乡镇补贴',
   '工资年报',
   '绩效工资',
@@ -73,12 +72,9 @@ const activeAuditWorksheetNames = new Set([
 ])
 const inactiveAuditWorksheetNames = new Set([
   '退休工资',
-  '预算退休',
   '新房补',
-  '退休养老金',
   '人事退休',
   '其他工资',
-  '预算其他',
   '其他人员'
 ])
 
@@ -221,62 +217,6 @@ const sourceRules: SourceRule[] = [
     worksheetName: '其他工资',
     identity: identityCandidates,
     fields: [nameRule, unitRule, statusRule]
-  },
-  {
-    worksheetName: '预算在职',
-    identity: identityCandidates,
-    fields: [
-      nameRule,
-      unitRule,
-      statusRule,
-      sexRule,
-      ethnicityRule,
-      educationRule,
-      birthDateRule,
-      workDateRule,
-      workYearsRule,
-      jobLevelRule,
-      salaryGradeRule,
-      bankNameRule,
-      bankCardRule
-    ]
-  },
-  {
-    worksheetName: '预算退休',
-    identity: identityCandidates,
-    fields: [
-      nameRule,
-      unitRule,
-      statusRule,
-      sexRule,
-      ethnicityRule,
-      educationRule,
-      birthDateRule,
-      workDateRule,
-      workYearsRule,
-      jobLevelRule,
-      salaryGradeRule,
-      bankNameRule,
-      bankCardRule
-    ]
-  },
-  {
-    worksheetName: '预算其他',
-    identity: identityCandidates,
-    fields: [
-      nameRule,
-      unitRule,
-      statusRule,
-      sexRule,
-      ethnicityRule,
-      educationRule,
-      birthDateRule,
-      workDateRule,
-      workYearsRule,
-      salaryGradeRule,
-      bankNameRule,
-      bankCardRule
-    ]
   },
   {
     worksheetName: '乡镇补贴',

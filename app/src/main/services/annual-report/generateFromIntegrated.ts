@@ -4,7 +4,7 @@ import { normalizeEducationForAnnualReport } from '../educationNormalize'
 import { normalizeJobLevelForDisplay, normalizeSalaryGradeForDisplay } from '../salaryLevelNormalize'
 import { findColumnByName, getWorksheetByName, tableNameOf, tryFindColumnByName } from '../worksheetTable'
 import { listHistorySalaryRecords } from '../historySalary'
-import { resolveHistoryBudgetCategoryLabel } from '../../../shared/historyBudgetComparison'
+import { resolveHistorySalaryCategoryLabel } from '../../../shared/historySalary'
 import type { HistorySalaryPeriod } from '../../../shared/historySalary'
 
 type Row = Record<string, string | number | null>
@@ -35,7 +35,6 @@ type LookupCtx = {
   townshipYearsByAmount: Map<number, Row>
   hrInfoByIdCard: Map<string, Row>
   educationByIdCard: Map<string, Row>
-  budgetActiveByIdCard: Map<string, Row>
 }
 
 export async function generateAnnualReportFromIntegrated(
@@ -76,7 +75,7 @@ async function generateAnnualReportRows(
 
   const lookups = await loadLookups()
   // 人事信息 / 教职工学历「按身份证未找到」的逐人提示按业务要求取消：
-  // 这两张表本就允许不全，学历还可回退到预算在职，缺失属正常情况，不必每次刷屏。
+  // 这两张表本就允许不全，缺失属正常情况，不必每次刷屏。
   const warnings: string[] = []
   const totalPerformance = Math.trunc(
     Number(input.totalPerformance || 0) + Number(input.totalHeadTeacher || 0)
@@ -124,7 +123,7 @@ export async function generateAnnualReportFromHistorySalary(
   const activeRecords = records.filter(
     (record) =>
       !/退休|离休|遗属|遗补|其他/.test(
-        resolveHistoryBudgetCategoryLabel(record.salaryCategory, record.rawValues)
+        resolveHistorySalaryCategoryLabel(record.salaryCategory, record.rawValues)
       )
   )
   if (!activeRecords.length) {
@@ -188,7 +187,6 @@ function buildAnnualReportRow(args: {
   const normalizedIdCard = normalizeIdCard(idCard)
   const hrInfo = lookups.hrInfoByIdCard.get(normalizedIdCard)
   const educationInfo = lookups.educationByIdCard.get(normalizedIdCard)
-  const budgetActiveInfo = lookups.budgetActiveByIdCard.get(normalizedIdCard)
 
   return byTarget(target, {
     '序号': index + 1,
@@ -198,12 +196,12 @@ function buildAnnualReportRow(args: {
     // 年报口径民族用简称「汉」（以真实年报上报文件为准，2026-07 核对）。
     '民族': '汉',
     '出生年月': birthMonthFromIdCard(idCard),
-    // 学历取值优先级：人事信息 → 教职工学历 → 预算在职（含带星号的必填列名）
+    // 学历取值优先级：人事信息 → 教职工学历。
+    // 曾经还有第三顺位「预算在职」，随预算模块在 2026-09-19 一起删掉：
+    // 那张表不再维护，继续读它等于在拿一份越来越旧的数据填年报，宁可留空让人补。
     '学历': normalizeEducationForAnnualReport(
       pick(hrInfo, '最高学历') ||
-      pick(educationInfo, '学历') ||
-      pick(budgetActiveInfo, '学历*') ||
-      pick(budgetActiveInfo, '学历')
+      pick(educationInfo, '学历')
     ),
     '是否在编': '是',
     '人员类别': '教学人员',
@@ -261,10 +259,7 @@ async function loadLookups(): Promise<LookupCtx> {
     salaryByAmount: await loadLookupByAmount('薪级工资对照', '薪级工资'),
     townshipYearsByAmount: await loadLookupByAmount('乡镇工作年限对照', '金额'),
     hrInfoByIdCard: await loadRowsByIdCard('人事信息'),
-    educationByIdCard: await loadRowsByIdCard('教职工学历'),
-    // 学历第三来源：人事信息与教职工学历都查不到时回退到预算在职，
-    // 该表的学历是财政已认可的数据，比留空强。
-    budgetActiveByIdCard: await loadRowsByIdCard('预算在职')
+    educationByIdCard: await loadRowsByIdCard('教职工学历')
   }
 }
 

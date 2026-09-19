@@ -27,8 +27,6 @@ import type {
   StatReportDrillResult,
   StatReportFilterClause,
   StatReportResult,
-  BudgetActiveMasterSyncApplyResult,
-  BudgetActiveMasterSyncPreview,
   TeacherDetailMasterSyncApplyResult,
   TeacherDetailMasterSyncPreview,
   TownshipIdCardFillResult,
@@ -97,7 +95,6 @@ import type {
   MailCheckProgress,
   LocalFileBase64,
   BackpaySplitFile,
-  BudgetImportResult,
   ActiveRetirementRevertPreview,
   ActiveRetirementRevertResult,
   ActiveRetirementTransferPreview,
@@ -204,8 +201,6 @@ const salaryApi = {
     ipcRenderer.invoke('import-watcher:open-folder'),
   clearImportWatcherLogs: (): Promise<ImportWatcherStatus> =>
     ipcRenderer.invoke('import-watcher:clear-logs'),
-  listHistoryBudgetPeriods: (): Promise<string[]> =>
-    ipcRenderer.invoke('budget-update:list-periods'),
   listHistorySalaryPeriods: (): Promise<HistorySalaryPeriodSummary[]> =>
     ipcRenderer.invoke('history-salary:list-periods'),
   listHistorySalaryRecords: (period: HistorySalaryPeriod): Promise<HistorySalaryRecord[]> =>
@@ -368,10 +363,6 @@ const salaryApi = {
     | { ok: true; base64: string; fileName: string; size: number }
     | { ok: false; reason: string }
   > => ipcRenderer.invoke('voucher-push:read-xlsx', { filePath }),
-  previewBudgetImport: (filePath: string): Promise<BudgetImportResult> =>
-    ipcRenderer.invoke('budget-import:preview', filePath),
-  commitBudgetImport: (filePath: string): Promise<BudgetImportResult> =>
-    ipcRenderer.invoke('budget-import:commit', filePath),
   /** 只能在三张表为空时初始化；确需重置请先清空三张表。 */
   initializeIntegratedSalaryData: (
     files: import('@shared/types').IntegratedSalaryInitializationFile[]
@@ -629,12 +620,6 @@ const salaryApi = {
     selections?: MasterSyncSelectionItem[]
   ): Promise<HrMasterSyncApplyResult> =>
     ipcRenderer.invoke('hr-master-sync:apply-integrated', selections),
-  previewBudgetActiveMasterSync: (): Promise<BudgetActiveMasterSyncPreview> =>
-    ipcRenderer.invoke('budget-active-sync:preview-master'),
-  applyBudgetActiveMasterSync: (
-    selections?: MasterSyncSelectionItem[]
-  ): Promise<BudgetActiveMasterSyncApplyResult> =>
-    ipcRenderer.invoke('budget-active-sync:apply-master', selections),
   previewTeacherDetailMasterSync: (): Promise<TeacherDetailMasterSyncPreview> =>
     ipcRenderer.invoke('teacher-detail-sync:preview-master'),
   applyTeacherDetailMasterSync: (

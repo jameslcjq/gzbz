@@ -24,7 +24,6 @@ import { startAutoCheck } from './services/mail/mailImapService'
 import { getCachedLicenseStatus } from './services/licenseService'
 import {
   appDisplayName,
-  budgetExportFolder,
   dataOutputRoot,
   ensureBusinessFolders,
   ensureImportFolderDesktopShortcut,
@@ -161,10 +160,10 @@ async function routeCompletedPortalWorkbook(
   try {
     const classified = (await classifyPortalDownloadWorkbook(filePath))
     let savedPath = filePath
-    let isBudget = false
     if (classified.kind === 'budget-personnel') {
-      savedPath = movePortalWorkbook(filePath, budgetExportFolder, '预算_')
-      isBudget = true
+      // 预算三张表由 D:\预算 下的 VBS 脚本处理（一体化原样下载的工作簿 + 工资条 + 人员明细）。
+      // 这里只把它留在「下载待识别」，不再自动入库——预算模块已于 2026-09-19 删除。
+      savedPath = movePortalWorkbook(filePath, portalDownloadPendingFolder, '预算_')
     } else if (classified.kind === 'salary-current' || classified.kind === 'worksheet-import') {
       // 只有已通过内容识别的日常表才释放到监控根目录；历史工资始终留在下载待识别。
       savedPath = movePortalWorkbook(filePath, getCachedImportFolder(), '一体化_')
@@ -180,7 +179,6 @@ async function routeCompletedPortalWorkbook(
         originalName,
         savedPath,
         url,
-        isBudget,
         kind: classified.kind,
         period: classified.period,
         reason: classified.reason
@@ -214,8 +212,8 @@ async function routeCompletedExternalSiteDownload(
     let savedPath = filePath
     let released = false
     if (classified.kind === 'budget-personnel') {
-      savedPath = movePortalWorkbook(filePath, budgetExportFolder, '预算_')
-      released = true
+      savedPath = movePortalWorkbook(filePath, portalDownloadPendingFolder, '预算_')
+      released = false
     } else if (classified.kind === 'salary-current' || classified.kind === 'worksheet-import') {
       savedPath = movePortalWorkbook(filePath, getCachedImportFolder(), '外部站点_')
       released = true
