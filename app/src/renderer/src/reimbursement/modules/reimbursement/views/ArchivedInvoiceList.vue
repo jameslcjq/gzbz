@@ -120,7 +120,10 @@
             <template #default="{ row }">{{ row.pay_amount != null ? `¥${Number(row.pay_amount).toFixed(2)}` : '' }}</template>
           </el-table-column>
           <el-table-column prop="summary" label="摘要" min-width="160" show-overflow-tooltip />
-          <el-table-column prop="remark" label="备注" min-width="180" show-overflow-tooltip />
+          <!-- remark 是 OCR 出来的发票明细行，notes 才是登记时手填的备注（见 012_invoice_notes.sql）。
+               这里原来把 remark 标成「备注」，于是报账后那一列换了内容，登记时写的那条哪也看不到。 -->
+          <el-table-column prop="remark" label="发票内容" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="notes" label="备注" min-width="180" show-overflow-tooltip />
           <el-table-column label="预览" width="60" align="center">
             <template #default="{ row }">
               <el-button v-if="row.file_path" link type="primary" size="small" @click.stop="openPreviewDialog(row)">查看</el-button>
@@ -165,7 +168,10 @@
               <span v-if="selectedRow?.pay_amount != null" class="amount">¥{{ Number(selectedRow.pay_amount).toFixed(2) }}</span>
             </el-descriptions-item>
             <el-descriptions-item label="摘要">{{ selectedRow?.summary }}</el-descriptions-item>
-            <el-descriptions-item label="备注">{{ selectedRow?.remark }}</el-descriptions-item>
+            <el-descriptions-item label="发票内容">{{ selectedRow?.remark }}</el-descriptions-item>
+            <el-descriptions-item label="备注">
+              <span class="preview-notes">{{ selectedRow?.notes }}</span>
+            </el-descriptions-item>
           </el-descriptions>
           <el-divider />
           <el-descriptions :column="1" border size="small" class="info-desc">
@@ -238,6 +244,7 @@
                     <th>收款人</th>
                     <th>记账科目</th>
                     <th>金额</th>
+                    <th class="note-col">备注</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -246,10 +253,12 @@
                     <td>{{ row.payeeName }}</td>
                     <td>{{ row.reimbursementSubject }}</td>
                     <td class="money">{{ formatAmount(row.amount) }}</td>
+                    <td class="note-col">{{ row.notes }}</td>
                   </tr>
                   <tr>
                     <td colspan="3"><b>合计</b></td>
                     <td class="money"><b>{{ formatAmount(batchReportData.totalAmount) }}</b></td>
+                    <td class="note-col"></td>
                   </tr>
                 </tbody>
               </table>
@@ -833,6 +842,11 @@ onMounted(async () => {
   color: #f56c6c;
   font-weight: bold;
 }
+/* 备注多为多行金额拆分，弹窗里按原样换行显示，别挤成一行。 */
+.preview-notes {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .preview-frame {
   width: 100%;
   height: 100%;
@@ -926,6 +940,22 @@ onMounted(async () => {
 /* 表头不要底色，打印出来才是干净的白底黑框。 */
 .detail-print-table th {
   background: transparent;
+}
+/* 备注列只在屏幕上看，不上纸。
+   报账明细表是要打出来归档报送的固定表样，上面那几档列宽是按 A4 可用的 17cm
+   一格格凑出来的，硬塞第五列会把它挤变形。而备注要解决的是「这笔当时是怎么回事」
+   ——查账时在屏幕上看得到就够了。想连打印一起要，删掉下面的 @media print 即可。
+   备注多为多行金额拆分（"2360\A 90.16"），必须保留换行。 */
+.detail-print-table .note-col {
+  width: 45mm;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+@media print {
+  .detail-print-table .note-col {
+    display: none;
+  }
 }
 /* 报表打印偏移：变量由打印根节点按当前设置注入，未设置时为 0。
    页边距不能走变量（@page 不认 var），打印前在 reimbursementPrint.ts 里注入。 */

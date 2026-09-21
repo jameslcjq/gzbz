@@ -33,7 +33,8 @@ function makeDb() {
   db.exec(`CREATE TABLE invoice (id INTEGER PRIMARY KEY, invoice_code TEXT, invoice_no TEXT, invoice_date TEXT,
     total_amount REAL, pay_amount REAL, status TEXT DEFAULT '待报销', batch_no TEXT, reimbursement_date TEXT,
     seller_tax_no TEXT, seller_name TEXT, reimbursement_subject TEXT, summary TEXT, dept_eco_class TEXT,
-    payee_name TEXT, payee_bank TEXT, payee_account TEXT, remark TEXT, dup_warning_id INTEGER, file_hash TEXT, qr_raw TEXT);
+    payee_name TEXT, payee_bank TEXT, payee_account TEXT, remark TEXT, notes TEXT DEFAULT '',
+    dup_warning_id INTEGER, file_hash TEXT, qr_raw TEXT);
     CREATE TABLE account_subject (id INTEGER PRIMARY KEY, name TEXT, default_summary TEXT);
     CREATE TABLE app_settings (key TEXT, value TEXT);`)
   db.exec(readFileSync('src/main/reimbursement/db/migrations/021_reimbursement_batches.sql', 'utf8'))
@@ -146,6 +147,24 @@ describe('分批报账完整流程', () => {
     expect(row().pay_amount).toBe(150000)
     expect((await call('listBatches')).data.map((b: any) => b.total_amount)).toEqual([50000, 50000, 50000])
     expect((await call('getBatchReport', '20260915001')).data.totalAmount).toBe(50000)
+  })
+
+  // 登记时填的备注写在 invoice.notes，从没进过分期快照和 report_json 缓存，
+  // 所以批次报表只能按发票 ID 读时回补——老批次靠的就是这条路。
+  it('批次报表带出登记时填的备注，且报账后改备注也跟着更新', async () => {
+    state.db.exec(`UPDATE invoice SET notes = '一共两张  暂付1300' WHERE id = 1`)
+    expect((await call('confirmBatch', [1], '2026-09-15', 'N1', { 1: { amount: 50000 } })).success).toBe(true)
+
+    const report = await call('getBatchReport', 'N1')
+    expect(report.data.detailRows[0].notes).toBe('一共两张  暂付1300')
+
+    // report_json 里不留备注：它是当前值的副本，存进去只会过期，还会让同步的
+    // 批次行因为改一条备注而产生无谓变更。
+    const cached = state.db.prepare("SELECT report_json FROM reimbursement_batch WHERE batch_no = 'N1'").get() as any
+    expect(JSON.parse(cached.report_json).detailRows[0]).not.toHaveProperty('notes')
+
+    state.db.exec(`UPDATE invoice SET notes = '改过的备注' WHERE id = 1`)
+    expect((await call('getBatchReport', 'N1')).data.detailRows[0].notes).toBe('改过的备注')
   })
 
   it('撤销中间批次只释放5万，重新报完恢复归档，撤销的批次不能重复使用', async () => {

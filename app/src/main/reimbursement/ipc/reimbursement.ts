@@ -14,6 +14,11 @@ import {
   reportFingerprint,
   writeImportWorkbook
 } from '../services/reimbursementPackage'
+import {
+  applyInvoiceNotes,
+  invoiceIdsNeedingNotes,
+  stripInvoiceNotes
+} from '../services/batchReportNotes'
 
 
 
@@ -149,6 +154,9 @@ function buildPackageData(invoiceRows: any[], dateStr: string, batchNo: string, 
       payeeBank: row.payee_bank || '',
       payeeAccount: row.payee_account || '',
       deptEcoClass,
+      // 非发票来源（差旅登记）的行必须带着来源标记走完全程：备注是按发票 ID 回读的，
+      // 而差旅行的 id 是 travel-web 的登记 ID，认错来源就会挂上别人发票的备注。
+      ...(row.sourceType ? { sourceType: row.sourceType } : {}),
     }
 
     const prefix = `第${index + 1}行(${item.payeeName || row.seller_name || row.invoice_no || row.id})`
@@ -215,7 +223,7 @@ function getBatchReportRecord(db: any, batchNo: string): BatchReportRecord {
 }
 
 function upsertBatchReportRecord(db: any, batchNo: string, dateStr: string, files: BatchReportUpsert) {
-  const reportJson = files.reportData === undefined ? '' : JSON.stringify(files.reportData)
+  const reportJson = files.reportData === undefined ? '' : JSON.stringify(stripInvoiceNotes(files.reportData))
   const importFileHash = files.importPath ? hashFile(files.importPath) : ''
   const importStatus = files.importPath ? 'ready' : ''
   db.prepare(
@@ -291,6 +299,7 @@ function getArchivedRowsByBatchNo(db: any, batchNo: string): any[] {
     reimbursement_subject: detail.reimbursementSubject, summary: detail.summary,
     dept_eco_class: detail.deptEcoClass, remark: detail.remark,
     installment_amount: detail.amount, reimbursement_date: detail.date,
+    sourceType: detail.sourceType,
   }))
 }
 
@@ -298,7 +307,26 @@ function parseBatchDate(batchNo: string): string {
   return String(batchNo || '').slice(0, 8).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
 }
 
+/**
+ * 明细行补「备注」列：按发票 ID 回读 invoice.notes。
+ * 为什么是读时补而不是写进快照或缓存，见 services/batchReportNotes.ts 开头。
+ */
+function attachInvoiceNotes(db: any, rows: any): void {
+  if (!Array.isArray(rows) || !rows.length) return
+  const ids = invoiceIdsNeedingNotes(rows)
+  const found = ids.length
+    ? (db.prepare(`SELECT id, notes FROM invoice WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids) as any[])
+    : []
+  applyInvoiceNotes(rows, new Map(found.map(row => [Number(row.id), String(row.notes || '')])))
+}
+
 function buildArchivedBatchReportData(batchNo: string): any {
+  const data = resolveArchivedBatchReportData(batchNo)
+  attachInvoiceNotes(getDb(), data?.detailRows)
+  return data
+}
+
+function resolveArchivedBatchReportData(batchNo: string): any {
   const db = getDb()
   if (!activeBatchDetails(db, batchNo).length) throw new Error('该批次已撤销或不存在')
   const record = getBatchReportRecord(db, batchNo)
