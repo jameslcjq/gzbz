@@ -19,7 +19,7 @@ import { isValidIdCard, normalizeHeader, text } from './monthly-payroll/monthlyP
 
 const importableExtensions = new Set(['.xlsx', '.xls', '.csv'])
 const memoryLogs: ExcelImportLog[] = []
-export type MonthlyPayrollFileKind = 'salary' | 'social' | 'tax'
+export type MonthlyPayrollFileKind = 'salary' | 'social' | 'tax' | 'temporary-payroll'
 const directImportMonthlyPayrollWorksheetNames = new Set(['在职工资', '退休工资', '其他工资'])
 const importQueueCooldownMs = 2500
 const processedImportFolders = [importSucceededFolder, importFailedFolder]
@@ -489,6 +489,9 @@ async function detectMonthlyPayrollFiles(path: string): Promise<MonthlyPayrollDe
   const salary = pickLatestFile(classified.filter((file) => file.kind === 'salary').map((file) => file.filePath))
   const socialSecurity = pickLatestFile(classified.filter((file) => file.kind === 'social').map((file) => file.filePath))
   const tax = pickLatestFile(classified.filter((file) => file.kind === 'tax').map((file) => file.filePath))
+  const temporaryPayroll = pickLatestFile(
+    classified.filter((file) => file.kind === 'temporary-payroll').map((file) => file.filePath)
+  )
 
   const mode: MonthlyPayrollDetectedFiles['mode'] = salary
     ? socialSecurity && tax
@@ -511,6 +514,9 @@ async function detectMonthlyPayrollFiles(path: string): Promise<MonthlyPayrollDe
     socialSecurityWorkbookName: socialSecurity ? basename(socialSecurity) : undefined,
     taxWorkbookPath: tax,
     taxWorkbookName: tax ? basename(tax) : undefined,
+    temporaryPayrollWorkbookPath: temporaryPayroll,
+    temporaryPayrollWorkbookName: temporaryPayroll ? basename(temporaryPayroll) : undefined,
+    // mode 只描述工资/社保/个税三件套的组合，临时人员是独立一路，不参与组合判断。
     mode
   }
 }
@@ -590,6 +596,8 @@ async function isAnnualAdjustmentFile(filePath: string): Promise<boolean> {
 export async function classifyMonthlyPayrollFile(filePath: string): Promise<MonthlyPayrollFileKind | undefined> {
   if ((await isAnnualAdjustmentFile(filePath))) return undefined
   const facts = (await getWorkbookFacts(filePath))
+  // 临时人员工资表放在最前：它同时含「姓名」「证件号码」，别的判定不该抢走它。
+  if (facts.looksLikeTemporaryPayroll) return 'temporary-payroll'
   if (facts.looksLikeSalary) return 'salary'
   if (facts.looksLikeSocial) return 'social'
   if (facts.looksLikeTax) return 'tax'
@@ -605,6 +613,7 @@ type WorkbookFacts = {
   looksLikeSocial: boolean
   looksLikeTax: boolean
   looksLikeIntegrated: boolean
+  looksLikeTemporaryPayroll: boolean
 }
 
 const emptyWorkbookFacts: WorkbookFacts = {
@@ -612,7 +621,8 @@ const emptyWorkbookFacts: WorkbookFacts = {
   looksLikeSalary: false,
   looksLikeSocial: false,
   looksLikeTax: false,
-  looksLikeIntegrated: false
+  looksLikeIntegrated: false,
+  looksLikeTemporaryPayroll: false
 }
 
 const workbookFactsCache = new Map<string, { signature: string; facts: WorkbookFacts }>()
@@ -646,8 +656,27 @@ async function computeWorkbookFacts(filePath: string): Promise<WorkbookFacts> {
     looksLikeSalary: looksLikeSalaryWorkbook(workbook),
     looksLikeSocial: looksLikeSocialSecurityWorkbook(workbook),
     looksLikeTax: looksLikeTaxWorkbook(workbook),
-    looksLikeIntegrated: looksLikeIntegratedSalaryDetailWorkbook(workbook)
+    looksLikeIntegrated: looksLikeIntegratedSalaryDetailWorkbook(workbook),
+    looksLikeTemporaryPayroll: looksLikeTemporaryPayrollWorkbook(workbook)
   }
+}
+
+/**
+ * 临时人员月度工资表的内容识别。
+ *
+ * 按 AGENTS.md 的工资导入规则 2：看工作簿内容，不看文件名。判据是列名行同时出现
+ * 「姓名」「证件号码」「养老个人」「养老单位」——个人／单位成对出现的列是这张表独有的，
+ * 在职工资、社保申报、个税申报都没有。
+ */
+function looksLikeTemporaryPayrollWorkbook(workbook: XLSX.WorkBook): boolean {
+  const required = ['姓名', '证件号码', '养老个人', '养老单位'].map(normalizeHeader)
+  return workbook.SheetNames.some((sheetName) => {
+    const rows = sheetToRows(workbook.Sheets[sheetName]).slice(0, 15)
+    return rows.some((row) => {
+      const headers = new Set(row.map((cell) => normalizeHeader(String(cell ?? '').trim())))
+      return required.every((header) => headers.has(header))
+    })
+  })
 }
 
 function pruneWorkbookFactsCache(currentPaths: string[]): void {

@@ -25,6 +25,7 @@ import { getCachedLicenseStatus } from './services/licenseService'
 import {
   appDisplayName,
   dataOutputRoot,
+  dataRootResolution,
   ensureBusinessFolders,
   ensureImportFolderDesktopShortcut,
   portalDownloadPendingFolder,
@@ -501,8 +502,31 @@ async function autofillExternalSiteCredential(
 
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return
+
+  // 数据目录一个候选都用不上：日志也写不进去，只能直接告知并退出。
+  // 这一步必须在 installMainProcessLogging 之前——它本身就要写数据目录。
+  if (dataRootResolution.reason === 'failed') {
+    dialog.showErrorBox(
+      `${appDisplayName}无法启动`,
+      [
+        dataRootResolution.failureMessage ?? '无法创建数据目录。',
+        '',
+        '请确认这台电脑上至少有一个位置可以写入，或联系管理员开放相应权限。'
+      ].join('\n')
+    )
+    app.quit()
+    return
+  }
+
   installMainProcessLogging()
   appendMainLog('info', 'startup', `应用启动 ${appDisplayName} v${app.getVersion()}`)
+  if (dataRootResolution.usedFallback) {
+    appendMainLog(
+      'warn',
+      'startup',
+      `数据目录未落在首选位置，实际使用：${dataRootResolution.root}（候选：${dataRootResolution.candidates.join('、')}）`
+    )
+  }
   ensureBusinessFolders()
   ensureImportFolderDesktopShortcut()
   registerSafeFileProtocol()

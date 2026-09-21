@@ -77,6 +77,9 @@ app/.codex-dev/
 # 经费年报校验规则（公式文件属规则资料，随包下发，需留档）
 !app/public/rules/
 !app/public/rules/*.xlsx
+# 测试样本：解析回归要拿真实结构的工作簿比对，不进版本管理就等于本机能过、CI 必挂。
+!app/tests/fixtures/*.xls
+!app/tests/fixtures/*.xlsx
 
 # Optional local automation/worktree folders
 .claude/

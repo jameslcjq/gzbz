@@ -369,6 +369,27 @@ const salaryApi = {
     files: import('@shared/types').IntegratedSalaryInitializationFile[]
   ): Promise<import('@shared/types').IntegratedSalaryInitializationResult> =>
     ipcRenderer.invoke('integrated-salary:initialize', files),
+  // 临时人员工资社保。只在单位设置了「有临时人员」时才会被调用。
+  listTemporaryPayrollImportCandidates: (): Promise<string[]> =>
+    ipcRenderer.invoke('temporary-payroll:list-import-candidates'),
+  listTemporaryPayrollPeriods: (): Promise<
+    import('@shared/temporaryPayroll').TemporaryPayrollPeriodSummary[]
+  > => ipcRenderer.invoke('temporary-payroll:list-periods'),
+  previewTemporaryPayrollImport: (
+    fileName: string,
+    period?: string
+  ): Promise<import('@shared/temporaryPayroll').TemporaryPayrollImportPreview> =>
+    ipcRenderer.invoke('temporary-payroll:preview-import', fileName, period),
+  commitTemporaryPayrollImport: (
+    fileName: string,
+    period?: string
+  ): Promise<import('@shared/temporaryPayroll').TemporaryPayrollImportResult> =>
+    ipcRenderer.invoke('temporary-payroll:commit-import', fileName, period),
+  reconcileTemporaryPayroll: (
+    period: string,
+    declarationFileName: string
+  ): Promise<import('@shared/insuranceDeclaration').TemporaryPayrollReconcileReport> =>
+    ipcRenderer.invoke('temporary-payroll:reconcile', period, declarationFileName),
   getUnitSettings: (): Promise<UnitSettings> => ipcRenderer.invoke('unit-settings:get'),
   getUnitSettingsLockState: (): Promise<UnitSettingsLockState> =>
     ipcRenderer.invoke('unit-settings:lock-state'),

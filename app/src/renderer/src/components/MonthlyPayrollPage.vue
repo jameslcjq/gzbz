@@ -6,6 +6,8 @@ import { Clock, DocumentChecked, Download, FolderOpened, Printer, Refresh, Video
 import { cloneSalaryPrintExtraSheet, SALARY_PRINT_PAPERS, SALARY_PRINT_PAPER_LABELS, normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
 import { PAYROLL_SUMMARY_SHEET_NAME, isPayrollSummarySheetName, payrollSummaryDisplayTitle } from '../../../shared/reportSheetNames'
 import { pushInProgress, type PushStep } from '../integration/insurancePushQueue'
+import type { TemporaryPayrollImportResult } from '../../../shared/temporaryPayroll'
+import type { TemporaryPayrollReconcileReport } from '../../../shared/insuranceDeclaration'
 import {
   appendInsurancePushStep,
   appendSalaryPushSteps,
@@ -23,6 +25,10 @@ import {
   archiveRunInteractive,
   canArchiveRun
 } from '../integration/monthlyRunLifecycle'
+import {
+  buildMonthlyPayrollGuidance,
+  MONTHLY_PAYROLL_STATIC_NOTES
+} from './monthlyPayrollGuidance'
 import {
   cachedMonthlyPayrollPrintersFallback,
   loadCachedMonthlyPayrollPrintOptions,
@@ -137,12 +143,17 @@ onMounted(() => {
   void refreshHistory({ autoOpenCurrentMonth: true })
   void loadPrintOptions()
   void loadMonthlyPayrollSettings()
+  void loadTemporaryStaffOption()
 })
 
 watch(
   () => props.refreshKey,
   () => {
     void refreshHistory()
+    // 单位设置保存后会 bump refreshKey。开关必须跟着重读：这个页面是 v-show 切换的，
+    // 切走再回来不会重新挂载，只在 onMounted 里读一次的话，开了不出现、关了不消失，
+    // 得重启才生效。
+    void loadTemporaryStaffOption()
   }
 )
 
@@ -469,6 +480,82 @@ async function deleteHistoryRun(row: MonthlyPayrollRun) {
 
 const detected = computed(() => props.importWatcher?.monthlyPayroll)
 
+// 临时人员不是所有单位都有。开关在单位信息里，关闭时这条链路整个不出现。
+const hasTemporaryStaff = ref(false)
+async function loadTemporaryStaffOption(): Promise<void> {
+  try {
+    const settings = await window.salaryApi.getUnitSettings()
+    hasTemporaryStaff.value = Boolean(settings.hasTemporaryStaff)
+  } catch {
+    hasTemporaryStaff.value = false
+  }
+}
+const temporaryPayrollSourcePath = computed(() => detected.value?.temporaryPayrollWorkbookPath ?? '')
+const temporaryPayrollFileName = computed(() => detected.value?.temporaryPayrollWorkbookName ?? '')
+const temporaryImporting = ref(false)
+const temporaryReconciling = ref(false)
+const temporaryImported = ref<TemporaryPayrollImportResult | null>(null)
+const temporaryReconcile = ref<TemporaryPayrollReconcileReport | null>(null)
+
+/** 导入临时人员工资表：先预览，有阻断问题就停下并逐条说明，通过后整月替换并立即核对。 */
+async function importTemporaryPayroll(): Promise<void> {
+  const fileName = temporaryPayrollFileName.value
+  if (!fileName) return
+  temporaryImporting.value = true
+  try {
+    // 模板没有「所属月份」格位，期间以界面当前选中的月份为准。
+    const preview = await window.salaryApi.previewTemporaryPayrollImport(fileName, selectedPeriodText.value)
+    if (preview.blockers.length) {
+      temporaryReconcile.value = null
+      ElMessage.error(`临时人员工资表不能导入：${preview.blockers[0]}`)
+      return
+    }
+    const imported = await window.salaryApi.commitTemporaryPayrollImport(fileName, selectedPeriodText.value)
+    temporaryImported.value = imported
+    const replaced = imported.replacedVersion
+      ? `，替换了第 ${imported.replacedVersion} 版（旧版本保留）`
+      : ''
+    ElMessage.success(`已导入 ${imported.period} 临时人员 ${imported.peopleCount} 人${replaced}`)
+    // 降级与同名风险不阻断导入，但必须让人看见——静默降级比拦住更危险。
+    for (const warning of preview.warnings) ElMessage.warning({ message: warning, duration: 8000 })
+    await runTemporaryReconcile()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '临时人员工资表导入失败')
+  } finally {
+    temporaryImporting.value = false
+  }
+}
+
+/** 两类人员的拆分核对。缺社保申报文件就没法比，直接不跑。 */
+async function runTemporaryReconcile(): Promise<void> {
+  const declarationName = detected.value?.socialSecurityWorkbookName
+  if (!hasTemporaryStaff.value || !declarationName) return
+  const period = selectedPeriodText.value
+  if (!period) return
+  temporaryReconciling.value = true
+  try {
+    temporaryReconcile.value = await window.salaryApi.reconcileTemporaryPayroll(period, declarationName)
+  } catch (error) {
+    temporaryReconcile.value = null
+    ElMessage.error(error instanceof Error ? error.message : '临时人员核对失败')
+  } finally {
+    temporaryReconciling.value = false
+  }
+}
+
+/** 核对表的展开行：每个险种一行，个人与单位分列，分摊计算的单元格要标出来。 */
+const temporaryReconcileRows = computed(() =>
+  (temporaryReconcile.value?.insurance.items ?? [])
+    .filter((entry) => entry.personal || entry.employer)
+    .map((entry) => ({
+      label: entry.label,
+      headcount: `${entry.declaredHeadcount} / ${entry.activeHeadcount ?? 0} + ${entry.temporaryHeadcount}`,
+      headcountMatched: entry.headcountMatched,
+      personal: entry.personal,
+      employer: entry.employer
+    }))
+)
+
 watch(
   () => report.value,
   () => {
@@ -490,8 +577,15 @@ const selectedMonth = ref<string>(currentPeriodKey.value)
 const selectedPeriod = computed(() => parsePeriodKey(selectedMonth.value || currentPeriodKey.value))
 const selectedMonthLabel = computed(() => periodKey(selectedPeriod.value.year, selectedPeriod.value.month))
 const selectedMonthDisplay = computed(() => `${selectedPeriod.value.year}年${selectedPeriod.value.month}月`)
+// 临时人员那一路统一用 YYYY-MM，与社保申报文件的费款所属期同口径。
+const selectedPeriodText = computed(
+  () => `${selectedPeriod.value.year}-${String(selectedPeriod.value.month).padStart(2, '0')}`
+)
 watch(selectedMonth, () => {
   void refreshSourceVersions()
+  // 换月份后上个月的核对结论不能留在屏幕上，否则容易被当成本月的。
+  temporaryReconcile.value = null
+  temporaryImported.value = null
 })
 const isSelectedMonthCurrent = computed(() => selectedMonthLabel.value === currentPeriodKey.value)
 const selectedMonthRuns = computed(() =>
@@ -659,7 +753,23 @@ const fileRows = computed(() => [
     name: effectiveSourceName('tax', detected.value?.taxWorkbookName),
     path: taxSourcePath.value,
     hint: sourceVersionHint('tax', '未检测到时跳过个税扣款和补发工资', detected.value?.taxWorkbookPath)
-  }
+  },
+  // 只有单位开启「有临时人员」才出现；未开启时这里仍是原来的三项。
+  ...(hasTemporaryStaff.value
+    ? [{
+        label: '临时人员工资表',
+        required: true,
+        name: detected.value?.temporaryPayrollWorkbookName ?? '',
+        path: temporaryPayrollSourcePath.value,
+        hint: temporaryPayrollSourcePath.value
+          ? '已检测到临时人员工资表，社保按两类人员分别拆分核对'
+          : '本单位有临时人员；缺这份表就拆不出在职金额，社保核对无法通过',
+        // 这张表是外部核定结果，要单独导入；导入即整月替换，旧版本保留。
+        actionLabel: '导入并核对',
+        actionLoading: temporaryImporting.value || temporaryReconciling.value,
+        action: importTemporaryPayroll
+      }]
+    : [])
 ])
 
 async function confirmMonthlyPayrollPreprocess(): Promise<boolean> {
@@ -946,6 +1056,10 @@ async function runPreprocess(): Promise<void> {
     }
     if (next.ok) {
       ElMessage.success('月度工资报账预处理完成')
+      // 临时人员核对结果与预处理结果并排展示。**目前只展示、不阻断生成**：
+      // 报表和保险导入表现在仍按社保申报全额出（含临时人员），拆分要等凭证科目确认。
+      // 在生成侧真正用上拆分结果之前就卡住生成，只会挡住每月的正常工作，不会让凭证变对。
+      void runTemporaryReconcile()
       if (next.warnings.length === 0) {
         await runGenerate(next.monthlyPayrollWriteBack)
       } else {
@@ -1243,6 +1357,29 @@ async function cancelHistoryMonthClose(row: MonthlyPayrollRun): Promise<void> {
 function canArchiveHistoryRun(row: MonthlyPayrollRun | null): boolean {
   return Boolean(row && canArchiveRun(row))
 }
+
+// 状态提示条。只描述归属可确定的两个对象：选中的月份、选中的那条记录。
+// 明确不描述：上次操作结果（切月不清空 result/generateResult）、当前材料是否齐全
+// （refreshSourceVersions 失败保留旧列表且无防竞态）、报表加载进度。
+// 详见 docs/待审核方案-操作指引.md §2。
+const guidance = computed(() => {
+  const row = selectedHistoryRun.value
+  return buildMonthlyPayrollGuidance({
+    monthDisplay: selectedMonthDisplay.value,
+    isCurrentNaturalMonth: isSelectedMonthCurrent.value,
+    run: row
+      ? {
+          id: row.id,
+          createdAt: row.createdAt,
+          archivedAt: row.archivedAt,
+          isOutdated: row.isOutdated,
+          outdatedReason: row.outdatedReason,
+          // 资格判断复用现有入口条件，不在提示层重新实现。
+          canArchive: canArchiveHistoryRun(row)
+        }
+      : null
+  })
+})
 
 async function onMonthChange(): Promise<void> {
   if (!selectedMonth.value) {
@@ -1814,6 +1951,19 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
       </div>
     </header>
 
+    <section class="guidance-bar">
+      <div class="guidance-lines">
+        <p class="guidance-line" :class="guidance.month.tone">{{ guidance.month.text }}</p>
+        <p class="guidance-line" :class="guidance.record.tone">{{ guidance.record.text }}</p>
+      </div>
+      <dl class="guidance-notes">
+        <div v-for="note in MONTHLY_PAYROLL_STATIC_NOTES" :key="note.title" class="guidance-note">
+          <dt>{{ note.title }}</dt>
+          <dd>{{ note.body }}</dd>
+        </div>
+      </dl>
+    </section>
+
     <section class="month-overview">
       <div class="month-picker-block">
         <div class="month-picker-line">
@@ -1900,6 +2050,14 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           <span>{{ slot.name || slot.hint }}</span>
           <small v-if="slot.path">{{ slot.path }}</small>
         </div>
+        <el-button
+          v-if="slot.action && slot.path"
+          size="small"
+          type="primary"
+          text
+          :loading="slot.actionLoading"
+          @click="slot.action()"
+        >{{ slot.actionLabel }}</el-button>
         <el-tag :type="slot.path ? 'success' : slot.required ? 'danger' : 'info'" effect="plain">
           {{ slot.path ? '已检测' : slot.required ? '缺少' : '未检测' }}
         </el-tag>
@@ -1981,6 +2139,107 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             <span class="result-line-tooltip-trigger">{{ warning }}</span>
           </el-tooltip>
           <span v-else>{{ warning }}</span>
+        </p>
+      </div>
+    </div>
+
+    <div
+      v-if="temporaryReconcile"
+      class="result-panel temporary-reconcile"
+      :class="{ blocked: !temporaryReconcile.passed }"
+    >
+      <div class="result-title">
+        <strong>临时人员核对（{{ temporaryReconcile.period }}）</strong>
+        <el-tag :type="temporaryReconcile.passed ? 'success' : 'warning'" effect="plain">
+          {{ temporaryReconcile.passed ? '核对通过' : '待处理' }}
+        </el-tag>
+        <span class="temporary-scope">
+          在职 {{ temporaryReconcile.activeRowCount }} 人（{{
+            temporaryReconcile.activeSource === 'history' ? '历史工资信息表' : '当月三张表'
+          }}）＋ 临时 {{ temporaryReconcile.temporaryPeopleCount }} 人
+        </span>
+      </div>
+
+      <div class="result-lines">
+        <p v-for="blocker in temporaryReconcile.blockers" :key="blocker" class="warning">{{ blocker }}</p>
+        <p v-if="temporaryReconcile.passed">两类人员逐险种合计与社保申报文件一致。</p>
+        <p class="temporary-note">
+          本次核对结果只做展示，暂不阻断生成：报表与保险导入表目前仍按社保申报全额出（含临时人员），
+          拆分要等临时人员凭证科目确认后才能接上。
+        </p>
+      </div>
+
+      <el-table :data="temporaryReconcileRows" size="small" class="temporary-table">
+        <el-table-column prop="label" label="险种" min-width="180" />
+        <el-table-column label="人数 申报/在职+临时" width="170">
+          <template #default="{ row }">
+            <span :class="{ 'cell-bad': row.headcountMatched === false }">{{ row.headcount }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="个人：申报 / 在职 / 临时 / 差额" min-width="260">
+          <template #default="{ row }">
+            <span v-if="!row.personal">—</span>
+            <span v-else :class="{ 'cell-bad': row.personal.matched === false || row.personal.negative }">
+              {{ formatMoney(row.personal.declared) }} /
+              {{ formatMoney(row.personal.active) }}
+              <el-tag v-if="row.personal.derivation === 'allocated'" size="small" effect="plain">分摊</el-tag>
+              / {{ formatMoney(row.personal.temporary) }}
+              / {{ row.personal.difference === undefined ? '—' : formatMoney(row.personal.difference) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="单位：申报 / 在职 / 临时" min-width="230">
+          <template #default="{ row }">
+            <span v-if="!row.employer">—</span>
+            <span v-else :class="{ 'cell-bad': row.employer.negative }">
+              {{ formatMoney(row.employer.declared) }} /
+              {{ formatMoney(row.employer.active) }}
+              <el-tag size="small" effect="plain">分摊</el-tag>
+              / {{ formatMoney(row.employer.temporary) }}
+            </span>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="result-lines">
+        <p
+          v-for="group in temporaryReconcile.insurance.groups"
+          :key="group.key"
+          :class="{ warning: !group.matched }"
+        >
+          {{ group.label }}：申报 {{ formatMoney(group.declared) }}，在职 {{ formatMoney(group.active) }}
+          ＋ 临时 {{ formatMoney(group.temporary) }}，差额 {{ formatMoney(group.difference) }}
+          <span v-if="!group.matched">（在职「医疗保险」是基本医疗与大额合并的字段，只能按合并口径核对）</span>
+        </p>
+        <p :class="{ warning: temporaryReconcile.largeMedical.rateMatchesDeclaration === false }">
+          大额医疗互助：{{
+            temporaryReconcile.largeMedical.source === 'derived'
+              ? `临时侧按每人每月 ${temporaryReconcile.largeMedical.rate} 元 × ${temporaryReconcile.largeMedical.headcount} 人推算，个人与单位各 ${formatMoney(temporaryReconcile.largeMedical.derivedAmount)}`
+              : '临时侧取工资表填报值'
+          }}<span v-if="temporaryReconcile.largeMedical.declaredUnitPrice !== undefined">
+            ；申报文件反算单价 {{ temporaryReconcile.largeMedical.declaredUnitPrice }} 元<span
+              v-if="temporaryReconcile.largeMedical.rateMatchesDeclaration === false"
+            >，与设置不一致，请先核实标准</span>
+          </span>
+        </p>
+        <p>
+          个税：在职 {{ formatMoney(temporaryReconcile.tax.activePersonalTax) }}
+          ＋ 临时 {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}
+          ＝ {{ formatMoney(temporaryReconcile.tax.activePersonalTax + temporaryReconcile.tax.temporaryPersonalTax) }}
+          （与个税申报文件比对）
+        </p>
+        <p>
+          公积金：在职个人 {{ formatMoney(temporaryReconcile.housing.activePersonal) }}，
+          临时个人 {{ formatMoney(temporaryReconcile.housing.temporaryPersonal) }}，
+          临时单位 {{ formatMoney(temporaryReconcile.housing.temporaryEmployer) }}。
+          {{ temporaryReconcile.housing.note }}
+        </p>
+        <p v-if="temporaryReconcile.adjustments.length" class="warning">
+          申报文件另有 {{ temporaryReconcile.adjustments.length }} 行本期外调整项（跨期、补缴或退费），
+          需单独确认归属后才能进凭证。
+        </p>
+        <p v-for="row in temporaryReconcile.unclassified" :key="row.rowIndex" class="warning">
+          申报第 {{ row.rowIndex }} 行「{{ row.itemName }}」认不出险种或缴费方，必须先确认归属。
         </p>
       </div>
     </div>
@@ -2626,6 +2885,75 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   justify-content: flex-end;
 }
 
+/* 状态提示条：只读，不影响任何操作。 */
+.guidance-bar {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) minmax(340px, 1.1fr);
+  gap: 12px 20px;
+  align-items: start;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.guidance-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.guidance-line {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-2);
+  padding-left: 10px;
+  border-left: 3px solid var(--border-strong);
+}
+
+.guidance-line.info {
+  border-left-color: var(--primary);
+}
+
+.guidance-line.success {
+  border-left-color: var(--success);
+}
+
+.guidance-line.warning {
+  border-left-color: var(--warn);
+  color: var(--text);
+}
+
+.guidance-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+}
+
+.guidance-note dt {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.guidance-note dd {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
+
+@media (max-width: 1180px) {
+  .guidance-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
 .month-overview {
   display: grid;
   grid-template-columns: minmax(300px, 0.8fr) minmax(360px, 1fr) minmax(360px, 1fr);
@@ -2911,6 +3239,35 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 
 .result-panel.generated {
   background: var(--surface);
+}
+
+.result-panel.temporary-reconcile {
+  background: var(--surface);
+}
+
+/* 标题行是 space-between：人员范围要跟在标题后面，不能被推到最右边和标签抢位置。 */
+.result-panel.temporary-reconcile .result-title {
+  justify-content: flex-start;
+}
+
+.temporary-scope {
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.temporary-note {
+  color: var(--text-muted, #9ca3af);
+}
+
+.temporary-table {
+  margin-top: 10px;
+}
+
+/* 对不上的格子要一眼看出来，不能只靠读数字。 */
+.temporary-table .cell-bad {
+  color: var(--danger);
+  font-weight: 600;
 }
 
 .result-title {

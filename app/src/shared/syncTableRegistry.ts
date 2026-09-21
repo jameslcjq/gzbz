@@ -114,6 +114,33 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   // ── 服务表 ─────────────────────────────────────────────────────────
   { table: 'history_salary_periods', syncClass: 'sync', note: '历史工资期间业务记录。' },
   { table: 'history_salary_records', syncClass: 'sync', note: '历史工资明细业务记录。' },
+
+  // ── 临时人员工资社保 ────────────────────────────────────────────────
+  // 与三张工资表零耦合：自己的期间、自己的归档，不参与月结前滚。业务数据整表同步，
+  // 机器本地路径单列一张 local 表，不做列级过滤。
+  {
+    table: 'temporary_payroll_periods',
+    syncClass: 'sync',
+    note: '临时人员月度期间与归档状态；整月替换多版本共存，来源文件名与内容哈希作追溯信息同步。'
+  },
+  { table: 'temporary_payroll_records', syncClass: 'sync', note: '临时人员逐人月度工资与五险一金明细。' },
+  {
+    table: 'temporary_payroll_declaration_rows',
+    syncClass: 'sync',
+    note: '社保申报文件逐行留存（人数、缴费类型、费款所属期），人数关卡与跨期过滤的依据。'
+  },
+  { table: 'temporary_payroll_reconciliations', syncClass: 'sync', note: '临时人员月度核对结果快照。' },
+  {
+    table: 'temporary_payroll_outputs',
+    syncClass: 'sync',
+    note: '临时人员凭证参数与报表快照；入库是为了另一台机器据快照重出报表（在职侧凭证只出文件，这里刻意多一层）。'
+  },
+  {
+    table: 'temporary_payroll_local_files',
+    syncClass: 'local',
+    hasFilePathColumns: true,
+    note: '临时人员原始文件与输出文件的本机绝对路径；路径在另一台机器上无意义，原始文件本体也不随数据包传输。'
+  },
   {
     table: 'funding_report',
     syncClass: 'sync',

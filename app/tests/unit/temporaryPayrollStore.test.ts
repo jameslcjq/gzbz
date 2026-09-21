@@ -1,0 +1,467 @@
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as XLSX from 'xlsx'
+import declarationFixture from '../fixtures/social-declaration-2026-09.json'
+import templateFixture from '../fixtures/temporary-payroll-template-v1.json'
+
+/**
+ * 临时人员工资表的落库与关卡，跑在真实 sqlite 上，只替换数据库连接、单位设置和
+ * 工作簿读取三处外部依赖，解析器、建表语句、服务逻辑都是实际那一套。
+ *
+ * 重点验证两条最容易被「顺手统一」掉的规则：
+ *
+ *   1. **整月替换并保留版本**（与三张工资表的「非空只增不改」相反，是故意的）；
+ *   2. **界面与后台走同一道关卡**——9 月那张差 61.10 的凭证，就是因为拦截只挂在界面上。
+ */
+
+const state = vi.hoisted(() => ({
+  db: undefined as DatabaseSync | undefined,
+  workbooks: new Map<string, unknown>()
+}))
+
+vi.mock('../../src/main/db/connection', () => ({
+  getDatabase: async () => state.db,
+  all: async (_db: unknown, sql: string, params: unknown[] = []) => state.db!.prepare(sql).all(...(params as [])),
+  get: async (_db: unknown, sql: string, params: unknown[] = []) => state.db!.prepare(sql).get(...(params as [])),
+  run: async (_db: unknown, sql: string, params: unknown[] = []) => {
+    state.db!.prepare(sql).run(...(params as []))
+  },
+  runWithLastId: async (_db: unknown, sql: string, params: unknown[] = []) => {
+    const result = state.db!.prepare(sql).run(...(params as []))
+    return { lastId: Number(result.lastInsertRowid), changes: result.changes }
+  }
+}))
+const unitState = vi.hoisted(() => ({ largeMedicalMonthlyRate: 5 }))
+vi.mock('../../src/main/services/unitSettings', () => ({
+  readUnitSettings: async () => ({
+    unitImportCode: '019124',
+    unitFullName: '沭阳塘沟高级中学',
+    largeMedicalMonthlyRate: unitState.largeMedicalMonthlyRate
+  })
+}))
+vi.mock('../../src/main/services/historySalary', () => ({
+  historyUnitKey: (code: string, name: string) => `${code}|${name}`
+}))
+vi.mock('../../src/main/services/localSalaryCycle', () => ({
+  resolveCurrentSalaryPeriod: async () => ({ year: 2026, month: 9 })
+}))
+vi.mock('../../src/main/services/readExternalWorkbook', () => ({
+  readExternalWorkbook: async (filePath: string) => {
+    const workbook = state.workbooks.get(filePath)
+    if (!workbook) throw new Error(`测试未准备这个文件：${filePath}`)
+    return workbook
+  }
+}))
+
+import { ensureTemporaryPayrollSchema } from '../../src/main/db/temporaryPayrollSchema'
+import {
+  commitTemporaryPayrollImport,
+  listTemporaryPayrollPeriods,
+  previewTemporaryPayrollImport,
+  readTemporaryPayrollTotals
+} from '../../src/main/services/temporary-payroll/temporaryPayrollStore'
+import {
+  assertTemporaryPayrollReconciled,
+  runTemporaryPayrollReconcile
+} from '../../src/main/services/temporary-payroll/temporaryPayrollReconcileService'
+
+const templateRows = templateFixture.rows as unknown[][]
+const declarationRows = declarationFixture.rows as unknown[][]
+
+function registerWorkbook(filePath: string, rows: unknown[][], sheetName: string): void {
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows as never[][]), sheetName)
+  state.workbooks.set(filePath, workbook)
+}
+
+/** 在真实模板的列名行下方插入数据行，列位置完全按模板来。 */
+function templateWith(period: string, ...people: Array<Record<string, string | number>>): unknown[][] {
+  const rows = templateRows.map((row) => [...row])
+  const monthAt = rows.findIndex((row) =>
+    row.some((cell) => String(cell ?? '').replace(/\s/g, '').startsWith('所属月份'))
+  )
+  const labelAt = rows[monthAt].findIndex((cell) =>
+    String(cell ?? '').replace(/\s/g, '').startsWith('所属月份')
+  )
+  rows[monthAt][labelAt + 1] = period
+  const headerAt = rows.findIndex((row) => row.some((cell) => String(cell ?? '').trim() === '证件号码'))
+  const headers = rows[headerAt].map((cell) => String(cell ?? '').trim())
+  for (const person of people) {
+    const row: unknown[] = new Array(headers.length).fill(null)
+    for (const [label, value] of Object.entries(person)) {
+      const at = headers.indexOf(label)
+      if (at < 0) throw new Error(`模板里没有这一列：${label}`)
+      row[at] = String(value)
+    }
+    rows.splice(headerAt + 1, 0, row)
+  }
+  return rows
+}
+
+/** 去掉六个「是否参加…」列名，模拟精简后的模板。 */
+function withoutCoverageColumns(rows: unknown[][]): unknown[][] {
+  const copy = rows.map((row) => [...row])
+  const headerAt = copy.findIndex((row) => row.some((cell) => String(cell ?? '').trim() === '证件号码'))
+  copy[headerAt] = copy[headerAt].map((cell) =>
+    String(cell ?? '').trim().startsWith('是否参加') ? null : cell
+  )
+  return copy
+}
+
+/** 9 月那 5 名临时人员：养老基数 24,760，医疗与失业基数 24,289。 */
+const 临时五人 = [
+  { 姓名: '甲', 证件号码: '320000199001010011', 基本工资: 4000, 养老个人: 396.16, 基本医疗个人: 97.16, 大额医疗个人: 5, 失业个人: 24.29, 养老单位: 792.32, 基本医疗单位: 340.05, 大额医疗单位: 5, 失业单位: 24.29, 工伤单位: 19.43, 生育单位: 48.58, 是否参加养老保险: '是', 是否参加医疗保险: '是', 是否参加失业保险: '是', 是否参加工伤保险: '是', 是否参加生育保险: '是' },
+  { 姓名: '乙', 证件号码: '320000199001010029', 基本工资: 4000, 养老个人: 396.16, 基本医疗个人: 97.16, 大额医疗个人: 5, 失业个人: 24.29, 养老单位: 792.32, 基本医疗单位: 340.05, 大额医疗单位: 5, 失业单位: 24.29, 工伤单位: 19.43, 生育单位: 48.58, 是否参加养老保险: '是', 是否参加医疗保险: '是', 是否参加失业保险: '是', 是否参加工伤保险: '是', 是否参加生育保险: '是' },
+  { 姓名: '丙', 证件号码: '320000199001010037', 基本工资: 4000, 养老个人: 396.16, 基本医疗个人: 97.16, 大额医疗个人: 5, 失业个人: 24.29, 养老单位: 792.32, 基本医疗单位: 340.05, 大额医疗单位: 5, 失业单位: 24.29, 工伤单位: 19.43, 生育单位: 48.58, 是否参加养老保险: '是', 是否参加医疗保险: '是', 是否参加失业保险: '是', 是否参加工伤保险: '是', 是否参加生育保险: '是' },
+  { 姓名: '丁', 证件号码: '320000199001010045', 基本工资: 4000, 养老个人: 396.16, 基本医疗个人: 97.16, 大额医疗个人: 5, 失业个人: 24.29, 养老单位: 792.32, 基本医疗单位: 340.05, 大额医疗单位: 5, 失业单位: 24.29, 工伤单位: 19.43, 生育单位: 48.58, 是否参加养老保险: '是', 是否参加医疗保险: '是', 是否参加失业保险: '是', 是否参加工伤保险: '是', 是否参加生育保险: '是' },
+  { 姓名: '戊', 证件号码: '320000199001010053', 基本工资: 4000, 养老个人: 396.16, 基本医疗个人: 97.14, 大额医疗个人: 5, 失业个人: 24.29, 养老单位: 792.32, 基本医疗单位: 340.03, 大额医疗单位: 5, 失业单位: 24.29, 工伤单位: 19.44, 生育单位: 48.57, 是否参加养老保险: '是', 是否参加医疗保险: '是', 是否参加失业保险: '是', 是否参加工伤保险: '是', 是否参加生育保险: '是' }
+]
+
+function seedActiveSalary(
+  rows: Array<{ idCard: string; name?: string; pension: number; annuity: number; medical: number; unemployment: number; housing: number; tax: number }>
+): void {
+  state.db!.exec(`CREATE TABLE IF NOT EXISTS 在职工资 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, 证件号码 TEXT, 姓名 TEXT, 养老保险缴费 REAL, 职业年金缴费 REAL,
+    医疗保险 REAL, 失业保险 REAL, 公积金 REAL, 当月个人所得税 REAL)`)
+  for (const row of rows) {
+    state.db!
+      .prepare('INSERT INTO 在职工资 (证件号码, 姓名, 养老保险缴费, 职业年金缴费, 医疗保险, 失业保险, 公积金, 当月个人所得税) VALUES (?,?,?,?,?,?,?,?)')
+      .run(row.idCard, row.name ?? '', row.pension, row.annuity, row.medical, row.unemployment, row.housing, row.tax)
+  }
+}
+
+/** 241 个在职人员，合计与 9 月历史快照一致，最后一人可按需要剔除来模拟「漏一个人」。 */
+function seedActiveFrom241(count: number): void {
+  const rows = Array.from({ length: count }, (_, index) => ({
+    idCard: `A${String(index).padStart(6, '0')}`,
+    name: `在职${index}`,
+    pension: 0,
+    annuity: 0,
+    medical: 0,
+    unemployment: 0,
+    housing: 0,
+    tax: 0
+  }))
+  // 合计值直接落在第一行，人数与金额分开构造，便于单独验证人数关卡。
+  const full = count === 241
+  rows[0] = {
+    idCard: 'A000000',
+    name: '在职0',
+    pension: full ? 117124 : 116554,
+    annuity: full ? 58562 : 58277,
+    medical: full ? 30486 : 30338.5,
+    unemployment: full ? 7320.9 : 7285.28,
+    housing: 229444,
+    tax: 163.53
+  }
+  seedActiveSalary(rows)
+}
+
+beforeEach(async () => {
+  unitState.largeMedicalMonthlyRate = 5
+  state.db = new DatabaseSync(':memory:')
+  state.db.exec('PRAGMA foreign_keys = ON')
+  state.workbooks.clear()
+  await ensureTemporaryPayrollSchema(state.db as never)
+  registerWorkbook('/declaration.xls', declarationRows, 'Sheet1')
+})
+
+afterEach(() => {
+  state.db?.close()
+  state.db = undefined
+})
+
+describe('临时人员工资表导入', () => {
+  it('首次导入：明细入库，版本为 1', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    const result = await commitTemporaryPayrollImport('/t1.xlsx')
+    expect(result).toMatchObject({ period: '2026-09', importVersion: 1, peopleCount: 5, replacedVersion: 0 })
+
+    const totals = await readTemporaryPayrollTotals('2026-09')
+    expect(totals.personal['pension-enterprise']).toBe(1980.8)
+    expect(totals.employer.injury).toBe(97.16)
+    expect(totals.headcount['pension-enterprise']).toBe(5)
+  })
+
+  it('同月再导入：整月替换、旧版本保留，金额不累加', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    // 第二版少一个人：必须是替换，不能变成 5 + 4 = 9 人。
+    registerWorkbook('/t2.xlsx', templateWith('2026-09', ...临时五人.slice(0, 4)), '临时人员工资')
+    const second = await commitTemporaryPayrollImport('/t2.xlsx')
+    expect(second).toMatchObject({ importVersion: 2, peopleCount: 4, replacedVersion: 1 })
+
+    const totals = await readTemporaryPayrollTotals('2026-09')
+    expect(totals.peopleCount).toBe(4)
+    expect(totals.personal['pension-enterprise']).toBe(1584.64)
+
+    // 旧版本原样留着，只是不再生效。
+    const versions = state.db!
+      .prepare('SELECT import_version, is_current, people_count FROM temporary_payroll_periods ORDER BY import_version')
+      .all() as Array<{ import_version: number; is_current: number; people_count: number }>
+    expect(versions).toEqual([
+      { import_version: 1, is_current: 0, people_count: 5 },
+      { import_version: 2, is_current: 1, people_count: 4 }
+    ])
+    // 同月只能有一条生效版本，靠部分唯一索引兜着。
+    expect(versions.filter((row) => row.is_current === 1)).toHaveLength(1)
+  })
+
+  it('人员增减在预览里列明，不因某人消失就悄悄忽略', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    registerWorkbook(
+      '/t2.xlsx',
+      templateWith('2026-09', ...临时五人.slice(0, 4), { 姓名: '新来', 证件号码: '320000199001010061', 基本工资: 3000 }),
+      '临时人员工资'
+    )
+    const preview = await previewTemporaryPayrollImport('/t2.xlsx')
+    expect(preview.addedPeople).toEqual(['新来|320000199001010061'])
+    expect(preview.removedPeople).toEqual(['戊|320000199001010053'])
+    expect(preview.existingVersion).toBe(1)
+  })
+
+  it('与当月在职人员身份重叠要拦住：同一个人不能两边都算', async () => {
+    seedActiveSalary([
+      { idCard: '320000199001010011', name: '甲', pension: 0, annuity: 0, medical: 0, unemployment: 0, housing: 0, tax: 0 }
+    ])
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    const preview = await previewTemporaryPayrollImport('/t1.xlsx')
+    expect(preview.blockers.join()).toContain('与当月在职人员身份重叠')
+    await expect(commitTemporaryPayrollImport('/t1.xlsx')).rejects.toThrow('身份重叠')
+  })
+
+  it('同月证件号码重复要拦住', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', 临时五人[0], 临时五人[0]), '临时人员工资')
+    const preview = await previewTemporaryPayrollImport('/t1.xlsx')
+    expect(preview.blockers.join()).toContain('证件号码重复')
+  })
+
+  it('表内合计不平要拦住，不按算出的值悄悄改掉', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook(
+      '/t1.xlsx',
+      templateWith('2026-09', { ...临时五人[0], 实发工资: 1 }),
+      '临时人员工资'
+    )
+    const preview = await previewTemporaryPayrollImport('/t1.xlsx')
+    expect(preview.issues.map((issue) => issue.code)).toContain('net-pay-mismatch')
+    await expect(commitTemporaryPayrollImport('/t1.xlsx')).rejects.toThrow('不通过校验')
+  })
+
+  it('所属月份没填就不让导入', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('', 临时五人[0]), '临时人员工资')
+    const preview = await previewTemporaryPayrollImport('/t1.xlsx')
+    expect(preview.blockers.join()).toContain('所属月份')
+  })
+
+  it('原始文件的绝对路径只进本机表，业务表里没有它', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/import/临时人员工资表.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/import/临时人员工资表.xlsx')
+
+    const local = state.db!.prepare('SELECT role, absolute_path FROM temporary_payroll_local_files').all()
+    expect(local).toEqual([{ role: 'source', absolute_path: '/import/临时人员工资表.xlsx' }])
+    const period = state.db!
+      .prepare('SELECT source_file_name FROM temporary_payroll_periods WHERE is_current = 1')
+      .get() as { source_file_name: string }
+    // 业务表只留文件名做追溯，绝对路径在另一台机器上没有意义。
+    expect(period.source_file_name).toBe('临时人员工资表.xlsx')
+  })
+
+  it('期间列表只返回当前生效版本', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    registerWorkbook('/t2.xlsx', templateWith('2026-09', ...临时五人.slice(0, 3)), '临时人员工资')
+    await commitTemporaryPayrollImport('/t2.xlsx')
+
+    const periods = await listTemporaryPayrollPeriods()
+    expect(periods).toHaveLength(1)
+    expect(periods[0]).toMatchObject({ period: '2026-09', importVersion: 2, peopleCount: 3, status: 'draft' })
+  })
+})
+
+describe('月度核对关卡', () => {
+  it('临时人员还没导入时，不能显示核对通过', async () => {
+    seedActiveFrom241(241)
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+    expect(report.passed).toBe(false)
+    expect(report.blockers.join()).toContain('还没有导入临时人员工资表')
+  })
+
+  it('人数对不上时先报人数，不必去猜金额怎么拆', async () => {
+    // 在职 240 人 + 临时 5 人 = 245，申报是 246：正是 9 月的真实情况。
+    seedActiveFrom241(240)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+    expect(report.passed).toBe(false)
+    expect(report.blockers[0]).toContain('人数对不上')
+    expect(report.activeRowCount).toBe(240)
+    expect(report.temporaryPeopleCount).toBe(5)
+  })
+
+  it('核对结果落库成快照，状态改为待核对', async () => {
+    seedActiveFrom241(240)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+
+    const saved = state.db!
+      .prepare('SELECT passed, blocked_reason FROM temporary_payroll_reconciliations')
+      .all() as Array<{ passed: number; blocked_reason: string }>
+    expect(saved).toHaveLength(1)
+    expect(saved[0].passed).toBe(0)
+    const status = state.db!
+      .prepare('SELECT status FROM temporary_payroll_periods WHERE is_current = 1')
+      .get() as { status: string }
+    expect(status.status).toBe('reconciling')
+  })
+
+  it('公积金不在社保申报文件里，报告要如实说明缺什么', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+    expect(report.housing.activePersonal).toBe(229444)
+    expect(report.housing.note).toContain('公积金汇缴依据')
+  })
+
+  it('个税两边合计分别列出——9 月漏掉的 61.10 就藏在这里', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook(
+      '/t1.xlsx',
+      templateWith('2026-09', { ...临时五人[0], 个税: 61.1 }),
+      '临时人员工资'
+    )
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+    expect(report.tax).toEqual({ activePersonalTax: 163.53, temporaryPersonalTax: 61.1 })
+  })
+
+  it('大额医疗按「每人每月标准 × 参保人数」推算，并用申报文件反算校验', async () => {
+    seedActiveFrom241(241)
+    // 模板已删掉大额医疗两列，这里模拟：临时表里这一项是 0。
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人.map((person) => ({ ...person, 大额医疗个人: 0, 大额医疗单位: 0 }))), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+    expect(report.largeMedical).toMatchObject({
+      rate: 5,
+      source: 'derived',
+      headcount: 5,
+      derivedAmount: 25,
+      // 申报：1,230 ÷ 246 人 = 5 元
+      declaredUnitPrice: 5,
+      rateMatchesDeclaration: true
+    })
+    // 推算值进了拆分：在职大额个人 = 1,230 − 25
+    const large = report.insurance.items.find((item) => item.item === 'medical-large')
+    expect(large?.personal?.temporary).toBe(25)
+  })
+
+  it('标准与申报反算不一致时拦住，不按旧标准静默算错', async () => {
+    unitState.largeMedicalMonthlyRate = 8
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人.map((person) => ({ ...person, 大额医疗个人: 0, 大额医疗单位: 0 }))), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+    expect(report.largeMedical.rateMatchesDeclaration).toBe(false)
+    expect(report.blockers.join()).toContain('大额医疗标准对不上')
+    expect(report.passed).toBe(false)
+  })
+
+  it('表里确实填了大额医疗时以填报值为准，不覆盖', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+    expect(report.largeMedical.source).toBe('reported')
+    expect(report.insurance.items.find((item) => item.item === 'medical-large')?.personal?.temporary).toBe(25)
+  })
+
+  it('没有参保开关的表：参保人数退回按金额算，不会变成零', async () => {
+    // 模板精简后删掉了六个「是否参加…」开关。入库时开关全写 0，如果核对时不回退到
+    // 「该险种金额非零」，参保人数就会是 0——人数关卡误报，大额医疗按人数推算也漏算。
+    seedActiveFrom241(241)
+    const 无开关 = 临时五人.map((person) => {
+      const copy: Record<string, string | number> = { ...person }
+      for (const key of Object.keys(copy)) if (key.startsWith('是否参加')) delete copy[key]
+      return copy
+    })
+    // 光清空值不够——列还在就仍算「有开关」。要把列名也去掉，才是精简版模板的样子。
+    registerWorkbook('/t1.xlsx', withoutCoverageColumns(templateWith('2026-09', ...无开关)), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    const totals = await readTemporaryPayrollTotals('2026-09')
+    expect(totals.headcount['pension-enterprise']).toBe(5)
+    expect(totals.headcount['medical-basic']).toBe(5)
+    expect(totals.headcount.injury).toBe(5)
+    // 谁都没交公积金，金额为零，人数就该是零。
+    expect(totals.headcount.housing).toBe(0)
+  })
+
+  it('有参保开关时仍以开关为准，不被金额反推覆盖', async () => {
+    seedActiveFrom241(241)
+    // 甲标记不参加工伤，但工伤单位金额非零——以开关为准，人数少一个。
+    const 人员 = [{ ...临时五人[0], 是否参加工伤保险: '否', 工伤单位: 0 }, ...临时五人.slice(1)]
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...人员), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    const totals = await readTemporaryPayrollTotals('2026-09')
+    expect(totals.headcount.injury).toBe(4)
+    expect(totals.headcount['pension-enterprise']).toBe(5)
+  })
+
+  it('没填证件号码的人照样算人——按姓名认，不能只统计非空证件号码', async () => {
+    // 之前这里只数非空证件号码，结果是「导入成功 1 人、核对显示 0 人，金额却照样算进去」。
+    seedActiveFrom241(241)
+    registerWorkbook(
+      '/t1.xlsx',
+      templateWith('2026-09', { ...临时五人[0], 证件号码: '' }),
+      '临时人员工资'
+    )
+    const imported = await commitTemporaryPayrollImport('/t1.xlsx')
+    expect(imported.peopleCount).toBe(1)
+
+    const totals = await readTemporaryPayrollTotals('2026-09')
+    expect(totals.peopleCount).toBe(1)
+    expect(totals.headcount['pension-enterprise']).toBe(1)
+    expect(totals.personal['pension-enterprise']).toBe(396.16)
+  })
+
+  it('后台生成走同一道关卡：不通过就抛错，没有绕过页面的路径', async () => {
+    seedActiveFrom241(240)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    await expect(assertTemporaryPayrollReconciled('2026-09', '/declaration.xls')).rejects.toThrow('核对未通过，不能生成')
+  })
+
+  it('申报文件认不出来的行必须列出，不得静默忽略', async () => {
+    seedActiveFrom241(241)
+    const 掺杂 = declarationRows.map((row) => [...row])
+    掺杂.push([...(掺杂[1] as unknown[])])
+    const 末行 = 掺杂[掺杂.length - 1] as unknown[]
+    末行[13] = '某新险种'
+    末行[14] = '某新险种(个人缴纳)'
+    registerWorkbook('/declaration-odd.xls', 掺杂, 'Sheet1')
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration-odd.xls')
+    expect(report.unclassified).toHaveLength(1)
+    expect(report.unclassified[0]).toMatchObject({ itemName: '某新险种(个人缴纳)', reason: 'unknown-item' })
+    expect(report.blockers.join()).toContain('认不出险种')
+  })
+})

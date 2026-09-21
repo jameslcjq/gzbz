@@ -404,6 +404,9 @@ export type MonthlyPayrollDetectedFiles = {
   socialSecurityWorkbookName?: string
   taxWorkbookPath?: string
   taxWorkbookName?: string
+  /** 临时人员月度工资表；只在单位开启「有临时人员」时才会用到。 */
+  temporaryPayrollWorkbookPath?: string
+  temporaryPayrollWorkbookName?: string
   mode:
     | 'missing-source'
     | 'salary-only'
@@ -573,10 +576,21 @@ export type UnitSettings = {
   /** 历史兼容字段；一体化工资导出已改为运行时自动探测工资类别 */
   salaryExportSaltypes?: SalaryExportSaltype[]
   /**
-   * 本地主本改造的切换月（YYYYMM，如 202608）。未设置时全系统行为与改造前完全一致：
-   * 一体化导出仍直落三张表、快照仍来自一体化同步。
-   * 设置后，>= 该月的期间：三张表为工作主本，一体化导出降级为验收比对。
+   * 本单位有没有临时人员。不是所有单位都有，默认关闭。
+   *
+   * 打开后工资月结的源文件区多出「临时人员工资表」一项，并启用两类人员的拆分核对；
+   * 关闭时整条链路不出现，界面与关闭前完全一致。这个开关在系统已有业务数据后仍可改动
+   * ——单位随时可能开始或停止用临时人员，锁死它等于让开关不可用。
    */
+  hasTemporaryStaff?: boolean
+  /**
+   * 职工大额医疗互助保险的每人每月标准，单位元。当前是 5 元。
+   *
+   * **不写死在代码里。** 这是该期该地的计费标准，会变；每月核对时还会拿申报文件
+   * 反算一遍（申报大额金额 ÷ 缴费人数），对不上就报出来，而不是按旧标准静默算错。
+   * 临时人员工资表里没有大额医疗列时，用它 × 参保人数补出临时侧金额。
+   */
+  largeMedicalMonthlyRate?: number
 }
 
 export type UnitSettingsLockState = {

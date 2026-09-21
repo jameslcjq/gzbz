@@ -36,7 +36,9 @@ export const defaultUnitSettings: UnitSettings = {
   housingPayeeName: '',
   housingPayeeBank: '',
   housingPayeeAccount: '',
-  salaryExportSaltypes: defaultSalaryExportSaltypes.map((t) => ({ ...t }))
+  salaryExportSaltypes: defaultSalaryExportSaltypes.map((t) => ({ ...t })),
+  hasTemporaryStaff: false,
+  largeMedicalMonthlyRate: 5
 }
 
 export async function readUnitSettings(): Promise<UnitSettings> {
@@ -87,6 +89,10 @@ export async function writeUnitSettings(settings: UnitSettings): Promise<UnitSet
       'housingPayeeName',
       'housingPayeeBank',
       'housingPayeeAccount',
+      // 单位随时可能开始或停止用临时人员，锁死它等于让这个开关不可用。
+      'hasTemporaryStaff',
+      // 大额医疗标准会随政策调整，锁死它就没法跟着改。
+      'largeMedicalMonthlyRate',
     ])
     const keys = Object.keys(defaultUnitSettings) as Array<keyof UnitSettings>
     const changedLockedKey = keys.find((key) => {

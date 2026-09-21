@@ -62,4 +62,32 @@ describe('工资报账来源文件按真实工作簿内容分类', () => {
     const unrelated = workbook('工资个税社保.xlsx', 'Sheet1', [['姓名', '金额'], ['张三', 100]])
     expect((await classifyMonthlyPayrollFile(unrelated))).toBeUndefined()
   })
+
+  // 临时人员工资表同样按内容识别。判据是「养老个人 + 养老单位」这种个人／单位成对的列，
+  // 在职工资、社保申报、个税申报都没有这种成对写法。
+  it('临时人员工资表按内容识别，文件名叫什么都行', async () => {
+    const temporary = workbook('中性文件D.xlsx', 'Sheet1', [
+      ['临时人员月度工资表 · 统一填报模板 v1.0'],
+      ['单位名称*', '某学校', '所属月份*', '2026-09'],
+      ['序号', '姓名', '证件号码', '基本工资', '应发合计', '养老个人', '失业个人', '实发工资', '养老单位', '工伤单位'],
+      [1, '张三', '320101199001010011', 4000, 4000, 396.16, 24.29, 3579.55, 792.32, 19.43]
+    ])
+    expect((await classifyMonthlyPayrollFile(temporary))).toBe('temporary-payroll')
+  })
+
+  it('只有个人侧、没有单位侧的表不会被当成临时人员工资表', async () => {
+    const onlyPersonal = workbook('中性文件E.xlsx', 'Sheet1', [
+      ['姓名', '证件号码', '养老个人', '失业个人'],
+      ['张三', '320101199001010011', 396.16, 24.29]
+    ])
+    expect((await classifyMonthlyPayrollFile(onlyPersonal))).not.toBe('temporary-payroll')
+  })
+
+  it('在职工资明细不会被误判成临时人员工资表', async () => {
+    const active = workbook('中性文件F.xlsx', 'Sheet1', [
+      ['单位编码', '姓名', '证件号码', '岗位工资', '养老保险缴费', '职业年金缴费', '医疗保险', '失业保险'],
+      ['019124', '张三', '320101199001010011', 3210, 396.16, 198.08, 99.04, 24.29]
+    ])
+    expect((await classifyMonthlyPayrollFile(active))).not.toBe('temporary-payroll')
+  })
 })

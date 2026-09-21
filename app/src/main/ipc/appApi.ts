@@ -9,6 +9,7 @@ import { registerPrintAndRunsIpc } from './handlers/printAndRunsIpc'
 import { registerPushImportIpc } from './handlers/pushImportIpc'
 import { registerIntegrationIpc } from './handlers/integrationIpc'
 import { registerHistorySalaryIpc } from './handlers/historySalaryIpc'
+import { registerTemporaryPayrollIpc } from './handlers/temporaryPayrollIpc'
 import { registerUnifiedSyncIpc } from './handlers/unifiedSyncIpc'
 
 import { getDatabase, getDatabasePath, run } from '../db/connection'
@@ -294,6 +295,7 @@ export function registerAppIpc(): void {
 
   registerPushImportIpc(ipcMain)
   registerHistorySalaryIpc(ipcMain)
+  registerTemporaryPayrollIpc(ipcMain)
 
   ipcMain.handle('app:open-path', async (_event, path: string): Promise<string> => {
     return shell.openPath(path)

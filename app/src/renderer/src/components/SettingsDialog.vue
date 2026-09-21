@@ -108,7 +108,9 @@ const unitForm = reactive<UnitSettings>({
   housingPayeeName: '',
   housingPayeeBank: '',
   housingPayeeAccount: '',
-  salaryExportSaltypes: []
+  salaryExportSaltypes: [],
+  hasTemporaryStaff: false,
+  largeMedicalMonthlyRate: 5
 })
 const unitSaving = ref(false)
 const schoolLookupLoading = ref(false)
@@ -302,6 +304,8 @@ function buildUnitSettingsPayload(): UnitSettings {
     housingPayeeName: unitForm.housingPayeeName,
     housingPayeeBank: unitForm.housingPayeeBank,
     housingPayeeAccount: unitForm.housingPayeeAccount,
+    hasTemporaryStaff: unitForm.hasTemporaryStaff,
+    largeMedicalMonthlyRate: Number(unitForm.largeMedicalMonthlyRate ?? 0),
     salaryExportSaltypes: (unitForm.salaryExportSaltypes ?? []).map((s) => ({
       saltype_id: s.saltype_id,
       saltype_name: s.saltype_name,
@@ -1117,6 +1121,23 @@ function formatSize(bytes: number): string {
                 </el-form-item>
               </el-col>
             </el-row>
+            <el-divider content-position="left">临时人员</el-divider>
+            <el-form-item>
+              <el-checkbox v-model="unitForm.hasTemporaryStaff">本单位有临时人员</el-checkbox>
+              <div class="unit-option-hint">
+                勾选后，工资月结的源文件区会多出「临时人员工资表」，并按两类人员分别核对社保、个税与公积金。
+                不勾选时整条链路不出现。这一项在系统已有业务数据后仍可修改。
+              </div>
+            </el-form-item>
+            <el-form-item v-if="unitForm.hasTemporaryStaff" label="大额医疗每人每月">
+              <el-input v-model="unitForm.largeMedicalMonthlyRate" style="width: 160px">
+                <template #append>元</template>
+              </el-input>
+              <div class="unit-option-hint">
+                职工大额医疗互助按人头收，个人与单位各一份。临时人员工资表里没有这两列时，
+                按这个标准乘参保人数算出来。每次核对都会拿社保申报文件反算一遍，标准变了会当场提示。
+              </div>
+            </el-form-item>
             <el-divider content-position="left">个税账户</el-divider>
             <el-form-item>
               <el-checkbox
@@ -1665,6 +1686,13 @@ function formatSize(bytes: number): string {
 
 .settings-section .unit-lock-tip {
   color: var(--danger);
+}
+
+.settings-section .unit-option-hint {
+  color: var(--text-muted, #6b7280);
+  font-size: 12px;
+  line-height: 1.6;
+  margin-top: 4px;
 }
 
 .lookup-actions {

@@ -98,6 +98,23 @@ describe('同步表分类登记', () => {
     }
   })
 
+  it('临时人员业务表全部参加同步，只有本机路径表留在本机', () => {
+    // 与三张工资表零耦合，但按统一同步规则，新增业务表默认必须进同步。
+    for (const table of [
+      'temporary_payroll_periods',
+      'temporary_payroll_records',
+      'temporary_payroll_declaration_rows',
+      'temporary_payroll_reconciliations',
+      'temporary_payroll_outputs'
+    ]) {
+      expect(classifySyncTable(table, WORKSHEET_TABLES)?.syncClass).toBe('sync')
+    }
+    // 原始文件与输出文件的绝对路径在另一台机器上无意义，整表不出本机。
+    const localFiles = classifySyncTable('temporary_payroll_local_files', WORKSHEET_TABLES)
+    expect(localFiles?.syncClass).toBe('local')
+    expect(localFiles?.hasFilePathColumns).toBe(true)
+  })
+
   it('可重算数据归为派生', () => {
     expect(classifySyncTable('personnel_status_index', WORKSHEET_TABLES)?.syncClass).toBe('derived')
   })

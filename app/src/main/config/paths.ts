@@ -1,28 +1,143 @@
 import { app, shell } from 'electron'
-import { existsSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, extname, join, normalize } from 'node:path'
 import {
+  buildBusinessRootCandidates,
   buildPayrollInstanceSummary,
-  resolvePayrollInstanceId
+  resolvePayrollInstanceId,
+  type PayrollInstanceId
 } from '../../shared/payrollInstance'
+import { decideDataRoot, type DataRootReason } from '../../shared/dataRootDecision'
+import { readFileSync } from 'node:fs'
 
-export const laojiuRoot = 'D:\\laojiu\\gzbz'
-// 目录口径固定：开发版、重装、覆盖安装都使用同一套硬编码业务目录。
+// 目录口径固定：开发版、重装、覆盖安装都使用同一套业务目录。
+// 唯一的变数是最前面的盘符——学校机器可能没有 D 盘，见 resolveDataRoot。
 export const isDevelopmentDataMode = !app.isPackaged
-export const payrollInstance = buildPayrollInstanceSummary({
-  id: resolvePayrollInstanceId({
-    env: process.env,
-    argv: process.argv,
-    execPath: process.execPath,
-    appName: app.getName()
-  }),
-  isDevelopment: isDevelopmentDataMode,
-  env: process.env
+
+const payrollInstanceId = resolvePayrollInstanceId({
+  env: process.env,
+  argv: process.argv,
+  execPath: process.execPath,
+  appName: app.getName()
 })
-if (payrollInstance.userDataRoot) {
-  mkdirSync(payrollInstance.userDataRoot, { recursive: true })
-  app.setPath('userData', payrollInstance.userDataRoot)
+
+export type DataRootResolution = {
+  root: string
+  candidates: string[]
+  /** pinned：沿用上次钉住的落点；existing：候选里已有数据目录；created：全新建立；failed：不可用 */
+  reason: DataRootReason
+  /** 没落在首选（D 盘）上 */
+  usedFallback: boolean
+  failureMessage?: string
 }
+
+function businessRootDataDir(id: PayrollInstanceId, root: string): string {
+  return buildPayrollInstanceSummary({
+    id,
+    isDevelopment: isDevelopmentDataMode,
+    env: process.env,
+    baseRootOverride: root
+  }).dataRoot
+}
+
+function canCreateAndWrite(root: string): boolean {
+  try {
+    mkdirSync(root, { recursive: true })
+    const probe = join(root, '.write-probe')
+    writeFileSync(probe, '')
+    unlinkSync(probe)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 记录实际落点的钉子文件。
+ *
+ * **必须放在业务盘之外**：下面会把 userData 重定向进业务数据目录，钉子要是也跟着搬，
+ * 盘不可用时就读不到了，等于没钉。这里取的是重定向**之前**的默认 userData
+ * （%APPDATA%\<应用名>），它和 D 盘、C 盘业务目录都无关。
+ */
+function dataRootPinFile(id: PayrollInstanceId): string | undefined {
+  try {
+    return join(app.getPath('userData'), `data-root-${id}.json`)
+  } catch {
+    return undefined
+  }
+}
+
+function readPinnedDataRoot(id: PayrollInstanceId): string | undefined {
+  const file = dataRootPinFile(id)
+  if (!file || !existsSync(file)) return undefined
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { root?: unknown }
+    const root = typeof parsed.root === 'string' ? parsed.root.trim() : ''
+    return root || undefined
+  } catch {
+    // 钉子文件坏了就当没钉过，退回原来的两轮判断；不能因为它读不出来就启动不了。
+    return undefined
+  }
+}
+
+function writePinnedDataRoot(id: PayrollInstanceId, root: string): void {
+  const file = dataRootPinFile(id)
+  if (!file) return
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify({ root, pinnedAt: new Date().toISOString() }, null, 2), 'utf8')
+  } catch {
+    // 钉不上不影响本次运行，下次启动会再试一遍。
+  }
+}
+
+function resolveDataRoot(id: PayrollInstanceId): DataRootResolution {
+  let home: string | undefined
+  try {
+    home = homedir()
+  } catch {
+    home = undefined
+  }
+  const candidates = buildBusinessRootCandidates(id, home)
+  const decision = decideDataRoot({
+    candidates,
+    pinnedRoot: readPinnedDataRoot(id),
+    hasDataDir: (root) => existsSync(businessRootDataDir(id, root)),
+    canCreateAndWrite
+  })
+  if (decision.shouldPin) writePinnedDataRoot(id, decision.root)
+  return {
+    root: decision.root,
+    candidates: decision.candidates,
+    reason: decision.reason,
+    usedFallback: decision.usedFallback,
+    failureMessage: decision.failureMessage
+  }
+}
+
+const resolution = resolveDataRoot(payrollInstanceId)
+
+export const payrollInstance = buildPayrollInstanceSummary({
+  id: payrollInstanceId,
+  isDevelopment: isDevelopmentDataMode,
+  env: process.env,
+  baseRootOverride: resolution.root
+})
+
+if (payrollInstance.userDataRoot && resolution.reason !== 'failed') {
+  try {
+    mkdirSync(payrollInstance.userDataRoot, { recursive: true })
+    app.setPath('userData', payrollInstance.userDataRoot)
+  } catch (error) {
+    // 数据目录存在但不可写（权限被改、只读介质）也走同一条兜底路径。
+    resolution.reason = 'failed'
+    resolution.failureMessage =
+      `数据目录不可写：${payrollInstance.userDataRoot}（${(error as Error)?.message ?? error}）`
+  }
+}
+
+export const dataRootResolution: DataRootResolution = resolution
 export const appDisplayName = payrollInstance.displayName
 export const dataRoot = payrollInstance.dataRoot
 export const desktopInstallRoot = payrollInstance.installRoot
