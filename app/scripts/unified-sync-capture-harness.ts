@@ -3,7 +3,7 @@ import { saveInstallment, cancelInstallmentBatch } from '../src/main/reimburseme
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { app } from 'electron'
@@ -685,6 +685,75 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
   }
 }
 
+async function testOverlappingPackagesAndParentUpdates(): Promise<void> {
+  const root = await mkdtemp(join(app.getPath('temp'), 'sync-overlap-'))
+  const mediaFolder = join(root, 'media')
+  await mkdir(mediaFolder)
+  const authority = openIntegrationDatabase(':memory:', 'a', 'b', 'overlap', 'authority')
+  const receiver = openIntegrationDatabase(':memory:', 'b', 'a', 'overlap', 'receiver')
+  const runtime = { mediaFolder, pairingKey: randomBytes(32),
+    createBaselineBackup: async (db: DatabaseConnection) => {
+      const path = join(root, 'before.sqlite')
+      await db.backup(path)
+      return path
+    } }
+  try {
+    for (const db of [authority, receiver]) {
+      db.exec(`CREATE TABLE operation_batches(id INTEGER PRIMARY KEY, meta_json TEXT, sync_uid TEXT);
+        CREATE TABLE record_change_logs(id INTEGER PRIMARY KEY, batch_id INTEGER REFERENCES operation_batches(id), before_values TEXT, sync_uid TEXT);
+        INSERT INTO sync_table_registry(table_name,sync_class) VALUES ('operation_batches','sync'),('record_change_logs','sync');`)
+    }
+    await performUnifiedSync(authority, runtime)
+    await performUnifiedSync(receiver, runtime)
+    await performUnifiedSync(authority, runtime)
+
+    // 与在职转退休相同：先建父批次，再写子快照，最后回填父批次。
+    authority.exec(`INSERT INTO operation_batches(id,meta_json) VALUES(50,'before');
+      INSERT INTO record_change_logs(batch_id,before_values) VALUES(50,'snapshot');
+      UPDATE operation_batches SET meta_json='after' WHERE id=50;`)
+    await performUnifiedSync(authority, runtime)
+    const related = await performUnifiedSync(receiver, runtime)
+    assert.equal(related.failedPackages, 0, related.warnings.join(';'))
+    assert.equal(related.conflicts, 0)
+    assert.equal(receiver.prepare(`SELECT b.meta_json FROM record_change_logs l JOIN operation_batches b ON b.id=l.batch_id`).get()!.meta_json, 'after')
+    await performUnifiedSync(authority, runtime)
+
+    for (const name of await readdir(mediaFolder)) await rm(join(mediaFolder, name), { force: true })
+    authority.exec("INSERT INTO business_records(business_key,amount,file_path) VALUES('overlap',100,'local')")
+    await performUnifiedSync(authority, runtime)
+    const firstPackage = (await readdir(mediaFolder))[0]
+    await rename(join(mediaFolder, firstPackage), join(mediaFolder, '数据包-20000101-000001.zip'))
+    authority.exec("UPDATE business_records SET amount=200 WHERE business_key='overlap'")
+    await performUnifiedSync(authority, runtime)
+    const received = await performUnifiedSync(receiver, runtime)
+    assert.equal(received.failedPackages, 0, received.warnings.join(';'))
+    assert.equal(received.conflicts, 0, '连续导出后依次接收不能产生假冲突')
+    assert.equal(receiver.prepare("SELECT amount FROM business_records WHERE business_key='overlap'").get()!.amount, 200)
+    await performUnifiedSync(authority, runtime)
+
+    // 第一份文件丢失时，后一包仍包含全部未确认的固定快照。
+    authority.exec("UPDATE business_records SET amount=300 WHERE business_key='overlap'")
+    await performUnifiedSync(authority, runtime)
+    for (const name of await readdir(mediaFolder)) await rm(join(mediaFolder, name), { force: true })
+    authority.exec("UPDATE business_records SET amount=400 WHERE business_key='overlap'")
+    await performUnifiedSync(authority, runtime)
+    const recovered = await performUnifiedSync(receiver, runtime)
+    assert.equal(recovered.conflicts, 0)
+    assert.equal(recovered.failedPackages, 0, recovered.warnings.join(';'))
+    assert.equal(receiver.prepare("SELECT amount FROM business_records WHERE business_key='overlap'").get()!.amount, 400)
+    await performUnifiedSync(authority, runtime)
+
+    authority.exec("UPDATE business_records SET amount=500 WHERE business_key='overlap'")
+    receiver.exec("UPDATE business_records SET amount=600 WHERE business_key='overlap'")
+    await performUnifiedSync(authority, runtime)
+    assert.equal((await performUnifiedSync(receiver, runtime)).conflicts, 1, '真实双端修改仍须报冲突')
+  } finally {
+    authority.close()
+    receiver.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
 void app.whenReady().then(async () => {
   try {
     await testPeerPairingPersistence()
@@ -692,7 +761,8 @@ void app.whenReady().then(async () => {
     await testSettingWhitelist()
     await testEchoSuppression()
     await testTwoNodeBaselineIncrementalAndConflict()
-    console.log('统一同步 Electron 回归通过（变更捕获、首次基线、增量、冲突共 4 组）')
+    await testOverlappingPackagesAndParentUpdates()
+    console.log('统一同步 Electron 回归通过（变更捕获、首次基线、增量、冲突、重叠包与关联顺序）')
     app.quit()
   } catch (error) {
     console.error(error)

@@ -19,6 +19,7 @@ import type {
   WorksheetRecordValue
 } from '../../shared/types'
 import { getWorksheetById } from './worksheetTable'
+import { invalidateWorksheetPayrollRuns } from './monthly-payroll/invalidateWorksheetPayrollRuns'
 
 export async function createRecord(
   worksheetId: string,
@@ -42,14 +43,20 @@ export async function createRecord(
   const params = [...columns.map((column) => sanitized[column]), now, now]
 
   const database = await getDatabase()
-  const { lastId } = await runWithLastId(database, sql, params)
-
-  if (options?.batchId) {
-    await run(
-      database,
-      `INSERT INTO import_batch_rows (batch_id, worksheet_name, record_id) VALUES (?, ?, ?)`,
-      [options.batchId, worksheet.name, lastId]
-    )
+  let lastId: number
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    ;({ lastId } = await runWithLastId(database, sql, params))
+    if (options?.batchId) {
+      await run(database,
+        `INSERT INTO import_batch_rows (batch_id, worksheet_name, record_id) VALUES (?, ?, ?)`,
+        [options.batchId, worksheet.name, lastId])
+    }
+    await invalidateWorksheetPayrollRuns(database, worksheet, '"id" = ?', [lastId])
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK')
+    throw error
   }
   await refreshPersonnelStatusesForWorksheet(database, worksheet)
 
@@ -88,7 +95,16 @@ export async function updateRecord(
   const sql = `UPDATE ${tableName} SET ${assignments}, "md_updated_at" = ? WHERE "id" = ?`
   const params = [...columns.map((column) => sanitized[column]), new Date().toISOString(), recordId]
 
-  await run(database, sql, params)
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await invalidateWorksheetPayrollRuns(database, worksheet, '"id" = ?', [recordId])
+    await run(database, sql, params)
+    await invalidateWorksheetPayrollRuns(database, worksheet, '"id" = ?', [recordId])
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK')
+    throw error
+  }
   await refreshPersonnelStatusesForWorksheet(database, worksheet)
 
   return {
@@ -122,6 +138,7 @@ export async function deleteRecord(
       whereSql: '"id" = ?',
       params: [recordId]
     })
+    await invalidateWorksheetPayrollRuns(database, worksheet, '"id" = ?', [recordId])
     await run(database, `DELETE FROM ${tableName} WHERE "id" = ?`, [recordId])
     await run(database, 'COMMIT')
   } catch (error) {
@@ -166,6 +183,7 @@ export async function deleteRecords(
       whereSql: `"id" IN (${placeholders})`,
       params: recordIds
     })
+    await invalidateWorksheetPayrollRuns(database, worksheet, `"id" IN (${placeholders})`, recordIds)
     await run(database, `DELETE FROM ${tableName} WHERE "id" IN (${placeholders})`, recordIds)
     await run(
       database,
@@ -214,6 +232,7 @@ export async function clearWorksheet(
       worksheetName: worksheet.name,
       action: 'clear'
     })
+    await invalidateWorksheetPayrollRuns(database, worksheet)
     await run(database, `DELETE FROM ${tableName}`)
     await run(database, `DELETE FROM import_batch_rows WHERE worksheet_name = ?`, [worksheet.name])
     await run(database, 'COMMIT')
@@ -247,6 +266,7 @@ export async function wipeAllWorksheetData(): Promise<{ tables: number; rows: nu
     { tableName: 'integration', label: '报账一体化记录' },
     { tableName: 'balance', label: '报账余额表' },
     { tableName: 'bank_account', label: '银行账号' },
+    { tableName: 'reimbursement_source_item', label: '差旅报账明细' },
     { tableName: 'reimbursement_batch', label: '报账批次' },
     { tableName: 'pending_files', label: '待处理发票文件' },
     { tableName: 'ocr_result_cache', label: '发票识别缓存' },

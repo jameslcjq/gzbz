@@ -91,6 +91,7 @@ type StoredChangeRow = {
   new_revision: number
   changed_at: string
   voided: number
+  payload_json?: string | null
 }
 
 type RevisionRow = {
@@ -435,7 +436,7 @@ async function applyIncomingChanges(
         await recordReceivedChange(database, sourceNodeId, sequence, true)
       }
     }
-    for (const change of [...payload.changes].sort((a, b) => a.sequence - b.sequence)) {
+    for (const change of await orderIncomingChanges(database, payload.changes)) {
       const changeId = formatChangeId(change.nodeId, change.sequence)
       const already = await get<{ change_id: string }>(
         database,
@@ -514,6 +515,45 @@ async function applyIncomingChanges(
     throw error
   }
   return { applied, skipped, conflicts }
+}
+
+/** 合并后的父记录序号可能晚于子记录；仅把缺失的关联记录提前，保留同一行的版本顺序。 */
+async function orderIncomingChanges(database: DatabaseConnection, changes: SyncChange[]): Promise<SyncChange[]> {
+  const sorted = [...changes].sort((a, b) => a.sequence - b.sequence)
+  const keyOf = (table: string, uid: string) => `${table}\u0000${uid}`
+  const firstWrites = new Map<string, SyncChange>()
+  const previous = new Map<SyncChange, SyncChange>()
+  const latest = new Map<string, SyncChange>()
+  for (const change of sorted) {
+    const key = keyOf(change.tableName, change.syncUid)
+    const prior = latest.get(key)
+    if (prior) previous.set(change, prior)
+    latest.set(key, change)
+    if (change.operation !== 'delete' && !firstWrites.has(key)) firstWrites.set(key, change)
+  }
+  const result: SyncChange[] = []
+  const visited = new Set<SyncChange>()
+  const visiting = new Set<SyncChange>()
+  const visit = async (change: SyncChange): Promise<void> => {
+    if (visited.has(change)) return
+    if (visiting.has(change)) throw new Error('同步变更存在循环关联，不能安全应用')
+    visiting.add(change)
+    const prior = previous.get(change)
+    if (prior) await visit(prior)
+    const payload = change.payload as unknown as SyncRowPayload | null
+    for (const reference of Object.values(payload?.references ?? {})) {
+      const dependency = firstWrites.get(keyOf(reference.tableName, reference.syncUid))
+      if (!dependency || dependency === change) continue
+      const exists = await get(database,
+        `SELECT 1 FROM ${quoteIdentifier(reference.tableName)} WHERE sync_uid = ? LIMIT 1`, [reference.syncUid])
+      if (!exists) await visit(dependency)
+    }
+    visiting.delete(change)
+    visited.add(change)
+    result.push(change)
+  }
+  for (const change of sorted) await visit(change)
+  return result
 }
 
 async function clearBaselineTables(
@@ -787,84 +827,112 @@ async function buildIncrementalPackage(
   key: Buffer,
   forceAck: boolean
 ): Promise<{ packages: number; changes: number }> {
-  const self = await ensureLocalSyncNode(database)
-  const peer = await getPeerSyncNode(database)
-  if (!peer) throw new Error('尚未完成对端配对')
-  const peerCursor = (await get<{ cursor: number }>(
-    database,
-    `SELECT cursor FROM sync_peer_cursors
-     WHERE peer_node_id = ? AND source_node_id = ?`,
-    [peer.node_id, self.node_id]
-  ))?.cursor ?? 0
-  const storedRows = await all<StoredChangeRow>(
-    database,
-    `SELECT node_id, sequence, table_name, sync_uid, operation,
-            base_revision, new_revision, changed_at, voided
-     FROM sync_change_log AS change
-     WHERE node_id = ? AND sequence > ?
-       AND (
-         voided = 1 OR NOT EXISTS (
-           SELECT 1 FROM sync_conflicts AS conflict
-           WHERE conflict.status = 'open'
-             AND conflict.table_name = change.table_name
-             AND conflict.sync_uid = change.sync_uid
-         )
-       )
-     ORDER BY sequence`,
-    [self.node_id, peerCursor]
-  )
-  const persistedVoids = storedRows
-    .filter((row) => row.voided === 1)
-    .map((row) => row.sequence)
-  const collapsed = collapseOutgoingChangeRows(storedRows.filter((row) => row.voided !== 1))
-  const registrations = await listSyncableTableRegistrations(database)
-  const byName = registrationMap(registrations)
-  const syncTables = new Set(byName.keys())
-  const changes: SyncChange[] = []
-  const voidedSequences = [...persistedVoids, ...collapsed.voidedSequences]
-  for (const row of collapsed.changes) {
-    const registration = byName.get(row.table_name)
-    if (!registration) {
-      voidedSequences.push(row.sequence)
-      continue
-    }
-    const payload = row.operation === 'delete'
-      ? null
-      : await serializeSyncRow(database, registration, row.sync_uid, syncTables)
-    if (row.operation !== 'delete' && !payload) {
-      voidedSequences.push(row.sequence)
-      continue
-    }
-    changes.push({
-      nodeId: row.node_id,
-      sequence: row.sequence,
-      tableName: row.table_name,
-      syncUid: row.sync_uid,
-      operation: row.operation,
-      baseRevision: row.base_revision,
-      newRevision: row.new_revision,
-      contentHash: payload
-        ? sha256Hex(Buffer.from(canonicalizeForHash(payload), 'utf-8'))
-        : '',
-      changedAt: row.changed_at,
-      payload: payload as unknown as Record<string, unknown> | null
-    })
-  }
-  if (!changes.length && !voidedSequences.length && !forceAck) {
+  const payload = await collectIncrementalPayload(database)
+  if (!payload.changes.length && !payload.voidedSequences?.length && !forceAck) {
     return { packages: 0, changes: 0 }
   }
   const packageId = randomUUID()
-  const payload: UnifiedSyncPayload = {
-    kind: 'incremental',
-    changes,
-    ...(voidedSequences.length ? { voidedSequences } : {})
-  }
   const bytes = await assembleSyncPackage(
-    { manifest: await manifestForPackage(database, packageId), payload },
-    key
-  )
+    { manifest: await manifestForPackage(database, packageId), payload }, key)
   await writePackageAtomically(folder, bytes)
-  return { packages: 1, changes: changes.length }
+  return { packages: 1, changes: payload.changes.length }
+}
+
+/** 首次导出即冻结载荷和合并结果；重发不能再把同一 changeId 拼成另一组内容。 */
+async function collectIncrementalPayload(database: DatabaseConnection): Promise<UnifiedSyncPayload> {
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    const self = await ensureLocalSyncNode(database)
+    const peer = await getPeerSyncNode(database)
+    if (!peer) throw new Error('尚未完成对端配对')
+    const peerCursor = (await get<{ cursor: number }>(
+      database,
+      `SELECT cursor FROM sync_peer_cursors
+       WHERE peer_node_id = ? AND source_node_id = ?`,
+      [peer.node_id, self.node_id]
+    ))?.cursor ?? 0
+    const storedRows = await all<StoredChangeRow>(
+      database,
+      `SELECT node_id, sequence, table_name, sync_uid, operation,
+              base_revision, new_revision, changed_at, voided, payload_json
+       FROM sync_change_log AS change
+       WHERE node_id = ? AND sequence > ?
+         AND (
+           voided = 1 OR NOT EXISTS (
+             SELECT 1 FROM sync_conflicts AS conflict
+             WHERE conflict.status = 'open'
+               AND conflict.table_name = change.table_name
+               AND conflict.sync_uid = change.sync_uid
+           )
+         )
+       ORDER BY sequence`,
+      [self.node_id, peerCursor]
+    )
+    const persistedVoids = storedRows
+      .filter((row) => row.voided === 1)
+      .map((row) => row.sequence)
+    const activeRows = storedRows.filter(row => row.voided !== 1)
+    const collapsed = collapseOutgoingChangeRows(activeRows.filter(row => !row.payload_json))
+    const registrations = await listSyncableTableRegistrations(database)
+    const byName = registrationMap(registrations)
+    const syncTables = new Set(byName.keys())
+    const changes: SyncChange[] = activeRows.filter(row => row.payload_json).map(row => {
+      const change = JSON.parse(row.payload_json!) as SyncChange
+      if (change.nodeId !== row.node_id || change.sequence !== row.sequence ||
+          change.tableName !== row.table_name || change.syncUid !== row.sync_uid) {
+        throw new Error('已导出的同步快照损坏，不能重新组包')
+      }
+      return change
+    })
+    const voidedSequences = [...persistedVoids, ...collapsed.voidedSequences]
+    for (const row of collapsed.changes) {
+      const registration = byName.get(row.table_name)
+      if (!registration) {
+        voidedSequences.push(row.sequence)
+        continue
+      }
+      const payload = row.operation === 'delete'
+        ? null
+        : await serializeSyncRow(database, registration, row.sync_uid, syncTables)
+      if (row.operation !== 'delete' && !payload) {
+        voidedSequences.push(row.sequence)
+        continue
+      }
+      const change: SyncChange = {
+        nodeId: row.node_id,
+        sequence: row.sequence,
+        tableName: row.table_name,
+        syncUid: row.sync_uid,
+        operation: row.operation,
+        baseRevision: row.base_revision,
+        newRevision: row.new_revision,
+        contentHash: payload
+          ? sha256Hex(Buffer.from(canonicalizeForHash(payload), 'utf-8'))
+          : '',
+        changedAt: row.changed_at,
+        payload: payload as unknown as Record<string, unknown> | null
+      }
+      changes.push(change)
+      await run(database,
+        'UPDATE sync_change_log SET payload_json = ? WHERE node_id = ? AND sequence = ?',
+        [JSON.stringify(change), row.node_id, row.sequence])
+    }
+    for (const sequence of voidedSequences) {
+      await run(database, 'UPDATE sync_change_log SET voided = 1 WHERE node_id = ? AND sequence = ?',
+        [self.node_id, sequence])
+    }
+    changes.sort((a, b) => a.sequence - b.sequence)
+    const payload: UnifiedSyncPayload = {
+      kind: 'incremental',
+      changes,
+      ...(voidedSequences.length ? { voidedSequences } : {})
+    }
+    await run(database, 'COMMIT')
+    return payload
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
 }
 
 const REJECTED_PACKAGE_FOLDER = '已拒收'
