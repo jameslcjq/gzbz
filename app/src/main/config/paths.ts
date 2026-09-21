@@ -1,18 +1,19 @@
 import { app, shell } from 'electron'
 import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { basename, dirname, extname, join, normalize } from 'node:path'
 import {
-  buildBusinessRootCandidates,
   buildPayrollInstanceSummary,
   resolvePayrollInstanceId,
   type PayrollInstanceId
 } from '../../shared/payrollInstance'
-import { decideDataRoot, type DataRootReason } from '../../shared/dataRootDecision'
-import { readFileSync } from 'node:fs'
 
-// 目录口径固定：开发版、重装、覆盖安装都使用同一套业务目录。
-// 唯一的变数是最前面的盘符——学校机器可能没有 D 盘，见 resolveDataRoot。
+// 目录口径固定：开发版、重装、覆盖安装都使用同一套业务目录，路径写死在
+// `shared/payrollInstance.ts`（实例1 `D:\laojiu\gzbz`，实例2 `D:\laojiu\gzbz2`）。
+//
+// 这里原先有一套「D 盘不可用就退到 C 盘或家目录」的盘符兜底，已经删掉：它会把数据劈成
+// 两份——D 盘临时不可用时在 C 盘新建空库，用户录了一天数据，D 盘回来后启动又切回旧库，
+// 那天的数据从此看不见，而且两边都「正常」。部署前本来就会人工确认 D 盘，兜底换来的
+// 是一个安静的数据分叉，不划算。现在 D 盘不可用就直接启动失败并说明原因。
 export const isDevelopmentDataMode = !app.isPackaged
 
 const payrollInstanceId = resolvePayrollInstanceId({
@@ -24,21 +25,9 @@ const payrollInstanceId = resolvePayrollInstanceId({
 
 export type DataRootResolution = {
   root: string
-  candidates: string[]
-  /** pinned：沿用上次钉住的落点；existing：候选里已有数据目录；created：全新建立；failed：不可用 */
-  reason: DataRootReason
-  /** 没落在首选（D 盘）上 */
-  usedFallback: boolean
+  /** ok：目录可用；failed：不可写，主进程弹窗后退出 */
+  reason: 'ok' | 'failed'
   failureMessage?: string
-}
-
-function businessRootDataDir(id: PayrollInstanceId, root: string): string {
-  return buildPayrollInstanceSummary({
-    id,
-    isDevelopment: isDevelopmentDataMode,
-    env: process.env,
-    baseRootOverride: root
-  }).dataRoot
 }
 
 function canCreateAndWrite(root: string): boolean {
@@ -53,66 +42,22 @@ function canCreateAndWrite(root: string): boolean {
   }
 }
 
-/**
- * 记录实际落点的钉子文件。
- *
- * **必须放在业务盘之外**：下面会把 userData 重定向进业务数据目录，钉子要是也跟着搬，
- * 盘不可用时就读不到了，等于没钉。这里取的是重定向**之前**的默认 userData
- * （%APPDATA%\<应用名>），它和 D 盘、C 盘业务目录都无关。
- */
-function dataRootPinFile(id: PayrollInstanceId): string | undefined {
-  try {
-    return join(app.getPath('userData'), `data-root-${id}.json`)
-  } catch {
-    return undefined
-  }
-}
-
-function readPinnedDataRoot(id: PayrollInstanceId): string | undefined {
-  const file = dataRootPinFile(id)
-  if (!file || !existsSync(file)) return undefined
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { root?: unknown }
-    const root = typeof parsed.root === 'string' ? parsed.root.trim() : ''
-    return root || undefined
-  } catch {
-    // 钉子文件坏了就当没钉过，退回原来的两轮判断；不能因为它读不出来就启动不了。
-    return undefined
-  }
-}
-
-function writePinnedDataRoot(id: PayrollInstanceId, root: string): void {
-  const file = dataRootPinFile(id)
-  if (!file) return
-  try {
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify({ root, pinnedAt: new Date().toISOString() }, null, 2), 'utf8')
-  } catch {
-    // 钉不上不影响本次运行，下次启动会再试一遍。
-  }
-}
-
 function resolveDataRoot(id: PayrollInstanceId): DataRootResolution {
-  let home: string | undefined
-  try {
-    home = homedir()
-  } catch {
-    home = undefined
-  }
-  const candidates = buildBusinessRootCandidates(id, home)
-  const decision = decideDataRoot({
-    candidates,
-    pinnedRoot: readPinnedDataRoot(id),
-    hasDataDir: (root) => existsSync(businessRootDataDir(id, root)),
-    canCreateAndWrite
-  })
-  if (decision.shouldPin) writePinnedDataRoot(id, decision.root)
+  const root = buildPayrollInstanceSummary({
+    id,
+    isDevelopment: isDevelopmentDataMode,
+    env: process.env
+  }).businessRoot
+
+  if (canCreateAndWrite(root)) return { root, reason: 'ok' }
+
+  // 不换位置：换了就是两套数据各自往前走。这里不抛异常——模块顶层抛出去主进程会在
+  // import 期直接死掉，app 还没 ready，弹不出窗也写不了日志，用户看到的是「双击没反应」。
+  // 由 main.ts 在 whenReady 后弹窗说明再退出。
   return {
-    root: decision.root,
-    candidates: decision.candidates,
-    reason: decision.reason,
-    usedFallback: decision.usedFallback,
-    failureMessage: decision.failureMessage
+    root,
+    reason: 'failed',
+    failureMessage: `数据目录不可用：${root}。请确认 D 盘存在且当前账号有写入权限后重试。`
   }
 }
 
@@ -121,8 +66,7 @@ const resolution = resolveDataRoot(payrollInstanceId)
 export const payrollInstance = buildPayrollInstanceSummary({
   id: payrollInstanceId,
   isDevelopment: isDevelopmentDataMode,
-  env: process.env,
-  baseRootOverride: resolution.root
+  env: process.env
 })
 
 if (payrollInstance.userDataRoot && resolution.reason !== 'failed') {

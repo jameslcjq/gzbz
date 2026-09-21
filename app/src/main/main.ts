@@ -503,7 +503,7 @@ async function autofillExternalSiteCredential(
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return
 
-  // 数据目录一个候选都用不上：日志也写不进去，只能直接告知并退出。
+  // 数据目录不可写：日志也写不进去，只能直接告知并退出。
   // 这一步必须在 installMainProcessLogging 之前——它本身就要写数据目录。
   if (dataRootResolution.reason === 'failed') {
     dialog.showErrorBox(
@@ -511,7 +511,7 @@ app.whenReady().then(async () => {
       [
         dataRootResolution.failureMessage ?? '无法创建数据目录。',
         '',
-        '请确认这台电脑上至少有一个位置可以写入，或联系管理员开放相应权限。'
+        '目录位置是固定的，程序不会自动换到别处——换了会把数据劈成两份。'
       ].join('\n')
     )
     app.quit()
@@ -520,13 +520,6 @@ app.whenReady().then(async () => {
 
   installMainProcessLogging()
   appendMainLog('info', 'startup', `应用启动 ${appDisplayName} v${app.getVersion()}`)
-  if (dataRootResolution.usedFallback) {
-    appendMainLog(
-      'warn',
-      'startup',
-      `数据目录未落在首选位置，实际使用：${dataRootResolution.root}（候选：${dataRootResolution.candidates.join('、')}）`
-    )
-  }
   ensureBusinessFolders()
   ensureImportFolderDesktopShortcut()
   registerSafeFileProtocol()

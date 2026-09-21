@@ -4,6 +4,8 @@ export type PayrollInstanceSummary = {
   id: PayrollInstanceId
   displayName: string
   isSecondary: boolean
+  /** 业务根，四个业务目录的父目录（`D:\laojiu\gzbz` / `…\gzbz2`）。 */
+  businessRoot: string
   dataRoot: string
   installRoot: string
   businessImportRoot: string
@@ -35,7 +37,6 @@ type BuildInput = {
    * 业务根覆盖：只有 config/paths 的盘符兜底探测会传。
    * 传入时路径形态不变（仍是 <根>\laojiu\gzbz[2] 那一套子目录），只换最前面的盘符/家目录。
    */
-  baseRootOverride?: string
 }
 
 const mainRoot = 'D:\\laojiu\\gzbz'
@@ -72,28 +73,9 @@ export function resolvePayrollInstanceId(input: ResolveInput = {}): PayrollInsta
   return 'main'
 }
 
-/**
- * 盘符兜底候选：`D:\laojiu\gzbz` → `C:\laojiu\gzbz` → `<家目录>\laojiu\gzbz`。
- *
- * 学校机器可能没有 D 盘，或者入域后无权写 `D:\` 根。路径形态保持 `laojiu\gzbz`
- * 不变（品牌考虑，见干净版拆分方案 §7.2），只替换最前面的盘符/家目录。
- * 选哪一个由 config/paths 决定，这里只负责给出候选。
- */
-export function buildBusinessRootCandidates(
-  id: PayrollInstanceId,
-  homeDir?: string
-): string[] {
-  const primary = id === 'copy2' ? copy2Root : mainRoot
-  // 'D:\laojiu\gzbz' → 'laojiu\gzbz'
-  const tail = primary.slice(primary.indexOf('\\') + 1)
-  const candidates = [primary, joinWin('C:', tail)]
-  if (homeDir) candidates.push(joinWin(homeDir, tail))
-  return candidates.filter((item, index) => candidates.indexOf(item) === index)
-}
-
 export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceSummary {
   const isCopy2 = input.id === 'copy2'
-  const businessRoot = input.baseRootOverride || (isCopy2 ? copy2Root : mainRoot)
+  const businessRoot = isCopy2 ? copy2Root : mainRoot
   const dataRoot = joinWin(businessRoot, dataRootName)
   // 两个实例的目录结构完全对称，只差一个「2」：程序都装在业务根下的子目录，
   // 数据目录（gzbzdata / 数据导入 / 工资数据 / 数据输出）与它同级。
@@ -123,6 +105,7 @@ export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceS
     id: input.id,
     displayName: isCopy2 ? '老九工资报账系统2' : '老九工资报账系统',
     isSecondary: isCopy2,
+    businessRoot,
     dataRoot,
     installRoot,
     businessImportRoot,
