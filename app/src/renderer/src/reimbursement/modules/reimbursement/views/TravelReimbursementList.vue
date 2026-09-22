@@ -344,7 +344,6 @@ onMounted(async () => {
   <div class="travel-reimbursement-page">
     <div class="travel-toolbar">
       <div class="travel-toolbar-left">
-        <PageTipsButton tip-key="reimbursement.travel" />
         <el-select v-model="filterStatus" size="small" style="width: 120px">
           <el-option label="未报账" value="unreimbursed" />
           <el-option label="已报账" value="reimbursed" />
@@ -371,6 +370,9 @@ onMounted(async () => {
         />
         <el-button size="small" type="primary" @click="loadList">查询</el-button>
         <el-button size="small" :loading="loading" @click="loadList">刷新</el-button>
+      </div>
+      <div class="page-tips-slot">
+        <PageTipsButton tip-key="reimbursement.travel" />
       </div>
       <div class="travel-toolbar-right">
         <!-- 打印按钮就放在这条工具栏上，不要藏进二级面板。

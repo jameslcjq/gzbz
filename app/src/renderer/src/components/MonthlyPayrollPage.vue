@@ -1940,11 +1940,11 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   <section class="monthly-page">
     <header class="monthly-header">
       <div>
-        <div class="page-title-row">
-          <h1>工资报账</h1>
-                <PageTipsButton tip-key="payroll.monthly" />
-        </div>
+        <h1>工资报账</h1>
         <p>{{ importWatcher?.folderPath || '监控文件夹未初始化' }}</p>
+      </div>
+      <div class="page-tips-slot">
+        <PageTipsButton tip-key="payroll.monthly" />
       </div>
       <div class="header-actions">
         <el-tag :type="canRun ? 'success' : 'warning'" effect="plain">{{ modeText }}</el-tag>
@@ -2901,11 +2901,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   color: var(--text);
 }
 
-.page-title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
 
 .month-overview {
   display: grid;

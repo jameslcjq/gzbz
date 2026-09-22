@@ -3,8 +3,10 @@
     <!-- 顶部工具栏 -->
     <div class="watch-bar">
       <div class="watch-info">
-        <PageTipsButton tip-key="reimbursement.invoice" />
         <el-button size="small" type="success" @click="showAddDialog">新增发票</el-button>
+      </div>
+      <div class="page-tips-slot">
+        <PageTipsButton tip-key="reimbursement.invoice" />
       </div>
       <div class="watch-actions">
         <el-input v-model="searchForm.keyword" placeholder="发票号/销方/收款人" clearable style="width: 200px" size="small" @keyup.enter="handleSearch" />

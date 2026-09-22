@@ -73,6 +73,18 @@ const tip = computed(() => getPageTip(props.tipKey))
 </style>
 
 <style>
+/* 把按钮放在工具栏/标题栏中间的一层包裹。父级都是 justify-content: space-between
+   的 flex（monthly-header / watch-bar / travel-toolbar），这一层吃掉中间的剩余空间
+   并把按钮居中。样式写在这里而不是各页，三处才不会各抄一份。 */
+.page-tips-slot {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  align-self: center;
+  justify-content: center;
+  min-width: 0;
+}
+
 /* popover 内容挂在 body 上，不能用 scoped。 */
 .page-tips-popover .page-tips__title {
   display: block;
