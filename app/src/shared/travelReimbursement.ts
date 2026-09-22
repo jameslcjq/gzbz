@@ -52,6 +52,12 @@ export interface TravelApplication {
   department?: string
   transport?: string
   status: TravelApplicationStatus
+  /**
+   * 出差人数，整单一个。伙食补助和市内交通补助按「日标准 × 天数 × 人数」算，
+   * 住宿费、城市间交通费等实报实销，不乘人数。
+   * 老登记没有这一列，读不到按 1 人兜底——和 hotel_nights 同一路子。
+   */
+  traveler_count?: number
   total_days: number
   total_amount: number
   remark?: string

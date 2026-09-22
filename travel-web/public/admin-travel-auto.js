@@ -33,6 +33,13 @@
     return Number.isFinite(n) ? n : 0
   }
 
+  /** 出差人数是整单一个，从表头输入框读；没填或填错按 1 人。 */
+  function readTravelerCount() {
+    const raw = document.querySelector('[name="traveler_count"]')?.value
+    const value = Math.round(Number(raw))
+    return Number.isFinite(value) && value >= 1 ? value : 1
+  }
+
   function checked(row, name) {
     return Boolean(row.querySelector(`[name="${name}"]`)?.checked)
   }
@@ -57,7 +64,8 @@
       hotelNights: nightsInput ? nightsInput.value : suggestedNights,
       hotelActual: read(row, 'hotel_fee'),
       unitVehicleProvided: checked(row, 'unit_vehicle_provided'),
-      officialReception: checked(row, 'official_reception')
+      officialReception: checked(row, 'official_reception'),
+      travelerCount: readTravelerCount()
     })
   }
 
@@ -139,7 +147,8 @@
       hotelNights: Math.max(0, legacyDays - 1),
       hotelActual: hotelFee,
       unitVehicleProvided: false,
-      officialReception: false
+      officialReception: false,
+      travelerCount: readTravelerCount()
     })
     // 已保存金额与标准对不上，说明当初是手填的（包食宿、单位派车等），原样保留不重算。
     const mealManual = Math.abs(savedMeal - basic.mealTotal) > 0.005

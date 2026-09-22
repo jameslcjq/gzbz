@@ -4,9 +4,9 @@
 //   业务事实复用现有状态和校验；本模块只做「状态 → 文案」的翻译，不另造任何资格判断。
 //   月结资格由调用方传入 canArchiveRun(row) 的结果，这里不重新实现那四个条件。
 //
-// 首批只描述两个归属可确定的对象：
-//   1. 页面选中的月份（自然月，与三张工资表的业务期间无关）；
-//   2. 选中的那条历史记录自身的字段。
+// 只描述一个归属可确定的对象：选中的那条历史记录自身的字段。
+// 月份行（「当前查看：2026年9月」）已于 2026-09-22 去掉——月份选择器就在下面一行，
+// 再复述一遍是噪音。
 // 明确不描述：上次操作结果（切月不清空）、当前材料是否齐全
 // （refreshSourceVersions 失败保留旧列表且无防竞态）、报表加载进度、回写确认进行到哪一步。
 
@@ -24,10 +24,6 @@ export type GuidanceRunInput = {
 }
 
 export type GuidanceInput = {
-  /** selectedMonthDisplay，例如 2026年9月。 */
-  monthDisplay: string
-  /** isSelectedMonthCurrent：比较的是自然月。 */
-  isCurrentNaturalMonth: boolean
   /** selectedHistoryRun，没有则为 null。 */
   run: GuidanceRunInput | null
 }
@@ -35,24 +31,11 @@ export type GuidanceInput = {
 export type GuidanceLine = { text: string; tone: GuidanceTone }
 
 export type GuidanceResult = {
-  month: GuidanceLine
   record: GuidanceLine
 }
 
 function trimmed(value?: string | null): string {
   return typeof value === 'string' ? value.trim() : ''
-}
-
-function monthLine(input: GuidanceInput): GuidanceLine {
-  const label = trimmed(input.monthDisplay) || '当前月份'
-  if (input.isCurrentNaturalMonth) {
-    return { text: `当前查看：${label}`, tone: 'info' }
-  }
-  // 后半句沿用 runGenerate 的既有提示原话。
-  return {
-    text: `当前查看：${label}（非当前自然月）。工资报账只能处理当月业务，请切回当前月份。`,
-    tone: 'warning'
-  }
 }
 
 /**
@@ -101,10 +84,8 @@ function recordLine(run: GuidanceRunInput | null): GuidanceLine {
 
 export function buildMonthlyPayrollGuidance(input: GuidanceInput): GuidanceResult {
   return {
-    month: monthLine(input),
     record: recordLine(input.run)
   }
 }
 
-// 不随状态变化的操作流程说明已移到 pageTips.ts，由标题旁的「操作流程」按钮展示。
-// 本模块只负责随状态变化的两行。
+// 不随状态变化的操作流程说明在 pageTips.ts，由工具栏中间的「操作流程」按钮展示。

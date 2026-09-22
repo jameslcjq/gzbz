@@ -145,15 +145,19 @@
     const hotelExcess = hotelLimit === null ? null : Math.max(0, hotelActual - hotelLimit)
     const mealDaily = input.officialReception ? 0 : allowance.mealDaily
     const cityTransportDaily = input.unitVehicleProvided ? 0 : allowance.cityTransportDaily
+    // 出差人数（整单一个）。只有伙食补助和市内交通补助按人头算；
+    // 住宿费、城市间交通费、票据费等实报实销，不乘人数。没传按 1 人。
+    const travelerCount = Math.max(1, Math.round(Number(input.travelerCount) || 1))
 
     return {
       days,
       scope,
       hotelNights,
+      travelerCount,
       mealDaily,
-      mealTotal: mealDaily * days,
+      mealTotal: mealDaily * days * travelerCount,
       cityTransportDaily,
-      cityTransportTotal: cityTransportDaily * days,
+      cityTransportTotal: cityTransportDaily * days * travelerCount,
       hotelDailyLimit: hotel ? hotel.daily : null,
       hotelLimit,
       hotelActual,

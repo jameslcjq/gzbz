@@ -14,6 +14,12 @@ import {
 export type SchoolFormType = 'school-expense' | 'school-audit'
 const sum = (lines: any[], key: string) => lines.reduce((total, line) => total + Math.round(num(line[key]) * 100), 0) / 100
 
+/** 出差人数：整单一个。老登记没有这个字段，读不到或不合法一律按 1 人。 */
+const travelerCount = (app: any): number => {
+  const value = Math.round(num(app?.traveler_count))
+  return Number.isFinite(value) && value >= 1 ? value : 1
+}
+
 
 export const schoolFormCss = `
 @page schoolForm { size: A4 landscape; margin: 12mm; }
@@ -211,6 +217,9 @@ function metadata(app: any) {
   return `<div class="sf-meta"><span>报销部门：${vFit(app.department, FIT.department, FIT_PT.meta, { dx: 35.28, dy: -8.09, minPt: MIN_PT })}</span><span>${esc(date)}</span><span>报销形式：现　　银</span></div>`
 }
 function expense(app: any, settings: any, lines: any[], page: number, pages: number): string {
+  // 出差人数是整单一个。以前这一格写死成 1，多人出差时单据上永远只显示 1 人；
+  // 老登记没有这个字段，读不到仍按 1 人。
+  const persons = travelerCount(app)
   const totals = lines.map(line => num(line.allowance_amount) + num(line.city_transport_fee) + num(line.transport_fee) + num(line.hotel_fee) + num(line.meal_allowance) + num(line.insurance_fee) + num(line.ticket_fee))
   const total = totals.reduce((n, v) => n + Math.round(v * 100), 0) / 100
   const reason = [...new Set(lines.map(line => line.purpose).filter(Boolean))].join('；')
@@ -225,7 +234,7 @@ function expense(app: any, settings: any, lines: any[], page: number, pages: num
     rows.push(`<tr class="sf-trip">${i === 0 ? '<td rowspan="4">差<br>旅<br>费</td>' : ''}
       <td class="sf-c-start-date">${v(esc(date[1] || ''))}</td><td class="sf-c-start-day">${v(esc(date[2] || ''))}</td><td class="sf-c-start-place">${vFit(lastPlaceSegment(l?.start_place), FIT.place, FIT_PT.cell)}</td>
       <td class="sf-c-end-date">${v(esc(date[1] || ''))}</td><td class="sf-c-end-date">${v(esc(date[2] || ''))}</td><td class="sf-c-end-place">${vFit(lastPlaceSegment(l?.end_place), FIT.place, FIT_PT.cell)}</td>
-      <td class="sf-c-persons">${v(l ? '1' : '')}</td><td class="sf-c-days">${v(l ? esc(l.days) : '')}</td><td colspan="2" class="sf-c-meal">${vFit(amt(l?.meal_allowance), FIT.meal, FIT_PT.cell)}</td>
+      <td class="sf-c-persons">${v(l ? String(persons) : '')}</td><td class="sf-c-days">${v(l ? esc(l.days) : '')}</td><td colspan="2" class="sf-c-meal">${vFit(amt(l?.meal_allowance), FIT.meal, FIT_PT.cell)}</td>
       <td class="sf-money sf-c-transport">${vFit(l ? amt(transport) : '', FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-hotel">${vFit(amt(l?.hotel_fee), FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-city">${vFit(l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : '', FIT.money, FIT_PT.money)}</td><td class="sf-c-meeting"></td>${l ? digitCells(amount) : '<td></td>'.repeat(9)}</tr>`)
   }
   return `<section class="school-form"><h1>${title(app, settings, '报销单')}</h1>${metadata(app)}

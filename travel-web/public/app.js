@@ -561,6 +561,7 @@ function showApplicationForm(detail = null) {
           <label>工作单位<input name="unit_name" value="${esc(detail?.unit_name || state.settings.unitName || '')}" ${disabled}></label>
           <label>出差人<input name="applicant_name" value="${esc(detail?.applicant_name || '')}" required ${disabled}></label>
           <label>部门<input name="department" value="${esc(detail?.department || '')}" ${disabled}></label>
+          <label>出差人数<input name="traveler_count" type="number" min="1" step="1" value="${esc(detail?.traveler_count ?? 1)}" ${disabled}></label>
           <label>交通工具<input name="transport" value="${esc(detail?.transport || state.settings.defaultTransport || '')}" ${disabled}></label>
           <label class="full">备注<textarea name="remark" ${disabled}>${esc(detail?.remark || '')}</textarea></label>
           ${readOnly ? '' : '<label class="full">附件<input type="file" id="attachmentInput" multiple></label>'}
@@ -731,6 +732,8 @@ function collectApplicationForm(form) {
     unit_name: fd.get('unit_name'),
     applicant_name: fd.get('applicant_name'),
     department: fd.get('department'),
+    // 出差人数：整单一个，伙食补助和市内交通补助按人头算。
+    traveler_count: Math.max(1, Math.round(Number(fd.get('traveler_count'))) || 1),
     transport: fd.get('transport'),
     remark: fd.get('remark'),
     lines: rows.map((row) => ({

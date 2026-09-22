@@ -155,6 +155,7 @@ function initDb() {
       transport TEXT,
       status TEXT NOT NULL DEFAULT 'draft',
       source_channel TEXT NOT NULL DEFAULT 'web',
+      traveler_count INTEGER NOT NULL DEFAULT 1,
       total_days REAL NOT NULL DEFAULT 0,
       total_amount REAL NOT NULL DEFAULT 0,
       remark TEXT,
@@ -238,6 +239,10 @@ function initDb() {
   // 「住宿费·天数」那一格永远是空的。补一列存下来。
   // 默认按「出差天数 − 1」推算（当天来回不住宿，今天去明天回住一晚），手改优先。
   ensureColumn('travel_trip_lines', 'hotel_nights', 'REAL')
+  // 出差人数：整单一个。伙食补助和市内交通补助按「日标准 × 天数 × 人数」算，
+  // 其余费用（住宿费、城市间交通费、票据费等）实报实销，不乘人数。
+  // 老登记没有这一列，读不到按 1 人兜底——和 hotel_nights 一个路子。
+  ensureColumn('travel_applications', 'traveler_count', 'INTEGER NOT NULL DEFAULT 1')
   ensureColumn('travel_applications', 'school_id', 'INTEGER')
   // 报账端删除错误登记：软删除。行留着，deleted_at 一置，网页列表、集成拉取、
   // 详情、编辑、附件、打印全都当它不存在。误删还能靠改库捞回来，application_no
@@ -1057,6 +1062,8 @@ function validateApplicationPayload(payload, schoolId) {
     applicant_name: text(payload.applicant_name),
     department: text(payload.department),
     transport: text(payload.transport) || settings.defaultTransport || '',
+    // 出差人数：整单一个，至少 1。伙食补助和市内交通补助按人头算，其余费用实报实销。
+    traveler_count: Math.max(1, Math.round(n(payload.traveler_count)) || 1),
     remark: text(payload.remark)
   }
   if (!app.unit_name) throw new Error('缺少工作单位')
@@ -1143,8 +1150,8 @@ function createApplication(payload, user, options = {}) {
   const insertApp = db.prepare(`
     INSERT INTO travel_applications (
       application_no, school_id, unit_name, applicant_name, department, transport, status,
-      source_channel, total_days, total_amount, remark, created_by, created_at, updated_at, submitted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      source_channel, traveler_count, total_days, total_amount, remark, created_by, created_at, updated_at, submitted_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   // 申请编号并发冲突时重试：整体放进事务，保证主表与明细一致。
   let id = 0
@@ -1162,6 +1169,7 @@ function createApplication(payload, user, options = {}) {
         app.transport,
         status,
         sourceChannel,
+        app.traveler_count,
         app.total_days,
         app.total_amount,
         app.remark,
@@ -1198,13 +1206,14 @@ function updateApplication(id, payload, user) {
     db.prepare(`
       UPDATE travel_applications
       SET unit_name = ?, applicant_name = ?, department = ?, transport = ?,
-          total_days = ?, total_amount = ?, remark = ?, updated_at = ?
+          traveler_count = ?, total_days = ?, total_amount = ?, remark = ?, updated_at = ?
       WHERE id = ?
     `).run(
       app.unit_name,
       app.applicant_name,
       app.department,
       app.transport,
+      app.traveler_count,
       app.total_days,
       app.total_amount,
       app.remark,

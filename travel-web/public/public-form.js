@@ -5,6 +5,8 @@ const publicState = {
   settings: {},
   lines: [],
   transportFeeTotal: '',
+  // 出差人数：整单一个。伙食补助和市内交通补助按人头算，其余费用实报实销。
+  travelerCount: 1,
   submitted: null,
   toastTimer: null
 }
@@ -96,6 +98,13 @@ function readChecked(root, name) {
   return Boolean(root.querySelector(`[name="${name}"]`)?.checked)
 }
 
+/** 出差人数是整单一个，从表头那个输入框读；没填或填错按 1 人。 */
+function readTravelerCount() {
+  const raw = document.querySelector('[name="traveler_count"]')?.value
+  const value = Math.round(Number(raw))
+  return Number.isFinite(value) && value >= 1 ? value : 1
+}
+
 // 伙食补助、市内交通补助默认按标准自动填。培训文件写明包食宿一类情况要能直接改成 0，
 // 所以改过之后就认手填、不再自动覆盖；要回到标准值用明细上的「重填」。
 function isManual(row, name) {
@@ -129,7 +138,8 @@ function calcRow(row) {
     hotelNights: nightsInput ? nightsInput.value : suggestedNights,
     hotelActual: readInput(row, 'hotel_fee'),
     unitVehicleProvided: readChecked(row, 'unit_vehicle_provided'),
-    officialReception: readChecked(row, 'official_reception')
+    officialReception: readChecked(row, 'official_reception'),
+    travelerCount: readTravelerCount()
   })
   syncAutoAmounts(row, result)
   return result
@@ -277,6 +287,7 @@ function formHtml() {
         <label class="wide">工作单位<input value="${esc(publicState.school.school_name)}" disabled></label>
         <label>出差人<input name="applicant_name" required autocomplete="name"></label>
         <label>部门<input name="department"></label>
+        <label>出差人数<input type="number" min="1" step="1" inputmode="numeric" name="traveler_count" value="${esc(publicState.travelerCount ?? 1)}"></label>
         <label>城市间交通费（总额）<input type="number" min="0" step="0.01" inputmode="decimal" name="transport_fee_total" value="${esc(publicState.transportFeeTotal)}"></label>
         <label class="full">备注<textarea name="remark"></textarea></label>
       </div>
@@ -350,6 +361,13 @@ function bindForm() {
     publicState.transportFeeTotal = transportFeeInput.value
     updatePublicTotals()
   })
+  // 人数变了要重算：伙食补助和市内交通补助都乘人数。
+  const travelerCountInput = document.querySelector('[name="traveler_count"]')
+  travelerCountInput?.addEventListener('input', () => {
+    publicState.travelerCount = travelerCountInput.value
+    document.querySelectorAll('.public-line').forEach((row) => calcRow(row))
+    updatePublicTotals()
+  })
   document.getElementById('addPublicLine').addEventListener('click', () => {
     publicState.lines = currentLinesFromDom()
     publicState.lines.push(defaultLine())
@@ -393,6 +411,7 @@ function bindSuccess() {
   document.getElementById('newPublicForm').addEventListener('click', () => {
     publicState.submitted = null
     publicState.transportFeeTotal = ''
+    publicState.travelerCount = 1
     publicState.lines = [defaultLine()]
     render()
   })
@@ -421,6 +440,7 @@ async function submitPublicForm(event) {
         unit_name: publicState.school.school_name,
         applicant_name: form.get('applicant_name'),
         department: form.get('department'),
+        traveler_count: readTravelerCount(),
         transport: '',
         remark: form.get('remark'),
         lines: submitLines

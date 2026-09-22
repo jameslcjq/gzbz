@@ -380,6 +380,16 @@ type TripLine = TravelApplication['lines'][number]
 type BxEntry = { app: TravelApplication; line: TripLine }
 type BxForm = { app: TravelApplication; entries: BxEntry[] }
 
+/**
+ * 出差人数：整单一个。纸上表头本来就有「人数」这一栏（和金额并排的那格），
+ * 以前数据行写死成 1，多人出差时单据上永远只显示 1 人。
+ * 老登记没有这个字段，读不到按 1 人兜底——和 hotel_nights 同一路子。
+ */
+function travelerCountOf(app: TravelApplication): number {
+  const value = Math.round(Number(app?.traveler_count))
+  return Number.isFinite(value) && value >= 1 ? value : 1
+}
+
 
 
 
@@ -616,7 +626,7 @@ function bxLineRow(entry?: BxEntry): string {
     <tr class="bx-r-data bx-line-shift">
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.start_place), SP_FIT.bxPlace, 9.09)}</td>
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.end_place), SP_FIT.bxPlace, 9.09)}</td>
-      <td>${v('1')}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
+      <td>${v(String(travelerCountOf(entry.app)))}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
       <td class="bx-c-hotel-days">${v(amt(stayDays))}</td><td class="bx-c-hotel-amount">${v(amt(line.hotel_fee))}</td>
       <td class="bx-c-meal-days">${v(amt(line.days))}</td><td class="bx-c-meal-amount">${v(amt(line.meal_allowance))}</td>
       <td class="bx-c-city-days">${v(amt(line.days))}</td><td class="bx-c-city-amount">${v(amt(cityAmount))}</td>

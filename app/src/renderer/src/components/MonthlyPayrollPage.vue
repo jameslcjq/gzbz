@@ -217,6 +217,14 @@ async function savePrintSettings() {
   applyPrintOptions(options.printers, settings)
 }
 
+async function openWatchFolder(): Promise<void> {
+  try {
+    await window.salaryApi.openImportWatcherFolder()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '打开监控文件夹失败')
+  }
+}
+
 async function loadMonthlyPayrollSettings(): Promise<void> {
   try {
     const next = await window.salaryApi.getMonthlyPayrollSettings()
@@ -1373,8 +1381,6 @@ function canArchiveHistoryRun(row: MonthlyPayrollRun | null): boolean {
 const guidance = computed(() => {
   const row = selectedHistoryRun.value
   return buildMonthlyPayrollGuidance({
-    monthDisplay: selectedMonthDisplay.value,
-    isCurrentNaturalMonth: isSelectedMonthCurrent.value,
     run: row
       ? {
           id: row.id,
@@ -1941,7 +1947,17 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
     <header class="monthly-header">
       <div>
         <h1>工资报账</h1>
-        <p>{{ importWatcher?.folderPath || '监控文件夹未初始化' }}</p>
+        <p class="watch-folder-line">
+          <span>{{ importWatcher?.folderPath || '监控文件夹未初始化' }}</span>
+          <el-button
+            v-if="importWatcher?.folderPath"
+            size="small"
+            text
+            type="primary"
+            :icon="FolderOpened"
+            @click="openWatchFolder"
+          >打开</el-button>
+        </p>
       </div>
       <div class="page-tips-slot">
         <PageTipsButton tip-key="payroll.monthly" />
@@ -1964,7 +1980,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 
     <!-- 只保留随状态变化的两行；不变的操作流程说明已收进标题旁的「操作流程」按钮。 -->
     <section class="guidance-bar">
-      <p class="guidance-line" :class="guidance.month.tone">{{ guidance.month.text }}</p>
       <p class="guidance-line" :class="guidance.record.tone">{{ guidance.record.text }}</p>
     </section>
 
@@ -2856,6 +2871,12 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   margin: 6px 0 0;
   color: var(--text-3);
   font-size: 13px;
+}
+
+.watch-folder-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .header-actions {
