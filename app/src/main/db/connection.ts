@@ -708,7 +708,6 @@ async function ensurePerformanceIndexes(database: DatabaseConnection): Promise<v
     { table: '在职工资', column: '证件号码' },
     { table: '退休工资', column: '证件号码' },
     { table: '其他工资', column: '证件号码' },
-    { table: '工资年报', column: '证件号码*' },
     { table: '绩效工资', column: '证件号码*' },
     { table: '乡镇补贴', column: '证件号码*' },
     { table: '新房补', column: '证件号码' }

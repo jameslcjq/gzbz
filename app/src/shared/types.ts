@@ -38,16 +38,7 @@ export type WorkflowMessageTooltip = {
   lines: string[]
 }
 
-export type AnnualReportWorkflowInput = {
-  /** 年报工资数据固定取自该月的本地历史工资信息表。 */
-  historyPeriod: import('./historySalary').HistorySalaryPeriod
-  totalPerformance: number
-  totalHeadTeacher: number
-  totalOvertime: number
-}
-
 export type WorkflowRunPayload = {
-  annualReport?: AnnualReportWorkflowInput
   monthlyPayroll?: MonthlyPayrollWorkflowInput
   /** 核算新房补所依据的月份（人员明细导出的费款所属期 + 退休工资的业务年月） */
   housingSubsidy?: { year: number; month: number }
@@ -84,6 +75,12 @@ export type MonthlyPayrollTaxField = '补扣工资' | '当月个人所得税'
 
 export type MonthlyPayrollSettings = {
   taxField: MonthlyPayrollTaxField
+  /**
+   * 权威来源（工资表 Excel / 本地一体化）。存在 app_settings 的 `monthly-payroll` 键里，
+   * 该键在同步白名单内（shared/sync/appSettingsPolicy.ts），因此两台机器保持一致。
+   * 2026-09-22 之前这个选择存在渲染层 localStorage，两台可能不一致——与决策 6/11 矛盾，已改回。
+   */
+  dataSourceMode: MonthlyPayrollDataSourceMode
 }
 
 export type MonthlyPayrollWriteBackPreview = {

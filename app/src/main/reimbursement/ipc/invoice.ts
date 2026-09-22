@@ -351,22 +351,6 @@ export function setupInvoiceIpc() {
     }
   })
 
-  ipcMain.handle('invoice:parseQr', async (_event, filePath: string) => {
-    try {
-      const safePath = assertUnderAnyRoot(filePath, getInvoiceManagedRoots(), '发票文件')
-      const ext = path.extname(safePath).toLowerCase()
-      if (!['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tif', '.tiff'].includes(ext)) {
-        return { success: true, data: null }
-      }
-      const { decodeQrFromImage } = await import('../services/invoiceParser')
-      const text = await decodeQrFromImage(safePath)
-      return { success: true, data: text }
-    } catch (error: any) {
-      return { success: false, error: error.message }
-    }
-  })
-
-
   ipcMain.handle('invoice:parseFile', async (_event, filePath: string) => {
     try {
       if (!filePath || typeof filePath !== 'string') {

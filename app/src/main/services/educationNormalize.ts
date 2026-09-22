@@ -184,14 +184,6 @@ export function normalizeEducationForCompare(value: unknown): string {
   return resolveEducationGroup(raw) ?? normalizePlain(raw)
 }
 
-export function normalizeEducationForAnnualReport(value: unknown): string {
-  const raw = text(value).replace(/^最高/, '')
-  if (!raw) return ''
-  if (annualEducationValues.has(normalizePlain(raw))) return raw
-  const group = resolveEducationGroup(raw)
-  return group ? annualEducationByGroup[group] : raw
-}
-
 export function normalizeEducationForBudget(value: unknown): string {
   const raw = text(value).replace(/^最高/, '')
   if (!raw) return ''

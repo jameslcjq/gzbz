@@ -1,6 +1,6 @@
 {
   "name": "gongzi-reimbursement-electron",
-  "version": "2.6.38",
+  "version": "2.6.39",
   "private": true,
   "productName": "老九工资报账系统",
   "description": "工资报账与账务辅助合并桌面程序",
@@ -129,7 +129,6 @@
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",
-    "@zxing/library": "^0.21.3",
     "adm-zip": "0.6.1",
     "better-sqlite3": "^12.10.0",
     "chokidar": "^5.0.0",
@@ -138,8 +137,6 @@
     "exceljs": "^4.4.0",
     "fast-xml-parser": "^5.2.5",
     "imapflow": "^1.3.3",
-    "jimp": "^1.6.1",
-    "jsqr": "^1.4.0",
     "jszip": "^3.10.1",
     "mailparser": "^3.9.8",
     "pdf-lib": "^1.17.1",

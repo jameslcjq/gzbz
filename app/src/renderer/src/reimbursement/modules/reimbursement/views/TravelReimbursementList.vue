@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import PageTipsButton from '@renderer/components/PageTipsButton.vue'
 import type {
   TravelApplication,
   TravelIntegrationStatus,
@@ -343,6 +344,7 @@ onMounted(async () => {
   <div class="travel-reimbursement-page">
     <div class="travel-toolbar">
       <div class="travel-toolbar-left">
+        <PageTipsButton tip-key="reimbursement.travel" />
         <el-select v-model="filterStatus" size="small" style="width: 120px">
           <el-option label="未报账" value="unreimbursed" />
           <el-option label="已报账" value="reimbursed" />

@@ -6,9 +6,6 @@ import type {
 } from '../../shared/types'
 import { all, getDatabase, listIdentityDuplicateIssues, run } from '../db/connection'
 import {
-  generateAnnualSalaryReport
-} from './annual-report/annualReport'
-import {
   prepareNewHousingSubsidy,
   writeBackNewHousingSubsidyToRetired
 } from './housing-subsidy/newHousingSubsidy'
@@ -24,13 +21,6 @@ type WorkflowRegistryItem = WorkflowDefinition & {
 }
 
 const workflows: WorkflowRegistryItem[] = [
-  {
-    key: 'annual-report.generate',
-    name: '生成工资年报',
-    module: '工资年报',
-    status: 'ready',
-    run: generateAnnualSalaryReport
-  },
   {
     key: 'housing-subsidy.prepare-new',
     name: '核算新房补',

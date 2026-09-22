@@ -20,21 +20,11 @@ const NOISE_WORDS = new Set([
   '购方',
 ]);
 
-// OCR 高频字形混淆修正。沭(shù) 经常被识别成 沐 / 术（沭阳县在江苏，本系统所在地）。
-// 在 normalize 阶段统一替换，所有下游字段（销方/购方/收款人/地址）都受益。
-const OCR_CHAR_FIXES: Array<[RegExp, string]> = [
-  [/沐阳/g, '沭阳'],
-  [/术阳/g, '沭阳'],
-];
-
-function applyOcrCharFixes(text: string): string {
-  let out = text;
-  for (const [re, replacement] of OCR_CHAR_FIXES) out = out.replace(re, replacement);
-  return out;
-}
+// 这里原有一组 OCR 字形混淆修正（沐阳 / 术阳 → 沭阳）。OCR 已移除，现在的来源
+// 只有二维码和 PDF/OFD 结构化解析，都是精确取值、不会认错字，规则已随之删除（2026-09-22）。
 
 export function normalizeText(input: string): string {
-  return applyOcrCharFixes((input || '')
+  return ((input || '')
     .replace(/\u0000/g, '')
     .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xff10 + 0x30))
     .replace(/[Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - (ch >= 'ａ' ? 0xff41 : 0xff21) + (ch >= 'ａ' ? 0x61 : 0x41)))

@@ -163,16 +163,8 @@ type ImportRowPlan = {
   changes: ImportPreviewChange[]
 }
 
-const retainedImportFieldNames = new Map<string, Set<string>>([
-  [
-    '工资年报',
-    new Set([
-      '姓名',
-      '身份证号',
-      '不计算工龄的大专以上学龄（年）'
-    ])
-  ]
-])
+// 导入时保留原值、不参与覆盖的字段。工资年报曾是唯一一条，该模块已于 2026-09-22 删除。
+const retainedImportFieldNames = new Map<string, Set<string>>()
 
 const identityFieldNames = new Set([
   '\u8bc1\u4ef6\u53f7\u7801*',

@@ -6,7 +6,7 @@ import type { CSSProperties } from 'vue'
 // 各存一份坐标和格式化只会打出两种版式。
 
 export function stepLabel(s: string): string {
-  return ({ qr: 'QR码', local_ocr: '本地OCR', baidu_ocr: '百度云OCR', platform_verify: '平台验证', pdf: 'PDF解析', ofd: 'OFD解析' } as any)[s] || s
+  return ({ qr: 'QR码', platform_verify: '平台验证', pdf: 'PDF解析', ofd: 'OFD解析' } as any)[s] || s
 }
 
 export function statusLabel(s: string): string {
@@ -17,17 +17,13 @@ export function amountSourceLabel(s: string): string {
   return ({
     qr: 'QR码确认',
     structured: '结构化(PDF/OFD)',
-    // ocr_* 仅用于显示历史记录（OCR 已移除，不再产生新值，保留以读旧数据）
-    ocr_local: '本地OCR',
-    ocr_baidu: '百度OCR',
-    ocr_cross: '双OCR交叉确认 ✓',
     platform: '平台验证',
     manual: '人工确认',
   } as any)[s] || s
 }
 
 export function amountSourceTagType(s: string): 'primary' | 'success' | 'warning' | 'info' | 'danger' {
-  return s === 'ocr_cross' || s === 'qr' ? 'success' : (s === 'manual' ? 'warning' : 'info')
+  return s === 'qr' ? 'success' : (s === 'manual' ? 'warning' : 'info')
 }
 
 export function valuesEqualForDisplay(a: any, b: any): boolean {

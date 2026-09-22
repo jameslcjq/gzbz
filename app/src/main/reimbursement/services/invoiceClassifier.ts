@@ -126,8 +126,9 @@ export function classifyInvoice(input: ClassifyInput): ClassificationResult {
   const amountAvailable = effectiveAmount > 0
   const amountSource: AmountSource = hasQrAmount ? 'qr' : 'manual'
 
+  // 照片二维码识别已移除（2026-09-22），qrSuccess 对新票恒为 false——
+  // 再提示「QR码未识别」就是给每张票都加一句废话，删掉。
   const notes: string[] = []
-  if (!input.qrSuccess) notes.push('QR码未识别')
   if (!input.invoiceNo) notes.push('发票号码未识别')
 
   // 收款人匹配 + 金额可用 → 自动入库

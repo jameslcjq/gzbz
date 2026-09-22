@@ -7,17 +7,8 @@ export interface InvoiceEntryRow {
   pay_amount?: number
   summary: string
   invoice_no: string
-  /** 录入时可以敲 8 位数字；保存前由 parseInvoiceDate 规范成 YYYY-MM-DD。 */
+  /** 录入时可以敲 8 位数字；保存前由 parseInvoiceDate 规范成 YYYY-MM-DD。必填。 */
   invoice_date: string
-  /**
-   * 「日期不清」：票面日期看不清或手上没有原件时的**有意**例外。
-   *
-   * 勾上后 invoice_date 存空，这张票不参与第 4 层软查重（三要素缺一就不查）。
-   * 不落回「收款人+金额」的弱口径——弱口径的误报会随历史库线性增长，
-   * 拿它去污染那个可靠的 ⚠，最后的结果是人对提醒整体脱敏。
-   * 宁可诚实地标成"这张没有查重保护"，也不给半吊子提醒。
-   */
-  date_unknown?: boolean
   notes: string
   savedId?: number
   error?: string
@@ -56,8 +47,8 @@ export function invoiceEntryPayload(common: InvoiceEntryCommon, row: InvoiceEntr
     payee_type: 'vendor', status: '待报销', invoice_type: '普通发票', verify_status: 'manual',
     invoice_code: '',
     pay_amount: row.pay_amount, summary: row.summary.trim(), invoice_no: row.invoice_no.trim(),
-    // 勾了「日期不清」就存空；否则一律是规范化后的 YYYY-MM-DD（校验已保证能解析）。
-    invoice_date: row.date_unknown ? '' : (normalizeEntryDate(row) ?? ''),
+    // 一律是规范化后的 YYYY-MM-DD（开票日期必填，校验已保证能解析）。
+    invoice_date: normalizeEntryDate(row) ?? '',
     notes: row.notes.trim()
   }
 }
@@ -90,7 +81,7 @@ export function validateInvoiceEntries(rows: InvoiceEntryRow[]): string[] {
     const previous = number ? numbers.get(number) : undefined
     if (number) numbers.set(number, index + 1)
 
-    const normalizedDate = row.date_unknown ? '' : normalizeEntryDate(row)
+    const normalizedDate = normalizeEntryDate(row)
     const amountValid = typeof row.pay_amount === 'number' && Number.isFinite(row.pay_amount)
     const dateAmountKey = normalizedDate && amountValid
       ? `${normalizedDate}|${Math.round((row.pay_amount as number) * 100)}`
@@ -99,12 +90,17 @@ export function validateInvoiceEntries(rows: InvoiceEntryRow[]): string[] {
     if (dateAmountKey) dateAmountKeys.set(dateAmountKey, index + 1)
 
     if (row.savedId) return ''
+    // 开票日期、记账科目、支付金额都是必填（收款人是整批共用字段，由录入组件校验）。
+    // 「日期不清」那个例外已于 2026-09-22 取消：留空的票不参与重复报账检查，
+    // 而它恰恰是最该被查重保护的那种。
+    // 金额必须大于零。**冲销在账务系统做，不在发票登记里录负数**（2026-09-22 确认的业务口径）；
+    // 零金额也没有报账意义。以前这里放行零和负数，现在一并拦下。
     if (!amountValid) return '请填写金额'
+    if ((row.pay_amount as number) <= 0) return '金额必须大于零（冲销请在账务系统处理）'
+    if (!row.reimbursement_subject.trim()) return '请选择记账科目'
     if (!row.summary.trim()) return '请填写摘要'
-    if (!row.date_unknown) {
-      const dateResult = parseInvoiceDate(row.invoice_date)
-      if (!dateResult.ok) return dateResult.message
-    }
+    const dateResult = parseInvoiceDate(row.invoice_date)
+    if (!dateResult.ok) return dateResult.message
     if (previous !== undefined) return `发票号码与第 ${previous} 行重复`
     if (sameDateAmountRow !== undefined) {
       return `与第 ${sameDateAmountRow} 行的开票日期和金额都相同，疑似同一张票录了两遍`

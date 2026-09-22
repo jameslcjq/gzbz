@@ -25,10 +25,8 @@ import {
   archiveRunInteractive,
   canArchiveRun
 } from '../integration/monthlyRunLifecycle'
-import {
-  buildMonthlyPayrollGuidance,
-  MONTHLY_PAYROLL_STATIC_NOTES
-} from './monthlyPayrollGuidance'
+import { buildMonthlyPayrollGuidance } from './monthlyPayrollGuidance'
+import PageTipsButton from './PageTipsButton.vue'
 import {
   cachedMonthlyPayrollPrintersFallback,
   loadCachedMonthlyPayrollPrintOptions,
@@ -95,22 +93,32 @@ const history = ref<MonthlyPayrollRun[]>([])
 const historyLoading = ref(false)
 const sourceVersions = ref<MonthlyPayrollSourceVersion[]>([])
 const switchingSourceVersionId = ref<number | null>(null)
-const dataSourceModeStorageKey = 'gongzi.monthlyPayroll.dataSourceMode'
-function readSavedDataSourceMode(): MonthlyPayrollDataSourceMode {
+// 2026-09-22 前权威来源存在本机 localStorage，两台客户端可能各选各的，与
+// shared/sync/appSettingsPolicy.ts 的既有决策（monthly-payroll 键同步、含 dataSourceMode）矛盾。
+// 现已改存 app_settings 的 monthly-payroll 键，跟着同步走。下面这个常量只用于一次性迁移旧值。
+const legacyDataSourceModeStorageKey = 'gongzi.monthlyPayroll.dataSourceMode'
+
+function readLegacyDataSourceMode(): MonthlyPayrollDataSourceMode | null {
   try {
-    return localStorage.getItem(dataSourceModeStorageKey) === 'integrated' ? 'integrated' : 'salary-workbook'
+    const raw = localStorage.getItem(legacyDataSourceModeStorageKey)
+    if (raw === 'integrated' || raw === 'salary-workbook') return raw
+    return null
   } catch {
-    return 'salary-workbook'
+    return null
   }
 }
-const selectedDataSourceMode = ref<MonthlyPayrollDataSourceMode>(readSavedDataSourceMode())
-watch(selectedDataSourceMode, (mode) => {
+
+function clearLegacyDataSourceMode(): void {
   try {
-    localStorage.setItem(dataSourceModeStorageKey, mode)
+    localStorage.removeItem(legacyDataSourceModeStorageKey)
   } catch {
-    ElMessage.warning('权威来源已切换，但未能保存，下次打开时可能恢复默认选择')
+    // 清不掉也无妨：迁移只在旧值与设置不一致时动手，重复读到同样的旧值不会改变结果。
   }
-}, { flush: 'sync' })
+}
+
+// 权威来源的编辑入口在 系统设置 → 工资设置。这里只是个只读镜像，
+// 供生成报表时传给后端；值在 loadMonthlyPayrollSettings 里从设置回填。
+const selectedDataSourceMode = ref<MonthlyPayrollDataSourceMode>('salary-workbook')
 const selectedReportRunId = ref<number | null>(null)
 const archivingId = ref<number | null>(null)
 const cancelingMonthCloseId = ref<number | null>(null)
@@ -131,9 +139,9 @@ const salaryPreviewLoading = ref(false)
 const salaryPreviewError = ref('')
 let salaryPreviewRequestId = 0
 const payrollSettings = reactive<MonthlyPayrollSettings>({
-  taxField: '补扣工资'
+  taxField: '补扣工资',
+  dataSourceMode: 'salary-workbook'
 })
-const payrollSettingsSaving = ref(false)
 const printing = ref(false)
 const voucherPrintTotalPages = ref<number | null>(null)
 const voucherPrintTotalPagesLoading = ref(false)
@@ -154,6 +162,8 @@ watch(
     // 切走再回来不会重新挂载，只在 onMounted 里读一次的话，开了不出现、关了不消失，
     // 得重启才生效。
     void loadTemporaryStaffOption()
+    // 权威来源与个税规则现在也在系统设置里改，同样要跟着重读，否则改完口径这边还是旧值。
+    void loadMonthlyPayrollSettings()
   }
 )
 
@@ -211,23 +221,21 @@ async function loadMonthlyPayrollSettings(): Promise<void> {
   try {
     const next = await window.salaryApi.getMonthlyPayrollSettings()
     Object.assign(payrollSettings, next)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '读取个税规则设置失败')
-  }
-}
 
-async function saveTaxRuleSettings(): Promise<void> {
-  payrollSettingsSaving.value = true
-  try {
-    const next = await window.salaryApi.setMonthlyPayrollSettings({
-      taxField: payrollSettings.taxField
-    })
-    Object.assign(payrollSettings, next)
-    ElMessage.success('个税规则设置已保存')
+    // 一次性迁移：老版本把权威来源存在本机 localStorage。设置里仍是默认口径、而本机留着
+    // 一个不同的旧值时，以旧值为准写回——否则升级后用户的口径会被静默改回工资表模式，
+    // 而 AGENTS.md 明令未经用户同意不得替换数据源模式。迁移后清掉旧键，此后一律以设置为准，
+    // 不再让本机旧值覆盖对端同步过来的选择。
+    const legacy = readLegacyDataSourceMode()
+    if (legacy && legacy !== payrollSettings.dataSourceMode) {
+      const migrated = await window.salaryApi.setMonthlyPayrollSettings({ dataSourceMode: legacy })
+      Object.assign(payrollSettings, migrated)
+    }
+    if (legacy) clearLegacyDataSourceMode()
+
+    selectedDataSourceMode.value = payrollSettings.dataSourceMode
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存个税规则设置失败')
-  } finally {
-    payrollSettingsSaving.value = false
+    ElMessage.error(error instanceof Error ? error.message : '读取月结业务配置失败')
   }
 }
 
@@ -1932,7 +1940,10 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   <section class="monthly-page">
     <header class="monthly-header">
       <div>
-        <h1>工资报账</h1>
+        <div class="page-title-row">
+          <h1>工资报账</h1>
+                <PageTipsButton tip-key="payroll.monthly" />
+        </div>
         <p>{{ importWatcher?.folderPath || '监控文件夹未初始化' }}</p>
       </div>
       <div class="header-actions">
@@ -1951,17 +1962,10 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
       </div>
     </header>
 
+    <!-- 只保留随状态变化的两行；不变的操作流程说明已收进标题旁的「操作流程」按钮。 -->
     <section class="guidance-bar">
-      <div class="guidance-lines">
-        <p class="guidance-line" :class="guidance.month.tone">{{ guidance.month.text }}</p>
-        <p class="guidance-line" :class="guidance.record.tone">{{ guidance.record.text }}</p>
-      </div>
-      <dl class="guidance-notes">
-        <div v-for="note in MONTHLY_PAYROLL_STATIC_NOTES" :key="note.title" class="guidance-note">
-          <dt>{{ note.title }}</dt>
-          <dd>{{ note.body }}</dd>
-        </div>
-      </dl>
+      <p class="guidance-line" :class="guidance.month.tone">{{ guidance.month.text }}</p>
+      <p class="guidance-line" :class="guidance.record.tone">{{ guidance.record.text }}</p>
     </section>
 
     <section class="month-overview">
@@ -1994,6 +1998,8 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           </span>
         </div>
       </div>
+      <!-- 权威来源与个税规则已移到 系统设置 → 工资设置：都是按单位设一次的口径。
+           这里只保留只读说明；当前口径在页头的 modeText 标签上（Excel / 本地）。 -->
       <div class="primary-data-source">
         <div>
           <strong>权威来源</strong>
@@ -2002,36 +2008,12 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           <p v-else>本月直接按本地在职工资、退休工资、其他工资生成。</p>
         </div>
         <div class="source-tags">
-          <el-radio-group v-model="selectedDataSourceMode" size="small">
-            <el-radio-button label="salary-workbook">工资表</el-radio-button>
-            <el-radio-button label="integrated">本地一体化</el-radio-button>
-          </el-radio-group>
           <el-tag :type="effectiveDataSourceMode === 'salary-workbook' ? 'warning' : 'success'" effect="plain" size="small">
             {{ selectedDataSourceModeText }}
           </el-tag>
           <el-tag effect="plain" size="small">在职工资</el-tag>
           <el-tag effect="plain" size="small">退休工资</el-tag>
           <el-tag effect="plain" size="small">其他工资</el-tag>
-        </div>
-      </div>
-      <div class="tax-rule-settings">
-        <div>
-          <strong>个税规则设置</strong>
-          <p>个税文件按身份证匹配在职工资后，写入当前启用字段；另一个个税字段写入时清零。</p>
-        </div>
-        <div class="tax-rule-actions">
-          <el-radio-group v-model="payrollSettings.taxField" size="small">
-            <el-radio-button label="补扣工资">补扣工资</el-radio-button>
-            <el-radio-button label="当月个人所得税">当月个人所得税</el-radio-button>
-          </el-radio-group>
-          <el-button
-            type="primary"
-            size="small"
-            :loading="payrollSettingsSaving"
-            @click="saveTaxRuleSettings"
-          >
-            保存
-          </el-button>
         </div>
       </div>
     </section>
@@ -2048,7 +2030,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             <span v-else>可选</span>
           </strong>
           <span>{{ slot.name || slot.hint }}</span>
-          <small v-if="slot.path">{{ slot.path }}</small>
         </div>
         <el-button
           v-if="slot.action && slot.path"
@@ -2885,24 +2866,17 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   justify-content: flex-end;
 }
 
-/* 状态提示条：只读，不影响任何操作。 */
+/* 状态提示条：只读，不影响任何操作。只放随状态变化的内容——
+   不变的操作流程说明在标题旁的「操作流程」按钮里（pageTips.ts）。 */
 .guidance-bar {
-  display: grid;
-  grid-template-columns: minmax(320px, 1fr) minmax(340px, 1.1fr);
-  gap: 12px 20px;
-  align-items: start;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   margin-top: 16px;
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-2);
-}
-
-.guidance-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
 }
 
 .guidance-line {
@@ -2927,31 +2901,10 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   color: var(--text);
 }
 
-.guidance-notes {
+.page-title-row {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  min-width: 0;
-}
-
-.guidance-note dt {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-3);
-}
-
-.guidance-note dd {
-  margin: 2px 0 0;
-  font-size: 12px;
-  line-height: 1.65;
-  color: var(--text-muted);
-}
-
-@media (max-width: 1180px) {
-  .guidance-bar {
-    grid-template-columns: 1fr;
-  }
+  align-items: center;
+  gap: 10px;
 }
 
 .month-overview {

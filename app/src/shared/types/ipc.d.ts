@@ -351,7 +351,6 @@ declare global {
         removeFromWatch: (filePath: string) => Promise<IpcResponse>;
         openFile: (filePath: string) => Promise<IpcResponse>;
         openWatchDir: () => Promise<IpcResponse>;
-        parseQr: (filePath: string) => Promise<IpcResponse<string | null>>;
         parseFile: (filePath: string) => Promise<IpcResponse<any>>;
         deleteFile: (filePath: string) => Promise<IpcResponse>;
         hardDeleteFile: (filePath: string) => Promise<IpcResponse>;

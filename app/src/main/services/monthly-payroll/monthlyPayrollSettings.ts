@@ -1,9 +1,12 @@
 import { get, getDatabase, run } from '../../db/connection'
 import type {
+  MonthlyPayrollDataSourceMode,
   MonthlyPayrollSettings,
   MonthlyPayrollTaxField
 } from '../../../shared/types'
 
+// 这个键在 app_settings 同步白名单内（shared/sync/appSettingsPolicy.ts 的 SYNC_EXACT_KEYS），
+// 所以存在这里的月结业务配置会在两台客户端之间同步。
 const STORAGE_KEY = 'monthly-payroll'
 
 export const monthlyPayrollTaxFields: MonthlyPayrollTaxField[] = [
@@ -11,14 +14,29 @@ export const monthlyPayrollTaxFields: MonthlyPayrollTaxField[] = [
   '当月个人所得税'
 ]
 
+export const monthlyPayrollDataSourceModes: MonthlyPayrollDataSourceMode[] = [
+  'salary-workbook',
+  'integrated'
+]
+
 export const defaultMonthlyPayrollSettings: MonthlyPayrollSettings = {
-  taxField: '补扣工资'
+  taxField: '补扣工资',
+  // 工资表是默认口径：未经用户明确切换，不得替换为一体化模式（AGENTS.md General §2）。
+  dataSourceMode: 'salary-workbook'
 }
 
 export function normalizeMonthlyPayrollTaxField(value: unknown): MonthlyPayrollTaxField {
   return monthlyPayrollTaxFields.includes(value as MonthlyPayrollTaxField)
     ? value as MonthlyPayrollTaxField
     : defaultMonthlyPayrollSettings.taxField
+}
+
+export function normalizeMonthlyPayrollDataSourceMode(
+  value: unknown
+): MonthlyPayrollDataSourceMode {
+  return monthlyPayrollDataSourceModes.includes(value as MonthlyPayrollDataSourceMode)
+    ? (value as MonthlyPayrollDataSourceMode)
+    : defaultMonthlyPayrollSettings.dataSourceMode
 }
 
 export function inactiveMonthlyPayrollTaxField(
@@ -39,20 +57,30 @@ export async function readMonthlyPayrollSettings(): Promise<MonthlyPayrollSettin
     const parsed = JSON.parse(row.value) as Partial<MonthlyPayrollSettings>
     return {
       ...defaultMonthlyPayrollSettings,
-      taxField: normalizeMonthlyPayrollTaxField(parsed.taxField)
+      taxField: normalizeMonthlyPayrollTaxField(parsed.taxField),
+      dataSourceMode: normalizeMonthlyPayrollDataSourceMode(parsed.dataSourceMode)
     }
   } catch {
     return { ...defaultMonthlyPayrollSettings }
   }
 }
 
+/**
+ * 合并式更新：只覆盖显式传入的字段。
+ *
+ * 必须是合并而不是整体替换——「保存个税规则」只传 taxField，若按整体替换处理，
+ * 会把同一个键里的权威来源一并重置成默认值，用户的口径选择被静默改掉。
+ */
 export async function writeMonthlyPayrollSettings(
-  settings: MonthlyPayrollSettings
+  settings: Partial<MonthlyPayrollSettings>
 ): Promise<MonthlyPayrollSettings> {
   const database = await getDatabase()
+  const current = await readMonthlyPayrollSettings()
   const merged: MonthlyPayrollSettings = {
-    ...defaultMonthlyPayrollSettings,
-    taxField: normalizeMonthlyPayrollTaxField(settings.taxField)
+    taxField: normalizeMonthlyPayrollTaxField(settings.taxField ?? current.taxField),
+    dataSourceMode: normalizeMonthlyPayrollDataSourceMode(
+      settings.dataSourceMode ?? current.dataSourceMode
+    )
   }
   await run(
     database,

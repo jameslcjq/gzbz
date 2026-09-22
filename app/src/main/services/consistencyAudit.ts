@@ -65,7 +65,6 @@ const inactiveStatusTexts = ['退休', '其他', '调出', '调出人员', '去�
 const activeAuditWorksheetNames = new Set([
   '在职工资',
   '乡镇补贴',
-  '工资年报',
   '绩效工资',
   '人员明细导出',
   '在编教职工基本信息'
@@ -222,23 +221,6 @@ const sourceRules: SourceRule[] = [
     worksheetName: '乡镇补贴',
     identity: identityCandidates,
     fields: [nameRule, unitRule, statusRule, workDateRule, workYearsRule, townshipYearsRule]
-  },
-  {
-    worksheetName: '工资年报',
-    identity: identityCandidates,
-    fields: [
-      nameRule,
-      statusRule,
-      sexRule,
-      ethnicityRule,
-      educationRule,
-      workDateRule,
-      workYearsRule,
-      jobLevelRule,
-      salaryGradeRule,
-      townshipYearsRule,
-      applicableSchoolYearsRule
-    ]
   },
   {
     worksheetName: '绩效工资',

@@ -40,7 +40,7 @@ rl.on('line', async (line) => {
   try {
     const filePath = String(message.filePath || '')
     const result = message.command === 'parse-only'
-      ? await parseInvoiceFile(filePath, { enableQrDecode: true })
+      ? await parseInvoiceFile(filePath)
       : await parseInvoiceFileInWorker(filePath)
     send({ id, ok: true, result })
   } catch (error: any) {

@@ -41,12 +41,9 @@
              原来是日历控件，一叠票录下来点得太慢；键盘连打 8 位快得多，
              而且它是查重 key 的鉴别力来源，非填不可。 -->
         <template #default="{ row }">
-          <el-input v-if="!row.date_unknown" v-model="row.invoice_date" inputmode="numeric"
+          <el-input v-model="row.invoice_date" inputmode="numeric"
             placeholder="如 20260915" maxlength="10"
             :disabled="saving || !!row.savedId" aria-label="开票日期" @blur="formatDate(row); void checkRowDuplicate(row)" />
-          <span v-else class="date-unknown-hint">日期不清（不查重）</span>
-          <el-checkbox v-model="row.date_unknown" :disabled="saving || !!row.savedId"
-            size="small" @change="onDateUnknownChange(row)">日期不清</el-checkbox>
         </template>
       </el-table-column>
       <el-table-column label="备注" min-width="140">
@@ -102,7 +99,7 @@ const savedCount = computed(() => rows.value.filter(row => row.savedId).length)
 const total = computed(() => (rows.value.reduce((sum, row) => sum + (Number.isFinite(row.pay_amount) ? Math.round(row.pay_amount! * 100) : 0), 0) / 100).toFixed(2))
 
 function addRow() {
-  rows.value.push({ key: ++nextKey, amountText: '', reimbursement_subject: '', summary: '', invoice_no: '', invoice_date: '', date_unknown: false, notes: '', dupHint: '', dupHintArchived: false })
+  rows.value.push({ key: ++nextKey, amountText: '', reimbursement_subject: '', summary: '', invoice_no: '', invoice_date: '', notes: '', dupHint: '', dupHintArchived: false })
 }
 function updateAmount(row: EntryRow) {
   row.pay_amount = row.amountText.trim() ? Number(row.amountText) : undefined
@@ -133,7 +130,7 @@ function formatDate(row: EntryRow) {
 async function checkRowDuplicate(row: EntryRow) {
   row.dupHint = ''
   row.dupHintArchived = false
-  if (row.savedId || row.date_unknown) return
+  if (row.savedId) return
   const payeeName = common.payee_name.trim()
   const invoiceDate = normalizeInvoiceDate(row.invoice_date)
   const payAmount = row.pay_amount
@@ -156,14 +153,6 @@ async function checkRowDuplicate(row: EntryRow) {
   }
 }
 
-// 勾「日期不清」时清掉已敲的日期，避免留下一个不会被保存的残值。
-function onDateUnknownChange(row: EntryRow) {
-  if (!row.date_unknown) return
-  row.invoice_date = ''
-  // 没有日期就没有查重结论，旧提示必须一起清掉，别留一条对不上号的红字。
-  row.dupHint = ''
-  row.dupHintArchived = false
-}
 function reset() {
   for (const key of Object.keys(common) as Array<keyof InvoiceEntryCommon>) common[key] = props.initial[key] || ''
   rows.value = []
@@ -190,6 +179,11 @@ function selectAccount(account: Record<string, any>) {
 }
 async function save() {
   if (saving.value) return
+  // 收款人是整批共用字段，不在行校验里——但它同样是必填的（也是软查重三要素之一）。
+  if (!common.payee_name.trim()) {
+    ElMessage.warning('请先填写收款人：这一批发票共用同一个收款人')
+    return
+  }
   const errors = validateInvoiceEntries(rows.value)
   errors.forEach((error, i) => { rows.value[i].error = error })
   if (errors.some(Boolean)) { ElMessage.warning('请补齐或修正标记的行'); return }

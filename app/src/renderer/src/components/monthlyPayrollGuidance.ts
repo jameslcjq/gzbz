@@ -106,16 +106,5 @@ export function buildMonthlyPayrollGuidance(input: GuidanceInput): GuidanceResul
   }
 }
 
-/** 常驻说明，不依赖任何状态，因此没有归属风险。只陈述按下去会发生什么，不催促操作。 */
-export const MONTHLY_PAYROLL_STATIC_NOTES: ReadonlyArray<{ title: string; body: string }> = [
-  {
-    title: '点「工资报账」',
-    body: '先做预处理；通过且没有提醒时会自动继续生成报表。有提醒会停下，需要你查看后再决定。'
-  },
-  {
-    title: '月结',
-    body:
-      '依次保存当月历史、归档报账文件、清零在职/退休/其他工资中的补发工资与补扣工资，' +
-      '并把工资数据前滚到下月。月结后本月不能再做工资报账或重新生成报表。'
-  }
-]
+// 不随状态变化的操作流程说明已移到 pageTips.ts，由标题旁的「操作流程」按钮展示。
+// 本模块只负责随状态变化的两行。

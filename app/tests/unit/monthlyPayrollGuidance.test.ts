@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildMonthlyPayrollGuidance,
-  MONTHLY_PAYROLL_STATIC_NOTES,
   type GuidanceRunInput
 } from '../../src/renderer/src/components/monthlyPayrollGuidance'
 
@@ -137,26 +136,4 @@ describe('记录标识降级', () => {
   })
 })
 
-describe('常驻说明', () => {
-  it('讲清楚预处理会自动继续生成', () => {
-    const note = MONTHLY_PAYROLL_STATIC_NOTES.find((n) => n.title.includes('工资报账'))
-    expect(note?.body).toContain('自动继续生成报表')
-    expect(note?.body).toContain('有提醒会停下')
-  })
-
-  it('月结四步都讲到，包含确认框漏写的保存历史', () => {
-    const note = MONTHLY_PAYROLL_STATIC_NOTES.find((n) => n.title === '月结')
-    expect(note?.body).toContain('保存当月历史')
-    expect(note?.body).toContain('归档报账文件')
-    expect(note?.body).toContain('补发工资与补扣工资')
-    expect(note?.body).toContain('前滚到下月')
-    expect(note?.body).toContain('月结后本月不能再做工资报账或重新生成报表')
-  })
-
-  it('常驻说明不催促操作', () => {
-    for (const note of MONTHLY_PAYROLL_STATIC_NOTES) {
-      expect(note.body).not.toContain('请点击')
-      expect(note.body).not.toContain('下一步')
-    }
-  })
-})
+// 操作流程提示的测试在 pageTips.test.ts —— 那是另一套东西（不随状态变的常驻文案）。

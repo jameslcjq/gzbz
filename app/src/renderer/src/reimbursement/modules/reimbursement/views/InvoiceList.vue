@@ -3,6 +3,7 @@
     <!-- 顶部工具栏 -->
     <div class="watch-bar">
       <div class="watch-info">
+        <PageTipsButton tip-key="reimbursement.invoice" />
         <el-button size="small" type="success" @click="showAddDialog">新增发票</el-button>
       </div>
       <div class="watch-actions">
@@ -130,16 +131,6 @@
             <el-table-column prop="qr" label="QR码" min-width="120">
               <template #default="{ row }">
                 <span :class="row.classes?.qr">{{ row.qr || '—' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="localOcr" label="本地OCR" min-width="140">
-              <template #default="{ row }">
-                <span :class="row.classes?.localOcr">{{ row.localOcr || '—' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="baiduOcr" label="百度OCR" min-width="140">
-              <template #default="{ row }">
-                <span :class="row.classes?.baiduOcr">{{ row.baiduOcr || '—' }}</span>
               </template>
             </el-table-column>
             <el-table-column prop="pdfOfd" label="PDF/OFD" min-width="120">
@@ -860,6 +851,7 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted, onUnmounted, computed, nextTick } from 'vue'
 import InvoiceBatchEntry from './InvoiceBatchEntry.vue'
+import PageTipsButton from '@renderer/components/PageTipsButton.vue'
 import { watchSyncDataRefresh } from '@renderer/syncDataRefresh'
 import {
   defaultInvoiceSubjectSummary,
@@ -969,8 +961,6 @@ const ocrStepsView = computed(() => {
 
   // 各源字段
   const qrStep = steps.find((s: any) => s.step === 'qr')
-  const localOcrStep = steps.find((s: any) => s.step === 'local_ocr')
-  const baiduOcrStep = steps.find((s: any) => s.step === 'baidu_ocr')
   const pdfStep = steps.find((s: any) => s.step === 'pdf')
   const ofdStep = steps.find((s: any) => s.step === 'ofd')
 
@@ -987,8 +977,6 @@ const ocrStepsView = computed(() => {
 
   const compareRows = [...orderedKeys, ...otherKeys].map(key => {
     const qr = qrStep?.fields?.[key]
-    const localOcr = localOcrStep?.fields?.[key]
-    const baiduOcr = baiduOcrStep?.fields?.[key]
     const pdfOfd = pdfStep?.fields?.[key] || ofdStep?.fields?.[key]
     const final = merged[key]
 
@@ -1000,34 +988,22 @@ const ocrStepsView = computed(() => {
     }
 
     // 比较，标红冲突值
-    const values = [qr, localOcr, baiduOcr, pdfOfd].filter(v => v != null && v !== '')
+    const values = [qr, pdfOfd].filter(v => v != null && v !== '')
     const allSame = values.length <= 1 || values.every(v => String(v) === String(values[0]))
     const classes: Record<string, string> = {}
     if (!allSame) {
       if (qr != null && qr !== '' && String(qr) !== String(final)) classes.qr = 'value-diff'
-      if (localOcr != null && localOcr !== '' && String(localOcr) !== String(final)) classes.localOcr = 'value-diff'
-      if (baiduOcr != null && baiduOcr !== '' && String(baiduOcr) !== String(final)) classes.baiduOcr = 'value-diff'
       if (pdfOfd != null && pdfOfd !== '' && String(pdfOfd) !== String(final)) classes.pdfOfd = 'value-diff'
-    }
-    if (
-      classification?.amountSource === 'ocr_cross' &&
-      ['totalAmount', 'amountWithoutTax'].includes(key) &&
-      valuesEqualForDisplay(localOcr, baiduOcr)
-    ) {
-      classes.localOcr = 'value-cross-match'
-      classes.baiduOcr = 'value-cross-match'
     }
 
     return {
       label: FIELD_LABEL_MAP[key] || key,
       qr: formatV(qr),
-      localOcr: formatV(localOcr),
-      baiduOcr: formatV(baiduOcr),
       pdfOfd: formatV(pdfOfd),
       final: formatV(final),
       classes,
     }
-  }).filter(row => row.qr || row.localOcr || row.baiduOcr || row.pdfOfd || row.final)
+  }).filter(row => row.qr || row.pdfOfd || row.final)
 
   return { steps, compareRows, classification }
 })
@@ -1905,27 +1881,36 @@ async function handleSave(addAnother = false) {
   }
   if (data.verify_status === 'conflict') data.verify_status = 'manual'
 
-  // 开票日期必填：它是第 4 层软查重（收款人 + 开票日期 + 金额）的鉴别力来源，
-  // 没有它这张票就不参与重复报账检查。确实看不清时可以留空——但要明确确认一次，
-  // 而不是顺手跳过；留空的票会在列表里标成「无日期」。
-  if (!hasInvoiceDedupCover(data.invoice_date)) {
-    try {
-      await ElMessageBox.confirm(
-        '这张发票没有填开票日期，将不参与重复报账检查（列表里会标「无日期」）。确认这样保存吗？',
-        '开票日期为空',
-        { type: 'warning', confirmButtonText: '确认保存', cancelButtonText: '回去补填' }
-      )
-    } catch {
-      return
-    }
-  } else {
-    const normalized = normalizeInvoiceDate(data.invoice_date)
-    if (!normalized) {
-      ElMessage.warning('开票日期认不出来，请填 8 位数字，如 20260915')
-      return
-    }
-    data.invoice_date = normalized
+  // 登记四项必填：开票日期、收款人、记账科目、支付金额。
+  //
+  // 开票日期原先是「确认一次就能留空」，2026-09-22 起改为真正必填——它是第 4 层软查重
+  // （收款人 + 开票日期 + 金额）的鉴别力来源，留空的票根本不参与重复报账检查。
+  // 另外三项缺了，到「执行报账」那一步也会被拦回来重填，不如在登记时就挡住。
+  const missing: string[] = []
+  if (!String(data.invoice_date ?? '').trim()) missing.push('开票日期')
+  if (!normalizePayeeName(data.payee_name)) missing.push('收款人')
+  if (!String(data.reimbursement_subject ?? '').trim()) missing.push('记账科目')
+  const rawAmount = data.pay_amount
+  const hasAmount = rawAmount !== undefined && rawAmount !== null
+    && String(rawAmount).trim() !== '' && Number.isFinite(Number(rawAmount))
+  if (!hasAmount) missing.push('支付金额')
+  if (missing.length) {
+    ElMessage.warning(`还缺：${missing.join('、')}。这四项都是必填的。`)
+    return
   }
+
+  // 金额必须大于零。**冲销在账务系统做，不在发票登记里录负数**（2026-09-22 确认的业务口径）。
+  if (Number(rawAmount) <= 0) {
+    ElMessage.warning('支付金额必须大于零；冲销请在账务系统处理，不要在这里录零或负数')
+    return
+  }
+
+  const normalizedDate = normalizeInvoiceDate(data.invoice_date)
+  if (!normalizedDate) {
+    ElMessage.warning('开票日期认不出来，请填 8 位数字，如 20260915')
+    return
+  }
+  data.invoice_date = normalizedDate
   delete data.id
 
   // 来自待处理队列的发票，保存前才真正归档（之前为了取消能撤回，一直没动原文件）。
@@ -2669,11 +2654,14 @@ function extractOcrRaw(raw: any): any {
 }
 
 function convertLegacyOcrRaw(raw: any): any {
+  // api 原本错写成 local_ocr，与主进程的映射不一致；OCR 移除时一并改回 platform_verify。
   const sourceMap: Record<string, string> = {
-    qr: 'qr', pdf: 'pdf', ofd: 'ofd', ocr: 'local_ocr', api: 'local_ocr',
+    qr: 'qr', pdf: 'pdf', ofd: 'ofd', api: 'platform_verify',
   }
   const steps: any[] = []
   for (const [src, data] of Object.entries(raw.sources || {})) {
+    // OCR 已移除，老缓存里的 ocr 来源不再还原成步骤——界面上已经没有对应的列。
+    if (src === 'ocr') continue
     const d: any = data
     const hasFields = d.fields && Object.keys(d.fields).length > 0
     steps.push({
@@ -2744,9 +2732,11 @@ async function showParseDetail(file: any) {
 function buildStepsFromMergedResult(merged: any): any {
   if (!merged || !Array.isArray(merged.results)) return null
   const stepMap: Record<string, string> = {
-    qr: 'qr', pdf: 'pdf', ofd: 'ofd', ocr: 'local_ocr', api: 'local_ocr',
+    qr: 'qr', pdf: 'pdf', ofd: 'ofd', api: 'platform_verify',
   }
-  const steps = merged.results.map((r: any) => ({
+  const steps = merged.results
+    .filter((r: any) => r?.source !== 'ocr')
+    .map((r: any) => ({
     step: stepMap[r.source] || r.source,
     status: r.errors?.length ? (Object.keys(r.fields || {}).length ? 'partial' : 'fail')
             : (Object.keys(r.fields || {}).length ? 'success' : 'fail'),
@@ -2756,12 +2746,11 @@ function buildStepsFromMergedResult(merged: any): any {
     engine: r.meta?.engine,
     timeMs: r.meta?.timeMs,
   }))
-  // 补齐 baidu_ocr / platform_verify 状态（如果不存在）
-  const hasBaidu = steps.some((s: any) => s.step === 'local_ocr' && s.engine === 'baidu')
-  if (!hasBaidu) {
-    steps.push({ step: 'baidu_ocr', status: 'not_called', reason: '未触发（parseFile 接口）', fields: {} })
+  // 补齐 platform_verify 状态。原来这里还会造一条 baidu_ocr「未触发」的占位行，
+  // 纯粹为了让界面上那一列有东西显示；OCR 移除后连同那一列一并删掉。
+  if (!steps.some((s: any) => s.step === 'platform_verify')) {
+    steps.push({ step: 'platform_verify', status: 'not_called', reason: '未触发', fields: {} })
   }
-  steps.push({ step: 'platform_verify', status: 'not_called', reason: '未触发', fields: {} })
   return { steps, merged: merged.fields || {}, classification: null }
 }
 

@@ -427,7 +427,10 @@ const salaryApi = {
     ipcRenderer.invoke('rule-library:import'),
   getMonthlyPayrollSettings: (): Promise<MonthlyPayrollSettings> =>
     ipcRenderer.invoke('monthly-payroll:settings:get'),
-  setMonthlyPayrollSettings: (settings: MonthlyPayrollSettings): Promise<MonthlyPayrollSettings> =>
+  // 合并式更新：只传要改的字段，未传的保持原值（见 monthlyPayrollSettings.ts）。
+  setMonthlyPayrollSettings: (
+    settings: Partial<MonthlyPayrollSettings>
+  ): Promise<MonthlyPayrollSettings> =>
     ipcRenderer.invoke('monthly-payroll:settings:set', settings),
   listMonthlyPayrollRuns: (): Promise<MonthlyPayrollRun[]> =>
     ipcRenderer.invoke('monthly-payroll:list-runs'),
@@ -921,7 +924,6 @@ const reimbursementApi = {
     removeFromWatch: (filePath: string) => reimbursementInvoke('invoice:removeFromWatch', filePath),
     openFile: (filePath: string) => reimbursementInvoke('invoice:openFile', filePath),
     openWatchDir: () => reimbursementInvoke('invoice:openWatchDir'),
-    parseQr: (filePath: string) => reimbursementInvoke('invoice:parseQr', filePath),
     parseFile: (filePath: string) => reimbursementInvoke('invoice:parseFile', filePath),
     deleteFile: (filePath: string) => reimbursementInvoke('invoice:deleteFile', filePath),
     hardDeleteFile: (filePath: string) => reimbursementInvoke('invoice:hardDeleteFile', filePath),

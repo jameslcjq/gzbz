@@ -76,8 +76,10 @@ export interface MergedResult {
   meta?: { tier?: ConfidenceTier; fieldSources?: Record<string, ParseSource> };
 }
 
+// 目前没有可调的解析选项：自动识别只剩 PDF / OFD 结构化解析。
+// 原先的 enableQrDecode 随照片二维码识别一并移除（2026-09-22）。
 export interface ParseInvoiceOptions {
-  enableQrDecode?: boolean;
+  [key: string]: never;
 }
 
 

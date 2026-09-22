@@ -176,7 +176,6 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "reimbursement:invoice:openFile": {"module":"reimbursement","action":"invoice:openFile","permission":"reimbursement.edit","audit":false,"sensitiveLevel":"sensitive"},
   "reimbursement:invoice:openWatchDir": {"module":"reimbursement","action":"invoice:openWatchDir","permission":"reimbursement.edit","audit":false,"sensitiveLevel":"sensitive"},
   "reimbursement:invoice:parseFile": {"module":"reimbursement","action":"invoice:parseFile","permission":"reimbursement.edit","audit":true,"sensitiveLevel":"sensitive"},
-  "reimbursement:invoice:parseQr": {"module":"reimbursement","action":"invoice:parseQr","permission":"reimbursement.edit","audit":true,"sensitiveLevel":"sensitive"},
   "reimbursement:invoice:quarantineFromWatch": {"module":"reimbursement","action":"invoice:quarantineFromWatch","permission":"reimbursement.edit","audit":false,"sensitiveLevel":"sensitive"},
   "reimbursement:invoice:removeFromWatch": {"module":"reimbursement","action":"invoice:removeFromWatch","permission":"reimbursement.edit","audit":false,"sensitiveLevel":"sensitive"},
   "reimbursement:invoice:removePendingFile": {"module":"reimbursement","action":"invoice:removePendingFile","permission":"reimbursement.edit","audit":false,"sensitiveLevel":"sensitive"},

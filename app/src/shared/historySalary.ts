@@ -33,7 +33,8 @@ export function historyPeriodWriteRejection(
  * `saltype_codename`（"006事业退休"）里；本地月结快照没有这些内部列，
  * `salary_category` 本身就是带语义的原值。所以优先取原始名称，取不到再回退。
  *
- * 工资年报和工资条打印都要按这个名称分类，回退链断一环就会整片归错类。
+ * 工资条打印要按这个名称分类，回退链断一环就会整片归错类。
+ * （工资年报原本也依赖它，该模块已于 2026-09-22 删除。）
  * （原名 `resolveHistoryBudgetCategoryLabel`，随预算模块删除后改到这里并更名。）
  */
 export function resolveHistorySalaryCategoryLabel(

@@ -7,10 +7,10 @@ import {
   mapParserFieldsToInvoice,
 } from '../../../shared/invoiceRules'
 
+// OCR 已移除（金额来自 QR 或 PDF/OFD 结构化解析，其余靠人工或平台查验），
+// 所以这里没有 local_ocr / baidu_ocr——2026-09-22 连同界面上那两列空壳一并清掉。
 export type RecognitionStepType =
   | 'qr'
-  | 'local_ocr'
-  | 'baidu_ocr'
   | 'platform_verify'
   | 'pdf'
   | 'ofd'
@@ -84,7 +84,7 @@ function getInvoiceFileSize(filePath: string): number {
 
 export async function parseInvoiceFileInWorker(filePath: string): Promise<InvoiceParseBundle> {
   const fileHash = calculateInvoiceFileHash(filePath)
-  const merged = await parseInvoiceFile(filePath, { enableQrDecode: true })
+  const merged = await parseInvoiceFile(filePath)
   const parsedFields = (merged.fields || {}) as Record<string, any>
   const mismatch = Array.isArray(merged.mismatch) ? merged.mismatch : []
   const mismatchFields = mismatch
@@ -93,17 +93,11 @@ export async function parseInvoiceFileInWorker(filePath: string): Promise<Invoic
   const results = Array.isArray(merged.results) ? merged.results : []
   const steps: RecognitionStep[] = []
 
+  // 照片二维码识别已于 2026-09-22 移除，解析结果里不会再有 qr 来源。
+  // 老缓存里可能还有，所以仍然读；但不再为"没有 qr"补一条 not_called 占位步骤——
+  // 那会给每张票的详情都添一行没意义的「QR码 未调用」。
   const qrResult = results.find((item: any) => item.source === 'qr')
-  if (qrResult) {
-    steps.push(buildStepFromParseResult(qrResult))
-  } else {
-    steps.push({
-      step: 'qr',
-      status: 'not_called',
-      reason: '非图片文件或未启用QR解码',
-      fields: {},
-    })
-  }
+  if (qrResult) steps.push(buildStepFromParseResult(qrResult))
 
   const pdfResult = results.find((item: any) => item.source === 'pdf')
   if (pdfResult) steps.push(buildStepFromParseResult(pdfResult))
@@ -152,7 +146,6 @@ function buildStepFromParseResult(result: any): RecognitionStep {
     qr: 'qr',
     pdf: 'pdf',
     ofd: 'ofd',
-    ocr: 'local_ocr',
     api: 'platform_verify',
   }
   return {

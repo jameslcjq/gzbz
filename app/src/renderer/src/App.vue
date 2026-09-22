@@ -52,7 +52,6 @@ import {
   type SyncDiffTableRow
 } from './syncDiffHelpers'
 import type {
-  AnnualReportWorkflowInput,
   AppSummary,
   ExcelImportLog,
   ImportBatchSummary,
@@ -152,16 +151,6 @@ const pageSize = ref(100)
 
 const workflows = ref<WorkflowDefinition[]>([])
 const workflowRunningKey = ref('')
-const annualReportDialogVisible = ref(false)
-const annualReportHistoryPeriods = ref<HistorySalaryPeriodSummary[]>([])
-const annualReportHistoryPeriodKey = ref('')
-const annualReportForm = ref<AnnualReportWorkflowInput>({
-  historyPeriod: { year: new Date().getFullYear() - 1, month: 12 },
-  totalPerformance: 0,
-  totalHeadTeacher: 0,
-  totalOvertime: 0
-})
-
 const importWatcher = ref<ImportWatcherStatus | null>(null)
 const importWatcherLoading = ref(false)
 const workflowNoticeLogs = ref<ExcelImportLog[]>([])
@@ -209,7 +198,6 @@ type PayrollSubTab =
   | 'township'
   | 'retiredHousingDetails'
   | 'retiredHousingAllowance'
-  | 'annualReport'
   | 'historySalary'
 const payrollSubTab = ref<PayrollSubTab>('monthly')
 const monthlyPayrollRefreshKey = ref(0)
@@ -286,8 +274,7 @@ const selectedWorksheet = computed(() =>
 const payrollWorksheetNames: Partial<Record<PayrollSubTab, string>> = {
   township: '乡镇补贴',
   retiredHousingDetails: '人员明细导出',
-  retiredHousingAllowance: '新房补',
-  annualReport: '工资年报'
+  retiredHousingAllowance: '新房补'
 }
 
 const payrollWorksheetName = computed(() => payrollWorksheetNames[payrollSubTab.value])
@@ -576,10 +563,6 @@ async function handleImportWatcherNotifications(next: ImportWatcherStatus) {
 }
 
 async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
-  if (workflowKey === 'annual-report.generate' && !payload?.annualReport) {
-    await openAnnualReportDialog()
-    return
-  }
   // 核算新房补按月取数：人员明细导出按费款所属期、退休工资按业务年月筛选。
   // 留空则沿用旧行为（全表取数），保证既有用法不受影响。
   let effectivePayload = payload
@@ -686,28 +669,6 @@ async function loadLookupFailureDetails(title: string, workflow?: string) {
   }
 }
 
-async function submitAnnualReport() {
-  const match = annualReportHistoryPeriodKey.value.match(/^(\d{4})-(\d{1,2})$/)
-  if (!match) {
-    ElMessage.warning('请先选择历史工资月份')
-    return
-  }
-  annualReportDialogVisible.value = false
-  await runWorkflow('annual-report.generate', {
-    annualReport: {
-      ...annualReportForm.value,
-      historyPeriod: { year: Number(match[1]), month: Number(match[2]) },
-      totalPerformance: Number(annualReportForm.value.totalPerformance) || 0,
-      totalHeadTeacher: Number(annualReportForm.value.totalHeadTeacher) || 0,
-      totalOvertime: Number(annualReportForm.value.totalOvertime) || 0
-    }
-  })
-}
-
-function annualReportPeriodLabel(period: HistorySalaryPeriodSummary): string {
-  return `${period.year}年${period.month}月（${period.rowCount} 人）`
-}
-
 /**
  * 询问核算新房补的月份。返回 undefined 表示不限月份（旧行为），'cancel' 表示放弃执行。
  */
@@ -737,23 +698,6 @@ async function promptHousingSubsidyPeriod(): Promise<WorkflowRunPayload | undefi
   }
 }
 
-async function openAnnualReportDialog(): Promise<void> {
-  try {
-    annualReportHistoryPeriods.value = await window.salaryApi.listHistorySalaryPeriods()
-    if (!annualReportHistoryPeriods.value.length) {
-      ElMessage.warning('尚未同步历史工资数据，请先在“历史工资信息表”中同步')
-      return
-    }
-    const current = annualReportHistoryPeriodKey.value
-    if (!annualReportHistoryPeriods.value.some((period) => `${period.year}-${period.month}` === current)) {
-      const first = annualReportHistoryPeriods.value[0]
-      annualReportHistoryPeriodKey.value = `${first.year}-${first.month}`
-    }
-    annualReportDialogVisible.value = true
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '读取历史工资月份失败')
-  }
-}
 
 function openCreateDialog() {
   if (!selectedWorksheet.value) return
@@ -1750,15 +1694,6 @@ onUnmounted(() => {
             <div class="md-sidebar-spacer" aria-hidden="true"></div>
             <div
               class="md-sidebar-item"
-              :class="{ active: payrollSubTab === 'annualReport' }"
-              @click="selectPayrollSubTab('annualReport')"
-            >
-              <el-icon><Tickets /></el-icon>
-              <span>工资年报</span>
-            </div>
-            <div class="md-sidebar-spacer" aria-hidden="true"></div>
-            <div
-              class="md-sidebar-item"
               :class="{ active: payrollSubTab === 'historySalary' }"
               @click="selectPayrollSubTab('historySalary')"
             >
@@ -1978,35 +1913,6 @@ onUnmounted(() => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="annualReportDialogVisible" title="生成工资年报" width="640px">
-      <el-form label-width="150px" label-position="right">
-        <el-form-item label="历史工资月份" required>
-          <el-select v-model="annualReportHistoryPeriodKey" placeholder="请选择已同步的月份" style="width: 260px">
-            <el-option
-              v-for="period in annualReportHistoryPeriods"
-              :key="`${period.year}-${period.month}`"
-              :label="annualReportPeriodLabel(period)"
-              :value="`${period.year}-${period.month}`"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="奖励性绩效工资总数">
-          <el-input-number v-model="annualReportForm.totalPerformance" :min="0" :precision="0" />
-        </el-form-item>
-        <el-form-item label="班主任费增核总数">
-          <el-input-number v-model="annualReportForm.totalHeadTeacher" :min="0" :precision="0" />
-        </el-form-item>
-        <el-form-item label="延时费总数">
-          <el-input-number v-model="annualReportForm.totalOvertime" :min="0" :precision="0" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="annualReportDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="workflowRunningKey === 'annual-report.generate'" @click="submitAnnualReport">
-          生成
-        </el-button>
-      </template>
-    </el-dialog>
 
 
     <el-dialog v-model="lookupFailureDialogVisible" :title="lookupFailureTitle" width="980px">
@@ -2093,7 +1999,6 @@ onUnmounted(() => {
   <SettingsDialog
     v-if="isLoggedIn"
     v-model="settingsDialogVisible"
-    :import-watcher="importWatcher"
     :database-path="summary?.databasePath ?? ''"
     :initial-tab="settingsInitialTab"
     :resolve-budget-project-codes="resolveBudgetProjectCodesFromPortal"

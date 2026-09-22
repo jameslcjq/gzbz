@@ -2,18 +2,21 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pdfParser } from './pdfParser';
 import { ofdParser } from './ofdParser';
-import { qrParser } from './qrParser';
 import { mergeAndValidate } from './validator';
 import type { FileSniffResult, MergedResult, ParseInvoiceOptions, ParseResult } from './types';
 import { assertExternalArchiveForRead, assertExternalFileForRead } from '../../../security/externalFileGuard';
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff']);
 
+/**
+ * 自动识别只剩 PDF / OFD 两种结构化来源。
+ *
+ * 图片发票不再做自动识别：OCR 早已移除，照片扫二维码也于 2026-09-22 移除
+ * （实测成功率不高，拍歪一点、二维码小一点就扫不出，人还得再核一遍）。
+ * 图片仍然可以导入、归档、预览，字段一律手工录。
+ */
 export async function parseInvoiceFile(filePath: string, options: ParseInvoiceOptions = {}): Promise<MergedResult> {
-  const opts: ParseInvoiceOptions = {
-    enableQrDecode: true,
-    ...options,
-  };
+  const opts: ParseInvoiceOptions = { ...options };
   const sniff = await sniffFile(filePath);
   const results: ParseResult[] = [];
 
@@ -22,13 +25,14 @@ export async function parseInvoiceFile(filePath: string, options: ParseInvoiceOp
   } else if (ofdParser.canParse(filePath, sniff)) {
     results.push(await ofdParser.parse(filePath, opts));
   } else if (sniff.isImage) {
-    if (opts.enableQrDecode) {
-      try {
-        results.push(await qrParser.parse(filePath, opts));
-      } catch {
-        // QR 解码失败不回传错误
-      }
-    }
+    // 图片是受支持的类型，只是没有自动识别——不能落到下面那条「暂不支持」里去。
+    results.push({
+      source: 'manual',
+      fields: {},
+      confidence: 0,
+      errors: ['图片发票需要手工录入：请对照预览填写票面信息'],
+      meta: { ...sniff },
+    });
   } else {
     results.push({
       source: 'manual',
@@ -86,4 +90,3 @@ export * from './types';
 export * from './validator';
 export * from './pdfParser';
 export * from './ofdParser';
-export * from './qrParser';

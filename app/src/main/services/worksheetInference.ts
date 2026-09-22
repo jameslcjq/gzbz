@@ -11,7 +11,6 @@ const N = {
   activeSalary: '\u5728\u804c\u5de5\u8d44',
   retiredSalary: '\u9000\u4f11\u5de5\u8d44',
   otherSalary: '\u5176\u4ed6\u5de5\u8d44',
-  annualReport: '\u5de5\u8d44\u5e74\u62a5',
   townshipAllowance: '\u4e61\u9547\u8865\u8d34',
   hrDetail: '\u5728\u7f16\u6559\u804c\u5de5\u57fa\u672c\u4fe1\u606f',
   hrInfo: '\u4eba\u4e8b\u4fe1\u606f'
@@ -33,9 +32,9 @@ const headerAliases: Record<string, Record<string, string>> = {
   }
 }
 
-const fileNameAliases: Array<{ keyword: string; worksheetName: string }> = [
-  { keyword: '\u5de5\u8d44\u5e74\u62a5', worksheetName: N.annualReport }
-]
+// \u6587\u4ef6\u540d\u522b\u540d\u53ea\u662f\u5019\u9009\uff0c\u547d\u4e2d\u540e\u4ecd\u8981\u6309\u5185\u5bb9\u786e\u8ba4\uff08AGENTS.md \u5bfc\u5165\u89c4\u5219 \u00a77\uff09\u3002
+// \u5de5\u8d44\u5e74\u62a5\u66fe\u662f\u552f\u4e00\u4e00\u6761\uff0c\u8be5\u6a21\u5757\u5df2\u4e8e 2026-09-22 \u5220\u9664\u3002
+const fileNameAliases: Array<{ keyword: string; worksheetName: string }> = []
 
 export type MultiRowConfig = {
   worksheetName: string
@@ -56,16 +55,6 @@ export const multiRowConfigs: MultiRowConfig[] = [
     titleKeyword: '\u6cad\u9633\u53bf\u4e61\u9547\u5de5\u4f5c\u8865\u8d34\u5ba1\u6279\u8868',
     leafHeaderRow: 3,
     dataStartRow: 4,
-    firstColumnMustBeNumeric: true
-  },
-  {
-    worksheetName: N.annualReport,
-    titleRow: 0,
-    titleKeyword: '\u4e8b\u4e1a\u5355\u4f4d\u4eba\u5458\u4fe1\u606f\u8868',
-    leafHeaderRow: 5,
-    dataStartRow: 6,
-    useWorksheetFields: true,
-    dataColumnCount: 74,
     firstColumnMustBeNumeric: true
   },
   {

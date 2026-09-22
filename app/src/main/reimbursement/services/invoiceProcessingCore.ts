@@ -223,11 +223,13 @@ function convertLegacyOcrRaw(raw: any): any {
     qr: 'qr',
     pdf: 'pdf',
     ofd: 'ofd',
-    ocr: 'local_ocr',
     api: 'platform_verify',
   }
   const steps: RecognitionStep[] = []
   for (const [source, data] of Object.entries(raw.sources || {})) {
+    // OCR 已移除。老缓存里可能还留着 ocr 来源，但界面上已经没有对应的列，
+    // 还原出来只会变成一条没人认识的步骤，直接跳过。
+    if (source === 'ocr') continue
     const d: any = data || {}
     const fields = d.fields || {}
     const hasFields = Object.keys(fields).length > 0

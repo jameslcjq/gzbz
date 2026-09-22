@@ -208,6 +208,9 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   { table: '预算行政在职', syncClass: 'sync', deprecated: true, note: '历史行政预算表；生产库从未写入过，预算模块已移除。' },
   { table: '预算行政离退休', syncClass: 'sync', deprecated: true, note: '历史行政预算表；生产库从未写入过，预算模块已移除。' },
   { table: '退休养老金', syncClass: 'sync', deprecated: true, note: '历史表；生产库 0 行，随预算模块一并停用。' },
+  // 工资年报同理（2026-09-22 删除模块、保留数据）：已从 worksheets-retained.json 移除，
+  // 必须静态登记，否则老库里这张表会让启动校验拦停程序。
+  { table: '工资年报', syncClass: 'sync', deprecated: true, note: '历史工资年报数据；年报模块已移除，旧数据继续保留。' },
 
   // ── 历史遗留表（本版本已不再创建，只存在于升级上来的旧库）──────────────
   //
