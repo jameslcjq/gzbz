@@ -479,7 +479,9 @@ function approvalHalfHtml(app: TravelApplication): string {
         </tr>
       </table>
       <div class="sp-sign">
-        <span>申请人：${vAt(esc(app.applicant_name), 10.95)}</span>
+        <!-- 申请人不打印，留空手签：这一栏是本人签字栏，打上去就失去签字的意义。
+             「申请人：」三个字纸上已经印好，这里只占位、不输出内容。 -->
+        <span>申请人：</span>
         <!-- 「年」「月」「日」纸上已经印好了，只把数字打进对应的空档：
              这三个字放在 v() 外面，不打印但仍然占位，数字才落得准。
              与上面出差时间那一行同一个做法。 -->
@@ -622,14 +624,16 @@ function bxLineRow(entry?: BxEntry): string {
   // 住宿天数取登记时填的住宿晚数；老数据没有这个字段，按「出差天数 − 1」兜底
   // （当天来回不住宿，今天去明天回住一晚）。
   const stayDays = lodgingNights(line)
+  // 天数只在对应金额有值时才打：没填这笔费用（金额格本来就空），
+  // 天数栏还打着出差天数，看着像漏填了金额。三栏同一条规矩。
   return `
     <tr class="bx-r-data bx-line-shift">
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.start_place), SP_FIT.bxPlace, 9.09)}</td>
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.end_place), SP_FIT.bxPlace, 9.09)}</td>
       <td>${v(String(travelerCountOf(entry.app)))}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
-      <td class="bx-c-hotel-days">${v(amt(stayDays))}</td><td class="bx-c-hotel-amount">${v(amt(line.hotel_fee))}</td>
-      <td class="bx-c-meal-days">${v(amt(line.days))}</td><td class="bx-c-meal-amount">${v(amt(line.meal_allowance))}</td>
-      <td class="bx-c-city-days">${v(amt(line.days))}</td><td class="bx-c-city-amount">${v(amt(cityAmount))}</td>
+      <td class="bx-c-hotel-days">${v(numVal(line.hotel_fee) ? amt(stayDays) : '')}</td><td class="bx-c-hotel-amount">${v(amt(line.hotel_fee))}</td>
+      <td class="bx-c-meal-days">${v(numVal(line.meal_allowance) ? amt(line.days) : '')}</td><td class="bx-c-meal-amount">${v(amt(line.meal_allowance))}</td>
+      <td class="bx-c-city-days">${v(cityAmount ? amt(line.days) : '')}</td><td class="bx-c-city-amount">${v(amt(cityAmount))}</td>
       <td colspan="2" class="bx-c-insurance-count"></td><td colspan="2" class="bx-c-insurance-amount">${v(amt(line.insurance_fee))}</td>
       <td class="bx-c-ticket-count"></td><td class="bx-c-ticket-amount">${v(amt(line.ticket_fee))}</td>
     </tr>
@@ -718,9 +722,9 @@ function bxFormHtml(form: BxForm): string {
         <tr class="bx-r-data bx-line-shift">
           <td colspan="7" class="bx-subtotal-label">小　　　　计</td>
           <td colspan="2">${v(amt(totalTransport))}</td>
-          <td class="bx-c-hotel-days">${v(amt(totalStayDays))}</td><td class="bx-c-hotel-amount">${v(amt(totalHotel))}</td>
-          <td class="bx-c-meal-days">${v(amt(totalDays))}</td><td class="bx-c-meal-amount">${v(amt(totalMeal))}</td>
-          <td class="bx-c-city-days">${v(amt(totalDays))}</td><td class="bx-c-city-amount">${v(amt(totalCity))}</td>
+          <td class="bx-c-hotel-days">${v(totalHotel ? amt(totalStayDays) : '')}</td><td class="bx-c-hotel-amount">${v(amt(totalHotel))}</td>
+          <td class="bx-c-meal-days">${v(totalMeal ? amt(totalDays) : '')}</td><td class="bx-c-meal-amount">${v(amt(totalMeal))}</td>
+          <td class="bx-c-city-days">${v(totalCity ? amt(totalDays) : '')}</td><td class="bx-c-city-amount">${v(amt(totalCity))}</td>
           <td colspan="2" class="bx-c-insurance-count"></td><td colspan="2" class="bx-c-insurance-amount">${v(amt(totalInsurance))}</td>
           <td class="bx-c-ticket-count"></td><td class="bx-c-ticket-amount">${v(amt(totalTicket))}</td>
         </tr>

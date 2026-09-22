@@ -27,10 +27,6 @@ extraResources:
     to: rules
     filter:
       - "*"
-  - from: native
-    to: native
-    filter:
-      - laojiu-automation-helper.exe
   - from: src/main/reimbursement/db/migrations
     to: migrations/reimbursement
     filter:

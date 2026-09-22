@@ -254,7 +254,7 @@ function audit(app: any, settings: any): string {
   const purpose = [...new Set(lines.map((line: any) => line.purpose).filter(Boolean))].join('；')
   return `<section class="school-form"><h1>${title(app, settings, '财务支出审核监督表')}</h1><div class="sf-meta" style="justify-content:flex-end">${esc(String(app.created_at || '').slice(0, 10))}</div>
     <table class="sf-audit"><tr><td colspan="2">报销内容（按照会计科目分类）：${vFit(settings.reimbursementSubject, FIT.auditSubject, FIT_PT.audit, { dx: 10.56, minPt: MIN_PT })}</td></tr>
-    <tr><td>报销金额：大写　${vFit(rmbUpper(num(app.total_amount)), FIT.auditAmount, FIT_PT.audit, { dx: 2.13, minPt: MIN_PT })}</td><td>小写　${vFit(num(app.total_amount).toFixed(2), FIT.auditAmount, FIT_PT.audit, { dx: 2.13, minPt: MIN_PT })}</td></tr>
+    <tr><td>报销金额：大写　${vFit(rmbUpper(num(app.total_amount)), FIT.auditAmount, FIT_PT.audit, { dx: 2.13, minPt: MIN_PT })}</td><td>小写　${vFit(num(app.total_amount).toFixed(2), FIT.auditAmount, FIT_PT.audit, { dx: 22.13, minPt: MIN_PT })}</td></tr>
     <tr><td>单据　　　张</td><td>附件　　　张</td></tr>
     <tr class="sf-purpose"><td colspan="2">支出用途说明：${vFit(purpose, FIT.auditPurpose, FIT_PT.audit, { dx: -6.29, minPt: MIN_PT })}<br><br><br>经办人：　　　　　　　　　　　　　　　复核人：</td></tr>
     <tr class="sf-review"><td colspan="2">单位民主理财小组审核并签字：</td></tr>

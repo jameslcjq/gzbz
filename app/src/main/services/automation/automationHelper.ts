@@ -14,10 +14,26 @@ const execFileAsync = promisify(execFile)
 const HELPER_EXE = 'laojiu-automation-helper.exe'
 const COLLECT_TIMEOUT_MS = 30_000
 
+/**
+ * 采集助手不再随安装包分发（2026-09-22）。
+ *
+ * 它是 .NET 自包含单文件，152MB —— 比整个业务代码大一个量级，而入口只有
+ * 「系统设置 → 采集助手」，要输内部口令才显示，正式用户永远碰不到。
+ * 为一个现场排障工具让每台学校机器背 152MB 不划算，所以改成**需要时手动放**：
+ * 把 laojiu-automation-helper.exe 拷到程序安装目录下的 native\ 里即可，代码会自动找到。
+ *
+ * 老版本装过的机器，resources\native 里那份仍然有效（第二条候选），不用清理。
+ */
 function candidateHelperPaths(): string[] {
   const override = process.env.PAYROLL_AUTOMATION_HELPER?.trim()
+  const installRootNative = app.isPackaged
+    ? join(dirname(app.getPath('exe')), 'native', HELPER_EXE)
+    : ''
   const paths = [
     override,
+    // 手动放置的位置：程序安装目录\native\（推荐）
+    installRootNative,
+    // 老安装包里的位置：resources\native\
     app.isPackaged ? join(process.resourcesPath, 'native', HELPER_EXE) : '',
     resolve(__dirname, '../native', HELPER_EXE),
     resolve(__dirname, '../../native', HELPER_EXE),
@@ -37,7 +53,11 @@ export function getAutomationHelperStatus(): AutomationHelperStatus {
     available: Boolean(helperPath),
     helperPath: helperPath ?? undefined,
     debugRoot: automationDebugRoot,
-    message: helperPath ? '采集助手已就绪' : '未找到 laojiu-automation-helper.exe，请先重新构建应用'
+    message: helperPath
+      ? '采集助手已就绪'
+      : app.isPackaged
+        ? `未找到采集助手。它不随安装包分发，需要时把 ${HELPER_EXE} 拷到 ${join(dirname(app.getPath('exe')), 'native')} 下即可。`
+        : `未找到 ${HELPER_EXE}，开发环境请先执行 npm run build:helper`
   }
 }
 

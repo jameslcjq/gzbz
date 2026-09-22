@@ -407,20 +407,24 @@ describe('A4 套打（激光打印机不用建自定义纸张）', () => {
 
 describe('差旅费报销单的三个天数列', () => {
   // 子表头 21 列里有三个「天数」：第 10 列住宿费、第 12 列伙食补助费、第 14 列市内交通费。
-  // 原来只填了第 14 列（每日补助并入市内交通费时顺带放的），10 和 12 是空的 ——
-  // 结果伙食补助费有金额没天数，看着像漏打。三列都要填。
+  //
+  // 规则是**有金额才有天数**，两个方向都要成立：
+  //   - 有金额没天数：最初只填了第 14 列（每日补助并入市内交通费时顺带放的），
+  //     10 和 12 空着，伙食补助费有金额没天数，看着像漏打；
+  //   - 没金额却有天数：三列一律填 line.days 之后，没填这笔费用的栏目
+  //     （金额格本来就空）还打着出差天数，看着像漏填金额（2026-09-22）。
   const doc = source(`${VIEW_DIR}/TravelReimbursementDocuments.vue`)
 
-  it('三个天数列都填：住宿取住宿晚数，伙食与市内交通取出差天数', () => {
+  it('有金额才填天数：住宿取住宿晚数，伙食与市内交通取出差天数', () => {
     // 这三组单元格带 bx-fee 类（住宿费/伙食补助费/市内交通费要能整组左右微调）。
-    expect(doc).toContain('<td class="bx-c-hotel-days">${v(amt(stayDays))}</td><td class="bx-c-hotel-amount">${v(amt(line.hotel_fee))}</td>')
-    expect(doc).toContain('<td class="bx-c-meal-days">${v(amt(line.days))}</td><td class="bx-c-meal-amount">${v(amt(line.meal_allowance))}</td>')
-    expect(doc).toContain('<td class="bx-c-city-days">${v(amt(line.days))}</td><td class="bx-c-city-amount">${v(amt(cityAmount))}</td>')
+    expect(doc).toContain(`<td class="bx-c-hotel-days">\${v(numVal(line.hotel_fee) ? amt(stayDays) : '')}</td><td class="bx-c-hotel-amount">\${v(amt(line.hotel_fee))}</td>`)
+    expect(doc).toContain(`<td class="bx-c-meal-days">\${v(numVal(line.meal_allowance) ? amt(line.days) : '')}</td><td class="bx-c-meal-amount">\${v(amt(line.meal_allowance))}</td>`)
+    expect(doc).toContain(`<td class="bx-c-city-days">\${v(cityAmount ? amt(line.days) : '')}</td><td class="bx-c-city-amount">\${v(amt(cityAmount))}</td>`)
   })
 
-  it('小计行的三个天数也跟着合计', () => {
-    expect(doc).toContain('<td class="bx-c-hotel-days">${v(amt(totalStayDays))}</td><td class="bx-c-hotel-amount">${v(amt(totalHotel))}</td>')
-    expect(doc).toContain('<td class="bx-c-meal-days">${v(amt(totalDays))}</td><td class="bx-c-meal-amount">${v(amt(totalMeal))}</td>')
+  it('小计行同样只在有金额时填天数', () => {
+    expect(doc).toContain(`<td class="bx-c-hotel-days">\${v(totalHotel ? amt(totalStayDays) : '')}</td><td class="bx-c-hotel-amount">\${v(amt(totalHotel))}</td>`)
+    expect(doc).toContain(`<td class="bx-c-meal-days">\${v(totalMeal ? amt(totalDays) : '')}</td><td class="bx-c-meal-amount">\${v(amt(totalMeal))}</td>`)
     expect(doc).toContain('const totalStayDays = sum((l) => lodgingNights(l))')
   })
 

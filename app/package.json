@@ -1,6 +1,6 @@
 {
   "name": "gongzi-reimbursement-electron",
-  "version": "2.6.40",
+  "version": "2.6.41",
   "private": true,
   "productName": "老九工资报账系统",
   "description": "工资报账与账务辅助合并桌面程序",
@@ -9,7 +9,7 @@
     "dev": "vite",
     "clean:build": "node scripts/clean-build.mjs",
     "build:helper": "dotnet publish ../tools/laojiu-automation-helper/laojiu-automation-helper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -p:IncludeNativeLibrariesForSelfExtract=true -o native",
-    "build": "npm run clean:build && npm run build:helper && vue-tsc --noEmit && vite build && node scripts/patch-reimbursement-worker-imports.mjs",
+    "build": "npm run clean:build && vue-tsc --noEmit && vite build && node scripts/patch-reimbursement-worker-imports.mjs",
     "dist": "npm run build && electron-builder --win nsis",
     "dist:copy2": "npm run build && electron-builder --win nsis --config installer/electron-builder.copy2.yml",
     "preview": "vite preview",
@@ -70,13 +70,6 @@
         ]
       },
       {
-        "from": "native",
-        "to": "native",
-        "filter": [
-          "laojiu-automation-helper.exe"
-        ]
-      },
-      {
         "from": "src/main/reimbursement/db/migrations",
         "to": "migrations/reimbursement",
         "filter": [
@@ -128,36 +121,33 @@
     }
   },
   "dependencies": {
-    "@element-plus/icons-vue": "^2.3.2",
     "adm-zip": "0.6.1",
     "better-sqlite3": "^12.10.0",
     "chokidar": "^5.0.0",
-    "dayjs": "^1.11.20",
-    "element-plus": "^2.13.6",
     "exceljs": "^4.4.0",
     "fast-xml-parser": "^5.2.5",
     "imapflow": "^1.3.3",
-    "jszip": "^3.10.1",
     "mailparser": "^3.9.8",
-    "pdf-lib": "^1.17.1",
     "pdf-parse": "^1.1.1",
-    "pinia": "^3.0.4",
-    "vue": "^3.5.31",
-    "vue-router": "^4.5.1",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
-    "yauzl": "2.10.0"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
     "@types/adm-zip": "^0.5.7",
     "@types/better-sqlite3": "^7.6.13",
     "@types/mailparser": "^3.4.6",
     "@types/pdf-parse": "^1.1.5",
     "@types/yauzl": "2.10.3",
     "@vitejs/plugin-vue": "^6.0.5",
+    "dayjs": "^1.11.20",
     "electron": "42.11.3",
     "electron-builder": "^26.8.1",
+    "element-plus": "^2.13.6",
     "esbuild": "0.28.2",
     "jquery-easyui": "^1.5.21",
+    "jszip": "^3.10.1",
+    "pdf-lib": "^1.17.1",
+    "pinia": "^3.0.4",
     "sass": "^1.99.0",
     "typescript": "^5.7.3",
     "unplugin-element-plus": "^0.11.2",
@@ -166,7 +156,10 @@
     "vite-plugin-electron": "^0.29.1",
     "vite-plugin-electron-renderer": "^0.14.6",
     "vitest": "^4.1.8",
-    "vue-tsc": "^2.2.0"
+    "vue": "^3.5.31",
+    "vue-router": "^4.5.1",
+    "vue-tsc": "^2.2.0",
+    "yauzl": "2.10.0"
   },
   "overrides": {
     "exceljs": {
