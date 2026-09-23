@@ -104,8 +104,13 @@ export type MonthlyPayrollPersistResult = {
 }
 
 export async function persistMonthlyPayrollRun(
-  payload: MonthlyPayrollRunInput
+  payload: MonthlyPayrollRunInput,
+  options: {
+    /** 生成时三张工资表的内容指纹；同步后据此判断这份报表是否仍对得上数据。 */
+    salaryTablesFingerprint?: string | null
+  } = {}
 ): Promise<MonthlyPayrollPersistResult> {
+  const salaryTablesFingerprint = options.salaryTablesFingerprint ?? null
   const database = await getDatabase()
   const outdatedAt = new Date().toISOString()
   // 同月重新生成不是覆盖旧记录，而是标记旧结果过期，便于追溯并提醒已推送结果需要重推。
@@ -120,7 +125,7 @@ export async function persistMonthlyPayrollRun(
   // 工资部分内容未变时，把社保结果追加更新到原记录，而不是“标过期 + 新增一条”——
   // 同一业务月历史里只留一条，已完成的工资推送/送审状态原样保留（工资没变，不需重推重审）。
   if (oldRuns.length === 1 && isSocialAppendToPreviousRun(oldRuns[0], payload)) {
-    await appendSocialToMonthlyPayrollRun(database, oldRows[0], oldRuns[0], payload)
+    await appendSocialToMonthlyPayrollRun(database, oldRows[0], oldRuns[0], payload, salaryTablesFingerprint)
     return { appendedRunId: oldRuns[0].id }
   }
   await run(
@@ -177,8 +182,8 @@ export async function persistMonthlyPayrollRun(
       source_salary_path, source_social_path, source_tax_path,
       insurance_import_path, voucher_import_path, salary_import_path, payroll_backpay_path,
       report_fingerprint, tax_field, data_source_mode, report_snapshot,
-      quota_match_local_summary
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      quota_match_local_summary, salary_tables_fingerprint
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       payload.year,
       payload.month,
@@ -205,17 +210,39 @@ export async function persistMonthlyPayrollRun(
       payload.taxField,
       payload.dataSourceMode,
       payload.reportSnapshot ? JSON.stringify(payload.reportSnapshot) : null,
-      payload.quotaMatchLocalSummary ? JSON.stringify(payload.quotaMatchLocalSummary) : null
+      payload.quotaMatchLocalSummary ? JSON.stringify(payload.quotaMatchLocalSummary) : null,
+      salaryTablesFingerprint
     ]
   )
   return { appendedRunId: null }
+}
+
+/**
+ * 「报表无变化、沿用上次结果」时补记指纹。
+ *
+ * 报表内容与上次完全相同，说明上次那条就是当前三张表算出来的结果；老记录没有指纹，
+ * 或生成时的重算写回改了三张表，都在这里对齐，免得同步到另一台后被当成对不上而判过期。
+ */
+export async function recordRunSalaryTablesFingerprint(
+  runId: number,
+  salaryTablesFingerprint: string | null
+): Promise<void> {
+  if (!salaryTablesFingerprint) return
+  const database = await getDatabase()
+  await run(
+    database,
+    `UPDATE monthly_payroll_runs SET salary_tables_fingerprint = ?
+      WHERE id = ? AND COALESCE(salary_tables_fingerprint, '') <> ?`,
+    [salaryTablesFingerprint, runId, salaryTablesFingerprint]
+  )
 }
 
 async function appendSocialToMonthlyPayrollRun(
   database: Awaited<ReturnType<typeof getDatabase>>,
   previousRow: Record<string, unknown>,
   previous: MonthlyPayrollRun,
-  payload: MonthlyPayrollRunInput
+  payload: MonthlyPayrollRunInput,
+  salaryTablesFingerprint: string | null
 ): Promise<void> {
   const batchId = await createOperationBatch(database, {
     kind: 'monthly-payroll.append-social',
@@ -286,7 +313,8 @@ async function appendSocialToMonthlyPayrollRun(
         salary_import_path = COALESCE(?, salary_import_path),
         payroll_backpay_path = COALESCE(?, payroll_backpay_path),
         report_fingerprint = ?, tax_field = ?, data_source_mode = ?,
-        report_snapshot = ?, quota_match_local_summary = ?
+        report_snapshot = ?, quota_match_local_summary = ?,
+        salary_tables_fingerprint = ?
       WHERE id = ?`,
     [
       payload.unitFullName,
@@ -313,6 +341,7 @@ async function appendSocialToMonthlyPayrollRun(
       payload.dataSourceMode,
       payload.reportSnapshot ? JSON.stringify(payload.reportSnapshot) : null,
       payload.quotaMatchLocalSummary ? JSON.stringify(payload.quotaMatchLocalSummary) : null,
+      salaryTablesFingerprint,
       previous.id
     ]
   )

@@ -117,16 +117,32 @@ const 临时五人 = [
   { 姓名: '戊', 证件号码: '320000199001010053', 基本工资: 4000, 养老个人: 396.16, 基本医疗个人: 97.14, 大额医疗个人: 5, 失业个人: 24.29, 养老单位: 792.32, 基本医疗单位: 340.03, 大额医疗单位: 5, 失业单位: 24.29, 工伤单位: 19.44, 生育单位: 48.57, 是否参加养老保险: '是', 是否参加医疗保险: '是', 是否参加失业保险: '是', 是否参加工伤保险: '是', 是否参加生育保险: '是' }
 ]
 
+/** 按「征收项目｜征收品目」里的关键字剔除申报行，模拟申报文件漏了某一组。 */
+function withoutItems(rows: unknown[][], ...keywords: string[]): unknown[][] {
+  const header = rows[0].map((cell) => String(cell ?? '').trim())
+  const projectAt = header.indexOf('征收项目')
+  const itemAt = header.indexOf('征收品目')
+  if (projectAt < 0 || itemAt < 0) throw new Error('申报样本里没有征收项目/征收品目列')
+  const normalize = (value: unknown) =>
+    String(value ?? '').replace(/\s+/g, '').replace(/[（）]/g, (char) => (char === '（' ? '(' : ')'))
+  return rows.filter((row, index) => {
+    if (index === 0) return true
+    const text = `${normalize(row[projectAt])}|${normalize(row[itemAt])}`
+    return !keywords.some((keyword) => text.includes(normalize(keyword)))
+  })
+}
+
+/** 工资批次编码带上：一个人可以有多条行（数币卡人员的交通费走 002），人数必须按人算。 */
 function seedActiveSalary(
-  rows: Array<{ idCard: string; name?: string; pension: number; annuity: number; medical: number; unemployment: number; housing: number; tax: number }>
+  rows: Array<{ idCard: string; name?: string; batch?: string; pension: number; annuity: number; medical: number; unemployment: number; housing: number; tax: number }>
 ): void {
   state.db!.exec(`CREATE TABLE IF NOT EXISTS 在职工资 (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, 证件号码 TEXT, 姓名 TEXT, 养老保险缴费 REAL, 职业年金缴费 REAL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, 证件号码 TEXT, 姓名 TEXT, 工资批次编码 TEXT, 养老保险缴费 REAL, 职业年金缴费 REAL,
     医疗保险 REAL, 失业保险 REAL, 公积金 REAL, 当月个人所得税 REAL)`)
   for (const row of rows) {
     state.db!
-      .prepare('INSERT INTO 在职工资 (证件号码, 姓名, 养老保险缴费, 职业年金缴费, 医疗保险, 失业保险, 公积金, 当月个人所得税) VALUES (?,?,?,?,?,?,?,?)')
-      .run(row.idCard, row.name ?? '', row.pension, row.annuity, row.medical, row.unemployment, row.housing, row.tax)
+      .prepare('INSERT INTO 在职工资 (证件号码, 姓名, 工资批次编码, 养老保险缴费, 职业年金缴费, 医疗保险, 失业保险, 公积金, 当月个人所得税) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(row.idCard, row.name ?? '', row.batch ?? '001', row.pension, row.annuity, row.medical, row.unemployment, row.housing, row.tax)
   }
 }
 
@@ -306,8 +322,118 @@ describe('月度核对关卡', () => {
     const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
     expect(report.passed).toBe(false)
     expect(report.blockers[0]).toContain('人数对不上')
-    expect(report.activeRowCount).toBe(240)
+    expect(report.activeHeadcount).toBe(240)
     expect(report.temporaryPeopleCount).toBe(5)
+  })
+
+  it('一个人两个批次只算一个人：行数不是人数', async () => {
+    // 数币卡人员的交通费走 002 批次，基本工资在 001，同一个人两行。
+    // 按行数算会变成 241 人，人数关卡就会拿一个虚高的数去拦本来正常的月份。
+    seedActiveFrom241(240)
+    seedActiveSalary([
+      { idCard: 'A000000', name: '在职0', batch: '002', pension: 0, annuity: 0, medical: 0, unemployment: 0, housing: 0, tax: 0 }
+    ])
+    expect(state.db!.prepare('SELECT COUNT(*) AS n FROM 在职工资').get()).toMatchObject({ n: 241 })
+
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+
+    expect(report.activeHeadcount).toBe(240)
+  })
+
+  it('同一个人跨批次的金额要相加，不能只取一条', async () => {
+    seedActiveSalary([
+      { idCard: 'A000001', name: '甲', batch: '001', pension: 100, annuity: 0, medical: 30, unemployment: 0, housing: 0, tax: 0 },
+      { idCard: 'A000001', name: '甲', batch: '002', pension: 20, annuity: 0, medical: 5, unemployment: 0, housing: 0, tax: 0 }
+    ])
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+
+    expect(report.activeHeadcount).toBe(1)
+    expect(report.insurance.items.find((item) => item.item === 'pension-institution')?.personal?.active).toBe(120)
+  })
+
+  it('申报文件缺了工伤、生育：先报缺行，而不是把人支去查临时工资表', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    // 去掉工伤与生育两组行，模拟漏下载了人社局那一家的数据。
+    registerWorkbook('/missing.xls', withoutItems(declarationRows, '工伤', '生育'), 'Sheet1')
+
+    const report = await runTemporaryPayrollReconcile('2026-09', '/missing.xls')
+
+    expect(report.passed).toBe(false)
+    expect(report.blockers[0]).toContain('缺少')
+    expect(report.blockers[0]).toContain('工伤保险（单位）')
+    expect(report.blockers[0]).toContain('生育保险（单位）')
+
+    const injury = report.insurance.items.find((item) => item.item === 'injury')
+    expect(injury?.employer?.declaredMissing).toBe(true)
+    // 临时人员确实参了工伤，所以「分摊为负」也会响——但它说的是「临时侧金额大于申报，
+    // 先查临时工资表」，方向完全是反的：错的是申报文件，不是临时工资表。
+    expect(injury?.employer?.negative).toBe(true)
+    expect(report.blockers.join()).toContain('分摊为负')
+  })
+
+  it('临时人员那一项也没金额时，缺行是唯一拦得住的关卡', async () => {
+    seedActiveFrom241(241)
+    // 临时人员未参保工伤、生育：临时侧为 0，「申报 − 临时」= 0 − 0 = 0，分摊不为负。
+    const 未参工伤生育 = 临时五人.map((person) => {
+      const copy = { ...person }
+      delete (copy as Record<string, unknown>)['工伤单位']
+      delete (copy as Record<string, unknown>)['生育单位']
+      copy['是否参加工伤保险'] = '否'
+      copy['是否参加生育保险'] = '否'
+      return copy
+    })
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...未参工伤生育), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    registerWorkbook('/missing.xls', withoutItems(declarationRows, '工伤', '生育'), 'Sheet1')
+
+    const report = await runTemporaryPayrollReconcile('2026-09', '/missing.xls')
+
+    const injury = report.insurance.items.find((item) => item.item === 'injury')
+    expect(injury?.employer?.declaredMissing).toBe(true)
+    // 缺行与「申报 0 元」金额同形：金额、人数两关全都不会响。
+    expect(injury?.employer?.declared).toBe(0)
+    expect(injury?.employer?.active).toBe(0)
+    expect(injury?.employer?.negative).toBe(false)
+    expect(injury?.headcountMatched).toBeUndefined()
+    expect(report.blockers.join()).not.toContain('工伤保险」单位分摊为负')
+    // 只剩缺行这一条拦得住。
+    expect(report.passed).toBe(false)
+    expect(report.blockers[0]).toContain('工伤保险（单位）')
+    expect(report.blockers[0]).toContain('生育保险（单位）')
+  })
+
+  it('申报文件里只缺单位侧：个人侧照常，单位侧单独报缺行', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    registerWorkbook('/missing.xls', withoutItems(declarationRows, '失业保险(单位缴纳)'), 'Sheet1')
+
+    const report = await runTemporaryPayrollReconcile('2026-09', '/missing.xls')
+
+    const unemployment = report.insurance.items.find((item) => item.item === 'unemployment')
+    expect(unemployment?.employer?.declaredMissing).toBe(true)
+    expect(unemployment?.personal?.declaredMissing).toBe(false)
+    expect(report.blockers[0]).toContain('失业保险（单位）')
+  })
+
+  it('完整的申报文件不会误报缺行', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+
+    expect(report.blockers.join()).not.toContain('缺少')
+    for (const entry of report.insurance.items) {
+      expect(entry.personal?.declaredMissing ?? false).toBe(false)
+      expect(entry.employer?.declaredMissing ?? false).toBe(false)
+    }
   })
 
   it('核对结果落库成快照，状态改为待核对', async () => {

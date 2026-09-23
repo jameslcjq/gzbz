@@ -173,6 +173,14 @@ export interface DeclarationItemSummary {
   headcount: number
   /** 各行人数不一致时列出全部取值——不得相加。 */
   headcountConflict?: number[]
+  /**
+   * 当期正常应缴里实际出现过的缴费方。
+   *
+   * 金额一律零初始化后累加，所以「申报 0 元」与「文件里根本没有这一行」在金额上
+   * 完全同形。单位侧在职金额是「申报 − 临时」分摊出来的，没有独立观测值，缺行时
+   * 算术上永远自洽（0 − 0 = 0），只有这个集合能把两者区分开。
+   */
+  sidesPresent: InsuranceSide[]
   unitCodes: string[]
 }
 
@@ -188,6 +196,7 @@ export function summarizeDeclaration(rows: readonly ClassifiedDeclarationRow[]):
   const summary: DeclarationSummary = {}
   const headcounts = new Map<InsuranceItemKey, Set<number>>()
   const unitCodes = new Map<InsuranceItemKey, Set<string>>()
+  const sides = new Map<InsuranceItemKey, Set<InsuranceSide>>()
 
   for (const row of rows) {
     const entry = (summary[row.item] ??= {
@@ -195,10 +204,12 @@ export function summarizeDeclaration(rows: readonly ClassifiedDeclarationRow[]):
       personal: 0,
       employer: 0,
       headcount: 0,
+      sidesPresent: [],
       unitCodes: []
     })
     if (row.side === 'personal') entry.personal += row.amount
     else entry.employer += row.amount
+    ;(sides.get(row.item) ?? sides.set(row.item, new Set()).get(row.item)!).add(row.side)
     if (Number.isFinite(row.headcount) && row.headcount > 0) {
       ;(headcounts.get(row.item) ?? headcounts.set(row.item, new Set()).get(row.item)!).add(row.headcount)
     }
@@ -214,6 +225,7 @@ export function summarizeDeclaration(rows: readonly ClassifiedDeclarationRow[]):
     const counts = [...(headcounts.get(entry.item) ?? [])]
     entry.headcount = counts[0] ?? 0
     if (counts.length > 1) entry.headcountConflict = counts
+    entry.sidesPresent = [...(sides.get(entry.item) ?? [])]
     entry.unitCodes = [...(unitCodes.get(entry.item) ?? [])].sort()
   }
   return summary
@@ -236,6 +248,14 @@ export interface InsuranceSideReconcile {
   matched?: boolean
   /** 分摊结果为负数：说明临时侧金额大于申报，必须阻止生成。 */
   negative: boolean
+  /**
+   * 该缴费方这个月应当有人参保，但申报文件的当期正常应缴里没有对应的行。
+   *
+   * 不是「申报 0 元」——两者金额同形，靠 `sidesPresent` 判定。单位侧只能分摊，临时侧
+   * 那一项也是 0 时「申报 − 临时」= 0 恒自洽，金额与人数两道关卡都不会响；工伤、生育
+   * 只有单位侧，临时人员没参保的月份整组漏掉就是彻底静默，只有这个标记拦得住。
+   */
+  declaredMissing: boolean
 }
 
 export interface InsuranceItemReconcile {
@@ -325,11 +345,17 @@ export function reconcileInsurance(input: ReconcileInput): ReconcileResult {
       headcountConflict: declared?.headcountConflict
     }
 
+    // 该险种这个月应当覆盖多少人。缺行判定要用它：没人参保时文件里本来就不该有这一行
+    //（临时人员一个都没有的月份，企业职工养老就是空的），硬拦会天天误报。
+    const expectedPeople =
+      definition.scope === 'temporary-only'
+        ? temporaryHeadcount
+        : definition.scope === 'active-only'
+          ? (activeHeadcount ?? 0)
+          : (activeHeadcount ?? 0) + temporaryHeadcount
+
     if (activeHeadcount !== undefined && declared) {
-      const expected = definition.scope === 'temporary-only' ? temporaryHeadcount
-        : definition.scope === 'active-only' ? activeHeadcount
-        : activeHeadcount + temporaryHeadcount
-      entry.headcountMatched = expected === declared.headcount
+      entry.headcountMatched = expectedPeople === declared.headcount
     }
 
     for (const side of definition.sides) {
@@ -364,7 +390,8 @@ export function reconcileInsurance(input: ReconcileInput): ReconcileResult {
         temporary,
         active,
         derivation,
-        negative: active < -CENT_TOLERANCE
+        negative: active < -CENT_TOLERANCE,
+        declaredMissing: expectedPeople > 0 && !(declared?.sidesPresent ?? []).includes(side)
       }
       if (derivation === 'observed') {
         const difference = roundCent(declaredAmount - active - temporary)
@@ -429,7 +456,8 @@ export interface TemporaryPayrollReconcileReport {
   blockers: string[]
   /** 在职侧取自三张表还是历史工资信息表，界面要如实标注。 */
   activeSource: 'current-tables' | 'history'
-  activeRowCount: number
+  /** 在职人数，已按证件号码去重（一人多批次只算一个人）。 */
+  activeHeadcount: number
   temporaryPeopleCount: number
   insurance: ReconcileResult
   /** 本期外的调整项：跨期、补缴、退费，单独确认，不参与等式。 */

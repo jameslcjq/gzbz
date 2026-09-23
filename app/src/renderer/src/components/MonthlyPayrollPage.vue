@@ -2150,7 +2150,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           {{ temporaryReconcile.passed ? '核对通过' : '待处理' }}
         </el-tag>
         <span class="temporary-scope">
-          在职 {{ temporaryReconcile.activeRowCount }} 人（{{
+          在职 {{ temporaryReconcile.activeHeadcount }} 人（{{
             temporaryReconcile.activeSource === 'history' ? '历史工资信息表' : '当月三张表'
           }}）＋ 临时 {{ temporaryReconcile.temporaryPeopleCount }} 人
         </span>
@@ -2175,7 +2175,13 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         <el-table-column label="个人：申报 / 在职 / 临时 / 差额" min-width="260">
           <template #default="{ row }">
             <span v-if="!row.personal">—</span>
-            <span v-else :class="{ 'cell-bad': row.personal.matched === false || row.personal.negative }">
+            <span
+              v-else
+              :class="{
+                'cell-bad': row.personal.matched === false || row.personal.negative || row.personal.declaredMissing
+              }"
+            >
+              <el-tag v-if="row.personal.declaredMissing" size="small" type="danger" effect="plain">缺行</el-tag>
               {{ formatMoney(row.personal.declared) }} /
               {{ formatMoney(row.personal.active) }}
               <el-tag v-if="row.personal.derivation === 'allocated'" size="small" effect="plain">分摊</el-tag>
@@ -2187,7 +2193,8 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         <el-table-column label="单位：申报 / 在职 / 临时" min-width="230">
           <template #default="{ row }">
             <span v-if="!row.employer">—</span>
-            <span v-else :class="{ 'cell-bad': row.employer.negative }">
+            <span :class="{ 'cell-bad': row.employer.negative || row.employer.declaredMissing }" v-else>
+              <el-tag v-if="row.employer.declaredMissing" size="small" type="danger" effect="plain">缺行</el-tag>
               {{ formatMoney(row.employer.declared) }} /
               {{ formatMoney(row.employer.active) }}
               <el-tag size="small" effect="plain">分摊</el-tag>

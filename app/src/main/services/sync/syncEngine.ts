@@ -38,6 +38,7 @@ import {
   type UnifiedSyncStatus
 } from '../../../shared/sync/runtime'
 import { isSyncableSettingKey } from '../../../shared/sync/appSettingsPolicy'
+import { SyncSalaryPeriodCollector } from './syncSalaryInvalidation'
 import {
   describeUniqueCollision,
   parseUniqueConstraintError
@@ -418,13 +419,16 @@ async function recordReceivedChange(
   )
 }
 
-async function applyIncomingChanges(
+/** 导出仅为回归测试：验证工资变更落库时确实补做了本机报表失效（见 syncSalaryInvalidation.test.ts）。 */
+export async function applyIncomingChanges(
   database: DatabaseConnection,
   payload: UnifiedSyncPayload,
   registrations: SyncableTableRegistration[],
   sourceNodeId: string
 ): Promise<{ applied: number; skipped: number; conflicts: number }> {
   const byName = registrationMap(registrations)
+  // 工资表落库不触发本地写路径上的失效钩子，期间与收到的报表在这里逐条收集，提交前统一判断一次。
+  const salaryPeriods = new SyncSalaryPeriodCollector()
   let applied = 0
   let skipped = 0
   let conflicts = 0
@@ -490,6 +494,8 @@ async function applyIncomingChanges(
         conflicts++
         continue
       }
+      // 删除与改期间都会让原期间查不到，所以写之前先记一次原期间。
+      await salaryPeriods.note(database, change.tableName, change.syncUid)
       if (change.operation === 'delete') {
         await deleteIncomingRow(database, change.tableName, change.syncUid)
       } else {
@@ -502,11 +508,17 @@ async function applyIncomingChanges(
           change.syncUid,
           change.payload as unknown as SyncRowPayload
         )
+        // 新增的期间、以及改期间之后的新期间，写完才查得到。
+        await salaryPeriods.note(database, change.tableName, change.syncUid)
+        salaryPeriods.noteRun(change.tableName, change.syncUid)
       }
       await writeIncomingRevision(database, change, change.operation === 'delete')
       await recordReceivedChange(database, change.nodeId, change.sequence, false)
       applied++
     }
+    // 与工资写入同一笔事务：要么都落，要么都不落，不会出现"行改了、报表没标过期"。
+    // 放在全部变更落库之后：同包里的报表要拿最终数据去比指纹。
+    await salaryPeriods.flush(database)
     await setSyncCaptureSuppressed(database, false)
     await run(database, 'COMMIT')
   } catch (error) {
@@ -1597,6 +1609,10 @@ export async function resolveUnifiedSyncConflict(
       [self.node_id, conflict.table_name, conflict.sync_uid]
     )
     if (decision === 'take-peer') {
+      // 「采用对方」是另一条写入路径，同样要补做本机报表失效，否则工资换成了对方的，
+      // 按本机旧数据生成的报表还显示有效、还能推送。
+      const salaryPeriods = new SyncSalaryPeriodCollector()
+      await salaryPeriods.note(database, conflict.table_name, conflict.sync_uid)
       if (change.operation === 'delete') {
         await deleteIncomingRow(database, conflict.table_name, conflict.sync_uid)
       } else {
@@ -1606,7 +1622,10 @@ export async function resolveUnifiedSyncConflict(
           conflict.sync_uid,
           change.payload as unknown as SyncRowPayload
         )
+        await salaryPeriods.note(database, conflict.table_name, conflict.sync_uid)
+        salaryPeriods.noteRun(conflict.table_name, conflict.sync_uid)
       }
+      await salaryPeriods.flush(database)
       await writeIncomingRevision(database, change, change.operation === 'delete')
       await run(
         database,

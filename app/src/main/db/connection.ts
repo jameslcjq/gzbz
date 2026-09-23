@@ -351,6 +351,7 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
       salary_import_path TEXT,
       payroll_backpay_path TEXT,
       report_fingerprint TEXT,
+      salary_tables_fingerprint TEXT,
       tax_field TEXT,
       data_source_mode TEXT,
       archived_at TEXT,
@@ -653,7 +654,10 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
     { name: 'exchange_receipt_id', definition: 'TEXT' },
     { name: 'exchange_receipt_at', definition: 'TEXT' },
     { name: 'exchange_receipt_path', definition: 'TEXT' },
-    { name: 'quota_match_local_summary', definition: 'TEXT' }
+    { name: 'quota_match_local_summary', definition: 'TEXT' },
+    // 生成报表时三张工资表的内容指纹。同步收到工资变更后，靠它区分「按新数据算的报表」
+    // 与「旧数据算的报表」，而不是按月份一律判过期（见 salaryTablesFingerprint.ts）。
+    { name: 'salary_tables_fingerprint', definition: 'TEXT' }
   ])
   if (addedMonthlyPayrollColumns.includes('voucher_push_status')) {
     await exec(

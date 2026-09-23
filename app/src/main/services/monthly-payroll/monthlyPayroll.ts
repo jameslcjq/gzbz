@@ -65,8 +65,10 @@ import {
   isMonthlyPayrollMonthArchived,
   normalizeMonthlyPayrollDataSourceMode,
   persistMonthlyPayrollRun,
+  recordRunSalaryTablesFingerprint,
 } from './monthlyPayrollRuns'
 import { registerMonthlyPayrollSources } from './monthlyPayrollSources'
+import { computeSalaryTablesFingerprint } from './salaryTablesFingerprint'
 import {
   buildInsuranceVoucherUsage,
   buildSalaryVoucherUsage,
@@ -644,6 +646,9 @@ export async function generateMonthlyPayrollReportView(
   // 各表只读一次，快照供所有 loader 复用。之后到 Promise.all 之间无写入，快照 === 各 loader 现读，结果等价。
   const aggregateStartedAt = Date.now()
   const integratedSnapshot = await loadIntegratedTablesSnapshot()
+  // 指纹必须取自这份快照：个税、应发的重算写回已经完成，报表就是按它算的，
+  // 对方同步过来的也正是这份落库后的数据。
+  const salaryTablesFingerprint = computeSalaryTablesFingerprint(integratedSnapshot)
 
   const [
     retired,
@@ -778,6 +783,7 @@ export async function generateMonthlyPayrollReportView(
     previousRun?.reportSnapshot?.reconciliation?.status === 'passed' &&
       !shouldGenerateSalaryImport
   ) {
+    await recordRunSalaryTablesFingerprint(previousRun.id, salaryTablesFingerprint)
     return {
       ok: true,
       message: '本次报表内容无变化，未重新生成文件，已沿用上次输出结果',
@@ -906,7 +912,7 @@ export async function generateMonthlyPayrollReportView(
       sheets,
       salaryImportSheets: salaryImportSheets.length ? salaryImportSheets : undefined
     }
-  })
+  }, { salaryTablesFingerprint })
 
   return {
     ok: true,

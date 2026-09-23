@@ -11,6 +11,7 @@ import {
   summarizeDeclaration,
   type ClassifiedDeclarationRow,
   type DeclarationSummary,
+  type InsuranceSideReconcile,
   type LargeMedicalDerivation,
   type TemporaryPayrollReconcileReport
 } from '../../../shared/insuranceDeclaration'
@@ -20,9 +21,11 @@ export type { TemporaryPayrollReconcileReport }
 /**
  * 月度核对：把在职、临时、申报三方摆在一起，全部通过才允许往下走。
  *
- * 顺序是定死的——**人数先于金额**。9 月那 3,651.15 的差额，如果先跑人数，
+ * 顺序是定死的——**缺行先于人数，人数先于金额**。9 月那 3,651.15 的差额，如果先跑人数，
  * 第一眼就是「申报 246 人、本地 245 人，少一个」，根本不用去猜金额怎么拆。
- * 金额差异仍然照常展示供排查，但人数不过就不放行。
+ * 而「该有的行到底到齐没有」要排在人数之前：人数和金额都是拿已有的行算的，行本身缺了，
+ * 这两道关卡算出来的一切都是在错的基数上比。
+ * 金额差异仍然照常展示供排查，但前两道不过就不放行。
  *
  * 这个函数是唯一的关卡入口：界面走它，后台生成也走它，不存在绕过页面直接生成的路径。
  */
@@ -72,7 +75,30 @@ export async function runTemporaryPayrollReconcile(
 
   const blockers: string[] = []
 
-  // ① 人数：最先跑，也最先拦。
+  // ① 申报文件缺行：必须排在人数和金额之前。
+  //
+  // 后面每一道关卡都是拿已有的行去算的，谁都不会问「该有的行到齐没有」。金额零初始化后
+  // 累加，缺行与申报 0 元同形；单位侧在职金额又是「申报 − 临时」分摊的。
+  //
+  // 后果分两种，都要这一关来兜：
+  //   - 临时侧那一项有金额 → 分摊为负会响，但它说的是「临时侧金额大于申报，先查临时工资表」，
+  //     把人指向了完全无辜的文件；
+  //   - 临时侧那一项也是 0 → 0 − 0 = 0 永远自洽，金额和人数两关全都不响。工伤、生育只有
+  //     单位侧，临时人员没参这两项的月份，整组漏掉就是彻底静默。
+  const missingSides = insurance.items.flatMap((entry) =>
+    [entry.personal, entry.employer]
+      .filter((side): side is InsuranceSideReconcile => Boolean(side?.declaredMissing))
+      .map((side) => `${entry.label}（${side.side === 'personal' ? '个人' : '单位'}）`)
+  )
+  if (missingSides.length) {
+    blockers.push(
+      `申报文件的当期正常应缴里缺少：${missingSides.join('、')}。` +
+        `本月有人参保的险种都应当有对应的行，常见原因是漏了人社局、医保局、机关事业养老处中某一家的数据，` +
+        `请确认申报文件是否下全`
+    )
+  }
+
+  // ② 人数。
   for (const entry of insurance.items) {
     if (entry.headcountConflict?.length) {
       blockers.push(
@@ -86,7 +112,7 @@ export async function runTemporaryPayrollReconcile(
     }
   }
 
-  // ② 认不出来的申报行：不得静默忽略。
+  // ③ 认不出来的申报行：不得静默忽略。
   const unclassified = partition.unclassified.map((item) => ({
     rowIndex: item.row.rowIndex,
     itemName: item.row.itemName,
@@ -96,12 +122,12 @@ export async function runTemporaryPayrollReconcile(
     blockers.push(`申报文件有 ${unclassified.length} 行认不出险种或缴费方，必须先确认归属`)
   }
 
-  // ③ 申报文件跨了多个月：口径不清时不放行。
+  // ④ 申报文件跨了多个月：口径不清时不放行。
   if (declaration.periods.length > 1) {
     blockers.push(`申报文件覆盖了多个期间（${declaration.periods.join('、')}），请确认本期范围`)
   }
 
-  // ④ 金额：可核对项的差额，以及分摊为负。
+  // ⑤ 金额：可核对项的差额，以及分摊为负。
   for (const entry of insurance.items) {
     for (const side of [entry.personal, entry.employer]) {
       if (!side) continue
@@ -127,7 +153,7 @@ export async function runTemporaryPayrollReconcile(
     }
   }
 
-  // ⑤ 大额医疗标准：用申报文件反算一遍，标准变了必须先改设置，不能按旧标准静默算错。
+  // ⑥ 大额医疗标准：用申报文件反算一遍，标准变了必须先改设置，不能按旧标准静默算错。
   if (largeMedical.source === 'derived') {
     if (!largeMedical.rate) {
       blockers.push('临时人员工资表没有大额医疗列，而单位设置里的「大额医疗互助每人每月标准」是 0，无法推算')
@@ -139,7 +165,7 @@ export async function runTemporaryPayrollReconcile(
     }
   }
 
-  // ⑥ 临时人员本月没有数据：缺依据不能显示核对通过。
+  // ⑦ 临时人员本月没有数据：缺依据不能显示核对通过。
   if (!temporary.found) {
     blockers.push(`${period} 还没有导入临时人员工资表；没有这份依据就拆不出在职金额`)
   }
@@ -150,7 +176,7 @@ export async function runTemporaryPayrollReconcile(
     passed,
     blockers,
     activeSource: active.source,
-    activeRowCount: active.rowCount,
+    activeHeadcount: active.headcount,
     temporaryPeopleCount: temporary.peopleCount,
     insurance,
     adjustments: partition.adjustments,
@@ -237,17 +263,17 @@ function deriveLargeMedical(input: {
 }
 
 function buildActiveHeadcount(active: ActiveSideTotals): Record<string, number> {
-  // 在职侧目前只有整表行数这一个人数口径：三张表没有逐险种参保标记。
+  // 在职侧目前只有「在职总人数」这一个人数口径：三张表没有逐险种参保标记。
   // 逐险种拆细要等在职侧也有参保字段，不能凭金额是否为零去猜。
   return {
-    'pension-institution': active.rowCount,
-    annuity: active.rowCount,
-    'medical-basic': active.rowCount,
-    'medical-large': active.rowCount,
-    unemployment: active.rowCount,
-    injury: active.rowCount,
-    maternity: active.rowCount,
-    housing: active.rowCount
+    'pension-institution': active.headcount,
+    annuity: active.headcount,
+    'medical-basic': active.headcount,
+    'medical-large': active.headcount,
+    unemployment: active.headcount,
+    injury: active.headcount,
+    maternity: active.headcount,
+    housing: active.headcount
   }
 }
 
