@@ -819,25 +819,43 @@ async function doPrint(type: PrintType): Promise<void> {
   // 于是在抽屉外面加了一层拦截；但工具栏那条路没跟着改，同一个按钮两种行为。
   // 规则收进组件自己这里，外面不用再嗅探 DOM 里有几个勾。
   const list = props.rows || []
+  await printRows(type, list)
+}
+
+let printing = false
+async function printApplication(application: TravelApplication): Promise<void> {
+  await printRows('reimbursement', [application])
+}
+defineExpose({ printApplication })
+
+async function printRows(type: PrintType, list: TravelApplication[]): Promise<void> {
+  if (printing) return
   if (!list.length) {
     ElMessage.warning('请先勾选需要打印的差旅登记')
     return
   }
-  await loadTravelPrinterOptions()
-  await loadPrintLayouts()
-  if (!travelPrinterName.value) {
-    ElMessage.warning('请先在“打印设置”中选择打印机')
-    return
+  printing = true
+  try {
+    await loadTravelPrinterOptions()
+    await loadPrintLayouts()
+    if (!travelPrinterName.value) {
+      ElMessage.warning('请先在“打印设置”中选择打印机')
+      return
+    }
+    const types = type === 'all' ? activeForms.value : [type]
+    const done: string[] = []
+    for (const one of types) {
+      if (!(await printOneForm(one, list))) return
+      done.push(FORM_LABELS[one])
+    }
+    const selectedPrinter = travelPrinters.value.find((printer) => printer.name === travelPrinterName.value)
+    const target = selectedPrinter?.displayName || travelPrinterName.value
+    ElMessage.success(`已发送到打印机 ${target}：${done.join('、')}`)
+  } catch (error) {
+    ElMessage.error('准备打印失败：' + (error as Error).message)
+  } finally {
+    printing = false
   }
-  const types = type === 'all' ? activeForms.value : [type]
-  const done: string[] = []
-  for (const one of types) {
-    if (!(await printOneForm(one, list))) return
-    done.push(FORM_LABELS[one])
-  }
-  const selectedPrinter = travelPrinters.value.find((printer) => printer.name === travelPrinterName.value)
-  const target = selectedPrinter?.displayName || travelPrinterName.value
-  ElMessage.success(`已发送到打印机 ${target}：${done.join('、')}`)
 }
 
 onMounted(async () => {

@@ -26,6 +26,17 @@ import {
 } from './reimbursementPrint'
 
 type TravelFilter = 'unreimbursed' | 'reimbursed' | 'all'
+const detailMoneyColumns = [
+  { prop: 'allowance_standard', label: '每日补助标准' },
+  { prop: 'allowance_amount', label: '每日补助金额' },
+  { prop: 'transport_fee', label: '城市间交通费' },
+  { prop: 'hotel_fee', label: '住宿费' },
+  { prop: 'meal_allowance', label: '伙食补助费' },
+  { prop: 'city_transport_fee', label: '市内交通费' },
+  { prop: 'insurance_fee', label: '交通保险费' },
+  { prop: 'ticket_fee', label: '订（退）票费' },
+  { prop: 'line_amount', label: '行程合计' }
+] as const
 const status = ref<TravelIntegrationStatus>({ centerUrl: '', licensed: false })
 const loading = ref(false)
 const testing = ref(false)
@@ -40,6 +51,25 @@ const bankDialogVisible = ref(false)
 const bankRows = ref<TravelMissingBankRow[]>([])
 const bankSaving = ref(false)
 const deletingId = ref(0)
+const detailVisible = ref(false)
+const detailApplication = ref<TravelApplication | null>(null)
+const documentsRef = ref<InstanceType<typeof TravelReimbursementDocuments> | null>(null)
+const detailPrinting = ref(false)
+
+function showApplication(row: TravelApplication): void {
+  detailApplication.value = row
+  detailVisible.value = true
+}
+
+async function printDetailApplication(): Promise<void> {
+  if (!detailApplication.value || detailPrinting.value) return
+  detailPrinting.value = true
+  try {
+    await documentsRef.value?.printApplication(detailApplication.value)
+  } finally {
+    detailPrinting.value = false
+  }
+}
 
 const reimburseDialogVisible = ref(false)
 const reimbursePreparing = ref(false)
@@ -379,6 +409,7 @@ onMounted(async () => {
              单据渲染和套打参数都在 TravelReimbursementDocuments 里，
              打哪些行跟着本页勾选走。 -->
         <TravelReimbursementDocuments
+          ref="documentsRef"
           :rows="rowsForPrint"
           :school-settings="settingsBySchool"
         />
@@ -436,8 +467,9 @@ onMounted(async () => {
       </el-table-column>
       <el-table-column prop="batch_no" label="报账批次" width="150" show-overflow-tooltip />
       <!-- 删除发到服务端（软删除），网页端和这里一起看不见。已进有效批次的会被主进程拦下。 -->
-      <el-table-column label="操作" width="80" align="center" fixed="right">
+      <el-table-column label="操作" width="160" align="center" fixed="right">
         <template #default="{ row }">
+          <el-button link type="primary" size="small" @click="showApplication(row)">查看填报</el-button>
           <el-button
             link
             type="danger"
@@ -451,6 +483,45 @@ onMounted(async () => {
         <el-empty :description="filterStatus === 'unreimbursed' ? '当前没有未报账差旅登记' : '没有符合条件的差旅登记'" />
       </template>
     </el-table>
+
+    <el-dialog v-model="detailVisible" title="差旅填报情况" width="90%" modal-class="travel-detail-overlay" :teleported="false">
+      <template v-if="detailApplication">
+        <el-descriptions :column="3" border>
+          <el-descriptions-item label="登记单号">{{ detailApplication.application_no }}</el-descriptions-item>
+          <el-descriptions-item label="姓名">{{ detailApplication.applicant_name }}</el-descriptions-item>
+          <el-descriptions-item label="状态">{{ statusText(detailApplication) }}</el-descriptions-item>
+          <el-descriptions-item label="单位">{{ detailApplication.unit_name }}</el-descriptions-item>
+          <el-descriptions-item label="部门">{{ detailApplication.department || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="交通工具">{{ detailApplication.transport || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="出差人数">{{ detailApplication.traveler_count ?? 1 }}</el-descriptions-item>
+          <el-descriptions-item label="总天数">{{ detailApplication.total_days }}</el-descriptions-item>
+          <el-descriptions-item label="总金额">{{ money(detailApplication.total_amount) }}</el-descriptions-item>
+          <el-descriptions-item label="填报时间">{{ detailApplication.created_at || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="更新时间" :span="2">{{ detailApplication.updated_at || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="备注" :span="3">{{ detailApplication.remark || '—' }}</el-descriptions-item>
+        </el-descriptions>
+        <p>以下为网上填报的逐项明细；核对无误后可直接打印报销单。网上修改后，请关闭窗口并刷新列表。</p>
+        <el-table :data="detailApplication.lines || []" border size="small" max-height="440">
+          <el-table-column type="index" label="序号" width="55" fixed />
+          <el-table-column prop="travel_date" label="出差日期" width="110" />
+          <el-table-column prop="start_place" label="出发地" min-width="160" />
+          <el-table-column prop="end_place" label="目的地" min-width="160" />
+          <el-table-column prop="purpose" label="出差事由" min-width="220" />
+          <el-table-column prop="days" label="天数" width="65" />
+          <el-table-column label="住宿晚数" width="95">
+            <template #default="{ row }">{{ row.hotel_nights ?? Math.max(0, Number(row.days || 0) - 1) }}</template>
+          </el-table-column>
+          <el-table-column v-for="column in detailMoneyColumns" :key="column.prop" :label="column.label" width="125" align="right">
+            <template #default="{ row }">{{ money(row[column.prop]) }}</template>
+          </el-table-column>
+        </el-table>
+        <p>“每日补助金额”和“市内交通费”在纸质报销单中合并列入“市内交通费”，这里分别显示原填报金额。</p>
+      </template>
+      <template #footer>
+        <el-button @click="detailVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="detailPrinting" :disabled="!detailApplication?.lines?.length" @click="printDetailApplication">打印此单报销单</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="reimburseDialogVisible"
@@ -680,6 +751,9 @@ onMounted(async () => {
 .total-row { font-weight: 700; }
 
 @media print {
+  :global(.travel-detail-overlay) {
+    display: none !important;
+  }
   :global(body *) {
     visibility: hidden !important;
   }
