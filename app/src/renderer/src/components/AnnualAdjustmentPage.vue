@@ -14,7 +14,7 @@ import type {
 /**
  * 社保个税页。
  *
- * - 个税导入文件：一键生成；计入收入的字段很少改，收在「调整计入收入的字段」里。
+ * - 个税导入文件：选好计入本期收入的字段后生成（每次都要核对字段，所以直接摆在按钮下面）。
  * - 社保、公积金：3 步向导——准备材料 → 预览确认 → 完成。
  *   数据源跟随「系统设置 → 工资设置」里的本单位模式，页面上不再单独选：
  *   以前页面自带单选、每次默认工资表，用本地数据的单位每次都得记得切换。
@@ -37,7 +37,6 @@ const detectedFiles = computed(() => props.importWatcher?.annualAdjustment)
 const taxTemplateFile = ref<AnnualAdjustmentFilePick | null>(null)
 const taxResult = ref<PersonalTaxImportGenerateResult | null>(null)
 const taxLoading = ref(false)
-const incomeFieldsOpen = ref<string[]>([])
 
 const incomeFieldOptions = [
   '岗位工资',
@@ -71,7 +70,6 @@ async function chooseTaxTemplate(): Promise<void> {
 async function generateTaxImport(): Promise<void> {
   if (selectedIncomeFields.value.length === 0) {
     ElMessage.warning('请至少选一个计入本期收入的字段')
-    incomeFieldsOpen.value = ['fields']
     return
   }
   taxLoading.value = true
@@ -270,23 +268,20 @@ async function openOutputFolder(path?: string): Promise<void> {
         <span>{{ taxTemplateName }}</span>
         <el-button size="small" @click="chooseTaxTemplate">换模板</el-button>
       </div>
-      <el-collapse v-model="incomeFieldsOpen" class="annual-collapse">
-        <el-collapse-item name="fields" :title="`调整计入收入的字段（当前 ${selectedIncomeFields.length} 项）`">
-          <div class="income-fields">
-            <el-checkbox-group v-model="selectedIncomeFields">
-              <el-checkbox v-for="field in incomeFieldOptions" :key="field" :label="field" :value="field" />
-            </el-checkbox-group>
-            <div class="tax-map">
-              <span>固定映射：</span>
-              <span>基本养老保险费=养老保险缴费</span>
-              <span>基本医疗保险费=医疗保险</span>
-              <span>失业保险费=失业保险</span>
-              <span>住房公积金=公积金</span>
-              <span>企业(职业)年金=职业年金缴费</span>
-            </div>
-          </div>
-        </el-collapse-item>
-      </el-collapse>
+      <div class="income-fields">
+        <strong>计入本期收入（已选 {{ selectedIncomeFields.length }} 项）</strong>
+        <el-checkbox-group v-model="selectedIncomeFields">
+          <el-checkbox v-for="field in incomeFieldOptions" :key="field" :label="field" :value="field" />
+        </el-checkbox-group>
+        <div class="tax-map">
+          <span>固定映射：</span>
+          <span>基本养老保险费=养老保险缴费</span>
+          <span>基本医疗保险费=医疗保险</span>
+          <span>失业保险费=失业保险</span>
+          <span>住房公积金=公积金</span>
+          <span>企业(职业)年金=职业年金缴费</span>
+        </div>
+      </div>
       <div v-if="taxResult" class="output-list">
         <button @click="openPath(taxResult.filePath)">个税导入：{{ taxResult.filePath }}</button>
         <small>
@@ -499,6 +494,7 @@ async function openOutputFolder(path?: string): Promise<void> {
 .income-fields {
   display: grid;
   gap: 10px;
+  margin-top: 12px;
 }
 
 .income-fields :deep(.el-checkbox-group) {
