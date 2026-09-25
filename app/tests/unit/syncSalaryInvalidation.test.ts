@@ -592,6 +592,7 @@ describe('生成报表时记下三张表指纹', () => {
       active_actual_pay REAL, survivor_actual_pay REAL, retired_housing_actual_pay REAL, retired_housing REAL,
       source_salary_path TEXT, source_social_path TEXT, source_tax_path TEXT,
       insurance_import_path TEXT, voucher_import_path TEXT, salary_import_path TEXT, payroll_backpay_path TEXT,
+      retired_salary_import_path TEXT, retired_backpay_path TEXT, push_file_results TEXT,
       report_fingerprint TEXT, tax_field TEXT, data_source_mode TEXT, report_snapshot TEXT,
       quota_match_local_summary TEXT, salary_tables_fingerprint TEXT,
       archived_at TEXT, is_outdated INTEGER NOT NULL DEFAULT 0, outdated_at TEXT, outdated_reason TEXT,

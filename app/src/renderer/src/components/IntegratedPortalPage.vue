@@ -41,7 +41,8 @@ import {
   pushInProgress,
   type DirectPayPushStep,
   type PushQueueAutomation,
-  type PushStep
+  type PushStep,
+  type SalarySystemImportPushStep
 } from '../integration/insurancePushQueue'
 import { appendPushLogLine, openPushLogFolder } from '../integration/pushLogger'
 import { internalToolsEnabled } from '../internalToolsMode'
@@ -54,6 +55,7 @@ import {
 import { type IntegrationModuleTarget } from '../integration/integrationModuleNavigationScript';
 import type {
   IntegratedSalaryInitializationResult,
+  MonthlyPayrollPushFileOutcome,
   MonthlyPayrollPushStatus,
   SalaryQuotaMatchLocalSummary,
   UnitSettings
@@ -828,16 +830,22 @@ async function runOneStep(
 ): Promise<void> {
   if (step.kind === 'insurance') {
     ElMessage.info(`【保险】开始：${step.label}（${step.records.length} 条）`)
-    const r = (await execStepScript(wv, buildPushInsuranceScript(step.records), '保险')) as {
-      ok: boolean
-      reason?: string
-      recordCount?: number
-      trace?: string[]
-      traceText?: string
+    const verifyHint = `请到一体化「直接支付外部数据」核对是否已有这 ${step.records.length} 条，确认没有再手动重推，避免重复支付`
+    let r: { ok: boolean; outcome?: 'failed' | 'unknown'; reason?: string; recordCount?: number; trace?: string[]; traceText?: string }
+    try {
+      r = (await execStepScript(wv, buildPushInsuranceScript(step.records), '保险')) as typeof r
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      // 页面没就绪时脚本没有注入，可以重来；超时/页面跳转时记录可能已经提交。
+      if (message.includes('页面未就绪')) throw error
+      throw noRetryError(`保险推送结果不明（${message}），已停止自动重试。${verifyHint}`)
     }
     maybeLogStepTrace(runId, '保险', r?.trace, r?.traceText)
     if (r?.ok) {
       ElMessage.success(`✅ 保险已推送 ${r.recordCount} 条 / ${step.label}`)
+    } else if (r?.outcome === 'unknown') {
+      // 保险是新增导入：已提交后说不清结果时再推一次就会多出一份待支付记录。
+      throw noRetryError(`保险推送结果不明（${r.reason || '未知错误'}），已停止自动重试。${verifyHint}`)
     } else {
       throw new Error(`保险推送失败：${r?.reason || '未知错误'}`)
     }
@@ -900,42 +908,43 @@ async function runOneStep(
       throw error
     }
   } else if (step.kind === 'salary-system-import') {
-    const name = step.mode === 'backpay' ? '补发工资' : '工资导入'
-    // 工资走后台接口推送（不跳转页面），明确告知用户，避免被当成"没反应"。
-    ElMessage.info(`【${name}】后台接口推送（无需跳转页面）：${step.label}（${step.fileName}）`)
-    let filterUnitName = ''
-    let filterUnitCode = ''
-    try {
-      const unit = await window.salaryApi.getUnitSettings()
-      filterUnitName = (unit.unitFullName || '').trim()
-      filterUnitCode = (unit.unitImportCode || '').trim()
-      const r = (await execStepScript(
-        wv,
-        buildSalarySystemImportScript({
-          mode: step.mode,
-          file: {
-            fileName: step.fileName,
-            base64: step.fileBase64,
-            size: step.fileSize
-          },
-          filterUnitName,
-          filterUnitCode,
-          month: step.month
-        }),
-        name
-      )) as SalarySystemImportResult | undefined
-      maybeLogStepTrace(runId, name, r?.trace, r?.traceText)
-      if (r?.ok) {
-        ElMessage.success(`✅ ${name}已导入 / ${step.label}`)
-      } else {
-        throw new Error(`${name}失败：${r?.message || '未知错误'}`)
-      }
-      return
-    } catch (error) {
-      if (filterUnitName || filterUnitCode) throw error
-      console.warn('读取单位设置失败，继续由一体化单位列表判断', error)
-    }
-    const r = (await execStepScript(
+    await runSalarySystemImportStep(wv, step, runId)
+  }
+}
+
+const SALARY_IMPORT_STEP_NAMES: Record<SalarySystemImportPushStep['fileKind'], string> = {
+  salary: '工资导入',
+  'retired-salary': '退休房补变动',
+  backpay: '补发工资',
+  'retired-backpay': '退休补发'
+}
+
+/** 带这个标记的错误不走自动重试：补发结果不明时再传一次就可能补两份。 */
+function noRetryError(message: string): Error {
+  return Object.assign(new Error(message), { noRetry: true })
+}
+
+async function runSalarySystemImportStep(
+  wv: PortalWebview,
+  step: SalarySystemImportPushStep,
+  runId: number
+): Promise<void> {
+  const name = SALARY_IMPORT_STEP_NAMES[step.fileKind] ?? (step.mode === 'backpay' ? '补发工资' : '工资导入')
+  // 工资走后台接口推送（不跳转页面），明确告知用户，避免被当成"没反应"。
+  ElMessage.info(`【${name}】后台接口推送（无需跳转页面）：${step.label}（${step.fileName}）`)
+  let filterUnitName = ''
+  let filterUnitCode = ''
+  try {
+    const unit = await window.salaryApi.getUnitSettings()
+    filterUnitName = (unit.unitFullName || '').trim()
+    filterUnitCode = (unit.unitImportCode || '').trim()
+  } catch (error) {
+    // 读不到单位设置时交给一体化单位列表判断；只执行一次，绝不因为失败换参数再传一遍。
+    console.warn('读取单位设置失败，继续由一体化单位列表判断', error)
+  }
+  let r: SalarySystemImportResult | undefined
+  try {
+    r = (await execStepScript(
       wv,
       buildSalarySystemImportScript({
         mode: step.mode,
@@ -945,13 +954,62 @@ async function runOneStep(
           size: step.fileSize
         },
         filterUnitName,
-        month: step.month
+        filterUnitCode,
+        month: step.month,
+        batchCode: step.batchCode
       }),
       name
     )) as SalarySystemImportResult | undefined
-    maybeLogStepTrace(runId, name, r?.trace, r?.traceText)
-    if (r?.ok) ElMessage.success(`✅ ${name}已导入 / ${step.label}`)
-    else throw new Error(`${name}失败：${r?.message || '未知错误'}`)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    // 页面没就绪时脚本根本没注入，可以重来；超时/页面跳转时请求可能已经发出。
+    const notInjected = message.includes('页面未就绪')
+    const outcome: MonthlyPayrollPushFileOutcome = step.mode === 'backpay' && !notInjected ? 'unknown' : 'failed'
+    await recordSalaryImportFileResult(runId, step, outcome, message)
+    if (outcome === 'unknown') {
+      throw noRetryError(`${name}上传结果不明（${message}）。补发在一体化里是累加的，已停止自动重试，请到一体化核实是否已导入`)
+    }
+    throw error
+  }
+  maybeLogStepTrace(runId, name, r?.trace, r?.traceText)
+  if (r?.ok) {
+    await recordSalaryImportFileResult(runId, step, 'success', '')
+    ElMessage.success(`✅ ${name}已导入 / ${step.label}`)
+    return
+  }
+  // 只有补发是累加导入，结果不明才不能重来；工资变动是"设成某个值"，传两次无害，照常自动重试。
+  const outcome: MonthlyPayrollPushFileOutcome = step.mode === 'backpay' && r?.outcome === 'unknown' ? 'unknown' : 'failed'
+  await recordSalaryImportFileResult(runId, step, outcome, r?.message || '未知错误')
+  const message = `${name}失败：${r?.message || '未知错误'}`
+  throw outcome === 'unknown' ? noRetryError(message) : new Error(message)
+}
+
+async function recordSalaryImportFileResult(
+  runId: number,
+  step: SalarySystemImportPushStep,
+  outcome: MonthlyPayrollPushFileOutcome,
+  message: string
+): Promise<void> {
+  if (!step.runId) return
+  try {
+    await window.salaryApi.recordMonthlyPayrollPushFileResult(step.runId, {
+      kind: step.fileKind,
+      fileName: step.fileName,
+      salaryType: step.salaryType,
+      outcome,
+      message: message || undefined,
+      rowKeys: step.mode === 'backpay' ? step.rowKeys : undefined,
+      at: new Date().toISOString()
+    })
+    logPush(runId, outcome === 'success' ? 'info' : 'warn', '结果回写', `${step.fileName} → ${outcome}`)
+  } catch (error) {
+    // 回写失败不中断推送，但必须留在推送日志里：补发防重复靠这条记录。
+    logPush(
+      runId,
+      'err',
+      '结果回写',
+      `${step.fileName} 的推送结果（${outcome}）保存失败：${error instanceof Error ? error.message : String(error)}，请到一体化核实，避免重复补发`
+    )
   }
 }
 
@@ -1256,7 +1314,8 @@ async function processPushQueue(): Promise<void> {
             await runOneStep(wv, step, runId)
             break
           } catch (stepError) {
-            if (attempt >= MAX_STEP_ATTEMPTS) throw stepError
+            // 补发上传结果不明时不重试：再传一次就可能补两份。
+            if (attempt >= MAX_STEP_ATTEMPTS || (stepError as { noRetry?: boolean }).noRetry) throw stepError
             const m = stepError instanceof Error ? stepError.message : String(stepError)
             logPush(
               runId,
@@ -1753,7 +1812,7 @@ type SalarySystemImportResult =
       trace?: string[]
       traceText?: string
     }
-  | { ok: false; message?: string; trace?: string[]; traceText?: string }
+  | { ok: false; outcome?: 'failed' | 'unknown'; message?: string; trace?: string[]; traceText?: string }
 
 type SalarySendReviewResult =
   | {

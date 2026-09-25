@@ -31,6 +31,11 @@ import {
   inspectMonthlyPayrollSourcePeriods
 } from '../services/monthly-payroll/monthlyPayroll'
 import { splitBackpayWorkbookBySalaryType } from '../services/monthly-payroll/backpayPushWorkbook'
+import {
+  prepareMonthlyPayrollSalaryPush,
+  recordSalaryPushFileResult
+} from '../services/monthly-payroll/salaryPushPreparation'
+import type { MonthlyPayrollPushFileResult, MonthlyPayrollSalaryPushPlan } from '../../shared/types'
 
 import { computeSalaryQuotaMatchLocalSummary } from '../services/monthly-payroll/quotaMatchLocalSummary'
 import {
@@ -249,6 +254,20 @@ export function registerAppIpc(): void {
     'monthly-payroll:split-backpay-by-salary-type',
     async (_event, filePath: string): Promise<BackpaySplitFile[]> => {
       return (await splitBackpayWorkbookBySalaryType(filePath))
+    }
+  )
+
+  ipcMain.handle(
+    'monthly-payroll:prepare-salary-push',
+    async (_event, runId: number): Promise<MonthlyPayrollSalaryPushPlan> => {
+      return prepareMonthlyPayrollSalaryPush(Number(runId))
+    }
+  )
+
+  ipcMain.handle(
+    'monthly-payroll:record-push-file-result',
+    async (_event, runId: number, result: MonthlyPayrollPushFileResult): Promise<void> => {
+      await recordSalaryPushFileResult(Number(runId), result)
     }
   )
 

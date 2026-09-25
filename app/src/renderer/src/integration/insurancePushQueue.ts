@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import type { InsuranceRecord } from './pushInsuranceScript'
-import type { MonthlyPayrollPushTarget } from '@shared/types'
+import type { MonthlyPayrollPushFileKind, MonthlyPayrollPushTarget } from '@shared/types'
 import type { DirectPayRawRecord } from '@shared/types/ipc'
 
 /**
@@ -37,10 +37,17 @@ export type VoucherPushStep = {
 export type SalarySystemImportPushStep = {
   kind: 'salary-system-import'
   mode: 'salary' | 'backpay'
+  /** 记录逐文件结果用：在职工资导入 / 退休房补变动 / 在职补发 / 退休补发。 */
+  fileKind: MonthlyPayrollPushFileKind
   fileBase64: string
   fileName: string
   fileSize: number
   month?: string
+  /** 目标工资批次编码，上传时按它唯一匹配一体化批次。 */
+  batchCode?: string
+  salaryType?: string
+  /** 补发逐行业务键，写进推送结果供本期防重复。 */
+  rowKeys?: string[]
   label: string
   runId?: number
   pushTarget?: MonthlyPayrollPushTarget

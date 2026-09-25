@@ -56,7 +56,7 @@ const INFRA_TABLES: readonly string[] = ['reimbursement_migrations']
 const WORKSHEET_TABLE_OVERRIDES: Record<string, Pick<SyncTableRule, 'syncClass' | 'note' | 'needsReview'>> = {
   人员明细导出: {
     syncClass: 'sync',
-    note: '外网下载后导入的人员明细来源数据（业务确认：来源数据，需同步）。'
+    note: '已停用（2.6.43）：核算新房补改为直接读下载的电子表格，不再入库；表只保留旧数据，照常同步以免两端结构不一致。'
   }
 }
 

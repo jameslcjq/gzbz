@@ -489,8 +489,8 @@ const pdWorkRows   = computed(() => childTables.value.find(t => t.worksheetName 
 
 const moduleWorkflows = computed(() => {
   const worksheetWorkflowMap: Record<string, string[]> = {
-    人员明细导出: ['housing-subsidy.prepare-new'],
-    新房补: ['housing-subsidy.write-back-retired']
+    // 人员明细导出不再入库：核算时直接读下载的电子表格，所以两个动作都挂在新房补上。
+    新房补: ['housing-subsidy.prepare-new', 'housing-subsidy.write-back-retired']
   }
   const workflowKeys = worksheetWorkflowMap[props.worksheet.name]
   if (workflowKeys) {

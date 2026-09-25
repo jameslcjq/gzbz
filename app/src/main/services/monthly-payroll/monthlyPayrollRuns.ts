@@ -14,6 +14,7 @@ import type {
   MonthlyPayrollArchiveResult,
   MonthlyPayrollDataSourceMode,
   MonthlyPayrollPushGuardResult,
+  MonthlyPayrollPushFileResult,
   MonthlyPayrollPushStatus,
   MonthlyPayrollPushTarget,
   MonthlyPayrollReconciliationResult,
@@ -74,6 +75,7 @@ export type MonthlyPayrollRunInput = Omit<
   | 'salaryPushedAt'
   | 'salaryReviewStatus'
   | 'salaryReviewedAt'
+  | 'pushFileResults'
 >
 
 const monthCloseAdjustmentWorksheetNames = ['在职工资', '退休工资', '其他工资'] as const
@@ -167,7 +169,9 @@ export async function persistMonthlyPayrollRun(
           SET insurance_import_path = NULL,
               salary_import_path = NULL,
               payroll_backpay_path = NULL,
-              voucher_import_path = NULL
+              voucher_import_path = NULL,
+              retired_salary_import_path = NULL,
+              retired_backpay_path = NULL
         WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 1`,
       [payload.year, payload.month]
     )
@@ -181,9 +185,10 @@ export async function persistMonthlyPayrollRun(
       active_actual_pay, survivor_actual_pay, retired_housing_actual_pay, retired_housing,
       source_salary_path, source_social_path, source_tax_path,
       insurance_import_path, voucher_import_path, salary_import_path, payroll_backpay_path,
+      retired_salary_import_path, retired_backpay_path,
       report_fingerprint, tax_field, data_source_mode, report_snapshot,
       quota_match_local_summary, salary_tables_fingerprint
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       payload.year,
       payload.month,
@@ -206,6 +211,8 @@ export async function persistMonthlyPayrollRun(
       payload.voucherImportPath,
       payload.salaryImportPath,
       payload.payrollBackpayPath,
+      payload.retiredSalaryImportPath ?? null,
+      payload.retiredBackpayPath ?? null,
       payload.reportFingerprint,
       payload.taxField,
       payload.dataSourceMode,
@@ -262,7 +269,9 @@ async function appendSocialToMonthlyPayrollRun(
     { oldPath: previous.voucherImportPath, nextPath: payload.voucherImportPath ?? null },
     { oldPath: previous.insuranceImportPath, nextPath: payload.insuranceImportPath ?? null },
     { oldPath: previous.salaryImportPath, nextPath: payload.salaryImportPath ?? null },
-    { oldPath: previous.payrollBackpayPath, nextPath: payload.payrollBackpayPath ?? null }
+    { oldPath: previous.payrollBackpayPath, nextPath: payload.payrollBackpayPath ?? null },
+    { oldPath: previous.retiredSalaryImportPath, nextPath: payload.retiredSalaryImportPath ?? null },
+    { oldPath: previous.retiredBackpayPath, nextPath: payload.retiredBackpayPath ?? null }
   ]
   for (const { oldPath, nextPath } of replacedFiles) {
     if (!oldPath || !nextPath || oldPath === nextPath) continue
@@ -312,6 +321,8 @@ async function appendSocialToMonthlyPayrollRun(
         voucher_import_path = COALESCE(?, voucher_import_path),
         salary_import_path = COALESCE(?, salary_import_path),
         payroll_backpay_path = COALESCE(?, payroll_backpay_path),
+        retired_salary_import_path = COALESCE(?, retired_salary_import_path),
+        retired_backpay_path = COALESCE(?, retired_backpay_path),
         report_fingerprint = ?, tax_field = ?, data_source_mode = ?,
         report_snapshot = ?, quota_match_local_summary = ?,
         salary_tables_fingerprint = ?
@@ -336,6 +347,8 @@ async function appendSocialToMonthlyPayrollRun(
       payload.voucherImportPath,
       payload.salaryImportPath,
       payload.payrollBackpayPath,
+      payload.retiredSalaryImportPath ?? null,
+      payload.retiredBackpayPath ?? null,
       payload.reportFingerprint,
       payload.taxField,
       payload.dataSourceMode,
@@ -361,6 +374,7 @@ export async function listMonthlyPayrollRuns(): Promise<MonthlyPayrollRun[]> {
       active_actual_pay, survivor_actual_pay, retired_housing_actual_pay, retired_housing,
       source_salary_path, source_social_path, source_tax_path,
       insurance_import_path, voucher_import_path, salary_import_path, payroll_backpay_path,
+      retired_salary_import_path, retired_backpay_path, push_file_results,
       report_fingerprint, tax_field, data_source_mode, archived_at, archive_dir, archive_manifest,
       is_outdated, outdated_at, outdated_reason,
       insurance_push_status, voucher_push_status, salary_push_status,
@@ -387,6 +401,7 @@ export async function listMonthlyPayrollRunListItems(): Promise<MonthlyPayrollRu
       active_actual_pay, survivor_actual_pay, retired_housing_actual_pay, retired_housing,
       source_salary_path, source_social_path, source_tax_path,
       insurance_import_path, voucher_import_path, salary_import_path, payroll_backpay_path,
+      retired_salary_import_path, retired_backpay_path, push_file_results,
       report_fingerprint, tax_field, data_source_mode, archived_at, archive_dir, archive_manifest,
       is_outdated, outdated_at, outdated_reason,
       insurance_push_status, voucher_push_status, salary_push_status,
@@ -534,7 +549,9 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
     { sourcePath: finalRun.insuranceImportPath, label: '保险导入' },
     { sourcePath: finalRun.salaryImportPath, label: '工资导入' },
     { sourcePath: finalRun.payrollBackpayPath, label: '补发工资' },
-    { sourcePath: finalRun.voucherImportPath, label: '凭证' }
+    { sourcePath: finalRun.voucherImportPath, label: '凭证' },
+    { sourcePath: finalRun.retiredSalaryImportPath, label: '退休房补变动' },
+    { sourcePath: finalRun.retiredBackpayPath, label: '退休补发' }
   ]
   const movedPaths: Array<string | null> = []
   for (const spec of moveSpecs) {
@@ -559,7 +576,9 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
     archivedInsuranceImportPath,
     archivedSalaryImportPath,
     archivedPayrollBackpayPath,
-    archivedVoucherImportPath
+    archivedVoucherImportPath,
+    archivedRetiredSalaryImportPath,
+    archivedRetiredBackpayPath
   ] = movedPaths
   const archivedFiles = [
     archivedOriginalSalaryPath,
@@ -569,13 +588,17 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
     archivedInsuranceImportPath,
     archivedSalaryImportPath,
     archivedPayrollBackpayPath,
-    archivedVoucherImportPath
+    archivedVoucherImportPath,
+    archivedRetiredSalaryImportPath,
+    archivedRetiredBackpayPath
   ].filter((item): item is string => Boolean(item))
   const archivedGeneratedPaths = {
     insuranceImportPath: archivedInsuranceImportPath ?? finalRun.insuranceImportPath,
     salaryImportPath: archivedSalaryImportPath ?? finalRun.salaryImportPath,
     payrollBackpayPath: archivedPayrollBackpayPath ?? finalRun.payrollBackpayPath,
     voucherImportPath: archivedVoucherImportPath ?? finalRun.voucherImportPath,
+    retiredSalaryImportPath: archivedRetiredSalaryImportPath ?? finalRun.retiredSalaryImportPath,
+    retiredBackpayPath: archivedRetiredBackpayPath ?? finalRun.retiredBackpayPath,
     sourceSalaryOriginalPath: archivedOriginalSalaryPath ?? finalRun.reportSnapshot?.sourceSalaryOriginalPath ?? null
   }
 
@@ -648,6 +671,8 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
            salary_import_path = ?,
            payroll_backpay_path = ?,
            voucher_import_path = ?,
+           retired_salary_import_path = ?,
+           retired_backpay_path = ?,
            report_snapshot = ?
      WHERE id = ?`,
     [
@@ -658,6 +683,8 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
       archivedGeneratedPaths.salaryImportPath,
       archivedGeneratedPaths.payrollBackpayPath,
       archivedGeneratedPaths.voucherImportPath,
+      archivedGeneratedPaths.retiredSalaryImportPath,
+      archivedGeneratedPaths.retiredBackpayPath,
       stringifyReportSnapshotWithArchivePaths(finalRun.reportSnapshot, archivedGeneratedPaths),
       finalRun.id
     ]
@@ -668,7 +695,9 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
         SET insurance_import_path = NULL,
             salary_import_path = NULL,
             payroll_backpay_path = NULL,
-            voucher_import_path = NULL
+            voucher_import_path = NULL,
+            retired_salary_import_path = NULL,
+            retired_backpay_path = NULL
       WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 1`,
     [finalRun.year, finalRun.month]
   )
@@ -741,7 +770,8 @@ export async function cancelMonthlyPayrollMonthClose(id: number): Promise<Monthl
       `UPDATE monthly_payroll_runs
          SET archived_at = NULL, archive_dir = NULL, archive_manifest = NULL,
              insurance_import_path = NULL, salary_import_path = NULL,
-             payroll_backpay_path = NULL, voucher_import_path = NULL
+             payroll_backpay_path = NULL, voucher_import_path = NULL,
+             retired_salary_import_path = NULL, retired_backpay_path = NULL
        WHERE year = ? AND month = ?`,
       [targetRun.year, targetRun.month]
     )
@@ -909,6 +939,16 @@ export async function ensureMonthlyPayrollImportFiles(
   return rebuildMonthlyPayrollImportFiles(payrollRun, payrollRun.reportSnapshot ?? null)
 }
 
+export async function getMonthlyPayrollRunById(id: number): Promise<MonthlyPayrollRun | null> {
+  const database = await getDatabase()
+  const rows = await all<Record<string, unknown>>(
+    database,
+    `SELECT * FROM monthly_payroll_runs WHERE id = ? LIMIT 1`,
+    [id]
+  )
+  return rows[0] ? mapRunRow(rows[0]) : null
+}
+
 export async function getMonthlyPayrollRunReport(
   id: number
 ): Promise<MonthlyPayrollReportResult | null> {
@@ -933,6 +973,8 @@ export async function getMonthlyPayrollRunReport(
     salaryImportPath: payrollRun.salaryImportPath ?? undefined,
     payrollBackpayPath: payrollRun.payrollBackpayPath ?? undefined,
     voucherImportPath: payrollRun.voucherImportPath ?? undefined,
+    retiredSalaryImportPath: payrollRun.retiredSalaryImportPath ?? undefined,
+    retiredBackpayPath: payrollRun.retiredBackpayPath ?? undefined,
     sheets
   }
 }
@@ -1005,6 +1047,8 @@ async function loadHistoryExportSheets(run: MonthlyPayrollRun): Promise<MonthlyP
   if (run.insuranceImportPath) sheets.push(...(await readExportWorkbookSheets(run.insuranceImportPath, '保险导入')))
   if (run.salaryImportPath) sheets.push(...(await readExportWorkbookSheets(run.salaryImportPath, '工资导入')))
   if (run.payrollBackpayPath) sheets.push(...(await readExportWorkbookSheets(run.payrollBackpayPath, '补发工资')))
+  if (run.retiredSalaryImportPath) sheets.push(...(await readExportWorkbookSheets(run.retiredSalaryImportPath, '退休房补变动')))
+  if (run.retiredBackpayPath) sheets.push(...(await readExportWorkbookSheets(run.retiredBackpayPath, '退休补发')))
   return sheets
 }
 
@@ -1017,7 +1061,9 @@ async function ensureReportSnapshotVoucherPages(
     insuranceImportPath: snapshot.insuranceImportPath ?? payrollRun.insuranceImportPath ?? undefined,
     salaryImportPath: snapshot.salaryImportPath ?? payrollRun.salaryImportPath ?? undefined,
     payrollBackpayPath: snapshot.payrollBackpayPath ?? payrollRun.payrollBackpayPath ?? undefined,
-    voucherImportPath: snapshot.voucherImportPath ?? payrollRun.voucherImportPath ?? undefined
+    voucherImportPath: snapshot.voucherImportPath ?? payrollRun.voucherImportPath ?? undefined,
+    retiredSalaryImportPath: snapshot.retiredSalaryImportPath ?? payrollRun.retiredSalaryImportPath ?? undefined,
+    retiredBackpayPath: snapshot.retiredBackpayPath ?? payrollRun.retiredBackpayPath ?? undefined
   }
   if (normalizedSnapshot.voucherPageCounts && hasVoucherPageColumn(normalizedSnapshot.sheets)) {
     return normalizedSnapshot
@@ -1202,6 +1248,9 @@ function mapRunRow(row: Record<string, unknown>): MonthlyPayrollRun {
     voucherImportPath: (row.voucher_import_path as string) ?? null,
     salaryImportPath: (row.salary_import_path as string) ?? null,
     payrollBackpayPath: (row.payroll_backpay_path as string) ?? null,
+    retiredSalaryImportPath: (row.retired_salary_import_path as string) ?? null,
+    retiredBackpayPath: (row.retired_backpay_path as string) ?? null,
+    pushFileResults: parsePushFileResults(row.push_file_results),
     reportFingerprint: (row.report_fingerprint as string) ?? null,
     taxField: row.tax_field ? normalizeMonthlyPayrollTaxField(row.tax_field) : null,
     dataSourceMode: normalizeMonthlyPayrollDataSourceMode(row.data_source_mode ?? reportSnapshot?.dataSourceMode),
@@ -1245,6 +1294,74 @@ function normalizeMonthlyPayrollPushStatus(value: unknown): MonthlyPayrollPushSt
     value === 'needs-repush'
     ? value
     : 'not-pushed'
+}
+
+const PUSH_FILE_KINDS = new Set(['salary', 'retired-salary', 'backpay', 'retired-backpay'])
+const PUSH_FILE_OUTCOMES = new Set(['success', 'failed', 'unknown'])
+
+function parsePushFileResults(value: unknown): MonthlyPayrollPushFileResult[] {
+  if (!value || typeof value !== 'string') return []
+  try {
+    const parsed = JSON.parse(value) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.flatMap((item) => {
+      if (!item || typeof item !== 'object') return []
+      const source = item as Record<string, unknown>
+      if (!PUSH_FILE_KINDS.has(String(source.kind)) || !PUSH_FILE_OUTCOMES.has(String(source.outcome))) return []
+      return [
+        {
+          kind: source.kind as MonthlyPayrollPushFileResult['kind'],
+          fileName: String(source.fileName ?? ''),
+          salaryType: source.salaryType ? String(source.salaryType) : undefined,
+          outcome: source.outcome as MonthlyPayrollPushFileResult['outcome'],
+          message: source.message ? String(source.message) : undefined,
+          rowKeys: Array.isArray(source.rowKeys) ? source.rowKeys.map(String) : undefined,
+          at: String(source.at ?? '')
+        }
+      ]
+    })
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 追加一条逐文件推送结果。只追加不改写：同一个文件先 unknown 后人工处理，
+ * 两条都留着，判断时以"本期有没有成功或不明的记录"为准。
+ */
+export async function recordMonthlyPayrollPushFileResult(
+  runId: number,
+  result: MonthlyPayrollPushFileResult
+): Promise<void> {
+  if (!PUSH_FILE_KINDS.has(result.kind) || !PUSH_FILE_OUTCOMES.has(result.outcome)) {
+    throw new Error('推送结果格式不正确')
+  }
+  const database = await getDatabase()
+  const rows = await all<{ push_file_results: string | null }>(
+    database,
+    'SELECT push_file_results FROM monthly_payroll_runs WHERE id = ? LIMIT 1',
+    [runId]
+  )
+  if (!rows[0]) throw new Error('未找到工资报账记录，推送结果未保存')
+  const next = [...parsePushFileResults(rows[0].push_file_results), { ...result, at: result.at || new Date().toISOString() }]
+  await run(database, 'UPDATE monthly_payroll_runs SET push_file_results = ? WHERE id = ?', [JSON.stringify(next), runId])
+}
+
+/**
+ * 同一业务月所有记录（含已过期、已月结、反月结后重新生成的）的逐文件推送结果。
+ * 补发防重复要跨记录判断：重新生成报表会新增记录、换文件名，但一体化里已经累加过的补发还在。
+ */
+export async function listPeriodPushFileResults(
+  year: number,
+  month: number
+): Promise<Array<MonthlyPayrollPushFileResult & { runId: number }>> {
+  const database = await getDatabase()
+  const rows = await all<{ id: number; push_file_results: string | null }>(
+    database,
+    'SELECT id, push_file_results FROM monthly_payroll_runs WHERE year = ? AND month = ? ORDER BY id',
+    [year, month]
+  )
+  return rows.flatMap((row) => parsePushFileResults(row.push_file_results).map((item) => ({ ...item, runId: Number(row.id) })))
 }
 
 function parseArchiveManifest(value: unknown): string[] {
@@ -1379,6 +1496,8 @@ function stringifyReportSnapshotWithArchivePaths(
     salaryImportPath: string | null
     payrollBackpayPath: string | null
     voucherImportPath: string | null
+    retiredSalaryImportPath: string | null
+    retiredBackpayPath: string | null
     sourceSalaryOriginalPath: string | null
   }
 ): string | null {
@@ -1389,6 +1508,8 @@ function stringifyReportSnapshotWithArchivePaths(
     salaryImportPath: paths.salaryImportPath ?? snapshot.salaryImportPath,
     payrollBackpayPath: paths.payrollBackpayPath ?? snapshot.payrollBackpayPath,
     voucherImportPath: paths.voucherImportPath ?? snapshot.voucherImportPath,
+    retiredSalaryImportPath: paths.retiredSalaryImportPath ?? snapshot.retiredSalaryImportPath,
+    retiredBackpayPath: paths.retiredBackpayPath ?? snapshot.retiredBackpayPath,
     sourceSalaryOriginalPath: paths.sourceSalaryOriginalPath ?? snapshot.sourceSalaryOriginalPath
   })
 }
@@ -1407,7 +1528,9 @@ async function cleanupMonthlyPayrollGeneratedFiles(
       run.insuranceImportPath,
       run.salaryImportPath,
       run.payrollBackpayPath,
-      run.voucherImportPath
+      run.voucherImportPath,
+      run.retiredSalaryImportPath,
+      run.retiredBackpayPath
     ]) {
       if (!filePath) continue
       if (removedFiles.has(filePath)) continue
@@ -1983,9 +2106,11 @@ async function isFileReferencedByOtherRuns(
       WHERE (insurance_import_path = ?
           OR salary_import_path = ?
           OR payroll_backpay_path = ?
-          OR voucher_import_path = ?)
+          OR voucher_import_path = ?
+          OR retired_salary_import_path = ?
+          OR retired_backpay_path = ?)
       LIMIT 20`,
-    [filePath, filePath, filePath, filePath]
+    [filePath, filePath, filePath, filePath, filePath, filePath]
   )
   return rows.some((row) => !currentRunIds.has(Number(row.id)))
 }
@@ -2040,7 +2165,7 @@ export async function cleanupPartiallyArchivedGeneratedFiles(
   batchId: number,
   completedMoves: CompletedArchiveMove[]
 ): Promise<void> {
-  const generatedLabels = new Set(['保险导入', '工资导入', '补发工资', '凭证'])
+  const generatedLabels = new Set(['保险导入', '工资导入', '补发工资', '凭证', '退休房补变动', '退休补发'])
   for (const move of completedMoves) {
     if (!generatedLabels.has(move.label) || !existsSync(move.targetPath)) continue
     await logFileOperation(database, {

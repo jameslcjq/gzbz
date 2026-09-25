@@ -67,6 +67,10 @@ import {
   persistMonthlyPayrollRun,
   recordRunSalaryTablesFingerprint,
 } from './monthlyPayrollRuns'
+import { buildRetireeHousingChangeFile } from './retireeHousingChangeFile'
+import { buildActiveSalaryChangeFile } from './activeSalaryChangeFile'
+import { buildRetiredBackpaySheet, RETIRED_BACKPAY_SHEET_NAME } from './retiredBackpaySheet'
+import { previousRetireePushReminder } from './retireePushReminder'
 import { registerMonthlyPayrollSources } from './monthlyPayrollSources'
 import { computeSalaryTablesFingerprint } from './salaryTablesFingerprint'
 import {
@@ -582,13 +586,15 @@ export async function generateMonthlyPayrollReports(
       report.insuranceImportPath ? `保险导入：${report.insuranceImportPath}` : '',
       report.salaryImportPath ? `工资导入：${report.salaryImportPath}` : '',
       report.payrollBackpayPath ? `补发工资：${report.payrollBackpayPath}` : '',
+      report.retiredSalaryImportPath ? `退休房补变动：${report.retiredSalaryImportPath}` : '',
+      report.retiredBackpayPath ? `退休补发：${report.retiredBackpayPath}` : '',
       report.voucherImportPath ? `凭证导入：${report.voucherImportPath}` : ''
     ].filter(Boolean)
     const result = okRule(
       generateWorkflowName,
       affectedRows,
       [report.message, ...outputMessages],
-      []
+      report.warnings ?? []
     )
     result.monthlyPayrollReport = report
     return result
@@ -668,8 +674,8 @@ export async function generateMonthlyPayrollReportView(
     loadIntegratedActiveAggregates({}, integratedSnapshot),
     loadIntegratedSimpleAggregates('退休工资', integratedSnapshot),
     loadIntegratedSimpleAggregates('其他工资', integratedSnapshot),
-    loadIntegratedActiveBackpayRows(integratedSnapshot),
-    loadIntegratedRetiredBackpayRows(integratedSnapshot)
+    loadIntegratedActiveBackpayRows(targetDate, integratedSnapshot),
+    loadIntegratedRetiredBackpayRows(targetDate, integratedSnapshot)
   ])
   appendMainLog('info', 'perf:generate', `快照+聚合读取 ${Date.now() - aggregateStartedAt}ms（数据源 ${dataSourceMode}）`)
   const integratedAggregates = {
@@ -708,9 +714,36 @@ export async function generateMonthlyPayrollReportView(
         retiredHousingPeople,
         useIntegratedDataSource ? integratedAggregates : undefined,
         useIntegratedDataSource ? integratedBackpayRows : undefined,
-        retiredBackpayRows,
-        activeIdCardResolver
+        activeIdCardResolver,
+        targetDate
     )
+  // 退休两个回传文件（方案第五、六节）：只在完整报账里生成，社保单独补报不动它们。
+  const retireeWarnings: string[] = []
+  let retiredSalaryImportSheets: SalaryImportWorkbookSheet[] = []
+  // 本地数据模式没有工资表可比，在职变动改用上月封存作基准（工资表模式不动）。
+  let activeChangeSheets: SalaryImportWorkbookSheet[] = []
+  if (input.processScope !== 'social' && useIntegratedDataSource) {
+    const activeRawRows = integratedSnapshot.get('在职工资')
+    if (activeRawRows) {
+      const activeChange = await buildActiveSalaryChangeFile({ period: targetDate, activeRawRows, unit })
+      retireeWarnings.push(...activeChange.warnings)
+      activeChangeSheets = activeChange.workbookSheets
+      if (activeChange.reportSheet) sheets.push(activeChange.reportSheet)
+    }
+  }
+  if (input.processScope !== 'social') {
+    const retiredRawRows = integratedSnapshot.get('退休工资')
+    if (retiredRawRows) {
+      const retireeChange = await buildRetireeHousingChangeFile({ period: targetDate, retiredRawRows, unit })
+      retireeWarnings.push(...retireeChange.warnings)
+      retiredSalaryImportSheets = retireeChange.workbookSheets
+      if (retireeChange.reportSheet) sheets.push(retireeChange.reportSheet)
+    }
+    retireeWarnings.push(...retiredBackpayRows.warnings)
+    const retiredBackpaySheet = buildRetiredBackpaySheet(retiredBackpayRows.rows)
+    if (retiredBackpaySheet) sheets.push(retiredBackpaySheet)
+    retireeWarnings.push(...(await previousRetireePushReminder(targetDate)))
+  }
   const voucherPageCounts = await buildVoucherPageCounts({ ...input, ...targetDate }, sheets)
   applyVoucherPageCounts(sheets, voucherPageCounts)
   const reportFingerprint = fingerprintReportSheets(sheets)
@@ -791,12 +824,15 @@ export async function generateMonthlyPayrollReportView(
       salaryImportPath: previousRun.salaryImportPath ?? undefined,
       payrollBackpayPath: previousRun.payrollBackpayPath ?? undefined,
       voucherImportPath: previousRun.voucherImportPath ?? undefined,
+      retiredSalaryImportPath: previousRun.retiredSalaryImportPath ?? undefined,
+      retiredBackpayPath: previousRun.retiredBackpayPath ?? undefined,
       taxField,
       processScope: input.processScope,
       dataSourceMode,
       voucherPageCounts,
       reconciliation,
-      sheets
+      sheets,
+      warnings: retireeWarnings.length ? retireeWarnings : undefined
     }
   }
 
@@ -804,12 +840,19 @@ export async function generateMonthlyPayrollReportView(
   mkdirSync(outputDir, { recursive: true })
   const sourceSalaryPath = input.salaryWorkbookPath ?? null
   const insuranceImportPath = socialSecurity ? join(outputDir, `保险导入_${stamp}.xlsx`) : undefined
-  const salaryImportPath = shouldGenerateSalaryImport ? join(outputDir, `工资导入_${stamp}.xls`) : undefined
+  const salaryImportPath = shouldGenerateSalaryImport || activeChangeSheets.length
+    ? join(outputDir, `工资导入_${stamp}.xls`)
+    : undefined
   const backpaySheet = sheets.find((sheet) => sheet.name === '补发工资')
   const hasBackpayRows = Boolean(backpaySheet?.rows.length)
   const payrollBackpayPath = hasBackpayRows ? join(outputDir, `补发工资_${stamp}.xls`) : undefined
   const voucherSheet = sheets.find((sheet) => sheet.name === '凭证')
   const voucherImportPath = voucherSheet ? join(outputDir, `凭证_${stamp}.xlsx`) : undefined
+  const retiredSalaryImportPath = retiredSalaryImportSheets.length
+    ? join(outputDir, `退休房补变动_${stamp}.xls`)
+    : undefined
+  const retiredBackpaySheet = sheets.find((sheet) => sheet.name === RETIRED_BACKPAY_SHEET_NAME)
+  const retiredBackpayPath = retiredBackpaySheet?.rows.length ? join(outputDir, `退休补发_${stamp}.xls`) : undefined
 
   if (insuranceImportPath) {
     const insuranceSheet = sheets.find((sheet) => sheet.name === '保险导入')
@@ -820,7 +863,10 @@ export async function generateMonthlyPayrollReportView(
   }
   // 素材先建后写：同一份素材既落盘，也进快照，供另一台机器同步后原样重出。
   let salaryImportSheets: SalaryImportWorkbookSheet[] = []
-  if (salaryImportPath && salary) {
+  if (salaryImportPath && activeChangeSheets.length) {
+    salaryImportSheets = activeChangeSheets
+    writeSalaryImportWorkbookSheets(salaryImportPath, salaryImportSheets)
+  } else if (salaryImportPath && salary) {
     salaryImportSheets = await buildSalaryImportWorkbookSheets(salary, {
       includedFields: salaryImportFields,
       includedIdCards: salaryImportIdCards,
@@ -846,10 +892,32 @@ export async function generateMonthlyPayrollReportView(
     }
   }
 
+  if (retiredSalaryImportPath) {
+    writeSalaryImportWorkbookSheets(retiredSalaryImportPath, retiredSalaryImportSheets)
+  }
+  if (retiredBackpayPath && retiredBackpaySheet) {
+    // 落盘时工作表名用一体化模板的「补发工资」，报表里叫「退休补发工资」以免和在职混淆。
+    writeWorkbook(
+      retiredBackpayPath,
+      [
+        { ...retiredBackpaySheet, name: '补发工资' },
+        {
+          name: '工资类别',
+          columns: ['A'],
+          showColumnHeader: false,
+          rows: [['行政'], ['事业'], ['行政离休'], ['行政退休'], ['事业离休'], ['事业退休'], ['司法']]
+        }
+      ],
+      'xls'
+    )
+  }
+
   const outputMessages = [
     insuranceImportPath ? '保险导入文件' : '',
     salaryImportPath ? '工资导入文件' : '',
     payrollBackpayPath ? '补发工资文件' : '',
+    retiredSalaryImportPath ? '退休房补变动文件' : '',
+    retiredBackpayPath ? '退休补发文件' : '',
     voucherImportPath ? '凭证导入文件' : '',
     taxWriteBackupPath ? '工资表个税已直接回写' : ''
   ].filter(Boolean)
@@ -893,6 +961,8 @@ export async function generateMonthlyPayrollReportView(
     voucherImportPath: voucherImportPath ?? null,
     salaryImportPath: salaryImportPath ?? null,
     payrollBackpayPath: payrollBackpayPath ?? null,
+    retiredSalaryImportPath: retiredSalaryImportPath ?? null,
+    retiredBackpayPath: retiredBackpayPath ?? null,
     reportFingerprint,
     taxField,
     dataSourceMode,
@@ -910,7 +980,11 @@ export async function generateMonthlyPayrollReportView(
       voucherPageCounts,
       reconciliation,
       sheets,
-      salaryImportSheets: salaryImportSheets.length ? salaryImportSheets : undefined
+      salaryImportSheets: salaryImportSheets.length ? salaryImportSheets : undefined,
+      retiredSalaryImportPath,
+      retiredSalaryImportSheets: retiredSalaryImportSheets.length ? retiredSalaryImportSheets : undefined,
+      retiredBackpayPath,
+      warnings: retireeWarnings.length ? retireeWarnings : undefined
     }
   }, { salaryTablesFingerprint })
 
@@ -930,7 +1004,11 @@ export async function generateMonthlyPayrollReportView(
     voucherPageCounts,
     reconciliation,
     sheets,
-    salaryImportSheets: salaryImportSheets.length ? salaryImportSheets : undefined
+    salaryImportSheets: salaryImportSheets.length ? salaryImportSheets : undefined,
+    retiredSalaryImportPath,
+    retiredSalaryImportSheets: retiredSalaryImportSheets.length ? retiredSalaryImportSheets : undefined,
+    retiredBackpayPath,
+    warnings: retireeWarnings.length ? retireeWarnings : undefined
   }
 }
 
@@ -956,8 +1034,8 @@ function buildReportSheets(
     other: IntegratedSimpleAggregates
   },
   integratedBackpayRows?: Array<Array<string | number>>,
-  retiredBackpayRows: Array<Array<string | number>> = [],
-  activeIdCardResolver?: IntegratedIdCardResolver
+  activeIdCardResolver?: IntegratedIdCardResolver,
+  period: { year: number; month: number } = { year: new Date().getFullYear(), month: new Date().getMonth() + 1 }
 ): MonthlyPayrollReportSheet[] {
   const active = { ...salary.active }
   const survivor = salary.survivor
@@ -1279,10 +1357,8 @@ function buildReportSheets(
         '支出一'
       ],
       columnWidths: [20, 6, 10, 9, 10, 10, 10, 10, 10, 10, 11, 12, 12, 9, 9, 10, 11, 10, 10, 9, 9, 9, 13, 9],
-      rows: [
-        ...(integratedBackpayRows ?? buildBackpayRows(salary, tax, activeIdCardResolver)),
-        ...retiredBackpayRows
-      ]
+      // 只放在职补发；退休补发按一体化退休 8 列模板另出「退休补发工资」页和文件。
+      rows: integratedBackpayRows ?? buildBackpayRows(salary, tax, period, activeIdCardResolver)
     }
   ]
 
@@ -1701,10 +1777,11 @@ function buildSocialOnlyReportSheets(
 function buildBackpayRows(
   salary: SalarySummary,
   tax: TaxSummary | undefined,
+  period: { year: number; month: number },
   activeIdCardResolver?: IntegratedIdCardResolver
 ): Array<Array<string | number>> {
-  const year = new Date().getFullYear()
-  const month = new Date().getMonth() + 1
+  // 业务年度/月份取本次报账期间，不取电脑日期。
+  const { year, month } = period
   const rowsById = new Map<string, Array<string | number>>()
   const rowsWithoutId: Array<Array<string | number>> = []
 

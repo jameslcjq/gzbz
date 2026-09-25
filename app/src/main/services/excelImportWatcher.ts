@@ -11,6 +11,7 @@ import type {
   ImportWatcherStatus,
   MonthlyPayrollDetectedFiles
 } from '../../shared/types'
+import { looksLikeSalaryBrief } from '../../shared/salaryBrief'
 import { commitExcelImport } from './excelImport'
 import { inferWorksheet } from './worksheetInference'
 import { isPersonnelExpensePlanWorkbook } from './personnelExpensePlanPrefill'
@@ -119,7 +120,8 @@ export async function getImportWatcherStatus(): Promise<ImportWatcherStatus> {
     running,
     logs: await readRecentImportLogs(),
     monthlyPayroll: await detectMonthlyPayrollFiles(folderPath),
-    annualAdjustment: await detectAnnualAdjustmentFiles(folderPath)
+    annualAdjustment: await detectAnnualAdjustmentFiles(folderPath),
+    ...(await detectPersonnelDetailFile(folderPath))
   }
 }
 
@@ -195,8 +197,9 @@ async function importExcelFile(filePath: string): Promise<void> {
     }
     const worksheet = result.worksheet
 
-    // 一体化导出的三张工资表是下游权威源。下载阶段已按内容确认了工作簿，
-    // 这里仍由期间护栏阻止旧文件回滚/异常未来数据，再直接落库，不弹出字段差异确认。
+    // 一体化导出的三张工资表：本地三张表才是权威来源，导入按「空表全量、非空只增不改」，
+    // 已有行一律不动。下载阶段已按内容确认了工作簿；期间护栏阻止旧文件回滚/异常未来数据，
+    // 在职/退休换表的人在写入前整份拦下，然后直接落库，不弹出字段差异确认。
     if (directImportMonthlyPayrollWorksheetNames.has(worksheet.name)) {
       const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
         integratedAutoConfirm: true
@@ -208,25 +211,6 @@ async function importExcelFile(filePath: string): Promise<void> {
         ok: true,
         importedRows: summary.rowCount,
         message: summary.message ?? `一体化工资已自动导入：${summary.rowCount} 行`,
-        batchId: summary.id,
-        createdAt: new Date().toISOString()
-      })
-      return
-    }
-
-    // 人员明细导出（退休人员待遇明细）：按证件号码一人一行、按期整体覆盖的权威导出，
-    // 直接落库、免字段确认；由费款所属期护栏挡住旧文件回灌（assertPersonnelDetailAutoImportPeriod）。
-    if (worksheet.name === '人员明细导出') {
-      const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
-        personnelDetailAutoConfirm: true
-      })
-      moveProcessedFile(filePath, 'imported')
-      pushMemoryLog({
-        fileName: basename(filePath),
-        worksheetName: worksheet.name,
-        ok: true,
-        importedRows: summary.rowCount,
-        message: summary.message ?? `退休人员明细已自动导入：${summary.rowCount} 行`,
         batchId: summary.id,
         createdAt: new Date().toISOString()
       })
@@ -533,6 +517,8 @@ async function detectAnnualAdjustmentFiles(path: string): Promise<AnnualAdjustme
     .map((item) => item.filePath)
   const taxTemplate = pickLatestFile(files.filter((filePath) => isPersonalTaxTemplateWorkbook(filePath)))
   const socialBaseTemplate = pickLatestFile(files.filter((filePath) => isSocialBaseTemplateWorkbook(filePath)))
+  const briefCandidates = await Promise.all(files.map(async (filePath) => ({ filePath, matches: await isSalaryBriefWorkbook(filePath) })))
+  const salaryBrief = pickLatestFile(briefCandidates.filter((item) => item.matches).map((item) => item.filePath))
 
   return {
     salaryWorkbookPath: salary,
@@ -544,7 +530,9 @@ async function detectAnnualAdjustmentFiles(path: string): Promise<AnnualAdjustme
     taxTemplateWorkbookPath: taxTemplate,
     taxTemplateWorkbookName: taxTemplate ? basename(taxTemplate) : undefined,
     socialBaseTemplateWorkbookPath: socialBaseTemplate,
-    socialBaseTemplateWorkbookName: socialBaseTemplate ? basename(socialBaseTemplate) : undefined
+    socialBaseTemplateWorkbookName: socialBaseTemplate ? basename(socialBaseTemplate) : undefined,
+    salaryBriefWorkbookPath: salaryBrief,
+    salaryBriefWorkbookName: salaryBrief ? basename(salaryBrief) : undefined
   }
 }
 
@@ -580,6 +568,8 @@ async function reservedWorkflowWorksheetName(filePath: string): Promise<string |
   }
   if ((await isPersonnelExpensePlanWorkbook(filePath))) return '人员经费核对'
   if ((await isAnnualAdjustmentFile(filePath))) return '社保个税'
+  // 人员明细导出一年只用于核算一次新房补，核算时直接读文件，不入库。
+  if ((await getWorkbookFacts(filePath)).looksLikePersonnelDetail) return '退休房补'
   return undefined
 }
 
@@ -589,7 +579,8 @@ async function isAnnualAdjustmentFile(filePath: string): Promise<boolean> {
     isPersonalInsuranceDetailWorkbook(filePath) ||
     isPersonalTaxTemplateWorkbook(filePath) ||
     isSocialBaseTemplateWorkbook(filePath) ||
-    (await isHousingBaseAdjustmentWorkbook(filePath))
+    (await isHousingBaseAdjustmentWorkbook(filePath)) ||
+    (await isSalaryBriefWorkbook(filePath))
   )
 }
 
@@ -614,6 +605,8 @@ type WorkbookFacts = {
   looksLikeTax: boolean
   looksLikeIntegrated: boolean
   looksLikeTemporaryPayroll: boolean
+  looksLikeSalaryBrief: boolean
+  looksLikePersonnelDetail: boolean
 }
 
 const emptyWorkbookFacts: WorkbookFacts = {
@@ -622,7 +615,9 @@ const emptyWorkbookFacts: WorkbookFacts = {
   looksLikeSocial: false,
   looksLikeTax: false,
   looksLikeIntegrated: false,
-  looksLikeTemporaryPayroll: false
+  looksLikeTemporaryPayroll: false,
+  looksLikeSalaryBrief: false,
+  looksLikePersonnelDetail: false
 }
 
 const workbookFactsCache = new Map<string, { signature: string; facts: WorkbookFacts }>()
@@ -657,8 +652,44 @@ async function computeWorkbookFacts(filePath: string): Promise<WorkbookFacts> {
     looksLikeSocial: looksLikeSocialSecurityWorkbook(workbook),
     looksLikeTax: looksLikeTaxWorkbook(workbook),
     looksLikeIntegrated: looksLikeIntegratedSalaryDetailWorkbook(workbook),
-    looksLikeTemporaryPayroll: looksLikeTemporaryPayrollWorkbook(workbook)
+    looksLikeTemporaryPayroll: looksLikeTemporaryPayrollWorkbook(workbook),
+    looksLikeSalaryBrief: workbook.SheetNames.some((sheetName) =>
+      looksLikeSalaryBrief(sheetToRows(workbook.Sheets[sheetName]).slice(0, 10))
+    ),
+    looksLikePersonnelDetail: looksLikePersonnelDetailWorkbook(workbook)
   }
+}
+
+/** 人员明细导出（退休人员待遇明细）：列名行同时有证件号码、待遇类别、待遇标准、费款所属期。 */
+function looksLikePersonnelDetailWorkbook(workbook: XLSX.WorkBook): boolean {
+  const required = ['证件号码', '待遇类别', '待遇标准', '费款所属期'].map(normalizeHeader)
+  return workbook.SheetNames.some((sheetName) =>
+    sheetToRows(workbook.Sheets[sheetName])
+      .slice(0, 10)
+      .some((row) => {
+        const headers = new Set(row.map((cell) => normalizeHeader(String(cell ?? '').trim())))
+        return required.every((header) => headers.has(header))
+      })
+  )
+}
+
+async function detectPersonnelDetailFile(
+  path: string
+): Promise<Pick<ImportWatcherStatus, 'personnelDetailWorkbookPath' | 'personnelDetailWorkbookName'>> {
+  const files = listRootImportableFiles(path)
+  const candidates = await Promise.all(
+    files.map(async (filePath) => ({ filePath, matches: (await getWorkbookFacts(filePath)).looksLikePersonnelDetail }))
+  )
+  const latest = pickLatestFile(candidates.filter((item) => item.matches).map((item) => item.filePath))
+  return { personnelDetailWorkbookPath: latest, personnelDetailWorkbookName: latest ? basename(latest) : undefined }
+}
+
+/**
+ * 调资简表：按内容认（表头同时有人员编号、姓名和 4 项工资列）。它交给「调资简表比对」手工处理，
+ * 不自动入库，也不能被当成导入失败挪走。
+ */
+async function isSalaryBriefWorkbook(filePath: string): Promise<boolean> {
+  return (await getWorkbookFacts(filePath)).looksLikeSalaryBrief
 }
 
 /**

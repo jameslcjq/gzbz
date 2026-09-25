@@ -657,7 +657,12 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
     { name: 'quota_match_local_summary', definition: 'TEXT' },
     // 生成报表时三张工资表的内容指纹。同步收到工资变更后，靠它区分「按新数据算的报表」
     // 与「旧数据算的报表」，而不是按月份一律判过期（见 salaryTablesFingerprint.ts）。
-    { name: 'salary_tables_fingerprint', definition: 'TEXT' }
+    { name: 'salary_tables_fingerprint', definition: 'TEXT' },
+    // 退休房补变动 / 退休补发两个导入文件。*_path 列按同步列策略留在本机，另一台从快照重出。
+    { name: 'retired_salary_import_path', definition: 'TEXT' },
+    { name: 'retired_backpay_path', definition: 'TEXT' },
+    // 逐文件推送结果（JSON 数组）。参与同步：补发是累加导入，两台都要看得到哪些已经上传过。
+    { name: 'push_file_results', definition: 'TEXT' }
   ])
   if (addedMonthlyPayrollColumns.includes('voucher_push_status')) {
     await exec(

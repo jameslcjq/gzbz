@@ -16,7 +16,7 @@ const baseModules: ModuleGroup[] = [
   {
     key: 'housing',
     label: '退休房补',
-    tables: ['人员明细导出', '新房补'],
+    tables: ['新房补'],
     hidden: true
   },
   { key: 'pivot', label: '统计分析', tables: [] },

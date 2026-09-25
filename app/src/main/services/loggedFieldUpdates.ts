@@ -1,0 +1,141 @@
+import { all, get, getDatabase, run } from '../db/connection'
+import { quoteIdentifier } from '../db/schema'
+import { createOperationBatch, logRecordSnapshots } from './operationLog'
+import { getWorksheetByName, tableNameOf } from './worksheetTable'
+
+/**
+ * 带留痕的逐格改写与撤销。调资简表、乡镇补贴核对共用。
+ *
+ * 写入：操作批次与所有改写在同一个事务里；每行改写前的整行快照和改写后的格子都记进 record_change_logs。
+ * 撤销：只恢复"写入后没再被改过"的格子，已被改过的跳过并报告，不覆盖后来的修改。
+ */
+
+export type LoggedRowUpdate = {
+  worksheetName: string
+  row: Record<string, unknown> & { id: number }
+  /** 列名 → 新值。 */
+  after: Record<string, string | number | null>
+}
+
+export async function applyLoggedUpdates(input: {
+  kind: string
+  targetName: string
+  reason: string
+  meta?: Record<string, unknown>
+  updates: LoggedRowUpdate[]
+}): Promise<number> {
+  const database = await getDatabase()
+  const now = new Date().toISOString()
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    const batchId = await createOperationBatch(database, {
+      kind: input.kind,
+      targetType: 'worksheet',
+      targetName: input.targetName,
+      reason: input.reason,
+      meta: input.meta
+    })
+    for (const update of input.updates) {
+      const columns = Object.keys(update.after)
+      if (!columns.length) continue
+      await logRecordSnapshots(database, {
+        batchId,
+        tableName: update.worksheetName,
+        worksheetName: update.worksheetName,
+        action: 'update',
+        rows: [update.row],
+        afterValues: update.after
+      })
+      await run(
+        database,
+        `UPDATE ${tableNameOf(getWorksheetByName(update.worksheetName))}
+            SET ${columns.map((column) => `${quoteIdentifier(column)} = ?`).join(', ')}, "md_updated_at" = ?
+          WHERE "id" = ?`,
+        [...columns.map((column) => update.after[column]), now, update.row.id]
+      )
+    }
+    await run(database, 'COMMIT')
+    return batchId
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
+}
+
+export type LoggedRevertResult = {
+  batchId: number
+  restoredRows: number
+  skippedRows: number
+  message: string
+}
+
+export async function revertLatestLoggedUpdates(input: {
+  applyKind: string
+  revertKind: string
+  reason: string
+  emptyMessage: string
+}): Promise<LoggedRevertResult> {
+  const database = await getDatabase()
+  const batch = await get<{ id: number }>(
+    database,
+    `SELECT b.id FROM operation_batches b
+      WHERE b.kind = ?
+        AND NOT EXISTS (SELECT 1 FROM operation_batches r WHERE r.kind = ? AND r.target_name = CAST(b.id AS TEXT))
+      ORDER BY b.id DESC LIMIT 1`,
+    [input.applyKind, input.revertKind]
+  )
+  if (!batch) throw new Error(input.emptyMessage)
+  const logs = await all<{ table_name: string; record_id: number; before_values: string; after_values: string | null }>(
+    database,
+    `SELECT table_name, record_id, before_values, after_values FROM record_change_logs WHERE batch_id = ? ORDER BY id DESC`,
+    [batch.id]
+  )
+  let restored = 0
+  let skipped = 0
+  const now = new Date().toISOString()
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await createOperationBatch(database, {
+      kind: input.revertKind,
+      targetType: 'operation-batch',
+      targetName: String(batch.id),
+      reason: input.reason
+    })
+    for (const log of logs) {
+      const before = parseObject(log.before_values)
+      const after = parseObject(log.after_values ?? '{}')
+      const table = tableNameOf(getWorksheetByName(log.table_name))
+      const current = await get<Record<string, unknown>>(database, `SELECT * FROM ${table} WHERE id = ?`, [log.record_id])
+      const columns = Object.keys(after)
+      if (!current || !columns.every((column) => String(current[column] ?? '') === String(after[column] ?? ''))) {
+        skipped += 1
+        continue
+      }
+      await run(
+        database,
+        `UPDATE ${table} SET ${columns.map((column) => `${quoteIdentifier(column)} = ?`).join(', ')}, "md_updated_at" = ? WHERE id = ?`,
+        [...columns.map((column) => before[column] ?? null), now, log.record_id]
+      )
+      restored += 1
+    }
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
+  return {
+    batchId: batch.id,
+    restoredRows: restored,
+    skippedRows: skipped,
+    message: skipped ? `已撤销 ${restored} 行；${skipped} 行写入后又被修改过，未恢复，请人工核对` : `已撤销 ${restored} 行`
+  }
+}
+
+function parseObject(value: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}

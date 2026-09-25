@@ -28,6 +28,7 @@ import {
 import { closeDatabase, exec, getDatabase, getDatabasePath } from '../db/connection'
 import { BUSINESS_BACKUP_ZIP_LIMITS, visitSafeZip } from '../security/safeZip'
 import { getCachedLicenseStatus } from './licenseService'
+import { markBusinessDataRestored } from './restoreMarker'
 import type { BackupSummary, FullBackupSummary } from '../../shared/types'
 
 // 打包（buildFullBackupPackage）与恢复校验（validateManifestEntry）必须共用这一份清单。
@@ -712,6 +713,8 @@ function removeStaleSqliteWalFiles(): void {
 }
 
 function relaunchSoon(): void {
+  // 三条恢复路径都只在成功后走到这里：记下恢复时间，补发推送据此转人工核实。
+  markBusinessDataRestored()
   setTimeout(() => {
     app.relaunch()
     app.exit(0)

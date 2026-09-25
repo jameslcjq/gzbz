@@ -40,8 +40,8 @@ export type WorkflowMessageTooltip = {
 
 export type WorkflowRunPayload = {
   monthlyPayroll?: MonthlyPayrollWorkflowInput
-  /** 核算新房补所依据的月份（人员明细导出的费款所属期 + 退休工资的业务年月） */
-  housingSubsidy?: { year: number; month: number }
+  /** 核算新房补读取的「人员明细导出」电子表格（外网下载，不入库；取文件里最新一期的基本养老金）。 */
+  housingSubsidy?: { filePath: string }
 }
 
 export type MonthlyPayrollProcessScope = 'auto' | 'salary' | 'social' | 'salary-social'
@@ -81,6 +81,8 @@ export type MonthlyPayrollSettings = {
    * 2026-09-22 之前这个选择存在渲染层 localStorage，两台可能不一致——与决策 6/11 矛盾，已改回。
    */
   dataSourceMode: MonthlyPayrollDataSourceMode
+  /** 边远乡镇补贴标准（元/人/月，所有人相同）；0 表示本单位没有这项。乡镇补贴核对时计入应发的「其他一」。 */
+  remoteTownshipAllowance: number
 }
 
 export type MonthlyPayrollWriteBackPreview = {
@@ -280,6 +282,9 @@ export type ImportWatcherStatus = {
   logs: ExcelImportLog[]
   monthlyPayroll?: MonthlyPayrollDetectedFiles
   annualAdjustment?: AnnualAdjustmentDetectedFiles
+  /** 导入目录里识别到的人员明细导出（核算新房补直接读它，不入库）。 */
+  personnelDetailWorkbookPath?: string
+  personnelDetailWorkbookName?: string
 }
 
 /** 一体化工资导出用于首次/显式重新初始化本地三张工资中转表的输入。 */
@@ -425,6 +430,9 @@ export type AnnualAdjustmentDetectedFiles = {
   taxTemplateWorkbookName?: string
   socialBaseTemplateWorkbookPath?: string
   socialBaseTemplateWorkbookName?: string
+  /** 调资简表（按内容识别：人员编号、姓名与 4 项工资列）。 */
+  salaryBriefWorkbookPath?: string
+  salaryBriefWorkbookName?: string
 }
 
 export type PersonnelExpensePlanPrefillRow = {
@@ -632,6 +640,15 @@ export type MonthlyPayrollRun = {
   voucherImportPath: string | null
   salaryImportPath: string | null
   payrollBackpayPath: string | null
+  /** 退休房补变动文件（一体化工资变动导入，只填住房补贴）。 */
+  retiredSalaryImportPath: string | null
+  /** 退休补发文件（一体化退休补发 8 列模板）。 */
+  retiredBackpayPath: string | null
+  /**
+   * 逐文件推送结果。「工资」整体只有一个状态，退休变动成功、补发失败时会误报；
+   * 补发防重复也要按本期已上传过的内容判断，所以每个上传文件单独留一条。
+   */
+  pushFileResults: MonthlyPayrollPushFileResult[]
   reportFingerprint: string | null
   taxField: MonthlyPayrollTaxField | null
   dataSourceMode: MonthlyPayrollDataSourceMode | null
@@ -713,6 +730,55 @@ export type MonthlyPayrollPushStatus =
   | 'needs-repush'
 
 export type MonthlyPayrollReviewStatus = 'not-reviewed' | 'success' | 'failed'
+
+/** 上传到一体化工资系统的文件种类。 */
+export type MonthlyPayrollPushFileKind = 'salary' | 'retired-salary' | 'backpay' | 'retired-backpay'
+
+/**
+ * 单个文件的上传结果：
+ *   - success：接口明确返回成功；
+ *   - failed：请求还没发出、或服务端明确拒绝，可以放心重来；
+ *   - unknown：请求已经发出但结果不明（超时、网络中断、5xx、返回页面）。补发是累加导入，
+ *     结果不明时绝不自动重传，要人到一体化里核实。
+ */
+export type MonthlyPayrollPushFileOutcome = 'success' | 'failed' | 'unknown'
+
+export type MonthlyPayrollPushFileResult = {
+  kind: MonthlyPayrollPushFileKind
+  fileName: string
+  /** 拆分后的工资类别（补发按类别拆、退休变动按类别编码拆）。 */
+  salaryType?: string
+  outcome: MonthlyPayrollPushFileOutcome
+  message?: string
+  /** 补发文件逐行的业务键（证件号码|年|月|类别），用于本期跨记录防重复。 */
+  rowKeys?: string[]
+  at: string
+}
+
+/** 推送前的补发文件检查结果：被拦下的不自动上传。 */
+export type BackpayPushFilePlan = BackpaySplitFile & {
+  kind: 'backpay' | 'retired-backpay'
+  rowKeys: string[]
+  blockedReason?: string
+}
+
+/** 推送前拆出的工资变动文件（在职工资导入 / 退休房补变动），每个工资类别 × 批次一份。 */
+export type SalaryChangePushFile = LocalFileBase64 & {
+  salaryType: string
+  rowCount: number
+  /** 文件里的工资批次编码（如 001），上传时用来唯一匹配一体化批次。 */
+  batchCode: string
+}
+
+export type MonthlyPayrollSalaryPushPlan = {
+  /** 在职工资导入：每个工资类别 × 批次一份，走工资变动导入接口。 */
+  salaryFiles: SalaryChangePushFile[]
+  /** 退休房补变动：每个工资类别一份，走工资变动导入接口。 */
+  retiredSalaryFiles: SalaryChangePushFile[]
+  /** 在职补发与退休补发，按工资类别拆好，带防重复判断。被拦下的不自动上传。 */
+  backpayFiles: BackpayPushFilePlan[]
+  warnings: string[]
+}
 
 export type MonthlyPayrollSourceKind = 'salary' | 'social' | 'tax'
 
@@ -821,6 +887,13 @@ export type MonthlyPayrollReportResult = {
    * 让快照自足——另一台机器同步到这条记录后可以一比一重出四个导入文件。
    */
   salaryImportSheets?: SalaryImportWorkbookSheetPayload[]
+  /** 退休房补变动文件路径与落盘素材（同理：让另一台机器能一比一重出）。 */
+  retiredSalaryImportPath?: string
+  retiredSalaryImportSheets?: SalaryImportWorkbookSheetPayload[]
+  /** 退休补发文件路径；素材就是 sheets 里的「退休补发工资」。 */
+  retiredBackpayPath?: string
+  /** 生成时的提醒（不阻断报账），例如退休房补变动无法判断、上月变动文件未记录推送成功。 */
+  warnings?: string[]
 }
 
 export type SalaryImportWorkbookSheetPayload = {
@@ -828,7 +901,13 @@ export type SalaryImportWorkbookSheetPayload = {
   aoa: Array<Array<string | number>>
 }
 
-export type MonthlyPayrollImportFileKind = 'insurance' | 'voucher' | 'backpay' | 'salary'
+export type MonthlyPayrollImportFileKind =
+  | 'insurance'
+  | 'voucher'
+  | 'backpay'
+  | 'salary'
+  | 'retiredSalary'
+  | 'retiredBackpay'
 
 export type MonthlyPayrollImportFileOutcome = 'reused' | 'rebuilt' | 'unavailable'
 
@@ -849,6 +928,8 @@ export type MonthlyPayrollImportFileResult = {
   voucherImportPath?: string
   payrollBackpayPath?: string
   salaryImportPath?: string
+  retiredSalaryImportPath?: string
+  retiredBackpayPath?: string
   message: string
 }
 
@@ -1493,4 +1574,110 @@ export interface MailCheckResult {
   skippedCount: number
   errorCount: number
   errors: string[]
+}
+
+// ---------------------------------------------------------------------------
+// 调资简表比对（shared/salaryBrief.ts 的对外形状）
+// ---------------------------------------------------------------------------
+
+export type SalaryBriefPreviewInput = {
+  filePath: string
+  /** 人工指定：简表人员编号 → 在职工资里的证件号码。 */
+  assignments?: Record<string, string>
+}
+
+export type SalaryBriefChangeView = {
+  key: string
+  idCard: string
+  personCode: string
+  name: string
+  field: string
+  localValue: number
+  briefValue: number
+  /** decrease：简表低于本地；zeroing：简表为 0、本地不是 0。两者默认不勾选，逐条确认。 */
+  flag: 'normal' | 'decrease' | 'zeroing'
+}
+
+export type SalaryBriefPreview = {
+  filePath: string
+  fileName: string
+  title: string
+  cutoff: string
+  /** 当前单位的报账模式：integrated 写本地在职工资；salary-workbook 只导出差异清单。 */
+  mode: MonthlyPayrollDataSourceMode
+  briefCount: number
+  matchedCount: number
+  matchedByName: number
+  codesToSave: number
+  changes: SalaryBriefChangeView[]
+  unmatched: Array<{
+    personCode: string
+    name: string
+    rank: string
+    reason: string
+    candidates: Array<{ idCard: string; name: string }>
+  }>
+  localOnly: Array<{ idCard: string; name: string }>
+  warnings: string[]
+}
+
+export type SalaryBriefApplyInput = SalaryBriefPreviewInput & {
+  selectedKeys: string[]
+}
+
+export type SalaryBriefApplyResult = {
+  batchId: number
+  mode: MonthlyPayrollDataSourceMode
+  updatedRows: number
+  updatedFields: number
+  exportPath?: string
+  messages: string[]
+}
+
+export type SalaryBriefRevertResult = {
+  batchId: number
+  restoredRows: number
+  skippedRows: number
+  message: string
+}
+
+// ---------------------------------------------------------------------------
+// 乡镇补贴核对（shared/townshipAllowanceCheck.ts 的对外形状）
+// ---------------------------------------------------------------------------
+
+export type TownshipCheckChangeView = {
+  key: string
+  idCard: string
+  name: string
+  current: number
+  expected: number
+  township: number
+  remote: number
+  flag: 'normal' | 'decrease' | 'zeroing'
+  notInTable: boolean
+}
+
+export type TownshipCheckPreview = {
+  mode: MonthlyPayrollDataSourceMode
+  remoteStandard: number
+  tableCount: number
+  /** 程序最近一次自动递增乡镇工作年限的年份。 */
+  lastIncreaseYear: number | null
+  changes: TownshipCheckChangeView[]
+  tableOnly: Array<{ idCard: string; name: string }>
+  warnings: string[]
+}
+
+export type TownshipCheckApplyResult = {
+  mode: MonthlyPayrollDataSourceMode
+  updatedRows: number
+  exportPath?: string
+  messages: string[]
+}
+
+export type TownshipCheckRevertResult = {
+  batchId: number
+  restoredRows: number
+  skippedRows: number
+  message: string
 }

@@ -233,3 +233,25 @@ describe('报账执行状态的同步边界', () => {
     }
   })
 })
+
+describe('工资报账记录的退休回传列同步策略', () => {
+  const policy = { tableName: 'monthly_payroll_runs', hasFilePathColumns: true }
+  const column = (name: string): SyncColumnDescriptor => ({
+    name,
+    type: 'TEXT',
+    notnull: 0,
+    dflt_value: null,
+    pk: 0
+  })
+  const syncs = (name: string): boolean => isSynchronizedBusinessColumn(column(name), policy)
+
+  it('两个退休回传文件的本机路径不跨机器（另一台从快照重出）', () => {
+    expect(syncs('retired_salary_import_path')).toBe(false)
+    expect(syncs('retired_backpay_path')).toBe(false)
+  })
+
+  // 补发是累加导入：推送固定在一台，但两台都要看得到本期哪些补发已经上传过。
+  it('逐文件推送结果要跨机器', () => {
+    expect(syncs('push_file_results')).toBe(true)
+  })
+})

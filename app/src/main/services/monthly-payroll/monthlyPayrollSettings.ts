@@ -22,7 +22,8 @@ export const monthlyPayrollDataSourceModes: MonthlyPayrollDataSourceMode[] = [
 export const defaultMonthlyPayrollSettings: MonthlyPayrollSettings = {
   taxField: '补扣工资',
   // 工资表是默认口径：未经用户明确切换，不得替换为一体化模式（AGENTS.md General §2）。
-  dataSourceMode: 'salary-workbook'
+  dataSourceMode: 'salary-workbook',
+  remoteTownshipAllowance: 0
 }
 
 export function normalizeMonthlyPayrollTaxField(value: unknown): MonthlyPayrollTaxField {
@@ -45,6 +46,11 @@ export function inactiveMonthlyPayrollTaxField(
   return taxField === '补扣工资' ? '当月个人所得税' : '补扣工资'
 }
 
+function normalizeAllowance(value: unknown): number {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 100) / 100 : 0
+}
+
 export async function readMonthlyPayrollSettings(): Promise<MonthlyPayrollSettings> {
   const database = await getDatabase()
   const row = await get<{ value: string }>(
@@ -58,7 +64,8 @@ export async function readMonthlyPayrollSettings(): Promise<MonthlyPayrollSettin
     return {
       ...defaultMonthlyPayrollSettings,
       taxField: normalizeMonthlyPayrollTaxField(parsed.taxField),
-      dataSourceMode: normalizeMonthlyPayrollDataSourceMode(parsed.dataSourceMode)
+      dataSourceMode: normalizeMonthlyPayrollDataSourceMode(parsed.dataSourceMode),
+      remoteTownshipAllowance: normalizeAllowance(parsed.remoteTownshipAllowance)
     }
   } catch {
     return { ...defaultMonthlyPayrollSettings }
@@ -80,7 +87,8 @@ export async function writeMonthlyPayrollSettings(
     taxField: normalizeMonthlyPayrollTaxField(settings.taxField ?? current.taxField),
     dataSourceMode: normalizeMonthlyPayrollDataSourceMode(
       settings.dataSourceMode ?? current.dataSourceMode
-    )
+    ),
+    remoteTownshipAllowance: normalizeAllowance(settings.remoteTownshipAllowance ?? current.remoteTownshipAllowance)
   }
   await run(
     database,

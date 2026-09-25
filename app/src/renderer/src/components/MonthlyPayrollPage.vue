@@ -140,7 +140,8 @@ const salaryPreviewError = ref('')
 let salaryPreviewRequestId = 0
 const payrollSettings = reactive<MonthlyPayrollSettings>({
   taxField: '补扣工资',
-  dataSourceMode: 'salary-workbook'
+  dataSourceMode: 'salary-workbook',
+  remoteTownshipAllowance: 0
 })
 const printing = ref(false)
 const voucherPrintTotalPages = ref<number | null>(null)
@@ -309,6 +310,8 @@ async function ensureImportFilesReady(row: MonthlyPayrollRun): Promise<void> {
     row.voucherImportPath = result.voucherImportPath ?? row.voucherImportPath
     row.salaryImportPath = result.salaryImportPath ?? row.salaryImportPath
     row.payrollBackpayPath = result.payrollBackpayPath ?? row.payrollBackpayPath
+    row.retiredSalaryImportPath = result.retiredSalaryImportPath ?? row.retiredSalaryImportPath
+    row.retiredBackpayPath = result.retiredBackpayPath ?? row.retiredBackpayPath
     if (result.items.some((item) => item.outcome === 'rebuilt')) {
       ElMessage.success(`已从报表快照重出导入文件：${result.message}`)
     }
@@ -321,7 +324,18 @@ async function ensureImportFilesReady(row: MonthlyPayrollRun): Promise<void> {
 /** 有快照但四个导入文件在本机一个都没有——同步过来的记录就长这样。 */
 function canRebuildImportFiles(row: MonthlyPayrollRun): boolean {
   if (!row.hasReportSnapshot) return false
-  return !row.insuranceImportPath && !row.voucherImportPath && !row.salaryImportPath && !row.payrollBackpayPath
+  return (
+    !row.insuranceImportPath &&
+    !row.voucherImportPath &&
+    !row.salaryImportPath &&
+    !row.payrollBackpayPath &&
+    !row.retiredSalaryImportPath &&
+    !row.retiredBackpayPath
+  )
+}
+
+function hasSalaryPushFiles(row: MonthlyPayrollRun): boolean {
+  return Boolean(row.salaryImportPath || row.payrollBackpayPath || row.retiredSalaryImportPath || row.retiredBackpayPath)
 }
 
 async function rebuildImportFiles(row: MonthlyPayrollRun): Promise<void> {
@@ -332,6 +346,8 @@ async function rebuildImportFiles(row: MonthlyPayrollRun): Promise<void> {
     row.voucherImportPath = result.voucherImportPath ?? row.voucherImportPath
     row.salaryImportPath = result.salaryImportPath ?? row.salaryImportPath
     row.payrollBackpayPath = result.payrollBackpayPath ?? row.payrollBackpayPath
+    row.retiredSalaryImportPath = result.retiredSalaryImportPath ?? row.retiredSalaryImportPath
+    row.retiredBackpayPath = result.retiredBackpayPath ?? row.retiredBackpayPath
     const unavailable = result.items.filter((item) => item.outcome === 'unavailable')
     if (unavailable.length) {
       ElMessage.warning(`${result.message}。${unavailable.map((item) => `${item.label}：${item.reason}`).join('；')}`)
@@ -424,8 +440,8 @@ async function pushVoucherToIntegrated(row: MonthlyPayrollRun): Promise<void> {
 
 async function pushSalaryImportsToIntegrated(row: MonthlyPayrollRun): Promise<void> {
   await ensureImportFilesReady(row)
-  if (!row.salaryImportPath && !row.payrollBackpayPath) {
-    ElMessage.warning('该记录没有工资导入/补发工资文件可推送')
+  if (!hasSalaryPushFiles(row)) {
+    ElMessage.warning('该记录没有工资导入/补发工资/退休回传文件可推送')
     return
   }
   if (!(await confirmPushTargets(row, ['salary']))) return
@@ -2365,7 +2381,21 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                   @click="openHistoryFile(row.payrollBackpayPath)"
                 >补发工资</el-button>
                 <el-button
-                  v-if="row.salaryImportPath || row.payrollBackpayPath"
+                  v-if="row.retiredSalaryImportPath"
+                  size="small"
+                  text
+                  type="primary"
+                  @click="openHistoryFile(row.retiredSalaryImportPath)"
+                >退休房补变动</el-button>
+                <el-button
+                  v-if="row.retiredBackpayPath"
+                  size="small"
+                  text
+                  type="primary"
+                  @click="openHistoryFile(row.retiredBackpayPath)"
+                >退休补发</el-button>
+                <el-button
+                  v-if="hasSalaryPushFiles(row)"
                   size="small"
                   text
                   type="success"

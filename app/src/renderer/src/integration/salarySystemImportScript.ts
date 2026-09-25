@@ -12,7 +12,19 @@ type SalarySystemImportScriptOptions = {
   filterUnitName?: string
   filterUnitCode?: string
   month?: string
+  /**
+   * 目标工资批次编码（如 001）。一体化里同一单位常有「工资」「数币」两个批次同时开着，
+   * 取"第一个未结束的批次"会把文件推错批次；这里按编码唯一匹配，匹配不上就停。
+   */
+  batchCode?: string
 }
+
+/**
+ * 上传结果：
+ *   - failed：请求没发出，或服务端明确拒绝（可以放心重来）；
+ *   - unknown：请求已发出但结果不明（网络中断、5xx、返回页面、超时）。补发是累加导入，不明时不能自动重传。
+ */
+export type SalarySystemImportOutcome = 'success' | 'failed' | 'unknown'
 
 const SALARY_MENUID = '1fb8071c09c44932a99439096316db28'
 
@@ -25,7 +37,9 @@ export function buildSalarySystemImportScript(options: SalarySystemImportScriptO
   var FILTER_UNIT_NAME = ${JSON.stringify(options.filterUnitName || '')}
   var FILTER_UNIT_CODE = ${JSON.stringify(options.filterUnitCode || '')}
   var MONTH = ${JSON.stringify(options.month || '')}
+  var BATCH_CODE = ${JSON.stringify(options.batchCode || '')}
   var MENUID = ${JSON.stringify(SALARY_MENUID)}
+  var UPLOAD_OUTCOME_UNKNOWN = false
   var TRACE = []
   var TRACE_T0 = Date.now()
 
@@ -167,6 +181,16 @@ export function buildSalarySystemImportScript(options: SalarySystemImportScriptO
     throw new Error('当前账号有多个单位，无法自动判断导入单位。请先在系统设置中维护单位全称')
   }
 
+  function batchCodeOf(batch) {
+    var raw = String((batch && (batch.code || batch.CODE || batch.salbatch_code || batch.TEXT || batch.name || batch.salbatch_name)) || '')
+    var match = /\\[?(\\d{3})\\]?/.exec(raw)
+    return match ? match[1] : ''
+  }
+
+  function describeBatch(batch) {
+    return String(batch.salbatch_id) + '（' + (batchCodeOf(batch) || '编码未知') + '，' + (String(batch.is_end || '0') === '1' ? '已结束' : '未结束') + '）'
+  }
+
   async function discoverBatch(agencyId) {
     var json = await fetchJson('/sal-config-pro-server/salaryBatchController/getBatchAgency?menuid=' + MENUID, {
       method: 'POST',
@@ -174,11 +198,45 @@ export function buildSalarySystemImportScript(options: SalarySystemImportScriptO
       headers: { 'content-type': 'application/json;charset=UTF-8' },
       body: JSON.stringify({ agency_id: agencyId })
     })
-    var raw = (json && json.data) || []
-    var first = raw.find(function (item) { return item && item.salbatch_id && String(item.is_end || '0') !== '1' }) ||
-      raw.find(function (item) { return item && item.salbatch_id })
-    if (!first) throw new Error('未读取到工资批次')
-    return String(first.salbatch_id)
+    var raw = ((json && json.data) || []).filter(function (item) { return item && item.salbatch_id })
+    if (BATCH_CODE && raw.some(function (item) { return !batchCodeOf(item) })) {
+      // getBatchAgency 不一定带批次编码；送审脚本用的 getSalbatchByAgency 带编码、id 与 salbatch_id 同一套，
+      // 用它把编码补上。读失败就保持原样，由下面的规则决定能否唯一确定。
+      try {
+        var coded = await fetchJson('/sal-config-pro-server/salaryBatchController/getSalbatchByAgency?menuid=' + MENUID, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'content-type': 'application/json;charset=UTF-8' },
+          body: JSON.stringify({ agency_id: agencyId })
+        })
+        var codeById = {}
+        ;((coded && coded.data) || []).forEach(function (batch) {
+          var id = String((batch && (batch.id || batch.ID || batch.salbatch_id || batch.value || batch.code_id)) || '')
+          var code = batchCodeOf(batch)
+          if (id && code) codeById[id] = code
+        })
+        raw = raw.map(function (item) {
+          return batchCodeOf(item) || !codeById[String(item.salbatch_id)] ? item : Object.assign({}, item, { salbatch_code: codeById[String(item.salbatch_id)] })
+        })
+      } catch (error) {
+        status('读取批次编码失败，按批次接口原样判断：' + (error && error.message ? error.message : String(error)), 'warn')
+      }
+    }
+    status('一体化工资批次：' + (raw.map(describeBatch).join('；') || '无'))
+    // 只在未结束的批次里选；不再退回到任意已结束的批次。
+    var open = raw.filter(function (item) { return String(item.is_end || '0') !== '1' })
+    if (!open.length) throw new Error('没有未结束的工资批次，无法导入')
+    if (BATCH_CODE) {
+      var matched = open.filter(function (item) { return batchCodeOf(item) === BATCH_CODE })
+      if (matched.length === 1) return String(matched[0].salbatch_id)
+      if (matched.length > 1) throw new Error('工资批次 ' + BATCH_CODE + ' 匹配到多个未结束批次，无法确定目标批次，已停止')
+      // 接口没返回批次编码、且只有一个未结束批次时，只能是它。
+      var coded = open.filter(function (item) { return !!batchCodeOf(item) })
+      if (!coded.length && open.length === 1) return String(open[0].salbatch_id)
+      throw new Error('未找到编码为 ' + BATCH_CODE + ' 的未结束工资批次，无法确定目标批次，已停止')
+    }
+    if (open.length === 1) return String(open[0].salbatch_id)
+    throw new Error('存在多个未结束的工资批次，文件未指明目标批次，已停止')
   }
 
   function fileFromBase64() {
@@ -206,16 +264,24 @@ export function buildSalarySystemImportScript(options: SalarySystemImportScriptO
   async function postImport(url, fieldName, file) {
     var data = new FormData()
     data.append(fieldName, file, FILE_NAME)
-    var res = await fetch(url, {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        accept: 'application/json, text/javascript, */*; q=0.01',
-        'x-requested-with': 'XMLHttpRequest'
-      },
-      body: data
-    })
-    var responseText = await res.text()
+    var res
+    var responseText
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          accept: 'application/json, text/javascript, */*; q=0.01',
+          'x-requested-with': 'XMLHttpRequest'
+        },
+        body: data
+      })
+      responseText = await res.text()
+    } catch (networkError) {
+      // 请求可能已经到达服务端，只是回程断了：结果不明。
+      UPLOAD_OUTCOME_UNKNOWN = true
+      throw new Error('上传请求中断，服务端是否已收到无法确认：' + (networkError && networkError.message ? networkError.message : String(networkError)))
+    }
     var json = null
     try { json = responseText ? JSON.parse(responseText) : null } catch (error) {}
     if (!res.ok) {
@@ -247,6 +313,13 @@ export function buildSalarySystemImportScript(options: SalarySystemImportScriptO
       var result = await postImport(url, fieldName, file)
       if (isOkResponse(result)) return result
       if (isBusinessFailureResponse(result)) throw new Error(responseReason(result))
+      // 补发是累加导入：只有 4xx（服务端明确拒绝了这个请求）才可以换字段再试；
+      // 5xx 或返回页面时服务端可能已经处理了，再发一次就可能补两份。
+      var status4xx = result && result.__httpStatus >= 400 && result.__httpStatus < 500
+      if (MODE === 'backpay' && !status4xx) {
+        UPLOAD_OUTCOME_UNKNOWN = true
+        throw new Error('补发上传结果不明（' + responseReason(result) + '），为防止重复累加已停止，请到一体化核实')
+      }
       failures.push(fieldName + ' => ' + responseReason(result))
     }
     throw new Error('所有上传字段均失败：\\n' + failures.join('\\n'))
@@ -276,6 +349,7 @@ export function buildSalarySystemImportScript(options: SalarySystemImportScriptO
     await sleep(300)
     var agency = await discoverAgency()
     var batchId = await discoverBatch(agency.agency_id)
+    status('目标批次：' + batchId + (BATCH_CODE ? '（编码 ' + BATCH_CODE + '）' : ''))
     var file = fileFromBase64()
     var url
     if (MODE === 'backpay') {
@@ -297,12 +371,12 @@ export function buildSalarySystemImportScript(options: SalarySystemImportScriptO
 
     status('导入成功：' + (result && (result.data || result.reason || result.message) || FILE_NAME), 'ok')
     clearStatusLater(10000)
-    return { ok: true, response: result, agency: agency, batchId: batchId, trace: TRACE, traceText: TRACE.join('\\n') }
+    return { ok: true, outcome: 'success', response: result, agency: agency, batchId: batchId, trace: TRACE, traceText: TRACE.join('\\n') }
   } catch (error) {
     var message = error && error.message ? error.message : String(error)
     status('导入失败：' + message, 'err')
     clearStatusLater(15000)
-    return { ok: false, message: message, trace: TRACE, traceText: TRACE.join('\\n') }
+    return { ok: false, outcome: UPLOAD_OUTCOME_UNKNOWN ? 'unknown' : 'failed', message: message, trace: TRACE, traceText: TRACE.join('\\n') }
   }
 })()
 `

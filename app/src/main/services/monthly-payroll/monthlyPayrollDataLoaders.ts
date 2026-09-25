@@ -30,6 +30,7 @@ import {
   createBackpayAdjustmentRow,
   hasBackpayAdjustments
 } from './backpayAdjustmentRows'
+export { RETIRED_BACKPAY_COLUMNS } from './retiredBackpaySheet'
 import type {
   IntegratedActiveAggregates,
   IntegratedSimpleAggregates,
@@ -208,11 +209,17 @@ export async function loadIntegratedActiveAggregates(
   }
 }
 
-export async function loadIntegratedActiveBackpayRows(snapshot?: IntegratedTablesSnapshot): Promise<Array<Array<string | number>>> {
+/**
+ * 补发行的业务年度/月份取本次报账期间，不取电脑日期：跨月生成、或者三张表已经前滚时，
+ * 电脑日期会把补发记到错误的月份。
+ */
+export async function loadIntegratedActiveBackpayRows(
+  period: { year: number; month: number },
+  snapshot?: IntegratedTablesSnapshot
+): Promise<Array<Array<string | number>>> {
   const rows = await loadIntegratedRows('在职工资', {}, snapshot)
   const { taxField } = await readMonthlyPayrollSettings()
-  const year = new Date().getFullYear()
-  const month = new Date().getMonth() + 1
+  const { year, month } = period
   return rows
     .filter((row) => {
       const backpay = num(row.values['补发工资'])
@@ -234,29 +241,48 @@ export async function loadIntegratedActiveBackpayRows(snapshot?: IntegratedTable
     .filter(hasBackpayAdjustments)
 }
 
-export async function loadIntegratedRetiredBackpayRows(snapshot?: IntegratedTablesSnapshot): Promise<Array<Array<string | number>>> {
+export type RetiredBackpayRowsResult = {
+  rows: Array<Array<string | number>>
+  warnings: string[]
+}
+
+/**
+ * 退休补发：按退休 8 列模板生成，金额填在「住房补贴」列。
+ *
+ * 业务前提（方案第六节）：退休人员的补发只有房补差额这一种。本地「补发工资」只是合计，
+ * 看不出补的是哪一项，所以这条前提写死在这里，界面也会照实提示。负数补发在 8 列模板里
+ * 没有补扣列，原样填负数并提醒核实一体化是否接受。
+ *
+ * 工资类别认不出的行不写进文件（不默认成事业退休），交人工处理。
+ */
+export async function loadIntegratedRetiredBackpayRows(
+  period: { year: number; month: number },
+  snapshot?: IntegratedTablesSnapshot
+): Promise<RetiredBackpayRowsResult> {
   const rows = await loadIntegratedRows('退休工资', {}, snapshot)
-  const year = new Date().getFullYear()
-  const month = new Date().getMonth() + 1
-  return rows
-    .filter((row) => num(row.values['补发工资']) !== 0)
-    .map((row) => {
-      const out = createBackpayAdjustmentRow(
-        row.idCard,
-        row.name,
-        year,
-        month,
-        retiredSalaryType(row.values)
-      )
-      addSignedBackpayAdjustment(
-        out,
-        num(row.values['补发工资']),
-        'retiredBackpay',
-        'retiredDeduction'
-      )
-      return out
-    })
-    .filter(hasBackpayAdjustments)
+  const output: Array<Array<string | number>> = []
+  const unknownCategory: string[] = []
+  const negative: string[] = []
+  for (const row of rows) {
+    const amount = roundMoney(num(row.values['补发工资']))
+    if (amount === 0) continue
+    const category = retiredSalaryType(row.values)
+    if (!category) {
+      unknownCategory.push(row.name || row.idCard)
+      continue
+    }
+    if (amount < 0) negative.push(row.name || row.idCard)
+    output.push([row.idCard, period.month, row.name, category, period.year, amount, '', ''])
+  }
+  const warnings = [
+    unknownCategory.length
+      ? `退休补发：${unknownCategory.join('、')} 的工资类别无法识别为行政/事业退休或离休，未写入退休补发文件，请人工处理`
+      : '',
+    negative.length
+      ? `退休补发：${negative.join('、')} 的补发为负数，已按负数写入住房补贴列；首次导入请在一体化里核对负数是否被正确接受`
+      : ''
+  ].filter(Boolean)
+  return { rows: output, warnings }
 }
 
 function retiredSalaryType(values: Record<string, string | number>): string {
@@ -271,7 +297,7 @@ function retiredSalaryType(values: Record<string, string | number>): string {
   if (code === '004') return '行政退休'
   if (code === '005') return '事业离休'
   if (code === '006') return '事业退休'
-  return '事业退休'
+  return ''
 }
 
 export async function loadIntegratedSimpleAggregates(

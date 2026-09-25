@@ -2157,7 +2157,7 @@
   {
     "name": "新房补",
     "worksheetId": "68d1363b4b3cd60c8a8cc898",
-    "fieldCount": 4,
+    "fieldCount": 10,
     "fields": [
       {
         "fieldId": "668bc6980e40e999feb9271f",
@@ -2186,6 +2186,48 @@
         "type": "文本框",
         "controlType": 2,
         "desc": "String text"
+      },
+      {
+        "fieldId": "new_housing_previous_december",
+        "name": "上年12月房补",
+        "type": "数值",
+        "controlType": 6,
+        "desc": "年度核算基数：取上年12月历史工资里的住房补贴"
+      },
+      {
+        "fieldId": "new_housing_pension",
+        "name": "基本养老金",
+        "type": "数值",
+        "controlType": 6,
+        "desc": "人员明细导出中待遇类别为基本养老金的待遇标准"
+      },
+      {
+        "fieldId": "new_housing_pension_period",
+        "name": "养老金所属期",
+        "type": "文本框",
+        "controlType": 2,
+        "desc": "基本养老金取数的费款所属期"
+      },
+      {
+        "fieldId": "new_housing_before",
+        "name": "调整前房补",
+        "type": "数值",
+        "controlType": 6,
+        "desc": "核算时退休工资的当前住房补贴；执行时据此判断是否被改过"
+      },
+      {
+        "fieldId": "new_housing_difference",
+        "name": "月差额",
+        "type": "数值",
+        "controlType": 6,
+        "desc": "退休提租补贴减调整前房补"
+      },
+      {
+        "fieldId": "new_housing_calc_period",
+        "name": "核算期间",
+        "type": "文本框",
+        "controlType": 2,
+        "desc": "核算时三张工资表所在月份（YYYY-MM）；执行时必须一致"
       },
       {
         "fieldId": "system_personnel_status_68d1363b4b3cd60c8a8cc898",
@@ -2535,7 +2577,7 @@
   {
     "name": "人事信息",
     "worksheetId": "local-hr-info",
-    "fieldCount": 30,
+    "fieldCount": 31,
     "fields": [
       {
         "fieldId": "local-hr-info-0",
@@ -2571,6 +2613,13 @@
         "type": "证件",
         "controlType": 7,
         "desc": "Identity 证件号"
+      },
+      {
+        "fieldId": "hr_person_code",
+        "name": "人员编号",
+        "type": "文本框",
+        "controlType": 2,
+        "desc": "调资简表里的人员编号（人社系统唯一编号）；首次按姓名对上后由调资比对写入，以后按编号对人"
       },
       {
         "fieldId": "local-hr-info-5",

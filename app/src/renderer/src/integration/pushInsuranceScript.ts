@@ -54,6 +54,9 @@ export function buildPushInsuranceScript(
   const MENUID = ${JSON.stringify(PAY_VOUCHER_MENUID)}
   var TRACE = []
   var TRACE_T0 = Date.now()
+  // SUBMITTED：保险记录已发给一体化；REJECTED：服务端明确拒绝、没有保存。
+  var SUBMITTED = false
+  var REJECTED = false
 
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms) }) }
   function normalize(v) { return String(v || '').replace(/\\s+/g, '') }
@@ -473,13 +476,20 @@ export function buildPushInsuranceScript(
       throw new Error('无法在“直接支付外部数据”页面上下文发起推送，请手动打开该页面后重试。')
     }
 
+    // 从这里起记录已经发给一体化。「直接支付外部数据」是新增导入，重复提交会多出一份待支付记录，
+    // 所以之后任何说不清的失败（断网、5xx、返回页面、进度没走完）都算"结果不明"，不能自动重推。
+    SUBMITTED = true
     var postRes = await fetchFn(postUrl, {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json;charset=UTF-8' },
       body: JSON.stringify({ data: JSON.stringify(RECORDS) })
     })
-    if (!postRes.ok) throw new Error('savePayRawData HTTP ' + postRes.status)
+    if (!postRes.ok) {
+      // 4xx 是服务端明确拒绝了这个请求，没有保存；其余状态码说不清。
+      if (postRes.status >= 400 && postRes.status < 500) REJECTED = true
+      throw new Error('savePayRawData HTTP ' + postRes.status)
+    }
     var postText = ''
     try { postText = await postRes.text() } catch (e) { postText = '' }
     var postJson = null
@@ -497,6 +507,8 @@ export function buildPushInsuranceScript(
       throw new Error('savePayRawData 未返回明确成功结果，不能确认数据已保存：' + JSON.stringify(postJson).slice(0, 500))
     }
     if (postCode && postCode !== '200' && postCode !== '0000') {
+      // 服务端明确返回业务失败码：这批没有保存，可以重来。
+      REJECTED = true
       throw new Error('savePayRawData 返回 ' + postJson.status_code + ': ' + (postJson.reason || postJson.message || ''))
     }
 
@@ -538,7 +550,8 @@ export function buildPushInsuranceScript(
     var msg = error && error.message ? error.message : String(error)
     status('❌ ' + msg, 'err')
     clearStatusLater(12000)
-    return { ok: false, reason: msg, trace: TRACE, traceText: TRACE.join('\\n') }
+    var outcome = SUBMITTED && !REJECTED ? 'unknown' : 'failed'
+    return { ok: false, outcome: outcome, reason: msg, trace: TRACE, traceText: TRACE.join('\\n') }
   }
 })()
 `

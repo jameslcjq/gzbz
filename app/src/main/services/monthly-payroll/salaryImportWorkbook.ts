@@ -14,7 +14,7 @@ type TemplateColumn = {
 
 const MIN_SALARY_IMPORT_COLUMNS = 45
 const FIXED_HEADER_END_INDEX = 12
-const SALARY_IMPORT_FIELD_COLUMNS: Record<string, number[]> = {
+export const SALARY_IMPORT_FIELD_COLUMNS: Record<string, number[]> = {
   岗位工资: [13],
   薪级工资: [14],
   岗位津贴: [15],
@@ -194,7 +194,22 @@ function ensureMinimumColumns(columns: TemplateColumn[]): void {
   }
 }
 
-function buildIncludedColumnIndexes(fields: string[]): Set<number> {
+/**
+ * 工资导入表头（不需要模板行）：本地「在职工资」字段顺序即一体化导入列顺序，不足 45 列补列号。
+ * 本地数据模式的在职变动文件逐行取自身的单位、类别、批次，用不到模板行。
+ */
+export function activeSalaryImportHeaders(): string[] {
+  const worksheet = getWorksheetByName('在职工资')
+  const columns: TemplateColumn[] = getWorksheetLocalColumns(worksheet).map((column) => ({
+    header: column.field.importSource || column.field.name,
+    columnName: column.columnName,
+    fieldName: column.field.name
+  }))
+  ensureMinimumColumns(columns)
+  return columns.map((column) => column.header)
+}
+
+export function buildIncludedColumnIndexes(fields: string[]): Set<number> {
   const columnIndexes = new Set<number>()
   for (const field of fields) {
     for (const columnIndex of SALARY_IMPORT_FIELD_COLUMNS[field] ?? []) {
@@ -204,7 +219,7 @@ function buildIncludedColumnIndexes(fields: string[]): Set<number> {
   return columnIndexes
 }
 
-function outputColumnIndexes(headers: string[], includedColumns: Set<number> | undefined): number[] {
+export function outputColumnIndexes(headers: string[], includedColumns: Set<number> | undefined): number[] {
   return headers
     .map((_, index) => index)
     .filter((index) => !includedColumns || index <= FIXED_HEADER_END_INDEX || includedColumns.has(index))
@@ -235,7 +250,7 @@ function copyCells(
   }
 }
 
-function buildLookupSheets(templateValues: Array<string | number>): SalaryImportWorkbookSheet[] {
+export function buildLookupSheets(templateValues: Array<string | number>): SalaryImportWorkbookSheet[] {
   const remarks = [
     '车补',
     '取暖补助',

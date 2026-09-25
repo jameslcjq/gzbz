@@ -66,7 +66,6 @@ const activeAuditWorksheetNames = new Set([
   '在职工资',
   '乡镇补贴',
   '绩效工资',
-  '人员明细导出',
   '在编教职工基本信息'
 ])
 const inactiveAuditWorksheetNames = new Set([
@@ -224,11 +223,6 @@ const sourceRules: SourceRule[] = [
   },
   {
     worksheetName: '绩效工资',
-    identity: identityCandidates,
-    fields: [nameRule, statusRule]
-  },
-  {
-    worksheetName: '人员明细导出',
     identity: identityCandidates,
     fields: [nameRule, statusRule]
   },

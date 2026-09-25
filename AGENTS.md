@@ -291,7 +291,19 @@ Monthly-close / local-master code:
 - `app/src/shared/historySalary.ts` (`historyPeriodWriteRejection` — sealed / local-owned write gate)
 - `app/src/main/services/localSalarySnapshot.ts` (三张表 → 历史工资档案的映射)
 - `app/src/main/services/localSalaryCycle.ts` (`resolveCurrentSalaryPeriod`：三张表当前停在哪个月)
-- `app/src/main/services/integratedSalaryExportFile.ts` (生成一体化回传文件)
+- `app/src/main/services/monthly-payroll/activeSalaryChangeFile.ts` (本地数据模式的在职变动回传：对比上月封存，按类别×批次分表；取代了已删除的全量导出 `integratedSalaryExportFile.ts`)
+Retiree housing / writeback code (plan: `docs/待审核方案-退休转换与一体化回传.md`; rules in `docs/business-rules.md`):
+
+- `app/src/shared/retireeHousing.ts` (年度房补公式、自动核算条件、执行三种情况、月度变动比较)
+- `app/src/main/services/housing-subsidy/newHousingSubsidy.ts` (核算基数取**上年 12 月历史**，不读当前住房补贴)
+- `app/src/main/services/monthly-payroll/retireeHousingChangeFile.ts` (退休房补变动文件，对比上月封存)
+- `app/src/shared/backpayPushLedger.ts` + `monthly-payroll/salaryPushPreparation.ts` (补发累加导入的防重复；`monthly_payroll_runs.push_file_results` 逐文件结果参与同步)
+- `app/src/shared/retirementImportConflict.ts` (在职/退休换表的导入冲突，写入前整份拦下)
+- `app/src/shared/salaryBrief.ts` + `app/src/main/services/salaryBrief/salaryBriefAdjustment.ts` (调资简表比对：人员编号记进人事信息，本地数据模式写在职工资，工资表模式只导出差异清单)
+- `app/src/shared/townshipAllowanceCheck.ts` + `app/src/main/services/township-allowance/townshipAllowanceCheck.ts` (乡镇补贴核对：新标准 + 边远补贴对比在职工资其他一)
+- `app/src/main/services/loggedFieldUpdates.ts` (上面两项共用的带留痕写入与防覆盖撤销)
+- 人员明细导出不再入库（2.6.43）：核算新房补直接读电子表格，表只保留旧数据
+
 - `npm run test:local-master-cycle` 跑 `tests/unit/monthlyPayrollLifecyclePersistence.test.ts`
   与 `tests/unit/integratedSalaryImportMode.test.ts`（此前文档里写的
   `app/scripts/local-master-cycle-harness.ts` 早已不存在）

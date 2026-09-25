@@ -96,6 +96,16 @@ import type {
   MailCheckProgress,
   LocalFileBase64,
   BackpaySplitFile,
+  SalaryBriefApplyInput,
+  SalaryBriefApplyResult,
+  SalaryBriefPreview,
+  SalaryBriefPreviewInput,
+  SalaryBriefRevertResult,
+  TownshipCheckApplyResult,
+  TownshipCheckPreview,
+  TownshipCheckRevertResult,
+  MonthlyPayrollPushFileResult,
+  MonthlyPayrollSalaryPushPlan,
   ActiveRetirementRevertPreview,
   ActiveRetirementRevertResult,
   ActiveRetirementTransferPreview,
@@ -246,6 +256,10 @@ const salaryApi = {
     ipcRenderer.invoke('local-file:read-base64', filePath),
   splitBackpayWorkbookBySalaryType: (filePath: string): Promise<BackpaySplitFile[]> =>
     ipcRenderer.invoke('monthly-payroll:split-backpay-by-salary-type', filePath),
+  prepareMonthlyPayrollSalaryPush: (runId: number): Promise<MonthlyPayrollSalaryPushPlan> =>
+    ipcRenderer.invoke('monthly-payroll:prepare-salary-push', runId),
+  recordMonthlyPayrollPushFileResult: (runId: number, result: MonthlyPayrollPushFileResult): Promise<void> =>
+    ipcRenderer.invoke('monthly-payroll:record-push-file-result', runId, result),
 
   listWorkflows: (): Promise<WorkflowDefinition[]> => ipcRenderer.invoke('app:list-workflows'),
   runWorkflow: (workflowKey: string, payload?: WorkflowRunPayload): Promise<WorkflowRunResult> =>
@@ -516,6 +530,15 @@ const salaryApi = {
     extraSheetsBeforeWorkbook?: boolean
   }): Promise<{ pdfPath: string }> =>
     ipcRenderer.invoke('monthly-payroll:export-salary-pdf', request),
+  previewSalaryBrief: (input: SalaryBriefPreviewInput): Promise<SalaryBriefPreview> =>
+    ipcRenderer.invoke('salary-brief:preview', input),
+  applySalaryBrief: (input: SalaryBriefApplyInput): Promise<SalaryBriefApplyResult> =>
+    ipcRenderer.invoke('salary-brief:apply', input),
+  revertLastSalaryBrief: (): Promise<SalaryBriefRevertResult> => ipcRenderer.invoke('salary-brief:revert-last'),
+  previewTownshipCheck: (): Promise<TownshipCheckPreview> => ipcRenderer.invoke('township-check:preview'),
+  applyTownshipCheck: (input: { selectedKeys: string[] }): Promise<TownshipCheckApplyResult> =>
+    ipcRenderer.invoke('township-check:apply', input),
+  revertLastTownshipCheck: (): Promise<TownshipCheckRevertResult> => ipcRenderer.invoke('township-check:revert-last'),
   chooseAnnualAdjustmentFiles: (
     request: AnnualAdjustmentChooseFilesRequest
   ): Promise<AnnualAdjustmentFilePick[] | null> =>

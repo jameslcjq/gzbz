@@ -25,6 +25,7 @@ import WorksheetView from './components/WorksheetView.vue'
 // 不再压进首屏主包。IntegratedPortalPage 还带着 ~520KB 的内联 pdf-lib，单独切出收益最大。
 const IntegratedPortalPage = defineAsyncComponent(() => import('./components/IntegratedPortalPage.vue'))
 const AnnualAdjustmentPage = defineAsyncComponent(() => import('./components/AnnualAdjustmentPage.vue'))
+const TownshipAllowanceCheckPanel = defineAsyncComponent(() => import('./components/TownshipAllowanceCheckPanel.vue'))
 const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/MonthlyPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
 const HistorySalaryPage = defineAsyncComponent(() => import('./components/HistorySalaryPage.vue'))
@@ -196,7 +197,6 @@ type PayrollSubTab =
   | 'performance'
   | 'annualAdjustment'
   | 'township'
-  | 'retiredHousingDetails'
   | 'retiredHousingAllowance'
   | 'historySalary'
 const payrollSubTab = ref<PayrollSubTab>('monthly')
@@ -273,7 +273,6 @@ const selectedWorksheet = computed(() =>
 
 const payrollWorksheetNames: Partial<Record<PayrollSubTab, string>> = {
   township: '乡镇补贴',
-  retiredHousingDetails: '人员明细导出',
   retiredHousingAllowance: '新房补'
 }
 
@@ -563,11 +562,11 @@ async function handleImportWatcherNotifications(next: ImportWatcherStatus) {
 }
 
 async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
-  // 核算新房补按月取数：人员明细导出按费款所属期、退休工资按业务年月筛选。
-  // 留空则沿用旧行为（全表取数），保证既有用法不受影响。
+  // 核算新房补：基本养老金直接读下载的人员明细导出（不入库），取文件里最新一期；
+  // 上年房补固定取上年12月历史工资。
   let effectivePayload = payload
   if (workflowKey === 'housing-subsidy.prepare-new' && !payload?.housingSubsidy) {
-    const picked = await promptHousingSubsidyPeriod()
+    const picked = await pickHousingSubsidyFile()
     if (picked === 'cancel') return
     effectivePayload = picked
   }
@@ -670,32 +669,18 @@ async function loadLookupFailureDetails(title: string, workflow?: string) {
 }
 
 /**
- * 询问核算新房补的月份。返回 undefined 表示不限月份（旧行为），'cancel' 表示放弃执行。
+ * 核算新房补读哪份「人员明细导出」：导入目录里识别到就直接用（取最新的一份），否则让用户选文件。
+ * 返回 'cancel' 表示放弃执行。
  */
-async function promptHousingSubsidyPeriod(): Promise<WorkflowRunPayload | undefined | 'cancel'> {
-  const now = new Date()
-  const defaultValue = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`
-  try {
-    const { value } = await ElMessageBox.prompt(
-      '按哪个月的数据核算？人员明细导出按“费款所属期”、退休工资按“业务年度+月份”筛选。\n留空则不限月份，使用全部数据。',
-      '核算新房补 · 选择月份',
-      {
-        inputValue: defaultValue,
-        inputPlaceholder: '如 202607；留空＝不限月份',
-        inputPattern: /^$|^20\d{2}(0[1-9]|1[0-2])$/,
-        inputErrorMessage: '请输入 6 位年月（如 202607），或留空表示不限月份',
-        confirmButtonText: '开始核算',
-        cancelButtonText: '取消'
-      }
-    )
-    const picked = String(value ?? '').trim()
-    if (!picked) return undefined
-    return {
-      housingSubsidy: { year: Number(picked.slice(0, 4)), month: Number(picked.slice(4)) }
-    }
-  } catch {
-    return 'cancel'
+async function pickHousingSubsidyFile(): Promise<WorkflowRunPayload | 'cancel'> {
+  const detectedPath = importWatcher.value?.personnelDetailWorkbookPath
+  if (detectedPath) {
+    ElMessage.info(`按导入目录里的人员明细导出核算：${importWatcher.value?.personnelDetailWorkbookName ?? detectedPath}`)
+    return { housingSubsidy: { filePath: detectedPath } }
   }
+  const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({ title: '选择人员明细导出（退休人员待遇明细）', multi: false })
+  if (!picked?.length) return 'cancel'
+  return { housingSubsidy: { filePath: picked[0].filePath } }
 }
 
 
@@ -1677,14 +1662,6 @@ onUnmounted(() => {
             <div class="md-sidebar-spacer" aria-hidden="true"></div>
             <div
               class="md-sidebar-item"
-              :class="{ active: payrollSubTab === 'retiredHousingDetails' }"
-              @click="selectPayrollSubTab('retiredHousingDetails')"
-            >
-              <el-icon><Tickets /></el-icon>
-              <span>退休人员明细导出</span>
-            </div>
-            <div
-              class="md-sidebar-item"
               :class="{ active: payrollSubTab === 'retiredHousingAllowance' }"
               @click="selectPayrollSubTab('retiredHousingAllowance')"
             >
@@ -1729,6 +1706,8 @@ onUnmounted(() => {
               :closable="false"
               style="margin: 12px 16px"
             />
+
+            <TownshipAllowanceCheckPanel v-if="payrollSubTab === 'township'" />
 
             <WorksheetView
               v-if="payrollWorksheet"

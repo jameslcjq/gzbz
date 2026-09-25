@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import SalaryBriefPanel from './SalaryBriefPanel.vue'
 import type {
   AnnualAdjustmentFilePick,
   ImportWatcherStatus,
@@ -177,6 +178,11 @@ async function openOutputFolder(path?: string) {
 
 <template>
   <section class="annual-page">
+    <SalaryBriefPanel
+      :detected-path="detectedFiles?.salaryBriefWorkbookPath"
+      :detected-name="detectedFiles?.salaryBriefWorkbookName"
+    />
+
     <section class="annual-panel annual-wide">
       <div class="panel-title-row">
         <h2>个税导入文件</h2>

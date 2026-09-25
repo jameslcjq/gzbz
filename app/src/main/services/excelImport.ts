@@ -46,6 +46,7 @@ import {
 import { applyIntegratedComputedFieldsToRows } from './monthly-payroll/integratedPayrollRules'
 import { markIntegratedPeriodRunsOutdated } from './monthly-payroll/monthlyPayrollRuns'
 import { assertIntegratedAutoImportPeriod } from './monthly-payroll/integratedAutoImportGuard'
+import { assertNoRetirementImportConflict } from './monthly-payroll/retirementImportConflictGuard'
 import type { PayrollPeriod } from './monthly-payroll/payrollPeriod'
 import { createOperationBatch, logRowsBeforeDelete } from './operationLog'
 import { parseEducationCell, parseWorkHistoryLine } from './hrDetailChildParsers'
@@ -70,85 +71,9 @@ type CommitExcelImportOptions = {
   // 一体化导出的三张工资表自动入库时开启：跳过“字段有变化需人工确认”门槛，
   // 改由期间护栏（assertIntegratedAutoImportPeriod）把关，仅监控器路径使用。
   integratedAutoConfirm?: boolean
-  // 人员明细导出（退休人员待遇明细）自动入库时开启：跳过字段确认，
-  // 改由费款所属期护栏（assertPersonnelDetailAutoImportPeriod）把关，仅监控器路径使用。
-  personnelDetailAutoConfirm?: boolean
 }
 
 const integratedDetailWorksheetNames = new Set(['在职工资', '退休工资', '其他工资'])
-const PERSONNEL_DETAIL_WORKSHEET = '人员明细导出'
-
-// 人员明细导出（退休人员待遇明细）自动入库的费款所属期护栏：
-// 该表按证件号码一人一行、按期整体覆盖，是权威源定期回灌，应直接落库、免字段确认；
-// 但必须挡住旧一期文件把当前数据倒退——文件费款所属期不得早于表内已有的最新期。
-async function assertPersonnelDetailAutoImportPeriod(
-  database: Awaited<ReturnType<typeof getDatabase>>,
-  worksheet: WorksheetMeta,
-  rows: Array<Record<string, unknown>>
-): Promise<void> {
-  const filePeriods = new Set<number>()
-  for (const row of rows) {
-    const period = personnelDetailPeriodToYyyymm(pickRowValueByField(row, '费款所属期'))
-    if (period) filePeriods.add(period)
-  }
-  if (filePeriods.size === 0) {
-    throw new Error(
-      `${worksheet.name} 自动入库已暂停：文件缺少可识别的费款所属期，无法确认是否为最新一期。请从导入预览人工确认。`
-    )
-  }
-  const fileMax = Math.max(...filePeriods)
-  const dbMax = await loadPersonnelDetailMaxPeriod(database, worksheet)
-  if (dbMax !== undefined && fileMax < dbMax) {
-    throw new Error(
-      `${worksheet.name} 自动入库已暂停：文件费款所属期 ${formatYyyymm(fileMax)} 早于本地已有的 ${formatYyyymm(dbMax)}，已阻止旧数据回灌。如确需覆盖请从导入预览人工确认。`
-    )
-  }
-}
-
-async function loadPersonnelDetailMaxPeriod(
-  database: Awaited<ReturnType<typeof getDatabase>>,
-  worksheet: WorksheetMeta
-): Promise<number | undefined> {
-  const periodColumn = getWorksheetLocalColumns(worksheet).find(
-    (column) => column.field.name === '费款所属期'
-  )?.columnName
-  if (!periodColumn) return undefined
-  const rows = await all<Record<string, unknown>>(
-    database,
-    `SELECT DISTINCT ${quoteIdentifier(periodColumn)} AS p FROM ${quoteIdentifier(worksheet.name)}`
-  )
-  let max: number | undefined
-  for (const row of rows) {
-    const period = personnelDetailPeriodToYyyymm(row.p)
-    if (period === undefined) continue
-    max = max === undefined ? period : Math.max(max, period)
-  }
-  return max
-}
-
-// 费款所属期形如 202607 / 2026-07 / 2026年7月 → 数值 YYYYMM（202607）便于比较。
-function personnelDetailPeriodToYyyymm(value: unknown): number | undefined {
-  if (value === null || value === undefined) return undefined
-  const match = String(value).match(/(\d{4})\D*(\d{1,2})/)
-  if (!match) return undefined
-  const year = Number(match[1])
-  const month = Number(match[2])
-  if (!year || month < 1 || month > 12) return undefined
-  return year * 100 + month
-}
-
-function formatYyyymm(period: number): string {
-  return `${Math.floor(period / 100)}年${period % 100}月`
-}
-
-function pickRowValueByField(row: Record<string, unknown>, fieldName: string): unknown {
-  if (row[fieldName] !== undefined) return row[fieldName]
-  const target = fieldName.trim().replace(/\s+/g, '').toLowerCase()
-  for (const [key, value] of Object.entries(row)) {
-    if (key.trim().replace(/\s+/g, '').toLowerCase() === target) return value
-  }
-  return undefined
-}
 
 
 type ImportRowPlan = {
@@ -380,8 +305,9 @@ async function commitExcelImportInternal(
   const rows = await readWorkbookRows(filePath, worksheet)
   const splitConfig = getSplitConfig(worksheet.name)
 
-  // 一体化导出的三张工资表：本系统是它们的下游，权威源定期回灌应直接落库，不因“字段有变化”卡住。
-  // 期间护栏挡住旧文件回灌/异常未来数据；通过后按 confirmUpdates 放行，并在落库后标记本月结果过期。
+  // 一体化导出的三张工资表：本地三张表是权威来源，导入只追加新人新批次（insertRowsAsBatch 里过滤掉
+  // update），所以这里不因"字段有变化"卡住。期间护栏挡住旧文件回灌/异常未来数据；通过后按
+  // confirmUpdates 放行，并在落库后标记本月结果过期。
   let effectiveOptions = options
   let integratedPeriod: PayrollPeriod | undefined
   if (options.integratedAutoConfirm && integratedDetailWorksheetNames.has(worksheet.name)) {
@@ -389,9 +315,11 @@ async function commitExcelImportInternal(
     integratedPeriod = await assertIntegratedAutoImportPeriod(database, worksheet, worksheets, rows, splitConfig)
     effectiveOptions = { ...options, confirmUpdates: true }
   }
-  if (options.personnelDetailAutoConfirm && worksheet.name === PERSONNEL_DETAIL_WORKSHEET) {
-    await assertPersonnelDetailAutoImportPeriod(await getDatabase(), worksheet, rows)
-    effectiveOptions = { ...options, confirmUpdates: true }
+  // 在职/退休换表的人会被"只增不改"当成新人追加：必须在任何写入之前整份拦下（拆分后分两次写）。
+  if (integratedDetailWorksheetNames.has(worksheet.name)) {
+    await assertNoRetirementImportConflict(await getDatabase(), rows, (row) =>
+      splitConfig ? pickSplitTarget(row, splitConfig) : worksheet.name
+    )
   }
 
   if (!splitConfig) {

@@ -18,6 +18,7 @@ import { getSalaryPeriodOutputPath } from '../../config/paths'
 import { getDatabase, run } from '../../db/connection'
 import { writeWorkbook } from './monthlyPayrollWorkbookUtils'
 import { writeSalaryImportWorkbookSheets } from './salaryImportWorkbook'
+import { RETIRED_BACKPAY_SHEET_NAME } from './retiredBackpaySheet'
 
 /**
  * 一体化导入文件的"按需重出"。
@@ -37,14 +38,18 @@ const KIND_LABELS: Record<MonthlyPayrollImportFileKind, string> = {
   insurance: '保险导入',
   voucher: '凭证',
   backpay: '补发工资',
-  salary: '工资导入'
+  salary: '工资导入',
+  retiredSalary: '退休房补变动',
+  retiredBackpay: '退休补发'
 }
 
 const PATH_COLUMNS: Record<MonthlyPayrollImportFileKind, string> = {
   insurance: 'insurance_import_path',
   voucher: 'voucher_import_path',
   backpay: 'payroll_backpay_path',
-  salary: 'salary_import_path'
+  salary: 'salary_import_path',
+  retiredSalary: 'retired_salary_import_path',
+  retiredBackpay: 'retired_backpay_path'
 }
 
 const 工资类别查找表: MonthlyPayrollReportSheet = {
@@ -132,6 +137,28 @@ export async function rebuildMonthlyPayrollImportFiles(
       : '该记录没有报表快照，无法重出'
   )
 
+  // 退休两个文件只在快照里有对应素材时才算"应有"；老记录没有就是没生成过，不报不可用。
+  const retiredSalarySheets = snapshot?.retiredSalaryImportSheets
+  if (retiredSalarySheets?.length || payrollRun.retiredSalaryImportPath) {
+    handle(
+      'retiredSalary',
+      payrollRun.retiredSalaryImportPath,
+      retiredSalarySheets?.length ? (filePath) => writeSalaryImportWorkbookSheets(filePath, retiredSalarySheets) : null,
+      snapshot ? '快照里没有退休房补变动素材' : '该记录没有报表快照，无法重出'
+    )
+  }
+  const retiredBackpaySheet = sheetOf(RETIRED_BACKPAY_SHEET_NAME)
+  if (retiredBackpaySheet?.rows.length || payrollRun.retiredBackpayPath) {
+    handle(
+      'retiredBackpay',
+      payrollRun.retiredBackpayPath,
+      retiredBackpaySheet?.rows.length
+        ? (filePath) => writeWorkbook(filePath, [{ ...retiredBackpaySheet, name: '补发工资' }, 工资类别查找表], 'xls')
+        : null,
+      snapshot ? '快照里没有退休补发明细' : '该记录没有报表快照，无法重出'
+    )
+  }
+
   await persistRebuiltPaths(payrollRun.id, rebuiltPaths)
 
   const rebuilt = items.filter((item) => item.outcome === 'rebuilt')
@@ -156,6 +183,8 @@ export async function rebuildMonthlyPayrollImportFiles(
     voucherImportPath: pathOf('voucher'),
     payrollBackpayPath: pathOf('backpay'),
     salaryImportPath: pathOf('salary'),
+    retiredSalaryImportPath: pathOf('retiredSalary'),
+    retiredBackpayPath: pathOf('retiredBackpay'),
     message
   }
 }

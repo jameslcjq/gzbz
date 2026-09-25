@@ -119,7 +119,8 @@ const unitSaving = ref(false)
 // 该键在同步白名单内，所以两台客户端保持一致。
 const payrollSettings = reactive<MonthlyPayrollSettings>({
   taxField: '补扣工资',
-  dataSourceMode: 'salary-workbook'
+  dataSourceMode: 'salary-workbook',
+  remoteTownshipAllowance: 0
 })
 const salarySettingsSaving = ref(false)
 const schoolLookupLoading = ref(false)
@@ -290,7 +291,8 @@ async function saveSalarySettings(): Promise<void> {
   try {
     const next = await window.salaryApi.setMonthlyPayrollSettings({
       taxField: payrollSettings.taxField,
-      dataSourceMode: payrollSettings.dataSourceMode
+      dataSourceMode: payrollSettings.dataSourceMode,
+      remoteTownshipAllowance: Number(payrollSettings.remoteTownshipAllowance) || 0
     })
     Object.assign(payrollSettings, next)
   } catch (error) {
@@ -1249,6 +1251,15 @@ function formatSize(bytes: number): string {
               <div class="unit-option-hint">
                 选「工资表 Excel」时按监控目录里的工资表校准；选「本地工资数据」时直接按本地的
                 在职工资、退休工资、其他工资三张表生成。这是单位长期口径，不会自动切换。
+              </div>
+            </el-form-item>
+
+            <el-divider content-position="left">乡镇补贴</el-divider>
+            <el-form-item label="边远乡镇补贴标准">
+              <el-input-number v-model="payrollSettings.remoteTownshipAllowance" :min="0" :precision="2" :controls="false" />
+              <span style="margin-left: 6px">元/人/月</span>
+              <div class="unit-option-hint">
+                所有人相同；本单位没有这项就填 0。乡镇补贴核对时，应发的「其他一」= 乡镇补贴新标准 + 这个标准。
               </div>
             </el-form-item>
 

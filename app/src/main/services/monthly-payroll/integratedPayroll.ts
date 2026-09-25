@@ -889,7 +889,7 @@ export function mergeAppliedWriteBackPreview(
   }
 }
 
-const SALARY_IMPORT_FIELD_ORDER = [
+export const SALARY_IMPORT_FIELD_ORDER = [
   '岗位工资',
   '薪级工资',
   '岗位津贴',

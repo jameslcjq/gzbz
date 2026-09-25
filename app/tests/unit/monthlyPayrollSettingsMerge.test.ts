@@ -36,16 +36,14 @@ describe('月结业务配置的默认口径', () => {
   it('读不到记录时给默认值', async () => {
     await expect(readMonthlyPayrollSettings()).resolves.toEqual({
       taxField: '补扣工资',
-      dataSourceMode: 'salary-workbook'
-    })
+      dataSourceMode: 'salary-workbook', remoteTownshipAllowance: 0 })
   })
 
   it('记录损坏时退回默认值而不是抛错', async () => {
     store.set(KEY, '{ 这不是 JSON')
     await expect(readMonthlyPayrollSettings()).resolves.toEqual({
       taxField: '补扣工资',
-      dataSourceMode: 'salary-workbook'
-    })
+      dataSourceMode: 'salary-workbook', remoteTownshipAllowance: 0 })
   })
 
   it('非法的权威来源值被规范化为默认口径', () => {
@@ -64,7 +62,7 @@ describe('合并式更新：只覆盖显式传入的字段', () => {
     await writeMonthlyPayrollSettings({ dataSourceMode: 'integrated' })
     const after = await writeMonthlyPayrollSettings({ taxField: '当月个人所得税' })
 
-    expect(after).toEqual({ taxField: '当月个人所得税', dataSourceMode: 'integrated' })
+    expect(after).toEqual({ taxField: '当月个人所得税', dataSourceMode: 'integrated', remoteTownshipAllowance: 0 })
     await expect(readMonthlyPayrollSettings()).resolves.toEqual(after)
   })
 
@@ -72,7 +70,7 @@ describe('合并式更新：只覆盖显式传入的字段', () => {
     await writeMonthlyPayrollSettings({ taxField: '当月个人所得税' })
     const after = await writeMonthlyPayrollSettings({ dataSourceMode: 'integrated' })
 
-    expect(after).toEqual({ taxField: '当月个人所得税', dataSourceMode: 'integrated' })
+    expect(after).toEqual({ taxField: '当月个人所得税', dataSourceMode: 'integrated', remoteTownshipAllowance: 0 })
   })
 
   it('空对象不改变任何已存的值', async () => {
@@ -81,7 +79,7 @@ describe('合并式更新：只覆盖显式传入的字段', () => {
       dataSourceMode: 'integrated'
     })
     const after = await writeMonthlyPayrollSettings({})
-    expect(after).toEqual({ taxField: '当月个人所得税', dataSourceMode: 'integrated' })
+    expect(after).toEqual({ taxField: '当月个人所得税', dataSourceMode: 'integrated', remoteTownshipAllowance: 0 })
   })
 
   it('传非法值时落回默认，而不是写进库里', async () => {
@@ -89,15 +87,14 @@ describe('合并式更新：只覆盖显式传入的字段', () => {
       dataSourceMode: '乱填' as never,
       taxField: '乱填' as never
     })
-    expect(after).toEqual({ taxField: '补扣工资', dataSourceMode: 'salary-workbook' })
+    expect(after).toEqual({ taxField: '补扣工资', dataSourceMode: 'salary-workbook', remoteTownshipAllowance: 0 })
   })
 
   it('落库的是完整对象，两个字段都在', async () => {
     await writeMonthlyPayrollSettings({ dataSourceMode: 'integrated' })
     expect(JSON.parse(store.get(KEY) ?? '{}')).toEqual({
       taxField: '补扣工资',
-      dataSourceMode: 'integrated'
-    })
+      dataSourceMode: 'integrated', remoteTownshipAllowance: 0 })
   })
 })
 

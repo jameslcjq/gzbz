@@ -20,7 +20,6 @@ const allOnlyWorksheetNames = new Set([
   '退休工资',
   '其他工资',
   '绩效工资',
-  '人员明细导出',
   '新房补'
 ])
 

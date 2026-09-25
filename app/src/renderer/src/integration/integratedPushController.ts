@@ -41,7 +41,9 @@ export function pushTargetText(target: MonthlyPayrollPushTarget): string {
 
 export function pushTargetsForRow(row: MonthlyPayrollRun): MonthlyPayrollPushTarget[] {
   const targets: MonthlyPayrollPushTarget[] = []
-  if (row.salaryImportPath || row.payrollBackpayPath) targets.push('salary')
+  if (row.salaryImportPath || row.payrollBackpayPath || row.retiredSalaryImportPath || row.retiredBackpayPath) {
+    targets.push('salary')
+  }
   if (row.insuranceImportPath) targets.push('insurance')
   if (row.voucherImportPath) targets.push('voucher')
   return targets
@@ -168,41 +170,77 @@ export async function appendSalaryPushSteps(
   steps: PushStep[],
   stepHints: string[]
 ): Promise<void> {
-  if (row.salaryImportPath) {
-    const file = await window.salaryApi.readLocalFileBase64(row.salaryImportPath)
+  if (!row.salaryImportPath && !row.retiredSalaryImportPath && !row.payrollBackpayPath && !row.retiredBackpayPath) return
+  // 工资变动按类别×批次拆分、补发拆分与防重复判断都在主进程做：要看本期所有记录的推送结果和本机恢复标记。
+  const plan = await window.salaryApi.prepareMonthlyPayrollSalaryPush(row.id)
+  for (const warning of plan.warnings) {
+    ElMessage.warning(warning)
+    appendPushLogLine(`【工资推送】${label}：${warning}`)
+  }
+
+  for (const item of plan.salaryFiles) {
+    const split = plan.salaryFiles.length > 1
     steps.push({
       kind: 'salary-system-import',
       mode: 'salary',
-      fileBase64: file.base64,
-      fileName: file.fileName,
-      fileSize: file.size,
+      fileKind: 'salary',
+      fileBase64: item.base64,
+      fileName: item.fileName,
+      fileSize: item.size,
       month: String(row.month),
-      label,
+      batchCode: item.batchCode,
+      salaryType: item.salaryType,
+      label: split ? `${label}（工资导入 ${item.salaryType}）` : label,
       runId: row.id,
       pushTarget: 'salary'
     })
-    stepHints.push(`工资导入 ${(file.size / 1024).toFixed(1)} KB`)
+    stepHints.push(split ? `工资导入-${item.salaryType} ${item.rowCount} 行` : `工资导入 ${(item.size / 1024).toFixed(1)} KB`)
   }
 
-  if (row.payrollBackpayPath) {
-    const backpayFiles = await window.salaryApi.splitBackpayWorkbookBySalaryType(row.payrollBackpayPath)
-    for (const item of backpayFiles) {
-      steps.push({
-        kind: 'salary-system-import',
-        mode: 'backpay',
-        fileBase64: item.base64,
-        fileName: item.fileName,
-        fileSize: item.size,
-        label: backpayFiles.length > 1 ? `${label}（${item.salaryType}）` : label,
-        runId: row.id,
-        pushTarget: 'salary'
-      })
-      stepHints.push(
-        backpayFiles.length > 1
-          ? `补发工资-${item.salaryType} ${item.rowCount} 行 ${(item.size / 1024).toFixed(1)} KB`
-          : `补发工资 ${(item.size / 1024).toFixed(1)} KB`
-      )
+  for (const item of plan.retiredSalaryFiles) {
+    steps.push({
+      kind: 'salary-system-import',
+      mode: 'salary',
+      fileKind: 'retired-salary',
+      fileBase64: item.base64,
+      fileName: item.fileName,
+      fileSize: item.size,
+      month: String(row.month),
+      batchCode: item.batchCode || '001',
+      salaryType: item.salaryType,
+      label: `${label}（退休房补变动 ${item.salaryType}）`,
+      runId: row.id,
+      pushTarget: 'salary'
+    })
+    stepHints.push(`退休房补变动-${item.salaryType} ${item.rowCount} 行`)
+  }
+
+  const backpayCountByKind = new Map<string, number>()
+  for (const item of plan.backpayFiles) backpayCountByKind.set(item.kind, (backpayCountByKind.get(item.kind) ?? 0) + 1)
+  for (const item of plan.backpayFiles) {
+    const kindLabel = item.kind === 'retired-backpay' ? '退休补发' : '补发工资'
+    if (item.blockedReason) {
+      // 补发在一体化里是累加的：被拦下的文件不进队列，只提示人工核实。
+      ElMessage.warning(`${kindLabel}（${item.salaryType}）未自动上传：${item.blockedReason}`)
+      appendPushLogLine(`【工资推送】${label}：${kindLabel}（${item.salaryType}）未自动上传：${item.blockedReason}`)
+      continue
     }
+    const split = (backpayCountByKind.get(item.kind) ?? 0) > 1
+    steps.push({
+      kind: 'salary-system-import',
+      mode: 'backpay',
+      fileKind: item.kind,
+      fileBase64: item.base64,
+      fileName: item.fileName,
+      fileSize: item.size,
+      batchCode: '001',
+      salaryType: item.salaryType,
+      rowKeys: item.rowKeys,
+      label: item.kind === 'retired-backpay' || split ? `${label}（${kindLabel} ${item.salaryType}）` : label,
+      runId: row.id,
+      pushTarget: 'salary'
+    })
+    stepHints.push(`${kindLabel}-${item.salaryType} ${item.rowCount} 行 ${(item.size / 1024).toFixed(1)} KB`)
   }
 }
 

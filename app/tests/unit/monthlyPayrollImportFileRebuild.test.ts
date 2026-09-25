@@ -137,6 +137,39 @@ describe('一体化导入文件重出', () => {
     expect(updates).toHaveLength(0)
   })
 
+  it('快照里有退休回传素材时，退休房补变动与退休补发也一并重出', async () => {
+    updates.length = 0
+    const result = await rebuildMonthlyPayrollImportFiles(
+      makeRun(),
+      makeSnapshot({
+        retiredSalaryImportSheets: [
+          { name: '006', aoa: [['单位编码', '住房补贴'], ['019036', 1610]] },
+          { name: '单位', aoa: [['测试学校']] },
+          { name: '工资类别', aoa: [['事业退休']] },
+          { name: '工资批次', aoa: [['工资']] },
+          { name: '备注一', aoa: [['高龄护工费']] }
+        ],
+        sheets: [
+          ...makeSnapshot().sheets,
+          { name: '退休补发工资', columns: ['证件号码', '月份', '姓名', '工资类别', '业务年度', '住房补贴', '补发工资', '其他一'], rows: [['A', 3, '甲', '事业退休', 2026, 220, '', '']] }
+        ]
+      })
+    )
+    expect(result.retiredSalaryImportPath).toBeTruthy()
+    expect(result.retiredBackpayPath).toBeTruthy()
+    expect(sheetNames(result.retiredSalaryImportPath as string)).toEqual(['006', '单位', '工资类别', '工资批次', '备注一'])
+    // 落盘时工作表名用一体化模板的「补发工资」
+    expect(sheetNames(result.retiredBackpayPath as string)).toEqual(['补发工资', '工资类别'])
+    expect(dataRowCount(result.retiredBackpayPath as string, '补发工资')).toBe(2)
+    expect(updates[0].sql).toContain('retired_salary_import_path')
+    expect(updates[0].sql).toContain('retired_backpay_path')
+  })
+
+  it('老记录没有退休回传素材：不把它们列成"不可用"', async () => {
+    const result = await rebuildMonthlyPayrollImportFiles(makeRun(), makeSnapshot())
+    expect(result.items.some((item) => item.kind === 'retiredSalary' || item.kind === 'retiredBackpay')).toBe(false)
+  })
+
   it('重名不覆盖，自动加 (n) 后缀', async () => {
     updates.length = 0
     const first = await rebuildMonthlyPayrollImportFiles(makeRun(), makeSnapshot())
