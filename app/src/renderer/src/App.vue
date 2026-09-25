@@ -197,7 +197,6 @@ type PayrollSubTab =
   | 'performance'
   | 'annualAdjustment'
   | 'township'
-  | 'retiredHousingAllowance'
   | 'historySalary'
 const payrollSubTab = ref<PayrollSubTab>('monthly')
 const monthlyPayrollRefreshKey = ref(0)
@@ -272,8 +271,7 @@ const selectedWorksheet = computed(() =>
 )
 
 const payrollWorksheetNames: Partial<Record<PayrollSubTab, string>> = {
-  township: '乡镇补贴',
-  retiredHousingAllowance: '新房补'
+  township: '乡镇补贴'
 }
 
 const payrollWorksheetName = computed(() => payrollWorksheetNames[payrollSubTab.value])
@@ -562,14 +560,7 @@ async function handleImportWatcherNotifications(next: ImportWatcherStatus) {
 }
 
 async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
-  // 核算新房补：基本养老金直接读下载的人员明细导出（不入库），取文件里最新一期；
-  // 上年房补固定取上年12月历史工资。
-  let effectivePayload = payload
-  if (workflowKey === 'housing-subsidy.prepare-new' && !payload?.housingSubsidy) {
-    const picked = await pickHousingSubsidyFile()
-    if (picked === 'cancel') return
-    effectivePayload = picked
-  }
+  const effectivePayload = payload
 
   workflowRunningKey.value = workflowKey
   try {
@@ -667,22 +658,6 @@ async function loadLookupFailureDetails(title: string, workflow?: string) {
     lookupFailureLoading.value = false
   }
 }
-
-/**
- * 核算新房补读哪份「人员明细导出」：导入目录里识别到就直接用（取最新的一份），否则让用户选文件。
- * 返回 'cancel' 表示放弃执行。
- */
-async function pickHousingSubsidyFile(): Promise<WorkflowRunPayload | 'cancel'> {
-  const detectedPath = importWatcher.value?.personnelDetailWorkbookPath
-  if (detectedPath) {
-    ElMessage.info(`按导入目录里的人员明细导出核算：${importWatcher.value?.personnelDetailWorkbookName ?? detectedPath}`)
-    return { housingSubsidy: { filePath: detectedPath } }
-  }
-  const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({ title: '选择人员明细导出（退休人员待遇明细）', multi: false })
-  if (!picked?.length) return 'cancel'
-  return { housingSubsidy: { filePath: picked[0].filePath } }
-}
-
 
 function openCreateDialog() {
   if (!selectedWorksheet.value) return
@@ -1658,15 +1633,6 @@ onUnmounted(() => {
             >
               <el-icon><Tickets /></el-icon>
               <span>乡镇补贴</span>
-            </div>
-            <div class="md-sidebar-spacer" aria-hidden="true"></div>
-            <div
-              class="md-sidebar-item"
-              :class="{ active: payrollSubTab === 'retiredHousingAllowance' }"
-              @click="selectPayrollSubTab('retiredHousingAllowance')"
-            >
-              <el-icon><Tickets /></el-icon>
-              <span>退休新房补</span>
             </div>
             <div class="md-sidebar-spacer" aria-hidden="true"></div>
             <div

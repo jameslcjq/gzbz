@@ -4,6 +4,8 @@ import type { SalaryBriefApplyInput, SalaryBriefApplyResult, SalaryBriefPreview,
 import { applySalaryBrief, previewSalaryBrief, revertLastSalaryBrief } from '../../services/salaryBrief/salaryBriefAdjustment'
 import type { TownshipCheckApplyResult, TownshipCheckPreview, TownshipCheckRevertResult } from '../../../shared/types'
 import { applyTownshipCheck, previewTownshipCheck, revertLastTownshipCheck } from '../../services/township-allowance/townshipAllowanceCheck'
+import type { RetireeHousingApplyResult, RetireeHousingPreview, RetireeHousingRevertResult } from '../../../shared/types'
+import { applyRetireeHousing, previewRetireeHousing, revertLastRetireeHousing } from '../../services/housing-subsidy/newHousingSubsidy'
 import { applyAnnualAdjustment, applySocialInsuranceBase, chooseAnnualAdjustmentFiles, exportSocialInsuranceBaseWorkbook, generatePersonalTaxImportWorkbook, previewAnnualAdjustment, previewSocialInsuranceBase } from '../../services/annualAdjustment'
 import {
   generatePerformancePayrollFromHistory,
@@ -26,6 +28,17 @@ export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     applyTownshipCheck({ selectedKeys: Array.isArray(input?.selectedKeys) ? input.selectedKeys.map(String) : [] })
   )
   ipcMain.handle('township-check:revert-last', (): Promise<TownshipCheckRevertResult> => revertLastTownshipCheck())
+  // 退休房补调整：读人员明细导出 → 比对 → 勾选写入退休工资
+  ipcMain.handle('retiree-housing:preview', (_event, input: { filePath?: unknown }): Promise<RetireeHousingPreview> =>
+    previewRetireeHousing({ filePath: String(input?.filePath ?? '') })
+  )
+  ipcMain.handle('retiree-housing:apply', (_event, input: { filePath?: unknown; selectedKeys?: unknown }): Promise<RetireeHousingApplyResult> =>
+    applyRetireeHousing({
+      filePath: String(input?.filePath ?? ''),
+      selectedKeys: Array.isArray(input?.selectedKeys) ? input.selectedKeys.map(String) : []
+    })
+  )
+  ipcMain.handle('retiree-housing:revert-last', (): Promise<RetireeHousingRevertResult> => revertLastRetireeHousing())
 
   ipcMain.handle(
     'annual-adjustment:choose-files',

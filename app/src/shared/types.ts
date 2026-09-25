@@ -40,8 +40,6 @@ export type WorkflowMessageTooltip = {
 
 export type WorkflowRunPayload = {
   monthlyPayroll?: MonthlyPayrollWorkflowInput
-  /** 核算新房补读取的「人员明细导出」电子表格（外网下载，不入库；取文件里最新一期的基本养老金）。 */
-  housingSubsidy?: { filePath: string }
 }
 
 export type MonthlyPayrollProcessScope = 'auto' | 'salary' | 'social' | 'salary-social'
@@ -282,9 +280,6 @@ export type ImportWatcherStatus = {
   logs: ExcelImportLog[]
   monthlyPayroll?: MonthlyPayrollDetectedFiles
   annualAdjustment?: AnnualAdjustmentDetectedFiles
-  /** 导入目录里识别到的人员明细导出（核算新房补直接读它，不入库）。 */
-  personnelDetailWorkbookPath?: string
-  personnelDetailWorkbookName?: string
 }
 
 /** 一体化工资导出用于首次/显式重新初始化本地三张工资中转表的输入。 */
@@ -430,9 +425,6 @@ export type AnnualAdjustmentDetectedFiles = {
   taxTemplateWorkbookName?: string
   socialBaseTemplateWorkbookPath?: string
   socialBaseTemplateWorkbookName?: string
-  /** 调资简表（按内容识别：人员编号、姓名与 4 项工资列）。 */
-  salaryBriefWorkbookPath?: string
-  salaryBriefWorkbookName?: string
 }
 
 export type PersonnelExpensePlanPrefillRow = {
@@ -1676,6 +1668,55 @@ export type TownshipCheckApplyResult = {
 }
 
 export type TownshipCheckRevertResult = {
+  batchId: number
+  restoredRows: number
+  skippedRows: number
+  message: string
+}
+
+// ---------------------------------------------------------------------------
+// 退休房补调整（退休工资页「调整房补」）
+// ---------------------------------------------------------------------------
+
+export type RetireeHousingChangeView = {
+  key: string
+  idCard: string
+  name: string
+  previousDecember: number
+  pension: number
+  current: number
+  target: number
+  /** decrease：新房补低于当前；默认不勾选，逐条确认。 */
+  flag: 'normal' | 'decrease'
+}
+
+export type RetireeHousingPreview = {
+  filePath: string
+  fileName: string
+  /** 上年房补基数取的期间（YYYY-12）。 */
+  basePeriod: string
+  /** 基本养老金取的费款所属期（YYYY-MM）；文件没有所属期列时为空。 */
+  pensionPeriod: string
+  changes: RetireeHousingChangeView[]
+  /** 已经是新标准、无需调整的人数。 */
+  unchanged: number
+  skipped: Array<{ idCard: string; name: string; reason: string }>
+  /** 人员明细导出里有、退休工资里没有的人。 */
+  pensionOnly: Array<{ idCard: string; name: string }>
+}
+
+export type RetireeHousingApplyInput = {
+  filePath: string
+  selectedKeys: string[]
+}
+
+export type RetireeHousingApplyResult = {
+  updatedRows: number
+  detailPath: string
+  messages: string[]
+}
+
+export type RetireeHousingRevertResult = {
   batchId: number
   restoredRows: number
   skippedRows: number

@@ -125,27 +125,6 @@ export function decideAnnualHousing(input: {
   }
 }
 
-export type HousingExecutionDecision = 'already-applied' | 'apply' | 'changed-since-calculation'
-
-/**
- * 执行新退休房补时逐人判断：
- *   - 当前值 = 本轮结果：已经执行过，跳过（重复执行不算冲突）；
- *   - 当前值 = 核算时记下的调整前房补：写入；
- *   - 都不等：核算后又被改过，跳过，交人工核实，不覆盖。
- */
-export function decideHousingExecution(input: {
-  current: HousingAmount
-  before: number
-  target: number
-}): HousingExecutionDecision {
-  // 核算时空值按 0 记为调整前房补，这里同样按 0 比；读不懂的值才算被改过。
-  if (input.current.state === 'invalid') return 'changed-since-calculation'
-  const current = input.current.state === 'value' ? input.current.value : 0
-  if (sameMoney(current, input.target)) return 'already-applied'
-  if (sameMoney(current, input.before)) return 'apply'
-  return 'changed-since-calculation'
-}
-
 export type RetireeHousingRow = {
   idCard: string
   name: string

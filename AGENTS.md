@@ -302,7 +302,8 @@ Retiree housing / writeback code (plan: `docs/待审核方案-退休转换与一
 - `app/src/shared/salaryBrief.ts` + `app/src/main/services/salaryBrief/salaryBriefAdjustment.ts` (调资简表比对：人员编号记进人事信息，本地数据模式写在职工资，工资表模式只导出差异清单)
 - `app/src/shared/townshipAllowanceCheck.ts` + `app/src/main/services/township-allowance/townshipAllowanceCheck.ts` (乡镇补贴核对：新标准 + 边远补贴对比在职工资其他一)
 - `app/src/main/services/loggedFieldUpdates.ts` (上面两项共用的带留痕写入与防覆盖撤销)
-- 人员明细导出不再入库（2.6.43）：核算新房补直接读电子表格，表只保留旧数据
+- 人员明细导出不再入库（2.6.43）：「调整房补」直接读电子表格；「新房补」表也停用（比对后直接写退休工资），两张表只保留旧数据
+- 入口：在职工资工具栏「调资」、退休工资工具栏「调整房补」（`renderer/src/components/SalaryAdjustmentActions.vue`，点了先选文件再开抽屉）；乡镇补贴核对只在乡镇补贴页
 
 - `npm run test:local-master-cycle` 跑 `tests/unit/monthlyPayrollLifecyclePersistence.test.ts`
   与 `tests/unit/integratedSalaryImportMode.test.ts`（此前文档里写的

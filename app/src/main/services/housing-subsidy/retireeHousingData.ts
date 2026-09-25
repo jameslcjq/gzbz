@@ -21,6 +21,8 @@ import type { SalaryPeriod } from '../../../shared/salaryPeriod'
 
 export type RetiredTableRow = {
   id: number
+  /** 数据库原始行（列名为键），写入留痕用。 */
+  raw: Record<string, unknown>
   /** 以字段名为键的整行，写回一体化文件时要用单位、部门等定位字段。 */
   fields: Record<string, unknown>
   housingRow: RetireeHousingRow
@@ -39,6 +41,7 @@ export function toRetiredTableRows(rawRows: Record<string, unknown>[]): RetiredT
     return [
       {
         id: Number(raw.id),
+        raw,
         fields,
         housingRow: {
           idCard,

@@ -6,10 +6,6 @@ import type {
 } from '../../shared/types'
 import { all, getDatabase, listIdentityDuplicateIssues, run } from '../db/connection'
 import {
-  prepareNewHousingSubsidy,
-  writeBackNewHousingSubsidyToRetired
-} from './housing-subsidy/newHousingSubsidy'
-import {
   generateMonthlyPayrollReports,
   preprocessMonthlyPayroll
 } from './monthly-payroll/monthlyPayroll'
@@ -21,20 +17,6 @@ type WorkflowRegistryItem = WorkflowDefinition & {
 }
 
 const workflows: WorkflowRegistryItem[] = [
-  {
-    key: 'housing-subsidy.prepare-new',
-    name: '核算新房补',
-    module: '退休房补',
-    status: 'ready',
-    run: prepareNewHousingSubsidy
-  },
-  {
-    key: 'housing-subsidy.write-back-retired',
-    name: '执行新退休房补',
-    module: '退休房补',
-    status: 'ready',
-    run: writeBackNewHousingSubsidyToRetired
-  },
   {
     key: 'monthly-payroll.preprocess',
     name: '月度工资报账预处理',

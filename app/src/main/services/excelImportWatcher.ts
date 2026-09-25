@@ -120,8 +120,7 @@ export async function getImportWatcherStatus(): Promise<ImportWatcherStatus> {
     running,
     logs: await readRecentImportLogs(),
     monthlyPayroll: await detectMonthlyPayrollFiles(folderPath),
-    annualAdjustment: await detectAnnualAdjustmentFiles(folderPath),
-    ...(await detectPersonnelDetailFile(folderPath))
+    annualAdjustment: await detectAnnualAdjustmentFiles(folderPath)
   }
 }
 
@@ -517,8 +516,6 @@ async function detectAnnualAdjustmentFiles(path: string): Promise<AnnualAdjustme
     .map((item) => item.filePath)
   const taxTemplate = pickLatestFile(files.filter((filePath) => isPersonalTaxTemplateWorkbook(filePath)))
   const socialBaseTemplate = pickLatestFile(files.filter((filePath) => isSocialBaseTemplateWorkbook(filePath)))
-  const briefCandidates = await Promise.all(files.map(async (filePath) => ({ filePath, matches: await isSalaryBriefWorkbook(filePath) })))
-  const salaryBrief = pickLatestFile(briefCandidates.filter((item) => item.matches).map((item) => item.filePath))
 
   return {
     salaryWorkbookPath: salary,
@@ -530,9 +527,7 @@ async function detectAnnualAdjustmentFiles(path: string): Promise<AnnualAdjustme
     taxTemplateWorkbookPath: taxTemplate,
     taxTemplateWorkbookName: taxTemplate ? basename(taxTemplate) : undefined,
     socialBaseTemplateWorkbookPath: socialBaseTemplate,
-    socialBaseTemplateWorkbookName: socialBaseTemplate ? basename(socialBaseTemplate) : undefined,
-    salaryBriefWorkbookPath: salaryBrief,
-    salaryBriefWorkbookName: salaryBrief ? basename(salaryBrief) : undefined
+    socialBaseTemplateWorkbookName: socialBaseTemplate ? basename(socialBaseTemplate) : undefined
   }
 }
 
@@ -673,20 +668,10 @@ function looksLikePersonnelDetailWorkbook(workbook: XLSX.WorkBook): boolean {
   )
 }
 
-async function detectPersonnelDetailFile(
-  path: string
-): Promise<Pick<ImportWatcherStatus, 'personnelDetailWorkbookPath' | 'personnelDetailWorkbookName'>> {
-  const files = listRootImportableFiles(path)
-  const candidates = await Promise.all(
-    files.map(async (filePath) => ({ filePath, matches: (await getWorkbookFacts(filePath)).looksLikePersonnelDetail }))
-  )
-  const latest = pickLatestFile(candidates.filter((item) => item.matches).map((item) => item.filePath))
-  return { personnelDetailWorkbookPath: latest, personnelDetailWorkbookName: latest ? basename(latest) : undefined }
-}
 
 /**
- * 调资简表：按内容认（表头同时有人员编号、姓名和 4 项工资列）。它交给「调资简表比对」手工处理，
- * 不自动入库，也不能被当成导入失败挪走。
+ * 调资简表：按内容认（表头同时有人员编号、姓名和 4 项工资列）。在职工资页点「调资」时手动选它，
+ * 放在导入目录里也不自动入库、不当成导入失败挪走。
  */
 async function isSalaryBriefWorkbook(filePath: string): Promise<boolean> {
   return (await getWorkbookFacts(filePath)).looksLikeSalaryBrief

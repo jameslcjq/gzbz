@@ -4,19 +4,17 @@ import { ElMessage } from 'element-plus'
 import type { SalaryBriefApplyResult, SalaryBriefChangeView, SalaryBriefPreview } from '@shared/types'
 
 /**
- * 调资简表比对。
+ * 调资简表比对（在职工资页「调资」→ 选简表后在抽屉里打开）。
  *
  * 流程：选简表 → 比对 → 对不上的人手工指定 → 勾选要采用的差异 → 写入。
  * 本地数据模式写「在职工资」，生成月度报表时会自动出在职变动文件；工资表模式只导出差异清单。
  * 清零、降低两类差异默认不勾选，逐条确认（见习人员、薪级倒挂这类原因没弄清前不能照单写入）。
  */
 const props = defineProps<{
-  detectedPath?: string
-  detectedName?: string
+  filePath: string
 }>()
+const emit = defineEmits<{ changed: [] }>()
 
-const pickedPath = ref('')
-const pickedName = ref('')
 const assignments = ref<Record<string, string>>({})
 const preview = ref<SalaryBriefPreview | null>(null)
 const selectedKeys = ref<string[]>([])
@@ -25,8 +23,7 @@ const applyLoading = ref(false)
 const revertLoading = ref(false)
 const result = ref<SalaryBriefApplyResult | null>(null)
 
-const filePath = computed(() => pickedPath.value || props.detectedPath || '')
-const fileName = computed(() => pickedName.value || props.detectedName || '')
+const filePath = computed(() => props.filePath)
 
 const flagText: Record<SalaryBriefChangeView['flag'], string> = {
   normal: '',
@@ -34,18 +31,16 @@ const flagText: Record<SalaryBriefChangeView['flag'], string> = {
   zeroing: '简表为 0'
 }
 
-watch(filePath, () => {
-  preview.value = null
-  assignments.value = {}
-  result.value = null
-})
-
-async function chooseFile(): Promise<void> {
-  const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({ title: '选择调资简表', multi: false })
-  if (!picked?.length) return
-  pickedPath.value = picked[0].filePath
-  pickedName.value = picked[0].fileName
-}
+watch(
+  filePath,
+  async () => {
+    preview.value = null
+    assignments.value = {}
+    result.value = null
+    if (filePath.value) await runPreview()
+  },
+  { immediate: true }
+)
 
 async function runPreview(): Promise<void> {
   if (!filePath.value) {
@@ -81,6 +76,7 @@ async function apply(): Promise<void> {
       selectedKeys: [...selectedKeys.value]
     })
     ElMessage.success(result.value.messages[0] ?? '已完成')
+    emit('changed')
     await runPreview()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
@@ -94,6 +90,7 @@ async function revertLast(): Promise<void> {
   try {
     const reverted = await window.salaryApi.revertLastSalaryBrief()
     ElMessage.success(reverted.message)
+    emit('changed')
     if (preview.value) await runPreview()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
@@ -116,18 +113,17 @@ const applyLabel = computed(() =>
 </script>
 
 <template>
-  <section class="annual-panel annual-wide">
+  <section class="annual-panel">
     <div class="panel-title-row">
       <h2>调资简表比对</h2>
       <div class="brief-actions">
-        <el-button @click="chooseFile">选择简表</el-button>
-        <el-button type="primary" :loading="previewLoading" @click="runPreview">比对</el-button>
+        <el-button :loading="previewLoading" @click="runPreview">重新比对</el-button>
         <el-button :loading="revertLoading" @click="revertLast">撤销上次写入</el-button>
       </div>
     </div>
     <div class="file-row">
       <strong>调资简表</strong>
-      <span>{{ fileName || '未选择（放进导入目录会自动识别）' }}</span>
+      <span>{{ preview?.fileName || filePath }}</span>
     </div>
     <p class="brief-hint">
       按人员编号对人，人事信息里还没有编号的按姓名对，对上后把编号记进人事信息。只比岗位工资、薪级工资、岗位津贴、生活补贴 4 项（001 工资批次）。
@@ -226,10 +222,6 @@ const applyLabel = computed(() =>
   border-radius: 8px;
   background: #fff;
   padding: 16px;
-}
-
-.annual-wide {
-  margin-top: 16px;
 }
 
 .panel-title-row {

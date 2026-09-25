@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import SalaryBriefPanel from './SalaryBriefPanel.vue'
 import type {
   AnnualAdjustmentFilePick,
   ImportWatcherStatus,
@@ -12,6 +11,14 @@ import type {
   SocialBasePreview
 } from '@shared/types'
 
+/**
+ * 社保个税页。
+ *
+ * - 个税导入文件：一键生成；计入收入的字段很少改，收在「调整计入收入的字段」里。
+ * - 社保、公积金：3 步向导——准备材料 → 预览确认 → 完成。
+ *   数据源跟随「系统设置 → 工资设置」里的本单位模式，页面上不再单独选：
+ *   以前页面自带单选、每次默认工资表，用本地数据的单位每次都得记得切换。
+ */
 const props = defineProps<{
   importWatcher?: ImportWatcherStatus | null
   loading?: boolean
@@ -22,33 +29,15 @@ defineEmits<{
   openFolder: []
 }>()
 
+const detectedFiles = computed(() => props.importWatcher?.annualAdjustment)
+
+// ---------------------------------------------------------------------------
+// 个税导入文件
+// ---------------------------------------------------------------------------
 const taxTemplateFile = ref<AnnualAdjustmentFilePick | null>(null)
 const taxResult = ref<PersonalTaxImportGenerateResult | null>(null)
-const socialBaseTemplateFile = ref<AnnualAdjustmentFilePick | null>(null)
 const taxLoading = ref(false)
-const socialBaseLoading = ref(false)
-
-// 社保基数两阶段：数据源 → 预览确认 → 应用
-const dataSourceMode = ref<SocialBaseDataSourceMode>('salary-workbook')
-const previewVisible = ref(false)
-const preview = ref<SocialBasePreview | null>(null)
-const batchChoice = ref<Record<string, string>>({})
-const writeDatabase = ref(true)
-const applyResult = ref<SocialBaseApplyResult | null>(null)
-const applyLoading = ref(false)
-
-function manualKey(item: { idCard: string; fieldName: string }): string {
-  return `${item.idCard}::${item.fieldName}`
-}
-
-// 未匹配项按人去重（后端按字段返回，一人可能多条）
-const missingPeople = computed(() => {
-  const map = new Map<string, { name: string; idCard: string }>()
-  for (const item of preview.value?.missing ?? []) {
-    if (!map.has(item.idCard)) map.set(item.idCard, { name: item.name, idCard: item.idCard })
-  }
-  return [...map.values()]
-})
+const incomeFieldsOpen = ref<string[]>([])
 
 const incomeFieldOptions = [
   '岗位工资',
@@ -68,26 +57,27 @@ const incomeFieldOptions = [
   '其他三'
 ]
 
-const selectedIncomeFields = ref<string[]>([
-  '岗位工资',
-  '薪级工资',
-  '岗位津贴',
-  '生活补贴',
-  '教（工）龄补贴'
-])
+const selectedIncomeFields = ref<string[]>(['岗位工资', '薪级工资', '岗位津贴', '生活补贴', '教（工）龄补贴'])
 
-const detectedFiles = computed(() => props.importWatcher?.annualAdjustment)
+const taxTemplateName = computed(
+  () => taxTemplateFile.value?.fileName || detectedFiles.value?.taxTemplateWorkbookName || '内置：正常工资薪金所得.xls'
+)
 
-async function generateTaxImport() {
+async function chooseTaxTemplate(): Promise<void> {
+  const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({ title: '选择个税模板', multi: false })
+  if (picked?.length) taxTemplateFile.value = picked[0]
+}
+
+async function generateTaxImport(): Promise<void> {
   if (selectedIncomeFields.value.length === 0) {
-    ElMessage.warning('请选择计入本期收入的字段')
+    ElMessage.warning('请至少选一个计入本期收入的字段')
+    incomeFieldsOpen.value = ['fields']
     return
   }
   taxLoading.value = true
   try {
     const next = await window.salaryApi.generatePersonalTaxImport({
-      templateWorkbookPath:
-        taxTemplateFile.value?.filePath ?? detectedFiles.value?.taxTemplateWorkbookPath,
+      templateWorkbookPath: taxTemplateFile.value?.filePath ?? detectedFiles.value?.taxTemplateWorkbookPath,
       incomeFields: [...selectedIncomeFields.value]
     })
     taxResult.value = next
@@ -100,18 +90,98 @@ async function generateTaxImport() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 社保、公积金向导
+// ---------------------------------------------------------------------------
+const step = ref(0)
+const dataSourceMode = ref<SocialBaseDataSourceMode>('salary-workbook')
+const salaryWorkbookFile = ref<AnnualAdjustmentFilePick | null>(null)
+const housingAccountFile = ref<AnnualAdjustmentFilePick | null>(null)
+const socialBaseTemplateFile = ref<AnnualAdjustmentFilePick | null>(null)
+const skipHousing = ref(false)
+const preview = ref<SocialBasePreview | null>(null)
+const batchChoice = ref<Record<string, string>>({})
+const writeDatabase = ref(true)
+const applyResult = ref<SocialBaseApplyResult | null>(null)
+const previewLoading = ref(false)
+const applyLoading = ref(false)
+
+onMounted(async () => {
+  try {
+    const settings = await window.salaryApi.getMonthlyPayrollSettings()
+    dataSourceMode.value = settings.dataSourceMode
+  } catch {
+    // 读不到就维持默认口径（工资表）
+  }
+})
+
+// 导入目录里识别到的文件作为默认值；用户手动选过的优先。
+const salaryWorkbookPath = computed(() => salaryWorkbookFile.value?.filePath ?? detectedFiles.value?.salaryWorkbookPath)
+const salaryWorkbookName = computed(() => salaryWorkbookFile.value?.fileName ?? detectedFiles.value?.salaryWorkbookName)
+const housingAccountPath = computed(() =>
+  skipHousing.value ? undefined : housingAccountFile.value?.filePath ?? detectedFiles.value?.housingAccountWorkbookPath
+)
+const housingAccountName = computed(() => housingAccountFile.value?.fileName ?? detectedFiles.value?.housingAccountWorkbookName)
+const socialBaseTemplateName = computed(
+  () => socialBaseTemplateFile.value?.fileName || detectedFiles.value?.socialBaseTemplateWorkbookName || '内置：参保职工列表模板.xlsx'
+)
+
+const materialProblems = computed(() => {
+  const problems: string[] = []
+  if (dataSourceMode.value === 'salary-workbook' && !salaryWorkbookPath.value) {
+    problems.push('工资表模式需要本月工资表：请选择工资表，或到「系统设置 → 工资设置」改用本地工资数据')
+  }
+  return problems
+})
+
+const pickTargets = {
+  salary: { file: salaryWorkbookFile, title: '选择本月工资表' },
+  housing: { file: housingAccountFile, title: '选择公积金个人信息（grxxlist）' },
+  template: { file: socialBaseTemplateFile, title: '选择参保职工列表模板' }
+} as const
+
+async function pick(kind: keyof typeof pickTargets): Promise<void> {
+  const target = pickTargets[kind]
+  const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({ title: target.title, multi: false })
+  if (picked?.length) target.file.value = picked[0]
+}
+
 function buildSocialBaseInput() {
   return {
     dataSourceMode: dataSourceMode.value,
-    salaryWorkbookPath: detectedFiles.value?.salaryWorkbookPath,
-    housingAccountWorkbookPath: detectedFiles.value?.housingAccountWorkbookPath,
-    socialBaseTemplatePath:
-      socialBaseTemplateFile.value?.filePath ?? detectedFiles.value?.socialBaseTemplateWorkbookPath
+    salaryWorkbookPath: dataSourceMode.value === 'salary-workbook' ? salaryWorkbookPath.value : undefined,
+    housingAccountWorkbookPath: housingAccountPath.value,
+    socialBaseTemplatePath: socialBaseTemplateFile.value?.filePath ?? detectedFiles.value?.socialBaseTemplateWorkbookPath
   }
 }
 
-async function openSocialBasePreview() {
-  socialBaseLoading.value = true
+function manualKey(item: { idCard: string; fieldName: string }): string {
+  return `${item.idCard}::${item.fieldName}`
+}
+
+// 未匹配项按人去重（后端按字段返回，一人可能多条）
+const missingPeople = computed(() => {
+  const map = new Map<string, { name: string; idCard: string }>()
+  for (const item of preview.value?.missing ?? []) {
+    if (!map.has(item.idCard)) map.set(item.idCard, { name: item.name, idCard: item.idCard })
+  }
+  return [...map.values()]
+})
+
+// 材料一变，之前的预览就作废，回到第 1 步。
+watch([salaryWorkbookPath, housingAccountPath, socialBaseTemplateName, dataSourceMode], () => {
+  if (step.value === 1) {
+    preview.value = null
+    step.value = 0
+  }
+})
+
+async function goPreview(): Promise<void> {
+  if (materialProblems.value.length) {
+    ElMessage.warning(materialProblems.value[0])
+    return
+  }
+  previewLoading.value = true
   try {
     const next = await window.salaryApi.previewSocialInsuranceBase(buildSocialBaseInput())
     preview.value = next
@@ -119,15 +189,15 @@ async function openSocialBasePreview() {
     for (const item of next.manualChanges) choice[manualKey(item)] = item.defaultBatchCode
     batchChoice.value = choice
     writeDatabase.value = true
-    previewVisible.value = true
+    step.value = 1
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '预览社保基数失败')
   } finally {
-    socialBaseLoading.value = false
+    previewLoading.value = false
   }
 }
 
-async function confirmSocialBaseApply() {
+async function confirmApply(): Promise<void> {
   if (!preview.value) return
   applyLoading.value = true
   try {
@@ -136,20 +206,13 @@ async function confirmSocialBaseApply() {
       fieldName: item.fieldName,
       batchCode: batchChoice.value[manualKey(item)] ?? item.defaultBatchCode
     }))
-    const next = await window.salaryApi.applySocialInsuranceBase({
+    applyResult.value = await window.salaryApi.applySocialInsuranceBase({
       ...buildSocialBaseInput(),
       batchSelections,
       writeDatabase: writeDatabase.value
     })
-    applyResult.value = next
-    previewVisible.value = false
-    const messages = [`社保基数 ${next.changedPeopleCount} 人变动`]
-    if (next.salaryApplied) messages.push(`工资表回写 ${next.salaryApplied} 人`)
-    if (next.integratedApplied) messages.push(`在职工资回写 ${next.integratedApplied} 项`)
-    ElMessage.success(`已生成：${messages.join('，')}`)
-    await openOutputFolder(
-      next.changeDetailPath || next.housingDeclarationPath || next.salaryOutputPath || next.socialBasePath
-    )
+    step.value = 2
+    ElMessage.success(`已生成：社保基数 ${applyResult.value.changedPeopleCount} 人变动`)
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '生成社保、公积金文件失败')
   } finally {
@@ -157,7 +220,26 @@ async function confirmSocialBaseApply() {
   }
 }
 
-async function openPath(path?: string) {
+function restart(): void {
+  step.value = 0
+  preview.value = null
+  applyResult.value = null
+}
+
+const outputFiles = computed(() => {
+  const result = applyResult.value
+  if (!result) return []
+  return [
+    { label: '社保基数', path: result.socialBasePath },
+    { label: '公积金导入', path: result.housingDeclarationPath },
+    { label: '五险一金变动明细', path: result.changeDetailPath },
+    { label: '工资表（已回写）', path: result.salaryOutputPath },
+    { label: '工资表原始备份', path: result.salaryBackupPath },
+    { label: '未查到公积金账号的人', path: result.housingMissingLogPath }
+  ].filter((item): item is { label: string; path: string } => Boolean(item.path))
+})
+
+async function openPath(path?: string): Promise<void> {
   if (!path) return
   await window.salaryApi.openLocalPath(path)
 }
@@ -168,7 +250,7 @@ function parentDir(path?: string): string | undefined {
   return next && next !== path ? next : undefined
 }
 
-async function openOutputFolder(path?: string) {
+async function openOutputFolder(path?: string): Promise<void> {
   const folder = parentDir(path)
   if (!folder) return
   const error = await window.salaryApi.openLocalPath(folder)
@@ -178,47 +260,33 @@ async function openOutputFolder(path?: string) {
 
 <template>
   <section class="annual-page">
-    <SalaryBriefPanel
-      :detected-path="detectedFiles?.salaryBriefWorkbookPath"
-      :detected-name="detectedFiles?.salaryBriefWorkbookName"
-    />
-
-    <section class="annual-panel annual-wide">
+    <section class="annual-panel">
       <div class="panel-title-row">
         <h2>个税导入文件</h2>
-        <el-button type="primary" :loading="taxLoading" @click="generateTaxImport">
-          生成个税导入
-        </el-button>
+        <el-button type="primary" :loading="taxLoading" @click="generateTaxImport">生成个税导入</el-button>
       </div>
       <div class="file-row">
         <strong>个税模板</strong>
-        <span>
-          {{
-            taxTemplateFile?.fileName ||
-            detectedFiles?.taxTemplateWorkbookName ||
-            '内置：正常工资薪金所得.xls'
-          }}
-        </span>
+        <span>{{ taxTemplateName }}</span>
+        <el-button size="small" @click="chooseTaxTemplate">换模板</el-button>
       </div>
-      <div class="income-fields">
-        <strong>计入本期收入</strong>
-        <el-checkbox-group v-model="selectedIncomeFields">
-          <el-checkbox
-            v-for="field in incomeFieldOptions"
-            :key="field"
-            :label="field"
-            :value="field"
-          />
-        </el-checkbox-group>
-      </div>
-      <div class="tax-map">
-        <span>固定映射：</span>
-        <span>基本养老保险费=养老保险缴费</span>
-        <span>基本医疗保险费=医疗保险</span>
-        <span>失业保险费=失业保险</span>
-        <span>住房公积金=公积金</span>
-        <span>企业(职业)年金=职业年金缴费</span>
-      </div>
+      <el-collapse v-model="incomeFieldsOpen" class="annual-collapse">
+        <el-collapse-item name="fields" :title="`调整计入收入的字段（当前 ${selectedIncomeFields.length} 项）`">
+          <div class="income-fields">
+            <el-checkbox-group v-model="selectedIncomeFields">
+              <el-checkbox v-for="field in incomeFieldOptions" :key="field" :label="field" :value="field" />
+            </el-checkbox-group>
+            <div class="tax-map">
+              <span>固定映射：</span>
+              <span>基本养老保险费=养老保险缴费</span>
+              <span>基本医疗保险费=医疗保险</span>
+              <span>失业保险费=失业保险</span>
+              <span>住房公积金=公积金</span>
+              <span>企业(职业)年金=职业年金缴费</span>
+            </div>
+          </div>
+        </el-collapse-item>
+      </el-collapse>
       <div v-if="taxResult" class="output-list">
         <button @click="openPath(taxResult.filePath)">个税导入：{{ taxResult.filePath }}</button>
         <small>
@@ -230,107 +298,87 @@ async function openOutputFolder(path?: string) {
 
     <section class="annual-panel annual-wide">
       <div class="panel-title-row">
-        <h2>导出社保、公积金</h2>
-        <el-button type="primary" :loading="socialBaseLoading" @click="openSocialBasePreview">
-          生成新五险一金
-        </el-button>
+        <h2>社保、公积金年度基数</h2>
       </div>
-      <div class="source-row">
-        <strong>数据源</strong>
-        <el-radio-group v-model="dataSourceMode">
-          <el-radio value="salary-workbook">工资表花名册</el-radio>
-          <el-radio value="integrated">在职工资(一体化数据)</el-radio>
-        </el-radio-group>
-        <span class="source-hint">默认工资表；选「在职工资」从本地数据库取数（无花名册可回写）</span>
-      </div>
-      <div class="file-row">
-        <strong>参保模板</strong>
-        <span>
-          {{
-            socialBaseTemplateFile?.fileName ||
-            detectedFiles?.socialBaseTemplateWorkbookName ||
-            '内置：参保职工列表模板.xlsx'
-          }}
-        </span>
-      </div>
-      <div class="file-row">
-        <strong>公积金模板</strong>
-        <span>内置：grjcjsList.xls</span>
-      </div>
-      <div class="tax-map">
-        <span>五险基数公式：</span>
-        <span>岗位工资 + 薪级工资 + 教（工）龄补贴 + 岗位津贴 + 生活补贴 + (岗位津贴 + 生活补贴) * 3 / 7，结果进一取整</span>
-      </div>
-      <div class="tax-map">
-        <span>公积金公式：</span>
-        <span>(岗位工资 + 薪级工资 + 教（工）龄补贴 + 岗位津贴 + 生活补贴 + (岗位津贴 + 生活补贴) * 3 / 7 + 住房补贴 + 交通费 + (岗位工资 + 薪级工资) / 12) * 12%，结果四舍五入取整数</span>
-      </div>
-      <div class="tax-map">
-        <span>导出固定列：</span>
-        <span>120|机关事业单位养老保险</span>
-        <span>180|职业年金</span>
-        <span>210|失业保险</span>
-        <span>310|职工基本医疗保险</span>
-        <span>330|大额医疗费用补助</span>
-        <span>410|工伤保险</span>
-        <span>510|生育保险</span>
-      </div>
-      <div v-if="applyResult" class="output-list">
-        <button @click="openPath(applyResult.socialBasePath)">
-          社保基数：{{ applyResult.socialBasePath }}
-        </button>
-        <button
-          v-if="applyResult.housingDeclarationPath"
-          @click="openPath(applyResult.housingDeclarationPath)"
-        >
-          公积金导入：{{ applyResult.housingDeclarationPath }}
-        </button>
-        <button v-if="applyResult.changeDetailPath" @click="openPath(applyResult.changeDetailPath)">
-          五险一金变动明细：{{ applyResult.changeDetailPath }}
-        </button>
-        <button v-if="applyResult.salaryOutputPath" @click="openPath(applyResult.salaryOutputPath)">
-          工资表：{{ applyResult.salaryOutputPath }}
-        </button>
-        <button v-if="applyResult.salaryBackupPath" @click="openPath(applyResult.salaryBackupPath)">
-          原始备份：{{ applyResult.salaryBackupPath }}
-        </button>
-        <button
-          v-if="applyResult.housingMissingLogPath"
-          @click="openPath(applyResult.housingMissingLogPath)"
-        >
-          未查到账号：{{ applyResult.housingMissingLogPath }}
-        </button>
-        <small>{{ applyResult.changedPeopleCount }} 人五险一金变动，基数合计 {{ applyResult.baseTotal }}</small>
-        <small v-if="applyResult.housingAmountTotal">
-          公积金月缴存额合计 {{ applyResult.housingAmountTotal }}
-        </small>
-        <small v-if="applyResult.salaryApplied">工资表已回写 {{ applyResult.salaryApplied }} 人</small>
-        <small v-if="applyResult.integratedApplied">在职工资已回写 {{ applyResult.integratedApplied }} 项</small>
-        <small v-for="warning in applyResult.warnings" :key="warning" class="warning-line">
-          {{ warning }}
-        </small>
-      </div>
-    </section>
+      <el-steps :active="step" finish-status="success" simple class="wizard-steps">
+        <el-step title="准备材料" />
+        <el-step title="预览确认" />
+        <el-step title="完成" />
+      </el-steps>
 
-    <el-dialog v-model="previewVisible" title="社保基数 / 五险一金 回写预览" width="720px">
-      <div v-if="preview" class="preview-body">
+      <!-- 第 1 步：准备材料 -->
+      <div v-if="step === 0" class="wizard-body">
+        <div class="file-row">
+          <strong>数据源</strong>
+          <span>{{ dataSourceMode === 'integrated' ? '本地工资数据（在职工资）' : '工资表 Excel' }}</span>
+          <small class="source-hint">跟随「系统设置 → 工资设置」</small>
+        </div>
+        <div v-if="dataSourceMode === 'salary-workbook'" class="file-row">
+          <strong>本月工资表</strong>
+          <span :class="{ 'missing-file': !salaryWorkbookName }">{{ salaryWorkbookName || '未找到，请选择' }}</span>
+          <el-button size="small" @click="pick('salary')">选择</el-button>
+        </div>
+        <div class="file-row">
+          <strong>公积金个人信息</strong>
+          <span v-if="skipHousing">本次不生成公积金导入表</span>
+          <span v-else :class="{ 'missing-file': !housingAccountName }">
+            {{ housingAccountName || '未找到（公积金系统导出的 grxxlist），没有就只生成社保基数' }}
+          </span>
+          <div class="row-actions">
+            <el-button size="small" :disabled="skipHousing" @click="pick('housing')">选择</el-button>
+            <el-checkbox v-model="skipHousing" size="small">不做公积金</el-checkbox>
+          </div>
+        </div>
+        <div class="file-row">
+          <strong>参保模板</strong>
+          <span>{{ socialBaseTemplateName }}</span>
+          <el-button size="small" @click="pick('template')">换模板</el-button>
+        </div>
+        <small v-for="problem in materialProblems" :key="problem" class="warning-line">{{ problem }}</small>
+
+        <el-collapse class="annual-collapse">
+          <el-collapse-item title="计算口径" name="formula">
+            <div class="tax-map">
+              <span>五险基数：</span>
+              <span>岗位工资 + 薪级工资 + 教（工）龄补贴 + 岗位津贴 + 生活补贴 + (岗位津贴 + 生活补贴) × 3 / 7，进一取整</span>
+            </div>
+            <div class="tax-map">
+              <span>公积金：</span>
+              <span>(五险基数各项 + 住房补贴 + 交通费 + (岗位工资 + 薪级工资) / 12) × 12%，四舍五入取整</span>
+            </div>
+            <div class="tax-map">
+              <span>导出固定列：</span>
+              <span>120 机关事业单位养老保险</span>
+              <span>180 职业年金</span>
+              <span>210 失业保险</span>
+              <span>310 职工基本医疗保险</span>
+              <span>330 大额医疗费用补助</span>
+              <span>410 工伤保险</span>
+              <span>510 生育保险</span>
+            </div>
+          </el-collapse-item>
+        </el-collapse>
+
+        <div class="wizard-footer">
+          <el-button type="primary" :loading="previewLoading" @click="goPreview">下一步：预览</el-button>
+        </div>
+      </div>
+
+      <!-- 第 2 步：预览确认 -->
+      <div v-else-if="step === 1 && preview" class="wizard-body preview-body">
         <div class="preview-summary">
-          数据源：{{ preview.dataSourceMode === 'salary-workbook' ? '工资表花名册' : '在职工资(一体化)' }}
-          ｜ 参保 {{ preview.personCount }} 人 ｜ 五险一金变动 {{ preview.changedPeopleCount }} 人
-          ｜ 基数合计 {{ preview.baseTotal }} ｜ 公积金合计 {{ preview.housingAmountTotal }}
+          参保 {{ preview.personCount }} 人 ｜ 五险一金变动 {{ preview.changedPeopleCount }} 人 ｜ 基数合计 {{ preview.baseTotal }}
+          ｜ 公积金合计 {{ preview.housingAmountTotal }}
         </div>
         <div v-if="!preview.housingAccountAvailable" class="preview-section">
-          <strong class="warning-line">
-            未检测到公积金账号文件（文件名 grxxlist 开头），本次只会生成社保基数，不会生成公积金导入表。
-            请把公积金个人信息列表放进导入文件夹后重试。
-          </strong>
+          <strong class="warning-line">没有公积金个人信息，本次只生成社保基数，不生成公积金导入表。</strong>
         </div>
         <div class="preview-section">
-          <strong>自动可写（{{ preview.autoChanges.length }} 项）</strong>
-          <small>单批次/清零可直接写，无需选择。</small>
+          <strong>自动写入 {{ preview.autoChanges.length }} 项</strong>
+          <small>单批次或清零的可以直接写，不用选。</small>
         </div>
         <div v-if="preview.manualChanges.length" class="preview-section">
-          <strong>多批次需选目标批次（{{ preview.manualChanges.length }} 项，默认 001）</strong>
+          <strong>有多个批次、要选写到哪个批次（{{ preview.manualChanges.length }} 项，默认 001）</strong>
           <el-table :data="preview.manualChanges" size="small" max-height="260">
             <el-table-column prop="name" label="姓名" width="90" />
             <el-table-column prop="fieldName" label="字段" width="120" />
@@ -350,29 +398,41 @@ async function openOutputFolder(path?: string) {
           </el-table>
         </div>
         <div v-if="missingPeople.length" class="preview-section">
-          <strong class="warning-line">
-            未匹配（{{ missingPeople.length }} 人，在职工资中无此人，不回写）
-          </strong>
+          <strong class="warning-line">在职工资里没有、不会写回的人（{{ missingPeople.length }}）</strong>
           <div class="missing-list">
-            <span v-for="person in missingPeople" :key="person.idCard">
-              {{ person.name }}（{{ person.idCard }}）
-            </span>
+            <span v-for="person in missingPeople" :key="person.idCard">{{ person.name }}（{{ person.idCard }}）</span>
           </div>
         </div>
         <div class="preview-section">
-          <el-checkbox v-model="writeDatabase">回写到数据库在职工资（按批次）</el-checkbox>
-          <small v-if="preview.canWriteSalaryWorkbook">勾选叠加：同时回写工资表花名册。</small>
-          <small v-else>当前数据源无花名册文件，仅回写数据库 + 生成导入表/变动明细。</small>
+          <el-checkbox v-model="writeDatabase">把新的五险一金写回在职工资（按批次）</el-checkbox>
+          <small v-if="preview.canWriteSalaryWorkbook">同时回写工资表花名册。</small>
+          <small v-else>本次没有工资表花名册，只写回在职工资并生成导入表和变动明细。</small>
         </div>
         <small v-for="warning in preview.warnings" :key="warning" class="warning-line">{{ warning }}</small>
+        <div class="wizard-footer">
+          <el-button @click="step = 0">上一步</el-button>
+          <el-button type="primary" :loading="applyLoading" @click="confirmApply">生成文件</el-button>
+        </div>
       </div>
-      <template #footer>
-        <el-button @click="previewVisible = false">取消</el-button>
-        <el-button type="primary" :loading="applyLoading" @click="confirmSocialBaseApply">
-          确认并生成
-        </el-button>
-      </template>
-    </el-dialog>
+
+      <!-- 第 3 步：完成 -->
+      <div v-else-if="step === 2 && applyResult" class="wizard-body">
+        <div class="preview-summary">
+          五险一金变动 {{ applyResult.changedPeopleCount }} 人，基数合计 {{ applyResult.baseTotal }}
+          <template v-if="applyResult.housingAmountTotal">，公积金月缴存额合计 {{ applyResult.housingAmountTotal }}</template>
+          <template v-if="applyResult.salaryApplied">；工资表已回写 {{ applyResult.salaryApplied }} 人</template>
+          <template v-if="applyResult.integratedApplied">；在职工资已回写 {{ applyResult.integratedApplied }} 项</template>
+        </div>
+        <div class="output-list">
+          <button v-for="file in outputFiles" :key="file.path" @click="openPath(file.path)">{{ file.label }}：{{ file.path }}</button>
+        </div>
+        <small v-for="warning in applyResult.warnings" :key="warning" class="warning-line">{{ warning }}</small>
+        <div class="wizard-footer">
+          <el-button @click="openOutputFolder(outputFiles[0]?.path)">打开输出目录</el-button>
+          <el-button type="primary" @click="restart">重新开始</el-button>
+        </div>
+      </div>
+    </section>
   </section>
 </template>
 
@@ -390,7 +450,7 @@ async function openOutputFolder(path?: string) {
 }
 
 .annual-panel h2 {
-  margin: 0 0 12px;
+  margin: 0;
   font-size: 16px;
 }
 
@@ -400,10 +460,6 @@ async function openOutputFolder(path?: string) {
   gap: 12px;
   align-items: center;
   margin-bottom: 12px;
-}
-
-.panel-title-row h2 {
-  margin: 0;
 }
 
 .annual-wide {
@@ -426,10 +482,23 @@ async function openOutputFolder(path?: string) {
   color: #475569;
 }
 
+.file-row .missing-file {
+  color: #b45309;
+}
+
+.row-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.annual-collapse {
+  margin-top: 12px;
+}
+
 .income-fields {
   display: grid;
   gap: 10px;
-  margin-top: 14px;
 }
 
 .income-fields :deep(.el-checkbox-group) {
@@ -442,7 +511,7 @@ async function openOutputFolder(path?: string) {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 14px;
-  margin-top: 14px;
+  margin-top: 8px;
   color: #64748b;
   font-size: 13px;
 }
@@ -450,6 +519,7 @@ async function openOutputFolder(path?: string) {
 .output-list {
   display: grid;
   gap: 8px;
+  margin-top: 12px;
 }
 
 .output-list button {
@@ -458,19 +528,11 @@ async function openOutputFolder(path?: string) {
   color: #2563eb;
   text-align: left;
   cursor: pointer;
+  padding: 0;
 }
 
 .warning-line {
   color: #b45309;
-}
-
-.source-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  align-items: center;
-  padding: 10px 0;
-  border-bottom: 1px solid #edf2f7;
 }
 
 .source-hint {
@@ -478,8 +540,23 @@ async function openOutputFolder(path?: string) {
   font-size: 12px;
 }
 
-.preview-body {
+.wizard-steps {
+  margin-bottom: 12px;
+}
+
+.wizard-body {
   display: grid;
+  gap: 10px;
+}
+
+.wizard-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.preview-body {
   gap: 14px;
 }
 

@@ -1,23 +1,24 @@
 import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * 退休房补年度核算 + 执行（隔离 SQLite）。
+ * 退休房补调整（隔离 SQLite）：选人员明细导出 → 比对 → 勾选写入退休工资 → 可撤销。
  *
- * 钉住三条：基数取上年 12 月历史而不是当前住房补贴；核算、执行、清空重算多少遍结果都一样；
- * 执行按三种情况判断，不覆盖核算后的手工修改。
+ * 钉住三条：基数取上年 12 月历史而不是当前住房补贴；写入、再比对、再写入多少遍结果都一样；
+ * 缺基数、12 月为 0、多待遇行都跳过交人工。
  */
 
 const state = vi.hoisted(() => ({
   db: undefined as DatabaseSync | undefined,
+  root: '',
   period: { year: 2026, month: 3 },
   pensionRows: [] as Array<Record<string, unknown>>
 }))
 
-const columnsByTable: Record<string, string[]> = {
-  退休工资: ['单位编码', '单位名称', '工资类别编码', '工资类别名称', '业务年度', '月份', '姓名', '证件号码', '工资批次编码', '工资批次名称', '住房补贴', '补发工资'],
-  新房补: ['姓名', '证件号码', '退休提租补贴', '单位名称', '上年12月房补', '基本养老金', '养老金所属期', '调整前房补', '月差额', '核算期间']
-}
+const RETIRED_COLUMNS = ['单位名称', '工资类别编码', '工资类别名称', '姓名', '证件号码', '工资批次编码', '住房补贴', '补发工资']
 
 vi.mock('../../src/main/db/connection', () => ({
   getDatabase: async () => state.db,
@@ -26,45 +27,39 @@ vi.mock('../../src/main/db/connection', () => ({
   run: async (_db: unknown, sql: string, params: any[] = []) => {
     if (/^\s*(BEGIN|COMMIT|ROLLBACK)/.test(sql)) return
     state.db!.prepare(sql).run(...params)
+  },
+  runWithLastId: async (_db: unknown, sql: string, params: any[] = []) => {
+    const result = state.db!.prepare(sql).run(...params)
+    return { lastId: Number(result.lastInsertRowid), changes: result.changes }
   }
 }))
 vi.mock('../../src/main/db/schema', () => ({
   quoteIdentifier: (name: string) => `"${name}"`,
   getWorksheetLocalColumns: (sheet: { name: string }) =>
-    (columnsByTable[sheet.name] ?? []).map((name) => ({ columnName: name, field: { name } }))
+    (sheet.name === '退休工资' ? RETIRED_COLUMNS : []).map((name) => ({ columnName: name, field: { name } }))
 }))
 vi.mock('../../src/main/services/worksheetTable', () => ({
   getWorksheetByName: (name: string) => ({ name }),
   tableNameOf: (sheet: { name: string }) => `"${sheet.name}"`,
-  findColumnByName: (_sheet: unknown, name: string) => name,
-  tryFindColumnByName: (sheet: { name: string }, name: string) =>
-    (columnsByTable[sheet.name] ?? []).includes(name) ? name : undefined
+  findColumnByName: (_sheet: unknown, name: string) => name
 }))
 vi.mock('../../src/main/services/unitSettings', () => ({
   readUnitSettings: async () => ({ unitImportCode: 'u1', unitFullName: '测试学校' })
 }))
-// 人员明细导出不再入库：核算时直接读电子表格，这里替换掉读文件那一步。
-vi.mock('../../src/main/services/excelWorkbookRows', () => ({
-  readWorkbookRows: async () => state.pensionRows
-}))
-vi.mock('../../src/main/services/localSalaryCycle', () => ({
-  resolveCurrentSalaryPeriod: async () => state.period
-}))
-
-const FILE = { housingSubsidy: { filePath: 'D:/下载/人员明细导出.xls' } }
+vi.mock('../../src/main/config/paths', () => ({ getUniqueDataOutputPath: (fileName: string) => join(state.root, fileName) }))
+// 人员明细导出不入库：直接读电子表格，这里替换掉读文件那一步。
+vi.mock('../../src/main/services/excelWorkbookRows', () => ({ readWorkbookRows: async () => state.pensionRows }))
+vi.mock('../../src/main/services/localSalaryCycle', () => ({ resolveCurrentSalaryPeriod: async () => state.period }))
 
 import {
-  prepareNewHousingSubsidy,
-  writeBackNewHousingSubsidyToRetired
+  applyRetireeHousing,
+  previewRetireeHousing,
+  revertLastRetireeHousing
 } from '../../src/main/services/housing-subsidy/newHousingSubsidy'
 
-function createTable(name: string): void {
-  state.db!.exec(
-    `CREATE TABLE "${name}" (id INTEGER PRIMARY KEY, ${columnsByTable[name].map((column) => `"${column}"`).join(', ')}, md_created_at TEXT, md_updated_at TEXT)`
-  )
-}
+const FILE = 'D:/下载/人员明细导出.xls'
 
-function addRetired(idCard: string, housing: number | string): void {
+function addRetired(idCard: string, housing: number | string | null): void {
   state.db!.prepare(
     `INSERT INTO "退休工资" ("单位名称","工资类别编码","工资类别名称","姓名","证件号码","工资批次编码","住房补贴") VALUES ('测试学校','006','事业退休',?,?,'001',?)`
   ).run(`人员${idCard}`, idCard, housing)
@@ -85,148 +80,113 @@ function addDecemberHistory(records: Array<{ idCard: string; housing: number | s
   }
 }
 
-function housingOf(idCard: string): number {
-  return Number((state.db!.prepare(`SELECT "住房补贴" AS v FROM "退休工资" WHERE "证件号码" = ?`).get(idCard) as { v: number }).v)
-}
-
-function results(): Array<Record<string, unknown>> {
-  return state.db!.prepare(`SELECT * FROM "新房补" ORDER BY "证件号码"`).all() as Array<Record<string, unknown>>
-}
-
-function failures(workflow: string): string[] {
-  return (state.db!.prepare('SELECT reason FROM lookup_failures WHERE workflow = ? ORDER BY id').all(workflow) as Array<{ reason: string }>).map((row) => row.reason)
+function housingOf(idCard: string): number | null {
+  return (state.db!.prepare(`SELECT "住房补贴" AS v FROM "退休工资" WHERE "证件号码" = ?`).get(idCard) as { v: number | null }).v
 }
 
 beforeEach(() => {
+  state.root = mkdtempSync(join(tmpdir(), 'gzbz-housing-'))
   state.db = new DatabaseSync(':memory:')
   state.period = { year: 2026, month: 3 }
   state.pensionRows = []
-  for (const name of Object.keys(columnsByTable)) createTable(name)
   state.db.exec(`
+    CREATE TABLE "退休工资" (id INTEGER PRIMARY KEY, ${RETIRED_COLUMNS.map((column) => `"${column}"`).join(', ')}, md_updated_at TEXT);
     CREATE TABLE history_salary_periods (id INTEGER PRIMARY KEY, unit_key TEXT, year INTEGER, month INTEGER);
     CREATE TABLE history_salary_records (id INTEGER PRIMARY KEY, period_id INTEGER, salary_type_id TEXT, salary_category TEXT, batch_id TEXT, name TEXT, id_card TEXT, values_json TEXT);
-    CREATE TABLE lookup_failures (id INTEGER PRIMARY KEY, workflow TEXT, worksheet TEXT, id_card TEXT, name TEXT, lookup_table TEXT, lookup_key TEXT, lookup_value TEXT, reason TEXT);
-    CREATE TABLE import_batch_rows (id INTEGER PRIMARY KEY, worksheet_name TEXT, record_id INTEGER);
+    CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT);
   `)
 })
-afterEach(() => state.db?.close())
+afterEach(() => {
+  state.db?.close()
+  rmSync(state.root, { recursive: true, force: true })
+})
 
-describe('退休房补年度核算', () => {
+describe('退休房补调整：比对', () => {
   it('3 月才调整，基数仍取上年 12 月历史，不读当前住房补贴', async () => {
     addDecemberHistory([{ idCard: 'A', housing: 1500 }])
     addRetired('A', 1520) // 年内另有变动，当前值不是基数
     addPension('A', 6548.7)
-
-    const result = await prepareNewHousingSubsidy(FILE)
-    expect(result.ok).toBe(true)
-    expect(results()).toMatchObject([
-      { 证件号码: 'A', 退休提租补贴: 1610, 上年12月房补: 1500, 基本养老金: 6548.7, 养老金所属期: '2026-03', 调整前房补: 1520, 核算期间: '2026-03' }
-    ])
+    const preview = await previewRetireeHousing({ filePath: FILE })
+    expect(preview.basePeriod).toBe('2025-12')
+    expect(preview.pensionPeriod).toBe('2026-03')
+    expect(preview.changes).toMatchObject([{ idCard: 'A', previousDecember: 1500, pension: 6548.7, current: 1520, target: 1610, flag: 'normal' }])
   })
 
-  it('核算 → 执行 → 清空 → 再核算，结果不变（不会越算越多）', async () => {
-    addDecemberHistory([{ idCard: 'A', housing: 1500 }])
-    addRetired('A', 1500)
-    addPension('A', 6548.7)
-
-    await prepareNewHousingSubsidy(FILE)
-    await writeBackNewHousingSubsidyToRetired()
-    expect(housingOf('A')).toBe(1610)
-
-    state.db!.exec('DELETE FROM "新房补"')
-    await prepareNewHousingSubsidy(FILE)
-    expect(results()[0]['退休提租补贴']).toBe(1610)
-    // 再执行一遍：已是本轮结果，不改、不算冲突
-    const again = await writeBackNewHousingSubsidyToRetired()
-    expect(again.ok).toBe(true)
-    expect(housingOf('A')).toBe(1610)
-    expect(failures('执行新退休房补')).toEqual([])
-  })
-
-  it('没有上年 12 月记录、12 月为 0、缺养老金的人跳过，并写明原因', async () => {
+  it('缺上年 12 月记录、12 月为 0、缺养老金的人跳过并写明原因', async () => {
     addDecemberHistory([{ idCard: 'Z', housing: 0 }, { idCard: 'P', housing: 1400 }])
-    addRetired('N', 1300) // 新退休：12 月不在
+    addRetired('N', 1300)
     addRetired('Z', 0)
-    addRetired('P', 1400) // 缺养老金
+    addRetired('P', 1400)
     addPension('N', 6000)
     addPension('Z', 6000)
-
-    const result = await prepareNewHousingSubsidy(FILE)
-    expect(result.ok).toBe(true)
-    expect(results()).toEqual([])
-    const reasons = failures('核算新房补').join('\n')
+    const preview = await previewRetireeHousing({ filePath: FILE })
+    expect(preview.changes).toEqual([])
+    const reasons = preview.skipped.map((item) => item.reason).join('\n')
     expect(reasons).toContain('无上年12月退休记录')
     expect(reasons).toContain('基数无效')
     expect(reasons).toContain('没有该人员本期的基本养老金')
   })
 
-  it('只认基本养老金，其他待遇类别不混进公式；同人多条跳过不求和', async () => {
-    addDecemberHistory([{ idCard: 'A', housing: 1500 }, { idCard: 'B', housing: 1500 }])
+  it('只取基本养老金、只取最新一期；同人多条跳过不求和', async () => {
+    addDecemberHistory([{ idCard: 'A', housing: 1500 }, { idCard: 'B', housing: 1500 }, { idCard: 'C', housing: 1500 }])
     addRetired('A', 1500)
     addRetired('B', 1500)
+    addRetired('C', 1500)
     addPension('A', 6000)
     addPension('A', 800, '202603', '职业年金')
     addPension('B', 6000)
     addPension('B', 6100)
-
-    await prepareNewHousingSubsidy(FILE)
-    expect(results().map((row) => row['证件号码'])).toEqual(['A'])
-    expect(results()[0]['退休提租补贴']).toBe(1500)
-    expect(failures('核算新房补').join('')).toContain('多条记录')
+    addPension('C', 5000, '202602') // C 最新一期没有：跳过，不用 2 月的数
+    const preview = await previewRetireeHousing({ filePath: FILE })
+    expect(preview.changes).toEqual([])
+    expect(preview.unchanged).toBe(1) // A：(1500+6000)*0.2 = 1500，已是新标准
+    expect(preview.skipped.map((item) => item.idCard).sort()).toEqual(['B', 'C'])
   })
 
-  it('文件里有多期时只取最新一期，不退回更早的月份', async () => {
-    addDecemberHistory([{ idCard: 'A', housing: 1500 }, { idCard: 'B', housing: 1500 }])
-    addRetired('A', 1500)
-    addRetired('B', 1500)
-    addPension('A', 6000, '202602')
-    addPension('A', 6548.7, '202603')
-    addPension('B', 6000, '202602') // B 最新一期没有：跳过，不用 2 月的数
-    await prepareNewHousingSubsidy(FILE)
-    expect(results().map((row) => [row['证件号码'], row['基本养老金'], row['养老金所属期']])).toEqual([['A', 6548.7, '2026-03']])
-    expect(failures('核算新房补').join('')).toContain('没有该人员本期的基本养老金')
+  it('新房补低于当前的标出来', async () => {
+    addDecemberHistory([{ idCard: 'A', housing: 1000 }])
+    addRetired('A', 1600)
+    addPension('A', 5000)
+    const preview = await previewRetireeHousing({ filePath: FILE })
+    expect(preview.changes[0]).toMatchObject({ target: 1200, flag: 'decrease' })
   })
 
-  it('没选文件、选的不是人员明细导出：直接失败', async () => {
-    expect((await prepareNewHousingSubsidy()).ok).toBe(false)
+  it('选的不是人员明细导出、缺上年 12 月整期历史：直接报错', async () => {
     state.pensionRows = [{ 姓名: '甲', 岗位工资: 100 }]
-    const result = await prepareNewHousingSubsidy(FILE)
-    expect(result.ok).toBe(false)
-    expect(result.warnings.join('')).toContain('不像人员明细导出')
-  })
-
-  it('缺上年 12 月整期历史：直接失败并提示去回补', async () => {
+    await expect(previewRetireeHousing({ filePath: FILE })).rejects.toThrow('不像人员明细导出')
+    state.pensionRows = []
     addRetired('A', 1500)
     addPension('A', 6000)
-    const result = await prepareNewHousingSubsidy(FILE)
-    expect(result.ok).toBe(false)
-    expect(result.messages.join('') + result.warnings.join('')).toContain('回补')
+    await expect(previewRetireeHousing({ filePath: FILE })).rejects.toThrow('回补')
   })
 })
 
-describe('执行新退休房补', () => {
-  it('核算后手工改过的人不覆盖', async () => {
-    addDecemberHistory([{ idCard: 'A', housing: 1500 }])
+describe('退休房补调整：写入', () => {
+  it('写入只改勾选的人；再比对时已是新标准；重复写入不出错；可撤销', async () => {
+    addDecemberHistory([{ idCard: 'A', housing: 1500 }, { idCard: 'B', housing: 1500 }])
     addRetired('A', 1500)
+    addRetired('B', null) // 住房补贴为空也能写
     addPension('A', 6548.7)
-    await prepareNewHousingSubsidy(FILE)
-    state.db!.exec(`UPDATE "退休工资" SET "住房补贴" = 1550 WHERE "证件号码" = 'A'`)
+    addPension('B', 6548.7)
 
-    const result = await writeBackNewHousingSubsidyToRetired()
-    expect(result.ok).toBe(true)
-    expect(housingOf('A')).toBe(1550)
-    expect(failures('执行新退休房补').join('')).toContain('核算后住房补贴又被修改过')
-  })
+    const result = await applyRetireeHousing({ filePath: FILE, selectedKeys: ['A', 'B'] })
+    expect(result.updatedRows).toBe(2)
+    expect(housingOf('A')).toBe(1610)
+    expect(housingOf('B')).toBe(1610)
+    expect(result.detailPath).toContain('退休房补核算_')
 
-  it('已经月结到下月，不能执行上月的核算结果', async () => {
-    addDecemberHistory([{ idCard: 'A', housing: 1500 }])
-    addRetired('A', 1500)
-    addPension('A', 6548.7)
-    await prepareNewHousingSubsidy(FILE)
-    state.period = { year: 2026, month: 4 }
+    const again = await previewRetireeHousing({ filePath: FILE })
+    expect(again.changes).toEqual([])
+    expect(again.unchanged).toBe(2)
+    expect((await applyRetireeHousing({ filePath: FILE, selectedKeys: ['A'] })).updatedRows).toBe(0)
 
-    const result = await writeBackNewHousingSubsidyToRetired()
-    expect(result.ok).toBe(false)
+    state.db!.exec(`UPDATE "退休工资" SET "住房补贴" = 1700 WHERE "证件号码" = 'B'`)
+    // 上面那次没有可写的人，不留批次；撤销的就是真正的那次写入
+    const reverted = await revertLastRetireeHousing()
     expect(housingOf('A')).toBe(1500)
+    expect(housingOf('B')).toBe(1700) // 写入后被改过：不覆盖
+    expect(reverted.skippedRows).toBe(1)
+    await expect(revertLastRetireeHousing()).rejects.toThrow('没有可撤销')
   })
 })

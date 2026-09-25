@@ -102,6 +102,10 @@ import type {
   SalaryBriefPreviewInput,
   SalaryBriefRevertResult,
   TownshipCheckApplyResult,
+  RetireeHousingApplyInput,
+  RetireeHousingApplyResult,
+  RetireeHousingPreview,
+  RetireeHousingRevertResult,
   TownshipCheckPreview,
   TownshipCheckRevertResult,
   MonthlyPayrollPushFileResult,
@@ -539,6 +543,11 @@ const salaryApi = {
   applyTownshipCheck: (input: { selectedKeys: string[] }): Promise<TownshipCheckApplyResult> =>
     ipcRenderer.invoke('township-check:apply', input),
   revertLastTownshipCheck: (): Promise<TownshipCheckRevertResult> => ipcRenderer.invoke('township-check:revert-last'),
+  previewRetireeHousing: (input: { filePath: string }): Promise<RetireeHousingPreview> =>
+    ipcRenderer.invoke('retiree-housing:preview', input),
+  applyRetireeHousing: (input: RetireeHousingApplyInput): Promise<RetireeHousingApplyResult> =>
+    ipcRenderer.invoke('retiree-housing:apply', input),
+  revertLastRetireeHousing: (): Promise<RetireeHousingRevertResult> => ipcRenderer.invoke('retiree-housing:revert-last'),
   chooseAnnualAdjustmentFiles: (
     request: AnnualAdjustmentChooseFilesRequest
   ): Promise<AnnualAdjustmentFilePick[] | null> =>

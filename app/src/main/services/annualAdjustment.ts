@@ -4,6 +4,7 @@ import { basename, extname } from 'node:path'
 
 
 import { readUnitSettings } from './unitSettings'
+import { getCachedImportFolder } from './excelImportWatcher'
 
 import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 import { parseSalaryWorkbook } from './monthly-payroll/monthlyPayrollParsers'
@@ -68,8 +69,16 @@ import {
 export async function chooseAnnualAdjustmentFiles(
   request: AnnualAdjustmentChooseFilesRequest
 ): Promise<AnnualAdjustmentFilePick[] | null> {
+  // 默认打开当前导入目录：简表、人员明细导出这类下载文件通常就放在那里。
+  let defaultPath: string | undefined
+  try {
+    defaultPath = getCachedImportFolder() || undefined
+  } catch {
+    defaultPath = undefined
+  }
   const result = await dialog.showOpenDialog({
     title: request.title || '选择 Excel 文件',
+    defaultPath,
     properties: request.multi ? ['openFile', 'multiSelections'] : ['openFile'],
     filters: [{ name: 'Excel 文件', extensions: ['xls', 'xlsx'] }]
   })

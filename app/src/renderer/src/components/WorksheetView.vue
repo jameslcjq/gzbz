@@ -30,6 +30,7 @@ import {
   personnelDrawerTables,
   plainAllFieldTables
 } from './worksheetViewConfig'
+import SalaryAdjustmentActions from './SalaryAdjustmentActions.vue'
 
 const props = defineProps<{
   worksheet: {
@@ -489,8 +490,6 @@ const pdWorkRows   = computed(() => childTables.value.find(t => t.worksheetName 
 
 const moduleWorkflows = computed(() => {
   const worksheetWorkflowMap: Record<string, string[]> = {
-    // 人员明细导出不再入库：核算时直接读下载的电子表格，所以两个动作都挂在新房补上。
-    新房补: ['housing-subsidy.prepare-new', 'housing-subsidy.write-back-retired']
   }
   const workflowKeys = worksheetWorkflowMap[props.worksheet.name]
   if (workflowKeys) {
@@ -676,6 +675,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
             </el-button>
           </el-tooltip>
         </div>
+        <SalaryAdjustmentActions :worksheet-name="props.worksheet.name" @changed="emit('refresh')" />
         <el-dropdown v-if="isIntegratedSalaryWorksheet" trigger="click">
           <el-button :icon="MoreFilled">更多操作</el-button>
           <template #dropdown>

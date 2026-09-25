@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   calcAnnualHousingSubsidy,
   decideAnnualHousing,
-  decideHousingExecution,
   diffRetireeHousing,
   parseHousingAmount,
   resolveRetireeCategory,
@@ -67,26 +66,6 @@ describe('年度核算的人员范围', () => {
 
   it('缺养老金时跳过，保留当前金额', () => {
     expect(decideAnnualHousing({ previousRecords: [value(1500)], pensionRecords: [], currentRowCount: 1 })).toMatchObject({ reason: 'no-pension' })
-  })
-})
-
-describe('执行新退休房补的三种情况', () => {
-  it('当前值已是本轮结果：已经执行过，不算冲突', () => {
-    expect(decideHousingExecution({ current: value(1610), before: 1500, target: 1610 })).toBe('already-applied')
-  })
-
-  it('当前值等于调整前：写入', () => {
-    expect(decideHousingExecution({ current: value(1500), before: 1500, target: 1610 })).toBe('apply')
-  })
-
-  it('两者都不等：核算后又被改过，跳过', () => {
-    expect(decideHousingExecution({ current: value(1520), before: 1500, target: 1610 })).toBe('changed-since-calculation')
-    expect(decideHousingExecution({ current: parseHousingAmount('abc'), before: 1500, target: 1610 })).toBe('changed-since-calculation')
-  })
-
-  it('当前住房补贴为空：核算时按 0 记为调整前房补，执行时同样按 0，能正常写入', () => {
-    expect(decideHousingExecution({ current: parseHousingAmount(''), before: 0, target: 1610 })).toBe('apply')
-    expect(decideHousingExecution({ current: parseHousingAmount(null), before: 1500, target: 1610 })).toBe('changed-since-calculation')
   })
 })
 

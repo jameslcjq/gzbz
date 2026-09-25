@@ -24,6 +24,8 @@ export async function applyLoggedUpdates(input: {
   meta?: Record<string, unknown>
   updates: LoggedRowUpdate[]
 }): Promise<number> {
+  // 没有要改的格子就什么都不记：空批次会让「撤销上次写入」撤了个空。
+  if (!input.updates.some((update) => Object.keys(update.after).length)) return 0
   const database = await getDatabase()
   const now = new Date().toISOString()
   await run(database, 'BEGIN TRANSACTION')
