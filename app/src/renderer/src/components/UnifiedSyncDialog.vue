@@ -9,6 +9,7 @@ import type {
   UnifiedSyncRunResult,
   UnifiedSyncStatus
 } from '@shared/sync/runtime'
+import type { UnifiedSyncAutoSettings } from '@shared/types'
 
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ (event: 'update:modelValue', value: boolean): void }>()
@@ -219,10 +220,35 @@ function summarizeValues(values: Record<string, unknown>, emptyText: string): st
   return items.length ? items.join('；') : emptyText
 }
 
+const autoSettings = ref<UnifiedSyncAutoSettings | null>(null)
+const autoSaving = ref(false)
+
+async function loadAutoSettings(): Promise<void> {
+  try {
+    autoSettings.value = await window.salaryApi.getAutoSyncSettings()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '读取自动同步设置失败')
+  }
+}
+
+async function saveAutoSettings(patch: Partial<UnifiedSyncAutoSettings>): Promise<void> {
+  autoSaving.value = true
+  try {
+    autoSettings.value = await window.salaryApi.setAutoSyncSettings(patch)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '保存自动同步设置失败')
+    await loadAutoSettings()
+  } finally {
+    autoSaving.value = false
+  }
+}
+
 watch(
   () => props.modelValue,
   (opened) => {
-    if (opened) void refreshStatus()
+    if (!opened) return
+    void refreshStatus()
+    void loadAutoSettings()
   }
 )
 </script>
@@ -328,6 +354,33 @@ watch(
           </div>
         </section>
 
+        <section v-if="autoSettings" class="sync-section">
+          <div>
+            <strong>自动同步</strong>
+            <p>
+              首次同步完成后生效：打开程序静默同步一次，之后每 {{ autoSettings.intervalMinutes }} 分钟同步一次；
+              共享文件夹断开后恢复时立即同步。没有变化不打扰，冲突仍需在这里手动处理。每台电脑各自设置。
+            </p>
+          </div>
+          <div class="sync-section-actions">
+            <el-input-number
+              :model-value="autoSettings.intervalMinutes"
+              :min="5"
+              :max="240"
+              :step="5"
+              size="small"
+              :disabled="autoSaving || !autoSettings.enabled"
+              @change="(value: number | undefined) => value && saveAutoSettings({ intervalMinutes: value })"
+            />
+            <span class="auto-unit">分钟</span>
+            <el-switch
+              :model-value="autoSettings.enabled"
+              :loading="autoSaving"
+              @change="(value: string | number | boolean) => saveAutoSettings({ enabled: Boolean(value) })"
+            />
+          </div>
+        </section>
+
         <el-alert
           v-if="result"
           class="section-alert"
@@ -414,7 +467,8 @@ watch(
 .initial-actions { display: flex; gap: 10px; margin-top: 14px; }
 .section-alert { margin-top: 14px; }
 .sync-section { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px; border: 1px solid var(--el-border-color); border-radius: 8px; }
-.sync-section-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.sync-section-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.auto-unit { color: var(--el-text-color-secondary); font-size: 13px; }
 .sync-section p { margin: 5px 0 0; color: var(--el-text-color-secondary); font-size: 13px; word-break: break-all; }
 .conflict-section { margin-top: 16px; }
 .conflict-section h3 { margin: 0 0 8px; font-size: 15px; }

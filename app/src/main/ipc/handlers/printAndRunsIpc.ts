@@ -4,6 +4,8 @@ import { archiveMonthlyPayrollRun, assertMonthlyPayrollRunPushable, cancelMonthl
 import { ensureMonthlyPayrollImportFiles, listMonthlyPayrollRunListItems } from '../../services/monthly-payroll/monthlyPayrollRuns'
 import type { MonthlyPayrollImportFileResult } from '../../services/monthly-payroll/importFileRebuild'
 import { prewarmSalaryPrintSummary } from '../../services/monthly-payroll/salaryPrintPageCache'
+import { exportIntegratedSalaryExcel } from '../../services/monthly-payroll/integratedSalaryExcelExport'
+import { withSyncBusy } from '../../services/sync/syncBusy'
 import { exportSalaryWorkbookPdf, getSalaryHtmlPrintPageSummary, getSalaryWorkbookHtml, printSalaryWorkbookHtml, type SalaryHtmlRequest } from '../../services/monthly-payroll/salaryHtmlPrintService'
 import { listMonthlyPayrollSourceVersions, setMonthlyPayrollSourceVersionCurrent } from '../../services/monthly-payroll/monthlyPayrollSources'
 import { readMonthlyPayrollPrintSettings, writeMonthlyPayrollPrintSettings } from '../../services/printSettings'
@@ -122,13 +124,13 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
   ipcMain.handle(
     'monthly-payroll:archive-run',
     (_event, id: number): Promise<MonthlyPayrollArchiveResult> =>
-      archiveMonthlyPayrollRun(id)
+      withSyncBusy('月结', () => archiveMonthlyPayrollRun(id))
   )
 
   ipcMain.handle(
     'monthly-payroll:cancel-month-close',
     (_event, id: number): Promise<MonthlyPayrollRun> =>
-      cancelMonthlyPayrollMonthClose(id)
+      withSyncBusy('反月结', () => cancelMonthlyPayrollMonthClose(id))
   )
 
   ipcMain.handle(
@@ -164,6 +166,14 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
     'monthly-payroll:export-salary-pdf',
     async (_event, request: SalaryHtmlRequest): Promise<{ pdfPath: string }> => {
       return exportSalaryWorkbookPdf(request)
+    }
+  )
+
+  // 工资报账页「导出Excel」（本地数据模式）：三张工资表按页面/打印同口径写成一个 Excel，落「数据输出」。
+  ipcMain.handle(
+    'monthly-payroll:export-salary-excel',
+    async (_event, period: { year?: unknown; month?: unknown }): Promise<{ filePath: string; sheetNames: string[] }> => {
+      return exportIntegratedSalaryExcel({ year: Number(period?.year), month: Number(period?.month) })
     }
   )
 

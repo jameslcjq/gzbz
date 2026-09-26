@@ -31,6 +31,7 @@ import {
   inspectMonthlyPayrollSourcePeriods
 } from '../services/monthly-payroll/monthlyPayroll'
 import { splitBackpayWorkbookBySalaryType } from '../services/monthly-payroll/backpayPushWorkbook'
+import { withSyncBusy } from '../services/sync/syncBusy'
 import {
   prepareMonthlyPayrollSalaryPush,
   recordSalaryPushFileResult
@@ -275,7 +276,8 @@ export function registerAppIpc(): void {
     'app:run-workflow',
     async (_event, workflowKey: string, payload?: WorkflowRunPayload): Promise<WorkflowRunResult> => {
       const database = await getDatabase()
-      const result = await runWorkflow(workflowKey, payload)
+      // 生成报表等工作流运行期间，自动同步跳过本轮，避免数据在中途被改。
+      const result = await withSyncBusy('运行工作流', () => runWorkflow(workflowKey, payload))
 
       await run(
         database,

@@ -13,6 +13,8 @@ import {
   resolveUnifiedSyncConflict,
   runUnifiedSync
 } from '../../services/sync/syncEngine'
+import { readAutoSyncSettings, writeAutoSyncSettings } from '../../services/sync/autoSync'
+import type { UnifiedSyncAutoSettings } from '../../../shared/types'
 
 export function registerUnifiedSyncIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   ipcMain.handle('sync:get-status', async () => {
@@ -36,6 +38,12 @@ export function registerUnifiedSyncIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   ipcMain.handle('sync:run', async () => {
     return runUnifiedSync(await getDatabase())
   })
+  ipcMain.handle('sync:get-auto-settings', async (): Promise<UnifiedSyncAutoSettings> => readAutoSyncSettings())
+  ipcMain.handle(
+    'sync:set-auto-settings',
+    async (_event, input: Partial<UnifiedSyncAutoSettings>): Promise<UnifiedSyncAutoSettings> =>
+      writeAutoSyncSettings({ enabled: input?.enabled, intervalMinutes: input?.intervalMinutes })
+  )
   ipcMain.handle('sync:reset', async () => {
     return resetUnifiedSync(await getDatabase())
   })

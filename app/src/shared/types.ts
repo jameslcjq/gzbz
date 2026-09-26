@@ -1722,3 +1722,25 @@ export type RetireeHousingRevertResult = {
   skippedRows: number
   message: string
 }
+
+// ---------------------------------------------------------------------------
+// 自动同步（共享文件夹摆渡）
+// ---------------------------------------------------------------------------
+
+/** 每台机器各自的设置（不参与两端同步）。 */
+export type UnifiedSyncAutoSettings = {
+  enabled: boolean
+  /** 定时同步间隔（分钟），5～240，默认 20。 */
+  intervalMinutes: number
+}
+
+/** 自动同步有值得告诉用户的结果时，主进程推给界面的通知。 */
+export type UnifiedSyncAutoResult = {
+  ok: boolean
+  receivedChanges: number
+  sentChanges: number
+  conflicts: number
+  failedPackages: number
+  warnings: string[]
+  message: string
+}

@@ -12,6 +12,7 @@ import type {
   MonthlyPayrollDetectedFiles
 } from '../../shared/types'
 import { looksLikeSalaryBrief } from '../../shared/salaryBrief'
+import { markSyncBusy } from './sync/syncBusy'
 import { commitExcelImport } from './excelImport'
 import { inferWorksheet } from './worksheetInference'
 import { isPersonnelExpensePlanWorkbook } from './personnelExpensePlanPrefill'
@@ -178,6 +179,16 @@ async function readRecentImportLogs(): Promise<ExcelImportLog[]> {
 }
 
 async function importExcelFile(filePath: string): Promise<void> {
+  // 导入期间自动同步跳过本轮。
+  const releaseSyncBusy = markSyncBusy('导入文件')
+  try {
+    await importExcelFileUnguarded(filePath)
+  } finally {
+    releaseSyncBusy()
+  }
+}
+
+async function importExcelFileUnguarded(filePath: string): Promise<void> {
   const extension = extname(filePath).toLowerCase()
   if (!importableExtensions.has(extension) || basename(filePath).startsWith('~$')) return
   try {

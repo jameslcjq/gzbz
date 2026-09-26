@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, firstVisibleSheetName, formatMoney, historySocialTaxTotal, insertSalaryWebTabsBeforeRetiredHousing, isReportPrintSheet, isSalaryWebSheetName, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, salaryPrintPageNumbersToRanges, salaryWorkbookSheetCandidates, shouldApplySalaryPreviewResponse, shouldApplyVoucherPageSummary, sourceKindText, splitAutomaticReportSheet } from './monthlyPayrollPageHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Clock, DocumentChecked, Download, FolderOpened, Printer, Refresh, VideoPlay } from '@element-plus/icons-vue'
+import { Clock, Document, DocumentChecked, Download, FolderOpened, Printer, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import { cloneSalaryPrintExtraSheet, SALARY_PRINT_PAPERS, SALARY_PRINT_PAPER_LABELS, normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
 import { PAYROLL_SUMMARY_SHEET_NAME, isPayrollSummarySheetName, payrollSummaryDisplayTitle } from '../../../shared/reportSheetNames'
 import { pushInProgress, type PushStep } from '../integration/insurancePushQueue'
@@ -134,6 +134,7 @@ const printSettings = ref<MonthlyPayrollPrintSettings>({
   salaryPaper: 'small'
 })
 const salaryPdfExporting = ref(false)
+const salaryExcelExporting = ref(false)
 const salaryPreviewHtml = ref('')
 const salaryPreviewLoading = ref(false)
 const salaryPreviewError = ref('')
@@ -1669,6 +1670,38 @@ async function printSalaryWorkbookHtml(onlySheetCandidates?: string[]): Promise<
   }
 }
 
+// 本地数据模式：三张工资表按页面/打印同口径导出 Excel（落「数据输出」）。
+async function exportSalaryExcel(): Promise<void> {
+  const paths = resolveSalaryPrintPaths()
+  const period = paths?.integratedPeriod
+  if (!period) {
+    ElMessage.warning('没有可导出的工资表')
+    return
+  }
+  salaryExcelExporting.value = true
+  try {
+    const result = await window.salaryApi.exportSalaryExcel(period)
+    ElMessage.success(`工资表 Excel 已导出（${result.sheetNames.join('、')}）：${result.filePath}`)
+    await window.salaryApi.openLocalPath(result.filePath.replace(/[\\/][^\\/]*$/, ''))
+  } catch (error) {
+    ElMessage.error(cleanRemoteErrorMessage(error, '工资表导出 Excel 失败'))
+  } finally {
+    salaryExcelExporting.value = false
+  }
+}
+
+// 工资表模式：页面上的工资表就来自这份 Excel，直接打开它。
+async function openSourceSalaryWorkbook(): Promise<void> {
+  const paths = resolveSalaryPrintPaths()
+  const filePath = paths?.salaryWorkbookPath
+  if (!filePath) {
+    ElMessage.warning('没有找到本月的工资表源文件')
+    return
+  }
+  const error = await window.salaryApi.openLocalPath(filePath)
+  if (error) ElMessage.error(`打开工资表失败：${error}`)
+}
+
 // 工资表导出 PDF（落「数据输出」）。
 async function exportSalaryWorkbookPdf(): Promise<void> {
   const paths = resolveSalaryPrintPaths()
@@ -2740,6 +2773,22 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
               @click="exportSalaryWorkbookPdf"
             >
               导出PDF
+            </el-button>
+            <el-button
+              v-if="salaryPrintMode === 'integrated'"
+              :icon="Download"
+              :loading="salaryExcelExporting"
+              @click="exportSalaryExcel"
+            >
+              导出Excel
+            </el-button>
+            <el-button
+              v-else
+              :icon="Document"
+              :disabled="!hasSalaryPrintSource"
+              @click="openSourceSalaryWorkbook"
+            >
+              打开原工资表
             </el-button>
           </div>
           <small>{{ currentPrinterLabel }}：{{ currentPrinterName || '未选择' }}</small>

@@ -41,6 +41,7 @@ import { runDailyAutoBackup } from './services/backup'
 import { ensureSyncTableRegistry } from './services/sync/syncRegistryStore'
 import { ensureSyncSchema } from './services/sync/syncSchema'
 import { initializeUnifiedSyncRuntime } from './services/sync/syncEngine'
+import { startAutoSync } from './services/sync/autoSync'
 import { classifyPortalDownloadWorkbook } from './services/portalDownloadClassifier'
 import { EXTERNAL_SITE_KEYS, externalSitePartition, type ExternalSiteKey } from '../shared/externalSites'
 import { readExternalSiteCredentialSecret } from './services/externalSiteCredentials'
@@ -602,6 +603,8 @@ app.whenReady().then(async () => {
       )
     }
     await initializeUnifiedSyncRuntime(database)
+    // 已配对、首次同步完成的，打开程序后静默同步一次，之后按设置定时同步。
+    startAutoSync(() => mainWindowRef)
   } catch (error) {
     appendMainLog('error', 'sync-runtime', '同步基础设施初始化失败', error)
     console.error('同步基础设施初始化失败', error)
