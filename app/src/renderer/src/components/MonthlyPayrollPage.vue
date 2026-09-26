@@ -2012,7 +2012,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         </p>
       </div>
       <div class="page-tips-slot">
-        <PageTipsButton tip-key="payroll.monthly" />
+        <PageTipsButton :tip-key="effectiveDataSourceMode === 'integrated' ? 'payroll.monthly-local' : 'payroll.monthly'" />
         <PageTipsButton tip-key="payroll.retiree" label="退休处理" />
       </div>
       <div class="header-actions">

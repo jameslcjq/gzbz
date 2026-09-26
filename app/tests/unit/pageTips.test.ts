@@ -36,10 +36,12 @@ describe('提示 markdown 解析', () => {
     expect(tip!.items[0].body).toBe('正文')
   })
 
-  it('只有小标题没有正文的条目会被丢掉，不显示空条', () => {
-    const tip = parsePageTipMarkdown(['# T', '## 空的', '## 有内容', '正文'].join('\n'))
-    expect(tip!.items).toHaveLength(1)
-    expect(tip!.items[0].heading).toBe('有内容')
+  it('只有小标题的条目保留，正文为空', () => {
+    const tip = parsePageTipMarkdown(['# T', '## 只有标题', '## 有内容', '正文'].join('\n'))
+    expect(tip!.items).toEqual([
+      { heading: '只有标题', body: '' },
+      { heading: '有内容', body: '正文' }
+    ])
   })
 
   it('没有标题或没有条目时返回 null，按钮就不会渲染', () => {
@@ -70,15 +72,14 @@ describe('已登记的页面提示', () => {
       expect(tip.items.length, `${key} 没有条目`).toBeGreaterThan(0)
       for (const item of tip.items) {
         expect(item.heading, `${key} 有条目缺小标题`).toBeTruthy()
-        expect(item.body, `${key} 有条目缺正文`).toBeTruthy()
       }
     }
   })
 
-  it('发票与差旅都讲到「不点确认就不算报完」', () => {
+  it('发票流程有「确认已生成并入库」这一步，差旅讲到不点确认就不算报完', () => {
     // 这两页最大的坑是同一个：生成了文件不等于入了库。
     const invoice = getPageTip('reimbursement.invoice')!
-    expect(invoice.items.map((i) => i.body).join('')).toContain('下次还会被勾进新批次')
+    expect(invoice.items.map((i) => i.heading)).toContain('5. 确认已生成并入库')
     const travel = getPageTip('reimbursement.travel')!
     expect(travel.items.map((i) => i.body).join('')).toContain('下次还会被勾进新批次')
   })
@@ -112,5 +113,16 @@ describe('已登记的页面提示', () => {
     const all = travel.items.map((i) => i.body).join('')
     expect(all).toContain('主本在差旅系统')
     expect(all).toContain('拉不到是连不上')
+  })
+})
+
+describe('工资报账流程按数据源模式显示', () => {
+  it('工资表模式要放工资表，本地数据模式不提工资表，其余步骤相同', () => {
+    const workbook = getPageTip('payroll.monthly')!
+    const local = getPageTip('payroll.monthly-local')!
+    expect(workbook.items[0].body).toContain('将工资表、社保、个税文件放进数据导入目录')
+    expect(local.items[0].body).toContain('将社保、个税文件放进数据导入目录')
+    expect(local.items[0].body).not.toContain('工资表')
+    expect(local.items.slice(1)).toEqual(workbook.items.slice(1))
   })
 })

@@ -33,7 +33,7 @@ const tip = computed(() => getPageTip(props.tipKey))
       <dl class="page-tips__list">
         <div v-for="item in tip.items" :key="item.heading" class="page-tips__item">
           <dt>{{ item.heading }}</dt>
-          <dd>{{ item.body }}</dd>
+          <dd v-if="item.body">{{ item.body }}</dd>
         </div>
       </dl>
     </div>

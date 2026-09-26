@@ -62,7 +62,8 @@ export function parsePageTipMarkdown(source: string): PageTip | null {
     }
     flushParagraph()
     const body = paragraphs.join('\n').trim()
-    if (body) items.push({ heading, body })
+    // 只有小标题的条目也保留：精简后的流程可以每步只写一句标题。
+    items.push({ heading, body })
     heading = ''
     paragraphs = []
   }
@@ -91,9 +92,14 @@ export function parsePageTipMarkdown(source: string): PageTip | null {
   return { title, items }
 }
 
+// 本地数据模式不放工资表：同一份流程只换第 1 步这一句，不另抄一份。
+export const PAYROLL_MONTHLY_WORKBOOK_SENTENCE = '将工资表、社保、个税文件放进数据导入目录'
+const payrollMonthlyLocalMd = payrollMonthlyMd.replace(PAYROLL_MONTHLY_WORKBOOK_SENTENCE, '将社保、个税文件放进数据导入目录')
+
 const SOURCES: Record<string, string> = {
   'annual.housing-download': annualHousingDownloadMd,
   'payroll.monthly': payrollMonthlyMd,
+  'payroll.monthly-local': payrollMonthlyLocalMd,
   'payroll.retiree': payrollRetireeMd,
   'reimbursement.invoice': reimbursementInvoiceMd,
   'reimbursement.travel': reimbursementTravelMd
