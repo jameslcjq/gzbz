@@ -63,13 +63,14 @@ npm.cmd run dist:copy2
 - `installer/resources/license_public_key.pem`
 - `installer/assets/app-icon.ico`
 - `public/templates/**`
-- `native/laojiu-automation-helper.exe`
 - `src/main/reimbursement/db/migrations/*.sql`
 - `reimbursement/resources/**`
 - `reimbursement/server/**`
 - `reimbursement/miniprogram/**`
 
 `better-sqlite3` 会通过 `asarUnpack` 解包。
+
+采集助手 `laojiu-automation-helper.exe` 自 2026-09-22 起不随安装包分发，需要时手动拷到程序安装目录的 `native\` 下（见 `automationHelper.ts`）。
 
 注意：`../docs/data/worksheets-retained.json` 是打包资源。它缺失时，安装包构建或运行时工作表初始化会失败。
 

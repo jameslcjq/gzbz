@@ -1397,7 +1397,7 @@ function canArchiveHistoryRun(row: MonthlyPayrollRun | null): boolean {
 // 状态提示条。只描述归属可确定的两个对象：选中的月份、选中的那条记录。
 // 明确不描述：上次操作结果（切月不清空 result/generateResult）、当前材料是否齐全
 // （refreshSourceVersions 失败保留旧列表且无防竞态）、报表加载进度。
-// 详见 docs/待审核方案-操作指引.md §2。
+// 详见 docs/已实施-操作指引.md §2。
 const guidance = computed(() => {
   const row = selectedHistoryRun.value
   return buildMonthlyPayrollGuidance({

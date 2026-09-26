@@ -28,7 +28,6 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "automation:collect-login-key": {"module":"payroll","action":"automation:collect-login-key","permission":"payroll.edit","sensitiveLevel":"sensitive","audit":true},
   "automation:helper-status": {"module":"core","action":"automation:helper-status","permission":"core.read","sensitiveLevel":"internal"},
   "automation:open-debug-folder": {"module":"core","action":"automation:open-debug-folder","permission":"core.read","sensitiveLevel":"internal"},
-  "automation:switch-login-key": {"module":"payroll","action":"automation:switch-login-key","permission":"payroll.edit","sensitiveLevel":"sensitive","audit":true},
   "backup:create": {"module":"core","action":"backup.create","permission":"core.backup","audit":true,"sensitiveLevel":"restricted"},
   "backup:create-full": {"module":"core","action":"backup.create-full","permission":"core.backup","audit":true,"sensitiveLevel":"restricted"},
   "backup:list": {"module":"core","action":"backup:list","permission":"core.read","sensitiveLevel":"internal","licenseFree":true},

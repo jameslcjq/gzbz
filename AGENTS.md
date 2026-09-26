@@ -220,7 +220,7 @@ These rules are critical. Do not undo them during refactors.
 
 ## Monthly Close (工资月结)
 
-Plan: `docs/待审核方案-工资本地主本改造.md`. Inventory: `docs/raw_json消费者盘点.md`.
+Plan: `docs/已实施-工资本地主本改造.md`. Inventory: `docs/raw_json消费者盘点.md`.
 
 **There is no cutover switch any more.** `UnitSettings.localMasterCutoverPeriod` and
 `shared/localMasterCutover.ts` were deleted on 2026-08-09 (`shared/salaryPeriod.ts` keeps only the
@@ -292,7 +292,7 @@ Monthly-close / local-master code:
 - `app/src/main/services/localSalarySnapshot.ts` (三张表 → 历史工资档案的映射)
 - `app/src/main/services/localSalaryCycle.ts` (`resolveCurrentSalaryPeriod`：三张表当前停在哪个月)
 - `app/src/main/services/monthly-payroll/activeSalaryChangeFile.ts` (本地数据模式的在职变动回传：对比上月封存，按类别×批次分表；取代了已删除的全量导出 `integratedSalaryExportFile.ts`)
-Retiree housing / writeback code (plan: `docs/待审核方案-退休转换与一体化回传.md`; rules in `docs/business-rules.md`):
+Retiree housing / writeback code (plan: `docs/已实施-退休转换与一体化回传.md`; rules in `docs/business-rules.md`):
 
 - `app/src/shared/retireeHousing.ts` (年度房补公式、自动核算条件、执行三种情况、月度变动比较)
 - `app/src/main/services/housing-subsidy/newHousingSubsidy.ts` (核算基数取**上年 12 月历史**，不读当前住房补贴)

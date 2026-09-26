@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // 差旅登记的主本在 travel-web，本地只是投影，所以删除只能发到服务端去。
 // 这里盯的是删除前那道本地门禁：
@@ -62,8 +62,14 @@ vi.mock('../../src/main/services/travel-reimbursement/travelReimbursementService
   }
 }))
 
-async function removeTravelApplication(id: number) {
-  const mod = await import('../../src/main/reimbursement/services/travelBatchReimbursementService')
+// 被测模块的依赖链很重，全量并发跑时首次加载可能超过单个用例的 5 秒超时；
+// 放在 beforeAll 里单独给足时间，免得第一个用例超时后异步尾巴污染下一个用例的 state。
+let mod: typeof import('../../src/main/reimbursement/services/travelBatchReimbursementService')
+beforeAll(async () => {
+  mod = await import('../../src/main/reimbursement/services/travelBatchReimbursementService')
+}, 60_000)
+
+function removeTravelApplication(id: number) {
   return mod.removeTravelApplication(id)
 }
 

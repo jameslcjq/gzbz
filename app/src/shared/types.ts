@@ -372,28 +372,6 @@ export type AutomationCaptureResult = {
   errors: string[]
 }
 
-export type AutomationKeySwitchResult = {
-  ok: boolean
-  command?: string
-  phase?: string
-  reason?: string
-  requestedKey?: string
-  requestedIndex?: number | null
-  selectedIndex?: number
-  selectedText?: string
-  method?: string
-  pinFilled?: boolean
-  confirmed?: boolean
-  matchedWindow?: AutomationWindowSummary | null
-  beforeCurrentKey?: string
-  afterCurrentKey?: string
-  availableKeys?: string[]
-  combos?: AutomationControlSummary[]
-  keyCandidates?: AutomationKeyCandidateSummary[]
-  warnings: string[]
-  errors: string[]
-}
-
 export type MonthlyPayrollDetectedFiles = {
   salaryWorkbookPath?: string
   salaryWorkbookName?: string

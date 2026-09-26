@@ -60,8 +60,7 @@ import {
 import {
   collectIntegrationLoginKey,
   getAutomationHelperStatus,
-  openAutomationDebugFolder,
-  switchIntegrationLoginKey
+  openAutomationDebugFolder
 } from '../services/automation/automationHelper'
 
 
@@ -169,10 +168,6 @@ export function registerAppIpc(): void {
 
   ipcMain.handle('automation:collect-login-key', (): Promise<AutomationCaptureResult> => {
     return collectIntegrationLoginKey()
-  })
-
-  ipcMain.handle('automation:switch-login-key', (_event, input: { keyText?: string; index?: number; pin?: string; confirm?: boolean }) => {
-    return switchIntegrationLoginKey(input ?? {})
   })
 
   ipcMain.handle('automation:open-debug-folder', (): Promise<string> => {

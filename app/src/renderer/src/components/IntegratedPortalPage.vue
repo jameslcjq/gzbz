@@ -484,11 +484,6 @@ function refreshFixedKeyTabTitles(): void {
 // 兼容：万一某些版本/路径还是触发了 @new-window，也把它接住
 function onNewWindow(tabId: string, event: WebviewNewWindowEvent): void {
   event.preventDefault?.()
-  let sourceWebContentsId: number | null = null
-  try {
-    sourceWebContentsId = webviewMap.get(tabId)?.getWebContentsId() ?? null
-  } catch {}
-  if (routeAutoEntryMenuPopup(sourceWebContentsId, event.url, tabId)) return
   if (shouldSuppressPopupTab()) {
     if (event.url && event.url !== 'about:blank') {
       logPush(currentPushRunId, 'info', '准备', `已拦截推送中弹出的新窗口（避免开一堆标签）：${String(event.url).slice(0, 100)}`)
@@ -542,83 +537,9 @@ const liveTraceKeys = new Set<string>()
 // 推送期间（及结束后短暂宽限）抑制"弹窗转新标签"：自动化点门户菜单会被当成新窗口弹出，
 // 而推送本身用页内 iframe 完成、并不需要这些弹窗，否则会开出一堆无用标签页。
 let suppressPopupsUntil = 0
-let autoEntryMenuPopupRoute:
-  | {
-      sourceWebContentsId: number
-      wv: PortalWebview
-      runId: number
-      until: number
-      routedCount: number
-      lastUrl: string
-      lastRouteAt: number
-    }
-  | null = null
 
 function shouldSuppressPopupTab(): boolean {
   return pushInProgress.value || Date.now() < suppressPopupsUntil
-}
-
-function isBudgetFrameworkPopupUrl(url: string): boolean {
-  return /\/framework-web2\/businessHome_JS\/businessHome_JS\.html(?:[?#].*)?$/i.test(url)
-}
-
-function isDirectPayExternalDataUrl(url: string): boolean {
-  const value = String(url || '')
-  if (!/\/pay-voucher-web\/record\/templateslist\.html/i.test(value)) return false
-  return (
-    value.includes('1a4a2a50831b467088f25dbbf13d5453') ||
-    /[?&]viewCode=zfm621198001(?:&|$)/i.test(value) ||
-    /[?&]myMenuId=2020120616061(?:&|$)/i.test(value) ||
-    /[?&]myMenuid=2020120616061(?:&|$)/i.test(value)
-  )
-}
-
-function autoEntryRouteTargetName(url: string | undefined): string {
-  if (!url || url === 'about:blank') return ''
-  if (isBudgetFrameworkPopupUrl(url)) return '预算执行模块弹窗'
-  if (isDirectPayExternalDataUrl(url)) return '直接支付外部数据页面'
-  return ''
-}
-
-function routeAutoEntryMenuPopup(
-  sourceWebContentsId: number | null | undefined,
-  url: string | undefined,
-  sourceTabId?: string
-): boolean {
-  const state = autoEntryMenuPopupRoute
-  if (!state) return false
-  if (Date.now() > state.until) {
-    autoEntryMenuPopupRoute = null
-    return false
-  }
-  const routeUrl = String(url || '')
-  const targetName = autoEntryRouteTargetName(routeUrl)
-  if (!targetName) return false
-  if (sourceWebContentsId !== state.sourceWebContentsId) return false
-
-  const now = Date.now()
-  const isDuplicate = state.lastUrl === routeUrl && now - state.lastRouteAt < 12000
-  if (!isDuplicate) {
-    state.routedCount += 1
-    state.lastUrl = routeUrl
-    state.lastRouteAt = now
-    const tab = sourceTabId ? findTabById(sourceTabId) : findTabByWebContentsId(sourceWebContentsId)
-    if (tab) {
-      tab.url = routeUrl
-      tab.loading = true
-      tab.title = targetName === '直接支付外部数据页面' ? '直接支付外部数据' : moduleTabTitle('budget')
-    }
-    logPush(state.runId, 'info', '自动录入准备', `已接管${targetName}，转入当前推送页：${routeUrl.slice(0, 100)}`)
-    void state.wv.loadURL(routeUrl).catch((error) => {
-      const message = error instanceof Error ? error.message : String(error)
-      if (/ERR_ABORTED/i.test(message)) {
-        logPush(state.runId, 'info', '自动录入准备', `${targetName}正在切换中，继续等待页面就绪`)
-      } else {
-        logPush(state.runId, 'warn', '自动录入准备', `接管${targetName}失败：${message}`)
-      }
-    })
-  }
-  return true
 }
 
 function logPush(
@@ -741,9 +662,6 @@ const DIRECT_PAYMENT_SYNC_TIMEOUT_MS = 120000
 // 最多尝试 3 次（即首次 + 自动重试 2 次）。
 const RETRY_DELAY_MS = 5000
 const MAX_STEP_ATTEMPTS = 3
-
-// 临时跳过推送后的自动录入。原调用保留在 runFullAutomationAfterPush 里，稳定后再恢复。
-const SKIP_AUTO_ENTRY_AFTER_PUSH = true
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
@@ -1176,36 +1094,8 @@ async function runFullAutomationAfterPush(
     }
     await runAutomationSendReviewStep(wv, runId, automation)
   }
-  if (SKIP_AUTO_ENTRY_AFTER_PUSH) {
-    const pushedText = sourceSteps.length > 0 ? '推送已全部成功' : '无推送文件'
-    logPush(runId, 'info', '流水线', `${automation.label}：${pushedText}，自动录入已临时跳过，继续只送审工资`)
-
-    /*
-     * 临时备注掉自动录入。恢复时关闭 SKIP_AUTO_ENTRY_AFTER_PUSH 并取消注释这里。
-    await runAutomationEntryStep(wv, runId, sourceSteps)
-    pushCompletedSteps.value += 1
-    await new Promise((r) => window.setTimeout(r, 1200))
-     */
-
-    await sendReviewOrSkip()
-    pushCompletedSteps.value += 1
-    return
-  }
-
-  logPush(
-    runId,
-    'info',
-    '流水线',
-    `${automation.label}：${sourceSteps.length > 0 ? '推送已全部成功' : '无推送文件'}，开始后续自动录入和自动送审`
-  )
-
-  /*
-   * 临时备注掉自动录入。恢复时关闭 SKIP_AUTO_ENTRY_AFTER_PUSH 并取消注释这里。
-  await runAutomationEntryStep(wv, runId, sourceSteps)
-  pushCompletedSteps.value += 1
-  await new Promise((r) => window.setTimeout(r, 1200))
-   */
-
+  const pushedText = sourceSteps.length > 0 ? '推送已全部成功' : '无推送文件'
+  logPush(runId, 'info', '流水线', `${automation.label}：${pushedText}，继续自动送审工资`)
   await sendReviewOrSkip()
   pushCompletedSteps.value += 1
 }
@@ -1224,7 +1114,7 @@ async function processPushQueue(): Promise<void> {
     const queuedSteps = pendingPushQueue.value.slice()
     const automation = queuedAutomation
     const isFullAutomation = automation?.mode === 'full-auto'
-    const automationExtraSteps = isFullAutomation ? (SKIP_AUTO_ENTRY_AFTER_PUSH ? 1 : 2) : 0
+    const automationExtraSteps = isFullAutomation ? 1 : 0
     const isReviewOnly = isFullAutomation && queuedSteps.length === 0
     pushTotalSteps.value = queuedSteps.length + automationExtraSteps
     pushCompletedSteps.value = 0
@@ -1234,20 +1124,16 @@ async function processPushQueue(): Promise<void> {
       'info',
       '准备',
       isReviewOnly
-        ? '全自动流水线开始：无推送文件，直接自动送审工资（自动录入暂时跳过）'
+        ? '全自动流水线开始：无推送文件，直接自动送审工资'
         : isFullAutomation
-        ? SKIP_AUTO_ENTRY_AFTER_PUSH
-          ? `全自动流水线开始：推送 ${queuedSteps.length} 步 + 自动送审（自动录入暂时跳过）`
-          : `全自动流水线开始：推送 ${queuedSteps.length} 步 + 自动录入 + 自动送审`
+        ? `全自动流水线开始：推送 ${queuedSteps.length} 步 + 自动送审`
         : `推送开始：共 ${queuedSteps.length} 步`
     )
     ElMessage.info(
       isReviewOnly
         ? '无推送文件，开始自动送审工资'
         : isFullAutomation
-        ? SKIP_AUTO_ENTRY_AFTER_PUSH
-          ? `全自动流水线开始：推送 ${queuedSteps.length} 步后自动送审`
-          : `全自动流水线开始：推送 ${queuedSteps.length} 步后自动录入、自动送审`
+        ? `全自动流水线开始：推送 ${queuedSteps.length} 步后自动送审`
         : `一体化推送开始：共 ${queuedSteps.length} 步`
     )
 
@@ -1390,34 +1276,23 @@ async function processPushQueue(): Promise<void> {
         })
         return
       }
-      if (SKIP_AUTO_ENTRY_AFTER_PUSH) {
-        logPush(
-          runId,
-          'ok',
-          '完成',
-          isReviewOnly
-            ? '全自动流水线完成：无推送文件，工资自动送审成功（自动录入已临时跳过）'
-            : automation?.skipSendReview
-            ? '全自动流水线完成：推送成功（工资已送审过，跳过自动送审；自动录入已临时跳过）'
-            : '全自动流水线完成：推送、自动送审成功（自动录入已临时跳过）'
-        )
-        ElMessage.success(
-          isReviewOnly
-            ? '工资自动送审完成（无推送文件）'
-            : automation?.skipSendReview
-            ? '推送完成，工资已送审过（跳过自动送审）'
-            : '推送和自动送审完成，已跳过自动录入'
-        )
-        return
-      }
-      logPush(runId, 'ok', '完成', '全自动流水线完成：推送、自动录入、自动送审全部成功')
-      ElMessage.success('全自动流水线完成')
-      // 全流程（含自动送审）成功结束后，打开并切到 0201 审核标签页，供用户登录后审核。
-      // openPortalKeyTab 会复用已存在的 0201 标签（没有则新建到登录页）；这是宿主主动开标签，
-      // 不是 webview 弹窗，不受推送期间的 suppressPopupsUntil 影响。
-      openPortalKeyTab(reviewKeySuffix, true)
-      logPush(runId, 'info', '完成', '已打开 0201 审核标签页，请用审核 Key 登录后审核')
-      ElMessage.info('已切换到 0201 审核标签页，请登录后审核')
+      logPush(
+        runId,
+        'ok',
+        '完成',
+        isReviewOnly
+          ? '全自动流水线完成：无推送文件，工资自动送审成功'
+          : automation?.skipSendReview
+          ? '全自动流水线完成：推送成功（工资已送审过，跳过自动送审）'
+          : '全自动流水线完成：推送、自动送审成功'
+      )
+      ElMessage.success(
+        isReviewOnly
+          ? '工资自动送审完成（无推送文件）'
+          : automation?.skipSendReview
+          ? '推送完成，工资已送审过（跳过自动送审）'
+          : '推送和自动送审完成'
+      )
       return
     }
     // 汇总：跳过失败项、继续推其余后，统一报告成功/失败
@@ -1636,7 +1511,6 @@ onMounted(() => {
     const sourceTab = findTabByWebContentsId(payload.sourceWebContentsId)
     const sourceTabTitle = sourceTab?.title || ''
     const sourcePartition = sourceTab?.partition || activeTab.value?.partition
-    if (routeAutoEntryMenuPopup(payload.sourceWebContentsId, payload.url, sourceTab?.id)) return
     if (shouldSuppressPopupTab()) {
       logPush(currentPushRunId, 'info', '准备', `已拦截推送中弹出的新窗口（避免开一堆标签）：${String(payload.url).slice(0, 100)}`)
       return
@@ -1698,7 +1572,6 @@ const automationLogPrefixes = [
   '[voucher-push]',
   '[salary-system-import]',
   '[auto-voucher-entry]',
-  '[direct-pay-recorded-menu]',
   '[salary-send-review]',
   '[salary-export]',
   '[voucher-merge]'
@@ -1730,7 +1603,6 @@ function onConsoleMessage(event: { message?: string; level?: number } | undefine
   else if (raw.startsWith('[voucher-push]')) label = '凭证'
   else if (raw.startsWith('[salary-system-import]')) label = '工资'
   else if (raw.startsWith('[auto-voucher-entry]')) label = '自动录入'
-  else if (raw.startsWith('[direct-pay-recorded-menu]')) label = '自动录入准备'
   else if (raw.startsWith('[salary-send-review]')) label = '自动送审'
   else return
   const text = raw.replace(/^\[[^\]]+\]\s*/, '').trim()

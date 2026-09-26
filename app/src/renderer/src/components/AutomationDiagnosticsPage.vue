@@ -4,17 +4,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type {
   AutomationCaptureResult,
   AutomationHelperStatus,
-  AutomationKeyCandidateSummary,
-  AutomationKeySwitchResult
+  AutomationKeyCandidateSummary
 } from '@shared/types'
 
 const status = ref<AutomationHelperStatus | null>(null)
 const result = ref<AutomationCaptureResult | null>(null)
 const loadingStatus = ref(false)
 const collecting = ref(false)
-const activeAction = ref<string | null>(null)
-const pinCode = ref('')
-const lastSwitch = ref<AutomationKeySwitchResult | null>(null)
 
 const keyCandidates = computed<AutomationKeyCandidateSummary[]>(() => {
   const next = result.value
@@ -94,52 +90,6 @@ async function openPath(path?: string): Promise<void> {
   if (err) ElMessage.warning(err)
 }
 
-async function switchKey(row: AutomationKeyCandidateSummary, confirm = false): Promise<void> {
-  if (confirm && !pinCode.value.trim()) {
-    ElMessage.warning('请输入 PIN 码')
-    return
-  }
-
-  const actionId = `${row.text}:${confirm ? 'confirm' : 'switch'}`
-  activeAction.value = actionId
-  try {
-    const next = await window.salaryApi.switchIntegrationLoginKey(row.text, row.index, {
-      pin: confirm ? pinCode.value : undefined,
-      confirm
-    })
-    lastSwitch.value = next
-    if (next.ok) {
-      applySwitchResult(next)
-      ElMessage.success(confirm
-        ? `已选择 ${next.selectedText || row.text} 并点击确定`
-        : `已切换到 ${next.afterCurrentKey || next.selectedText || row.text}`)
-    } else {
-      ElMessage.warning(next.reason || next.errors[0] || '切换 Key 失败')
-    }
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '切换 Key 失败')
-  } finally {
-    activeAction.value = null
-  }
-}
-
-function applySwitchResult(next: AutomationKeySwitchResult): void {
-  if (!result.value) return
-  const currentKey = next.afterCurrentKey || next.selectedText
-  const sourceCombos = next.combos?.length ? next.combos : result.value.combos
-  const combos = sourceCombos?.map((combo, index) => (
-    index === 0 && currentKey ? { ...combo, name: currentKey } : combo
-  ))
-  result.value = {
-    ...result.value,
-    matchedWindow: next.matchedWindow ?? result.value.matchedWindow,
-    combos,
-    keyCandidates: next.keyCandidates?.length ? next.keyCandidates : result.value.keyCandidates,
-    warnings: uniqueStrings([...result.value.warnings, ...next.warnings]),
-    errors: uniqueStrings([...result.value.errors, ...next.errors])
-  }
-}
-
 function parentDir(path?: string): string | undefined {
   if (!path) return undefined
   const next = path.replace(/[\\/][^\\/]*$/, '')
@@ -168,7 +118,7 @@ function countRealKeyOptions(next: AutomationCaptureResult): number {
   <div class="automation-page">
     <div class="settings-section">
       <h4>一体化登录 Key 采集</h4>
-      <p>用于采集 Windows 原生 Key / 证书选择窗口，并可按候选项自动切换下拉框。</p>
+      <p>用于采集 Windows 原生 Key / 证书选择窗口，只读取窗口、候选项和截图，不做任何选择或登录。</p>
       <div class="toolbar">
         <el-button type="primary" :loading="collecting" @click="startCollect">开始采集登录 Key 弹窗</el-button>
         <el-button :loading="loadingStatus" @click="refreshStatus">刷新状态</el-button>
@@ -214,16 +164,6 @@ function countRealKeyOptions(next: AutomationCaptureResult): number {
         <el-descriptions-item label="诊断包" :span="2">{{ result.diagnosticZipPath || '-' }}</el-descriptions-item>
       </el-descriptions>
 
-      <div v-if="keyCandidates.length" class="pin-row">
-        <el-input
-          v-model="pinCode"
-          type="password"
-          show-password
-          placeholder="PIN 码"
-          maxlength="64"
-          class="pin-input"
-        />
-      </div>
 
       <el-table v-if="keyCandidates.length" :data="keyCandidates" border size="small" height="220">
         <el-table-column prop="index" label="#" width="60" />
@@ -239,33 +179,8 @@ function countRealKeyOptions(next: AutomationCaptureResult): number {
         </el-table-column>
         <el-table-column prop="score" label="评分" width="80" align="right" />
         <el-table-column prop="source" label="来源" width="130" />
-        <el-table-column label="操作" width="210" fixed="right">
-          <template #default="{ row }">
-            <el-button
-              size="small"
-              :loading="activeAction === `${row.text}:switch`"
-              @click="switchKey(row)"
-            >切换</el-button>
-            <el-button
-              size="small"
-              type="primary"
-              :loading="activeAction === `${row.text}:confirm`"
-              @click="switchKey(row, true)"
-            >登录</el-button>
-          </template>
-        </el-table-column>
       </el-table>
 
-      <el-alert
-        v-if="lastSwitch"
-        type="success"
-        :closable="false"
-        show-icon
-        :title="lastSwitch.ok
-          ? `最近执行：${lastSwitch.beforeCurrentKey || '-'} -> ${lastSwitch.afterCurrentKey || lastSwitch.selectedText || '-'}${lastSwitch.confirmed ? '，已确定' : ''}`
-          : `最近切换失败：${lastSwitch.reason || lastSwitch.errors[0] || '-'}`
-        "
-      />
 
       <el-alert
         v-if="result.warnings.length"
@@ -319,10 +234,6 @@ function countRealKeyOptions(next: AutomationCaptureResult): number {
   margin-left: 8px;
   color: var(--text-3);
   font-size: 12px;
-}
-
-.pin-input {
-  max-width: 260px;
 }
 
 .result-panel {

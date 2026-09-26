@@ -1,6 +1,6 @@
 # raw_json / rawValues 消费者盘点
 
-对应《待审核方案-工资本地主本改造》阶段 0.2。目的:确认本地三张表快照(不含一体化内部字段
+对应《已实施-工资本地主本改造》阶段 0.2。目的:确认本地三张表快照(不含一体化内部字段
 hold\*/sf\*/saltype_\*/agency_\* 等)写入历史工资信息表后,每个消费者都有等价来源或可用回退。
 
 范围:`history_salary_records.raw_json`(经 `HistorySalaryRecord.rawValues` 暴露)与

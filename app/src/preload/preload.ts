@@ -17,7 +17,6 @@ import type {
   ConsistencyAuditResult,
   AutomationCaptureResult,
   AutomationHelperStatus,
-  AutomationKeySwitchResult,
   ImportBatchSummary,
   ImportPreview,
   ImportWatcherStatus,
@@ -199,12 +198,6 @@ const salaryApi = {
     ipcRenderer.invoke('automation:helper-status'),
   collectIntegrationLoginKey: (): Promise<AutomationCaptureResult> =>
     ipcRenderer.invoke('automation:collect-login-key'),
-  switchIntegrationLoginKey: (
-    keyText: string,
-    index?: number,
-    options?: { pin?: string; confirm?: boolean }
-  ): Promise<AutomationKeySwitchResult> =>
-    ipcRenderer.invoke('automation:switch-login-key', { keyText, index, ...options }),
   openAutomationDebugFolder: (): Promise<string> =>
     ipcRenderer.invoke('automation:open-debug-folder'),
 

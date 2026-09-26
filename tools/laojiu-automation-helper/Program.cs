@@ -44,7 +44,6 @@ internal static class Program
                 "dump-tree" => DumpTreeCommand(options),
                 "find-combos" => FindCombosCommand(options),
                 "screenshot" => ScreenshotCommand(options),
-                "select-key" => SelectKeyCommand(options),
                 "collect" => CollectCommand(options),
                 "help" or "--help" or "-h" => HelpCommand(),
                 _ => Error("unknown-command", $"未知命令：{command}")
@@ -72,8 +71,7 @@ internal static class Program
             "list-windows",
             "dump-tree --hwnd 0x001F08A2",
             "find-combos --hwnd 0x001F08A2",
-            "screenshot --hwnd 0x001F08A2 --out D:\\laojiu\\gzdata\\debug\\automation",
-            "select-key --key \"IdeaBank cKey 1\" --timeout 20"
+            "screenshot --hwnd 0x001F08A2 --out D:\\laojiu\\gzdata\\debug\\automation"
         }
     };
 
@@ -150,180 +148,6 @@ internal static class Program
             hwnd = Native.ToHex(hwnd),
             path = ok ? filePath : null,
             errors = ok ? Array.Empty<string>() : new[] { reason ?? "截图失败" }
-        };
-    }
-
-    private static object SelectKeyCommand(Args options)
-    {
-        var requestedKey = NormalizeText(options.Get("key", ""));
-        var requestedIndex = options.GetInt("index", -1);
-        // PIN 优先从环境变量读取，避免出现在进程命令行里（Task Manager / wmic 可见）。
-        // 仍保留 --pin 作为手工调用时的兼容回退。
-        var pin = Environment.GetEnvironmentVariable("LAOJIU_HELPER_PIN");
-        if (string.IsNullOrWhiteSpace(pin)) pin = options.Get("pin", "");
-        pin ??= "";
-        var confirm = options.GetBool("confirm", false);
-        if (string.IsNullOrWhiteSpace(requestedKey) && requestedIndex < 0)
-            return Error("missing-target", "缺少 --key 或 --index 参数");
-        if (confirm && string.IsNullOrWhiteSpace(pin))
-            return Error("missing-pin", "自动确定前必须输入 PIN 码");
-
-        var timeoutSeconds = Math.Clamp(options.GetInt("timeout", DefaultTimeoutSeconds), 1, 120);
-        var timeline = new Timeline();
-        var warnings = new List<string>();
-        var errors = new List<string>();
-        timeline.Add("select-start", $"key={requestedKey} index={requestedIndex} confirm={confirm} timeout={timeoutSeconds}s");
-
-        IntPtr hwnd;
-        WindowSummary? matched;
-        if (options.TryGetHwnd(out hwnd))
-        {
-            matched = Native.ListTopLevelWindows()
-                .FirstOrDefault(window => string.Equals(window.Hwnd, Native.ToHex(hwnd), StringComparison.OrdinalIgnoreCase));
-            matched ??= new WindowSummary { Hwnd = Native.ToHex(hwnd), ModifiedAt = DateTimeOffset.Now };
-            timeline.Add("window-from-hwnd", Native.ToHex(hwnd));
-        }
-        else
-        {
-            matched = WaitForLoginKeyWindow(timeoutSeconds, timeline);
-            hwnd = matched is null ? IntPtr.Zero : Native.FromHex(matched.Hwnd);
-        }
-
-        if (hwnd == IntPtr.Zero || matched is null)
-        {
-            errors.Add("未在超时时间内发现疑似 Key / 证书选择窗口");
-            return new
-            {
-                ok = false,
-                command = "select-key",
-                phase = "detect-window",
-                reason = errors[0],
-                requestedKey,
-                requestedIndex = requestedIndex >= 0 ? requestedIndex : null as int?,
-                warnings,
-                errors,
-                timeline = timeline.Items
-            };
-        }
-
-        var before = InspectControls(hwnd, expandComboBoxes: true, warnings);
-        errors.AddRange(before.Errors);
-        var availableKeys = ExtractRealKeyOptions(before);
-        var selectedIndex = requestedIndex >= 0 ? requestedIndex : FindKeyIndex(availableKeys, requestedKey);
-        if (availableKeys.Count == 0)
-            errors.Add("已找到证书选择窗口，但没有读取到可切换的 Key 候选项");
-        if (selectedIndex < 0 || selectedIndex >= availableKeys.Count)
-            errors.Add($"没有找到要切换的 Key：{requestedKey}");
-
-        if (errors.Count > 0)
-        {
-            return new
-            {
-                ok = false,
-                command = "select-key",
-                phase = "resolve-key",
-                reason = errors[0],
-                requestedKey,
-                requestedIndex = requestedIndex >= 0 ? requestedIndex : null as int?,
-                matchedWindow = matched,
-                beforeCurrentKey = CurrentKeyFromInspection(before),
-                availableKeys,
-                before.Combos,
-                before.KeyCandidates,
-                warnings,
-                errors,
-                timeline = timeline.Items
-            };
-        }
-
-        var selectedText = availableKeys[selectedIndex];
-        var method = "";
-        string? reason;
-        var ok = Native.SelectWin32ComboItem(hwnd, selectedIndex, selectedText, out reason);
-        if (ok)
-        {
-            method = "Win32.ComboBox";
-            timeline.Add("key-selected", $"method={method} index={selectedIndex} text={selectedText}");
-        }
-        else
-        {
-            warnings.Add(reason ?? "Win32 ComboBox 切换失败，改用 UI Automation");
-            ok = TrySelectKeyByAutomation(hwnd, selectedText, selectedIndex, warnings, out reason);
-            method = ok ? "UIAutomation.SelectionItem" : "";
-            timeline.Add(ok ? "key-selected" : "key-select-failed", ok ? $"method={method} index={selectedIndex} text={selectedText}" : reason ?? "");
-        }
-
-        if (!ok)
-            errors.Add(reason ?? $"无法切换到 {selectedText}");
-
-        var pinFilled = false;
-        var confirmed = false;
-        if (ok && !string.IsNullOrWhiteSpace(pin))
-        {
-            pinFilled = Native.SetWin32EditText(hwnd, pin, out reason);
-            if (!pinFilled)
-            {
-                warnings.Add(reason ?? "Win32 输入 PIN 失败，改用 UI Automation");
-                pinFilled = TrySetPinByAutomation(hwnd, pin, warnings, out reason);
-            }
-            timeline.Add(pinFilled ? "pin-filled" : "pin-fill-failed", pinFilled ? "PIN 已输入" : reason ?? "");
-            if (!pinFilled)
-                errors.Add(reason ?? "无法输入 PIN 码");
-        }
-
-        if (ok && pinFilled && confirm)
-        {
-            confirmed = Native.ClickWin32Button(hwnd, "确定", out reason);
-            if (!confirmed)
-            {
-                warnings.Add(reason ?? "Win32 点击确定失败，改用 UI Automation");
-                confirmed = TryInvokeButtonByAutomation(hwnd, "确定", warnings, out reason);
-            }
-            timeline.Add(confirmed ? "confirm-clicked" : "confirm-click-failed", confirmed ? "已点击确定" : reason ?? "");
-            if (!confirmed)
-                errors.Add(reason ?? "无法点击确定");
-        }
-
-        Thread.Sleep(250);
-        var after = confirmed ? new InspectionResult() : InspectControls(hwnd, expandComboBoxes: false, warnings);
-        if (!confirmed)
-            errors.AddRange(after.Errors);
-        var afterCurrentKey = confirmed ? selectedText : CurrentKeyFromInspection(after);
-        if (ok && string.IsNullOrWhiteSpace(afterCurrentKey))
-            afterCurrentKey = selectedText;
-
-        return new
-        {
-            ok = ok && errors.Count == 0,
-            command = "select-key",
-            phase = ok ? null : "select-key",
-            reason = ok ? null : errors.FirstOrDefault(),
-            requestedKey,
-            requestedIndex = requestedIndex >= 0 ? requestedIndex : null as int?,
-            selectedIndex,
-            selectedText,
-            method,
-            pinFilled,
-            confirmed,
-            matchedWindow = matched,
-            beforeCurrentKey = CurrentKeyFromInspection(before),
-            afterCurrentKey,
-            availableKeys,
-            combos = after.Combos.Count > 0 ? after.Combos : before.Combos,
-            keyCandidates = before.KeyCandidates.Select(candidate => new KeyCandidateSummary
-            {
-                Text = candidate.Text,
-                Index = candidate.Index,
-                ControlType = candidate.ControlType,
-                Source = candidate.Source,
-                IsSelected = string.Equals(NormalizeText(candidate.Text), NormalizeText(selectedText), StringComparison.OrdinalIgnoreCase),
-                Patterns = candidate.Patterns,
-                RoleGuess = candidate.RoleGuess,
-                Score = candidate.Score
-            }).ToList(),
-            warnings,
-            errors,
-            timeline = timeline.Items
         };
     }
 
@@ -493,36 +317,6 @@ internal static class Program
         };
     }
 
-    private static WindowSummary? WaitForLoginKeyWindow(int timeoutSeconds, Timeline timeline)
-    {
-        var deadline = DateTimeOffset.Now.AddSeconds(timeoutSeconds);
-        while (DateTimeOffset.Now < deadline)
-        {
-            var candidates = Native.ListTopLevelWindows()
-                .Select(window => window with { Score = ScoreLoginKeyWindow(window) })
-                .Where(window => window.Score >= 35)
-                .OrderByDescending(window => window.IsForeground)
-                .ThenByDescending(window => window.Score)
-                .ThenByDescending(window => window.ModifiedAt)
-                .ToList();
-
-            if (candidates.Count > 0)
-            {
-                var matched = candidates[0] with
-                {
-                    ObservedAfterMs = (long)timeline.Elapsed.TotalMilliseconds
-                };
-                timeline.Add("window-detected", $"hwnd={matched.Hwnd} score={matched.Score} title={matched.Title}");
-                return matched;
-            }
-
-            Thread.Sleep(300);
-        }
-
-        timeline.Add("timeout", "未发现证书选择窗口");
-        return null;
-    }
-
     private static AutomationTreeNode? BuildTree(IntPtr hwnd, int maxDepth, int maxNodes, List<string> warnings)
     {
         try
@@ -689,162 +483,6 @@ internal static class Program
             if (!string.IsNullOrWhiteSpace(text)) items.Add(text.Trim());
         }
         return items.Distinct(StringComparer.OrdinalIgnoreCase).Take(100).ToList();
-    }
-
-    private static List<string> ExtractRealKeyOptions(InspectionResult inspection)
-    {
-        var comboItems = inspection.Combos
-            .OrderByDescending(combo => combo.Score ?? 0)
-            .SelectMany(combo => combo.Items)
-            .Select(NormalizeText)
-            .Where(IsLikelyKeyOption)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (comboItems.Count > 0) return comboItems;
-
-        return inspection.KeyCandidates
-            .Where(candidate => candidate.ControlType.Equals("ListItem", StringComparison.OrdinalIgnoreCase) || candidate.Score >= 60)
-            .Select(candidate => NormalizeText(candidate.Text))
-            .Where(IsLikelyKeyOption)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-    }
-
-    private static bool IsLikelyKeyOption(string text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        if (text.Contains("PIN", StringComparison.OrdinalIgnoreCase)) return false;
-        if (text.Contains("Key选择", StringComparison.OrdinalIgnoreCase)) return false;
-        return text.Contains("Key", StringComparison.OrdinalIgnoreCase) || text.Contains("证书", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static int FindKeyIndex(List<string> availableKeys, string requestedKey)
-    {
-        var normalized = NormalizeText(requestedKey);
-        if (string.IsNullOrWhiteSpace(normalized)) return -1;
-        var exact = availableKeys.FindIndex(item => string.Equals(NormalizeText(item), normalized, StringComparison.OrdinalIgnoreCase));
-        if (exact >= 0) return exact;
-        return availableKeys.FindIndex(item => NormalizeText(item).Contains(normalized, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static string CurrentKeyFromInspection(InspectionResult inspection)
-    {
-        var current = inspection.Combos
-            .OrderByDescending(combo => combo.Score ?? 0)
-            .Select(combo => NormalizeText(combo.Name))
-            .FirstOrDefault(IsLikelyKeyOption);
-        return current ?? "";
-    }
-
-    private static bool TrySelectKeyByAutomation(
-        IntPtr hwnd,
-        string selectedText,
-        int selectedIndex,
-        List<string> warnings,
-        out string? reason)
-    {
-        reason = null;
-        try
-        {
-            var root = AutomationElement.FromHandle(hwnd);
-            if (root is null)
-            {
-                reason = "无法从 HWND 获取 UI Automation 根元素";
-                return false;
-            }
-
-            foreach (var combo in FindByControlType(root, ControlType.ComboBox, warnings).OrderByDescending(ScoreComboBox))
-            {
-                TryExpand(combo, warnings);
-                Thread.Sleep(250);
-                var items = FindByControlType(root, ControlType.ListItem, warnings)
-                    .Select((element, index) => new { Element = element, Text = ExtractText(element), Index = index })
-                    .Where(item => IsLikelyKeyOption(item.Text))
-                    .ToList();
-                var target = items.FirstOrDefault(item => string.Equals(NormalizeText(item.Text), NormalizeText(selectedText), StringComparison.OrdinalIgnoreCase))
-                    ?? items.FirstOrDefault(item => item.Index == selectedIndex);
-                if (target is null) continue;
-                if (!target.Element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var patternObj)) continue;
-                ((SelectionItemPattern)patternObj).Select();
-                return true;
-            }
-
-            reason = $"没有找到可选择的列表项：{selectedText}";
-            return false;
-        }
-        catch (Exception error)
-        {
-            reason = error.Message;
-            return false;
-        }
-    }
-
-    private static bool TrySetPinByAutomation(
-        IntPtr hwnd,
-        string pin,
-        List<string> warnings,
-        out string? reason)
-    {
-        reason = null;
-        try
-        {
-            var root = AutomationElement.FromHandle(hwnd);
-            if (root is null)
-            {
-                reason = "无法从 HWND 获取 UI Automation 根元素";
-                return false;
-            }
-
-            foreach (var edit in FindByControlType(root, ControlType.Edit, warnings))
-            {
-                if (!edit.TryGetCurrentPattern(ValuePattern.Pattern, out var valueObj)) continue;
-                ((ValuePattern)valueObj).SetValue(pin);
-                return true;
-            }
-
-            reason = "未找到 PIN 输入框";
-            return false;
-        }
-        catch (Exception error)
-        {
-            reason = error.Message;
-            return false;
-        }
-    }
-
-    private static bool TryInvokeButtonByAutomation(
-        IntPtr hwnd,
-        string buttonText,
-        List<string> warnings,
-        out string? reason)
-    {
-        reason = null;
-        try
-        {
-            var root = AutomationElement.FromHandle(hwnd);
-            if (root is null)
-            {
-                reason = "无法从 HWND 获取 UI Automation 根元素";
-                return false;
-            }
-
-            foreach (var button in FindByControlType(root, ControlType.Button, warnings))
-            {
-                var text = ExtractText(button);
-                if (!text.Contains(buttonText, StringComparison.OrdinalIgnoreCase)) continue;
-                if (!button.TryGetCurrentPattern(InvokePattern.Pattern, out var invokeObj)) continue;
-                ((InvokePattern)invokeObj).Invoke();
-                return true;
-            }
-
-            reason = $"未找到按钮：{buttonText}";
-            return false;
-        }
-        catch (Exception error)
-        {
-            reason = error.Message;
-            return false;
-        }
     }
 
     private static void TryExpand(AutomationElement element, List<string> warnings)
@@ -1192,17 +830,11 @@ internal static class Native
     private const int WsExToolWindow = 0x00000080;
     private const int LogPixelsX = 88;
     private const int CbGetCount = 0x0146;
-    private const int CbGetCurSel = 0x0147;
     private const int CbGetLbText = 0x0148;
     private const int CbGetLbTextLen = 0x0149;
-    private const int CbSetCurSel = 0x014E;
     private const int LbGetCount = 0x018B;
     private const int LbGetText = 0x0189;
     private const int LbGetTextLen = 0x018A;
-    private const int WmSetText = 0x000C;
-    private const int WmCommand = 0x0111;
-    private const int BmClick = 0x00F5;
-    private const int CbnSelChange = 1;
 
     public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
 
@@ -1231,9 +863,6 @@ internal static class Native
     private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 
     [DllImport("user32.dll")]
-    private static extern int GetDlgCtrlID(IntPtr hwnd);
-
-    [DllImport("user32.dll")]
     private static extern int GetWindowLong(IntPtr hwnd, int index);
 
     [DllImport("user32.dll")]
@@ -1247,9 +876,6 @@ internal static class Native
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, StringBuilder lParam);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, string lParam);
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
@@ -1301,91 +927,6 @@ internal static class Native
             return true;
         }, IntPtr.Zero);
         return items;
-    }
-
-    public static bool SelectWin32ComboItem(IntPtr parentHwnd, int targetIndex, string targetText, out string? reason)
-    {
-        reason = null;
-        var combos = new List<IntPtr>();
-        EnumChildWindows(parentHwnd, (child, _) =>
-        {
-            var className = GetClass(child);
-            if (className.Contains("ComboBox", StringComparison.OrdinalIgnoreCase))
-                combos.Add(child);
-            return true;
-        }, IntPtr.Zero);
-
-        foreach (var combo in combos)
-        {
-            var items = ReadItems(combo, CbGetCount, CbGetLbTextLen, CbGetLbText, "ComboBox", "Win32.ComboBox")
-                .Select(item => item.Text.Trim())
-                .ToList();
-            if (targetIndex < 0 || targetIndex >= items.Count) continue;
-            if (!string.IsNullOrWhiteSpace(targetText)
-                && !string.Equals(items[targetIndex], targetText, StringComparison.OrdinalIgnoreCase))
-            {
-                var exact = items.FindIndex(item => string.Equals(item, targetText, StringComparison.OrdinalIgnoreCase));
-                if (exact < 0) continue;
-                targetIndex = exact;
-            }
-
-            SendMessage(combo, CbSetCurSel, new IntPtr(targetIndex), IntPtr.Zero);
-            var selected = SendMessage(combo, CbGetCurSel, IntPtr.Zero, IntPtr.Zero).ToInt32();
-            var controlId = GetDlgCtrlID(combo);
-            var command = (CbnSelChange << 16) | (controlId & 0xffff);
-            SendMessage(parentHwnd, WmCommand, new IntPtr(command), combo);
-            if (selected == targetIndex) return true;
-        }
-
-        reason = combos.Count == 0 ? "未找到 Win32 ComboBox 控件" : $"Win32 ComboBox 无法切换到序号 {targetIndex}";
-        return false;
-    }
-
-    public static bool SetWin32EditText(IntPtr parentHwnd, string value, out string? reason)
-    {
-        reason = null;
-        var edits = new List<IntPtr>();
-        EnumChildWindows(parentHwnd, (child, _) =>
-        {
-            var className = GetClass(child);
-            if (className.Contains("Edit", StringComparison.OrdinalIgnoreCase))
-                edits.Add(child);
-            return true;
-        }, IntPtr.Zero);
-
-        foreach (var edit in edits)
-        {
-            SendMessage(edit, WmSetText, IntPtr.Zero, value);
-            return true;
-        }
-
-        reason = "未找到 Win32 PIN 输入框";
-        return false;
-    }
-
-    public static bool ClickWin32Button(IntPtr parentHwnd, string buttonText, out string? reason)
-    {
-        reason = null;
-        var buttons = new List<IntPtr>();
-        EnumChildWindows(parentHwnd, (child, _) =>
-        {
-            var className = GetClass(child);
-            if (className.Contains("Button", StringComparison.OrdinalIgnoreCase)
-                && GetText(child).Contains(buttonText, StringComparison.OrdinalIgnoreCase))
-            {
-                buttons.Add(child);
-            }
-            return true;
-        }, IntPtr.Zero);
-
-        foreach (var button in buttons)
-        {
-            SendMessage(button, BmClick, IntPtr.Zero, IntPtr.Zero);
-            return true;
-        }
-
-        reason = $"未找到 Win32 按钮：{buttonText}";
-        return false;
     }
 
     private static IEnumerable<Win32CandidateItem> ReadItems(
