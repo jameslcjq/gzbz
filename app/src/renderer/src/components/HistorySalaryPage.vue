@@ -346,7 +346,7 @@ onMounted(load)
     <header>
       <div>
         <h1>历史工资信息表</h1>
-        <p>可从一体化在线同步，也可手工导出工资文件后导入；默认查看当前月份，清空年月可查看全部月份。</p>
+        <p>清空年月可看全部月份。</p>
       </div>
       <div class="header-actions">
         <el-button type="danger" plain :loading="clearing" @click="clearAllHistorySalary">

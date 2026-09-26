@@ -756,7 +756,8 @@ async function switchSourceVersion(version: MonthlyPayrollSourceVersion): Promis
 }
 
 const fileRows = computed(() => [
-  {
+  // 本地数据模式根本不读工资表 Excel（currentPayload 只在工资表模式传路径），不显示这一项。
+  ...(effectiveDataSourceMode.value === 'integrated' ? [] : [{
     label: '工资表 Excel',
     required: false,
     name: effectiveSourceName('salary', detected.value?.salaryWorkbookName),
@@ -767,7 +768,7 @@ const fileRows = computed(() => [
         : '未检测到工资表，本月按本地在职工资、退休工资、其他工资生成',
       detected.value?.salaryWorkbookPath
     )
-  },
+  }]),
   {
     label: '社保未申报汇总',
     required: true,
@@ -807,7 +808,7 @@ const fileRows = computed(() => [
 
 async function confirmMonthlyPayrollPreprocess(): Promise<boolean> {
   // 预处理前把“本次按什么来源、处理哪些文件”说清楚，避免用户误把阶段结果当最终结果。
-  const hasSalary = Boolean(salarySourcePath.value)
+  const hasSalary = effectiveDataSourceMode.value === 'salary-workbook' && Boolean(salarySourcePath.value)
   const hasSocial = Boolean(socialSourcePath.value)
   const hasTax = Boolean(taxSourcePath.value)
   const includesSalary = true
@@ -829,9 +830,11 @@ async function confirmMonthlyPayrollPreprocess(): Promise<boolean> {
     includesSocial ? '社保' : '',
     includesTax ? '个税' : ''
   ].filter(Boolean)
-  const salarySource = hasSalary
-    ? '已检测到工资表 Excel，作为本月权威来源'
-    : '未检测到工资表 Excel，使用本地在职工资/退休工资/其他工资'
+  const salarySource = effectiveDataSourceMode.value === 'integrated'
+    ? '本地数据模式：使用本地在职工资/退休工资/其他工资'
+    : hasSalary
+      ? '已检测到工资表 Excel，作为本月权威来源'
+      : '未检测到工资表 Excel，使用本地在职工资/退休工资/其他工资'
   const rows = [
     {
       item: '工资',
@@ -1361,7 +1364,7 @@ async function archiveHistoryRun(row: MonthlyPayrollRun | null): Promise<void> {
 async function cancelHistoryMonthClose(row: MonthlyPayrollRun): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `反月结 ${row.year}年${row.month}月 后，该月所有历史记录都会解除月结锁定，工资、社保、个税源文件会放回监控文件夹，三张工资表恢复到该月。如果月结后已编辑、导入新增或删除人员，系统会拒绝反月结，保留现有数据和历史。`,
+      `反月结 ${row.year}年${row.month}月 后该月解锁，源文件放回监控文件夹，三张工资表恢复到该月。月结后改过数据的会被拒绝。`,
       '反月结',
       {
         type: 'warning',
@@ -2010,6 +2013,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
       </div>
       <div class="page-tips-slot">
         <PageTipsButton tip-key="payroll.monthly" />
+        <PageTipsButton tip-key="payroll.retiree" label="退休处理" />
       </div>
       <div class="header-actions">
         <el-tag :type="canRun ? 'success' : 'warning'" effect="plain">{{ modeText }}</el-tag>
@@ -2067,9 +2071,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
       <div class="primary-data-source">
         <div>
           <strong>权威来源</strong>
-          <p v-if="effectiveDataSourceMode === 'salary-workbook' && hasSalaryWorkbookSource">检测到工资表 Excel，本月按兼容模式处理：Excel 校准本地在职工资和其他工资。</p>
-          <p v-else-if="effectiveDataSourceMode === 'salary-workbook'">默认按工资表模式处理；未检测到工资表时，将使用本地工资数据并保留工资表作为默认口径。</p>
-          <p v-else>本月直接按本地在职工资、退休工资、其他工资生成。</p>
         </div>
         <div class="source-tags">
           <el-tag :type="effectiveDataSourceMode === 'salary-workbook' ? 'warning' : 'success'" effect="plain" size="small">
@@ -2149,7 +2150,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
       </div>
       <div class="result-lines">
         <p v-if="result.ok && result.warnings.length > 0" class="warning">
-          预处理已完成，但存在需要先处理的提醒，系统未自动生成报表。
+          有提醒，未自动生成报表。
         </p>
         <p v-for="message in result.messages" :key="message">
           <el-tooltip
@@ -2208,10 +2209,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
       <div class="result-lines">
         <p v-for="blocker in temporaryReconcile.blockers" :key="blocker" class="warning">{{ blocker }}</p>
         <p v-if="temporaryReconcile.passed">两类人员逐险种合计与社保申报文件一致。</p>
-        <p class="temporary-note">
-          本次核对结果只做展示，暂不阻断生成：报表与保险导入表目前仍按社保申报全额出（含临时人员），
-          拆分要等临时人员凭证科目确认后才能接上。
-        </p>
       </div>
 
       <el-table :data="temporaryReconcileRows" size="small" class="temporary-table">
@@ -2261,7 +2258,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         >
           {{ group.label }}：申报 {{ formatMoney(group.declared) }}，在职 {{ formatMoney(group.active) }}
           ＋ 临时 {{ formatMoney(group.temporary) }}，差额 {{ formatMoney(group.difference) }}
-          <span v-if="!group.matched">（在职「医疗保险」是基本医疗与大额合并的字段，只能按合并口径核对）</span>
         </p>
         <p :class="{ warning: temporaryReconcile.largeMedical.rateMatchesDeclaration === false }">
           大额医疗互助：{{
@@ -3078,13 +3074,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   min-width: 0;
 }
 
-.primary-data-source p {
-  margin: 6px 0 0;
-  color: var(--text-3);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
 .source-tags {
   display: flex;
   align-items: center;
@@ -3309,10 +3298,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   margin-left: auto;
   color: var(--text-2);
   font-size: 12px;
-}
-
-.temporary-note {
-  color: var(--text-muted, #9ca3af);
 }
 
 .temporary-table {

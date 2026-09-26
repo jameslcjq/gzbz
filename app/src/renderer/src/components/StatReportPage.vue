@@ -127,7 +127,6 @@ function valueOf(row: StatReportRow, key: string): string | number {
       <div class="stat-toolbar">
         <div>
           <h2>{{ result?.name || selectedReport?.name || '统计报表' }}</h2>
-          <p>固定统计口径只读取人事信息主表，不混用一体化、预算或附表数据。</p>
         </div>
         <div class="stat-actions">
           <el-button :icon="Refresh" :loading="loading" @click="runSelectedReport">

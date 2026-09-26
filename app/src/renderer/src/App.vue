@@ -1706,6 +1706,7 @@ onUnmounted(() => {
               :display-name="displayWorksheetName(payrollWorksheet.name)"
               :records="worksheetRecords"
               :records-loading="recordsLoading"
+              :empty-hint="payrollSubTab === 'township' ? '将所有人员的乡镇工作补贴审批表放入数据导入文件夹' : undefined"
               :page="page"
               :page-size="pageSize"
               :all-page-size="ALL_PAGE_SIZE"

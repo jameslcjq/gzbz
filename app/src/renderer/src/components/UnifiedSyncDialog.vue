@@ -358,8 +358,7 @@ watch(
           <div>
             <strong>自动同步</strong>
             <p>
-              首次同步完成后生效：打开程序静默同步一次，之后每 {{ autoSettings.intervalMinutes }} 分钟同步一次；
-              共享文件夹断开后恢复时立即同步。没有变化不打扰，冲突仍需在这里手动处理。每台电脑各自设置。
+              打开程序同步一次，之后每 {{ autoSettings.intervalMinutes }} 分钟一次；冲突仍需在这里手动处理。每台电脑各自设置。
             </p>
           </div>
           <div class="sync-section-actions">

@@ -61,8 +61,6 @@ import type {
   SalaryPrintPaper,
   SalaryPrintExtraSheet,
   MonthlyPayrollSettings,
-  OperationHistoryBatch,
-  OperationHistoryUndoResult,
   RecycleBinBatch,
   RecycleBinRecord,
   RecycleBinRestoreResult,
@@ -662,10 +660,6 @@ const salaryApi = {
     ipcRenderer.invoke('recycle-bin:list-records', batchId, limit),
   restoreRecycleBinBatch: (batchId: number): Promise<RecycleBinRestoreResult> =>
     ipcRenderer.invoke('recycle-bin:restore-batch', batchId),
-  listUndoableOperationBatches: (limit?: number): Promise<OperationHistoryBatch[]> =>
-    ipcRenderer.invoke('operation-history:list-undoable', limit),
-  undoOperationBatch: (batchId: number): Promise<OperationHistoryUndoResult> =>
-    ipcRenderer.invoke('operation-history:undo-batch', batchId),
   previewActiveRetirementRevert: (batchId: number): Promise<ActiveRetirementRevertPreview> =>
     ipcRenderer.invoke('recycle-bin:preview-retirement-revert', batchId),
   revertActiveRetirement: (batchId: number): Promise<ActiveRetirementRevertResult> =>

@@ -125,11 +125,6 @@ const applyLabel = computed(() =>
       <strong>调资简表</strong>
       <span>{{ preview?.fileName || filePath }}</span>
     </div>
-    <p class="brief-hint">
-      按人员编号对人，人事信息里还没有编号的按姓名对，对上后把编号记进人事信息。只比岗位工资、薪级工资、岗位津贴、生活补贴 4 项（001 工资批次）。
-      本地数据模式写入在职工资，生成月度报表时自动出变动文件；工资表模式只导出差异清单，照清单改工资表。
-    </p>
-
     <div v-if="preview" class="preview-body">
       <div class="preview-summary">
         <span>{{ preview.title || preview.fileName }}</span>
@@ -256,13 +251,6 @@ const applyLabel = computed(() =>
   text-overflow: ellipsis;
   white-space: nowrap;
   color: #475569;
-}
-
-.brief-hint {
-  margin: 10px 0 0;
-  color: #64748b;
-  font-size: 13px;
-  line-height: 1.6;
 }
 
 .preview-body {

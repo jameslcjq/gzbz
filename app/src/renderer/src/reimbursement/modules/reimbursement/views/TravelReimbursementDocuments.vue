@@ -914,17 +914,8 @@ onMounted(async () => {
                 <el-button size="small" text @click="loadTravelPrinterOptions(true)">刷新</el-button>
               </div>
               <div class="travel-config-tip">
-                打印机选择后会自动保存，下次打开继续使用。四张单据都是印刷好的，所以套打默认开着：只打填写的内容，表格线、标题和固定文字不打。
-                版面已经按单据实际尺寸排好，<b>纸宽、纸高和缩放请保持默认值</b>：这三项一改就会重新启用缩放，
-                针式打印机上笔画会开始丢失（看起来像断针）。对不准一律用左右/上下偏移调，平移不影响清晰度。
-                应用会直接按表里的实际纸张尺寸提交打印任务，通常不需要预先在 Windows 建自定义纸张；只有个别驱动不接受应用尺寸时再作为兼容设置。
-                「转 90°」平时不要开，只有打出来真被旋转了才开。
-              </div>
-              <div class="travel-config-tip">
-                「纸张」选 <b>单据纸</b> 时按单据实际尺寸提交打印任务，针式打印机和能自定义纸张的机器用这个。
-                选 <b>A4</b> 是给激光打印机准备的：按 A4 纵向提交，驱动里选 A4 就行，不用在 Windows 里建自定义纸张；
-                单据短边朝前、纵向放进纸盒，内容会自动转 90° 贴在页面左上角。位置仍然用左右/上下偏移调。
-                A4 模式下「转 90°」不起作用（内容已经转过了，再让驱动转一次正好转回去）。
+                针式打印机纸张选单据纸，激光打印机选 A4。对不准用左右/上下偏移调，不要改纸宽、纸高和缩放。
+                「转 90°」只在打出来被旋转时开。
               </div>
               <div class="travel-printer-setting-row">
                 <span class="travel-printer-setting-label">启用单据</span>
@@ -935,8 +926,7 @@ onMounted(async () => {
                 </el-checkbox-group>
               </div>
               <div class="travel-config-tip">
-                只勾本校实际在用的单据：工具栏只出这几个按钮，「全部打印」也只打这几张。
-                多数学校只有出差登记单和差旅费报销单，所以默认就是这两张。
+                只勾本校在用的单据。
               </div>
               <table class="travel-print-grid">
                 <thead>
@@ -968,7 +958,6 @@ onMounted(async () => {
                 </tbody>
               </table>
               <div class="travel-print-setting-actions">
-                <span class="travel-config-tip">改一项存一项，误点外面不会丢；这个按钮只是整体存一次再收起面板。</span>
                 <el-button size="small" type="primary" @click="savePrintSettingsAndClose">保存并关闭</el-button>
               </div>
             </div>

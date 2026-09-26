@@ -167,8 +167,7 @@
           </el-tag>
         </p>
         <p class="dup-key-note">
-          收款人、开票日期、金额三项完全一致才会提醒。<b>记账科目不参与判断</b>——
-          同一张票计办公费还是维修费都成立，看科目会让「两次选了不同科目」的重复漏过去。
+          收款人、开票日期、金额三项完全一致才会提醒，记账科目不参与判断。
         </p>
         <el-table v-loading="dupMatchesLoading" :data="dupMatches" size="small" border max-height="260">
           <el-table-column label="记录" width="72">

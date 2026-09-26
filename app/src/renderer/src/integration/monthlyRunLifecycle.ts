@@ -18,7 +18,7 @@ export async function archiveRunInteractive(row: MonthlyPayrollRun): Promise<Mon
   }
   try {
     await ElMessageBox.confirm(
-      `${row.year}年${row.month}月结后，本月不能再次进行工资报账或重新生成报表；系统只归档最后有效的工资、社保、个税源文件和最终导出的保险导入、凭证、补发工资等文件。月结完成后会清零在职工资、退休工资、其他工资中的补发工资、补扣工资，并把本月工资数据前滚到下月，作为下月中转数据初始化。`,
+      `${row.year}年${row.month}月结后，本月不能再报账或重新生成报表。`,
       '工资月结',
       { type: 'warning', confirmButtonText: '确认月结', cancelButtonText: '取消' }
     )

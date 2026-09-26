@@ -43,6 +43,8 @@ const props = defineProps<{
   }
   records: WorksheetRecordsResult | null
   recordsLoading: boolean
+  /** 空表时的提示，替换默认的「+ 记录 / 拖进导入目录」说明。 */
+  emptyHint?: string
   page: number
   pageSize: number
   allPageSize: number
@@ -856,7 +858,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
 
         <div v-else class="ws-empty">
           <strong>暂无数据</strong>
-          <span>点击右上角"+ 记录"录入第一条，或把 Excel 拖进 {{ importFolderText }} 自动入库</span>
+          <span>{{ emptyHint || `点击右上角"+ 记录"录入第一条，或把 Excel 拖进 ${importFolderText} 自动入库` }}</span>
         </div>
         </div>
       </div>

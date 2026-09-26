@@ -71,7 +71,7 @@ async function openResult(): Promise<void> {
     <header class="performance-header">
       <div>
         <h1>绩效工资</h1>
-        <p class="performance-warning">只生成所选月份“历史工资信息表”中工资类别为“事业”的人员</p>
+        <p class="performance-warning">只含工资类别为“事业”的人员</p>
       </div>
     </header>
 
@@ -109,7 +109,7 @@ async function openResult(): Promise<void> {
         </el-button>
       </div>
       <p class="note">
-        数据源为“历史工资信息表”，分别按所选月份的工资类别筛选。如提示缺少月份，请先到历史工资信息表同步本地数据。
+        缺月份时先到历史工资信息表同步。
       </p>
     </section>
 

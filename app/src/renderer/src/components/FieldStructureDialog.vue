@@ -106,7 +106,7 @@ function save() {
       type="info"
       show-icon
       :closable="false"
-      title="系统字段只允许调整显示和顺序；自定义字段用于 Excel 导入、手工维护和导出，不参与预算同步、工资报账等固定业务规则。"
+      title="系统字段只允许调整显示和顺序；自定义字段用于 Excel 导入、手工维护和导出，不参与工资报账等固定业务规则。"
       style="margin-bottom: 12px"
     />
 

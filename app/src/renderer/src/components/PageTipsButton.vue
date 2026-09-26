@@ -6,6 +6,8 @@ import { getPageTip } from './pageTips'
 const props = defineProps<{
   /** pageTips.ts 里的键。取不到内容时整个按钮不渲染，不会留下点开是空的入口。 */
   tipKey: string
+  /** 按钮文字，默认「操作流程」。 */
+  label?: string
 }>()
 
 const tip = computed(() => getPageTip(props.tipKey))
@@ -22,7 +24,7 @@ const tip = computed(() => getPageTip(props.tipKey))
     <template #reference>
       <button class="page-tips-btn" type="button">
         <el-icon><QuestionFilled /></el-icon>
-        <span>操作流程</span>
+        <span>{{ label || '操作流程' }}</span>
       </button>
     </template>
 
@@ -82,6 +84,7 @@ const tip = computed(() => getPageTip(props.tipKey))
   align-items: center;
   align-self: center;
   justify-content: center;
+  gap: 8px;
   min-width: 0;
 }
 

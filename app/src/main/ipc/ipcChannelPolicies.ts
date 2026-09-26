@@ -131,8 +131,6 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "monthly-payroll:record-push-file-result": {"module":"payroll","action":"monthly-payroll:record-push-file-result","permission":"payroll.submit","audit":true,"sensitiveLevel":"internal"},
   "monthly-payroll:update-push-status": {"module":"payroll","action":"monthly-payroll:update-push-status","permission":"payroll.submit","audit":true,"sensitiveLevel":"internal"},
   "monthly-payroll:update-review-status": {"module":"payroll","action":"monthly-payroll:update-review-status","permission":"payroll.submit","audit":true,"sensitiveLevel":"internal"},
-  "operation-history:list-undoable": {"module":"payroll","action":"operation-history.list-undoable","permission":"audit.read","sensitiveLevel":"sensitive"},
-  "operation-history:undo-batch": {"module":"payroll","action":"operation-history.undo-batch","permission":"payroll.manage","audit":true,"sensitiveLevel":"restricted"},
   "performance-payroll:generate": {"module":"payroll","action":"performance-payroll:generate","permission":"payroll.edit","sensitiveLevel":"sensitive","audit":true},
   "performance-payroll:generate-from-history": {"module":"payroll","action":"performance-payroll:generate-from-history","permission":"payroll.edit","sensitiveLevel":"sensitive","audit":true},
   "personal-tax:generate-import": {"module":"payroll","action":"personal-tax:generate-import","permission":"payroll.edit","audit":true,"sensitiveLevel":"sensitive"},

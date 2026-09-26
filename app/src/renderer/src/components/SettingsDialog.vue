@@ -16,7 +16,6 @@ import type {
 import type {
   BackupSummary,
   MonthlyPayrollSettings,
-  OperationHistoryBatch,
   RecycleBinBatch,
   UnitSettings,
   UnitSettingsLockState
@@ -71,9 +70,6 @@ const fullBackupsLoading = ref(false)
 const creatingFullBackup = ref(false)
 const restoringFullBackup = ref(false)
 const wiping = ref(false)
-const operationHistoryBatches = ref<OperationHistoryBatch[]>([])
-const operationHistoryLoading = ref(false)
-const operationHistoryUndoingId = ref<number | null>(null)
 const recycleBatches = ref<RecycleBinBatch[]>([])
 const recycleLoading = ref(false)
 const recycleRestoringId = ref<number | null>(null)
@@ -82,7 +78,7 @@ const retireBatchKind = 'worksheet.retire-active-employee'
 const activeTab = ref('unit')
 // 「备份与恢复」页内的子切换：备份、操作历史、回收站三块共用一个页签，
 // 各自都带一张大表，堆在一起要滚很久。数据在打开设置时已一次性全刷，切换不再请求。
-const dataMaintenanceView = ref<'backup' | 'operations' | 'recycle'>('backup')
+const dataMaintenanceView = ref<'backup' | 'recycle'>('backup')
 const appVersion = ref('dev')
 const voucherRules = ref<VoucherCheckRule[]>([])
 const voucherRuleLibraryVersion = ref(VOUCHER_CHECK_RULE_LIBRARY_VERSION)
@@ -149,7 +145,6 @@ watch(
     if (visible) {
       activeTab.value = normalizeSettingsTab(props.initialTab)
       void refreshBackupLists()
-      void refreshOperationHistory()
       void refreshRecycleBin()
       void loadUnitSettings()
       void loadPayrollSettings()
@@ -427,43 +422,6 @@ async function refreshRecycleBin() {
     recycleBatches.value = await window.salaryApi.listRecycleBinBatches(200)
   } finally {
     recycleLoading.value = false
-  }
-}
-
-async function refreshOperationHistory() {
-  operationHistoryLoading.value = true
-  try {
-    operationHistoryBatches.value = await window.salaryApi.listUndoableOperationBatches(200)
-  } finally {
-    operationHistoryLoading.value = false
-  }
-}
-
-async function undoHistoryBatch(row: OperationHistoryBatch) {
-  try {
-    await ElMessageBox.confirm(
-      `将把批次 ${row.id} 更新的 ${row.recordCount} 行预算记录恢复到更新前。该操作整批执行，只恢复本批次实际变更的预算字段。`,
-      '撤销预算更新',
-      {
-        type: 'warning',
-        confirmButtonText: '整批撤销',
-        cancelButtonText: '取消'
-      }
-    )
-  } catch {
-    return
-  }
-
-  operationHistoryUndoingId.value = row.id
-  try {
-    const result = await window.salaryApi.undoOperationBatch(row.id)
-    ElMessage.success(`已恢复 ${result.restoredRows} 行，跳过 ${result.skippedRows} 行`)
-    await refreshOperationHistory()
-    emit('changed')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '撤销预算更新失败')
-  } finally {
-    operationHistoryUndoingId.value = null
   }
 }
 
@@ -1228,8 +1186,7 @@ function formatSize(bytes: number): string {
             <el-form-item>
               <el-checkbox v-model="unitForm.hasTemporaryStaff">本单位有临时人员</el-checkbox>
               <div class="unit-option-hint">
-                勾选后，工资月结的源文件区会多出「临时人员工资表」，并按两类人员分别核对社保、个税与公积金。
-                不勾选时整条链路不出现。这一项在系统已有业务数据后仍可修改。
+                勾选后工资报账会多出临时人员工资表，社保按两类人员分别核对。
               </div>
             </el-form-item>
             <el-form-item v-if="unitForm.hasTemporaryStaff" label="大额医疗每人每月">
@@ -1237,8 +1194,7 @@ function formatSize(bytes: number): string {
                 <template #append>元</template>
               </el-input>
               <div class="unit-option-hint">
-                职工大额医疗互助按人头收，个人与单位各一份。临时人员工资表里没有这两列时，
-                按这个标准乘参保人数算出来。每次核对都会拿社保申报文件反算一遍，标准变了会当场提示。
+                临时人员工资表没有这两列时，按此标准 × 参保人数推算。
               </div>
             </el-form-item>
 
@@ -1249,8 +1205,7 @@ function formatSize(bytes: number): string {
                 <el-radio-button label="integrated">本地工资数据</el-radio-button>
               </el-radio-group>
               <div class="unit-option-hint">
-                选「工资表 Excel」时按监控目录里的工资表校准；选「本地工资数据」时直接按本地的
-                在职工资、退休工资、其他工资三张表生成。这是单位长期口径，不会自动切换。
+                单位长期口径，不会自动切换。
               </div>
             </el-form-item>
 
@@ -1259,7 +1214,7 @@ function formatSize(bytes: number): string {
               <el-input-number v-model="payrollSettings.remoteTownshipAllowance" :min="0" :precision="2" :controls="false" />
               <span style="margin-left: 6px">元/人/月</span>
               <div class="unit-option-hint">
-                所有人相同；本单位没有这项就填 0。乡镇补贴核对时，应发的「其他一」= 乡镇补贴新标准 + 这个标准。
+                所有人相同，没有就填 0。
               </div>
             </el-form-item>
 
@@ -1289,12 +1244,10 @@ function formatSize(bytes: number): string {
         <div class="settings-section">
           <h4>外部站点</h4>
           <p>
-            工资流程会用到的人社 / 公积金站点。网址可按本地实际情况自定义；在“一体化系统”页工具条点对应按钮打开，
-            各站独立登录、互不串。站点内手动导出的 Excel 会被拦截到「数据导入\下载待识别」。
+            网址可自定义，在一体化系统页工具条打开。
           </p>
           <p class="unit-lock-tip">
-            编码 / 账号 / 密码在本机加密保存（不参与两端同步、换机需重新录入），打开站点时自动填入登录框——只填不点，
-            验证码 / 短信 / 滑块及“登录”按钮请自行操作。人社单位登录需先切到「单位登录 → 账号密码」页签再自动填入。
+            账号密码本机加密保存，只自动填入、不自动点登录。人社需先切到「单位登录 → 账号密码」页签。
           </p>
           <el-form label-width="72px" label-position="right" size="small">
             <div
@@ -1540,10 +1493,9 @@ function formatSize(bytes: number): string {
       <el-tab-pane label="备份与恢复" name="database">
         <div class="settings-section">
           <h4>备份与恢复</h4>
-          <p>数据库备份、可撤销的操作批次、删除前的数据快照，都在这一页。</p>
+          <p>数据库备份、删除前的数据快照，都在这一页。</p>
           <el-radio-group v-model="dataMaintenanceView" size="small">
             <el-radio-button label="backup">备份</el-radio-button>
-            <el-radio-button label="operations">操作历史</el-radio-button>
             <el-radio-button label="recycle">回收站</el-radio-button>
           </el-radio-group>
         </div>
@@ -1551,7 +1503,7 @@ function formatSize(bytes: number): string {
         <div v-show="dataMaintenanceView === 'backup'">
         <div class="settings-section">
           <h4>全量备份</h4>
-          <p>包含：业务数据库、发票图片/附件、工资数据、数据导入、交换包；采用无压缩打包。保留：本机授权、备份库、登录缓存。</p>
+          <p>包含：业务数据库、发票图片/附件、工资数据、数据导入、交换包。保留：本机授权、备份库、登录缓存。</p>
           <div class="backup-actions">
             <el-button type="primary" :loading="creatingFullBackup" @click="createFullBackup">全量备份所有数据</el-button>
             <el-button
@@ -1580,46 +1532,6 @@ function formatSize(bytes: number): string {
           <el-table-column label="操作" width="120" fixed="right">
             <template #default="{ row }">
               <el-button size="small" text type="warning" @click="restoreFullBackup(row)">恢复</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-        </div>
-
-        <div v-show="dataMaintenanceView === 'operations'">
-        <div class="settings-section">
-          <h4>可撤销操作</h4>
-          <p>这里列出尚未撤销的预算历史工资核对批次。撤销时按更新前快照整批恢复预算三表，已撤销批次不再重复显示。</p>
-          <div>
-            <el-button @click="refreshOperationHistory">刷新操作历史</el-button>
-          </div>
-        </div>
-
-        <el-table
-          :data="operationHistoryBatches"
-          v-loading="operationHistoryLoading"
-          border
-          size="small"
-          height="420"
-          empty-text="暂无可撤销的预算更新"
-        >
-          <el-table-column prop="id" label="批次" width="78" />
-          <el-table-column prop="createdAt" label="时间" min-width="170" />
-          <el-table-column label="基准月份" min-width="120">
-            <template #default="{ row }">{{ row.targetName || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="说明" min-width="260" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.reason || '-' }}</template>
-          </el-table-column>
-          <el-table-column prop="recordCount" label="更新行数" width="100" align="right" />
-          <el-table-column label="操作" width="110" fixed="right">
-            <template #default="{ row }">
-              <el-button
-                size="small"
-                text
-                type="warning"
-                :loading="operationHistoryUndoingId === row.id"
-                @click="undoHistoryBatch(row)"
-              >整批撤销</el-button>
             </template>
           </el-table-column>
         </el-table>

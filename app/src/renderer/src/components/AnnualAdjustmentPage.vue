@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import PageTipsButton from './PageTipsButton.vue'
 import type {
   AnnualAdjustmentFilePick,
   ImportWatcherStatus,
@@ -15,6 +16,7 @@ import type {
  * 社保个税页。
  *
  * - 个税导入文件：选好计入本期收入的字段后生成（每次都要核对字段，所以直接摆在按钮下面）。
+ * - 个税模板、参保模板页面上不再显示：用内置模板；导入目录里识别到模板时照旧优先用它。
  * - 社保、公积金：3 步向导——准备材料 → 预览确认 → 完成。
  *   数据源跟随「系统设置 → 工资设置」里的本单位模式，页面上不再单独选：
  *   以前页面自带单选、每次默认工资表，用本地数据的单位每次都得记得切换。
@@ -34,7 +36,6 @@ const detectedFiles = computed(() => props.importWatcher?.annualAdjustment)
 // ---------------------------------------------------------------------------
 // 个税导入文件
 // ---------------------------------------------------------------------------
-const taxTemplateFile = ref<AnnualAdjustmentFilePick | null>(null)
 const taxResult = ref<PersonalTaxImportGenerateResult | null>(null)
 const taxLoading = ref(false)
 
@@ -58,15 +59,6 @@ const incomeFieldOptions = [
 
 const selectedIncomeFields = ref<string[]>(['岗位工资', '薪级工资', '岗位津贴', '生活补贴', '教（工）龄补贴'])
 
-const taxTemplateName = computed(
-  () => taxTemplateFile.value?.fileName || detectedFiles.value?.taxTemplateWorkbookName || '内置：正常工资薪金所得.xls'
-)
-
-async function chooseTaxTemplate(): Promise<void> {
-  const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({ title: '选择个税模板', multi: false })
-  if (picked?.length) taxTemplateFile.value = picked[0]
-}
-
 async function generateTaxImport(): Promise<void> {
   if (selectedIncomeFields.value.length === 0) {
     ElMessage.warning('请至少选一个计入本期收入的字段')
@@ -75,7 +67,7 @@ async function generateTaxImport(): Promise<void> {
   taxLoading.value = true
   try {
     const next = await window.salaryApi.generatePersonalTaxImport({
-      templateWorkbookPath: taxTemplateFile.value?.filePath ?? detectedFiles.value?.taxTemplateWorkbookPath,
+      templateWorkbookPath: detectedFiles.value?.taxTemplateWorkbookPath,
       incomeFields: [...selectedIncomeFields.value]
     })
     taxResult.value = next
@@ -95,7 +87,6 @@ const step = ref(0)
 const dataSourceMode = ref<SocialBaseDataSourceMode>('salary-workbook')
 const salaryWorkbookFile = ref<AnnualAdjustmentFilePick | null>(null)
 const housingAccountFile = ref<AnnualAdjustmentFilePick | null>(null)
-const socialBaseTemplateFile = ref<AnnualAdjustmentFilePick | null>(null)
 const skipHousing = ref(false)
 const preview = ref<SocialBasePreview | null>(null)
 const batchChoice = ref<Record<string, string>>({})
@@ -120,9 +111,7 @@ const housingAccountPath = computed(() =>
   skipHousing.value ? undefined : housingAccountFile.value?.filePath ?? detectedFiles.value?.housingAccountWorkbookPath
 )
 const housingAccountName = computed(() => housingAccountFile.value?.fileName ?? detectedFiles.value?.housingAccountWorkbookName)
-const socialBaseTemplateName = computed(
-  () => socialBaseTemplateFile.value?.fileName || detectedFiles.value?.socialBaseTemplateWorkbookName || '内置：参保职工列表模板.xlsx'
-)
+const socialBaseTemplatePath = computed(() => detectedFiles.value?.socialBaseTemplateWorkbookPath)
 
 const materialProblems = computed(() => {
   const problems: string[] = []
@@ -134,8 +123,7 @@ const materialProblems = computed(() => {
 
 const pickTargets = {
   salary: { file: salaryWorkbookFile, title: '选择本月工资表' },
-  housing: { file: housingAccountFile, title: '选择公积金个人信息（grxxlist）' },
-  template: { file: socialBaseTemplateFile, title: '选择参保职工列表模板' }
+  housing: { file: housingAccountFile, title: '选择 grxxlist.xls 文件' }
 } as const
 
 async function pick(kind: keyof typeof pickTargets): Promise<void> {
@@ -149,7 +137,7 @@ function buildSocialBaseInput() {
     dataSourceMode: dataSourceMode.value,
     salaryWorkbookPath: dataSourceMode.value === 'salary-workbook' ? salaryWorkbookPath.value : undefined,
     housingAccountWorkbookPath: housingAccountPath.value,
-    socialBaseTemplatePath: socialBaseTemplateFile.value?.filePath ?? detectedFiles.value?.socialBaseTemplateWorkbookPath
+    socialBaseTemplatePath: socialBaseTemplatePath.value
   }
 }
 
@@ -167,7 +155,7 @@ const missingPeople = computed(() => {
 })
 
 // 材料一变，之前的预览就作废，回到第 1 步。
-watch([salaryWorkbookPath, housingAccountPath, socialBaseTemplateName, dataSourceMode], () => {
+watch([salaryWorkbookPath, housingAccountPath, socialBaseTemplatePath, dataSourceMode], () => {
   if (step.value === 1) {
     preview.value = null
     step.value = 0
@@ -261,26 +249,13 @@ async function openOutputFolder(path?: string): Promise<void> {
     <section class="annual-panel">
       <div class="panel-title-row">
         <h2>个税导入文件</h2>
-        <el-button type="primary" :loading="taxLoading" @click="generateTaxImport">生成个税导入</el-button>
-      </div>
-      <div class="file-row">
-        <strong>个税模板</strong>
-        <span>{{ taxTemplateName }}</span>
-        <el-button size="small" @click="chooseTaxTemplate">换模板</el-button>
+        <el-button type="primary" :loading="taxLoading" @click="generateTaxImport">生成个税</el-button>
       </div>
       <div class="income-fields">
-        <strong>计入本期收入（已选 {{ selectedIncomeFields.length }} 项）</strong>
+        <strong>选择参与计算个税基数的工资项目，点击「生成个税」，自动生成个税导入表格（已选 {{ selectedIncomeFields.length }} 项）</strong>
         <el-checkbox-group v-model="selectedIncomeFields">
           <el-checkbox v-for="field in incomeFieldOptions" :key="field" :label="field" :value="field" />
         </el-checkbox-group>
-        <div class="tax-map">
-          <span>固定映射：</span>
-          <span>基本养老保险费=养老保险缴费</span>
-          <span>基本医疗保险费=医疗保险</span>
-          <span>失业保险费=失业保险</span>
-          <span>住房公积金=公积金</span>
-          <span>企业(职业)年金=职业年金缴费</span>
-        </div>
       </div>
       <div v-if="taxResult" class="output-list">
         <button @click="openPath(taxResult.filePath)">个税导入：{{ taxResult.filePath }}</button>
@@ -303,11 +278,6 @@ async function openOutputFolder(path?: string): Promise<void> {
 
       <!-- 第 1 步：准备材料 -->
       <div v-if="step === 0" class="wizard-body">
-        <div class="file-row">
-          <strong>数据源</strong>
-          <span>{{ dataSourceMode === 'integrated' ? '本地工资数据（在职工资）' : '工资表 Excel' }}</span>
-          <small class="source-hint">跟随「系统设置 → 工资设置」</small>
-        </div>
         <div v-if="dataSourceMode === 'salary-workbook'" class="file-row">
           <strong>本月工资表</strong>
           <span :class="{ 'missing-file': !salaryWorkbookName }">{{ salaryWorkbookName || '未找到，请选择' }}</span>
@@ -315,19 +285,17 @@ async function openOutputFolder(path?: string): Promise<void> {
         </div>
         <div class="file-row">
           <strong>公积金个人信息</strong>
-          <span v-if="skipHousing">本次不生成公积金导入表</span>
-          <span v-else :class="{ 'missing-file': !housingAccountName }">
-            {{ housingAccountName || '未找到（公积金系统导出的 grxxlist），没有就只生成社保基数' }}
-          </span>
+          <div class="file-with-tip">
+            <span v-if="skipHousing">本次不生成公积金导入表</span>
+            <span v-else :class="{ 'missing-file': !housingAccountName }">
+              {{ housingAccountName || '选择 grxxlist.xls 文件' }}
+            </span>
+            <PageTipsButton tip-key="annual.housing-download" label="下载方法" />
+          </div>
           <div class="row-actions">
             <el-button size="small" :disabled="skipHousing" @click="pick('housing')">选择</el-button>
             <el-checkbox v-model="skipHousing" size="small">不做公积金</el-checkbox>
           </div>
-        </div>
-        <div class="file-row">
-          <strong>参保模板</strong>
-          <span>{{ socialBaseTemplateName }}</span>
-          <el-button size="small" @click="pick('template')">换模板</el-button>
         </div>
         <small v-for="problem in materialProblems" :key="problem" class="warning-line">{{ problem }}</small>
 
@@ -366,7 +334,7 @@ async function openOutputFolder(path?: string): Promise<void> {
           ｜ 公积金合计 {{ preview.housingAmountTotal }}
         </div>
         <div v-if="!preview.housingAccountAvailable" class="preview-section">
-          <strong class="warning-line">没有公积金个人信息，本次只生成社保基数，不生成公积金导入表。</strong>
+          <strong class="warning-line">本次不生成公积金导入表。</strong>
         </div>
         <div class="preview-section">
           <strong>自动写入 {{ preview.autoChanges.length }} 项</strong>
@@ -481,6 +449,12 @@ async function openOutputFolder(path?: string): Promise<void> {
   color: #b45309;
 }
 
+.file-with-tip {
+  display: flex;
+  align-items: center;
+  gap: 2em;
+  min-width: 0;
+}
 .row-actions {
   display: flex;
   gap: 10px;
@@ -529,11 +503,6 @@ async function openOutputFolder(path?: string): Promise<void> {
 
 .warning-line {
   color: #b45309;
-}
-
-.source-hint {
-  color: #94a3b8;
-  font-size: 12px;
 }
 
 .wizard-steps {

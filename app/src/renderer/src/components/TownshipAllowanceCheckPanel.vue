@@ -23,14 +23,10 @@ const flagText: Record<TownshipCheckChangeView['flag'], string> = {
   zeroing: '应发为 0'
 }
 
-const currentYear = new Date().getFullYear()
-const summary = computed(() => {
-  if (!preview.value) return ''
-  const increased = preview.value.lastIncreaseYear === currentYear ? `今年（${currentYear}）已自动递增乡镇工作年限并重算新标准；` : ''
-  return preview.value.changes.length
-    ? `${increased}有 ${preview.value.changes.length} 人的乡镇补贴与应发标准不一致，需要核对`
-    : `${increased}在职工资的乡镇补贴与应发标准一致`
-})
+// 一致时不显示任何说明，只有不一致才提示人数。
+const summary = computed(() =>
+  preview.value?.changes.length ? `有 ${preview.value.changes.length} 人的乡镇补贴与应发标准不一致，需要核对` : ''
+)
 
 async function runPreview(): Promise<void> {
   loading.value = true
@@ -100,10 +96,6 @@ onMounted(runPreview)
         <el-button size="small" :loading="reverting" @click="revertLast">撤销上次写入</el-button>
       </div>
     </div>
-    <p class="township-hint">
-      应发「其他一」= 乡镇补贴新标准 + 边远乡镇补贴标准（{{ preview?.remoteStandard ?? 0 }} 元，在「系统设置 → 工资设置」里改），
-      对比在职工资 001 批次实际在发的其他一。本地数据模式写入在职工资，生成月度报表时自动出变动文件；工资表模式导出差异清单，照着改工资表的「农村教师补贴」「边远补贴」两列。
-    </p>
 
     <template v-if="preview && preview.changes.length">
       <div class="township-title-row">
@@ -170,13 +162,6 @@ onMounted(runPreview)
   margin-left: auto;
   display: flex;
   gap: 8px;
-}
-
-.township-hint {
-  margin: 0;
-  color: #64748b;
-  font-size: 13px;
-  line-height: 1.6;
 }
 
 .township-note {

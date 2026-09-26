@@ -1,6 +1,6 @@
 // 各页面的「操作流程」提示。
 //
-// **文案写在 src/renderer/src/tips/*.md 里，那三个 md 文件是唯一来源。**
+// **文案写在 src/renderer/src/tips/*.md 里，这些 md 文件是唯一来源。**
 // 直接改 md 即可，改完重新构建就生效；这里只负责把 md 解析成结构，不存任何文案。
 //
 // 两条规矩：
@@ -16,7 +16,9 @@
 // md 的写法：`# ` 是弹窗标题，`## ` 是每条的小标题，其下的文字是正文，
 // 空行分段（段落在界面上会换行显示）。
 
+import annualHousingDownloadMd from '../tips/annual-housing-download.md?raw'
 import payrollMonthlyMd from '../tips/payroll-monthly.md?raw'
+import payrollRetireeMd from '../tips/payroll-retiree.md?raw'
 import reimbursementInvoiceMd from '../tips/reimbursement-invoice.md?raw'
 import reimbursementTravelMd from '../tips/reimbursement-travel.md?raw'
 
@@ -90,7 +92,9 @@ export function parsePageTipMarkdown(source: string): PageTip | null {
 }
 
 const SOURCES: Record<string, string> = {
+  'annual.housing-download': annualHousingDownloadMd,
   'payroll.monthly': payrollMonthlyMd,
+  'payroll.retiree': payrollRetireeMd,
   'reimbursement.invoice': reimbursementInvoiceMd,
   'reimbursement.travel': reimbursementTravelMd
 }

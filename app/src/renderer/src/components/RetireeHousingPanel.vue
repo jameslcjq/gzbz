@@ -87,8 +87,7 @@ const applyLabel = computed(() => `写入退休工资（${selectedKeys.value.len
       </div>
     </div>
     <p class="housing-hint">
-      新房补 = ⌈（上年12月房补 + 基本养老金）× 0.2⌉，见分进元。上年房补取历史工资里的上年12月，不读当前住房补贴，所以重复调整结果不变。
-      追溯差额请自行核算后填入补发工资。
+      新房补 = ⌈（上年12月房补 + 基本养老金）× 0.2⌉，见分进元。
     </p>
 
     <template v-if="preview">
