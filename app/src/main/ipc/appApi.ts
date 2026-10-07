@@ -20,17 +20,12 @@ import { applyConsistencyAuditUpdates, runConsistencyAudit } from '../services/c
 
 import {
   clearImportWatcherLogs,
-  chooseImportWatcherFolder,
   getImportWatcherStatus,
   openImportWatcherFolder
 } from '../services/excelImportWatcher'
 
 import { listWorkflows, runWorkflow } from '../services/workflowRegistry'
-import {
-  generateMonthlyPayrollReportView,
-  inspectMonthlyPayrollSourcePeriods
-} from '../services/monthly-payroll/monthlyPayroll'
-import { splitBackpayWorkbookBySalaryType } from '../services/monthly-payroll/backpayPushWorkbook'
+import { inspectMonthlyPayrollSourcePeriods } from '../services/monthly-payroll/monthlyPayroll'
 import { withSyncBusy } from '../services/sync/syncBusy'
 import {
   prepareMonthlyPayrollSalaryPush,
@@ -39,12 +34,7 @@ import {
 import type { MonthlyPayrollPushFileResult, MonthlyPayrollSalaryPushPlan } from '../../shared/types'
 
 import { computeSalaryQuotaMatchLocalSummary } from '../services/monthly-payroll/quotaMatchLocalSummary'
-import {
-  assertInsideBusinessRoots,
-  payrollInstance,
-  resolveSalaryPeriodOutputDirForRead
-} from '../config/paths'
-import type { PayrollInstanceSummary } from '../../shared/payrollInstance'
+import { resolveSalaryPeriodOutputDirForRead } from '../config/paths'
 
 import { readUnitSettings } from '../services/unitSettings'
 import { appendPushLog, ensurePushLogDir } from '../services/pushLog'
@@ -76,13 +66,10 @@ import type {
   WorkflowDefinition,
   WorkflowRunResult,
   WorkflowRunPayload,
-  MonthlyPayrollReportResult,
   UnitSettings,
   AutomationCaptureResult,
   AutomationHelperStatus,
   PersonnelExpensePlanPrefillResult,
-  BackpaySplitFile,
-  LocalFileBase64,
   SalaryQuotaMatchLocalSummary
 } from '../../shared/types'
 
@@ -131,7 +118,6 @@ export function registerAppIpc(): void {
   const ipcMain = createLicensedIpcMain()
 
   ipcMain.handle('app:get-version', (): string => app.getVersion())
-  ipcMain.handle('app:get-instance', (): PayrollInstanceSummary => payrollInstance)
   ipcMain.handle('auth:get-session', (): AuthSession => getCurrentAuthSession())
   ipcMain.handle('auth:login', (_event, input: AuthLoginInput): AuthSession => login(input ?? {}))
   ipcMain.handle('auth:logout', (): AuthSession => logout())
@@ -193,10 +179,6 @@ export function registerAppIpc(): void {
     return getImportWatcherStatus()
   })
 
-  ipcMain.handle('import-watcher:choose-folder', (): Promise<ImportWatcherStatus> => {
-    return chooseImportWatcherFolder()
-  })
-
   ipcMain.handle('import-watcher:open-folder', (): Promise<ImportWatcherStatus> => {
     return openImportWatcherFolder()
   })
@@ -222,35 +204,6 @@ export function registerAppIpc(): void {
   ipcMain.handle(
     'salary-quota-match:local-summary',
     (): Promise<SalaryQuotaMatchLocalSummary> => computeSalaryQuotaMatchLocalSummary()
-  )
-
-  ipcMain.handle(
-    'local-file:read-base64',
-    async (_event, filePath: string): Promise<LocalFileBase64> => {
-      const { readFileSync, statSync } = await import('node:fs')
-      const { basename, extname } = await import('node:path')
-      if (!filePath) throw new Error('文件路径为空')
-      const ext = extname(filePath).toLowerCase()
-      if (!['.xls', '.xlsx', '.csv'].includes(ext)) {
-        throw new Error('只允许读取 Excel/CSV 导入文件')
-      }
-      assertInsideBusinessRoots(filePath, '导入文件')
-      const buffer = readFileSync(filePath)
-      const stat = statSync(filePath)
-      return {
-        filePath,
-        fileName: basename(filePath),
-        base64: buffer.toString('base64'),
-        size: stat.size
-      }
-    }
-  )
-
-  ipcMain.handle(
-    'monthly-payroll:split-backpay-by-salary-type',
-    async (_event, filePath: string): Promise<BackpaySplitFile[]> => {
-      return (await splitBackpayWorkbookBySalaryType(filePath))
-    }
   )
 
   ipcMain.handle(
@@ -290,13 +243,6 @@ export function registerAppIpc(): void {
       )
 
       return result
-    }
-  )
-
-  ipcMain.handle(
-    'monthly-payroll:generate-report-view',
-    (_event, payload?: WorkflowRunPayload): Promise<MonthlyPayrollReportResult> => {
-      return generateMonthlyPayrollReportView(payload?.monthlyPayroll)
     }
   )
 

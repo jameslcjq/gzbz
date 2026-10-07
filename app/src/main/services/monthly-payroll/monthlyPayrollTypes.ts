@@ -90,6 +90,8 @@ export type IntegratedActiveAggregates = {
   失业保险: number
   公积金: number
   五险一金合计: number
+  /** 支出一/二/三 合计：已计入代扣工资（与一体化同口径），凭证尚无对应科目。 */
+  支出合计: number
 }
 
 export type IntegratedSimpleAggregates = {

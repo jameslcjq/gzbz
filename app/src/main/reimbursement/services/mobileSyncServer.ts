@@ -112,10 +112,6 @@ function waitForHealth(url: string, timeoutMs = 6000): Promise<void> {
   })
 }
 
-export function getMobileSyncServerStatus(): MobileSyncServerStatus {
-  return normalizeStatus()
-}
-
 export async function startMobileSyncServer(): Promise<MobileSyncServerStatus> {
   if (serverProcess && !serverProcess.killed && serverProcess.exitCode === null) return normalizeStatus()
 

@@ -141,10 +141,6 @@ export async function openImportWatcherFolder(): Promise<ImportWatcherStatus> {
   return getImportWatcherStatus()
 }
 
-export async function chooseImportWatcherFolder(): Promise<ImportWatcherStatus> {
-  return openImportWatcherFolder()
-}
-
 async function readRecentImportLogs(): Promise<ExcelImportLog[]> {
   const database = await getDatabase()
   const persistedLogs = await all<{

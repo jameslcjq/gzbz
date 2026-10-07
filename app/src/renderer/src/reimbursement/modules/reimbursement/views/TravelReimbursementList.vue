@@ -14,6 +14,11 @@ import {
   TRAVEL_REIMBURSEMENT_SUBJECTS,
   isTravelReimbursementSubject
 } from '../../../../../../shared/travelReimbursement'
+import {
+  normalizeTravelEdit,
+  type TravelEditInput,
+  type TravelEditLineInput
+} from '../../../../../../shared/travelLocalEdit'
 import TravelReimbursementDocuments from './TravelReimbursementDocuments.vue'
 import { saveBankAccountRows } from './travelBankAccountSave'
 import {
@@ -35,6 +40,7 @@ const detailMoneyColumns = [
   { prop: 'city_transport_fee', label: '市内交通费' },
   { prop: 'insurance_fee', label: '交通保险费' },
   { prop: 'ticket_fee', label: '订（退）票费' },
+  { prop: 'meeting_fee', label: '会务费' },
   { prop: 'line_amount', label: '行程合计' }
 ] as const
 const status = ref<TravelIntegrationStatus>({ centerUrl: '', licensed: false })
@@ -55,6 +61,126 @@ const detailVisible = ref(false)
 const detailApplication = ref<TravelApplication | null>(null)
 const documentsRef = ref<InstanceType<typeof TravelReimbursementDocuments> | null>(null)
 const detailPrinting = ref(false)
+// 服务器连不上时列表用的是本机副本：说清楚是哪天拉的、为什么没连上。
+const listSource = ref<{ source: 'server' | 'cache'; pulledAt?: string; reason?: string }>({ source: 'server' })
+
+// === 本地修改 ===
+// 申请人扫码提交后自己改不了，填错了在这里改。只存本机（两台同步），不回写服务器；
+// 打印、报账都以改后的为准。已进报账批次的不能改，要改先撤销批次。
+const editVisible = ref(false)
+const editSaving = ref(false)
+const editTarget = ref<TravelApplication | null>(null)
+const editForm = ref<TravelEditInput>({ applicant_name: '', lines: [] })
+const editMoneyFields = [
+  { prop: 'transport_fee', label: '城市间交通费' },
+  { prop: 'hotel_fee', label: '住宿费' },
+  { prop: 'meal_allowance', label: '伙食补助费' },
+  { prop: 'city_transport_fee', label: '市内交通费' },
+  { prop: 'insurance_fee', label: '交通保险费' },
+  { prop: 'ticket_fee', label: '订（退）票费' },
+  { prop: 'meeting_fee', label: '会务费' }
+] as const
+
+function editLineFrom(line: TravelApplication['lines'][number]): TravelEditLineInput {
+  return {
+    travel_date: line.travel_date,
+    start_place: line.start_place,
+    end_place: line.end_place,
+    purpose: line.purpose,
+    days: Number(line.days || 0),
+    hotel_nights: line.hotel_nights ?? Math.max(0, Number(line.days || 0) - 1),
+    allowance_standard: Number(line.allowance_standard || 0),
+    transport_fee: Number(line.transport_fee || 0),
+    hotel_fee: Number(line.hotel_fee || 0),
+    meal_allowance: Number(line.meal_allowance || 0),
+    city_transport_fee: Number(line.city_transport_fee || 0),
+    insurance_fee: Number(line.insurance_fee || 0),
+    ticket_fee: Number(line.ticket_fee || 0),
+    meeting_fee: Number(line.meeting_fee || 0)
+  }
+}
+
+function openEdit(row: TravelApplication): void {
+  if (!canReimburse(row)) {
+    ElMessage.warning(`登记 ${row.application_no || row.id} 已报账，要修改请先在「已报发票」撤销该批次`)
+    return
+  }
+  editTarget.value = row
+  editForm.value = {
+    applicant_name: row.applicant_name || '',
+    department: row.department || '',
+    transport: row.transport || '',
+    traveler_count: Number(row.traveler_count || 1),
+    remark: row.remark || '',
+    lines: (row.lines || []).map(editLineFrom)
+  }
+  editVisible.value = true
+}
+
+function addEditLine(): void {
+  const last = editForm.value.lines[editForm.value.lines.length - 1]
+  editForm.value.lines.push({
+    travel_date: last?.travel_date || todayText(),
+    start_place: last?.end_place || '',
+    end_place: '',
+    purpose: last?.purpose || '',
+    days: 1,
+    hotel_nights: 0,
+    allowance_standard: 0
+  })
+}
+
+function removeEditLine(index: number): void {
+  editForm.value.lines.splice(index, 1)
+}
+
+// 预览：与主进程保存时同一个函数算，界面上看到的合计就是存下去、打印出来的合计。
+const editPreview = computed(() => {
+  if (!editTarget.value) return { ok: false as const, error: '' }
+  try {
+    return { ok: true as const, content: normalizeTravelEdit(plain(editForm.value), editTarget.value) }
+  } catch (error) {
+    return { ok: false as const, error: (error as Error).message }
+  }
+})
+
+function replaceApplication(next: TravelApplication): void {
+  applications.value = applications.value.map((app) => (Number(app.id) === Number(next.id) ? { ...next, status: app.status, batch_no: app.batch_no } : app))
+  selectedRows.value = selectedRows.value.filter((app) => Number(app.id) !== Number(next.id))
+  if (detailApplication.value && Number(detailApplication.value.id) === Number(next.id)) detailApplication.value = next
+}
+
+async function saveEdit(): Promise<void> {
+  const target = editTarget.value
+  if (!target) return
+  if (!editPreview.value.ok) {
+    ElMessage.warning(editPreview.value.error || '请检查填写内容')
+    return
+  }
+  editSaving.value = true
+  try {
+    const saved = await window.salaryApi.saveTravelEdit(Number(target.id), plain(editForm.value))
+    replaceApplication(saved)
+    editVisible.value = false
+    ElMessage.success(`已保存登记 ${target.application_no || target.id} 的本地修改（不回写服务器）`)
+  } catch (error) {
+    ElMessage.error('保存修改失败：' + (error as Error).message)
+  } finally {
+    editSaving.value = false
+  }
+}
+
+// 不弹确认框：恢复只是丢掉本机的修改，服务器版本一直都在，误点了再改一次即可。
+async function discardEdit(row: TravelApplication): Promise<void> {
+  try {
+    await window.salaryApi.discardTravelEdit(Number(row.id))
+    editVisible.value = false
+    ElMessage.success(`登记 ${row.application_no || row.id} 已恢复为服务器版本`)
+    await loadList()
+  } catch (error) {
+    ElMessage.error('恢复失败：' + (error as Error).message)
+  }
+}
 
 function showApplication(row: TravelApplication): void {
   detailApplication.value = row
@@ -171,6 +297,9 @@ async function loadList(): Promise<void> {
     applications.value = result.applications || []
     settingsBySchool.value = result.settingsBySchool || {}
     selectedRows.value = []
+    listSource.value = result.source === 'cache'
+      ? { source: 'cache', pulledAt: result.cachePulledAt, reason: result.offlineReason }
+      : { source: 'server' }
   } catch (error) {
     ElMessage.error('加载差旅数据失败：' + (error as Error).message)
   } finally {
@@ -419,6 +548,15 @@ onMounted(async () => {
       </div>
     </div>
 
+    <el-alert
+      v-if="listSource.source === 'cache'"
+      type="warning"
+      show-icon
+      :closable="false"
+      :title="`服务器暂时连不上，下面是本机保存的副本（拉取于 ${listSource.pulledAt ? new Date(listSource.pulledAt).toLocaleString('zh-CN') : '未知时间'}）。可以查看、修改、打印；执行报账需要连上服务器。`"
+      :description="listSource.reason"
+    />
+
     <div v-if="selectedRows.length" class="travel-batch-bar">
       <span>已选 {{ selectedRows.length }} 条，合计 <b>{{ money(selectedTotal) }}</b></span>
       <span v-if="reimbursedSelectedCount" class="travel-batch-note">
@@ -452,7 +590,15 @@ onMounted(async () => {
         sortable
         :sort-method="(a: TravelApplication, b: TravelApplication) =>
           String(a.applicant_name || '').localeCompare(String(b.applicant_name || ''), 'zh-CN')"
-      />
+      >
+        <template #default="{ row }">
+          {{ row.applicant_name }}
+          <el-tag v-if="row.local_edited" size="small" type="primary" effect="plain" class="travel-edited-tag">本地已改</el-tag>
+          <el-tooltip v-if="row.server_changed_since_edit" content="本地修改之后，服务器上这条登记又被改过。打开「修改」可对照，或恢复为服务器版本。" placement="top">
+            <el-tag size="small" type="warning" effect="plain" class="travel-edited-tag">服务器又改过</el-tag>
+          </el-tooltip>
+        </template>
+      </el-table-column>
       <el-table-column label="出差日期" min-width="190">
         <template #default="{ row }">{{ dateRange(row) }}</template>
       </el-table-column>
@@ -467,9 +613,10 @@ onMounted(async () => {
       </el-table-column>
       <el-table-column prop="batch_no" label="报账批次" width="150" show-overflow-tooltip />
       <!-- 删除发到服务端（软删除），网页端和这里一起看不见。已进有效批次的会被主进程拦下。 -->
-      <el-table-column label="操作" width="160" align="center" fixed="right">
+      <el-table-column label="操作" width="200" align="center" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click="showApplication(row)">查看填报</el-button>
+          <el-button link type="primary" size="small" :disabled="!canReimburse(row)" @click="openEdit(row)">修改</el-button>
           <el-button
             link
             type="danger"
@@ -500,7 +647,10 @@ onMounted(async () => {
           <el-descriptions-item label="更新时间" :span="2">{{ detailApplication.updated_at || '—' }}</el-descriptions-item>
           <el-descriptions-item label="备注" :span="3">{{ detailApplication.remark || '—' }}</el-descriptions-item>
         </el-descriptions>
-        <p>以下为网上填报的逐项明细；核对无误后可直接打印报销单。网上修改后，请关闭窗口并刷新列表。</p>
+        <p v-if="detailApplication.local_edited">
+          这条登记已在本机修改（{{ detailApplication.local_edited_at ? new Date(detailApplication.local_edited_at).toLocaleString('zh-CN') : '' }}），以下为修改后的明细，打印和报账都以它为准；服务器上的原登记没有改动。
+        </p>
+        <p v-else>以下为网上填报的逐项明细；核对无误后可直接打印报销单。填错了可以点列表里的「修改」在本机更正。</p>
         <el-table :data="detailApplication.lines || []" border size="small" max-height="440">
           <el-table-column type="index" label="序号" width="55" fixed />
           <el-table-column prop="travel_date" label="出差日期" width="110" />
@@ -628,6 +778,89 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
+    <el-dialog
+      v-model="editVisible"
+      :title="`修改差旅登记 ${editTarget?.application_no || ''}`"
+      width="96%"
+      :close-on-click-modal="false"
+      :teleported="false"
+    >
+      <template v-if="editTarget">
+        <div class="travel-edit-tip">
+          只改本机（两台机器同步），不回写服务器。打印、报账都以改后的为准；金额按差旅系统同一套算法重算。
+          <span v-if="editTarget.server_changed_since_edit" class="travel-edit-warn">本地修改之后服务器上又改过这条登记，若要以服务器为准请点「恢复服务器版本」。</span>
+        </div>
+        <el-form label-width="90px" size="small" class="travel-edit-head">
+          <el-form-item label="出差人">
+            <el-input v-model="editForm.applicant_name" placeholder="多人出差时第一个人为收款人" />
+          </el-form-item>
+          <el-form-item label="部门">
+            <el-input v-model="editForm.department" />
+          </el-form-item>
+          <el-form-item label="交通工具">
+            <el-input v-model="editForm.transport" />
+          </el-form-item>
+          <el-form-item label="出差人数">
+            <el-input-number v-model="editForm.traveler_count" :min="1" :max="99" :step="1" controls-position="right" />
+          </el-form-item>
+          <el-form-item label="备注" class="travel-edit-remark">
+            <el-input v-model="editForm.remark" />
+          </el-form-item>
+        </el-form>
+        <el-table :data="editForm.lines" border size="small" max-height="420">
+          <el-table-column type="index" label="序号" width="55" fixed />
+          <el-table-column label="出差日期" width="140">
+            <template #default="{ row }">
+              <el-date-picker v-model="row.travel_date" type="date" value-format="YYYY-MM-DD" size="small" style="width: 125px" :clearable="false" />
+            </template>
+          </el-table-column>
+          <el-table-column label="出发地" min-width="140">
+            <template #default="{ row }"><el-input v-model="row.start_place" size="small" /></template>
+          </el-table-column>
+          <el-table-column label="目的地" min-width="140">
+            <template #default="{ row }"><el-input v-model="row.end_place" size="small" /></template>
+          </el-table-column>
+          <el-table-column label="出差事由" min-width="160">
+            <template #default="{ row }"><el-input v-model="row.purpose" size="small" /></template>
+          </el-table-column>
+          <el-table-column label="天数" width="90">
+            <template #default="{ row }"><el-input-number v-model="row.days" :min="0" :step="1" size="small" controls-position="right" style="width: 78px" /></template>
+          </el-table-column>
+          <el-table-column label="住宿晚数" width="90">
+            <template #default="{ row }"><el-input-number v-model="row.hotel_nights" :min="0" :step="1" size="small" controls-position="right" style="width: 78px" /></template>
+          </el-table-column>
+          <el-table-column v-for="field in editMoneyFields" :key="field.prop" :label="field.label" width="115">
+            <template #default="{ row }">
+              <el-input-number v-model="row[field.prop]" :min="0" :precision="2" :step="10" size="small" :controls="false" style="width: 100px" />
+            </template>
+          </el-table-column>
+          <el-table-column label="行程合计" width="110" align="right">
+            <template #default="{ $index }">
+              {{ editPreview.ok ? money(editPreview.content.lines[$index]?.line_amount) : '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="" width="60" align="center" fixed="right">
+            <template #default="{ $index }">
+              <el-button link type="danger" size="small" :disabled="editForm.lines.length <= 1" @click="removeEditLine($index)">删行</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="travel-edit-foot">
+          <el-button size="small" @click="addEditLine">添加一行</el-button>
+          <span v-if="editPreview.ok">
+            共 {{ editPreview.content.total_days }} 天，合计 <b>{{ money(editPreview.content.total_amount) }}</b>
+            （修改前 {{ money(editTarget.total_amount) }}）
+          </span>
+          <span v-else class="travel-edit-warn">{{ editPreview.error }}</span>
+        </div>
+      </template>
+      <template #footer>
+        <el-button @click="editVisible = false">取消</el-button>
+        <el-button v-if="editTarget?.local_edited" type="warning" plain @click="discardEdit(editTarget)">恢复服务器版本</el-button>
+        <el-button type="primary" :loading="editSaving" :disabled="!editPreview.ok" @click="saveEdit">保存到本机</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="bankDialogVisible" title="补录收款银行信息" width="720px" :close-on-click-modal="false">
       <div class="travel-bank-tip">
         以下人员还没有收款账户，填完会存进「银行账号」表并自动重新生成报账表，下次不用再填。
@@ -654,6 +887,37 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.travel-edited-tag {
+  margin-left: 4px;
+}
+
+.travel-edit-tip {
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.travel-edit-warn {
+  color: var(--el-color-warning);
+}
+
+.travel-edit-head {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: 12px;
+}
+
+.travel-edit-head .travel-edit-remark {
+  grid-column: span 4;
+}
+
+.travel-edit-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 10px;
+}
+
 .travel-bank-tip {
   margin-bottom: 10px;
   font-size: 12px;

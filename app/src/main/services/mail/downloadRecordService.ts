@@ -1,20 +1,4 @@
-import { getDatabase, all, get, run } from '../../db/connection'
-import type { MailDownloadRecord } from '../../../shared/types'
-
-interface RecordRow {
-  id: number
-  account_id: number
-  message_uid: number
-  message_id: string | null
-  message_date: string | null
-  from_address: string | null
-  subject: string | null
-  attachment_filename: string
-  attachment_size: number
-  attachment_hash: string | null
-  saved_path: string
-  created_at: string | null
-}
+import { getDatabase, get, run } from '../../db/connection'
 
 export async function mailAttachmentAlreadyDownloaded(
   accountId: number,
@@ -58,31 +42,6 @@ export async function insertMailDownloadRecord(data: {
       data.savedPath
     ]
   )
-}
-
-export async function listMailDownloadRecords(
-  limit: number = 200,
-  offset: number = 0
-): Promise<MailDownloadRecord[]> {
-  const database = await getDatabase()
-  const rows = await all<RecordRow>(
-    database,
-    'SELECT * FROM mail_download_records ORDER BY created_at DESC LIMIT ? OFFSET ?',
-    [limit, offset]
-  )
-  return rows.map((r) => ({
-    id: r.id,
-    messageUid: r.message_uid,
-    messageId: r.message_id ?? undefined,
-    messageDate: r.message_date ?? '',
-    fromAddress: r.from_address ?? '',
-    subject: r.subject ?? '',
-    attachmentFilename: r.attachment_filename,
-    attachmentSize: r.attachment_size,
-    savedPath: r.saved_path,
-    accountId: r.account_id,
-    createdAt: r.created_at ?? undefined
-  }))
 }
 
 export async function clearMailDownloadRecords(accountId?: number): Promise<number> {

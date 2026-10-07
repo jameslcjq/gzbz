@@ -56,15 +56,6 @@ export type SalaryImportWorkbookSheet = {
   aoa: Array<Array<string | number>>
 }
 
-export async function writeSalaryImportWorkbook(
-  filePath: string,
-  salary: SalarySummary,
-  options: SalaryImportWorkbookOptions = {}
-): Promise<number> {
-  const sheets = await buildSalaryImportWorkbookSheets(salary, options)
-  return writeSalaryImportWorkbookSheets(filePath, sheets)
-}
-
 /** 把素材写成 .xls，返回数据行数（不含表头）。重出与首次生成走的是同一段代码。 */
 export function writeSalaryImportWorkbookSheets(
   filePath: string,

@@ -12,7 +12,6 @@ import { setupInvoiceIpc } from './ipc/invoice'
 import { setupMobileSyncIpc } from './ipc/mobileSync'
 import { setupPrintIpc } from './ipc/print'
 import { setupReimbursementIpc } from './ipc/reimbursement'
-import { setupReportIpc } from './ipc/report'
 import { setupSettingsIpc } from './ipc/settings'
 
 const IPC_PREFIX = 'reimbursement:'
@@ -55,19 +54,9 @@ export function initializeReimbursementModule(): void {
   if (!moduleFeatures.reimbursement) return
 
   registerWithReimbursementPrefix(() => {
-    ipcMain.handle('db:runMigrations', async () => {
-      try {
-        runMigrations()
-        return { success: true }
-      } catch (error) {
-        return { success: false, error: error instanceof Error ? error.message : String(error) }
-      }
-    })
-
     setupExportIpc()
     setupImportIpc()
     setupPrintIpc()
-    setupReportIpc()
     setupCrudIpc()
     setupInvoiceIpc()
     setupSettingsIpc()

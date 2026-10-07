@@ -1,71 +1,46 @@
 import { dialog } from 'electron'
-import { copyFileSync, mkdirSync } from 'node:fs'
-import { basename, extname } from 'node:path'
-
-
+import { mkdirSync } from 'node:fs'
+import { basename } from 'node:path'
 import { readUnitSettings } from './unitSettings'
 import { getCachedImportFolder } from './excelImportWatcher'
 
 import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 import { parseSalaryWorkbook } from './monthly-payroll/monthlyPayrollParsers'
-import { writeSalaryImportWorkbook } from './monthly-payroll/salaryImportWorkbook'
-import type { SalarySummary } from './monthly-payroll/monthlyPayrollTypes'
 import type {
-  AnnualAdjustmentApplyInput,
-  AnnualAdjustmentApplyResult,
   AnnualAdjustmentChooseFilesRequest,
   AnnualAdjustmentFilePick,
-  AnnualAdjustmentPreview,
-  AnnualAdjustmentPreviewInput,
   PersonalTaxImportGenerateInput,
   PersonalTaxImportGenerateResult,
   SocialBaseApplyInput,
   SocialBaseApplyResult,
   SocialBasePreview,
-  SocialBasePreviewInput,
-  SocialInsuranceBaseExportInput,
-  SocialInsuranceBaseExportResult
+  SocialBasePreviewInput
 } from '../../shared/types'
 import {
-  AnnualHousingAccountRow,
-  AnnualSalaryRow,
   PersonalTaxRow,
   applyIntegratedPlan,
   archiveConsumedImportFile,
-  buildAnnualIntegratedPlan,
-  buildAnnualSalaryRowsFromActiveWorksheet,
   buildChangeDetailContext,
-  buildMissingIntegratedWarnings,
   buildPersonalTaxRows,
-  buildPreviewSummary,
   buildSocialBaseChangeRows,
   buildSocialBaseIntegratedPlan,
   changedIdsFromPlan,
   num,
-  prepareAnnualSources,
-  readAnnualSources,
-  readHousingAccountRowsFromWorkbook,
   resolveBuiltinTemplatePath,
   resolveSocialBaseManual,
   resolveSocialBaseSource,
   roundMoney,
   roundWholeMoney,
-  safeFileStem,
   seedIntegratedActiveFromSalarySummary,
   socialBaseRowsFromSalaryRows,
-  syncIntegratedUnitNameForPeople,
   timestamp,
-  validateAnnualInput,
   validateUpdatedSalaryInsuranceTotals,
   writeAnnualValuesBackToSalaryWorkbook,
-  writeAnnualValuesToSalaryWorkbook,
   writeChangeDetailWorkbook,
   writeHousingDeclarationWorkbook,
   writePersonalTaxWorkbook,
   writeSocialInsuranceBaseWorkbook
 } from './annualAdjustmentHelpers'
-
-
 export async function chooseAnnualAdjustmentFiles(
   request: AnnualAdjustmentChooseFilesRequest
 ): Promise<AnnualAdjustmentFilePick[] | null> {
@@ -87,131 +62,6 @@ export async function chooseAnnualAdjustmentFiles(
 }
 
 
-export async function previewAnnualAdjustment(
-  input: AnnualAdjustmentPreviewInput
-): Promise<AnnualAdjustmentPreview> {
-  validateAnnualInput(input)
-  const sources = await readAnnualSources(input)
-  const prepared = prepareAnnualSources(sources)
-  const integratedPlan = await buildAnnualIntegratedPlan(prepared.people)
-  return {
-    unitName: sources.unitName,
-    summary: buildPreviewSummary(sources, prepared, integratedPlan),
-    sourceRows: prepared.sourceRows.slice(0, 200),
-    integratedChanges: integratedPlan.changes.slice(0, 100),
-    manualIntegratedChanges: integratedPlan.manual.slice(0, 100)
-  }
-}
-
-
-export async function applyAnnualAdjustment(
-  input: AnnualAdjustmentApplyInput
-): Promise<AnnualAdjustmentApplyResult> {
-  validateAnnualInput(input)
-  const sources = await readAnnualSources(input)
-  const prepared = prepareAnnualSources(sources, {
-    confirmNameIdCardMismatch: Boolean(input.confirmNameIdCardMismatch)
-  })
-  if (prepared.nameIdCardMismatches.length > 0 && !input.confirmNameIdCardMismatch) {
-    throw new Error(
-      `发现 ${prepared.nameIdCardMismatches.length} 条同名但身份证不同的五险一金明细，需要人工确认后再继续。`
-    )
-  }
-  const integratedPlan = await buildAnnualIntegratedPlan(prepared.people)
-  const outputDir = getDataOutputPath()
-  mkdirSync(outputDir, { recursive: true })
-  const stamp = timestamp()
-
-  const salaryBackupPath = getUniqueDataOutputPath(
-    `社保个税_${safeFileStem(input.salaryWorkbookPath)}_原始备份_${stamp}${extname(input.salaryWorkbookPath) || '.xlsx'}`
-  )
-  copyFileSync(input.salaryWorkbookPath, salaryBackupPath)
-  const salaryOutputPath = input.salaryWorkbookPath
-  const salaryApplied = await writeAnnualValuesToSalaryWorkbook({
-    salaryWorkbookPath: salaryBackupPath,
-    outputPath: salaryOutputPath,
-    people: prepared.people
-  })
-
-  let salaryImportSource: SalarySummary | undefined
-  const readUpdatedSalary = async (): Promise<SalarySummary> => {
-    salaryImportSource ??= await parseSalaryWorkbook(salaryOutputPath)
-    return salaryImportSource
-  }
-  validateUpdatedSalaryInsuranceTotals(prepared.people, await readUpdatedSalary())
-
-  let integratedApplied = 0
-  let integratedInserted = 0
-  let integratedUnitNameUpdated = 0
-  if (input.confirmIntegratedWriteBack) {
-    if (integratedPlan.existingRowCount === 0) {
-      integratedInserted = await seedIntegratedActiveFromSalarySummary(await readUpdatedSalary(), prepared.people)
-    } else {
-      await applyIntegratedPlan(integratedPlan)
-      integratedApplied = integratedPlan.changes.length
-      integratedUnitNameUpdated = await syncIntegratedUnitNameForPeople(prepared.people)
-    }
-  }
-
-  let salaryImportPath: string | undefined
-  const salaryImportWarnings: string[] = []
-  try {
-    const salaryImportSource = await readUpdatedSalary()
-    const candidatePath = getUniqueDataOutputPath(`社保个税_工资导入_五险一金_${stamp}.xls`)
-    await writeSalaryImportWorkbook(candidatePath, salaryImportSource)
-    salaryImportPath = candidatePath
-  } catch (error) {
-    salaryImportWarnings.push(
-      `工资导入文件生成失败：${error instanceof Error ? error.message : String(error)}`
-    )
-  }
-
-  let housingDeclarationPath: string | undefined
-  let housingMissingLogPath: string | undefined
-  if (input.housingAccountWorkbookPath) {
-    const housingOutput = await writeHousingDeclarationWorkbook({
-      outputDir,
-      stamp,
-      unitName: sources.unitName,
-      templateWorkbookPath: resolveBuiltinTemplatePath('grjcjsList.xls'),
-      salaryRows: sources.salaryRows,
-      housingByIdCard: prepared.housingByIdCard
-    })
-    housingDeclarationPath = housingOutput.workbookPath
-    housingMissingLogPath = housingOutput.missingLogPath
-  }
-
-  const integratedMessages: string[] = []
-  if (integratedInserted) {
-    integratedMessages.push(`在职工资新增 ${integratedInserted} 人`)
-  } else {
-    if (integratedApplied) integratedMessages.push(`在职工资回写 ${integratedApplied} 项`)
-    if (integratedUnitNameUpdated) integratedMessages.push(`单位名称修正 ${integratedUnitNameUpdated} 行`)
-  }
-  const integratedMessage = integratedMessages.length ? `，${integratedMessages.join('，')}` : ''
-
-  return {
-    ok: true,
-    message: `已更新五险一金工资表，工资表写回 ${salaryApplied} 人${integratedMessage}`,
-    salaryOutputPath,
-    salaryBackupPath,
-    salaryImportPath,
-    housingDeclarationPath,
-    housingMissingLogPath,
-    salaryApplied,
-    integratedApplied,
-    integratedInserted,
-    integratedManualCount: integratedPlan.manual.length,
-    warnings: [
-      ...prepared.warnings,
-      ...salaryImportWarnings,
-      ...(integratedInserted ? [] : buildMissingIntegratedWarnings(integratedPlan.missing)),
-      ...(integratedPlan.manual.length
-        ? [`在职工资有 ${integratedPlan.manual.length} 项需要人工判断，未自动回写`]
-        : [])
-    ]
-  }
-}
 
 
 export async function generatePersonalTaxImportWorkbook(
@@ -249,115 +99,6 @@ export async function generatePersonalTaxImportWorkbook(
   }
 }
 
-
-export async function exportSocialInsuranceBaseWorkbook(
-  input: SocialInsuranceBaseExportInput
-): Promise<SocialInsuranceBaseExportResult> {
-  if (input.baseFields.length === 0) throw new Error('请至少选择一个计入社保基数的工资字段')
-
-  const outputDir = getDataOutputPath()
-  mkdirSync(outputDir, { recursive: true })
-  const stamp = timestamp()
-
-  let salaryRows: AnnualSalaryRow[]
-  let housingByIdCard = new Map<string, AnnualHousingAccountRow>()
-  let unitName = ''
-  let salaryOutputPath: string | undefined
-  let salaryBackupPath: string | undefined
-  let salaryApplied: number | undefined
-  const warnings: string[] = []
-
-  if (input.salaryWorkbookPath) {
-    const sources = await readAnnualSources({
-      salaryWorkbookPath: input.salaryWorkbookPath,
-      housingAccountWorkbookPath: input.housingAccountWorkbookPath,
-      insuranceDetailWorkbookPaths: input.insuranceDetailWorkbookPaths ?? []
-    })
-    const prepared = prepareAnnualSources(sources)
-    salaryRows = sources.salaryRows
-    housingByIdCard = prepared.housingByIdCard
-    unitName = sources.unitName
-    warnings.push(...prepared.warnings)
-    if (prepared.nameIdCardMismatches.length > 0) {
-      warnings.push(
-        `有 ${prepared.nameIdCardMismatches.length} 条五险明细同名但身份证不同，已跳过这些明细的工资表回写。`
-      )
-    }
-
-    const writeBack = await writeAnnualValuesBackToSalaryWorkbook({
-      salaryWorkbookPath: input.salaryWorkbookPath,
-      outputDir,
-      stamp,
-      people: prepared.people
-    })
-    salaryOutputPath = writeBack.salaryOutputPath
-    salaryBackupPath = writeBack.salaryBackupPath
-    salaryApplied = writeBack.salaryApplied
-    validateUpdatedSalaryInsuranceTotals(prepared.people, await parseSalaryWorkbook(writeBack.salaryOutputPath))
-  } else {
-    warnings.push(
-      '未检测到工资表，本次仅用本地「在职工资」数据生成社保基数/公积金导入，未回写五险一金到工资表。请确认导入文件夹中有工资表后刷新重试。'
-    )
-    salaryRows = await buildAnnualSalaryRowsFromActiveWorksheet()
-    if (input.housingAccountWorkbookPath) {
-      housingByIdCard = await readHousingAccountRowsFromWorkbook(input.housingAccountWorkbookPath)
-    }
-    const settings = await readUnitSettings()
-    unitName = settings.unitFullName || ''
-  }
-
-  const rows = socialBaseRowsFromSalaryRows(salaryRows)
-  if (rows.length === 0) throw new Error('在职工资没有可导出的人员')
-
-  const filePath = getUniqueDataOutputPath(`社保个税_参保职工列表_社保基数_${stamp}.xlsx`)
-  await writeSocialInsuranceBaseWorkbook(
-    filePath,
-    input.templateWorkbookPath ?? resolveBuiltinTemplatePath('参保职工列表模板.xlsx'),
-    rows
-  )
-
-  let housingDeclarationPath: string | undefined
-  let housingMissingLogPath: string | undefined
-  let housingRowCount: number | undefined
-  let housingAmountTotal: number | undefined
-  if (input.housingAccountWorkbookPath) {
-    const housingOutput = await writeHousingDeclarationWorkbook({
-      outputDir,
-      stamp,
-      unitName,
-      templateWorkbookPath: resolveBuiltinTemplatePath('grjcjsList.xls'),
-      salaryRows,
-      housingByIdCard
-    })
-    housingDeclarationPath = housingOutput.workbookPath
-    housingMissingLogPath = housingOutput.missingLogPath
-    housingRowCount = housingOutput.rowCount
-    housingAmountTotal = housingOutput.amountTotal
-    // 公积金导入已生成，grxxlist.xls 归档到已导入目录，避免再次被识别。
-    const archived = archiveConsumedImportFile(input.housingAccountWorkbookPath)
-    if (archived) warnings.push(`grxxlist.xls 已归档到已导入目录：${archived}`)
-  } else {
-    // 公积金个人账号只能来自 grxxlist；缺此文件则无法生成可导入公积金系统的表，明确提示而非静默跳过。
-    warnings.push(
-      '未检测到公积金账号文件（文件名 grxxlist 开头），本次只生成了社保基数，未生成公积金导入表。请把公积金个人信息列表放进导入文件夹后重试。'
-    )
-  }
-
-  return {
-    ok: true,
-    filePath,
-    housingDeclarationPath,
-    housingMissingLogPath,
-    salaryOutputPath,
-    salaryBackupPath,
-    salaryApplied,
-    rowCount: rows.length,
-    baseTotal: roundMoney(rows.reduce((total, row) => total + row.base, 0)),
-    housingRowCount,
-    housingAmountTotal,
-    warnings
-  }
-}
 
 
 export async function previewSocialInsuranceBase(input: SocialBasePreviewInput): Promise<SocialBasePreview> {

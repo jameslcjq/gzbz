@@ -1,9 +1,9 @@
 import type { IpcMain } from 'electron'
 import type { MonthlyPayrollSettings, UnitSettings } from '../../../shared/types'
 import type { UnifiedRuleLibrary, UnifiedRuleLibraryFileResult } from '../../../shared/ruleLibrary'
-import type { VoucherCheckRuleFileResult, VoucherCheckRuleLibrary } from '../../../shared/voucherCheckRules'
+import type { VoucherCheckRuleLibrary } from '../../../shared/voucherCheckRules'
 import { exportUnifiedRuleLibrary, importUnifiedRuleLibrary, readUnifiedRuleLibrary, resetUnifiedRuleLibrary, writeUnifiedRuleLibrary } from '../../services/ruleLibrary'
-import { exportVoucherCheckRuleLibrary, importVoucherCheckRuleLibrary, readVoucherCheckRuleLibrary, resetVoucherCheckRuleLibrary, writeVoucherCheckRuleLibrary } from '../../services/voucherCheckRules'
+import { readVoucherCheckRuleLibrary } from '../../services/voucherCheckRules'
 import type {
   ExternalSiteCredentialInput,
   ExternalSiteCredentialMeta,
@@ -63,27 +63,6 @@ export function registerSettingsRulesIpc(ipcMain: Pick<IpcMain, 'handle'>): void
   ipcMain.handle(
     'voucher-check-rules:get',
     (): Promise<VoucherCheckRuleLibrary> => readVoucherCheckRuleLibrary()
-  )
-
-  ipcMain.handle(
-    'voucher-check-rules:set',
-    (_event, library: VoucherCheckRuleLibrary): Promise<VoucherCheckRuleLibrary> =>
-      writeVoucherCheckRuleLibrary(library)
-  )
-
-  ipcMain.handle(
-    'voucher-check-rules:reset',
-    (): Promise<VoucherCheckRuleLibrary> => resetVoucherCheckRuleLibrary()
-  )
-
-  ipcMain.handle(
-    'voucher-check-rules:export',
-    (): Promise<VoucherCheckRuleFileResult> => exportVoucherCheckRuleLibrary()
-  )
-
-  ipcMain.handle(
-    'voucher-check-rules:import',
-    (): Promise<VoucherCheckRuleFileResult> => importVoucherCheckRuleLibrary()
   )
 
   ipcMain.handle(

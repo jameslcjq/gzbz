@@ -91,7 +91,4 @@ export function setupPrintIpc() {
     return printCurrentView(event, request)
   })
 
-  ipcMain.handle('print:execute', async (event) => {
-    return printCurrentView(event, { scaleFactor: 100 })
-  })
 }

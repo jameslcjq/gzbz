@@ -27,6 +27,7 @@ export interface TravelTripLine {
   meal_allowance: number
   city_transport_fee: number
   insurance_fee: number
+  meeting_fee?: number
   ticket_fee: number
   line_amount: number
   sort_order: number
@@ -67,6 +68,11 @@ export interface TravelApplication {
   created_at: string
   updated_at: string
   lines: TravelTripLine[]
+  /** 本机改过这条登记（不回写服务器）。打印、报账都以改后的为准。 */
+  local_edited?: boolean
+  local_edited_at?: string
+  /** 本地修改之后，服务器上这条登记又被改过：提示由人决定要不要恢复服务器版本。 */
+  server_changed_since_edit?: boolean
 }
 
 // 每所学校的打印设置（标题、审批人、经手人、记账科目、说明等）。
@@ -86,6 +92,11 @@ export interface TravelSchoolSettings {
 export interface TravelApplicationListResult {
   applications: TravelApplication[]
   settingsBySchool: Record<string, TravelSchoolSettings>
+  /** server = 刚从服务器拉到；cache = 服务器连不上，用的是本机保存的副本。 */
+  source?: 'server' | 'cache'
+  /** source 为 cache 时：副本是什么时候拉的、为什么没连上。 */
+  cachePulledAt?: string
+  offlineReason?: string
 }
 
 export interface TravelListQuery {

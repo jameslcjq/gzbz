@@ -1,4 +1,4 @@
-import { getDatabase, all, get, run, runWithLastId } from '../../db/connection'
+import { getDatabase, all } from '../../db/connection'
 export type { MailDownloadRule } from '../../../shared/types'
 
 import type { MailDownloadRule } from '../../../shared/types'
@@ -39,35 +39,3 @@ export async function listMailRules(accountId?: number): Promise<MailDownloadRul
   return rows.map(rowToRule)
 }
 
-export async function saveMailRule(data: Partial<MailDownloadRule> & { accountId: number }): Promise<MailDownloadRule> {
-  const database = await getDatabase()
-  const enabled = data.enabled !== false ? 1 : 0
-  const onlyUnread = data.onlyUnread ? 1 : 0
-  const markSeen = data.markSeen ? 1 : 0
-
-  if (data.id) {
-    await run(
-      database,
-      `UPDATE mail_download_rules SET account_id=?, enabled=?, subject_contains=?, extension_filter=?,
-       only_unread=?, mark_seen=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
-      [data.accountId, enabled, data.subjectContains ?? null, data.extensionFilter ?? null,
-       onlyUnread, markSeen, data.id]
-    )
-    const row = await get<RuleRow>(database, 'SELECT * FROM mail_download_rules WHERE id = ?', [data.id])
-    return rowToRule(row!)
-  }
-
-  const result = await runWithLastId(
-    database,
-    `INSERT INTO mail_download_rules (account_id, enabled, subject_contains, extension_filter, only_unread, mark_seen)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [data.accountId, enabled, data.subjectContains ?? null, data.extensionFilter ?? null, onlyUnread, markSeen]
-  )
-  const row = await get<RuleRow>(database, 'SELECT * FROM mail_download_rules WHERE id = ?', [result.lastId])
-  return rowToRule(row!)
-}
-
-export async function deleteMailRule(ruleId: number): Promise<void> {
-  const database = await getDatabase()
-  await run(database, 'DELETE FROM mail_download_rules WHERE id = ?', [ruleId])
-}

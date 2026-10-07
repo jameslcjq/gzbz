@@ -678,6 +678,16 @@ export async function generateMonthlyPayrollReportView(
     loadIntegratedRetiredBackpayRows(targetDate, integratedSnapshot)
   ])
   appendMainLog('info', 'perf:generate', `快照+聚合读取 ${Date.now() - aggregateStartedAt}ms（数据源 ${dataSourceMode}）`)
+  // 支出一/二/三 已按一体化口径从实发里扣掉，但工资凭证、自动生成表还没有它的代扣科目：
+  // 照常生成会得到借贷不平的凭证（实发少了、代扣里却没有这笔）。在定下入账科目之前明确拦下。
+  // 「只做社保」不出工资凭证，不受影响。
+  if (useIntegratedDataSource && input.processScope !== 'social' && integratedActiveAggregates.支出合计 !== 0) {
+    throw new Error(
+      `在职工资「支出一/二/三」合计 ${formatMoney(integratedActiveAggregates.支出合计)} 元。` +
+        '这部分已从实发中扣除，但工资凭证还没有对应的代扣科目，生成的凭证会借贷不平。' +
+        '请先把这几列清零后生成，或联系维护人员配置该款项的入账科目。'
+    )
+  }
   const integratedAggregates = {
     active: integratedActiveAggregates,
     retired: integratedRetiredAggregates,

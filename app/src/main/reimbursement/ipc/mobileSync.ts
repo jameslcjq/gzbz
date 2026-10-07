@@ -11,37 +11,8 @@ import {
   saveMobileAccount,
   uploadMobileCaptureAttachment,
 } from '../services/mobileInvoiceSyncService'
-import {
-  getMobileSyncServerStatus,
-  startMobileSyncServer,
-  stopMobileSyncServer,
-} from '../services/mobileSyncServer'
 
 export function setupMobileSyncIpc() {
-  ipcMain.handle('mobileSync:serverStatus', async () => {
-    try {
-      return { success: true, data: getMobileSyncServerStatus() }
-    } catch (error: any) {
-      return { success: false, error: error.message }
-    }
-  })
-
-  ipcMain.handle('mobileSync:startServer', async () => {
-    try {
-      return { success: true, data: await startMobileSyncServer() }
-    } catch (error: any) {
-      return { success: false, error: error.message }
-    }
-  })
-
-  ipcMain.handle('mobileSync:stopServer', async () => {
-    try {
-      return { success: true, data: stopMobileSyncServer() }
-    } catch (error: any) {
-      return { success: false, error: error.message }
-    }
-  })
-
   ipcMain.handle('mobileSync:listPending', async () => {
     try {
       return { success: true, data: listPendingMobileCaptures() }

@@ -1,5 +1,5 @@
 import { readExternalWorkbook } from './readExternalWorkbook'
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
 import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 import { all, getDatabase } from '../db/connection'
@@ -152,13 +152,6 @@ export async function generatePerformancePayrollFromLocal(
     },
     { personnelStatusByIdCard }
   )
-}
-
-export async function generatePerformancePayrollWithPersonnelStatus(
-  input: PerformancePayrollGenerateInput
-): Promise<PerformancePayrollGenerateResult> {
-  const personnelStatusByIdCard = await loadPersonnelStatusByIdCard()
-  return generatePerformancePayroll(input, { personnelStatusByIdCard })
 }
 
 export function generatePerformancePayroll(

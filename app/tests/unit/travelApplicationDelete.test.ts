@@ -62,6 +62,13 @@ vi.mock('../../src/main/services/travel-reimbursement/travelReimbursementService
   }
 }))
 
+// 服务端删掉之后，本机副本和本地修改一起清掉；顺序记进 order，确认是远端删成功之后才清。
+vi.mock('../../src/main/reimbursement/services/travelLocalCopyService', () => ({
+  forgetTravelApplication: () => { state.order.push('forget-local') },
+  saveTravelServerSnapshot: () => undefined,
+  applyTravelLocalEdits: (result: unknown) => result
+}))
+
 // 被测模块的依赖链很重，全量并发跑时首次加载可能超过单个用例的 5 秒超时；
 // 放在 beforeAll 里单独给足时间，免得第一个用例超时后异步尾巴污染下一个用例的 state。
 let mod: typeof import('../../src/main/reimbursement/services/travelBatchReimbursementService')
@@ -105,8 +112,8 @@ describe('删除差旅登记', () => {
     expect(state.deleteCalls).toEqual([])
   })
 
-  it('先查本地再发远端，顺序不能反', async () => {
+  it('先查本地再发远端，顺序不能反；远端删成功后才清本机副本和本地修改', async () => {
     await removeTravelApplication(7)
-    expect(state.order).toEqual(['local-check', 'remote-delete'])
+    expect(state.order).toEqual(['local-check', 'remote-delete', 'forget-local'])
   })
 })

@@ -79,10 +79,6 @@ export type VoucherCheckRuleLibrary = {
   updatedAt?: string
 }
 
-export type VoucherCheckRuleFileResult =
-  | { ok: true; filePath: string; library: VoucherCheckRuleLibrary }
-  | { ok: false; canceled?: boolean; reason: string }
-
 const CAPITAL_EXP_ECO_CODES = [
   '31001', '31002', '31003', '31005', '31006', '31007', '31008', '31009',
   '31010', '31011', '31012', '31013', '31019', '31021', '31022', '31099'

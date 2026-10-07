@@ -5,7 +5,7 @@ import { buildArchiveName, hashFile, uniquePath } from '../services/invoiceFileU
 import { getDb } from '../db/client'
 import { findHardDuplicate, listSoftDuplicates } from '../services/invoiceDedup'
 import type { ItemResult, ProcessorProgress } from '../services/invoiceProcessor'
-import { loadPendingFiles, removePendingFileRecord, isPendingFileProcessed, savePendingFile } from '../services/pendingFileStore'
+import { loadPendingFiles, removePendingFileRecord, savePendingFile } from '../services/pendingFileStore'
 import { getInvoiceArchiveDir, getWatchDir } from '../paths'
 import { assertUnderAnyRoot, getInvoiceManagedRoots, isInsideOrEqual, normalizePath } from '../security/paths'
 
@@ -217,28 +217,6 @@ export function setupInvoiceIpc() {
     }
   })
 
-  ipcMain.handle('invoice:stopWatch', async () => {
-    if (watcher) {
-      await watcher.close()
-      watcher = null
-    }
-    return { success: true }
-  })
-
-  // OCR/打开表单之前快速查重，避免对已识别过的文件再做一次 OCR。
-  // 这一步只能查 file_hash（QR / 票号在 OCR 之后才有）。
-  ipcMain.handle('invoice:checkDuplicate', async (_event, sourcePath: string) => {
-    try {
-      const safePath = assertUnderAnyRoot(sourcePath, getInvoiceManagedRoots(), '发票文件')
-      if (!fs.existsSync(safePath)) return { success: false, error: '文件不存在' }
-      const hash = await hashFile(safePath)
-      const hit = findHardDuplicate({ fileHash: hash })
-      return { success: true, data: { hash, duplicate: !!hit, layer: hit?.layer || null, existing: hit?.existing || null } }
-    } catch (error: any) {
-      return { success: false, error: error.message }
-    }
-  })
-
   /**
    * 按软查重三要素（收款人 + 开票日期 + 金额）查**全部**命中，见 invoiceDedup.ts。
    *
@@ -340,17 +318,6 @@ export function setupInvoiceIpc() {
     }
   })
 
-  ipcMain.handle('invoice:openWatchDir', async () => {
-    try {
-      ensureWatchDir()
-      const { shell } = await import('electron')
-      await shell.openPath(WATCH_DIR)
-      return { success: true }
-    } catch (error: any) {
-      return { success: false, error: error.message }
-    }
-  })
-
   ipcMain.handle('invoice:parseFile', async (_event, filePath: string) => {
     try {
       if (!filePath || typeof filePath !== 'string') {
@@ -403,17 +370,6 @@ export function setupInvoiceIpc() {
       const destPath = uniquePath(trashDir, baseName)
       fs.renameSync(safePath, destPath)
       return { success: true, data: destPath }
-    } catch (error: any) {
-      return { success: false, error: error.message }
-    }
-  })
-
-  // 真删：仅在"清空回收站"等明确动作里使用。
-  ipcMain.handle('invoice:hardDeleteFile', async (_event, filePath: string) => {
-    try {
-      const safePath = assertUnderAnyRoot(filePath, [getInvoiceDir()], '归档文件')
-      if (fs.existsSync(safePath)) fs.unlinkSync(safePath)
-      return { success: true }
     } catch (error: any) {
       return { success: false, error: error.message }
     }
@@ -528,11 +484,6 @@ export function setupInvoiceIpc() {
     }
   })
 
-  ipcMain.handle('invoice:getProcessProgress', async () => {
-    const processor = await getProcessor()
-    return { success: true, data: processor.getProgress() }
-  })
-
   // 已处理未入库文件的持久化
   ipcMain.handle('invoice:getPendingFiles', async () => {
     return { success: true, data: loadPendingFiles() }
@@ -565,8 +516,5 @@ export function setupInvoiceIpc() {
     } catch (error: any) {
       return { success: false, error: error.message }
     }
-  })
-  ipcMain.handle('invoice:isFileProcessed', async (_event, filePath: string) => {
-    return { success: true, data: isPendingFileProcessed(filePath) }
   })
 }

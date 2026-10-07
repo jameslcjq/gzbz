@@ -39,6 +39,11 @@ export const integratedActiveInsuranceFields = [
   '失业保险'
 ]
 
+// 一体化把「支出一/二/三」计入代扣工资（2023-10 起全部回补期间逐行核对过：
+// 代扣工资 = 五险一金 + 补扣工资 + 支出一 + 支出二 + 支出三）。本地口径必须与之一致，
+// 否则这几列一旦有金额，本地实发会比一体化实际发放的多。
+export const integratedActiveExtraDeductionFields = ['支出一', '支出二', '支出三']
+
 export const integratedSimplePayFields = ['住房补贴', '补发工资', '其他一']
 
 const integratedComputedWorksheetNames = new Set([
@@ -138,7 +143,8 @@ function applyIntegratedActiveComputedFields(
   const payable = sumFields(row, fieldToColumn, integratedActivePayFields)
   const deduction = roundMoney(
     sumFields(row, fieldToColumn, integratedActiveInsuranceFields) +
-      valueOf(row, fieldToColumn, '补扣工资')
+      valueOf(row, fieldToColumn, '补扣工资') +
+      sumFields(row, fieldToColumn, integratedActiveExtraDeductionFields)
   )
   const actual = roundMoney(payable - deduction)
 

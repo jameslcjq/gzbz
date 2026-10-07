@@ -1,13 +1,7 @@
 import { ipcMain } from 'electron'
 import { getSetting, setSetting } from '../services/settingsService'
 import { assertRendererSettingKey, assertRendererSettingKeys } from '../security/settingsAccess'
-import {
-  exportAutoVoucherGenerateRuleLibrary,
-  importAutoVoucherGenerateRuleLibrary,
-  readAutoVoucherGenerateRuleLibrary,
-  resetAutoVoucherGenerateRuleLibrary,
-  writeAutoVoucherGenerateRuleLibrary
-} from '../services/autoVoucherGenerateRules';
+import { readAutoVoucherGenerateRuleLibrary } from '../services/autoVoucherGenerateRules'
 
 export function setupSettingsIpc() {
   ipcMain.handle('settings:get', async (_event, key: string) => {
@@ -49,35 +43,4 @@ export function setupSettingsIpc() {
     }
   });
 
-  ipcMain.handle('settings:setAutoVoucherGenerateRuleLibrary', async (_event, library) => {
-    try {
-      return { success: true, data: writeAutoVoucherGenerateRuleLibrary(library) };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  ipcMain.handle('settings:resetAutoVoucherGenerateRuleLibrary', async () => {
-    try {
-      return { success: true, data: resetAutoVoucherGenerateRuleLibrary() };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  ipcMain.handle('settings:exportAutoVoucherGenerateRuleLibrary', async () => {
-    try {
-      return { success: true, data: await exportAutoVoucherGenerateRuleLibrary() };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  ipcMain.handle('settings:importAutoVoucherGenerateRuleLibrary', async () => {
-    try {
-      return { success: true, data: await importAutoVoucherGenerateRuleLibrary() };
-    } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
 }

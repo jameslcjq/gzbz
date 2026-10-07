@@ -168,52 +168,6 @@ export async function runDailyAutoBackup(keep = 14): Promise<BackupSummary | nul
   return created
 }
 
-export async function restoreBackup(fileName: string): Promise<BackupSummary> {
-  const folder = getBackupFolder()
-  const sourcePath = join(folder, fileName)
-  if (!existsSync(sourcePath)) {
-    throw new Error('备份文件不存在')
-  }
-
-  await getDatabase()
-  const target = getDatabasePath()
-  if (!target) throw new Error('数据库路径未初始化')
-
-  const confirmation = await dialog.showMessageBox({
-    type: 'warning',
-    title: '恢复备份',
-    message: `将用 ${fileName} 覆盖当前数据库，确认后程序需要重启。`,
-    buttons: ['确认覆盖并重启', '取消'],
-    cancelId: 1,
-    defaultId: 1
-  })
-
-  if (confirmation.response !== 0) {
-    throw new Error('用户取消恢复')
-  }
-
-  // 恢复前先给"当前库"留快照（R-10）：万一选错了备份文件，这一步是唯一的后悔药。
-  const preRestoreName = `salary-system-恢复前快照-${buildTimestamp()}.sqlite`
-  try {
-    const checkpointed = await checkpointDatabase()
-    await copyFile(checkpointed, join(folder, preRestoreName))
-  } catch (error) {
-    console.warn('恢复前快照创建失败（继续恢复）', error)
-  }
-
-  await closeDatabase()
-  await copyFile(sourcePath, target)
-  const fileStat = await stat(target)
-  relaunchSoon()
-
-  return {
-    fileName,
-    filePath: sourcePath,
-    sizeBytes: fileStat.size,
-    createdAt: fileStat.mtime.toISOString()
-  }
-}
-
 export async function createFullBackup(): Promise<FullBackupSummary | null> {
   const stamp = buildTimestamp()
   const defaultPath = join(getBackupFolder(), `工资系统全量备份-${stamp}.${FULL_BACKUP_EXTENSION}`)

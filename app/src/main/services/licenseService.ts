@@ -232,18 +232,6 @@ export function getLicenseServerUrl(): string {
   return DEFAULT_LICENSE_API_BASE
 }
 
-export function setLicenseServerUrl(url: string): void {
-  const normalized = normalizeApiBase(url || DEFAULT_LICENSE_API_BASE)
-  if (!isAllowedLicenseApiBase(normalized)) {
-    throw new Error('授权服务器地址必须使用 HTTPS；仅开发环境允许 localhost 使用 HTTP。')
-  }
-  writeLicenseConfig({
-    ...readLicenseConfig(),
-    apiBase: normalized,
-    serverUrl: undefined
-  })
-}
-
 export function getSavedLicenseKey(): string {
   const config = readLicenseConfig()
   return normalizeLicenseKey(decodeConfigText(config.license_key || config.licenseKey || ''))

@@ -42,10 +42,6 @@ export function redactSensitiveValue(value: unknown, keyHint = '', depth = 0): u
   return result
 }
 
-export function redactSensitiveObject<T>(value: T): T {
-  return redactSensitiveValue(value) as T
-}
-
 export function safeStringify(value: unknown): string {
   try {
     return JSON.stringify(redactSensitiveValue(value))

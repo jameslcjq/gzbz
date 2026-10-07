@@ -1,7 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { PortalFrameExecutionResult } from '../shared/portalAutomationInstall'
 import type { PayrollInstanceSummary } from '../shared/payrollInstance'
+import type { TravelEditInput } from '../shared/travelLocalEdit'
 import type {
+  TravelApplication,
   TravelApplicationDeleteResult,
   TravelApplicationListResult,
   TravelIntegrationStatus,
@@ -61,19 +63,13 @@ import type {
   SalaryPrintExtraSheet,
   MonthlyPayrollSettings,
   RecycleBinBatch,
-  RecycleBinRecord,
   RecycleBinRestoreResult,
   PrintRequest,
   PrinterSummary,
   UnitSettings,
   UnitSettingsLockState,
-  AnnualAdjustmentApplyInput,
-  AnnualAdjustmentApplyResult,
   AnnualAdjustmentChooseFilesRequest,
   AnnualAdjustmentFilePick,
-  AnnualAdjustmentPreview,
-  AnnualAdjustmentPreviewInput,
-  PerformancePayrollGenerateInput,
   PerformancePayrollGenerateResult,
   PerformancePayrollHistoryGenerateInput,
   PersonalTaxImportGenerateInput,
@@ -82,17 +78,11 @@ import type {
   SocialBasePreview,
   SocialBaseApplyInput,
   SocialBaseApplyResult,
-  SocialInsuranceBaseExportInput,
-  SocialInsuranceBaseExportResult,
   FullBackupSummary,
   MailAccountView,
   MailAccount,
-  MailDownloadRule,
   MailDownloadLog,
-  MailDownloadRecord,
   MailCheckProgress,
-  LocalFileBase64,
-  BackpaySplitFile,
   UnifiedSyncAutoResult,
   UnifiedSyncAutoSettings,
   SalaryBriefApplyInput,
@@ -118,7 +108,6 @@ import type {
   HistorySalaryClearResult,
   HistorySalaryPeriod,
   HistorySalaryPeriodSummary,
-  HistorySalaryRecord,
   HistorySalaryRecordPage,
   HistorySalaryRecordQuery,
   HistorySalarySyncResult
@@ -129,10 +118,7 @@ import type {
   UnifiedSyncRunResult,
   UnifiedSyncStatus
 } from '../shared/sync/runtime'
-import type {
-  VoucherCheckRuleFileResult,
-  VoucherCheckRuleLibrary
-} from '../shared/voucherCheckRules'
+import type { VoucherCheckRuleLibrary } from '../shared/voucherCheckRules'
 import type {
   UnifiedRuleLibrary,
   UnifiedRuleLibraryFileResult
@@ -170,7 +156,6 @@ type LookupFailureQuery = {
 const salaryApi = {
   appInstance,
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version'),
-  getAppInstance: (): Promise<PayrollInstanceSummary> => ipcRenderer.invoke('app:get-instance'),
   authGetSession: (): Promise<AuthSession> => ipcRenderer.invoke('auth:get-session'),
   authLogin: (username: string, password: string, remember = true): Promise<AuthSession> =>
     ipcRenderer.invoke('auth:login', { username, password, remember }),
@@ -181,7 +166,6 @@ const salaryApi = {
     ipcRenderer.invoke('license:claimTrial', customerName, customerCode),
   licenseGetKey: () => ipcRenderer.invoke('license:getKey'),
   licenseSaveKey: (licenseKey: string) => ipcRenderer.invoke('license:saveKey', licenseKey),
-  licenseGetServerUrl: () => ipcRenderer.invoke('license:getServerUrl'),
   licenseDeviceInfo: (licenseKey?: string) => ipcRenderer.invoke('license:deviceInfo', licenseKey),
   licenseExportMachineRequest: (licenseKey?: string) =>
     ipcRenderer.invoke('license:exportMachineRequest', licenseKey),
@@ -203,16 +187,12 @@ const salaryApi = {
 
   getImportWatcherStatus: (): Promise<ImportWatcherStatus> =>
     ipcRenderer.invoke('import-watcher:get-status'),
-  chooseImportWatcherFolder: (): Promise<ImportWatcherStatus> =>
-    ipcRenderer.invoke('import-watcher:choose-folder'),
   openImportWatcherFolder: (): Promise<ImportWatcherStatus> =>
     ipcRenderer.invoke('import-watcher:open-folder'),
   clearImportWatcherLogs: (): Promise<ImportWatcherStatus> =>
     ipcRenderer.invoke('import-watcher:clear-logs'),
   listHistorySalaryPeriods: (): Promise<HistorySalaryPeriodSummary[]> =>
     ipcRenderer.invoke('history-salary:list-periods'),
-  listHistorySalaryRecords: (period: HistorySalaryPeriod): Promise<HistorySalaryRecord[]> =>
-    ipcRenderer.invoke('history-salary:list-records', period),
   /** 单条记录的「原始字段」——分页列表不带它，点开详情时才取。 */
   getHistorySalaryRecordRaw: (recordId: number): Promise<Record<string, unknown>> =>
     ipcRenderer.invoke('history-salary:get-record-raw', recordId),
@@ -258,10 +238,6 @@ const salaryApi = {
     ipcRenderer.invoke('personnel-expense-plan:prefill', options),
   getSalaryQuotaMatchLocalSummary: (): Promise<SalaryQuotaMatchLocalSummary> =>
     ipcRenderer.invoke('salary-quota-match:local-summary'),
-  readLocalFileBase64: (filePath: string): Promise<LocalFileBase64> =>
-    ipcRenderer.invoke('local-file:read-base64', filePath),
-  splitBackpayWorkbookBySalaryType: (filePath: string): Promise<BackpaySplitFile[]> =>
-    ipcRenderer.invoke('monthly-payroll:split-backpay-by-salary-type', filePath),
   prepareMonthlyPayrollSalaryPush: (runId: number): Promise<MonthlyPayrollSalaryPushPlan> =>
     ipcRenderer.invoke('monthly-payroll:prepare-salary-push', runId),
   recordMonthlyPayrollPushFileResult: (runId: number, result: MonthlyPayrollPushFileResult): Promise<void> =>
@@ -270,10 +246,6 @@ const salaryApi = {
   listWorkflows: (): Promise<WorkflowDefinition[]> => ipcRenderer.invoke('app:list-workflows'),
   runWorkflow: (workflowKey: string, payload?: WorkflowRunPayload): Promise<WorkflowRunResult> =>
     ipcRenderer.invoke('app:run-workflow', workflowKey, payload),
-  generateMonthlyPayrollReportView: (
-    payload?: WorkflowRunPayload
-  ): Promise<MonthlyPayrollReportResult> =>
-    ipcRenderer.invoke('monthly-payroll:generate-report-view', payload),
   inspectMonthlyPayrollSourcePeriods: (
     payload?: WorkflowRunPayload
   ): Promise<MonthlyPayrollSourcePeriodInspection> =>
@@ -285,10 +257,6 @@ const salaryApi = {
     code: string
   ): Promise<PortalFrameExecutionResult> =>
     ipcRenderer.invoke('integration:exec-in-all-frames', { webContentsId, code }),
-  getPortalToken: (
-    webContentsId: number
-  ): Promise<{ ok: true; token: string; source: string } | { ok: false; reason: string }> =>
-    ipcRenderer.invoke('integration:get-portal-token', { webContentsId }),
   drainAllPortalFrames: (
     webContentsId: number,
     code: string
@@ -328,10 +296,6 @@ const salaryApi = {
     sessionId: string
   ): Promise<{ ok: true; events: Array<Record<string, unknown>> }> =>
     ipcRenderer.invoke('integration:native-recorder-stop', { sessionId }),
-  savePortalDomRecord: (
-    payload: unknown
-  ): Promise<{ ok: true; filePath: string } | { ok: false; reason: string }> =>
-    ipcRenderer.invoke('portal-recorder:save', payload),
   onWebviewDownloadDone: (
     handler: (payload: {
       ok: boolean
@@ -390,11 +354,6 @@ const salaryApi = {
   ): Promise<import('@shared/types').IntegratedSalaryInitializationResult> =>
     ipcRenderer.invoke('integrated-salary:initialize', files),
   // 临时人员工资社保。只在单位设置了「有临时人员」时才会被调用。
-  listTemporaryPayrollImportCandidates: (): Promise<string[]> =>
-    ipcRenderer.invoke('temporary-payroll:list-import-candidates'),
-  listTemporaryPayrollPeriods: (): Promise<
-    import('@shared/temporaryPayroll').TemporaryPayrollPeriodSummary[]
-  > => ipcRenderer.invoke('temporary-payroll:list-periods'),
   previewTemporaryPayrollImport: (
     fileName: string,
     period?: string
@@ -427,14 +386,6 @@ const salaryApi = {
   ): Promise<ExternalSiteCredentialMeta> => ipcRenderer.invoke('external-site-cred:set', input),
   getVoucherCheckRuleLibrary: (): Promise<VoucherCheckRuleLibrary> =>
     ipcRenderer.invoke('voucher-check-rules:get'),
-  setVoucherCheckRuleLibrary: (library: VoucherCheckRuleLibrary): Promise<VoucherCheckRuleLibrary> =>
-    ipcRenderer.invoke('voucher-check-rules:set', library),
-  resetVoucherCheckRuleLibrary: (): Promise<VoucherCheckRuleLibrary> =>
-    ipcRenderer.invoke('voucher-check-rules:reset'),
-  exportVoucherCheckRuleLibrary: (): Promise<VoucherCheckRuleFileResult> =>
-    ipcRenderer.invoke('voucher-check-rules:export'),
-  importVoucherCheckRuleLibrary: (): Promise<VoucherCheckRuleFileResult> =>
-    ipcRenderer.invoke('voucher-check-rules:import'),
   getRuleLibrary: (): Promise<UnifiedRuleLibrary> =>
     ipcRenderer.invoke('rule-library:get'),
   setRuleLibrary: (library: UnifiedRuleLibrary): Promise<UnifiedRuleLibrary> =>
@@ -557,28 +508,14 @@ const salaryApi = {
     request: AnnualAdjustmentChooseFilesRequest
   ): Promise<AnnualAdjustmentFilePick[] | null> =>
     ipcRenderer.invoke('annual-adjustment:choose-files', request),
-  previewAnnualAdjustment: (
-    input: AnnualAdjustmentPreviewInput
-  ): Promise<AnnualAdjustmentPreview> => ipcRenderer.invoke('annual-adjustment:preview', input),
-  applyAnnualAdjustment: (
-    input: AnnualAdjustmentApplyInput
-  ): Promise<AnnualAdjustmentApplyResult> => ipcRenderer.invoke('annual-adjustment:apply', input),
   generatePersonalTaxImport: (
     input: PersonalTaxImportGenerateInput
   ): Promise<PersonalTaxImportGenerateResult> =>
     ipcRenderer.invoke('personal-tax:generate-import', input),
-  exportSocialInsuranceBase: (
-    input: SocialInsuranceBaseExportInput
-  ): Promise<SocialInsuranceBaseExportResult> =>
-    ipcRenderer.invoke('social-insurance:export-base', input),
   previewSocialInsuranceBase: (input: SocialBasePreviewInput): Promise<SocialBasePreview> =>
     ipcRenderer.invoke('social-base:preview', input),
   applySocialInsuranceBase: (input: SocialBaseApplyInput): Promise<SocialBaseApplyResult> =>
     ipcRenderer.invoke('social-base:apply', input),
-  generatePerformancePayroll: (
-    input: PerformancePayrollGenerateInput
-  ): Promise<PerformancePayrollGenerateResult> =>
-    ipcRenderer.invoke('performance-payroll:generate', input),
   generatePerformancePayrollFromHistory: (
     input: PerformancePayrollHistoryGenerateInput
   ): Promise<PerformancePayrollGenerateResult> =>
@@ -649,8 +586,6 @@ const salaryApi = {
     ipcRenderer.invoke('system:wipe-all'),
   listRecycleBinBatches: (limit?: number): Promise<RecycleBinBatch[]> =>
     ipcRenderer.invoke('recycle-bin:list-batches', limit),
-  listRecycleBinRecords: (batchId: number, limit?: number): Promise<RecycleBinRecord[]> =>
-    ipcRenderer.invoke('recycle-bin:list-records', batchId, limit),
   restoreRecycleBinBatch: (batchId: number): Promise<RecycleBinRestoreResult> =>
     ipcRenderer.invoke('recycle-bin:restore-batch', batchId),
   previewActiveRetirementRevert: (batchId: number): Promise<ActiveRetirementRevertPreview> =>
@@ -695,11 +630,7 @@ const salaryApi = {
   rollbackImportBatch: (batchId: number): Promise<ImportBatchSummary> =>
     ipcRenderer.invoke('import:rollback-batch', batchId),
 
-  listBackups: (): Promise<BackupSummary[]> => ipcRenderer.invoke('backup:list'),
   listFullBackups: (): Promise<BackupSummary[]> => ipcRenderer.invoke('backup:list-full'),
-  createBackup: (): Promise<BackupSummary> => ipcRenderer.invoke('backup:create'),
-  restoreBackup: (fileName: string): Promise<BackupSummary> =>
-    ipcRenderer.invoke('backup:restore', fileName),
   createFullBackup: (): Promise<FullBackupSummary | null> =>
     ipcRenderer.invoke('backup:create-full'),
   restoreFullBackup: (fileName?: string): Promise<FullBackupSummary | null> =>
@@ -720,8 +651,6 @@ const salaryApi = {
     defaultName: string
   ): Promise<{ filePath: string; rowCount: number } | null> =>
     ipcRenderer.invoke('pivot:export', config, defaultName),
-  detectIdCardField: (worksheetId: string): Promise<string | undefined> =>
-    ipcRenderer.invoke('pivot:detect-id-card', worksheetId),
 
   listLookupFailures: (
     query?: LookupFailureQuery
@@ -754,6 +683,11 @@ const salaryApi = {
   // 已进有效批次的会被主进程拦下，提示先撤销批次。
   deleteTravelApplication: (applicationId: number): Promise<TravelApplicationDeleteResult> =>
     ipcRenderer.invoke('travel-reimb:delete', applicationId),
+  // 本地修改：申请人扫码后自己改不了，填错在本机改，不回写服务器；两台机器同步。
+  saveTravelEdit: (applicationId: number, input: TravelEditInput): Promise<TravelApplication> =>
+    ipcRenderer.invoke('travel-reimb:save-edit', applicationId, input),
+  discardTravelEdit: (applicationId: number): Promise<void> =>
+    ipcRenderer.invoke('travel-reimb:discard-edit', applicationId),
   // 差旅系统是「登记+打印模式」，不记录报账状态：没有"标记已报销"这个动作，
   // 报账事实只在本机的统一批次里（reimbursement_source_item）。
   prepareTravelReimbursement: (
@@ -788,13 +722,6 @@ const salaryApi = {
   testMailAccount: (data: { imapHost: string; imapPort: number; username: string; authCodeEncrypted: string }): Promise<{ ok: boolean; message: string }> =>
     ipcRenderer.invoke('mail:account-test', data),
 
-  listMailRules: (accountId?: number): Promise<MailDownloadRule[]> =>
-    ipcRenderer.invoke('mail:rule-list', accountId),
-  saveMailRule: (data: Partial<MailDownloadRule> & { accountId: number }): Promise<MailDownloadRule> =>
-    ipcRenderer.invoke('mail:rule-save', data),
-  deleteMailRule: (id: number): Promise<void> =>
-    ipcRenderer.invoke('mail:rule-delete', id),
-
   listMailFolders: (accountId: number): Promise<string[]> =>
     ipcRenderer.invoke('mail:folder-list', accountId),
 
@@ -814,13 +741,8 @@ const salaryApi = {
   clearMailLogs: (accountId?: number): Promise<number> =>
     ipcRenderer.invoke('mail:log-clear', accountId),
 
-  chooseMailDir: (): Promise<string | null> =>
-    ipcRenderer.invoke('mail:choose-dir'),
   openMailDir: (dirPath: string): Promise<void> =>
     ipcRenderer.invoke('mail:open-dir', dirPath),
-
-  listMailRecords: (limit?: number, offset?: number): Promise<MailDownloadRecord[]> =>
-    ipcRenderer.invoke('mail:record-list', limit, offset),
 
   clearMailRecords: (accountId?: number): Promise<number> =>
     ipcRenderer.invoke('mail:record-clear', accountId)
@@ -832,16 +754,6 @@ const reimbursementInvoke = (channel: string, ...args: unknown[]) =>
   ipcRenderer.invoke(`reimbursement:${channel}`, ...args)
 
 const reimbursementApi = {
-  db: {
-    runMigrations: () => reimbursementInvoke('db:runMigrations')
-  },
-  report: {
-    getTotal: (startDate: string, endDate: string) => reimbursementInvoke('report:getTotal', startDate, endDate),
-    getEducation: (startDate: string, endDate: string) =>
-      reimbursementInvoke('report:getEducation', startDate, endDate),
-    getRetirement: (startDate: string, endDate: string) =>
-      reimbursementInvoke('report:getRetirement', startDate, endDate)
-  },
   import: {
     chooseFile: () => reimbursementInvoke('import:choose-file'),
     readHeaders: (filePath: string) => reimbursementInvoke('import:readHeaders', filePath),
@@ -850,7 +762,6 @@ const reimbursementApi = {
     execute: (options: unknown) => reimbursementInvoke('import:execute', options)
   },
   export: {
-    report: (options: unknown) => reimbursementInvoke('export:report', options),
     dictionary: (options: unknown) => reimbursementInvoke('export:dictionary', options),
     openFile: (filePath: string) => reimbursementInvoke('export:openFile', filePath)
   },
@@ -864,7 +775,6 @@ const reimbursementApi = {
       reimbursementInvoke('crud:search', repoName, conditions)
   },
   print: {
-    execute: () => reimbursementInvoke('print:execute'),
     listPrinters: () => reimbursementInvoke('print:listPrinters'),
     currentView: (request?: unknown) => reimbursementInvoke('print:currentView', request || {})
   },
@@ -873,29 +783,7 @@ const reimbursementApi = {
     set: (key: string, value: string) => reimbursementInvoke('settings:set', key, value),
     getBatch: (keys: string[]) => reimbursementInvoke('settings:getBatch', keys),
     getAutoVoucherGenerateRuleLibrary: () =>
-      reimbursementInvoke('settings:getAutoVoucherGenerateRuleLibrary'),
-    setAutoVoucherGenerateRuleLibrary: (library: unknown) =>
-      reimbursementInvoke('settings:setAutoVoucherGenerateRuleLibrary', library),
-    resetAutoVoucherGenerateRuleLibrary: () =>
-      reimbursementInvoke('settings:resetAutoVoucherGenerateRuleLibrary'),
-    exportAutoVoucherGenerateRuleLibrary: () =>
-      reimbursementInvoke('settings:exportAutoVoucherGenerateRuleLibrary'),
-    importAutoVoucherGenerateRuleLibrary: () =>
-      reimbursementInvoke('settings:importAutoVoucherGenerateRuleLibrary')
-  },
-  license: {
-    status: () => ipcRenderer.invoke('license:status'),
-    check: (licenseKey?: string) => ipcRenderer.invoke('license:check', licenseKey),
-    claimTrial: (customerName: string, customerCode?: string) =>
-      ipcRenderer.invoke('license:claimTrial', customerName, customerCode),
-    getKey: () => ipcRenderer.invoke('license:getKey'),
-    saveKey: (licenseKey: string) => ipcRenderer.invoke('license:saveKey', licenseKey),
-    getServerUrl: () => ipcRenderer.invoke('license:getServerUrl'),
-    setServerUrl: (serverUrl: string) => ipcRenderer.invoke('license:setServerUrl', serverUrl),
-    deviceInfo: (licenseKey?: string) => ipcRenderer.invoke('license:deviceInfo', licenseKey),
-    exportMachineRequest: (licenseKey?: string) =>
-      ipcRenderer.invoke('license:exportMachineRequest', licenseKey),
-    importOffline: () => ipcRenderer.invoke('license:importOffline')
+      reimbursementInvoke('settings:getAutoVoucherGenerateRuleLibrary')
   },
   reimbursement: {
     prepareBatchPackage: (invoiceIds: number[], dateStr: string, overrides?: unknown) =>
@@ -907,8 +795,6 @@ const reimbursementApi = {
       overrides?: unknown,
       generatedFiles?: unknown
     ) => reimbursementInvoke('reimbursement:confirmBatch', invoiceIds, dateStr, batchNo, overrides, generatedFiles),
-    batchSubmit: (invoiceIds: number[], dateStr: string) =>
-      reimbursementInvoke('reimbursement:batchSubmit', invoiceIds, dateStr),
     listBatches: (yearMonth?: string) => reimbursementInvoke('reimbursement:listBatches', yearMonth),
     listArchived: (filter: { yearMonth?: string; batchNo?: string; keyword?: string }) =>
       reimbursementInvoke('reimbursement:listArchived', filter),
@@ -924,9 +810,6 @@ const reimbursementApi = {
       reimbursementInvoke('reimbursement:revertBatch', batchNo, confirmText)
   },
   mobileSync: {
-    serverStatus: () => reimbursementInvoke('mobileSync:serverStatus'),
-    startServer: () => reimbursementInvoke('mobileSync:startServer'),
-    stopServer: () => reimbursementInvoke('mobileSync:stopServer'),
     listPending: () => reimbursementInvoke('mobileSync:listPending'),
     pull: () => reimbursementInvoke('mobileSync:pull'),
     recover: () => reimbursementInvoke('mobileSync:recover'),
@@ -942,10 +825,8 @@ const reimbursementApi = {
     getWatchDir: () => reimbursementInvoke('invoice:getWatchDir'),
     scanWatchDir: () => reimbursementInvoke('invoice:scanWatchDir'),
     startWatch: () => reimbursementInvoke('invoice:startWatch'),
-    stopWatch: () => reimbursementInvoke('invoice:stopWatch'),
     archiveFile: (sourcePath: string, ctx?: unknown) =>
       reimbursementInvoke('invoice:archiveFile', sourcePath, ctx),
-    checkDuplicate: (sourcePath: string) => reimbursementInvoke('invoice:checkDuplicate', sourcePath),
     /** 按 收款人 + 开票日期 + 金额 查疑似重复的全部命中（只读）。 */
     findSoftDuplicates: (input: {
       payeeName?: string | null
@@ -956,10 +837,8 @@ const reimbursementApi = {
     quarantineFromWatch: (filePath: string) => reimbursementInvoke('invoice:quarantineFromWatch', filePath),
     removeFromWatch: (filePath: string) => reimbursementInvoke('invoice:removeFromWatch', filePath),
     openFile: (filePath: string) => reimbursementInvoke('invoice:openFile', filePath),
-    openWatchDir: () => reimbursementInvoke('invoice:openWatchDir'),
     parseFile: (filePath: string) => reimbursementInvoke('invoice:parseFile', filePath),
     deleteFile: (filePath: string) => reimbursementInvoke('invoice:deleteFile', filePath),
-    hardDeleteFile: (filePath: string) => reimbursementInvoke('invoice:hardDeleteFile', filePath),
     renameArchive: (payload: unknown) => reimbursementInvoke('invoice:renameArchive', payload),
     attachFileToRecord: (payload: unknown) => reimbursementInvoke('invoice:attachFileToRecord', payload),
     onFileDetected: (callback: (data: unknown) => void) => {
@@ -969,7 +848,6 @@ const reimbursementApi = {
       ipcRenderer.removeAllListeners('invoice:fileDetected')
     },
     enqueueProcess: (filePath: string) => reimbursementInvoke('invoice:enqueueProcess', filePath),
-    getProcessProgress: () => reimbursementInvoke('invoice:getProcessProgress'),
     onProcessProgress: (callback: (data: unknown) => void) => {
       ipcRenderer.on('invoice:processProgress', (_event, data) => callback(data))
     },
@@ -984,34 +862,11 @@ const reimbursementApi = {
     },
     getPendingFiles: () => reimbursementInvoke('invoice:getPendingFiles'),
     removePendingFile: (filePath: string) => reimbursementInvoke('invoice:removePendingFile', filePath),
-    savePendingFileState: (record: unknown) => reimbursementInvoke('invoice:savePendingFileState', record),
-    isFileProcessed: (filePath: string) => reimbursementInvoke('invoice:isFileProcessed', filePath)
+    savePendingFileState: (record: unknown) => reimbursementInvoke('invoice:savePendingFileState', record)
   },
   integration: {
-    openExternal: (url: string) => ipcRenderer.invoke('integration:open-external', url),
-    execInAllFrames: (webContentsId: number, code: string) =>
-      ipcRenderer.invoke('integration:exec-in-all-frames', { webContentsId, code }),
-    drainAllFrames: (webContentsId: number, code: string) =>
-      ipcRenderer.invoke('integration:drain-all-frames', { webContentsId, code }),
-    getPortalToken: (webContentsId: number) =>
-      ipcRenderer.invoke('integration:get-portal-token', { webContentsId }),
-    saveRecording: (json: string, defaultFileName?: string) =>
-      ipcRenderer.invoke('integration:save-recording', { json, defaultFileName }),
-    captureScreenshot: (
-      webContentsId: number,
-      options: { sessionId: string; sequence: number; kind?: string }
-    ) => ipcRenderer.invoke('integration:capture-recording-screenshot', { webContentsId, ...options }),
     saveDirectPaymentSync: (payload: unknown) =>
-      reimbursementInvoke('integration:save-direct-payment-sync', payload),
-    savePortalDomRecord: (payload: unknown) => ipcRenderer.invoke('portal-recorder:save', payload),
-    onWebviewOpenTab: (
-      handler: (payload: { sourceWebContentsId: number; url: string; disposition?: string }) => void
-    ) => {
-      const listener = (_event: unknown, payload: { sourceWebContentsId: number; url: string; disposition?: string }) =>
-        handler(payload)
-      ipcRenderer.on('integration:webview-open-tab', listener)
-      return () => ipcRenderer.removeListener('integration:webview-open-tab', listener)
-    }
+      reimbursementInvoke('integration:save-direct-payment-sync', payload)
   },
   pushLog: {
     append: (line: string) => ipcRenderer.invoke('push-log:append', line),

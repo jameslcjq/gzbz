@@ -8,13 +8,11 @@ import {
   exportMachineRequest,
   getCachedLicenseStatus,
   getLicenseDeviceInfo,
-  getLicenseServerUrl,
   getSavedLicenseKey,
   importOfflineLicenseText,
   saveLicenseKey,
   verifyLicense
 } from '../services/licenseService'
-
 function ok<T>(data?: T) {
   return { success: true, data }
 }
@@ -78,18 +76,6 @@ export function registerLicenseIpc(): void {
       return fail(error)
     }
   })
-
-  guarded.handle('license:getServerUrl', async () => {
-    try {
-      return ok(getLicenseServerUrl())
-    } catch (error) {
-      return fail(error)
-    }
-  })
-
-  guarded.handle('license:setServerUrl', async () =>
-    fail(new Error('授权服务器地址不允许在客户端修改'))
-  )
 
   guarded.handle('license:deviceInfo', async (_event, licenseKey?: string) => {
     try {

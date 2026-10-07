@@ -193,14 +193,6 @@ export type AutoVoucherGenerateRuleFileResult =
 declare global {
   interface Window {
     api: {
-      db: {
-        runMigrations: () => Promise<IpcResponse>;
-      };
-      report: {
-        getTotal: (start: string, end: string) => Promise<IpcResponse>;
-        getEducation: (start: string, end: string) => Promise<IpcResponse>;
-        getRetirement: (start: string, end: string) => Promise<IpcResponse>;
-      };
       import: {
         chooseFile: () => Promise<{ success: boolean; canceled?: boolean; filePath?: string; error?: string }>;
         readHeaders: (filePath: string) => Promise<IpcResponse>;
@@ -208,7 +200,6 @@ declare global {
         execute: (options: any) => Promise<IpcResponse>;
       };
       export: {
-        report: (options: any) => Promise<IpcResponse>;
         dictionary: (options: { tableName: 'bank_account' | 'account_subject' }) => Promise<IpcResponse<{ filePath: string; count: number }>>;
         openFile: (filePath: string) => Promise<IpcResponse>;
       };
@@ -220,7 +211,6 @@ declare global {
         search: (repoName: string, conditions: Record<string, any>) => Promise<IpcResponse>;
       };
       print: {
-        execute: () => Promise<IpcResponse>;
         listPrinters: () => Promise<IpcResponse<PrinterSummary[]>>;
         currentView: (request?: PrintRequest) => Promise<IpcResponse>;
       };
@@ -230,29 +220,10 @@ declare global {
         set: (key: string, value: string) => Promise<IpcResponse>;
         getBatch: (keys: string[]) => Promise<IpcResponse<Record<string, string>>>;
         getAutoVoucherGenerateRuleLibrary: () => Promise<IpcResponse<import('../autoVoucherGenerateRules').AutoVoucherGenerateRuleLibrary>>;
-        setAutoVoucherGenerateRuleLibrary: (
-          library: import('../autoVoucherGenerateRules').AutoVoucherGenerateRuleLibrary
-        ) => Promise<IpcResponse<import('../autoVoucherGenerateRules').AutoVoucherGenerateRuleLibrary>>;
-        resetAutoVoucherGenerateRuleLibrary: () => Promise<IpcResponse<import('../autoVoucherGenerateRules').AutoVoucherGenerateRuleLibrary>>;
-        exportAutoVoucherGenerateRuleLibrary: () => Promise<IpcResponse<AutoVoucherGenerateRuleFileResult>>;
-        importAutoVoucherGenerateRuleLibrary: () => Promise<IpcResponse<AutoVoucherGenerateRuleFileResult>>;
-      };
-      license: {
-        status: () => Promise<IpcResponse<LicenseStatus>>;
-        check: (licenseKey?: string) => Promise<IpcResponse<LicenseStatus>>;
-        claimTrial: (customerName: string, customerCode?: string) => Promise<IpcResponse<LicenseStatus>>;
-        getKey: () => Promise<IpcResponse<string>>;
-        saveKey: (licenseKey: string) => Promise<IpcResponse>;
-        getServerUrl: () => Promise<IpcResponse<string>>;
-        setServerUrl: (serverUrl: string) => Promise<IpcResponse<string>>;
-        deviceInfo: (licenseKey?: string) => Promise<IpcResponse<LicenseDeviceInfo>>;
-        exportMachineRequest: (licenseKey?: string) => Promise<IpcResponse<{ canceled: boolean; filePath?: string; request: LicenseMachineRequest }>>;
-        importOffline: () => Promise<IpcResponse<{ canceled: boolean; filePath?: string; status?: LicenseStatus }>>;
       };
       reimbursement: {
         prepareBatchPackage: (invoiceIds: number[], dateStr: string, overrides?: Record<string, any>) => Promise<IpcResponse<any>>;
         confirmBatch: (invoiceIds: number[], dateStr: string, batchNo: string, overrides?: Record<string, any>, generatedFiles?: { importPath?: string; reportFingerprint?: string }) => Promise<IpcResponse<{ batchNo: string; count: number }>>;
-        batchSubmit: (invoiceIds: number[], dateStr: string) => Promise<IpcResponse<{ batchNo: string; count: number }>>;
         listBatches: (yearMonth?: string) => Promise<IpcResponse<Array<{
           batch_no: string;
           cnt: number;
@@ -289,12 +260,9 @@ declare global {
           logPath?: string;
         }) => Promise<IpcResponse<{ batchNo: string; pushStatus: string }>>;
         /** confirmText 必须是 ok（不分大小写），主进程会再校验一次。 */
-        revertBatch: (batchNo: string, confirmText: string) => Promise<IpcResponse<{ affected: number }>>;
+        revertBatch: (batchNo: string, confirmText: string) => Promise<IpcResponse<{ affected: number; wasPushed: boolean }>>;
       };
       mobileSync: {
-        serverStatus: () => Promise<IpcResponse<MobileSyncServerStatus>>;
-        startServer: () => Promise<IpcResponse<MobileSyncServerStatus>>;
-        stopServer: () => Promise<IpcResponse<MobileSyncServerStatus>>;
         listPending: () => Promise<IpcResponse<any[]>>;
         pull: () => Promise<IpcResponse<{
           pulled: number;
@@ -332,14 +300,12 @@ declare global {
         getWatchDir: () => Promise<IpcResponse<string>>;
         scanWatchDir: () => Promise<IpcResponse<any[]>>;
         startWatch: () => Promise<IpcResponse>;
-        stopWatch: () => Promise<IpcResponse>;
         archiveFile: (sourcePath: string, ctx?: { qrRaw?: string; invoiceNo?: string; invoiceCode?: string }) => Promise<IpcResponse<string> & {
           duplicate?: boolean;
           layer?: string;
           existing?: any;
           hash?: string;
         }>;
-        checkDuplicate: (sourcePath: string) => Promise<IpcResponse<any>>;
         /** 按 收款人 + 开票日期 + 金额 查疑似重复的全部命中（只读，三要素缺一返回空数组）。 */
         findSoftDuplicates: (input: {
             payeeName?: string | null;
@@ -350,16 +316,13 @@ declare global {
         quarantineFromWatch: (filePath: string) => Promise<IpcResponse<string | null>>;
         removeFromWatch: (filePath: string) => Promise<IpcResponse>;
         openFile: (filePath: string) => Promise<IpcResponse>;
-        openWatchDir: () => Promise<IpcResponse>;
         parseFile: (filePath: string) => Promise<IpcResponse<any>>;
         deleteFile: (filePath: string) => Promise<IpcResponse>;
-        hardDeleteFile: (filePath: string) => Promise<IpcResponse>;
         renameArchive: (payload: { filePath: string; invoiceDate?: string; invoiceNo?: string; sellerName?: string }) => Promise<IpcResponse<string> & { renamed?: boolean }>;
         attachFileToRecord: (payload: { invoiceId: number; invoiceDate?: string; invoiceNo?: string; sellerName?: string; currentFilePath?: string }) => Promise<IpcResponse<{ canceled?: boolean; filePath?: string; oldFileMovedTo?: string | null; invoice?: any }>>;
         onFileDetected: (callback: (data: any) => void) => void;
         offFileDetected: () => void;
         enqueueProcess: (filePath: string) => Promise<IpcResponse<any>>;
-        getProcessProgress: () => Promise<IpcResponse<any>>;
         onProcessProgress: (callback: (data: any) => void) => void;
         offProcessProgress: () => void;
         onProcessItemDone: (callback: (data: any) => void) => void;
@@ -367,43 +330,11 @@ declare global {
         getPendingFiles: () => Promise<IpcResponse<any[]>>;
         removePendingFile: (filePath: string) => Promise<IpcResponse>;
         savePendingFileState: (record: any) => Promise<IpcResponse>;
-        isFileProcessed: (filePath: string) => Promise<IpcResponse<boolean>>;
       };
       integration: {
-        openExternal: (url: string) => Promise<void>;
-        execInAllFrames: (
-          webContentsId: number,
-          code: string
-        ) => Promise<PortalFrameExecutionResult>;
-        drainAllFrames: (
-          webContentsId: number,
-          code: string
-        ) => Promise<
-          | { ok: true; results: Array<{ frameUrl: string; value: unknown }> }
-          | { ok: false; reason: string }
-        >;
-        getPortalToken: (
-          webContentsId: number
-        ) => Promise<{ ok: true; token: string; source: string } | { ok: false; reason: string }>;
-        saveRecording: (
-          json: string,
-          defaultFileName?: string
-        ) => Promise<{ ok: true; path: string } | { ok: false; reason: string }>;
-        captureScreenshot: (
-          webContentsId: number,
-          options: { sessionId: string; sequence: number; kind?: string }
-        ) => Promise<
-          { ok: true; path: string; fileName: string; folder: string } | { ok: false; reason: string }
-        >;
         saveDirectPaymentSync: (
           payload: IntegratedDirectPaymentSyncPayload
         ) => Promise<IpcResponse<IntegratedDirectPaymentSyncResult>>;
-        savePortalDomRecord: (
-          payload: unknown
-        ) => Promise<{ ok: true; filePath: string } | { ok: false; reason: string }>;
-        onWebviewOpenTab: (
-          handler: (payload: { sourceWebContentsId: number; url: string; disposition?: string }) => void
-        ) => () => void;
       };
       pushLog: {
         append: (line: string) => Promise<void>;

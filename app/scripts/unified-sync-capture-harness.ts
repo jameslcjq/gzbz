@@ -1,4 +1,5 @@
 import { invoiceProgress } from '../src/shared/invoiceInstallments'
+import { travelEditSyncUid } from '../src/shared/travelLocalEdit'
 import { saveInstallment, cancelInstallmentBatch } from '../src/main/reimbursement/services/invoiceInstallmentService'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -334,6 +335,15 @@ function openIntegrationDatabase(
       ON reimbursement_source_item(source_type, source_id) WHERE cancelled = 0;
     CREATE UNIQUE INDEX uniq_reimbursement_source_item_sync_uid
       ON reimbursement_source_item(sync_uid) WHERE sync_uid IS NOT NULL;
+    -- 差旅登记本地修改；结构与 reimbursement/db/migrations/035_travel_application_local.sql 一致。
+    CREATE TABLE travel_application_edit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      server_id INTEGER NOT NULL, application_no TEXT NOT NULL, edited_json TEXT,
+      base_server_updated_at TEXT, edited_at TEXT NOT NULL, sync_uid TEXT
+    );
+    CREATE UNIQUE INDEX idx_travel_application_edit_server ON travel_application_edit(server_id);
+    CREATE UNIQUE INDEX uniq_sync_uid_travel_application_edit
+      ON travel_application_edit(sync_uid) WHERE sync_uid IS NOT NULL;
     CREATE TABLE mobile_invoice_captures (
       id TEXT PRIMARY KEY,
       raw_json TEXT NOT NULL,
@@ -360,7 +370,8 @@ function openIntegrationDatabase(
     VALUES
       ('business_records', 'sync', 1, 0, 0),
       ('app_settings', 'sync', 0, 0, 1),
-      ('mobile_invoice_captures', 'sync', 1, 0, 0), ('invoice', 'sync', 1, 0, 0);
+      ('mobile_invoice_captures', 'sync', 1, 0, 0), ('invoice', 'sync', 1, 0, 0),
+      ('travel_application_edit', 'sync', 0, 0, 0);
   `)
   return database as DatabaseConnection
 }
@@ -437,6 +448,18 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       (period_id,salary_type_id,salary_category,batch_id,batch_name,name,id_card,row_index,values_json)
       VALUES (41,'active','事业','batch','工资','测试人员','test-history-id',0,'{"amount":100}')`)
 
+    // 差旅登记本地修改：sync_uid 由服务器登记 ID 固定算出（shared/travelLocalEdit.ts）。
+    const insertTravelEdit = (database: DatabaseConnection, serverId: number, applicant: string): void => {
+      database.prepare(`INSERT INTO travel_application_edit
+        (server_id, application_no, edited_json, base_server_updated_at, edited_at, sync_uid)
+        VALUES (?, ?, ?, '2026-10-07 19:08:18', '2026-10-07T12:00:00Z', ?)`)
+        .run(serverId, `CL${serverId}`, JSON.stringify({ applicant_name: applicant, total_amount: 1840 }), travelEditSyncUid(serverId))
+    }
+    const receiverTravelEdit = (serverId: number) => receiver.prepare(
+      'SELECT edited_json, sync_uid FROM travel_application_edit WHERE server_id = ?'
+    ).get(serverId) as { edited_json: string; sync_uid: string } | undefined
+    insertTravelEdit(authority, 4, '李毅')
+
     const initialBuilt = await createUnifiedSyncInitialPackage(authority, {
       saveFilePath: join(mediaFolder, 'selected.zip'),
       pairingKey: key,
@@ -504,6 +527,10 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       sync_state: 'imported',
       local_invoice_id: null
     }])
+
+    // 差旅本地修改随首次基线过去，sync_uid 原样保留（两台按同一个值认同一条登记）。
+    assert.equal(JSON.parse(receiverTravelEdit(4)!.edited_json).applicant_name, '李毅')
+    assert.equal(receiverTravelEdit(4)!.sync_uid, travelEditSyncUid(4))
 
     const receiverInvoice = () => receiver.prepare("SELECT * FROM invoice WHERE invoice_no='partial-test'").get()!
     assert.notEqual(receiverInvoice().id, 73)
@@ -634,6 +661,38 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     authority.exec("DELETE FROM invoice WHERE invoice_no='new-invoice'")
     await syncInvoices()
     assert.equal(receiver.prepare("SELECT COUNT(*) AS n FROM invoice WHERE invoice_no='new-invoice'").get()!.n, 0)
+
+    // 差旅本地修改：增量的修改、删除（恢复服务器版本）、删除后再改，都要过机器。
+    authority.prepare(`UPDATE travel_application_edit SET edited_json = ? WHERE server_id = 4`)
+      .run(JSON.stringify({ applicant_name: '卢其胜', total_amount: 1800 }))
+    await syncInvoices()
+    assert.equal(JSON.parse(receiverTravelEdit(4)!.edited_json).applicant_name, '卢其胜')
+    // 恢复服务器版本只清空内容、不删行；之后再改是更新同一行（删了再插同一个 sync_uid 会被对方当冲突）。
+    authority.prepare('UPDATE travel_application_edit SET edited_json = NULL WHERE server_id = 4').run()
+    await syncInvoices()
+    assert.equal(receiverTravelEdit(4)!.edited_json, null)
+    authority.prepare('UPDATE travel_application_edit SET edited_json = ? WHERE server_id = 4')
+      .run(JSON.stringify({ applicant_name: '单建昌', total_amount: 1800 }))
+    await syncInvoices()
+    assert.equal(JSON.parse(receiverTravelEdit(4)!.edited_json).applicant_name, '单建昌')
+    assert.equal((await listUnifiedSyncConflicts(receiver)).length, 0)
+    // 两台同时改同一条登记：同一个 sync_uid，进冲突列表由人选，而不是撞 server_id 唯一索引整包回滚。
+    insertTravelEdit(authority, 7, '石奇建')
+    insertTravelEdit(receiver, 7, '郝琮宁')
+    await performUnifiedSync(authority, runtime)
+    const travelConflictRun = await performUnifiedSync(receiver, runtime)
+    assert.equal(travelConflictRun.conflicts, 1)
+    assert.equal(JSON.parse(receiverTravelEdit(7)!.edited_json).applicant_name, '郝琮宁')
+    const travelConflict = (await listUnifiedSyncConflicts(receiver)).find((one) => one.tableName === 'travel_application_edit')
+    assert.ok(travelConflict)
+    await resolveUnifiedSyncConflict(receiver, travelConflict.id, 'take-peer')
+    assert.equal(JSON.parse(receiverTravelEdit(7)!.edited_json).applicant_name, '石奇建')
+    assert.equal(receiver.prepare('SELECT COUNT(*) AS n FROM travel_application_edit WHERE server_id = 7').get()!.n, 1)
+    await syncInvoices()
+    // 服务器上删掉登记后本地修改真删除（登记 ID 不会复用），删除也要过机器。
+    authority.prepare('DELETE FROM travel_application_edit WHERE server_id = 7').run()
+    await syncInvoices()
+    assert.equal(receiverTravelEdit(7), undefined)
 
     const authorityUid = (authority.prepare(
       `SELECT sync_uid FROM business_records WHERE business_key = 'salary-202607'`

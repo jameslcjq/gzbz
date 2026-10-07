@@ -39,7 +39,7 @@ const NON_WORKSHEET_TABLES = [
   'integration', 'bank_account', 'school_ref', 'reimbursement_batch', 'reimbursement_source_item',
   'integrated_direct_payment_entry', 'integrated_direct_payment_notice', 'mobile_invoice_captures',
   'ocr_result_cache', 'ocr_quota_log', 'pending_files', 'reimbursement_push_inbox',
-  'reimbursement_migrations'
+  'reimbursement_migrations', 'travel_application_cache', 'travel_application_edit'
 ]
 
 // 升级上来的旧库里真实存在、但本版本已不再创建的表（两台实例机的库都有这 10 张）。
@@ -253,5 +253,16 @@ describe('工资报账记录的退休回传列同步策略', () => {
   // 补发是累加导入：推送固定在一台，但两台都要看得到本期哪些补发已经上传过。
   it('逐文件推送结果要跨机器', () => {
     expect(syncs('push_file_results')).toBe(true)
+  })
+})
+
+describe('差旅登记本地副本与本地修改', () => {
+  // 服务器副本两台各自拉取、各自覆盖，做成同步表只会不停冲突；它随时能从服务器重建。
+  it('服务器副本缓存只留本机', () => {
+    expect(classifySyncTable('travel_application_cache', WORKSHEET_TABLES)?.syncClass).toBe('local')
+  })
+  // 本地修改是打印和报账的依据，两台必须一致。
+  it('本地修改参与两台同步', () => {
+    expect(classifySyncTable('travel_application_edit', WORKSHEET_TABLES)?.syncClass).toBe('sync')
   })
 })

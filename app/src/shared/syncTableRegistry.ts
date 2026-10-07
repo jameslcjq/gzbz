@@ -186,6 +186,16 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
     syncClass: 'sync',
     note: '非发票来源的报账明细（当前为差旅登记），与 invoice / reimbursement_batch 同为报账业务事实，需同步。source_id 存的是 travel-web 服务端的登记 ID，两台机器看到的是同一个值，不是本机自增 ID，因此不需要转 sync_uid 映射。也正因为两台看到同一个值，(source_type, source_id) 的分部唯一索引会在「两台各自报了同一条」时挡下对方的行、整包回滚：这是有意的（两条都收下就是重复报账），出口是撤销其中一个批次，报错说明见 shared/sync/uniqueCollision.ts。'
   },
+  {
+    table: 'travel_application_cache',
+    syncClass: 'local',
+    note: '差旅登记的服务器副本缓存：每次拉取原样覆盖，服务器连不上时供查看和打印。两台机器各自从服务器拉取，随时可重建；做成同步表只会因双方各自覆盖而不停冲突。'
+  },
+  {
+    table: 'travel_application_edit',
+    syncClass: 'sync',
+    note: '差旅登记的本地修改（申请人扫码后自己改不了，填错在本机改，不回写服务器），需同步：打印和报账都以改后的为准，两台必须一致。server_id 是 travel-web 登记 ID，两台看到同一个值；sync_uid 由它固定算出（shared/travelLocalEdit.ts），两台改同一条时进冲突列表由人选，而不是撞 server_id 唯一索引整包回滚。'
+  },
   { table: 'reimbursement_push_inbox', syncClass: 'local', deprecated: true, note: '旧报账推送收件箱，随下线（第 2.1 节）。' },
   { table: 'reimbursement_migrations', syncClass: 'local', note: '报账迁移追踪表，基础设施。' },
 

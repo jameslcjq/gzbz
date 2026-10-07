@@ -782,17 +782,6 @@ export type RecycleBinBatch = {
   createdAt: string
 }
 
-export type RecycleBinRecord = {
-  id: number
-  batchId: number
-  tableName: string
-  worksheetName: string | null
-  recordId: number | null
-  action: 'delete' | 'clear' | 'wipe'
-  beforeValues: Record<string, unknown>
-  createdAt: string
-}
-
 export type RecycleBinRestoreResult = {
   batchId: number
   restoredRows: number
@@ -964,11 +953,6 @@ export type AnnualAdjustmentPreviewInput = {
   insuranceDetailWorkbookPaths: string[]
 }
 
-export type AnnualAdjustmentApplyInput = AnnualAdjustmentPreviewInput & {
-  confirmIntegratedWriteBack: boolean
-  confirmNameIdCardMismatch?: boolean
-}
-
 export type AnnualAdjustmentSourceRow = {
   sourceFile: string
   rowNumber: number
@@ -991,40 +975,6 @@ export type AnnualIntegratedChangePreview = {
   reason: string
 }
 
-export type AnnualAdjustmentPreviewSummary = {
-  salaryPeople: number
-  housingAccountRows: number
-  insuranceRows: number
-  matchedInsuranceRows: number
-  blockedInsuranceRows: number
-  integratedChangeCount: number
-  integratedManualCount: number
-  warnings: string[]
-}
-
-export type AnnualAdjustmentPreview = {
-  unitName: string
-  summary: AnnualAdjustmentPreviewSummary
-  sourceRows: AnnualAdjustmentSourceRow[]
-  integratedChanges: AnnualIntegratedChangePreview[]
-  manualIntegratedChanges: AnnualIntegratedChangePreview[]
-}
-
-export type AnnualAdjustmentApplyResult = {
-  ok: boolean
-  message: string
-  salaryOutputPath: string
-  salaryBackupPath?: string
-  salaryImportPath?: string
-  housingDeclarationPath?: string
-  housingMissingLogPath?: string
-  salaryApplied: number
-  integratedApplied: number
-  integratedInserted?: number
-  integratedManualCount: number
-  warnings: string[]
-}
-
 export type PersonalTaxImportGenerateInput = {
   templateWorkbookPath?: string
   incomeFields: string[]
@@ -1040,29 +990,6 @@ export type PersonalTaxImportGenerateResult = {
   unemploymentTotal: number
   housingTotal: number
   annuityTotal: number
-}
-
-export type SocialInsuranceBaseExportInput = {
-  templateWorkbookPath?: string
-  salaryWorkbookPath?: string
-  housingAccountWorkbookPath?: string
-  insuranceDetailWorkbookPaths?: string[]
-  baseFields: string[]
-}
-
-export type SocialInsuranceBaseExportResult = {
-  ok: boolean
-  filePath: string
-  housingDeclarationPath?: string
-  housingMissingLogPath?: string
-  salaryOutputPath?: string
-  salaryBackupPath?: string
-  salaryApplied?: number
-  rowCount: number
-  baseTotal: number
-  housingRowCount?: number
-  housingAmountTotal?: number
-  warnings?: string[]
 }
 
 // ===== 社保基数两阶段（预览→确认→应用）流程 =====
@@ -1477,21 +1404,6 @@ export interface MailDownloadRule {
   markSeen?: boolean
   createdAt?: string
   updatedAt?: string
-}
-
-export interface MailDownloadRecord {
-  id?: number
-  messageUid: number
-  messageId?: string
-  messageDate: string
-  fromAddress: string
-  subject: string
-  attachmentFilename: string
-  attachmentSize: number
-  savedPath: string
-  accountId: number
-  ruleId?: number | null
-  createdAt?: string
 }
 
 export interface MailDownloadLog {

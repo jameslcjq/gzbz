@@ -25,11 +25,10 @@ import { STAT_REPORT_DEFS, drillStatReport, exportStatReport, runStatReport } fr
 import { applyHrMasterSyncFromIntegrated, previewHrMasterSyncFromIntegrated } from '../../services/hrMasterSync'
 import { applyTeacherDetailMasterSync, previewTeacherDetailMasterSync } from '../../services/teacherDetailHrSync'
 import { applyTownshipMasterSync, fillTownshipIdCardsByHrName, previewTownshipMasterSync } from '../../services/townshipHrSync'
-import { createBackup, createFullBackup, listBackups, listFullBackups, restoreBackup, restoreFullBackup } from '../../services/backup'
-import { deletePivotConfig, detectIdCardField, getPivotConfig, listPivotConfigs, runPivot, savePivotConfig } from '../../services/pivot'
+import { createFullBackup, listFullBackups, restoreFullBackup } from '../../services/backup'
+import { deletePivotConfig, getPivotConfig, listPivotConfigs, runPivot, savePivotConfig } from '../../services/pivot'
 import { exportPivotToExcel } from '../../services/pivotExport'
 import { listLookupFailures } from '../../services/lookupFailureQueries'
-import { readWorksheetMetadata } from '../../db/metadata'
 import { rollbackImportBatch } from '../../services/excelImport'
 
 // 主数据同步/备份/透视/存档查询/统计报表（从 appApi.ts 抽出）
@@ -79,13 +78,7 @@ export function registerSyncReportsIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     }
   )
 
-  ipcMain.handle('backup:list', (): BackupSummary[] => listBackups())
   ipcMain.handle('backup:list-full', (): BackupSummary[] => listFullBackups())
-  ipcMain.handle('backup:create', (): Promise<BackupSummary> => createBackup())
-  ipcMain.handle(
-    'backup:restore',
-    (_event, fileName: string): Promise<BackupSummary> => restoreBackup(fileName)
-  )
   ipcMain.handle('backup:create-full', (): Promise<FullBackupSummary | null> => createFullBackup())
   ipcMain.handle(
     'backup:restore-full',
@@ -122,15 +115,6 @@ export function registerSyncReportsIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
       defaultName: string
     ): Promise<{ filePath: string; rowCount: number } | null> =>
       exportPivotToExcel(config, defaultName)
-  )
-
-  ipcMain.handle(
-    'pivot:detect-id-card',
-    (_event, worksheetId: string): string | undefined => {
-      const worksheet = readWorksheetMetadata().find((item) => item.worksheetId === worksheetId)
-      if (!worksheet) return undefined
-      return detectIdCardField(worksheet)
-    }
   )
 
   ipcMain.handle(

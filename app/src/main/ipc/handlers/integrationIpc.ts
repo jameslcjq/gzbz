@@ -27,32 +27,6 @@ export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   })
 
   ipcMain.handle(
-    'portal-recorder:save',
-    async (_event, payload: unknown): Promise<{ ok: true; filePath: string } | { ok: false; reason: string }> => {
-      try {
-        const { mkdir, writeFile } = await import('node:fs/promises')
-        const { join } = await import('node:path')
-        const status = await getImportWatcherStatus()
-        const folder = join(status.folderPath, '一体化页面采集')
-        await mkdir(folder, { recursive: true })
-
-        const now = new Date()
-        const pad = (value: number): string => String(value).padStart(2, '0')
-        const timestamp = [
-          now.getFullYear(),
-          pad(now.getMonth() + 1),
-          pad(now.getDate())
-        ].join('') + '-' + [pad(now.getHours()), pad(now.getMinutes()), pad(now.getSeconds())].join('')
-        const filePath = join(folder, `一体化页面采集-${timestamp}.json`)
-        await writeFile(filePath, JSON.stringify(payload, null, 2) + '\n', 'utf-8')
-        return { ok: true, filePath }
-      } catch (error) {
-        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
-      }
-    }
-  )
-
-  ipcMain.handle(
     'integration:native-recorder-start',
     async (
       _event,
@@ -222,46 +196,6 @@ export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
           })
         )
         return { ok: true, results }
-      } catch (error) {
-        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
-      }
-    }
-  )
-
-  ipcMain.handle(
-    'integration:get-portal-token',
-    async (
-      _event,
-      payload: { webContentsId: number }
-    ): Promise<{ ok: true; token: string; source: string } | { ok: false; reason: string }> => {
-      try {
-        const { webContents } = await import('electron')
-        const wc = webContents.fromId(payload.webContentsId)
-        if (!wc) return { ok: false, reason: '找不到 webContents' }
-        const urls: string[] = []
-        try {
-          urls.push(wc.getURL())
-          for (const f of wc.mainFrame.framesInSubtree) {
-            if (f.url) urls.push(f.url)
-          }
-        } catch {}
-        // 严格只接受带 HWACCESSTOKEN- 前缀的 token（BIM 模块用的，跟 uportal 普通 token 不同）
-        for (const u of urls) {
-          const m = /[?&]tokenid=(HWACCESSTOKEN[^&#]+)/i.exec(u)
-          if (m && m[1]) return { ok: true, token: decodeURIComponent(m[1]), source: 'url' }
-        }
-        // cookie 兜底（捕获嵌在 cookie 值里的 HWACCESSTOKEN-xxx 串）
-        const cookies = await wc.session.cookies.get({})
-        for (const c of cookies) {
-          if (!c.value) continue
-          const m = /HWACCESSTOKEN-[A-Za-z0-9]+/.exec(c.value)
-          if (m) return { ok: true, token: m[0], source: 'cookie' }
-        }
-        return {
-          ok: false,
-          reason:
-            'HWACCESSTOKEN 还未生成（预算模块未激活）。请在一体化系统里手动点开一次"预算编制 → 人员信息查看"页面（让系统完成授权 + 颁 token），然后再点"预算导出"。\n后续同一登录会话内 token 会保留，不用重复手动进。'
-        }
       } catch (error) {
         return { ok: false, reason: error instanceof Error ? error.message : String(error) }
       }

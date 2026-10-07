@@ -210,14 +210,6 @@ describe('分批报账完整流程', () => {
     expect(row().status).toBe('已报销')
   })
 
-  it('旧接口使用剩余金额，不能再次全额报账', async () => {
-    saveInstallment(state.db, 1, '2026-09-15', 'B1', detail())
-    const result = await call('batchSubmit', [1], '2026-09-15')
-    expect(result.success, result.error).toBe(true)
-    expect(activeBatchDetails(state.db, result.data.batchNo)[0].amount).toBe(100000)
-    expect(row().status).toBe('已报销')
-  })
-
   it('已报过的发票不能删除或改总额，普通备注可改且历史快照不变', () => {
     saveInstallment(state.db, 1, '2026-09-15', 'B1', detail())
     expect(() => repos.invoice.delete(1)).toThrow('报账记录')
@@ -243,5 +235,29 @@ describe('分批报账完整流程', () => {
     const entries = historicalInvoiceEntries({ ...row(), batch_no: 'old', file_path: 'D:/private/a.pdf' })
     expect(entries).not.toContain('private')
     expect(JSON.parse(entries)[0]).not.toHaveProperty('id')
+  })
+})
+
+describe('撤销已推送到一体化的批次', () => {
+  // 回测发现：批次推送成功后在本地撤销，一体化里那批记录还在，界面却没有任何提示；
+  // 发票退回「待报销」后再报一次，同一笔钱在一体化里就有两条。
+  it('撤销已推送批次时返回 wasPushed，并在批次记录上留痕', async () => {
+    expect((await call('confirmBatch', [1], '2026-09-15', 'P1', { 1: { amount: 50000 } })).success).toBe(true)
+    state.db.exec(`UPDATE reimbursement_batch SET push_status = 'success', push_message = '已推送 1 条' WHERE batch_no = 'P1'`)
+    const res = await call('revertBatch', 'P1', 'ok')
+    expect(res.success).toBe(true)
+    expect(res.data).toEqual({ affected: 1, wasPushed: true })
+    const batch = state.db.prepare(`SELECT push_status, push_message FROM reimbursement_batch WHERE batch_no = 'P1'`).get()
+    expect(batch.push_status).toBe('success')
+    expect(batch.push_message).toContain('需在一体化删除对应记录')
+    expect(row().status).toBe('待报销')
+  })
+
+  it('未推送批次撤销不打推送标记', async () => {
+    await call('confirmBatch', [1], '2026-09-15', 'P2', { 1: { amount: 50000 } })
+    const res = await call('revertBatch', 'P2', 'ok')
+    expect(res.data).toEqual({ affected: 1, wasPushed: false })
+    const batch = state.db.prepare(`SELECT push_message FROM reimbursement_batch WHERE batch_no = 'P2'`).get()
+    expect(String(batch?.push_message ?? '')).not.toContain('一体化')
   })
 })

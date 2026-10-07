@@ -10,6 +10,7 @@ import type {
 import type { PayrollPerson } from './monthlyPayrollTypes'
 import { inactiveMonthlyPayrollTaxField, readMonthlyPayrollSettings } from './monthlyPayrollSettings'
 import {
+  integratedActiveExtraDeductionFields,
   integratedActiveInsuranceFields,
   integratedActivePayFields,
   integratedSimplePayFields
@@ -197,6 +198,10 @@ export async function applyTaxAndRecomputeIntegratedActive(
   const insuranceCols = integratedActiveInsuranceFields.map((name) => findColumnByName(worksheet, name))
   const taxDeductionCol = findColumnByName(worksheet, '补扣工资')
   const columns = getWorksheetLocalColumns(worksheet)
+  // 支出一/二/三 与一体化同口径计入代扣（见 integratedActiveExtraDeductionFields）；缺列按 0。
+  const extraDeductionCols = integratedActiveExtraDeductionFields
+    .map((name) => columns.find((column) => column.field.name === name)?.columnName)
+    .filter((column): column is string => Boolean(column))
   const batchColumn = columns.find((column) => column.field.name === '工资批次编码')?.columnName
   const table = tableNameOf(worksheet)
   const database = await getDatabase()
@@ -261,7 +266,9 @@ export async function applyTaxAndRecomputeIntegratedActive(
             ? 0
             : num(row[taxDeductionCol])
         const deduction = roundMoney(
-          insuranceCols.reduce((sum, col) => sum + num(row[col]), 0) + taxDeduction
+          insuranceCols.reduce((sum, col) => sum + num(row[col]), 0) +
+            taxDeduction +
+            extraDeductionCols.reduce((sum, col) => sum + num(row[col]), 0)
         )
         const actual = roundMoney(payable - deduction)
         const payableRounded = roundMoney(payable)

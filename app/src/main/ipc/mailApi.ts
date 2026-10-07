@@ -1,12 +1,10 @@
-import { dialog, shell } from 'electron'
+import { shell } from 'electron'
 import * as accountService from '../services/mail/mailAccountService'
-import * as ruleService from '../services/mail/mailRuleService'
 import * as imapService from '../services/mail/mailImapService'
 import * as logService from '../services/mail/downloadLogService'
 import * as recordService from '../services/mail/downloadRecordService'
 import { createLicensedIpcMain } from './appApi'
-import type { MailAccountView, MailDownloadRule, MailDownloadLog, MailDownloadRecord, MailCheckProgress } from '../../shared/types'
-
+import type { MailAccountView, MailDownloadLog, MailCheckProgress } from '../../shared/types'
 export function registerMailIpc(): void {
   const ipcMain = createLicensedIpcMain()
 
@@ -25,19 +23,6 @@ export function registerMailIpc(): void {
 
   ipcMain.handle('mail:account-test', async (_event, data): Promise<{ ok: boolean; message: string }> => {
     return accountService.testMailAccount(data)
-  })
-
-  // --- 下载规则 ---
-  ipcMain.handle('mail:rule-list', async (_event, accountId?: number): Promise<MailDownloadRule[]> => {
-    return ruleService.listMailRules(accountId)
-  })
-
-  ipcMain.handle('mail:rule-save', async (_event, data): Promise<MailDownloadRule> => {
-    return ruleService.saveMailRule(data)
-  })
-
-  ipcMain.handle('mail:rule-delete', async (_event, id: number): Promise<void> => {
-    return ruleService.deleteMailRule(id)
   })
 
   // --- 检查邮件 ---
@@ -126,23 +111,8 @@ export function registerMailIpc(): void {
     return logService.clearMailLogs(accountId)
   })
 
-  // --- 选择/打开目录 ---
-  ipcMain.handle('mail:choose-dir', async (): Promise<string | null> => {
-    const result = await dialog.showOpenDialog({
-      title: '选择附件保存目录',
-      properties: ['openDirectory', 'createDirectory']
-    })
-    if (result.canceled || !result.filePaths[0]) return null
-    return result.filePaths[0]
-  })
-
   ipcMain.handle('mail:open-dir', async (_event, dirPath: string) => {
     await shell.openPath(dirPath)
-  })
-
-  // --- 下载记录 ---
-  ipcMain.handle('mail:record-list', async (_event, limit?: number, offset?: number): Promise<MailDownloadRecord[]> => {
-    return recordService.listMailDownloadRecords(limit ?? 200, offset ?? 0)
   })
 
   ipcMain.handle('mail:record-clear', async (_event, accountId?: number): Promise<number> => {

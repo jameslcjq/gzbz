@@ -153,12 +153,6 @@ export function removePendingFileRecord(filePath: string) {
   try { getDb().prepare('DELETE FROM pending_files WHERE file_path = ?').run(filePath) } catch {}
 }
 
-export function isPendingFileProcessed(filePath: string): boolean {
-  try {
-    return Boolean(getDb().prepare('SELECT 1 FROM pending_files WHERE file_path = ?').get(filePath))
-  } catch { return false }
-}
-
 function safeJson(s: any): any {
   if (!s) return null
   try { return JSON.parse(s) } catch { return null }

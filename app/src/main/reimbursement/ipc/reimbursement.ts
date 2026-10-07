@@ -465,30 +465,6 @@ export function setupReimbursementIpc() {
     }
   })
 
-  // 批量报账：为选中的发票分配同一个 batch_no，更新 status/reimbursement_date
-  ipcMain.handle('reimbursement:batchSubmit', async (_event, invoiceIds: number[], dateStr: string) => {
-    try {
-      if (!Array.isArray(invoiceIds) || invoiceIds.length === 0) {
-        return { success: false, error: '未选择发票' }
-      }
-      const db = getDb()
-      const batchNo = nextBatchNo(dateStr)
-      if (invoiceIds.length > 100 || new Set(invoiceIds.map(Number)).size !== invoiceIds.length) throw new Error('每批最多100张且不能重复选择')
-      const invoiceRows = getInvoicesByIds(db, invoiceIds.map(Number))
-      if (invoiceRows.length !== invoiceIds.length) throw new Error('部分发票不存在')
-      const data = buildPackageData(invoiceRows, dateStr, batchNo)
-      if (data.errors.length) throw new Error(data.errors.join('；'))
-      const txn = db.transaction(() => {
-        for (const row of data.detailRows) saveInstallment(db, row.id, dateStr, batchNo, row)
-        upsertBatchReportRecord(db, batchNo, dateStr, { reportData: data })
-      })
-      txn()
-      return { success: true, data: { batchNo, count: invoiceIds.length } }
-    } catch (error: any) {
-      return { success: false, error: error.message }
-    }
-  })
-
   // 按年月查询所有批次（聚合统计）
   ipcMain.handle('reimbursement:listBatches', async (_event, yearMonth?: string) => {
     try {
@@ -612,8 +588,16 @@ export function setupReimbursementIpc() {
         return { success: false, error: '未确认撤销（需要输入 ok）' }
       }
       const db = getDb()
+      const batch = db.prepare('SELECT push_status FROM reimbursement_batch WHERE batch_no = ?').get(batchNo) as { push_status?: string } | undefined
+      const wasPushed = batch?.push_status === 'success'
       const affected = cancelInstallmentBatch(db, batchNo)
-      return { success: true, data: { affected } }
+      // 推送状态保持 success（它记录的是一体化里确实有这批数据），只在消息里留痕，
+      // 事后对账时能看出这批是"推送后又在本地撤销"的。
+      if (wasPushed && affected > 0) {
+        db.prepare(`UPDATE reimbursement_batch SET push_message = ?, updated_at = datetime('now') WHERE batch_no = ?`)
+          .run(`已在本地撤销（${new Date().toLocaleString('zh-CN')}）；撤销前已推送到一体化，需在一体化删除对应记录`, batchNo)
+      }
+      return { success: true, data: { affected, wasPushed } }
     } catch (error: any) {
       return { success: false, error: error.message }
     }

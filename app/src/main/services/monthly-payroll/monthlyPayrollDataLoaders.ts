@@ -205,7 +205,8 @@ export async function loadIntegratedActiveAggregates(
         sumField('医疗保险') +
         sumField('失业保险') +
         sumField('公积金')
-    )
+    ),
+    支出合计: roundMoney(sumField('支出一') + sumField('支出二') + sumField('支出三'))
   }
 }
 

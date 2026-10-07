@@ -2,7 +2,6 @@ import type { IpcMain } from 'electron'
 import {
   clearAllHistorySalary,
   listHistorySalaryPeriods,
-  listHistorySalaryRecords,
   queryHistorySalaryRecords,
   readHistorySalaryRawValues
 } from '../../services/historySalary'
@@ -15,7 +14,6 @@ import type { HistorySalaryPeriod, HistorySalaryRecordQuery } from '../../../sha
 // 预算模块 2026-09-19 删除后只剩历史工资这一摊，随之更名。
 export function registerHistorySalaryIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   ipcMain.handle('history-salary:list-periods', () => listHistorySalaryPeriods())
-  ipcMain.handle('history-salary:list-records', (_event, period: HistorySalaryPeriod) => listHistorySalaryRecords(period))
   ipcMain.handle('history-salary:query-records', (_event, query: HistorySalaryRecordQuery) => queryHistorySalaryRecords(query))
   // 分页列表不带 raw_json，点开某条记录时再单独取它的「原始字段」。
   ipcMain.handle('history-salary:get-record-raw', (_event, recordId: number) => readHistorySalaryRawValues(recordId))

@@ -1,4 +1,4 @@
-import type { AnnualAdjustmentApplyInput, AnnualAdjustmentApplyResult, AnnualAdjustmentChooseFilesRequest, AnnualAdjustmentFilePick, AnnualAdjustmentPreview, AnnualAdjustmentPreviewInput, PerformancePayrollGenerateInput, PerformancePayrollGenerateResult, PerformancePayrollHistoryGenerateInput, PersonalTaxImportGenerateInput, PersonalTaxImportGenerateResult, SocialBaseApplyInput, SocialBaseApplyResult, SocialBasePreview, SocialBasePreviewInput, SocialInsuranceBaseExportInput, SocialInsuranceBaseExportResult } from '../../../shared/types'
+import type { AnnualAdjustmentChooseFilesRequest, AnnualAdjustmentFilePick, PerformancePayrollGenerateResult, PerformancePayrollHistoryGenerateInput, PersonalTaxImportGenerateInput, PersonalTaxImportGenerateResult, SocialBaseApplyInput, SocialBaseApplyResult, SocialBasePreview, SocialBasePreviewInput } from '../../../shared/types'
 import type { IpcMain } from 'electron'
 import type { SalaryBriefApplyInput, SalaryBriefApplyResult, SalaryBriefPreview, SalaryBriefPreviewInput, SalaryBriefRevertResult } from '../../../shared/types'
 import { applySalaryBrief, previewSalaryBrief, revertLastSalaryBrief } from '../../services/salaryBrief/salaryBriefAdjustment'
@@ -6,12 +6,8 @@ import type { TownshipCheckApplyResult, TownshipCheckPreview, TownshipCheckRever
 import { applyTownshipCheck, previewTownshipCheck, revertLastTownshipCheck } from '../../services/township-allowance/townshipAllowanceCheck'
 import type { RetireeHousingApplyResult, RetireeHousingPreview, RetireeHousingRevertResult } from '../../../shared/types'
 import { applyRetireeHousing, previewRetireeHousing, revertLastRetireeHousing } from '../../services/housing-subsidy/newHousingSubsidy'
-import { applyAnnualAdjustment, applySocialInsuranceBase, chooseAnnualAdjustmentFiles, exportSocialInsuranceBaseWorkbook, generatePersonalTaxImportWorkbook, previewAnnualAdjustment, previewSocialInsuranceBase } from '../../services/annualAdjustment'
-import {
-  generatePerformancePayrollFromHistory,
-  generatePerformancePayrollWithPersonnelStatus
-} from '../../services/performancePayroll'
-
+import { applySocialInsuranceBase, chooseAnnualAdjustmentFiles, generatePersonalTaxImportWorkbook, previewSocialInsuranceBase } from '../../services/annualAdjustment'
+import { generatePerformancePayrollFromHistory } from '../../services/performancePayroll'
 // 年度调整/社保基数/个税导入/绩效工资（从 appApi.ts 抽出）
 export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   // 调资简表比对：预览 → 勾选写入（本地数据模式）或导出差异清单（工资表模式）→ 可撤销最近一次写入
@@ -47,27 +43,9 @@ export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   )
 
   ipcMain.handle(
-    'annual-adjustment:preview',
-    (_event, input: AnnualAdjustmentPreviewInput): Promise<AnnualAdjustmentPreview> =>
-      previewAnnualAdjustment(input)
-  )
-
-  ipcMain.handle(
-    'annual-adjustment:apply',
-    (_event, input: AnnualAdjustmentApplyInput): Promise<AnnualAdjustmentApplyResult> =>
-      applyAnnualAdjustment(input)
-  )
-
-  ipcMain.handle(
     'personal-tax:generate-import',
     (_event, input: PersonalTaxImportGenerateInput): Promise<PersonalTaxImportGenerateResult> =>
       generatePersonalTaxImportWorkbook(input)
-  )
-
-  ipcMain.handle(
-    'social-insurance:export-base',
-    (_event, input: SocialInsuranceBaseExportInput): Promise<SocialInsuranceBaseExportResult> =>
-      exportSocialInsuranceBaseWorkbook(input)
   )
 
   ipcMain.handle(
@@ -80,12 +58,6 @@ export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     'social-base:apply',
     (_event, input: SocialBaseApplyInput): Promise<SocialBaseApplyResult> =>
       applySocialInsuranceBase(input)
-  )
-
-  ipcMain.handle(
-    'performance-payroll:generate',
-    (_event, input: PerformancePayrollGenerateInput): Promise<PerformancePayrollGenerateResult> =>
-      generatePerformancePayrollWithPersonnelStatus(input)
   )
 
   ipcMain.handle(

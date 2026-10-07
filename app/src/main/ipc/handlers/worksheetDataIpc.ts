@@ -1,12 +1,12 @@
 import { getVisibleViews } from '../worksheetViews'
-import type { ActiveRetirementRevertPreview, ActiveRetirementRevertResult, ActiveRetirementTransferPreview, ActiveRetirementTransferResult, AppSummary, ImportBatchSummary, ImportPreview, IntegratedSalaryInitializationFile, IntegratedSalaryInitializationResult, RecycleBinBatch, RecycleBinRecord, RecycleBinRestoreResult, WorksheetField, WorksheetMutationResult, WorksheetRecordValue, WorksheetRecordsQuery, WorksheetRecordsResult } from '../../../shared/types'
+import type { ActiveRetirementRevertPreview, ActiveRetirementRevertResult, ActiveRetirementTransferPreview, ActiveRetirementTransferResult, AppSummary, ImportBatchSummary, ImportPreview, IntegratedSalaryInitializationFile, IntegratedSalaryInitializationResult, RecycleBinBatch, RecycleBinRestoreResult, WorksheetField, WorksheetMutationResult, WorksheetRecordValue, WorksheetRecordsQuery, WorksheetRecordsResult } from '../../../shared/types'
 import type { IpcMain } from 'electron'
 import type { PersonnelChildRecords } from '../../services/worksheetRecords'
 import { chooseExcelFile, commitExcelImport, listImportBatches, previewExcelFile } from '../../services/excelImport'
 import { clearWorksheet, createRecord, deleteRecord, deleteRecords, listPersonnelChildRecords, listRecords, updateRecord, wipeAllWorksheetData } from '../../services/worksheetRecords'
 import { exportWorksheetToExcel } from '../../services/worksheetExport'
 import { getDatabasePath } from '../../db/connection'
-import { listRecycleBinBatches, listRecycleBinRecords, restoreRecycleBinBatch } from '../../services/operationLog'
+import { listRecycleBinBatches, restoreRecycleBinBatch } from '../../services/operationLog'
 import { previewActiveRetirementRevert, previewActiveRetirementTransfer, retireActiveEmployee, revertActiveRetirement } from '../../services/activeRetirementTransfer'
 import { readWorksheetMetadata } from '../../db/metadata'
 import { saveWorksheetFields } from '../../services/worksheetFields'
@@ -142,13 +142,6 @@ export function registerWorksheetDataIpc(ipcMain: Pick<IpcMain, 'handle'>): void
   ipcMain.handle('recycle-bin:list-batches', (_event, limit?: number): Promise<RecycleBinBatch[]> => {
     return listRecycleBinBatches(limit)
   })
-
-  ipcMain.handle(
-    'recycle-bin:list-records',
-    (_event, batchId: number, limit?: number): Promise<RecycleBinRecord[]> => {
-      return listRecycleBinRecords(batchId, limit)
-    }
-  )
 
   ipcMain.handle(
     'recycle-bin:restore-batch',

@@ -2,7 +2,7 @@ import { readExternalWorkbook } from './readExternalWorkbook'
 import { app } from 'electron'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as XLSX from 'xlsx'
@@ -20,7 +20,6 @@ import { activeBackpayAdjustmentTotals } from './monthly-payroll/salaryBackpayAd
 import type { PayrollPerson, SalarySummary } from './monthly-payroll/monthlyPayrollTypes'
 import type {
   AnnualAdjustmentPreviewInput,
-  AnnualAdjustmentPreviewSummary,
   AnnualAdjustmentSourceRow,
   AnnualIntegratedChangePreview,
   SocialBaseBatchSelection,
@@ -30,7 +29,6 @@ import type {
   UnitSettings,
   WorksheetRecordValue
 } from '../../shared/types'
-
 // annualAdjustment 的内部助手/常量/类型集合（AST 安全抽出，同目录，导入路径不变）。
 
 
@@ -1059,13 +1057,6 @@ export function resolveBuiltinTemplatePath(fileName: string): string | undefined
 }
 
 
-export function validateAnnualInput(input: AnnualAdjustmentPreviewInput): void {
-  if (!input.salaryWorkbookPath) throw new Error('请选择工资表')
-  if (!input.housingAccountWorkbookPath && input.insuranceDetailWorkbookPaths.length === 0) {
-    throw new Error('请至少选择 grxxlist 或五险明细文件')
-  }
-}
-
 
 export async function readAnnualSources(input: AnnualAdjustmentPreviewInput): Promise<ReadSourcesResult> {
   const salarySource = (await readAnnualSalaryRowsFromWorkbook(input.salaryWorkbookPath))
@@ -1485,28 +1476,6 @@ export function normalizeInsuranceRate(value: string): string {
   return Number.isFinite(rate) ? `${Number(rate.toFixed(4))}%` : normalized
 }
 
-
-export function buildPreviewSummary(
-  sources: ReadSourcesResult,
-  prepared: ReturnType<typeof prepareAnnualSources>,
-  plan: IntegratedPlan
-): AnnualAdjustmentPreviewSummary {
-  const matchedInsuranceRows = prepared.sourceRows.filter((row) => row.status === 'matched').length
-  return {
-    salaryPeople: sources.salaryRows.length,
-    housingAccountRows: sources.housingRows.length,
-    insuranceRows: sources.insuranceRows.length,
-    matchedInsuranceRows,
-    blockedInsuranceRows: prepared.sourceRows.length - matchedInsuranceRows,
-    integratedChangeCount: plan.changes.length,
-    integratedManualCount: plan.manual.length,
-    warnings: [
-      ...prepared.warnings,
-      ...(plan.existingRowCount === 0 ? ['在职工资当前为空，执行更新时会按工资表人员直接写入在职工资。'] : []),
-      ...buildMissingIntegratedWarnings(plan.missing)
-    ]
-  }
-}
 
 
 export async function writeHousingDeclarationWorkbook(input: {
@@ -2364,21 +2333,6 @@ export async function buildAnnualIntegratedPlan(sourcePeople: AnnualSourcePerson
 }
 
 
-export function buildMissingIntegratedWarnings(missing: AnnualIntegratedChangePreview[]): string[] {
-  const byPerson = new Map<string, AnnualIntegratedChangePreview>()
-  for (const item of missing) {
-    const key = item.idCard || item.name
-    if (key && !byPerson.has(key)) byPerson.set(key, item)
-  }
-  const people = Array.from(byPerson.values())
-  if (people.length === 0) return []
-  const examples = people.slice(0, 8).map((item) => item.name ? `${item.name}(${item.idCard})` : item.idCard)
-  const suffix = people.length > examples.length ? `，等 ${people.length} 人` : ''
-  return [
-    `工资表有 ${people.length} 人按身份证在在职工资中未找到，相关五险一金金额未自动回写。示例：${examples.join('、')}${suffix}`
-  ]
-}
-
 
 export function decideIntegratedUpdate(
   personRows: Record<string, unknown>[],
@@ -2645,42 +2599,6 @@ export async function applyIntegratedPlan(plan: IntegratedPlan): Promise<void> {
   }
 }
 
-
-export async function syncIntegratedUnitNameForPeople(sourcePeople: AnnualSourcePerson[]): Promise<number> {
-  const unitSettings = await readUnitSettings()
-  const unitName = text(unitSettings.unitFullName)
-  if (!unitName) return 0
-  const idCards = Array.from(new Set(sourcePeople.map((person) => person.idCard).filter(Boolean)))
-  if (idCards.length === 0) return 0
-
-  const worksheet = getWorksheetByName('在职工资')
-  const columns = getWorksheetLocalColumns(worksheet)
-  const fieldColumns = new Map(columns.map((column) => [column.field.name, column.columnName]))
-  const idColumn = fieldColumns.get('证件号码')
-  const unitNameColumn = fieldColumns.get('单位名称')
-  if (!idColumn || !unitNameColumn) return 0
-
-  const database = await getDatabase()
-  const table = tableNameOf(worksheet)
-  const normalizedIdExpression = `UPPER(REPLACE(REPLACE(TRIM(CAST(${quoteIdentifier(idColumn)} AS TEXT)), ' ', ''), ',', ''))`
-  const now = new Date().toISOString()
-  let updated = 0
-  for (let start = 0; start < idCards.length; start += 400) {
-    const batch = idCards.slice(start, start + 400)
-    const placeholders = batch.map(() => '?').join(', ')
-    const result = await runWithLastId(
-      database,
-      `UPDATE ${table}
-         SET ${quoteIdentifier(unitNameColumn)} = ?,
-             "md_updated_at" = ?
-       WHERE ${normalizedIdExpression} IN (${placeholders})
-         AND COALESCE(CAST(${quoteIdentifier(unitNameColumn)} AS TEXT), '') <> ?`,
-      [unitName, now, ...batch, unitName]
-    )
-    updated += result.changes
-  }
-  return updated
-}
 
 
 export function text(value: unknown): string {

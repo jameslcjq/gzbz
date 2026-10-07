@@ -617,9 +617,15 @@ async function prepareBatchPush(targetBatchNo: string) {
 
 async function revertBatch() {
   if (!batchNo.value) return
+  // 已推送的批次在一体化「直接支付外部数据」里已经有记录，本地撤销不会去删它；
+  // 不先在一体化删掉就重新报账，同一笔钱会在一体化里出现两次。
+  const pushed = selectedBatch.value?.push_status === 'success'
+  const pushedWarning = pushed
+    ? '【注意：该批次已推送到一体化系统，本地撤销不会删除一体化里的记录，请先到一体化「直接支付外部数据」删除这批记录，否则重新报账会重复。】'
+    : ''
   try {
     const { value: confirmText } = await ElMessageBox.prompt(
-      `确认要撤销批次 ${batchNo.value} 吗？此操作会把批次里的发票退回"待报销"、差旅登记退回"未报账"，两者都可以重新报账。请输入 ok 确认：`,
+      `确认要撤销批次 ${batchNo.value} 吗？此操作会把批次里的发票退回"待报销"、差旅登记退回"未报账"，两者都可以重新报账。${pushedWarning}请输入 ok 确认：`,
       '撤销报账',
       {
         confirmButtonText: '确认撤销',
@@ -630,7 +636,11 @@ async function revertBatch() {
     )
     const res = await window.api.reimbursement.revertBatch(batchNo.value, confirmText || '')
     if (!res.success) { ElMessage.error(res.error || '撤销失败'); return }
-    ElMessage.success(`已撤销 ${res.data?.affected} 条报账记录`)
+    if (res.data?.wasPushed) {
+      ElMessage.warning({ message: `已撤销 ${res.data?.affected} 条报账记录。该批次已推送过，请到一体化删除对应记录后再重新报账。`, duration: 8000 })
+    } else {
+      ElMessage.success(`已撤销 ${res.data?.affected} 条报账记录`)
+    }
     batchNo.value = ''
     await loadBatches()
     await loadData()

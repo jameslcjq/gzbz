@@ -20,6 +20,7 @@ import {
   deleteTravelApplication,
   listTravelApplications
 } from '../../services/travel-reimbursement/travelReimbursementService'
+import { applyTravelLocalEdits, forgetTravelApplication, saveTravelServerSnapshot } from './travelLocalCopyService'
 
 export type TravelReimbursementSubjectSelections = Record<string, string>
 
@@ -50,6 +51,16 @@ function exactBankAccount(db: any, name: string): any {
   return rows[0]
 }
 
+
+/**
+ * 多人出差时「申请人」一格里写的是全部出差人（空格、逗号、顿号分隔都有）。
+ * 业务规则：整笔差旅费付给第一个人，其余人只记进备注。以前直接拿整格当收款人，
+ * 银行账号永远匹配不上，补录后导入表的收款账户名称也是几个人名连在一起。
+ */
+export function splitTravelPayee(applicantName: unknown): { payeeName: string; companions: string[] } {
+  const names = String(applicantName ?? '').split(/[\s,，、;；]+/).map(name => name.trim()).filter(Boolean)
+  return { payeeName: names[0] || '', companions: names.slice(1) }
+}
 
 function hashFile(filePath: string): string {
   if (!filePath || !fs.existsSync(filePath)) return ''
@@ -91,8 +102,11 @@ function buildTravelPackage(
     }
     const subject = selectedSubject(app, result.settingsBySchool || {}, subjectSelections)
     const subjectInfo = subjectMap.get(subject) || {}
-    const bank = exactBankAccount(db, String(app.applicant_name || '').trim())
+    const { payeeName, companions } = splitTravelPayee(app.applicant_name)
+    const bank = payeeName ? exactBankAccount(db, payeeName) : null
     const amount = Number(app.total_amount || 0)
+    const remark = [companions.length ? `同行：${companions.join('、')}` : '', String(app.remark || '').trim()]
+      .filter(Boolean).join('；')
     const summary = String(subjectInfo.default_summary || (subject ? `支付${subject}` : '支付差旅费')).trim()
     const deptEcoClass = String(subjectInfo.dept_eco_class || '').trim()
     const item = {
@@ -102,11 +116,11 @@ function buildTravelPackage(
       sourceId: Number(app.id),
       sourceNo: app.application_no || '',
       invoiceNo: app.application_no || '',
-      payeeName: String(app.applicant_name || '').trim(),
+      payeeName,
       reimbursementSubject: subject,
       amount,
       summary,
-      remark: app.remark || '',
+      remark,
       payeeBank: String(bank?.payee_bank || '').trim(),
       payeeAccount: String(bank?.payee_account || '').trim(),
       deptEcoClass,
@@ -163,8 +177,16 @@ function upsertBatchReport(db: any, data: any, importPath: string): void {
   `).run(data.batchNo, data.date, importPath, JSON.stringify(data), hashFile(importPath))
 }
 
+// 报账只认服务器上此刻还在的登记，不退回本机副本：副本可能是删掉之前拉的。
+// 拉到后照样存一份副本，并叠加本地修改 —— 报账金额、收款人以改后的为准，和打印出来的单据一致。
 async function loadUnreimbursed(applicationIds: number[]): Promise<TravelApplicationListResult> {
-  const result = await listTravelApplications({ status: 'registered,approved' })
+  const fresh = await listTravelApplications({})
+  saveTravelServerSnapshot(fresh)
+  const merged = applyTravelLocalEdits(fresh)
+  const result = {
+    ...merged,
+    applications: merged.applications.filter(app => ['registered', 'approved'].includes(String(app.status || '')))
+  }
   const wanted = new Set(applicationIds.map(Number))
   return {
     applications: result.applications.filter(app => wanted.has(Number(app.id))),
@@ -272,5 +294,7 @@ export async function removeTravelApplication(id: number): Promise<TravelApplica
   if (local?.batchNo) {
     throw new Error(`该差旅登记已进入报账批次 ${local.batchNo}，请先在「已报发票」撤销该批次，再删除登记`)
   }
-  return deleteTravelApplication(applicationId)
+  const deleted = await deleteTravelApplication(applicationId)
+  forgetTravelApplication(applicationId)
+  return deleted
 }

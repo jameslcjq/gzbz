@@ -11,7 +11,7 @@ vi.mock('../../src/main/db/connection', () => ({
   run: async () => undefined
 }))
 vi.mock('../../src/main/services/excelImport', () => ({ commitExcelImport: async () => ({}) }))
-vi.mock('../../src/main/services/budget/personnelExpensePlanPrefill', () => ({
+vi.mock('../../src/main/services/personnelExpensePlanPrefill', () => ({
   isPersonnelExpensePlanWorkbook: () => false
 }))
 vi.mock('../../src/main/config/paths', () => ({

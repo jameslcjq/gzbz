@@ -63,27 +63,6 @@ function timestampForFileName(): string {
 }
 
 export function setupExportIpc() {
-  ipcMain.handle('export:report', async (_event, { reportType, data, startDate, endDate }) => {
-    try {
-      const columns: ExcelColumn[] = [
-        { header: '年月', key: 'year_month', width: 15 },
-        { header: '资金性质', key: 'fund_nature', width: 20 },
-        { header: '支付侧总计', key: 'payment_total', width: 20 },
-        { header: '账务侧总计', key: 'voucher_total', width: 20 },
-      ]
-      
-      const exportDir = getReimbursementExportDir()
-      await mkdir(exportDir, { recursive: true })
-      const fileName = `报表_${reportType}_${startDate}_${endDate}_${timestampForFileName()}.xlsx`
-      const filePath = path.join(exportDir, fileName)
-
-      writeObjectRowsWorkbook(filePath, '报表', columns, Array.isArray(data) ? data : [])
-      return { success: true, filePath }
-    } catch (error: any) {
-      return { success: false, error: error.message }
-    }
-  })
-
   ipcMain.handle('export:dictionary', async (_event, { tableName }) => {
     try {
       const config = DICTIONARY_EXPORTS[String(tableName || '')]

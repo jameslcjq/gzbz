@@ -4,13 +4,7 @@ import { stat } from 'node:fs/promises'
 import type { DatabaseConnection as Database } from '../db/connection'
 import { quoteIdentifier } from '../db/schema'
 import { all, get, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } from '../db/connection'
-import type {
-  RecycleBinBatch,
-  RecycleBinRecord,
-  RecycleBinRestoreResult
-} from '../../shared/types'
-import { redactSensitiveObject } from '../core/security/redaction'
-
+import type { RecycleBinBatch, RecycleBinRestoreResult } from '../../shared/types'
 export type OperationBatchInput = {
   kind: string
   targetType?: string
@@ -175,33 +169,6 @@ export async function listRecycleBinBatches(limit = 100): Promise<RecycleBinBatc
     recordCount: Number(row.recordCount ?? 0),
     createdAt: String(row.createdAt ?? '')
   }))
-}
-
-export async function listRecycleBinRecords(
-  batchId: number,
-  limit = 200
-): Promise<RecycleBinRecord[]> {
-  const database = await getDatabase()
-  const safeLimit = normalizeLimit(limit, 1000)
-  const rows = await all<RecycleBinRecordRow>(
-    database,
-    `SELECT id,
-            batch_id,
-            table_name,
-            worksheet_name,
-            record_id,
-            action,
-            before_values,
-            created_at
-       FROM record_change_logs
-      WHERE batch_id = ?
-        AND action IN ('delete', 'clear', 'wipe')
-        AND before_values IS NOT NULL
-      ORDER BY table_name ASC, id ASC
-      LIMIT ?`,
-    [batchId, safeLimit]
-  )
-  return rows.map(mapRecycleBinRecord)
 }
 
 export async function restoreRecycleBinBatch(batchId: number): Promise<RecycleBinRestoreResult> {
@@ -387,21 +354,6 @@ async function readTableColumns(database: Database, tableName: string): Promise<
     return await all<TableInfoRow>(database, `PRAGMA table_info(${quoteIdentifier(tableName)})`)
   } catch {
     return []
-  }
-}
-
-function mapRecycleBinRecord(row: RecycleBinRecordRow): RecycleBinRecord {
-  const action: RecycleBinRecord['action'] =
-    row.action === 'clear' || row.action === 'wipe' ? row.action : 'delete'
-  return {
-    id: Number(row.id),
-    batchId: Number(row.batch_id),
-    tableName: String(row.table_name ?? ''),
-    worksheetName: row.worksheet_name ?? null,
-    recordId: row.record_id === null || row.record_id === undefined ? null : Number(row.record_id),
-    action,
-    beforeValues: redactSensitiveObject(parseObject(row.before_values)),
-    createdAt: String(row.created_at ?? '')
   }
 }
 
