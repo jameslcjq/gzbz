@@ -29,7 +29,7 @@ import {
   listTravelWithLocalCopy,
   saveTravelEdit
 } from '../../src/main/reimbursement/services/travelLocalCopyService'
-import { prepareTravelReimbursement, removeTravelApplication } from '../../src/main/reimbursement/services/travelBatchReimbursementService'
+import { confirmTravelReimbursement, prepareTravelReimbursement, removeTravelApplication } from '../../src/main/reimbursement/services/travelBatchReimbursementService'
 import { listTravelApplications } from '../../src/main/services/travel-reimbursement/travelReimbursementService'
 import { saveSourceReimbursementItem } from '../../src/main/reimbursement/services/sourceReimbursementService'
 
@@ -60,7 +60,7 @@ function makeDb() {
     CREATE TABLE bank_account (id INTEGER PRIMARY KEY, payee_name TEXT, payee_bank TEXT, payee_account TEXT);
     INSERT INTO account_subject (id, name, default_summary, dept_eco_class) VALUES (1, '差旅费', '支付差旅费', '30211');
     INSERT INTO bank_account (payee_name, payee_bank, payee_account) VALUES ('卢其胜', '工行', '6217001'), ('李毅', '工行', '6215002');`)
-  for (const file of ['021_reimbursement_batches.sql', '027_reimbursement_batch_push_status.sql', '033_reimbursement_source_items.sql', '035_travel_application_local.sql']) {
+  for (const file of ['021_reimbursement_batches.sql', '027_reimbursement_batch_push_status.sql', '033_reimbursement_source_items.sql', '035_travel_application_local.sql', '036_travel_local_master.sql']) {
     db.exec(readFileSync(`src/main/reimbursement/db/migrations/${file}`, 'utf8'))
   }
   return db
@@ -120,6 +120,44 @@ describe('本地修改的计算口径与差旅系统一致', () => {
 })
 
 describe('差旅登记本地副本', () => {
+  it('接收后网页改姓名、金额、状态和行程都不覆盖本地原件', async () => {
+    await list()
+    state.server.applications[0] = app(4, { applicant_name: '网页新姓名', total_amount: 1, status: 'returned', lines: [] })
+    const local = (await list()).applications.find(a => a.id === 4)!
+    expect(local.applicant_name).toBe('卢其胜 李毅 单建昌 陈远航')
+    expect(local.total_amount).toBe(1800)
+    expect(local.status).toBe('registered')
+    expect(local.lines[0].purpose).toBe('校际交流')
+  })
+
+  it('没有网页缓存也能读取同步主本，修改和报账不依赖网页', async () => {
+    await list()
+    state.db.prepare('DELETE FROM travel_application_cache').run()
+    state.fail = '离线'
+    saveTravelEdit(4, editInput())
+    const local = (await list()).applications.find(a => a.id === 4)!
+    expect(local.total_amount).toBe(1840)
+    expect(local.registration_original?.total_amount).toBe(1800)
+    expect((await prepareTravelReimbursement([4], '2026-10-07')).detailRows[0].amount).toBe(1840)
+  })
+
+  it('旧缓存接收时保留已有本地修改与固定同步身份', async () => {
+    state.db.prepare(`INSERT INTO travel_application_cache (server_id, payload_json, pulled_at) VALUES (4, ?, '2026-10-07')`).run(JSON.stringify(app(4)))
+    const edited = normalizeTravelEdit(editInput(), app(4) as any)
+    state.db.prepare(`INSERT INTO travel_application_edit (server_id, application_no, edited_json, edited_at, sync_uid)
+      VALUES (4, 'CL4', ?, '2026-10-07', ?)`).run(JSON.stringify(edited), travelEditSyncUid(4))
+    state.server.applications[0] = app(4, { total_amount: 1 })
+    const local = (await list()).applications.find(a => a.id === 4)!
+    expect(local.total_amount).toBe(1840)
+    expect(local.registration_original?.total_amount).toBe(1800)
+    expect(state.db.prepare('SELECT sync_uid FROM travel_application_edit WHERE server_id = 4').get().sync_uid).toBe(travelEditSyncUid(4))
+  })
+
+  it('本地修改损坏时明确报错，不退回网页旧值', async () => {
+    await list()
+    state.db.prepare("UPDATE travel_application_edit SET edited_json = 'invalid' WHERE server_id = 4").run()
+    await expect(list()).rejects.toThrow('本地内容损坏')
+  })
   it('拉取后存进本机副本；服务器连不上时用副本，并说明原因', async () => {
     expect((await list()).source).toBe('server')
     state.fail = '无法连接授权中心'
@@ -135,12 +173,12 @@ describe('差旅登记本地副本', () => {
     await expect(list()).rejects.toThrow('无法连接授权中心')
   })
 
-  it('服务器上删掉的登记，下次完整拉取后从副本里移除', async () => {
+  it('服务器删除登记不移除本地主本', async () => {
     await list()
     state.server.applications = [app(5)]
     await list()
     state.fail = 'x'
-    expect((await list()).applications.map(a => a.id)).toEqual([5])
+    expect((await list()).applications.map(a => a.id)).toEqual([5, 4])
   })
 })
 
@@ -161,20 +199,20 @@ describe('差旅登记本地修改', () => {
     await list()
     saveTravelEdit(4, editInput())
     saveTravelEdit(4, editInput({ remark: '第二次' }))
-    const rows = state.db.prepare('SELECT * FROM travel_application_edit').all()
+    const rows = state.db.prepare('SELECT * FROM travel_application_edit WHERE server_id = 4').all()
     expect(rows).toHaveLength(1)
     expect(rows[0].sync_uid).toBe(travelEditSyncUid(4))
     expect(JSON.parse(rows[0].edited_json).remark).toBe('第二次')
   })
 
-  it('服务器在本地修改之后又改过，列表上标出来', async () => {
+  it('服务器后续修改不参与本地主本', async () => {
     await list()
     saveTravelEdit(4, editInput())
     state.server.applications[0].updated_at = '2026-10-08 08:00:00'
-    expect((await list()).applications.find(a => a.id === 4)!.server_changed_since_edit).toBe(true)
+    expect((await list()).applications.find(a => a.id === 4)!.server_changed_since_edit).toBe(false)
   })
 
-  it('恢复服务器版本：删掉本地修改，回到服务器的金额', async () => {
+  it('恢复填报原件：删掉本地修改，回到服务器的金额', async () => {
     await list()
     saveTravelEdit(4, editInput())
     discardTravelEdit(4)
@@ -185,7 +223,7 @@ describe('差旅登记本地修改', () => {
     const row = state.db.prepare('SELECT edited_json, sync_uid FROM travel_application_edit WHERE server_id = 4').get()
     expect(row).toMatchObject({ edited_json: null, sync_uid: travelEditSyncUid(4) })
     saveTravelEdit(4, editInput())
-    expect(state.db.prepare('SELECT COUNT(*) n FROM travel_application_edit').get().n).toBe(1)
+    expect(state.db.prepare('SELECT COUNT(*) n FROM travel_application_edit WHERE server_id = 4').get().n).toBe(1)
     expect((await list()).applications.find(a => a.id === 4)!.total_amount).toBe(1840)
   })
 
@@ -212,17 +250,76 @@ describe('差旅登记本地修改', () => {
     expect(pkg.detailRows[0]).toMatchObject({ payeeName: '李毅', amount: 1840, payeeAccount: '6215002' })
   })
 
-  it('报账不退回本机副本：服务器连不上就不能报，免得报掉服务器上已删的登记', async () => {
+  it('断网仍按已审核的本地主本报账', async () => {
     await list()
+    saveTravelEdit(4, editInput())
     state.fail = '无法连接授权中心'
-    await expect(prepareTravelReimbursement([4], '2026-10-07')).rejects.toThrow('无法连接授权中心')
+    const pkg = await prepareTravelReimbursement([4], '2026-10-07')
+    expect(pkg.detailRows[0]).toMatchObject({ payeeName: '李毅', amount: 1840 })
   })
 
-  it('删除登记后本机副本和本地修改一起清掉', async () => {
+  it('断网可确认报账入批次，入批次后不允许修改或作废', async () => {
+    await list()
+    saveTravelEdit(4, editInput())
+    state.fail = '离线'
+    const pkg = await prepareTravelReimbursement([4], '2026-10-07')
+    await confirmTravelReimbursement([4], '2026-10-07', pkg.batchNo, { reportFingerprint: pkg.reportFingerprint })
+    const source = state.db.prepare("SELECT payee_name, amount FROM reimbursement_source_item WHERE source_type = 'travel' AND source_id = 4 AND cancelled = 0").get()
+    expect(source).toMatchObject({ payee_name: '李毅', amount: 1840 })
+    expect(() => saveTravelEdit(4, editInput())).toThrow('已进入报账批次')
+    await expect(removeTravelApplication(4)).rejects.toThrow('已进入报账批次')
+  })
+
+  it('生成后又修改金额，确认报账必须重生成，不能使用旧表', async () => {
+    await list()
+    saveTravelEdit(4, editInput())
+    const pkg = await prepareTravelReimbursement([4], '2026-10-07')
+    saveTravelEdit(4, editInput({ lines: [{ ...realLine, hotel_fee: 500 }] }))
+    await expect(confirmTravelReimbursement([4], '2026-10-07', pkg.batchNo, { reportFingerprint: pkg.reportFingerprint })).rejects.toThrow('请重新生成报账表')
+    expect(state.db.prepare('SELECT COUNT(*) AS n FROM reimbursement_batch').get().n).toBe(0)
+  })
+
+  it('整单作废保留全部内容，刷新不会复活，不能再报账或修改', async () => {
     await list()
     saveTravelEdit(4, editInput())
     await removeTravelApplication(4)
-    expect(state.db.prepare('SELECT COUNT(*) n FROM travel_application_edit').get().n).toBe(0)
-    expect(state.db.prepare('SELECT COUNT(*) n FROM travel_application_cache WHERE server_id = 4').get().n).toBe(0)
+    const row = state.db.prepare('SELECT * FROM travel_application_edit WHERE server_id = 4').get()
+    expect(row.voided_at).toBeTruthy()
+    expect(JSON.parse(row.registration_json).total_amount).toBe(1800)
+    expect(JSON.parse(row.edited_json).total_amount).toBe(1840)
+    expect((await list()).applications.find(a => a.id === 4)!.status).toBe('voided')
+    expect(() => saveTravelEdit(4, editInput())).toThrow('已作废')
+    expect(() => discardTravelEdit(4)).toThrow('已作废')
+    await expect(prepareTravelReimbursement([4], '2026-10-07')).rejects.toThrow('不存在')
+  })
+})
+
+describe('同步冲突界面的差旅修改摘要', () => {
+  it('姓名、金额、条数相同也完整展示日期、地点、事由和费用差异', async () => {
+    const { compareTravelConflictValues } = await import('../../src/shared/travelLocalEdit')
+    const edited = normalizeTravelEdit(editInput(), app(4) as any)
+    const changed = { ...edited, lines: [{ ...edited.lines[0], travel_date: '2026-10-08', end_place: '南京', purpose: '培训', hotel_fee: 300, transport_fee: 100 }] }
+    const common = { application_no: 'CL4', registration_json: JSON.stringify(app(4)), settings_json: '{}' }
+    const fields = compareTravelConflictValues({ ...common, edited_json: JSON.stringify(edited) }, { ...common, edited_json: JSON.stringify(changed) })
+    expect(fields.find(f => f.key === 'total_amount')?.different).toBe(false)
+    for (const key of ['travel_date', 'end_place', 'purpose', 'hotel_fee', 'transport_fee']) {
+      expect(fields.find(f => f.key === `line.0.${key}`)?.different).toBe(true)
+    }
+    expect(fields.find(f => f.key === 'unit_name')?.local).toBe('测试学校')
+  })
+  it('把修改内容说成人话，而不是一串 JSON', async () => {
+    const { summarizeTravelEditForConflict } = await import('../../src/shared/travelLocalEdit')
+    const edited = normalizeTravelEdit(editInput(), app(4) as any)
+    const text = summarizeTravelEditForConflict({
+      server_id: 4, application_no: 'CL202609220001', edited_json: JSON.stringify(edited), edited_at: '2026-10-08T09:30:00.000Z'
+    })
+    expect(text).toContain('CL202609220001：出差人 李毅 卢其胜，合计 ¥1,840.00，1 条行程')
+    expect(text).toContain(new Date('2026-10-08T09:30:00.000Z').toLocaleString('zh-CN', { hour12: false }))
+    expect(text).not.toContain('{')
+  })
+
+  it('恢复为服务器版本的一侧照实说明', async () => {
+    const { summarizeTravelEditForConflict } = await import('../../src/shared/travelLocalEdit')
+    expect(summarizeTravelEditForConflict({ server_id: 4, application_no: 'CL4', edited_json: null })).toBe('CL4：填报原件（可展开核对全部内容）')
   })
 })

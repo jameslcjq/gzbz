@@ -16,11 +16,7 @@ import {
   reportFingerprint,
   writeImportWorkbook
 } from './reimbursementPackage'
-import {
-  deleteTravelApplication,
-  listTravelApplications
-} from '../../services/travel-reimbursement/travelReimbursementService'
-import { applyTravelLocalEdits, forgetTravelApplication, saveTravelServerSnapshot } from './travelLocalCopyService'
+import { readTravelCachedResult, voidTravelApplication } from './travelLocalCopyService'
 
 export type TravelReimbursementSubjectSelections = Record<string, string>
 
@@ -177,12 +173,9 @@ function upsertBatchReport(db: any, data: any, importPath: string): void {
   `).run(data.batchNo, data.date, importPath, JSON.stringify(data), hashFile(importPath))
 }
 
-// 报账只认服务器上此刻还在的登记，不退回本机副本：副本可能是删掉之前拉的。
-// 拉到后照样存一份副本，并叠加本地修改 —— 报账金额、收款人以改后的为准，和打印出来的单据一致。
+// 登记接收后报账只读本地主本；断网、网页改动或删除不影响本地审核结果。
 async function loadUnreimbursed(applicationIds: number[]): Promise<TravelApplicationListResult> {
-  const fresh = await listTravelApplications({})
-  saveTravelServerSnapshot(fresh)
-  const merged = applyTravelLocalEdits(fresh)
+  const merged = readTravelCachedResult()
   const result = {
     ...merged,
     applications: merged.applications.filter(app => ['registered', 'approved'].includes(String(app.status || '')))
@@ -278,23 +271,7 @@ export function applyLocalReimbursedStatus(result: TravelApplicationListResult):
   return result
 }
 
-/**
- * 删除一条登记错了的差旅。
- *
- * 先拦已报账的：这条登记要是还挂在一个有效批次里，删掉上游就会在批次里留一条没有来源
- * 的明细 —— 报账表已经生成、可能已经报上去了，对不上账。出口是先去「已报发票」撤销那个
- * 批次（差旅明细随之退回「未报账」），再回来删。
- *
- * 顺序也要紧：先查本地、再发远端。反过来的话，远端删了、本地才发现拦不住，那条登记就
- * 既删不回来又还挂在批次里。
- */
+/** 沿用原 IPC 名称，业务行为改为本地整单作废并保留记录。 */
 export async function removeTravelApplication(id: number): Promise<TravelApplicationDeleteResult> {
-  const applicationId = Number(id)
-  const local = sourceAlreadyReimbursed(getDb(), 'travel', applicationId)
-  if (local?.batchNo) {
-    throw new Error(`该差旅登记已进入报账批次 ${local.batchNo}，请先在「已报发票」撤销该批次，再删除登记`)
-  }
-  const deleted = await deleteTravelApplication(applicationId)
-  forgetTravelApplication(applicationId)
-  return deleted
+  return voidTravelApplication(Number(id))
 }

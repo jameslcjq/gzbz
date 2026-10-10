@@ -59,6 +59,9 @@ const bankSaving = ref(false)
 const deletingId = ref(0)
 const detailVisible = ref(false)
 const detailApplication = ref<TravelApplication | null>(null)
+const showOriginalRegistration = ref(false)
+const detailContent = computed(() => showOriginalRegistration.value && detailApplication.value?.registration_original
+  ? detailApplication.value.registration_original : detailApplication.value)
 const documentsRef = ref<InstanceType<typeof TravelReimbursementDocuments> | null>(null)
 const detailPrinting = ref(false)
 // 服务器连不上时列表用的是本机副本：说清楚是哪天拉的、为什么没连上。
@@ -170,12 +173,12 @@ async function saveEdit(): Promise<void> {
   }
 }
 
-// 不弹确认框：恢复只是丢掉本机的修改，服务器版本一直都在，误点了再改一次即可。
+// 恢复的是接收时的原件，不读取网页后续版本。
 async function discardEdit(row: TravelApplication): Promise<void> {
   try {
     await window.salaryApi.discardTravelEdit(Number(row.id))
     editVisible.value = false
-    ElMessage.success(`登记 ${row.application_no || row.id} 已恢复为服务器版本`)
+    ElMessage.success(`登记 ${row.application_no || row.id} 已恢复填报原件`)
     await loadList()
   } catch (error) {
     ElMessage.error('恢复失败：' + (error as Error).message)
@@ -184,6 +187,7 @@ async function discardEdit(row: TravelApplication): Promise<void> {
 
 function showApplication(row: TravelApplication): void {
   detailApplication.value = row
+  showOriginalRegistration.value = false
   detailVisible.value = true
 }
 
@@ -223,6 +227,9 @@ const selectedTotal = computed(() => selectedRows.value.reduce((sum, row) => sum
 function canReimburse(app: TravelApplication): boolean {
   return app.status === 'registered' || app.status === 'approved'
 }
+function canSelectApplication(app: TravelApplication): boolean {
+  return app.status !== 'voided'
+}
 const reimbursedSelectedCount = computed(() => selectedRows.value.filter((row) => !canReimburse(row)).length)
 const canReimburseSelection = computed(
   () => selectedRows.value.length > 0 && reimbursedSelectedCount.value === 0
@@ -256,6 +263,7 @@ function dateRange(app: TravelApplication): string {
 }
 
 function statusText(app: TravelApplication): string {
+  if (app.status === 'voided') return '已作废'
   if (app.status === 'reimbursed') return '已报账'
   if (app.status === 'registered' || app.status === 'approved') return '未报账'
   if (app.status === 'archived') return '已归档'
@@ -307,23 +315,14 @@ async function loadList(): Promise<void> {
   }
 }
 
-/**
- * 删除一条登记错了的差旅。
- *
- * 主本在 travel-web，所以删除是发到服务端去的（软删除），网页端和这里一起看不见 ——
- * 只在本地藏起来没有意义，下次刷新又回来。已经进了有效报账批次的会被主进程拦下，
- * 提示先去「已报发票」撤销批次。
- *
- * 这是本项目里少数几个还留确认框的地方：对方机器上的数据、用户这边撤不回来，
- * 属于「确实有风险且无法恢复」那一类。
- */
+/** 整单作废保留原件和修改内容，已报账的须先撤销批次。 */
 async function deleteApplication(row: TravelApplication): Promise<void> {
   const label = `${row.application_no || row.id}　${row.applicant_name || ''}　${money(row.total_amount)} 元`
   try {
     await ElMessageBox.confirm(
-      `确定删除这条差旅登记吗？删除后网页端也看不到这条登记了。　${label}`,
-      '删除差旅登记',
-      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
+      `确定作废这条差旅登记吗？作废后不能再修改或报账，完整填报内容仍保留供核查。　${label}`,
+      '作废差旅登记',
+      { confirmButtonText: '作废', cancelButtonText: '取消', type: 'warning' }
     )
   } catch {
     return
@@ -331,11 +330,11 @@ async function deleteApplication(row: TravelApplication): Promise<void> {
   deletingId.value = Number(row.id)
   try {
     const deleted = await window.salaryApi.deleteTravelApplication(Number(row.id))
-    applications.value = applications.value.filter((item) => Number(item.id) !== Number(row.id))
+    applications.value = applications.value.map((item) => Number(item.id) === Number(row.id) ? { ...item, status: 'voided', voided_at: deleted.deleted_at } : item)
     selectedRows.value = selectedRows.value.filter((item) => Number(item.id) !== Number(row.id))
-    ElMessage.success(`已删除登记 ${deleted.application_no || row.application_no || row.id}`)
+    ElMessage.success(`已作废登记 ${deleted.application_no || row.application_no || row.id}`)
   } catch (error) {
-    ElMessage.error('删除失败：' + (error as Error).message)
+    ElMessage.error('作废失败：' + (error as Error).message)
   } finally {
     deletingId.value = 0
   }
@@ -553,7 +552,7 @@ onMounted(async () => {
       type="warning"
       show-icon
       :closable="false"
-      :title="`服务器暂时连不上，下面是本机保存的副本（拉取于 ${listSource.pulledAt ? new Date(listSource.pulledAt).toLocaleString('zh-CN') : '未知时间'}）。可以查看、修改、打印；执行报账需要连上服务器。`"
+      :title="`服务器暂时连不上，下面是本机保存的副本（拉取于 ${listSource.pulledAt ? new Date(listSource.pulledAt).toLocaleString('zh-CN') : '未知时间'}）。已接收登记可照常查看、修改、作废、打印和报账；新登记将在联网后接收。`"
       :description="listSource.reason"
     />
 
@@ -578,8 +577,8 @@ onMounted(async () => {
       style="width: 100%"
       @selection-change="handleSelectionChange"
     >
-      <!-- 所有行都能勾：已报账的单据也要能补打。能不能继续报账由「执行报账」那边把关。 -->
-      <el-table-column type="selection" width="42" />
+      <!-- 已报账可以补打，作废登记仅供查看核查。 -->
+      <el-table-column type="selection" width="42" :selectable="canSelectApplication" />
       <el-table-column prop="application_no" label="登记单号" width="170" show-overflow-tooltip />
       <!-- 按姓名排序：同一个人的多张登记排到一起，勾选和打印顺序跟着表格走，
            合并出来的报销单/学校表也就按人成组，不会东一张西一张。 -->
@@ -594,9 +593,6 @@ onMounted(async () => {
         <template #default="{ row }">
           {{ row.applicant_name }}
           <el-tag v-if="row.local_edited" size="small" type="primary" effect="plain" class="travel-edited-tag">本地已改</el-tag>
-          <el-tooltip v-if="row.server_changed_since_edit" content="本地修改之后，服务器上这条登记又被改过。打开「修改」可对照，或恢复为服务器版本。" placement="top">
-            <el-tag size="small" type="warning" effect="plain" class="travel-edited-tag">服务器又改过</el-tag>
-          </el-tooltip>
         </template>
       </el-table-column>
       <el-table-column label="出差日期" min-width="190">
@@ -612,7 +608,7 @@ onMounted(async () => {
         </template>
       </el-table-column>
       <el-table-column prop="batch_no" label="报账批次" width="150" show-overflow-tooltip />
-      <!-- 删除发到服务端（软删除），网页端和这里一起看不见。已进有效批次的会被主进程拦下。 -->
+      <!-- 作废只更新本地主本并同步；保留原件供核查。 -->
       <el-table-column label="操作" width="200" align="center" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click="showApplication(row)">查看填报</el-button>
@@ -622,8 +618,9 @@ onMounted(async () => {
             type="danger"
             size="small"
             :loading="deletingId === Number(row.id)"
+            :disabled="!canReimburse(row)"
             @click="deleteApplication(row)"
-          >删除</el-button>
+          >作废</el-button>
         </template>
       </el-table-column>
       <template #empty>
@@ -633,25 +630,30 @@ onMounted(async () => {
 
     <el-dialog v-model="detailVisible" title="差旅填报情况" width="90%" modal-class="travel-detail-overlay" :teleported="false">
       <template v-if="detailApplication">
-        <el-descriptions :column="3" border>
-          <el-descriptions-item label="登记单号">{{ detailApplication.application_no }}</el-descriptions-item>
-          <el-descriptions-item label="姓名">{{ detailApplication.applicant_name }}</el-descriptions-item>
+        <el-radio-group v-if="detailApplication.registration_original" v-model="showOriginalRegistration" class="travel-original-switch">
+          <el-radio-button :value="false">本地审核修改结果</el-radio-button>
+          <el-radio-button :value="true">接收时的填报原件</el-radio-button>
+        </el-radio-group>
+        <el-descriptions v-if="detailContent" :column="3" border>
+          <el-descriptions-item label="登记单号">{{ detailContent?.application_no }}</el-descriptions-item>
+          <el-descriptions-item label="姓名">{{ detailContent?.applicant_name }}</el-descriptions-item>
           <el-descriptions-item label="状态">{{ statusText(detailApplication) }}</el-descriptions-item>
-          <el-descriptions-item label="单位">{{ detailApplication.unit_name }}</el-descriptions-item>
-          <el-descriptions-item label="部门">{{ detailApplication.department || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="交通工具">{{ detailApplication.transport || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="出差人数">{{ detailApplication.traveler_count ?? 1 }}</el-descriptions-item>
-          <el-descriptions-item label="总天数">{{ detailApplication.total_days }}</el-descriptions-item>
-          <el-descriptions-item label="总金额">{{ money(detailApplication.total_amount) }}</el-descriptions-item>
-          <el-descriptions-item label="填报时间">{{ detailApplication.created_at || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="更新时间" :span="2">{{ detailApplication.updated_at || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="备注" :span="3">{{ detailApplication.remark || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="单位">{{ detailContent?.unit_name }}</el-descriptions-item>
+          <el-descriptions-item label="部门">{{ detailContent?.department || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="交通工具">{{ detailContent?.transport || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="出差人数">{{ detailContent?.traveler_count ?? 1 }}</el-descriptions-item>
+          <el-descriptions-item label="总天数">{{ detailContent?.total_days }}</el-descriptions-item>
+          <el-descriptions-item label="总金额">{{ money(detailContent?.total_amount) }}</el-descriptions-item>
+          <el-descriptions-item v-if="detailApplication.voided_at" label="作废时间">{{ new Date(detailApplication.voided_at).toLocaleString('zh-CN') }}</el-descriptions-item>
+          <el-descriptions-item label="填报时间">{{ detailContent?.created_at || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="更新时间" :span="2">{{ detailContent?.updated_at || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="备注" :span="3">{{ detailContent?.remark || '—' }}</el-descriptions-item>
         </el-descriptions>
-        <p v-if="detailApplication.local_edited">
-          这条登记已在本机修改（{{ detailApplication.local_edited_at ? new Date(detailApplication.local_edited_at).toLocaleString('zh-CN') : '' }}），以下为修改后的明细，打印和报账都以它为准；服务器上的原登记没有改动。
+        <p v-if="detailApplication.local_edited && !showOriginalRegistration">
+          这条登记已在本机修改（{{ detailApplication.local_edited_at ? new Date(detailApplication.local_edited_at).toLocaleString('zh-CN') : '' }}），以下为修改后的明细，打印和报账都以它为准；填报原件保留在本地。
         </p>
-        <p v-else>以下为网上填报的逐项明细；核对无误后可直接打印报销单。填错了可以点列表里的「修改」在本机更正。</p>
-        <el-table :data="detailApplication.lines || []" border size="small" max-height="440">
+        <p v-else>以下为本地保存的填报原件逐项明细；核对无误后可直接打印报销单。填错了可以点列表里的「修改」在本机更正。</p>
+        <el-table :data="detailContent?.lines || []" border size="small" max-height="440">
           <el-table-column type="index" label="序号" width="55" fixed />
           <el-table-column prop="travel_date" label="出差日期" width="110" />
           <el-table-column prop="start_place" label="出发地" min-width="160" />
@@ -669,7 +671,7 @@ onMounted(async () => {
       </template>
       <template #footer>
         <el-button @click="detailVisible = false">关闭</el-button>
-        <el-button type="primary" :loading="detailPrinting" :disabled="!detailApplication?.lines?.length" @click="printDetailApplication">打印此单报销单</el-button>
+        <el-button type="primary" :loading="detailPrinting" :disabled="!detailApplication?.lines?.length || detailApplication.status === 'voided'" @click="printDetailApplication">打印本地报销单</el-button>
       </template>
     </el-dialog>
 
@@ -787,8 +789,7 @@ onMounted(async () => {
     >
       <template v-if="editTarget">
         <div class="travel-edit-tip">
-          只改本机（两台机器同步），不回写服务器。打印、报账都以改后的为准；金额按差旅系统同一套算法重算。
-          <span v-if="editTarget.server_changed_since_edit" class="travel-edit-warn">本地修改之后服务器上又改过这条登记，若要以服务器为准请点「恢复服务器版本」。</span>
+          登记接收后以本地为准，审核修改结果在两台机器间同步。打印、报账都以改后的为准；金额按差旅系统同一套算法重算。
         </div>
         <el-form label-width="90px" size="small" class="travel-edit-head">
           <el-form-item label="出差人">
@@ -856,7 +857,7 @@ onMounted(async () => {
       </template>
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
-        <el-button v-if="editTarget?.local_edited" type="warning" plain @click="discardEdit(editTarget)">恢复服务器版本</el-button>
+        <el-button v-if="editTarget?.local_edited" type="warning" plain @click="discardEdit(editTarget)">恢复填报原件</el-button>
         <el-button type="primary" :loading="editSaving" :disabled="!editPreview.ok" @click="saveEdit">保存到本机</el-button>
       </template>
     </el-dialog>
@@ -887,6 +888,7 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.travel-original-switch { margin-bottom: 12px; }
 .travel-edited-tag {
   margin-left: 4px;
 }

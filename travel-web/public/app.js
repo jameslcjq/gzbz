@@ -586,7 +586,7 @@ function showApplicationForm(detail = null) {
                 <th>伙食</th>
                 <th>市内交通</th>
                 <th>保险</th>
-                <th>订退票</th>
+                <th>订退票</th><th>会务费</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -655,7 +655,8 @@ function defaultLine() {
     meal_allowance: 0,
     city_transport_fee: 0,
     insurance_fee: 0,
-    ticket_fee: 0
+    ticket_fee: 0,
+    meeting_fee: 0
   }
 }
 
@@ -675,6 +676,7 @@ function lineRowHtml(line, readOnly = false) {
       <td><input name="city_transport_fee" type="number" min="0" step="0.01" value="${esc(line.city_transport_fee || 0)}" ${disabled}></td>
       <td><input name="insurance_fee" type="number" min="0" step="0.01" value="${esc(line.insurance_fee || 0)}" ${disabled}></td>
       <td><input name="ticket_fee" type="number" min="0" step="0.01" value="${esc(line.ticket_fee || 0)}" ${disabled}></td>
+      <td><input name="meeting_fee" type="number" min="0" step="0.01" value="${esc(line.meeting_fee || 0)}" ${disabled}></td>
       <td>${readOnly ? '' : '<button type="button" class="danger" data-remove-line>删除</button>'}</td>
     </tr>
   `
@@ -710,7 +712,8 @@ function lineAmount(row) {
     numberInput(row, 'meal_allowance') +
     numberInput(row, 'city_transport_fee') +
     numberInput(row, 'insurance_fee') +
-    numberInput(row, 'ticket_fee')
+    numberInput(row, 'ticket_fee') +
+    numberInput(row, 'meeting_fee')
 }
 
 function updateFormSummary(scope) {
@@ -748,7 +751,8 @@ function collectApplicationForm(form) {
       meal_allowance: numberInput(row, 'meal_allowance'),
       city_transport_fee: numberInput(row, 'city_transport_fee'),
       insurance_fee: numberInput(row, 'insurance_fee'),
-      ticket_fee: numberInput(row, 'ticket_fee')
+      ticket_fee: numberInput(row, 'ticket_fee'),
+      meeting_fee: numberInput(row, 'meeting_fee')
     }))
   }
 }

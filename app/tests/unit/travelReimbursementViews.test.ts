@@ -314,8 +314,12 @@ describe('已报账的差旅单可以补打，但不能再次报账', () => {
   // 能不能报账应该由报账那一步把关，而不是靠禁止勾选顺带实现。
   const list = source(`${VIEW_DIR}/TravelReimbursementList.vue`)
 
-  it('列表不再按状态禁止勾选', () => {
-    expect(list).not.toContain(':selectable=')
+  it('列表不按报账状态禁止勾选，只挡已作废', () => {
+    // 2.6.51 加了整单作废：作废的登记不能再勾选，已报账的仍然可以勾选补打。
+    expect(list).toContain(':selectable="canSelectApplication"')
+    const body = list.match(/function canSelectApplication\([^)]*\)[^{]*\{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(body).toContain("app.status !== 'voided'")
+    expect(body).not.toMatch(/reimburs/i)
   })
 
   it('勾选里掺了已报账的，「执行报账」不可点，并说明原因', () => {

@@ -41,7 +41,7 @@ export function registerTravelReimbursementIpc(): void {
   ipcMain.handle('travel-reimb:discard-edit', (_event, applicationId: number) => {
     discardTravelEdit(applicationId)
   })
-  // 登记错了只能删到服务端去：本地是投影，删了下次刷新又回来。已进批次的会被拦下。
+  // 整单作废由本地主本管理并同步，保留原件；已进批次的会被拦下。
   ipcMain.handle('travel-reimb:delete', (_event, applicationId: number) =>
     removeTravelApplication(applicationId)
   )

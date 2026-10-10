@@ -81,7 +81,7 @@ describe('已登记的页面提示', () => {
     const invoice = getPageTip('reimbursement.invoice')!
     expect(invoice.items.map((i) => i.heading)).toContain('5. 确认已生成并入库')
     const travel = getPageTip('reimbursement.travel')!
-    expect(travel.items.map((i) => i.body).join('')).toContain('下次还会被勾进新批次')
+    expect(travel.items.map((i) => i.body).join('')).toContain('必须点「确认报账」纳入批次')
   })
 
   it('工资报账讲清楚预处理会自动继续生成', () => {
@@ -108,11 +108,11 @@ describe('已登记的页面提示', () => {
     }
   })
 
-  it('差旅讲到主本在服务端', () => {
+  it('差旅说明接收后以本地为准以及断网可继续办理', () => {
     const travel = getPageTip('reimbursement.travel')!
     const all = travel.items.map((i) => i.body).join('')
-    expect(all).toContain('主本在差旅系统')
-    expect(all).toContain('拉不到是连不上')
+    expect(all).toContain('审核、修改、作废和报账都以本地为准')
+    expect(all).toContain('断网时，已经接收的登记仍可以查看、修改、作废、打印和报账')
   })
 })
 

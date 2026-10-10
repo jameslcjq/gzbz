@@ -161,8 +161,7 @@ export interface TravelEditRecord {
 }
 
 /**
- * 把本地修改叠到服务器版本上。登记号、学校、状态等仍取服务器版本；
- * 服务器在本地修改之后又改过（updated_at 变了）要标出来，由人决定是否恢复服务器版本。
+ * 把本地修改叠到接收时的填报原件上。网页后续修改不参与本地业务。
  */
 export function applyTravelEdit(app: TravelApplication, edit: TravelEditRecord | undefined): TravelApplication {
   if (!edit) return app
@@ -172,7 +171,7 @@ export function applyTravelEdit(app: TravelApplication, edit: TravelEditRecord |
     lines: edit.edited.lines.map((line) => ({ ...line, application_id: Number(app.id) })),
     local_edited: true,
     local_edited_at: edit.editedAt,
-    server_changed_since_edit: Boolean(edit.baseServerUpdatedAt) && text(app.updated_at) !== text(edit.baseServerUpdatedAt)
+    server_changed_since_edit: false
   }
 }
 
@@ -189,4 +188,83 @@ export function matchesTravelQuery(app: TravelApplication, query: { month?: stri
     if (!haystack.includes(keyword)) return false
   }
   return true
+}
+
+/**
+ * 同步冲突界面里，把一条差旅本地修改说成人话：原样显示 edited_json 是一大串 JSON，
+ * 财务看不出两边各改成了什么，也就没法选保留哪边。
+ */
+export function summarizeTravelEditForConflict(values: Record<string, unknown>): string {
+  const no = text(values.application_no) || `登记 ${text(values.server_id)}`
+  if (values.voided_at) return `${no}：已作废（填报内容保留，可展开核对）`
+  const raw = values.edited_json
+  if (raw === null || raw === undefined || text(raw) === '') return `${no}：填报原件（可展开核对全部内容）`
+  try {
+    const edited = JSON.parse(String(raw)) as Partial<TravelEditedContent>
+    const amount = money(edited.total_amount).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    const lines = Array.isArray(edited.lines) ? edited.lines.length : 0
+    return `${no}：出差人 ${text(edited.applicant_name) || '（空）'}，合计 ¥${amount}，${lines} 条行程` +
+      (text(values.edited_at) ? `（修改于 ${travelDisplayTime(values.edited_at)}）` : '')
+  } catch {
+    return `${no}：修改内容无法解析`
+  }
+}
+
+function travelDisplayTime(value: unknown): string {
+  const source = text(value)
+  if (!source) return '—'
+  const date = new Date(source)
+  return Number.isNaN(date.getTime()) ? source : date.toLocaleString('zh-CN', { hour12: false })
+}
+
+const travelFieldLabels: Record<string, string> = {
+  application_no: '登记单号', unit_name: '单位', school_name: '学校', school_code: '学校编码',
+  applicant_name: '出差人', department: '部门', transport: '交通工具', traveler_count: '出差人数',
+  total_days: '总天数', total_amount: '总金额', remark: '备注', created_at: '填报时间', updated_at: '填报更新时间',
+  travel_date: '出差日期', start_place: '出发地', end_place: '目的地', purpose: '事由', days: '天数',
+  hotel_nights: '住宿晚数', allowance_standard: '每日补助标准', allowance_amount: '每日补助金额',
+  transport_fee: '城市间交通费', hotel_fee: '住宿费', meal_allowance: '伙食补助费', city_transport_fee: '市内交通费',
+  insurance_fee: '交通保险费', ticket_fee: '订（退）票费', meeting_fee: '会务费', line_amount: '行程合计'
+}
+
+/** 冲突逐项对照：展示完整原件加本地修改后的内容，不按金额或行程条数裁剪。 */
+function travelConflictFields(values: Record<string, unknown>): Map<string, { label: string; value: string }> {
+  const fields = new Map<string, { label: string; value: string }>()
+  const put = (key: string, label: string, value: unknown): void => {
+    fields.set(key, { label, value: value === undefined || value === null || value === '' ? '—' : String(value) })
+  }
+  if (!Object.keys(values).length) { put('state', '记录状态', '无此记录'); return fields }
+  put('state', '记录状态', values.voided_at ? '已作废' : values.edited_json ? '本地已修改' : '填报原件')
+  put('edited_at', '本地修改时间', travelDisplayTime(values.edited_at))
+  put('voided_at', '作废时间', travelDisplayTime(values.voided_at))
+  try {
+    const original = values.registration_json ? JSON.parse(String(values.registration_json)) : {}
+    const edited = values.edited_json ? JSON.parse(String(values.edited_json)) : {}
+    const app = { ...original, ...edited, application_no: values.application_no || original.application_no }
+    for (const [key, value] of Object.entries(app)) {
+      if (['id', 'school_id', 'status', 'lines', 'batch_no'].includes(key)) continue
+      put(key, travelFieldLabels[key] || key, value)
+    }
+    if (!values.registration_json) put('original_missing', '填报原件', '旧记录未包含原件，需要接收原件后核对')
+    for (const [i, line] of (Array.isArray(app.lines) ? app.lines : []).entries()) {
+      for (const [key, value] of Object.entries(line)) {
+        if (['id', 'application_id', 'sort_order'].includes(key)) continue
+        put(`line.${i}.${key}`, `行程 ${i + 1} · ${travelFieldLabels[key] || key}`, value)
+      }
+    }
+  } catch {
+    put('invalid', '填报内容', '无法解析，请勿在未核实内容时选择版本')
+  }
+  return fields
+}
+
+export function compareTravelConflictValues(local: Record<string, unknown>, peer: Record<string, unknown>): Array<{
+  key: string; label: string; local: string; peer: string; different: boolean
+}> {
+  const left = travelConflictFields(local), right = travelConflictFields(peer)
+  return [...new Set([...left.keys(), ...right.keys()])].map(key => {
+    const a = left.get(key), b = right.get(key)
+    const localValue = a?.value ?? '—', peerValue = b?.value ?? '—'
+    return { key, label: a?.label || b!.label, local: localValue, peer: peerValue, different: localValue !== peerValue }
+  })
 }

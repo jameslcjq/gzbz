@@ -1,119 +1,55 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-
-// 差旅登记的主本在 travel-web，本地只是投影，所以删除只能发到服务端去。
-// 这里盯的是删除前那道本地门禁：
-//   已经进了有效报账批次的登记不许删 —— 删了上游，批次里就留下一条没有来源的明细，
-//   而报账表可能已经生成、已经报上去了。
-// 顺序同样重要：必须先查本地、再发远端。反过来的话，远端删掉了本地才发现拦不住，
-// 那条登记既捞不回来、又还挂在批次里。
-
-const state = {
-  activeBatch: null as string | null,
-  deleteCalls: [] as number[],
-  sourceQueries: [] as Array<{ type: string; id: number }>,
-  order: [] as string[]
-}
-
-// 被测模块顺带把报账打包那一串拉了进来，它在模块加载期就要摸 app.getPath / setPath /
-// getName 一堆 electron API。这里不逐个补：凡是没显式给的都返回一个无害的空函数，
-// 免得每加一个调用就来改一次测试。
-const electronApp = new Proxy(
-  {
-    isPackaged: false,
-    getPath: () => '/travel-delete-test',
-    getAppPath: () => '/travel-delete-test',
-    getName: () => 'gongzi-test',
-    getVersion: () => '0.0.0-test'
-  } as Record<string, unknown>,
-  {
-    get: (target, prop: string) => (prop in target ? target[prop] : () => undefined)
-  }
-)
-vi.mock('electron', () => ({ app: electronApp, ipcMain: { handle: () => undefined } }))
-
-vi.mock('../../src/main/reimbursement/db/client', () => ({
-  getDb: () => ({ __marker: 'db' })
-}))
-
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
+const state = vi.hoisted(() => ({ db: null as any, activeBatch: '' }))
+vi.mock('../../src/main/reimbursement/db/client', () => ({ getDb: () => state.db }))
 vi.mock('../../src/main/reimbursement/services/sourceReimbursementService', () => ({
-  sourceAlreadyReimbursed: (_db: unknown, sourceType: string, sourceId: number) => {
-    state.order.push('local-check')
-    state.sourceQueries.push({ type: sourceType, id: sourceId })
-    return state.activeBatch ? { batchNo: state.activeBatch } : null
-  },
-  saveSourceReimbursementItem: () => undefined,
-  activeSourceBatchDetails: () => [],
-  cancelSourceReimbursementBatch: () => 0
+  sourceAlreadyReimbursed: () => state.activeBatch ? { batchNo: state.activeBatch } : null
 }))
-
-vi.mock('../../src/main/services/travel-reimbursement/travelReimbursementService', () => ({
-  listTravelApplications: async () => ({ applications: [], settingsBySchool: {} }),
-  deleteTravelApplication: async (id: number) => {
-    state.order.push('remote-delete')
-    state.deleteCalls.push(id)
-    return {
-      id,
-      application_no: 'CL2026090001',
-      applicant_name: '张三',
-      unit_name: '测试学校',
-      total_amount: 120,
-      deleted_at: '2026-09-19 10:00:00'
-    }
-  }
-}))
-
-// 服务端删掉之后，本机副本和本地修改一起清掉；顺序记进 order，确认是远端删成功之后才清。
-vi.mock('../../src/main/reimbursement/services/travelLocalCopyService', () => ({
-  forgetTravelApplication: () => { state.order.push('forget-local') },
-  saveTravelServerSnapshot: () => undefined,
-  applyTravelLocalEdits: (result: unknown) => result
-}))
-
-// 被测模块的依赖链很重，全量并发跑时首次加载可能超过单个用例的 5 秒超时；
-// 放在 beforeAll 里单独给足时间，免得第一个用例超时后异步尾巴污染下一个用例的 state。
-let mod: typeof import('../../src/main/reimbursement/services/travelBatchReimbursementService')
-beforeAll(async () => {
-  mod = await import('../../src/main/reimbursement/services/travelBatchReimbursementService')
-}, 60_000)
-
-function removeTravelApplication(id: number) {
-  return mod.removeTravelApplication(id)
-}
-
+import { readTravelCachedResult, saveTravelServerSnapshot, voidTravelApplication } from '../../src/main/reimbursement/services/travelLocalCopyService'
+import { travelEditSyncUid } from '../../src/shared/travelLocalEdit'
 beforeEach(() => {
-  state.activeBatch = null
-  state.deleteCalls = []
-  state.sourceQueries = []
-  state.order = []
+  const raw = new DatabaseSync(':memory:')
+  state.db = { prepare: (sql: string) => raw.prepare(sql), transaction: (fn: () => any) => () => {
+    raw.exec('BEGIN'); try { const result = fn(); raw.exec('COMMIT'); return result } catch (error) { raw.exec('ROLLBACK'); throw error }
+  }, close: () => raw.close() }
+  for (const file of ['035_travel_application_local.sql', '036_travel_local_master.sql']) raw.exec(readFileSync(`src/main/reimbursement/db/migrations/${file}`, 'utf8'))
+  state.activeBatch = ''
+  saveTravelServerSnapshot({ applications: [{ id: 7, application_no: 'CL7', applicant_name: '测试人员', unit_name: '测试学校', school_id: 1,
+    status: 'registered', total_days: 1, total_amount: 120, created_at: '2026-10-08', updated_at: '2026-10-08', lines: [] }], settingsBySchool: {} })
 })
-
-describe('删除差旅登记', () => {
-  it('没进批次的，删除请求发到服务端并回报摘要', async () => {
-    const result = await removeTravelApplication(7)
-    expect(state.deleteCalls).toEqual([7])
-    expect(result.application_no).toBe('CL2026090001')
-    expect(result.deleted_at).toBeTruthy()
+afterEach(() => state.db.close())
+describe('本地整单作废', () => {
+  it('升级即将旧缓存补入同步主本，保留已有修改和同步身份', () => {
+    const old = new DatabaseSync(':memory:')
+    try {
+      old.exec(readFileSync('src/main/reimbursement/db/migrations/035_travel_application_local.sql', 'utf8'))
+      for (const id of [4, 5]) old.prepare(`INSERT INTO travel_application_cache
+        (server_id, application_no, payload_json, settings_json, pulled_at) VALUES (?, ?, ?, ?, '2026-10-07')`)
+        .run(id, `CL${id}`, JSON.stringify({ id, applicant_name: '原姓名' }), '{"reimbursementSubject":"差旅费"}')
+      old.prepare(`INSERT INTO travel_application_edit (server_id, application_no, edited_json, edited_at, sync_uid)
+        VALUES (4, 'CL4', '{"applicant_name":"已修改"}', '2026-10-07', ?)`).run(travelEditSyncUid(4))
+      old.exec(readFileSync('src/main/reimbursement/db/migrations/036_travel_local_master.sql', 'utf8'))
+      const edited = old.prepare('SELECT * FROM travel_application_edit WHERE server_id = 4').get()!
+      expect(JSON.parse(String(edited.registration_json)).applicant_name).toBe('原姓名')
+      expect(JSON.parse(String(edited.edited_json)).applicant_name).toBe('已修改')
+      expect(edited.sync_uid).toBe(travelEditSyncUid(4))
+      const received = old.prepare('SELECT * FROM travel_application_edit WHERE server_id = 5').get()!
+      expect(received.sync_uid).toBe(travelEditSyncUid(5))
+      expect(JSON.parse(String(received.settings_json)).reimbursementSubject).toBe('差旅费')
+    } finally { old.close() }
   })
-
-  it('按 travel + 登记 id 查本地批次，不是拿别的来源类型去问', async () => {
-    await removeTravelApplication(42)
-    expect(state.sourceQueries).toEqual([{ type: 'travel', id: 42 }])
+  it('保留原件，标注作废，重新接收网页原件不会复活', () => {
+    const original = readTravelCachedResult()
+    expect(voidTravelApplication(7)).toMatchObject({ id: 7, application_no: 'CL7', total_amount: 120 })
+    saveTravelServerSnapshot(original)
+    expect(readTravelCachedResult().applications[0]).toMatchObject({ status: 'voided', total_amount: 120 })
+    expect(state.db.prepare('SELECT registration_json FROM travel_application_edit WHERE server_id = 7').get().registration_json).toContain('测试人员')
   })
-
-  it('已进有效批次的，拦下来并指明出口是先撤销批次', async () => {
-    state.activeBatch = '20260918001'
-    await expect(removeTravelApplication(7)).rejects.toThrow(/20260918001/)
-    await expect(removeTravelApplication(7)).rejects.toThrow(/撤销该批次/)
+  it('有效报账批次阻止作废，原记录不变', () => {
+    state.activeBatch = 'T20261008'
+    expect(() => voidTravelApplication(7)).toThrow('撤销该批次')
+    expect(readTravelCachedResult().applications[0].status).toBe('registered')
   })
-
-  it('被拦下时一个删除请求都不许发出去', async () => {
-    state.activeBatch = '20260918001'
-    await expect(removeTravelApplication(7)).rejects.toThrow()
-    expect(state.deleteCalls).toEqual([])
-  })
-
-  it('先查本地再发远端，顺序不能反；远端删成功后才清本机副本和本地修改', async () => {
-    await removeTravelApplication(7)
-    expect(state.order).toEqual(['local-check', 'remote-delete', 'forget-local'])
-  })
+  it('未知登记不得作废', () => expect(() => voidTravelApplication(999)).toThrow('本机没有'))
 })

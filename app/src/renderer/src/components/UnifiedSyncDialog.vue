@@ -10,6 +10,7 @@ import type {
   UnifiedSyncStatus
 } from '@shared/sync/runtime'
 import type { UnifiedSyncAutoSettings } from '@shared/types'
+import { summarizeTravelEditForConflict, compareTravelConflictValues } from '@shared/travelLocalEdit'
 
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ (event: 'update:modelValue', value: boolean): void }>()
@@ -19,6 +20,9 @@ const actionLoading = ref('')
 const status = ref<UnifiedSyncStatus | null>(null)
 const result = ref<UnifiedSyncRunResult | null>(null)
 const conflicts = ref<UnifiedSyncConflict[]>([])
+function travelConflictRowClass({ row }: { row: { different: boolean } }): string {
+  return row.different ? 'travel-conflict-difference' : ''
+}
 const initialMessage = ref('')
 const initialError = ref('')
 const canResumeInitial = computed(() => status.value?.paired &&
@@ -156,7 +160,7 @@ async function resolveConflict(
   const action = decision === 'keep-local' ? '保留本机数据' : '采用对端数据'
   try {
     await ElMessageBox.confirm(
-      `确认对“${conflict.tableName}”中的冲突记录${action}？处理结果将在下次同步时发给对端。`,
+      `确认对“${conflictTableLabel(conflict.tableName)}”中的冲突记录${action}？处理结果将在下次同步时发给对端。`,
       '处理同步冲突',
       { type: 'warning', confirmButtonText: action, cancelButtonText: '取消' }
     )
@@ -210,6 +214,22 @@ async function importInitialPackage(): Promise<void> {
     return
   }
   await runInitialAction('import', () => window.salaryApi.importUnifiedSyncInitialPackage())
+}
+
+// 冲突界面里的表名和记录摘要。大多数表直接列前几个字段就看得懂；
+// 差旅本地修改的内容是一整段 JSON，要单独翻译成人话，否则没法判断保留哪边。
+const conflictTableLabels: Record<string, string> = {
+  travel_application_edit: '差旅登记'
+}
+
+function conflictTableLabel(tableName: string): string {
+  return conflictTableLabels[tableName] || tableName
+}
+
+function summarizeConflictValues(tableName: string, values: Record<string, unknown>, emptyText: string): string {
+  if (!values || !Object.keys(values).length) return emptyText
+  if (tableName === 'travel_application_edit') return summarizeTravelEditForConflict(values)
+  return summarizeValues(values, emptyText)
 }
 
 function summarizeValues(values: Record<string, unknown>, emptyText: string): string {
@@ -397,18 +417,33 @@ watch(
         <section v-if="conflicts.length" class="conflict-section">
           <h3>同步冲突</h3>
           <el-table :data="conflicts" border size="small" max-height="300">
-            <el-table-column prop="tableName" label="数据表" width="130" />
+            <el-table-column type="expand">
+              <template #default="{ row }">
+                <div v-if="row.tableName === 'travel_application_edit'" class="travel-conflict-details">
+                  <p>逐项核对两台机器的完整登记内容；黄色标出的项目存在差异。</p>
+                  <el-table :data="compareTravelConflictValues(row.localValues || {}, row.incomingOperation === 'delete' ? {} : (row.incomingValues || {}))" border size="small"
+                    :row-class-name="travelConflictRowClass">
+                    <el-table-column prop="label" label="填报项目" width="190" />
+                    <el-table-column prop="local" label="本机内容" min-width="230" />
+                    <el-table-column prop="peer" label="对端内容" min-width="230" />
+                  </el-table>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="数据表" width="130">
+              <template #default="{ row }">{{ conflictTableLabel(row.tableName) }}</template>
+            </el-table-column>
             <el-table-column prop="createdAt" label="发现时间" width="180" />
             <el-table-column label="本机记录" min-width="230" show-overflow-tooltip>
               <template #default="{ row }">
-                {{ summarizeValues(row.localValues, '本机无此记录') }}
+                {{ summarizeConflictValues(row.tableName, row.localValues, '本机无此记录') }}
               </template>
             </el-table-column>
             <el-table-column label="对端记录" min-width="230" show-overflow-tooltip>
               <template #default="{ row }">
                 {{ row.incomingOperation === 'delete'
                   ? '对端已删除此记录'
-                  : summarizeValues(row.incomingValues, '对端记录无可显示字段') }}
+                  : summarizeConflictValues(row.tableName, row.incomingValues, '对端记录无可显示字段') }}
               </template>
             </el-table-column>
             <el-table-column label="处理" width="190" fixed="right">
@@ -457,6 +492,9 @@ watch(
 </template>
 
 <style scoped>
+.travel-conflict-details { padding: 8px 16px 16px; }
+.travel-conflict-details :deep(.cell) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.travel-conflict-details :deep(.travel-conflict-difference) { --el-table-tr-bg-color: var(--el-color-warning-light-9); }
 .sync-dialog { min-height: 260px; }
 .status-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 14px 0; }
 .status-card { padding: 12px; border: 1px solid var(--el-border-color); border-radius: 8px; background: var(--el-fill-color-lighter); }

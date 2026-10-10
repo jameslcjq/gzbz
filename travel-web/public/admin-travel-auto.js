@@ -135,6 +135,7 @@
     const hotelFee = num(row, 'hotel_fee')
     const insuranceFee = num(row, 'insurance_fee')
     const ticketFee = num(row, 'ticket_fee')
+    const meetingFee = num(row, 'meeting_fee')
     const savedMeal = num(row, 'meal_allowance')
     const savedCity = num(row, 'city_transport_fee')
     const disabled = readOnly ? 'disabled' : ''
@@ -173,6 +174,7 @@
       <td><input name="city_transport_fee" type="number" min="0" step="0.01" value="${esc(money(savedCity))}" data-touched="${cityManual ? '1' : '0'}" ${disabled}></td>
       <td><input name="insurance_fee" type="number" min="0" step="0.01" value="${esc(insuranceFee || '')}" ${disabled}></td>
       <td><input name="ticket_fee" type="number" min="0" step="0.01" value="${esc(ticketFee || '')}" ${disabled}></td>
+      <td><input name="meeting_fee" type="number" min="0" step="0.01" value="${esc(meetingFee || '')}" ${disabled}></td>
       <td class="auto-check"><label><input name="unit_vehicle_provided" type="checkbox" ${disabled}>单位派车</label></td>
       <td class="auto-check"><label><input name="official_reception" type="checkbox" ${disabled}>公务接待</label></td>
       <td class="auto-rule-cell"></td>
@@ -194,7 +196,8 @@
       num(row, 'meal_allowance') +
       num(row, 'city_transport_fee') +
       num(row, 'insurance_fee') +
-      num(row, 'ticket_fee'), 0)
+      num(row, 'ticket_fee') +
+      num(row, 'meeting_fee'), 0)
     const summary = modal.querySelector('#formSummary')
     if (summary) summary.innerHTML = `
       <span>明细：<strong>${rows.length}</strong> 条</span>
@@ -216,7 +219,7 @@
     const head = table.querySelector('thead tr')
     if (head) head.innerHTML = `
       <th>起始日期</th><th>结束日期</th><th>起点</th><th>讫点</th><th>事由</th>
-      <th>住宿晚数</th><th>城市间交通</th><th>住宿</th><th>伙食补助</th><th>市内交通</th><th>保险</th><th>订退票</th>
+      <th>住宿晚数</th><th>城市间交通</th><th>住宿</th><th>伙食补助</th><th>市内交通</th><th>保险</th><th>订退票</th><th>会务费</th>
       <th>派车</th><th>接待</th><th>超标提示</th><th>操作</th>
     `
 

@@ -101,7 +101,11 @@ export async function reconcileMonthlyPayrollReport(
   )
   pushCheck(voucherTotal.check, voucherTotal.issues)
 
-  const taxTotal = reconcileBackpayTaxTotal(input.tax, input.sheets)
+  const taxTotal = reconcileBackpayTaxTotal(
+    input.tax,
+    input.sheets,
+    (idCard, name) => activeIdCards.has(resolveActiveIdCard(idCard, name))
+  )
   pushCheck(taxTotal.check, taxTotal.issues)
 
   const socialTotal = reconcileInsuranceVoucherTotal(
@@ -230,9 +234,19 @@ function reconcileSalaryVoucherActualPay(
   }
 }
 
+/**
+ * 个税文件 vs 补发工资明细里从工资扣下的个税。
+ *
+ * 个税文件按全单位申报，里面可能有不在在职工资表上的人（临时人员等外部人员）：他们的个税
+ * 照常随五险一金凭证按源文件缴纳，但没有工资可扣。只拿在职工资表上的人比，不一致才是错误；
+ * 不在表上的单列一条提醒，写明是谁、多少钱。以前一律按错误处理，有临时人员个税的月份
+ * 报表直接出不来（2026-10 回测 9 月数据时发现：杨振邦 61.10）。
+ * @param isOnPayroll 证件号码（已按确认过的身份别名换算）是否在在职工资表上
+ */
 function reconcileBackpayTaxTotal(
   tax: TaxSummary | undefined,
-  sheets: MonthlyPayrollReportSheet[]
+  sheets: MonthlyPayrollReportSheet[],
+  isOnPayroll: (idCard: string, name: string) => boolean = () => true
 ): { check: CheckResult; issues: MonthlyPayrollReconciliationIssue[] } {
   const checkName = '补发工资个税核对'
   const checkKey = 'backpay-tax-total'
@@ -252,14 +266,29 @@ function reconcileBackpayTaxTotal(
     (findSheet(sheets, '补发工资')?.rows ?? [])
       .reduce((sum, row) => sum + Math.max(-num(row[9]), 0), 0)
   )
+  const offPayroll = tax.rows.filter((row) => roundMoney(row.taxAmount) !== 0 && !isOnPayroll(row.idCard, row.name))
+  const offPayrollTax = roundMoney(offPayroll.reduce((sum, row) => sum + num(row.taxAmount), 0))
   pushDifferenceIssue(issues, {
     checkKey,
     checkName,
     category: '个税',
     fieldName: '补发工资明细个税扣款',
-    sourceValue: roundMoney(tax.totalTax),
+    sourceValue: roundMoney(tax.totalTax - offPayrollTax),
     reportValue: reportTax
   })
+  if (offPayroll.length) {
+    const who = offPayroll.map((row) => `${row.name || row.idCard} ${formatMoney(row.taxAmount)}`).join('、')
+    issues.push({
+      severity: 'warning',
+      checkKey,
+      checkName,
+      category: '个税',
+      fieldName: '不在在职工资表的个税',
+      message: `个税文件中有 ${offPayroll.length} 人不在在职工资表（${who}），合计 ${formatMoney(offPayrollTax)} 元不从工资中扣除，随五险一金凭证按源文件缴纳`,
+      sourceValue: offPayrollTax,
+      suggestion: '临时人员等外部人员属正常；若是本单位在职人员，请核对是否漏导入在职工资'
+    })
+  }
   return {
     check: {
       key: checkKey,

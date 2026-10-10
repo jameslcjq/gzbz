@@ -197,3 +197,15 @@ describe('学校报销单金额格带人民币符号', () => {
     ])).not.toThrow()
   })
 })
+
+ it('会务费打印到专栏并计入每页大小写金额，旧记录留空', () => {
+  const html = renderSchoolForms('school-expense', [{ ...app, lines: [{ ...line, meeting_fee: 125.5 }] }])
+  expect(html).toMatch(/sf-c-meeting"><span[^>]*>125\.5<\/span>/)
+  const total = /<tr class="sf-total">([\s\S]*?)<\/tr>/.exec(html)![1]
+  const digits = [...total.matchAll(/sf-upper-slot"><span class="tv-v">([^<]*)</g)].map(m => m[1]).join('')
+  expect(digits).toBe('肆玖贰伍零')
+  const amounts = [...total.matchAll(/sf-amount-cell[^>]*><span class="tv-v">([^<]*)</g)].map(m => m[1]).join('')
+  expect(amounts).toBe('¥49250')
+  const legacy = renderSchoolForms('school-expense', [app])
+  expect(legacy).toContain('<td class="sf-money sf-c-meeting"></td>')
+ })

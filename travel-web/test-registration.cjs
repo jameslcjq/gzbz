@@ -61,6 +61,24 @@ async function main() {
     const publicSaved = await request('/api/public/applications', { ...payload, school_slug: school.qr_slug, slug: school.qr_slug }, false)
     assert.equal(publicSaved.success, true, publicSaved.error)
     assert.equal(publicSaved.data.status, 'registered')
+    // 扫码登记的会务费须落库、计入合计，并经集成接口交给客户端打印。
+    const meetingPayload = { ...payload, lines: [{ ...payload.lines[0], allowance_standard: 0, meeting_fee: 125.50 }] }
+    const meetingSaved = await request('/api/public/applications', { ...meetingPayload, school_slug: school.qr_slug, slug: school.qr_slug }, false)
+    assert.equal(meetingSaved.success, true, meetingSaved.error)
+    const meetingId = meetingSaved.data.id
+    const meetingDetail = (await request(`/api/travel/applications/${meetingId}`)).data
+    assert.equal(meetingDetail.lines[0].meeting_fee, 125.5)
+    assert.equal(meetingDetail.lines[0].line_amount, 145.5)
+    assert.equal(meetingDetail.total_amount, 145.5)
+    const integrated = (await request('/api/integration/applications?school_code=test-school')).data.applications.find(a => a.id === meetingId)
+    assert.equal(integrated.lines[0].meeting_fee, 125.5)
+    assert.equal(integrated.total_amount, 145.5)
+    const edited = await request(`/api/travel/applications/${meetingId}`, { ...meetingPayload, lines: [{ ...meetingPayload.lines[0], meeting_fee: 30.25 }] }, true, 'PUT')
+    assert.equal(edited.success, true, edited.error)
+    const printed = (await request(`/api/travel/print-data?ids=${meetingId}`)).data.applications[0]
+    assert.equal(printed.lines[0].meeting_fee, 30.25)
+    assert.equal(printed.total_amount, 50.25)
+    assert.equal((await request(`/api/travel/applications/${id}`)).data.lines[0].meeting_fee, 0)
     console.log('差旅登记回归通过：统一入口原生会话契约、登记即打印、停用状态流转、打印留痕、集成读取、扫码登记。')
   } finally {
     child.kill()

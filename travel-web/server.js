@@ -239,6 +239,7 @@ function initDb() {
   // 「住宿费·天数」那一格永远是空的。补一列存下来。
   // 默认按「出差天数 − 1」推算（当天来回不住宿，今天去明天回住一晚），手改优先。
   ensureColumn('travel_trip_lines', 'hotel_nights', 'REAL')
+  ensureColumn('travel_trip_lines', 'meeting_fee', 'REAL NOT NULL DEFAULT 0')
   // 出差人数：整单一个。伙食补助和市内交通补助按「日标准 × 天数 × 人数」算，
   // 其余费用（住宿费、城市间交通费、票据费等）实报实销，不乘人数。
   // 老登记没有这一列，读不到按 1 人兜底——和 hotel_nights 一个路子。
@@ -1041,6 +1042,7 @@ function normalizeLine(line, index, settings) {
     city_transport_fee: money(line.city_transport_fee),
     insurance_fee: money(line.insurance_fee),
     ticket_fee: money(line.ticket_fee),
+    meeting_fee: money(line.meeting_fee),
     sort_order: index + 1
   }
   item.line_amount = money(
@@ -1050,7 +1052,8 @@ function normalizeLine(line, index, settings) {
     item.meal_allowance +
     item.city_transport_fee +
     item.insurance_fee +
-    item.ticket_fee
+    item.ticket_fee +
+    item.meeting_fee
   )
   return item
 }
@@ -1097,9 +1100,9 @@ function insertLines(applicationId, lines) {
     INSERT INTO travel_trip_lines (
       application_id, travel_date, start_place, end_place, purpose, days,
       allowance_standard, allowance_amount, transport_fee, hotel_fee,
-      meal_allowance, city_transport_fee, insurance_fee, ticket_fee,
+      meal_allowance, city_transport_fee, insurance_fee, ticket_fee, meeting_fee,
       line_amount, sort_order, hotel_nights
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   for (const line of lines) {
     stmt.run(
@@ -1117,6 +1120,7 @@ function insertLines(applicationId, lines) {
       line.city_transport_fee,
       line.insurance_fee,
       line.ticket_fee,
+      line.meeting_fee,
       line.line_amount,
       line.sort_order,
       defaultHotelNights(line)

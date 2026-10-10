@@ -94,7 +94,7 @@ export const schoolFormCss = `
 .school-form td.sf-c-transport { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 7.15mm); }   /* 车船费 */
 .school-form td.sf-c-hotel { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 9.99mm); }     /* 住宿费 */
 .school-form td.sf-c-city { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 14mm); }      /* 市内交通费 */
-.school-form td.sf-c-meeting { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 12mm); }      /* 会务费（当前始终留空，先占好位） */
+.school-form td.sf-c-meeting { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 12mm); }      /* 会务费 */
 
 /* 金额格（百十万千百十元角分）。纸上这排格子每列 5mm，而版面里一列有 7.5mm
    （225mm 宽的表按 3.333% 分 9 列），照版面打会摊成 67.5mm，只有一两位能对上。
@@ -220,7 +220,7 @@ function expense(app: any, settings: any, lines: any[], page: number, pages: num
   // 出差人数是整单一个。以前这一格写死成 1，多人出差时单据上永远只显示 1 人；
   // 老登记没有这个字段，读不到仍按 1 人。
   const persons = travelerCount(app)
-  const totals = lines.map(line => num(line.allowance_amount) + num(line.city_transport_fee) + num(line.transport_fee) + num(line.hotel_fee) + num(line.meal_allowance) + num(line.insurance_fee) + num(line.ticket_fee))
+  const totals = lines.map(line => num(line.allowance_amount) + num(line.city_transport_fee) + num(line.transport_fee) + num(line.hotel_fee) + num(line.meal_allowance) + num(line.insurance_fee) + num(line.ticket_fee) + num(line.meeting_fee))
   const total = totals.reduce((n, v) => n + Math.round(v * 100), 0) / 100
   const reason = [...new Set(lines.map(line => line.purpose).filter(Boolean))].join('；')
   const rows: string[] = []
@@ -235,7 +235,7 @@ function expense(app: any, settings: any, lines: any[], page: number, pages: num
       <td class="sf-c-start-date">${v(esc(date[1] || ''))}</td><td class="sf-c-start-day">${v(esc(date[2] || ''))}</td><td class="sf-c-start-place">${vFit(lastPlaceSegment(l?.start_place), FIT.place, FIT_PT.cell)}</td>
       <td class="sf-c-end-date">${v(esc(date[1] || ''))}</td><td class="sf-c-end-date">${v(esc(date[2] || ''))}</td><td class="sf-c-end-place">${vFit(lastPlaceSegment(l?.end_place), FIT.place, FIT_PT.cell)}</td>
       <td class="sf-c-persons">${v(l ? String(persons) : '')}</td><td class="sf-c-days">${v(l ? esc(l.days) : '')}</td><td colspan="2" class="sf-c-meal">${vFit(amt(l?.meal_allowance), FIT.meal, FIT_PT.cell)}</td>
-      <td class="sf-money sf-c-transport">${vFit(l ? amt(transport) : '', FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-hotel">${vFit(amt(l?.hotel_fee), FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-city">${vFit(l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : '', FIT.money, FIT_PT.money)}</td><td class="sf-c-meeting"></td>${l ? digitCells(amount) : '<td></td>'.repeat(9)}</tr>`)
+      <td class="sf-money sf-c-transport">${vFit(l ? amt(transport) : '', FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-hotel">${vFit(amt(l?.hotel_fee), FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-city">${vFit(l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : '', FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-meeting">${vFit(amt(l?.meeting_fee), FIT.money, FIT_PT.money)}</td>${l ? digitCells(amount) : '<td></td>'.repeat(9)}</tr>`)
   }
   return `<section class="school-form"><h1>${title(app, settings, '报销单')}</h1>${metadata(app)}
     <table class="sf-sign"><tr><td>部门负责人</td><td></td><td>分管领导人</td><td></td><td rowspan="2">校长<br>审批</td><td rowspan="2"></td></tr><tr><td>相关部门负责人</td><td></td><td>财务负责人</td><td></td></tr></table>

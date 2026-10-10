@@ -34,6 +34,7 @@ export interface TravelTripLine {
 }
 
 export type TravelApplicationStatus =
+  | 'voided'
   | 'registered'
   | 'draft'
   | 'submitted'
@@ -71,7 +72,11 @@ export interface TravelApplication {
   /** 本机改过这条登记（不回写服务器）。打印、报账都以改后的为准。 */
   local_edited?: boolean
   local_edited_at?: string
-  /** 本地修改之后，服务器上这条登记又被改过：提示由人决定要不要恢复服务器版本。 */
+  /** 本地整单作废，保留内容供核查。 */
+  voided_at?: string
+  /** 供本地核查用的接收时原件，不包含本地修改。 */
+  registration_original?: TravelApplication
+  /** 兼容旧结果字段；本地主本不再接受服务器后续变更。 */
   server_changed_since_edit?: boolean
 }
 

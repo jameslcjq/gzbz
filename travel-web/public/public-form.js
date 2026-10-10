@@ -85,6 +85,7 @@ function defaultLine() {
     city_manual: false,
     insurance_fee: '',
     ticket_fee: '',
+    meeting_fee: '',
     unit_vehicle_provided: false,
     official_reception: false
   }
@@ -178,6 +179,7 @@ function lineFromRow(row) {
     hotel_nights_touched: isManual(row, 'hotel_nights'),
     insurance_fee: readInput(row, 'insurance_fee'),
     ticket_fee: readInput(row, 'ticket_fee'),
+    meeting_fee: readInput(row, 'meeting_fee'),
     hotel_nights: result.hotelNights,
     hotel_daily_limit: result.hotelDailyLimit,
     hotel_limit_amount: result.hotelLimit,
@@ -199,7 +201,8 @@ function lineAmount(line) {
     n(line.meal_allowance) +
     n(line.city_transport_fee) +
     n(line.insurance_fee) +
-    n(line.ticket_fee)
+    n(line.ticket_fee) +
+    n(line.meeting_fee)
 }
 
 // 平时不显示任何系统判断，只有某一笔超过标准时才点名提示是哪一笔、超了多少。
@@ -332,6 +335,7 @@ function publicLineHtml(line, index) {
         <label>市内交通费<input type="number" min="0" step="0.01" name="city_transport_fee" value="${esc(line.city_transport_fee ?? '')}" data-touched="${line.city_manual ? '1' : '0'}"></label>
         <label>保险费<input type="number" min="0" step="0.01" name="insurance_fee" value="${esc(line.insurance_fee || '')}"></label>
         <label>票务费<input type="number" min="0" step="0.01" name="ticket_fee" value="${esc(line.ticket_fee || '')}"></label>
+        <label>会务费<input type="number" min="0" step="0.01" name="meeting_fee" value="${esc(line.meeting_fee || '')}"></label>
         <label class="check-field"><input type="checkbox" name="unit_vehicle_provided" ${line.unit_vehicle_provided ? 'checked' : ''}> 单位派车</label>
         <label class="check-field"><input type="checkbox" name="official_reception" ${line.official_reception ? 'checked' : ''}> 有公务接待</label>
       </div>

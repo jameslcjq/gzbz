@@ -15,6 +15,7 @@ vi.mock('../../src/main/services/travel-reimbursement/travelReimbursementService
   deleteTravelApplication: async () => ({ ok: true })
 }))
 
+import { saveTravelServerSnapshot } from '../../src/main/reimbursement/services/travelLocalCopyService'
 import { prepareTravelReimbursement, splitTravelPayee } from '../../src/main/reimbursement/services/travelBatchReimbursementService'
 
 function makeDb() {
@@ -29,6 +30,7 @@ function makeDb() {
   db.exec(readFileSync('src/main/reimbursement/db/migrations/027_reimbursement_batch_push_status.sql', 'utf8'))
   db.exec(readFileSync('src/main/reimbursement/db/migrations/033_reimbursement_source_items.sql', 'utf8'))
   db.exec(readFileSync('src/main/reimbursement/db/migrations/035_travel_application_local.sql', 'utf8'))
+  db.exec(readFileSync('src/main/reimbursement/db/migrations/036_travel_local_master.sql', 'utf8'))
   return db
 }
 
@@ -59,6 +61,7 @@ describe('多人出差整笔付给第一个人', () => {
 
   it('缺银行信息时只要求补第一个人，不再出现几个人名连在一起的"收款人"', async () => {
     state.apps = [app(1, '张三 李四 王五 赵六')]
+    saveTravelServerSnapshot({ applications: state.apps, settingsBySchool: { 1: { reimbursementSubject: '差旅费' } } })
     const res = await prepareTravelReimbursement([1], '2026-10-07')
     expect(res.needsBankInfo).toBe(true)
     expect(res.missingBanks.map((one: any) => one.payeeName)).toEqual(['张三'])
@@ -67,6 +70,7 @@ describe('多人出差整笔付给第一个人', () => {
   it('第一个人有银行账号时，导入表收款人是他，同行人记进备注', async () => {
     state.db.exec(`INSERT INTO bank_account (payee_name, payee_bank, payee_account) VALUES ('张三', '工行沭阳支行', '6217001')`)
     state.apps = [app(1, '张三，李四，王五')]
+    saveTravelServerSnapshot({ applications: state.apps, settingsBySchool: { 1: { reimbursementSubject: '差旅费' } } })
     const res = await prepareTravelReimbursement([1], '2026-10-07')
     expect(res.errors).toEqual([])
     expect(res.detailRows[0]).toMatchObject({ payeeName: '张三', payeeAccount: '6217001', amount: 1800, remark: '同行：李四、王五' })

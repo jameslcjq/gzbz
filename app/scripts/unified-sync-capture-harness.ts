@@ -339,7 +339,8 @@ function openIntegrationDatabase(
     CREATE TABLE travel_application_edit (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       server_id INTEGER NOT NULL, application_no TEXT NOT NULL, edited_json TEXT,
-      base_server_updated_at TEXT, edited_at TEXT NOT NULL, sync_uid TEXT
+      base_server_updated_at TEXT, edited_at TEXT NOT NULL, sync_uid TEXT,
+      registration_json TEXT, settings_json TEXT, voided_at TEXT
     );
     CREATE UNIQUE INDEX idx_travel_application_edit_server ON travel_application_edit(server_id);
     CREATE UNIQUE INDEX uniq_sync_uid_travel_application_edit
@@ -451,13 +452,15 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     // 差旅登记本地修改：sync_uid 由服务器登记 ID 固定算出（shared/travelLocalEdit.ts）。
     const insertTravelEdit = (database: DatabaseConnection, serverId: number, applicant: string): void => {
       database.prepare(`INSERT INTO travel_application_edit
-        (server_id, application_no, edited_json, base_server_updated_at, edited_at, sync_uid)
-        VALUES (?, ?, ?, '2026-10-07 19:08:18', '2026-10-07T12:00:00Z', ?)`)
-        .run(serverId, `CL${serverId}`, JSON.stringify({ applicant_name: applicant, total_amount: 1840 }), travelEditSyncUid(serverId))
+        (server_id, application_no, edited_json, base_server_updated_at, edited_at, sync_uid, registration_json, settings_json)
+        VALUES (?, ?, ?, '2026-10-07 19:08:18', '2026-10-07T12:00:00Z', ?, ?, ?)`)
+        .run(serverId, `CL${serverId}`, JSON.stringify({ applicant_name: applicant, total_amount: 1840 }), travelEditSyncUid(serverId),
+          JSON.stringify({ id: serverId, application_no: `CL${serverId}`, applicant_name: '填报原件', unit_name: '测试学校', lines: [{ purpose: '原始事由', hotel_fee: 360 }] }),
+          JSON.stringify({ reimbursementSubject: '差旅费' }))
     }
     const receiverTravelEdit = (serverId: number) => receiver.prepare(
-      'SELECT edited_json, sync_uid FROM travel_application_edit WHERE server_id = ?'
-    ).get(serverId) as { edited_json: string; sync_uid: string } | undefined
+      'SELECT edited_json, sync_uid, registration_json, settings_json, voided_at FROM travel_application_edit WHERE server_id = ?'
+    ).get(serverId) as { edited_json: string; sync_uid: string; registration_json: string; settings_json: string; voided_at: string | null } | undefined
     insertTravelEdit(authority, 4, '李毅')
 
     const initialBuilt = await createUnifiedSyncInitialPackage(authority, {
@@ -531,6 +534,8 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     // 差旅本地修改随首次基线过去，sync_uid 原样保留（两台按同一个值认同一条登记）。
     assert.equal(JSON.parse(receiverTravelEdit(4)!.edited_json).applicant_name, '李毅')
     assert.equal(receiverTravelEdit(4)!.sync_uid, travelEditSyncUid(4))
+    assert.equal(JSON.parse(receiverTravelEdit(4)!.registration_json).lines[0].purpose, '原始事由')
+    assert.equal(JSON.parse(receiverTravelEdit(4)!.settings_json).reimbursementSubject, '差旅费')
 
     const receiverInvoice = () => receiver.prepare("SELECT * FROM invoice WHERE invoice_no='partial-test'").get()!
     assert.notEqual(receiverInvoice().id, 73)
@@ -689,7 +694,12 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     assert.equal(JSON.parse(receiverTravelEdit(7)!.edited_json).applicant_name, '石奇建')
     assert.equal(receiver.prepare('SELECT COUNT(*) AS n FROM travel_application_edit WHERE server_id = 7').get()!.n, 1)
     await syncInvoices()
-    // 服务器上删掉登记后本地修改真删除（登记 ID 不会复用），删除也要过机器。
+    // 作废属于业务状态，保留原件和修改内容；增量同步必须传递作废状态。
+    authority.prepare('UPDATE travel_application_edit SET voided_at = ? WHERE server_id = 7').run('2026-10-08T08:00:00Z')
+    await syncInvoices()
+    assert.equal(receiverTravelEdit(7)!.voided_at, '2026-10-08T08:00:00Z')
+    assert.equal(JSON.parse(receiverTravelEdit(7)!.registration_json).lines[0].purpose, '原始事由')
+    // 底层同步仍需保留删除操作的协议覆盖，业务作废不走删除。
     authority.prepare('DELETE FROM travel_application_edit WHERE server_id = 7').run()
     await syncInvoices()
     assert.equal(receiverTravelEdit(7), undefined)

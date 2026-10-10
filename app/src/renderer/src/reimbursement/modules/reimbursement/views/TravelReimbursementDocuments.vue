@@ -834,6 +834,10 @@ async function printRows(type: PrintType, list: TravelApplication[]): Promise<vo
     ElMessage.warning('请先勾选需要打印的差旅登记')
     return
   }
+  if (list.some(application => application.status === 'voided')) {
+    ElMessage.warning('所选登记包含已作废记录，不能打印报销单，请取消勾选作废记录')
+    return
+  }
   printing = true
   try {
     await loadTravelPrinterOptions()

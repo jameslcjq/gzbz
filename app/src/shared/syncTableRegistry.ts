@@ -189,12 +189,12 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   {
     table: 'travel_application_cache',
     syncClass: 'local',
-    note: '差旅登记的服务器副本缓存：每次拉取原样覆盖，服务器连不上时供查看和打印。两台机器各自从服务器拉取，随时可重建；做成同步表只会因双方各自覆盖而不停冲突。'
+    note: '差旅网页传输缓存，本机可重建。原件、打印设置、修改和作废状态均已保存在同步表 travel_application_edit，业务不以缓存为准。'
   },
   {
     table: 'travel_application_edit',
     syncClass: 'sync',
-    note: '差旅登记的本地修改（申请人扫码后自己改不了，填错在本机改，不回写服务器），需同步：打印和报账都以改后的为准，两台必须一致。server_id 是 travel-web 登记 ID，两台看到同一个值；sync_uid 由它固定算出（shared/travelLocalEdit.ts），两台改同一条时进冲突列表由人选，而不是撞 server_id 唯一索引整包回滚。'
+    note: '差旅登记本地主本：registration_json 原件、settings_json 打印设置、edited_json 修改及 voided_at 作废状态均同步，不依赖对端已有网页缓存。打印和报账都以改后的为准，两台必须一致。server_id 是 travel-web 登记 ID，两台看到同一个值；sync_uid 由它固定算出（shared/travelLocalEdit.ts），两台改同一条时进冲突列表由人选，而不是撞 server_id 唯一索引整包回滚。'
   },
   { table: 'reimbursement_push_inbox', syncClass: 'local', deprecated: true, note: '旧报账推送收件箱，随下线（第 2.1 节）。' },
   { table: 'reimbursement_migrations', syncClass: 'local', note: '报账迁移追踪表，基础设施。' },
