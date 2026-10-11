@@ -2,44 +2,31 @@
 
 These rules are part of the repository and apply to AI coding agents and human maintainers working on this project.
 
-Project paths:
+本项目已上线，处于维护阶段。首要目标是**稳定**：修复真实问题，不引入新问题，不让旧问题复发。
 
-- Repo root: `E:\工资报账`
-- App root: `E:\工资报账\app`
-- Instance 1 data root: `D:\laojiu\gzbz\gzbzdata`
-- Instance 1 program root: `D:\laojiu\gzbz\gongzibaozhang`
-- Instance 1 data import root: `D:\laojiu\gzbz\数据导入`
-- Instance 1 default import monitor folder: `D:\laojiu\gzbz\数据导入`
-- Instance 1 salary output root (工资数据): `D:\laojiu\gzbz\工资数据`
-- Instance 1 data output root (数据输出): `D:\laojiu\gzbz\数据输出`
-- Instance 2 data root: `D:\laojiu\gzbz2\gzbzdata`
-- Instance 2 program root: `D:\laojiu\gzbz2\gongzibaozhang2`
-- Instance 2 data import root: `D:\laojiu\gzbz2\数据导入2`
-- Instance 2 default import monitor folder: `D:\laojiu\gzbz2\数据导入2`
-- Instance 2 salary output root (工资数据2): `D:\laojiu\gzbz2\工资数据2`
-- Instance 2 data output root (数据输出2): `D:\laojiu\gzbz2\数据输出2`
+- 完整维护规范：`docs/maintenance-rules.md`
+- 已知问题与踩坑记录：`docs/known-issues.md`（修改任何模块前先查）
+- 架构与核心公共组件清单：`docs/architecture.md`
 
-## Output Directories
+**规则优先级**：本文件的业务规则（功能冻结、同步、导入、月结、干净版可拆性）与通用维护规则同时生效。两者看起来冲突时，**取更严格的一方**；仍无法判断时，停下来问用户。任何通用规则都不能成为改变业务规则的理由。
 
-Three top-level, sibling business folders (do not bury outputs back inside `gzbzdata`):
+---
 
-1. `数据导入` — inputs (monitor root; `下载待识别` staging under it).
-2. `数据输出` — every generated output **except** monthly payroll: 社保个税 / 绩效 / 统计报表 /
-   乡镇补贴 / 回传一体化 / 凭证合并 PDF / 报账业务导出. **Flat — no subdirectories**,
-   so producers must embed period/timestamp in the filename and never overwrite (auto `(n)` suffix
-   via `getUniqueDataOutputPath`). **No exceptions.** (经费年报 used to be the one exception, keeping
-   `经费年报\<年>\`; that whole module was deleted on 2026-08-08 — only the two `funding_report*`
-   tables remain, registered as `deprecated` so old data and startup validation stay intact.)
-3. `工资数据` — only monthly payroll month-close archives, keeping the `YYYY-MM` structure.
+## 维护硬性规则
 
-Path helpers live in `app/src/main/config/paths.ts` (`getDataOutputPath` / `getUniqueDataOutputPath`
-/ `getSalaryOutputPath` / `getSalaryPeriodOutputPath` / `resolveSalaryPeriodOutputDirForRead`).
-Roots are defined once in `app/src/shared/payrollInstance.ts` (`salaryOutputRoot` / `dataOutputRoot`
-/ `legacySalaryOutputRoot`). The old in-`gzbzdata` `工资数据` remains as `legacySalaryOutputRoot`, a
-read-only fallback (old files are **not** migrated); period-scoped reads fall back to it. `backup.ts`
-(full backup) must pack both top-level roots (`salary-output` / `data-output`) and accept them on restore
-via the shared `BACKUP_ROOT_KEYS`. `globalBackupService.ts` no longer creates backups — it only restores
-old-format `.zip` packages, and that restore must write both roots back.
+1. **先调查，后修改。** 未输出调查结论前不得修改代码（P0 止血除外）。
+2. **只改与当前问题直接相关的代码。** 发现其他问题只记录，不顺手修改。
+3. **高风险改动必须等待人工确认**（见"人工确认条件"）。
+4. **不得让原本通过的测试失败，不得新增类型错误。**
+5. **不得删除、跳过或篡改测试断言来让测试通过。**
+6. **不得用 try/catch、默认值、类型断言等手段掩盖错误。**
+7. **必须分别说明代码、数据、配置、发布四个层面的回滚方式**，无法回滚的必须标为"不可逆"（本项目的特殊约束见"回滚说明"）。
+8. **只报告实际执行过的检查。** 未执行的必须写明"未执行"及原因。
+9. **不得自主扩大任务边界。** 实际修改超出调查阶段声明的范围时，立即停止，重新做影响分析并等待确认。
+10. **不可验证则不得宣称已修复。** 无法完成验证时只能标记"已修改，待验证"。
+11. **超过规模阈值即为高风险。** 预计修改超过 5 个业务文件（不含测试）、跨越 2 个以上业务模块，或涉及核心公共组件（清单见 `docs/architecture.md`），必须等待确认。
+
+---
 
 ## Feature Freeze (功能冻结) — 2026-08-09 起
 
@@ -72,17 +59,111 @@ old-format `.zip` packages, and that restore must write both roots back.
 - 新的外部集成（门户接口、站点对接、云端服务）
 - 给已有功能加"顺便还能……"的额外能力
 
+**"不算新功能"只表示不需要功能冻结提醒，不表示可以跳过人工确认。** 删除代码、依赖升级
+仍按"人工确认条件"执行；拆分大文件、删死代码应作为独立任务提出，不得在修复 bug 时顺带进行。
+
+---
+
+## 工作流程
+
+**A. 调查** — 先输出，再动手：
+- 变更前快照：分支、commit、`git status`（**工作区可能存在未提交的改动，必须列出**）、测试基线（失败的测试、类型错误数）、当前 `app/package.json` 版本、相关配置
+- 历史问题检查：查 `docs/known-issues.md`、本文件相关章节、相关回归测试
+- 问题现象、复现路径（无法复现时按完整规范 4.2 处理）、根因
+- 影响分析：**列出**所有调用方，以及是否涉及同步表登记、数据库结构、IPC 与授权、导入识别、月结、备份、两台机器的同步
+- 修改方案、**计划修改的文件清单**、风险与四层回滚方式
+- 是否需要人工确认
+
+**工作区有未提交改动时**：
+- 不得把它们混进本次提交。提交时逐个指定本次修改的文件，不用 `git add .` 或 `git add -A`。
+- 如果本次要改的文件里已有未提交改动，停下来问用户，不得在别人的半成品上继续改。
+- 未提交的版本号改动（`app/package.json`、`package-lock.json`）要特别指出：它决定两台机器能否同步，不得随手带进提交，也不得随手还原。
+
+**B. 修改** — 按方案只改必要代码；能自动测试的 bug 先写失败的回归测试（注明 bug 编号，验证外部可观察行为，只用 `tests/fixtures/` 下的脱敏样本）；需改动清单外文件时立即停止。
+
+**C. 验证** — 运行"检查命令"，与基线对比。
+
+**D. 总结** — 按完整规范第 13 节模板输出，必须包含：验证状态、计划修改 vs 实际修改、实际执行的命令及结果、四层回滚、文档同步、剩余风险、发现的其他问题。
+
+**P0 例外**：允许先止血，登记为"临时修复"，事后补齐根因、正式修复和回归测试。注意本项目的止血不能靠装回旧版本（见"回滚说明"）。
+
+---
+
+## 人工确认条件
+
+以下任一情况，调查完成后停下等待确认：
+
+- 新增功能（同时适用功能冻结提醒）
+- 数据库结构变更：工资库表结构、`docs/data/worksheets-retained.json`、报账模块 `reimbursement/db/migrations/`
+- `syncTableRegistry.ts` 中任何表的分类变更，或 `syncEngine.ts` 的改动
+- IPC 通道新增、删除，或授权分类（`licenseFree`）变更
+- 导入识别规则（`worksheetInference.ts`、`excelImportWatcher.ts`）的改动
+- 三张工资表的写入规则、历史工资封存规则、月结 / 反月结流程的改动
+- 实例路径、输出目录、备份范围的改动
+- 删除代码、文件、配置，包括"看起来没用"的代码
+- 新增、升级、移除依赖
+- 版本号变更
+- 修复或改动生产数据（两台机器上的真实数据）
+- 任何不可逆操作
+- 超过规模阈值，或涉及 `docs/architecture.md` 中的核心公共组件
+
+---
+
+## 回滚说明（本项目特有）
+
+通用规范要求说明代码、数据、配置、发布四层回滚。本项目有以下特殊约束：
+
+- **发布回滚 ≠ 装回旧版本。** 版本号必须单调递增，两台机器版本必须一致才能同步。回滚的做法是：回退代码 → 用 npm 升一个**新**版本号 → 两台机器都安装。
+- **数据库结构基本不可回滚。** 两台机器都升级并同步过之后，schema 变更视为不可逆，方案中必须标出。
+- **数据错误会随同步扩散。** 一台机器上写错的数据，同步后两台都有。数据修复必须说明在哪台执行、执行后是否需要同步；修复前用 `backup.ts` 的全量备份留底。
+- **三张工资表的破坏性操作必须走"清空本表"**（带操作记录和回收站），不得在导入或脚本中夹带覆盖。
+
+---
+
+## Project Paths
+
+- Repo root: `E:\工资报账`
+- App root: `E:\工资报账\app`
+- Instance 1 data root: `D:\laojiu\gzbz\gzbzdata`
+- Instance 1 program root: `D:\laojiu\gzbz\gongzibaozhang`
+- Instance 1 data import root: `D:\laojiu\gzbz\数据导入`
+- Instance 1 default import monitor folder: `D:\laojiu\gzbz\数据导入`
+- Instance 1 salary output root (工资数据): `D:\laojiu\gzbz\工资数据`
+- Instance 1 data output root (数据输出): `D:\laojiu\gzbz\数据输出`
+- Instance 2 data root: `D:\laojiu\gzbz2\gzbzdata`
+- Instance 2 program root: `D:\laojiu\gzbz2\gongzibaozhang2`
+- Instance 2 data import root: `D:\laojiu\gzbz2\数据导入2`
+- Instance 2 default import monitor folder: `D:\laojiu\gzbz2\数据导入2`
+- Instance 2 salary output root (工资数据2): `D:\laojiu\gzbz2\工资数据2`
+- Instance 2 data output root (数据输出2): `D:\laojiu\gzbz2\数据输出2`
+
+## Output Directories
+
+Three top-level, sibling business folders (do not bury outputs back inside `gzbzdata`):
+
+1. `数据导入` — inputs (monitor root; `下载待识别` staging under it).
+2. `数据输出` — every generated output **except** monthly payroll: 社保个税 / 绩效 / 统计报表 /
+   乡镇补贴 / 回传一体化 / 凭证合并 PDF / 报账业务导出. **Flat — no subdirectories**,
+   so producers must embed period/timestamp in the filename and never overwrite (auto `(n)` suffix
+   via `getUniqueDataOutputPath`). **No exceptions.** (经费年报模块已于 2026-08-08 删除，只保留
+   两张 `funding_report*` 表，登记为 `deprecated`，保证旧数据和启动校验不受影响。)
+3. `工资数据` — only monthly payroll month-close archives, keeping the `YYYY-MM` structure.
+
+Path helpers live in `app/src/main/config/paths.ts` (`getDataOutputPath` / `getUniqueDataOutputPath`
+/ `getSalaryOutputPath` / `getSalaryPeriodOutputPath` / `resolveSalaryPeriodOutputDirForRead`).
+Roots are defined once in `app/src/shared/payrollInstance.ts` (`salaryOutputRoot` / `dataOutputRoot`
+/ `legacySalaryOutputRoot`). The old in-`gzbzdata` `工资数据` remains as `legacySalaryOutputRoot`, a
+read-only fallback (old files are **not** migrated); period-scoped reads fall back to it. `backup.ts`
+(full backup) must pack both top-level roots (`salary-output` / `data-output`) and accept them on restore
+via the shared `BACKUP_ROOT_KEYS`. `globalBackupService.ts` no longer creates backups — it only restores
+old-format `.zip` packages, and that restore must write both roots back.
+
+---
+
 ## 预算模块已删除（2026-09-19）
 
-预算三张表（事业在职在编 / 事业退休 / 其他人员）报给财政局，一年报一次、口径每年变，
-而改一行就要升版本、打包、两台机器都装、两端版本严格一致才能同步——维护成本和使用
-频率完全不成比例。实际工作已改由 `D:\预算` 下的 VBS 脚本完成：输入是一体化**原样下载**
-的预算人员表（4 个 sheet，含 `sourceElementSheetName29/97` 这类系统内部 sheet）+ 工资条 +
-人员明细导出，就地更新后输出「核对后」工作簿和「核对差异」清单，整条链路不经过本程序。
-那份脚本已迭代到 v17，差异清单覆盖了原「更新预算」的全部类别（跨表自动新增、人员类别
-变化、同名不同证件只记差异不改数据），口径的真实归属已经在它那边。
-
-做法与 2026-08-08 的经费年报一致：**删功能、留表**。
+预算业务已改由 `D:\预算` 下的 VBS 脚本完成，整条链路不经过本程序（删除原因见 `docs/known-issues.md`）。
+做法与经费年报一致：**删功能、留表**。
 
 - 已删除：更新预算 / 生成预算表格两个工作流、预算 xls 导入与门户被动拦截入库、
   预算在职→人事信息主表同步、预算受控字段规整、预算三表的 md_status 状态视图与手工设置、
@@ -95,7 +176,9 @@ old-format `.zip` packages, and that restore must write both roots back.
   预算项目编码读取（那是报账凭证用的）、人员经费预算录入（salaryPlanInput）。
 - 门户下载到的预算人员表现在只落「下载待识别」，不再自动入库，界面提示改为让用户取给 VBS。
 
-要恢复预算模块就是重新加入口，属于新功能，按上面的功能冻结规则先确认。
+要恢复预算模块就是重新加入口，属于新功能，按功能冻结规则先确认。
+
+---
 
 ## General
 
@@ -116,10 +199,9 @@ implemented**. The injection build stays for in-house use. These rules exist so 
 feature work and bug fixes never quietly make the split impossible — they apply **now**, to
 every change, not only when the split is built.
 
-> **There is no build-flavor mechanism any more.** The runner flavor was deleted on 2026-08-08
-> (`APP_FLAVOR`, `shared/appFlavor.ts`, `RunnerCockpit.vue`, both `electron-builder.runner*.yml`,
-> and the whole `services/exchange/` ferry subsystem). Today one build ships to both machines and
-> they exchange data through 「同步数据」. The clean build, when it happens, will be gated by the
+> **There is no build-flavor mechanism any more.** The runner flavor and the `services/exchange/`
+> ferry subsystem were deleted on 2026-08-08. One build ships to both machines and they exchange
+> data through 「同步数据」. The clean build, when it happens, will be gated by the
 > `__*_AUTOMATION_ENABLED__` compile flags — not by a flavor.
 
 1. **Build-time switches must never affect data structure.** They may only change UI visibility and
@@ -198,24 +280,21 @@ These rules are critical. Do not undo them during refactors.
    - The retirement detail import split currently uses `备注一`: matching non-empty rows route to `其他工资`, and the rest remain `退休工资`.
 7. File-name aliases (`fileNameAliases` in `worksheetInference.ts`) are candidates only, never final decisions.
    - After a name alias hits, confirm the workbook content before routing (the multi-row title row must contain the config's `titleKeyword`).
-   - If content verification fails, fall through to normal content inference. This is what keeps a broad keyword such as `其他人员` from hijacking integrated salary detail. (The budget aliases that motivated this rule are gone with the module; the rule stands for whatever aliases exist.)
+   - If content verification fails, fall through to normal content inference. This is what keeps a broad keyword such as `其他人员` from hijacking integrated salary detail.
 8. **The three salary tables (`在职工资`, `退休工资`, `其他工资`) are the local authoritative source.
    Import never modifies an existing row: empty table ⇒ full import, non-empty ⇒ append-only.**
    (`app/src/shared/integratedSalaryImportMode.ts`, applied in `insertRowsAsBatch`; the plan is
    filtered to `action === 'insert'` before the diff summary, so the confirm prompt never fires.)
    - Salary changes are made here first and then fed to the integrated system. Letting an
-     integrated export rewrite existing rows lets the downstream overwrite the upstream — one
-     mis-dropped file wipes a month of manual adjustments.
+     integrated export rewrite existing rows lets the downstream overwrite the upstream.
    - **To replace the data wholesale, clear the table first, then import.** Clearing is a separate
      action with its own operation log and recycle bin: the destructive step is taken on its own,
      never smuggled inside an import. 初始化工资数据 enforces the same thing by refusing to run
      while any of the three tables is non-empty.
    - Row identity is 证件号码 partitioned by 工资批次编码, so the same person in a new batch is a
      genuine insert. Rows missing the identity column still abort the import as before.
-   - This replaced the earlier "auto-import lands directly, gated by the local-master cutover
-     month" rule. A period switch was the wrong tool for a fixed set of write paths — and a switch
-     that only half works is worse than none. The count query failing is treated as non-empty
-     (append-only): better to under-write than to overwrite.
+   - The count query failing is treated as non-empty (append-only): better to under-write than to
+     overwrite. (Why the earlier period-switch approach was removed: see `docs/known-issues.md`.)
    - A period guardrail (`integratedAutoImportGuard.ts` / `payrollPeriod.ts`) protects auto-import: the file must carry a single business period, no older than any target table's newest period (blocks stale-file rollback) and no later than the next natural month (allows post-month-close forward roll; blocks abnormal future data).
    - Business order is fixed: finish the current month's payroll first, then run the integrated month-close. The report generator cross-checks this (`assertIntegratedTablesMatchPeriod`): if the three tables were already advanced past the report month, generation is blocked rather than silently computing a wrong month.
    - After a direct integrated import, the file's period marks that month's unarchived runs outdated + `needs-repush` (`markIntegratedPeriodRunsOutdated`).
@@ -226,9 +305,8 @@ Plan: `docs/已实施-工资本地主本改造.md`. Inventory: `docs/raw_json消
 
 **There is no cutover switch any more.** `UnitSettings.localMasterCutoverPeriod` and
 `shared/localMasterCutover.ts` were deleted on 2026-08-09 (`shared/salaryPeriod.ts` keeps only the
-period tuple). It gated exactly two things and both are now unconditional; a switch that governed
-only half of a behaviour turned out to be worse than no switch at all — it made the settings field
-look meaningful while pointing users at buttons that no longer existed.
+period tuple). Both behaviours it used to gate are now unconditional. Do not re-introduce a switch
+for them (reason: see `docs/known-issues.md`).
 
 1. 月结 (`archiveMonthlyPayrollRun`) always does the same three things, in this order:
    **把当月三张表结转进历史工资信息表 → 归档报账文件 → 把三张表推进到下月.**
@@ -246,18 +324,16 @@ look meaningful while pointing users at buttons that no longer existed.
 2. The three salary tables hold **only the current month**; history lives in 历史工资信息表.
    Anything that operates on "the month the tables are on" resolves it with
    `resolveCurrentSalaryPeriod()` rather than re-deriving it.
-3. Overwrite protection is rule 8 above ("空表全量、非空只增不改"), not a period comparison.
+3. Overwrite protection is Salary Import rule 8 ("空表全量、非空只增不改"), not a period comparison.
 4. History archive is a single timeline in `历史工资信息表`, tagged by
    `history_salary_periods.snapshot_source` (`integrated` = 回补, `local` = 本地快照) and
    `sealed`. Two invariants, enforced by `historyPeriodWriteRejection`:
    - a sealed period is read-only — corrections go through 补发/补扣 in the current month;
    - **a `local` period must never be overwritten by an integrated sync.** Without this,
-     one "resync this month" silently destroys the local master. This is the single real trap
-     found by the raw_json inventory; keep its regression coverage.
-5. **There is no salary→HR write-back.** `hrSalaryWriteback.ts` / `hrSalaryDerivation.ts`
-   (工资金额反查 ③区: 薪级/职称/职级/岗位职务/乡镇工作年限) were written and tested but never
-   wired to any IPC channel, workflow or button; they were deleted on 2026-09-19 as dead code.
-   The rule they existed to enforce still stands and applies to anything that might replace them:
+     one "resync this month" silently destroys the local master. Keep its regression coverage.
+5. **There is no salary→HR write-back.** `hrSalaryWriteback.ts` / `hrSalaryDerivation.ts` were
+   deleted on 2026-09-19 as dead code (never wired to any entry point). The rule they existed to
+   enforce still stands and applies to anything that might replace them:
    only the period the three tables are **currently** on may update 人事信息, because HR is a
    "latest value" table. Historical workflows (生成工资年报) read by period and must never write
    HR data — using last December's amounts would push already-promoted staff back to old grades.
@@ -294,6 +370,7 @@ Monthly-close / local-master code:
 - `app/src/main/services/localSalarySnapshot.ts` (三张表 → 历史工资档案的映射)
 - `app/src/main/services/localSalaryCycle.ts` (`resolveCurrentSalaryPeriod`：三张表当前停在哪个月)
 - `app/src/main/services/monthly-payroll/activeSalaryChangeFile.ts` (本地数据模式的在职变动回传：对比上月封存，按类别×批次分表；取代了已删除的全量导出 `integratedSalaryExportFile.ts`)
+
 Retiree housing / writeback code (plan: `docs/已实施-退休转换与一体化回传.md`; rules in `docs/business-rules.md`):
 
 - `app/src/shared/retireeHousing.ts` (年度房补公式、自动核算条件、执行三种情况、月度变动比较)
@@ -307,35 +384,27 @@ Retiree housing / writeback code (plan: `docs/已实施-退休转换与一体化
 - 人员明细导出不再入库（2.6.43）：「调整房补」直接读电子表格；「新房补」表也停用（比对后直接写退休工资），两张表只保留旧数据
 - 入口：在职工资工具栏「调资」、退休工资工具栏「调整房补」（`renderer/src/components/SalaryAdjustmentActions.vue`，点了先选文件再开抽屉）；乡镇补贴核对只在乡镇补贴页
 
-- `npm run test:local-master-cycle` 跑 `tests/unit/monthlyPayrollLifecyclePersistence.test.ts`
-  与 `tests/unit/integratedSalaryImportMode.test.ts`（此前文档里写的
-  `app/scripts/local-master-cycle-harness.ts` 早已不存在）
-
 已删除的模块，不要再照文档去找：`shared/salaryReconcile.ts`、`shared/localMonthCloseState.ts`、
-`shared/hrSalaryDerivation.ts`、`main/services/hrSalaryWriteback.ts`，以及 `localReconcileState.ts`
+`shared/hrSalaryDerivation.ts`、`main/services/hrSalaryWriteback.ts`、
+`app/scripts/local-master-cycle-harness.ts`，以及 `localReconcileState.ts`
 里的验收留痕与封存门禁（`evaluateSealReconcileGate` 等）。普通工资月结**不要求验收比对**是
-已确认的业务规则，那套门禁从未接上任何调用路径，2026-09-19 一并清理。
+已确认的业务规则，不要重新加门禁。
 
-## Validation
+---
 
-After code changes, run project-native checks from `E:\工资报账\app`:
+## 检查命令
 
-```powershell
-npm.cmd run typecheck
-npm.cmd run build
-```
+所有命令在 `E:\工资报账\app` 下执行。**修改前运行一次记录基线，修改后再运行一次对比。**
 
-Version bumps must go through npm so the lockfile follows:
+| 检查 | 命令 | 何时运行 |
+|---|---|---|
+| 类型检查 | `npm.cmd run typecheck` | 每次 |
+| 单元测试 | `npm.cmd run test` | 每次 |
+| 构建 | `npm.cmd run build` | 每次（会先构建 .NET 助手，再类型检查、Vite 构建、worker import 修补） |
+| 本地主本周期 | `npm.cmd run test:local-master-cycle` | 月结、三张工资表写入、历史工资相关改动；必须保证「空表全量 / 非空只增不改」断言为绿 |
+| lint | 项目当前未配置（如有请补充） | — |
 
-```powershell
-npm.cmd version <new-version> --no-git-tag-version
-```
-
-Hand-editing `version` in `app/package.json` leaves `app/package-lock.json` behind, and GitHub
-Actions (`.github/workflows/ci.yml`) runs `npm ci`, which refuses to install when the two disagree.
-That is what kept CI red from 2.0.1 through 2.5.1.
-
-For import-classification changes, add or run regression checks with representative workbook samples:
+导入识别相关改动，还需用 `tests/fixtures/` 下的脱敏样本跑回归，覆盖：
 
 - monthly salary source workbook
 - monthly tax workbook
@@ -344,12 +413,34 @@ For import-classification changes, add or run regression checks with representat
 - integrated retirement salary detail workbook
 - retirement detail rows that split into `其他工资`
 
-For local-master changes also run:
+新增或修改同步表时，回归必须覆盖首次基线传输和后续增量 insert / update / delete。
+
+版本号只能通过 npm 修改，让 lockfile 同步：
 
 ```powershell
-npm.cmd run test:local-master-cycle
+npm.cmd version <new-version> --no-git-tag-version
 ```
 
-月结相关改动必须同时跑上面这条，并保证「空表全量 / 非空只增不改」的断言为绿。
+手改 `app/package.json` 的 `version` 会导致 CI 的 `npm ci` 失败（见 `docs/known-issues.md`）。
 
-If the user asks for a packaged installer, or the change affects production-visible packaged behavior, build and verify the installer.
+用户要求安装包，或改动影响打包后的生产行为时，构建并验证安装包（`npm.cmd run dist` / `npm.cmd run dist:copy2`）。
+
+---
+
+## 敏感数据
+
+不要提交真实人员、工资、社保、个税、发票、银行账号、授权文件、数据库、日志或导出包。回归样例只用脱敏 JSON 或虚构 Excel 样本，放到 `tests/fixtures/` 或明确的临时目录。
+
+---
+
+## 文档索引
+
+| 文档 | 用途 |
+|---|---|
+| `docs/maintenance-rules.md` | 完整维护规范：规则细节、特殊情况、总结模板 |
+| `docs/known-issues.md` | 已知问题与踩坑记录；修改模块前先查，P0/P1 修复后更新 |
+| `docs/architecture.md` | 架构、模块边界、核心公共组件清单 |
+| `docs/business-rules.md` | 业务规则 |
+| `docs/import-classification.md` | 导入识别规则 |
+| `docs/development.md` | 开发与验证 |
+| `docs/release.md` | 发布与安装包 |

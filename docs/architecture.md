@@ -177,3 +177,54 @@ IPC 安全入口：
 打包配置、`RunnerCockpit.vue`、`shared/appFlavor.ts`、`APP_FLAVOR` 开关以及
 `services/exchange/` 摆渡交换包子系统全部删除。内外网现在装同一个客户端，
 靠「同步数据」交换。
+
+## 核心公共组件清单
+
+修改以下文件或目录，按 `AGENTS.md` 视为**高风险改动，必须等待人工确认**。判断依据：被多处依赖、决定数据结构或两台机器的一致性、或守护着"不能被重构掉"的业务不变量。
+
+### 数据结构与同步
+
+| 组件 | 为什么是高风险 |
+| --- | --- |
+| `app/src/shared/syncTableRegistry.ts` | 所有表的同步分类；未分类的表会让启动严格校验拦停程序 |
+| `syncEngine.ts` | 两台机器同步的核心；按版本号精确匹配拒绝不一致的包 |
+| `app/src/main/db/connection.ts` | 工资库初始化、建表、索引 |
+| `docs/data/worksheets-retained.json` | 运行时元数据，缺失或改错会导致初始化失败 |
+| `app/src/main/reimbursement/db/migrations/` | 报账模块迁移，上线后基本不可回滚 |
+
+### 路径与安全
+
+| 组件 | 为什么是高风险 |
+| --- | --- |
+| `app/src/shared/payrollInstance.ts` | 两个实例的所有根路径只在这里定义一次 |
+| `app/src/main/config/paths.ts` | 输出目录规则（扁平、不覆盖）和历史目录回落 |
+| `app/src/main/ipc/ipcSecurity.ts`、`ipcGuard.ts`、`app/src/main/core/security/` | 授权检查与 IPC 安全策略 |
+
+### 工资数据保护（业务不变量）
+
+| 组件 | 守护的规则 |
+| --- | --- |
+| `app/src/shared/integratedSalaryImportMode.ts` | 三张工资表"空表全量、非空只增不改" |
+| `app/src/shared/historySalary.ts` | 已封存期间只读；`local` 期间不得被一体化同步覆盖 |
+| `app/src/main/services/localSalarySnapshot.ts` | 月结结转 |
+| `app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts` | 月结推进、月结顺序 |
+| `app/src/main/services/localSalaryCycle.ts` | 三张表当前所在期间的唯一判断入口 |
+| `app/src/shared/localReconcileState.ts` | 月结重跑时的内容指纹比对 |
+| `app/src/main/services/monthly-payroll/integratedAutoImportGuard.ts`、`payrollPeriod.ts` | 自动导入的期间护栏 |
+| `app/src/main/services/integratedSalaryInitialization.ts`（路径请核实） | 初始化只在三张表全空时允许 |
+
+### 导入识别
+
+| 组件 | 守护的规则 |
+| --- | --- |
+| `app/src/main/services/worksheetInference.ts` | 按内容识别、不按文件名；别名只是候选 |
+| `app/src/main/services/excelImportWatcher.ts` | 固定导入目录、文件分流、已导入/导入失败 |
+| `app/src/main/services/excelImport.ts` | 实际写入、导入批次和日志 |
+
+### 备份
+
+| 组件 | 为什么是高风险 |
+| --- | --- |
+| `app/src/main/services/backup.ts`、`app/src/main/reimbursement/services/globalBackupService.ts` | 数据修复和回滚的最后保障；备份范围必须覆盖全部业务根目录 |
+
+清单需随代码变化维护。新增一个守护业务不变量的模块时，应同时加入本清单。
