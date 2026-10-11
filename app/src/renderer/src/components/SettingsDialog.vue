@@ -1503,7 +1503,7 @@ function formatSize(bytes: number): string {
         <div v-show="dataMaintenanceView === 'backup'">
         <div class="settings-section">
           <h4>全量备份</h4>
-          <p>包含：业务数据库、发票图片/附件、工资数据、数据导入、交换包。保留：本机授权、备份库、登录缓存。</p>
+          <p>包含：业务数据库、发票图片/附件、数据导入、工资数据、数据输出。保留：本机授权、备份库、登录缓存。</p>
           <div class="backup-actions">
             <el-button type="primary" :loading="creatingFullBackup" @click="createFullBackup">全量备份所有数据</el-button>
             <el-button

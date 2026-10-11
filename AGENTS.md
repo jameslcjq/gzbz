@@ -36,8 +36,10 @@ Path helpers live in `app/src/main/config/paths.ts` (`getDataOutputPath` / `getU
 / `getSalaryOutputPath` / `getSalaryPeriodOutputPath` / `resolveSalaryPeriodOutputDirForRead`).
 Roots are defined once in `app/src/shared/payrollInstance.ts` (`salaryOutputRoot` / `dataOutputRoot`
 / `legacySalaryOutputRoot`). The old in-`gzbzdata` `工资数据` remains as `legacySalaryOutputRoot`, a
-read-only fallback (old files are **not** migrated); period-scoped reads fall back to it. Both backup
-systems (`backup.ts` full backup, `globalBackupService.ts`) must include the two new top-level roots.
+read-only fallback (old files are **not** migrated); period-scoped reads fall back to it. `backup.ts`
+(full backup) must pack both top-level roots (`salary-output` / `data-output`) and accept them on restore
+via the shared `BACKUP_ROOT_KEYS`. `globalBackupService.ts` no longer creates backups — it only restores
+old-format `.zip` packages, and that restore must write both roots back.
 
 ## Feature Freeze (功能冻结) — 2026-08-09 起
 

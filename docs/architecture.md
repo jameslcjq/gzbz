@@ -43,7 +43,6 @@ E:\工资报账
 - `importFailedFolder`
 - `outputRoot`
 - `tempRoot`
-- `exchangeRoot`
 
 文件读取类 IPC 使用 `assertInsideBusinessRoots` 限制在业务根目录内。
 
@@ -142,7 +141,7 @@ IPC 安全入口：
 - 渲染端：`app/src/renderer/src/reimbursement/`
 - 工作区组件：`app/src/renderer/src/components/ReimbursementWorkspace.vue`
 
-主要能力包括发票登记、发票识别、报账批次、打印、银行账号、科目、移动端扫码暂存、一体化直接支付同步和交换包。
+主要能力包括发票登记、发票识别、报账批次、打印、银行账号、科目、移动端扫码暂存、一体化直接支付同步。（报账交换包已停用，两台机器改走「同步数据」。）
 
 ### 一体化门户
 
@@ -161,10 +160,11 @@ IPC 安全入口：
 - 扩展名：`.ljgzbackup`
 - 格式：ZIP 容器
 - 压缩：`STORE`，即无压缩打包
-- 包含：业务数据库、发票图片/附件、工资数据、数据导入、交换包
+- 包含：业务数据库、发票图片/附件、数据导入、工资数据、数据输出（后两个是与 `gzbzdata` 平级的顶层目录，两个实例分别是 `工资数据`/`数据输出` 和 `工资数据2`/`数据输出2`）
 - 排除：授权、备份库、网页登录缓存、临时文件、调试日志
+- 旧交换包：新备份不再打包；`exchange` 根只为恢复 2026-08-08 之前的老备份包而保留
 
-报账模块还有历史全局备份服务：`app/src/main/reimbursement/services/globalBackupService.ts`。维护当前设置页优先看 `backup.ts` 和 `SettingsDialog.vue`。
+报账模块的 `app/src/main/reimbursement/services/globalBackupService.ts` 已不再生成备份，只负责恢复旧格式 `.zip` 全部备份（从 `backup.ts` 的恢复入口转入），恢复时写回工资数据、数据输出两个顶层目录。维护当前设置页优先看 `backup.ts` 和 `SettingsDialog.vue`。
 
 ## 构建变体
 
