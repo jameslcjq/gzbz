@@ -269,6 +269,8 @@
 | R-GZ-20261012-01 | 真实人员姓名与个税金额进入代码库并已推送远端 | 缺陷 | P1 | 确定 | 待确认 |
 | R-GZ-20261012-02 | 批次报表备注测试含疑似真实的供应商名称、发票备注原文和金额 | 缺陷 | P1 | 很可能 | 已修复（`5375699`） |
 | R-GZ-20261012-03 | 报账导入表测试只做源码字符串断言，缺少写文件与重名加 (n) 的行为测试 | 测试缺口 | P3 | 确定 | 待确认 |
+| R-GZ-20261013-01 | 复核为 warning 时摘要仍写"自动复核未通过"，与页面状态和推送放行矛盾 | 缺陷 | P2 | 确定 | 待确认 |
+| R-GZ-20261013-02 | 复核为 warning 的月份不沿用上次结果，每次都重新生成文件 | 缺陷 | P3 | 确定 | 待确认 |
 
 ---
 
@@ -313,7 +315,7 @@
 |---|---|---|---|---|
 | A | 批次报表「备注」改为按发票号对到本机本批次发票再回读，不再直接用 `report_json` 里生成方机器的行号 | `reimbursement/services/batchReportNotes.ts`、`reimbursement/ipc/reimbursement.ts`、测试 `batchReportNotes` | 否 | 保留；**已合入 main**（`4cf8ef9`） |
 | B | 报账导入表落「数据输出」改为不覆盖（重名加 `(n)`）；复用时只认本机 `import_path`，不再按批次号在目录里猜文件 | `reimbursement/ipc/reimbursement.ts`、`reimbursement/paths.ts`、`reimbursement/services/reimbursementPackage.ts`、测试 `reimbursementImportFile` 及 3 个测试的 mock | 否（只调用 `config/paths.ts`，未修改） | 保留；**已合入 main**（`2101277`），已验证 |
-| C | 工资推送前检查与生成侧同口径，复核 `warning` 不再挡推送，只拦 `failed`；页面把提醒与差异分开显示 | `monthly-payroll/monthlyPayrollRuns.ts`、`MonthlyPayrollPage.vue`、测试 `monthlyPayrollPushGuard` | **是**（`monthlyPayrollRuns.ts` 为核心公共组件） | 保留 |
+| C | 工资推送前检查与生成侧同口径，复核 `warning` 不再挡推送，只拦 `failed`；页面把提醒与差异分开显示 | `monthly-payroll/monthlyPayrollRuns.ts`、`MonthlyPayrollPage.vue`、测试 `monthlyPayrollPushGuard` | **是**（`monthlyPayrollRuns.ts` 为核心公共组件） | 保留；**已合入 main**（`41c6ac3`），按方案 B 改为白名单 |
 | — | 版本号 2.6.51 → 2.6.52（`app/package.json`、`app/package-lock.json`） | — | **是**（版本号变更） | **不合并** |
 
 补充说明：
@@ -321,6 +323,7 @@
 - A 组的剩余风险（用户已接受）：发票号为空的发票，原生成机上原本能显示备注，改后为空；库里是否存在这类带备注的已报发票未核实。已撤销的批次，本机分期明细被过滤，再打开其报表时备注列为空。
 - A 组合入状态：已于 2026-10-13 合入 `main`（提交 `4cf8ef9`，只取 A 组，另按用户确认改了 `reimbursementPackage.ts` 中一行过时注释；未带 C 组和版本号）。验证状态：typecheck 0 错误、单元测试 112 文件 / 877 用例全通过（删 1 个只测已删函数的用例、增 2 个）、build 通过；未做手动验证（两台机器同步后备注是否对上），记为**已修改，待验证**。
 - C 组当前唯一的 `warning` 来源是 `monthlyPayrollReconciliation.ts:282`（临时人员个税提醒）；以后新增的 `warning` 类型会自动被推送放行，需在新增时自行评估。
+- C 组合入状态：已于 2026-10-13 合入 `main`（提交 `41c6ac3`，只取 C 组，未带版本号 2.6.52）。与 WIP 的差别（用户确认方案 B）：WIP 写的是 `status === 'failed'` 才拦，会顺带放行 `not_run`；合入版改为白名单，只放行 `passed` 和 `warning`，`failed`、`not_run` 及以后新增的状态照旧拦下，并在 `assertMonthlyPayrollRunPushable` 处注释说明。测试在 WIP 基础上补了 `not_run` 被拦、无复核结果时原提示文字两条断言；姓名为虚构的"测试甲"。调用方只有渲染端 `confirmPushTargets`（全部推送、推保险、推凭证、推工资），月结、反月结、送审、报表生成不受影响。验证状态：**部分验证**——typecheck 0 错误、单元测试 113 文件 / 882 用例全通过（新增 5 个）、build 通过、`test:local-master-cycle` 20/20 通过；新测试在旧代码上"只有提醒不挡推送"一条失败，确认回归测试有效；开发环境手动验证（warning 月份可推送且显示"复核提醒"、failed 月份仍被拦）未做。合入时发现的两个问题登记为 R-GZ-20261013-01、R-GZ-20261013-02。
 - B 组合入状态：已于 2026-10-12 合入 `main`（提交 `2101277`，只取 B 组，未带 A、C 组和版本号）。验证状态：**已验证**——typecheck 0 错误、单元测试 112 文件 / 876 用例全通过、build 通过；用户已在开发环境用测试数据按手动步骤验证（同批次连续生成两次，第二份为 `(2)` 且第一份未被覆盖；确认后推送使用本机记录的 `import_path`；`import_path` 缺失时重新生成而不拾取同名文件），结果符合预期。
 - A、B、C 合入时建议分三次提交，不带版本号；每组提交前在合入后的代码上跑 `typecheck`、`test`、`build` 并与基线对比。
 
@@ -359,3 +362,33 @@
 - **修复方向**：补一个在临时目录真实调用 `writeImportWorkbook` 两次（同批次号）的用例，断言生成两个文件、第二个带 `(n)` 且第一个未被覆盖；`ensureBatchImportFile` 在 `import_path` 缺失时重新生成而不拾取目录中同名文件。
 - **状态**：待确认
 - **审查版本**：WIP / `cd9838e`；合入后 main / `2101277`（测试内容未变，缺口仍在）
+
+### R-GZ-20261013-01：复核为 warning 时摘要仍写"自动复核未通过"，与页面状态和推送放行矛盾
+
+- **类型**：缺陷（文案与状态不一致）
+- **模块**：B12 凭证表与对账（自动复核摘要）
+- **位置**：`app/src/main/services/monthly-payroll/monthlyPayrollReconciliation.ts:131`–`:133`
+- **触发条件**：复核只有提醒、没有错误（总状态 `warning`），例如个税文件里有不在在职工资表的临时人员。
+- **影响**：摘要显示"自动复核未通过：发现 0 项错误、1 项提醒"。C 组合入后，同一条记录的摘要已不标红、推送也照常放行，文案却说"未通过"，用户会误以为必须处理才能推送。
+- **证据**：`summary` 只区分 `passed` 与其他，`warning` 落入"未通过"分支；C 组后 `MonthlyPayrollPage.vue` 只对 `failed` 加红色、`assertMonthlyPayrollRunPushable` 放行 `warning`。
+- **把握程度**：确定
+- **建议优先级**：P2。局部文案与业务状态矛盾，有替代判断途径（复核标签显示"有提醒"），不影响数据和推送结果。
+- **如何证明**：用含临时人员个税的测试数据生成报账，看摘要文字与标签、推送是否一致。
+- **修复方向**：为 `warning` 单独给出摘要文案（例如"自动复核通过，有 N 项提醒"），并补对应断言；属于改文案，不改状态判定。
+- **状态**：待确认
+- **审查版本**：main / `41c6ac3`
+
+### R-GZ-20261013-02：复核为 warning 的月份不沿用上次结果，每次都重新生成文件
+
+- **类型**：缺陷（行为不一致 / 多余重算）
+- **模块**：B10 月度工资报账生成 A（`monthlyPayroll.ts` 沿用上次结果的判断）
+- **位置**：`app/src/main/services/monthly-payroll/monthlyPayroll.ts:826`
+- **触发条件**：同一月份、同一数据源、报表指纹不变，上次复核为 `warning`，再次生成。
+- **影响**："本次报表内容无变化，沿用上次输出结果"只认 `passed`，`warning` 月份每次都重新生成文件。不影响推送放行与数据正确性，只是多余重算、多出文件和记录。
+- **证据**：条件为 `previousRun?.reportSnapshot?.reconciliation?.status === 'passed'`，与生成侧（只拦 `failed`）和推送侧（放行 `passed` / `warning`）口径不一致。
+- **把握程度**：确定（代码路径）；实际多出的文件与记录数量未核实。
+- **建议优先级**：P3。不影响业务结果的技术债；按维护规范不得为此冒险改动核心逻辑。
+- **如何证明**：用含临时人员个税的测试数据连续生成两次，观察第二次是否提示"沿用上次输出结果"。
+- **修复方向**：评估沿用条件是否放宽为 `passed` 或 `warning`；重新生成是否会产生新的报账记录、是否影响推送状态需一并确认后再改。
+- **状态**：待确认
+- **审查版本**：main / `41c6ac3`
