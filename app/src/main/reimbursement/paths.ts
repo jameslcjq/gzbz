@@ -5,7 +5,8 @@ import {
   businessImportRoot,
   dataOutputRoot,
   dataRoot,
-  desktopInstallRoot
+  desktopInstallRoot,
+  getUniqueDataOutputPath
 } from '../config/paths'
 
 export const SOFTWARE_INSTALL_DIR = desktopInstallRoot
@@ -40,4 +41,10 @@ export function getWatchDir(): string {
 export function getReimbursementExportDir(): string {
   // 报账业务导出统一落「数据输出」平铺目录（文件名自带业务标签+时间戳）。
   return ensureDir(path.resolve(dataOutputRoot))
+}
+
+/** 报账业务导出文件的落盘路径：「数据输出」平铺，重名自动加 (n)，不覆盖。 */
+export function getUniqueReimbursementExportPath(fileName: string): string {
+  getReimbursementExportDir()
+  return getUniqueDataOutputPath(fileName)
 }

@@ -8,7 +8,7 @@ import { saveSourceReimbursementItem, sourceAlreadyReimbursed } from '../../src/
 const state = vi.hoisted(() => ({ db: null as any, handlers: new Map<string, (...args: any[]) => any>() }))
 vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: any) => state.handlers.set(name, fn) }, shell: {} }))
 vi.mock('../../src/main/reimbursement/db/client', () => ({ getDb: () => state.db }))
-vi.mock('../../src/main/reimbursement/paths', () => ({ getReimbursementExportDir: () => '' }))
+vi.mock('../../src/main/reimbursement/paths', () => ({ getReimbursementExportDir: () => '', getUniqueReimbursementExportPath: (name: string) => require('node:path').join('', name) }))
 // 真实实现从 app_settings 的 unit 这个 JSON 里取单位信息，测试里照做，
 // 这样「有没有设置单位代码」能在用例里控制（原来固定返回空串，等于永远走不到真实取值）。
 vi.mock('../../src/main/reimbursement/services/settingsService', () => ({

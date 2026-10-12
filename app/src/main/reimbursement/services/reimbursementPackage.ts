@@ -6,10 +6,9 @@
 // 兜底科目一个是「未分类」一个是「差旅费」。副本漂移意味着同一个业务动作在两条路上
 // 产出不同的东西，所以合成一份。各自保留的只有「怎么把来源变成明细行」。
 import ExcelJS from 'exceljs'
-import path from 'path'
 import { createHash } from 'crypto'
 import { getDb } from '../db/client'
-import { getReimbursementExportDir } from '../paths'
+import { getUniqueReimbursementExportPath } from '../paths'
 import { getSetting as getAppSetting } from './settingsService'
 import { buildIntegratedMappingNotes, mapSubjectForIntegratedImport } from './integratedSubjectMapping'
 
@@ -203,16 +202,17 @@ export function writeImportSheet(workbook: ExcelJS.Workbook, data: any): void {
   styleDataRange(sheet, 1, Math.max(1, data.importRows.length + 1), IMPORT_HEADERS.length)
 }
 
-export async function writeImportWorkbook(
-  data: any,
-  outputDir: string = getReimbursementExportDir()
-): Promise<string> {
+/**
+ * 报账导入表落「数据输出」：平铺、不覆盖，重名自动加 (n)。确认前重新生成拿到的是同一个
+ * 批次号，固定文件名会把上一份直接覆盖掉；实际路径由调用方记进 import_path，之后只认那条记录。
+ */
+export async function writeImportWorkbook(data: any): Promise<string> {
   const workbook = new ExcelJS.Workbook()
   workbook.creator = '账务辅助'
   workbook.created = new Date()
   workbook.modified = new Date()
   writeImportSheet(workbook, data)
-  const filePath = path.join(outputDir, `报账导入_${data.batchNo}.xlsx`)
+  const filePath = getUniqueReimbursementExportPath(`报账导入_${data.batchNo}.xlsx`)
   await workbook.xlsx.writeFile(filePath)
   return filePath
 }

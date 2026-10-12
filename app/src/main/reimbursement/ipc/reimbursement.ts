@@ -3,9 +3,7 @@ import { selectInstallmentAmount } from '../../../shared/invoiceInstallments'
 import { activeBatchDetails, cancelInstallmentBatch, saveInstallment } from '../services/invoiceInstallmentService'
 import { getDb } from '../db/client'
 import fs from 'fs'
-import path from 'path'
 import { createHash } from 'crypto'
-import { getReimbursementExportDir } from '../paths'
 import { readReimbursementAccountingCheckData } from '../services/accountingCheckDataService'
 import {
   buildReimbursementPackage,
@@ -96,10 +94,6 @@ function toGovPurchaseFlag(value: any): string {
 function defaultSubjectSummary(subject: string): string {
   const name = String(subject || '').trim()
   return name ? `支付${name}` : ''
-}
-
-function ensureOutputDir(): string {
-  return getReimbursementExportDir()
 }
 
 function hashFile(filePath: string): string {
@@ -362,19 +356,21 @@ function resolveArchivedBatchReportData(batchNo: string): any {
   return data
 }
 
+/**
+ * 只复用本机记下的导入表路径（import_path 不跨机同步，只有本机生成并确认过的批次才有）。
+ * 不按「报账导入_批次号.xlsx」去目录里猜：本机可能留着一份同批次号、但没确认的草稿，
+ * 而另一台机器后来用同一个批次号确认了内容不同的批次——按名字认就会把旧金额、旧收款人
+ * 当成这个批次的导入表。认不出就按当前报表数据重新生成。
+ */
 async function ensureBatchImportFile(batchNo: string): Promise<{ importPath: string; regenerated: boolean }> {
   const db = getDb()
-  buildArchivedBatchReportData(batchNo)
-  const outputDir = ensureOutputDir()
+  const data = buildArchivedBatchReportData(batchNo)
   const record = getBatchReportRecord(db, batchNo)
   let importPath = record.importPath && fs.existsSync(record.importPath) ? record.importPath : ''
-  const importCandidate = path.join(outputDir, `报账导入_${batchNo}.xlsx`)
-  if (!importPath && fs.existsSync(importCandidate)) importPath = importCandidate
 
   let regenerated = false
-  const data = buildArchivedBatchReportData(batchNo)
   if (!importPath) {
-    importPath = await writeImportWorkbook(data, outputDir)
+    importPath = await writeImportWorkbook(data)
     regenerated = true
   }
 
@@ -417,8 +413,7 @@ export function setupReimbursementIpc() {
         return { success: false, error: data.errors.slice(0, 8).join('；') + (data.errors.length > 8 ? `；另有${data.errors.length - 8}项` : '') }
       }
 
-      const outputDir = ensureOutputDir()
-      const importPath = await writeImportWorkbook(data, outputDir)
+      const importPath = await writeImportWorkbook(data)
       return { success: true, data: { ...data, importPath, reportFingerprint: reportFingerprint(data) } }
     } catch (error: any) {
       return { success: false, error: error.message }

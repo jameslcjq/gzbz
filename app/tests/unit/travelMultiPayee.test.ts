@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 
 const state = vi.hoisted(() => ({ db: null as any, dir: '', apps: [] as any[] }))
 vi.mock('../../src/main/reimbursement/db/client', () => ({ getDb: () => state.db }))
-vi.mock('../../src/main/reimbursement/paths', () => ({ getReimbursementExportDir: () => state.dir }))
+vi.mock('../../src/main/reimbursement/paths', () => ({ getReimbursementExportDir: () => state.dir, getUniqueReimbursementExportPath: (name: string) => require('node:path').join(state.dir, name) }))
 vi.mock('../../src/main/reimbursement/services/settingsService', () => ({
   getSetting: (key: string) => ({ unit_code: '019124', unit_name: '测试学校', unit_short: '测试' } as Record<string, string>)[key] || ''
 }))
