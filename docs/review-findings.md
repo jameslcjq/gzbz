@@ -315,7 +315,7 @@
 |---|---|---|---|---|
 | A | 批次报表「备注」改为按发票号对到本机本批次发票再回读，不再直接用 `report_json` 里生成方机器的行号 | `reimbursement/services/batchReportNotes.ts`、`reimbursement/ipc/reimbursement.ts`、测试 `batchReportNotes` | 否 | 保留；**已合入 main**（`4cf8ef9`） |
 | B | 报账导入表落「数据输出」改为不覆盖（重名加 `(n)`）；复用时只认本机 `import_path`，不再按批次号在目录里猜文件 | `reimbursement/ipc/reimbursement.ts`、`reimbursement/paths.ts`、`reimbursement/services/reimbursementPackage.ts`、测试 `reimbursementImportFile` 及 3 个测试的 mock | 否（只调用 `config/paths.ts`，未修改） | 保留；**已合入 main**（`2101277`），已验证 |
-| C | 工资推送前检查与生成侧同口径，复核 `warning` 不再挡推送，只拦 `failed`；页面把提醒与差异分开显示 | `monthly-payroll/monthlyPayrollRuns.ts`、`MonthlyPayrollPage.vue`、测试 `monthlyPayrollPushGuard` | **是**（`monthlyPayrollRuns.ts` 为核心公共组件） | 保留；**已合入 main**（`41c6ac3`），按方案 B 改为白名单 |
+| C | 工资推送前检查与生成侧同口径，复核 `warning` 不再挡推送，只拦 `failed`；页面把提醒与差异分开显示 | `monthly-payroll/monthlyPayrollRuns.ts`、`MonthlyPayrollPage.vue`、测试 `monthlyPayrollPushGuard` | **是**（`monthlyPayrollRuns.ts` 为核心公共组件） | 保留；**已合入 main**（`41c6ac3`），按方案 B 改为白名单，已验证 |
 | — | 版本号 2.6.51 → 2.6.52（`app/package.json`、`app/package-lock.json`） | — | **是**（版本号变更） | **不合并** |
 
 补充说明：
@@ -323,7 +323,7 @@
 - A 组的剩余风险（用户已接受）：发票号为空的发票，原生成机上原本能显示备注，改后为空；库里是否存在这类带备注的已报发票未核实。已撤销的批次，本机分期明细被过滤，再打开其报表时备注列为空。
 - A 组合入状态：已于 2026-10-13 合入 `main`（提交 `4cf8ef9`，只取 A 组，另按用户确认改了 `reimbursementPackage.ts` 中一行过时注释；未带 C 组和版本号）。验证状态：typecheck 0 错误、单元测试 112 文件 / 877 用例全通过（删 1 个只测已删函数的用例、增 2 个）、build 通过；未做手动验证（两台机器同步后备注是否对上），记为**已修改，待验证**。
 - C 组当前唯一的 `warning` 来源是 `monthlyPayrollReconciliation.ts:282`（临时人员个税提醒）；以后新增的 `warning` 类型会自动被推送放行，需在新增时自行评估。
-- C 组合入状态：已于 2026-10-13 合入 `main`（提交 `41c6ac3`，只取 C 组，未带版本号 2.6.52）。与 WIP 的差别（用户确认方案 B）：WIP 写的是 `status === 'failed'` 才拦，会顺带放行 `not_run`；合入版改为白名单，只放行 `passed` 和 `warning`，`failed`、`not_run` 及以后新增的状态照旧拦下，并在 `assertMonthlyPayrollRunPushable` 处注释说明。测试在 WIP 基础上补了 `not_run` 被拦、无复核结果时原提示文字两条断言；姓名为虚构的"测试甲"。调用方只有渲染端 `confirmPushTargets`（全部推送、推保险、推凭证、推工资），月结、反月结、送审、报表生成不受影响。验证状态：**部分验证**——typecheck 0 错误、单元测试 113 文件 / 882 用例全通过（新增 5 个）、build 通过、`test:local-master-cycle` 20/20 通过；新测试在旧代码上"只有提醒不挡推送"一条失败，确认回归测试有效；开发环境手动验证（warning 月份可推送且显示"复核提醒"、failed 月份仍被拦）未做。合入时发现的两个问题登记为 R-GZ-20261013-01、R-GZ-20261013-02。
+- C 组合入状态：已于 2026-10-13 合入 `main`（提交 `41c6ac3`，只取 C 组，未带版本号 2.6.52）。与 WIP 的差别（用户确认方案 B）：WIP 写的是 `status === 'failed'` 才拦，会顺带放行 `not_run`；合入版改为白名单，只放行 `passed` 和 `warning`，`failed`、`not_run` 及以后新增的状态照旧拦下，并在 `assertMonthlyPayrollRunPushable` 处注释说明。测试在 WIP 基础上补了 `not_run` 被拦、无复核结果时原提示文字两条断言；姓名为虚构的"测试甲"。调用方只有渲染端 `confirmPushTargets`（全部推送、推保险、推凭证、推工资），月结、反月结、送审、报表生成不受影响。验证状态：**已验证**——typecheck 0 错误、单元测试 113 文件 / 882 用例全通过（新增 5 个）、build 通过、`test:local-master-cycle` 20/20 通过；新测试在旧代码上"只有提醒不挡推送"一条失败，确认回归测试有效；手动验证（warning 月份可推送且显示"复核提醒"、failed 月份仍被拦）由用户完成，2026-10-13 用户确认改为已验证。合入时发现的两个问题登记为 R-GZ-20261013-01、R-GZ-20261013-02。
 - B 组合入状态：已于 2026-10-12 合入 `main`（提交 `2101277`，只取 B 组，未带 A、C 组和版本号）。验证状态：**已验证**——typecheck 0 错误、单元测试 112 文件 / 876 用例全通过、build 通过；用户已在开发环境用测试数据按手动步骤验证（同批次连续生成两次，第二份为 `(2)` 且第一份未被覆盖；确认后推送使用本机记录的 `import_path`；`import_path` 缺失时重新生成而不拾取同名文件），结果符合预期。
 - A、B、C 合入时建议分三次提交，不带版本号；每组提交前在合入后的代码上跑 `typecheck`、`test`、`build` 并与基线对比。
 
