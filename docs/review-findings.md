@@ -267,6 +267,8 @@
 | 编号 | 标题 | 类型 | 优先级 | 把握 | 状态 |
 |---|---|---|---|---|---|
 | R-GZ-20261012-01 | 真实人员姓名与个税金额进入代码库并已推送远端 | 缺陷 | P1 | 确定 | 待确认 |
+| R-GZ-20261012-02 | 批次报表备注测试含疑似真实的供应商名称、发票备注原文和金额 | 缺陷 | P1 | 很可能 | 待确认 |
+| R-GZ-20261012-03 | 报账导入表测试只做源码字符串断言，缺少写文件与重名加 (n) 的行为测试 | 测试缺口 | P3 | 确定 | 待确认 |
 
 ---
 
@@ -299,3 +301,59 @@
 - **处理决定**（用户，2026-10-12）：GitHub 仓库为私有，处理方式为把当前文件中的姓名换成虚构数据，不改写 git 历史。
 - **状态**：待确认
 - **审查版本**：main / `e657d39`
+
+## WIP 分支审查（`wip/pre-rules-changes`，2026-10-12）
+
+范围：`git diff main...wip/pre-rules-changes`，即提交 `cd9838e`（分叉点 `e657d39`，14 个文件）。
+只读审查，未切换分支，未运行测试与类型检查（需检出 WIP 分支，本次不允许）。
+
+### 审查结论与用户决定
+
+| 组 | 内容 | 涉及文件 | 核心组件 / 人工确认 | 用户决定（2026-10-12） |
+|---|---|---|---|---|
+| A | 批次报表「备注」改为按发票号对到本机本批次发票再回读，不再直接用 `report_json` 里生成方机器的行号 | `reimbursement/services/batchReportNotes.ts`、`reimbursement/ipc/reimbursement.ts`、测试 `batchReportNotes` | 否 | 保留 |
+| B | 报账导入表落「数据输出」改为不覆盖（重名加 `(n)`）；复用时只认本机 `import_path`，不再按批次号在目录里猜文件 | `reimbursement/ipc/reimbursement.ts`、`reimbursement/paths.ts`、`reimbursement/services/reimbursementPackage.ts`、测试 `reimbursementImportFile` 及 3 个测试的 mock | 否（只调用 `config/paths.ts`，未修改） | 保留 |
+| C | 工资推送前检查与生成侧同口径，复核 `warning` 不再挡推送，只拦 `failed`；页面把提醒与差异分开显示 | `monthly-payroll/monthlyPayrollRuns.ts`、`MonthlyPayrollPage.vue`、测试 `monthlyPayrollPushGuard` | **是**（`monthlyPayrollRuns.ts` 为核心公共组件） | 保留 |
+| — | 版本号 2.6.51 → 2.6.52（`app/package.json`、`app/package-lock.json`） | — | **是**（版本号变更） | **不合并** |
+
+补充说明：
+
+- A 组的剩余风险：发票号为空的发票，原生成机上原本能显示备注，改后为空；库里是否存在这类带备注的已报发票未核实。
+- C 组当前唯一的 `warning` 来源是 `monthlyPayrollReconciliation.ts:282`（临时人员个税提醒）；以后新增的 `warning` 类型会自动被推送放行，需在新增时自行评估。
+- A、B、C 合入时建议分三次提交，不带版本号；每组提交前在合入后的代码上跑 `typecheck`、`test`、`build` 并与基线对比。
+
+### R-GZ-20261012-02：批次报表备注测试含疑似真实的供应商名称、发票备注原文和金额
+
+- **类型**：缺陷（敏感数据进入代码库）
+- **模块**：B17 报账批次（批次报表备注列）
+- **位置**（`main` / `a279d9f` 的行号；本文件不复述内容，按行号查看）：
+  - `app/tests/unit/batchReportNotes.test.ts:45`、`:46`（供应商全称及金额）
+  - `app/tests/unit/batchReportNotes.test.ts:49`、`:50`、`:52`、`:53`（发票备注原文，含金额拆分）
+  - `app/tests/unit/batchReportNotes.test.ts:72`–`:74`、`:78`、`:81`（供应商简称、备注原文及金额）
+  - `app/tests/unit/batchReportNotes.test.ts:71`（批次号，是否取自真实批次未核实）
+  - WIP 分支 `wip/pre-rules-changes` 保留了上述内容（行号随改动偏移）。
+- **触发条件**：已发生。由提交 `771d59e`（2026-09-21）引入，已在 `origin/main` 上。
+- **影响**：供应商名称、合并开票的金额拆分和暂付金额等查账信息留在源码和 git 历史中；违反 AGENTS.md"敏感数据"一节（回归样例只用脱敏数据）。
+- **证据**：文件头注释（`:14`–`:17`）说明这些用例对应"实测当时库里"的已报销发票备注情况；名称为真实格式的企业全称，备注是具体金额拆分，不像虚构样例；`tests/fixtures/` 和项目约定中未见这些名称作为虚构样例。
+- **把握程度**：很可能（数据确在代码库中；"取自真实发票"依据注释与内容形态推断）。
+- **建议优先级**：P1。与 R-GZ-20261012-01 同类，敏感业务数据进入代码库和远端；未造成数据损坏，不到 P0。
+- **如何证明**：查看上述行；`git log -S'<名称>' --oneline -- app/tests/unit/batchReportNotes.test.ts` 查看引入提交。
+- **修复方向**：当前文件换成虚构的供应商名称、备注和金额，测试需仍通过；不改写 git 历史。
+- **处理决定**（用户，2026-10-12）：同 R-GZ-20261012-01，只替换当前文件为虚构数据，不改写 git 历史。
+- **状态**：待确认
+- **审查版本**：main / `a279d9f`；WIP / `cd9838e`
+
+### R-GZ-20261012-03：报账导入表测试只做源码字符串断言，缺少写文件与重名加 (n) 的行为测试
+
+- **类型**：测试缺口
+- **模块**：B17 报账批次（报账导入表落盘与复用）
+- **位置**：WIP 分支 `app/tests/unit/reimbursementImportFile.test.ts`（新增文件，`main` 上不存在）
+- **触发条件**：B 组合入后，若 `getUniqueReimbursementExportPath` / `getUniqueDataOutputPath` 的行为被改坏（例如重名时又覆盖），而源码字符串没变，测试仍为绿。
+- **影响**：「数据输出」不覆盖的规则在报账导入表上只有字符串层面的保护，覆盖上一份导入表或复用错文件时不会被测试发现。
+- **证据**：该测试三条用例都是 `readFileSync` 读源码后 `toContain` / `not.toContain` / `toMatch`，没有调用 `writeImportWorkbook` 写文件，也没有构造同名文件验证 `(n)` 后缀。与 AGENTS.md 工作流程 B"验证外部可观察行为"的要求有差距。
+- **把握程度**：确定
+- **建议优先级**：P3。B 组代码本身逻辑正确，缺的是防回归的行为测试，不影响当前业务。
+- **如何证明**：把 `getUniqueReimbursementExportPath` 改回固定 `path.join` 返回同名路径，现有测试仍会通过。
+- **修复方向**：补一个在临时目录真实调用 `writeImportWorkbook` 两次（同批次号）的用例，断言生成两个文件、第二个带 `(n)` 且第一个未被覆盖；`ensureBatchImportFile` 在 `import_path` 缺失时重新生成而不拾取目录中同名文件。
+- **状态**：待确认
+- **审查版本**：WIP / `cd9838e`
