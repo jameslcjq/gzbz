@@ -27,7 +27,7 @@
 
 | 批次 | 模块 | 风险 | 规模 | 相关规则（AGENTS.md） | 状态 |
 |---|---|---|---|---|---|
-| B01 | 月结 / 反月结（结转→归档→推进；反月结；重跑指纹比对） | 高 | 9 文件 / ~2.6k | Monthly Close 1–4；回滚说明（数据随同步扩散） | 未审 |
+| B01 | 月结 / 反月结（结转→归档→推进；反月结；重跑指纹比对） | 高 | 9 文件 / ~2.6k | Monthly Close 1–4；回滚说明（数据随同步扩散） | 已审（2026-10-13，`f04b051`） |
 | B02 | 一体化三张工资表写入与初始化（自动导入、手动导入、期间护栏、在职/退休换表拦截、初始化、导入回滚） | 高 | 10 文件 / ~3.3k | Salary Import 4、8；回滚说明（清空本表） | 未审 |
 | B03 | 历史工资档案（回补、文件导入、重新同步本月、清空） | 高 | 7 文件 / ~1.8k | Monthly Close 4（封存只读、local 不被覆盖）、6 | 未审 |
 | B04 | 两机同步 A：同步引擎与同步包 | 高 | 7 文件 / ~2.4k | Unified Sync 1–5；Clean-Build 1、6 | 未审 |
@@ -271,6 +271,11 @@
 | R-GZ-20261012-03 | 报账导入表测试只做源码字符串断言，缺少写文件与重名加 (n) 的行为测试 | 测试缺口 | P3 | 确定 | 待确认 |
 | R-GZ-20261013-01 | 复核为 warning 时摘要仍写"自动复核未通过"，与页面状态和推送放行矛盾 | 缺陷 | P2 | 确定 | 待确认 |
 | R-GZ-20261013-02 | 复核为 warning 的月份不沿用上次结果，每次都重新生成文件 | 缺陷 | P3 | 确定 | 待确认 |
+| R-GZ-20261013-03 | 月结中途失败后三张表又被改动，重跑被拒，提示的两条出路都走不通 | 缺陷 | P2 | 确定 | 待确认 |
+| R-GZ-20261013-04 | 归档搬文件"复制成功、删源失败"时留下无记录的重复件 | 缺陷 | P3 | 很可能 | 待确认 |
+| R-GZ-20261013-05 | 反月结只能在执行月结的那台机器上做，另一台没有入口也没有说明 | 口径疑问 | P3 | 确定 | 待确认 |
+| R-GZ-20261013-06 | 月结 / 反月结与导入监控之间没有互斥 | 潜在风险 | P3 | 怀疑 | 待确认 |
+| R-GZ-20261013-07 | 月结重跑的三条拒绝分支和 enabled:false 分支没有服务级测试 | 测试缺口 | P3 | 确定 | 待确认 |
 
 ---
 
@@ -278,6 +283,7 @@
 
 | 日期 | 范围 | 审查版本 | 发现数 |
 |---|---|---|---|
+| 2026-10-13 | B01 月结 / 反月结 | main / `f04b051` | 5（P2 1，P3 4） |
 
 ---
 
@@ -393,3 +399,127 @@
 - **修复方向**：评估沿用条件是否放宽为 `passed` 或 `warning`；重新生成是否会产生新的报账记录、是否影响推送状态需一并确认后再改。
 - **状态**：待确认
 - **审查版本**：main / `41c6ac3`
+
+## B01 月结 / 反月结（2026-10-13）
+
+审查版本：`main` / `f04b051`，工作区干净，`app/package.json` 版本 2.6.51。只读审查。
+基线：`typecheck` 0 错误；`test` 113 文件 / 882 用例全通过；`test:local-master-cycle` 2 文件 / 20 用例全通过。
+
+### 链路
+
+- **月结**：工资报账页「月结」（`MonthlyPayrollPage.vue:2450`，`canArchiveRun`：未归档、未过期、社保已补齐）→ `monthly-payroll:archive-run`（`printAndRunsIpc.ts:125`，`withSyncBusy` 只挡自动同步；权限 `payroll.manage`）→ `archiveMonthlyPayrollRun`（`monthlyPayrollRuns.ts:437`）：
+  1. 关卡：本条已归档 / 同月已有归档直接返回（448–469）；取同月最新未过期记录，无则"已过期"（471–478）；社保未补齐拒绝（480–483）；三张表期间检查，混月拒绝，`empty` / `from` / `to` 三态（487–488）。
+  2. **结转**：`saveAutomaticMonthCloseHistory`（`localSalarySnapshot.ts:161`）→ `savePeriod(..., 'local', sealed)`（经 `assertHistoryPeriodWritable`）。写 `history_salary_periods` / `history_salary_records`，自带事务。已封存时：未推进则指纹比对（170–186），已推进则直接沿用；已推进但没有历史则拒绝（200–205）。
+  3. 写 `operation_batches`（meta 含 `automaticHistory.enabled`）、`record_change_logs`（action `archive`）；删过期记录的生成文件（`file_operation_logs`）。
+  4. **归档**：10 类文件逐个 `moveArchiveFile` 到 `工资数据\YYYY-MM`，每个文件写 `move-to-archive` 日志；重跑按日志沿用落点（532–570）。
+  5. **推进**（仅 `from` 态，一个事务）：清零补发 / 补扣并重算三张表（`clearMonthCloseAdjustmentFields`，日志 action `update`）→ 改 业务年度 / 月份（`advanceMonthCloseWorksheetPeriods`，日志 action `period-advance`）（618–627）。
+  6. 写清单 JSON；更新 `monthly_payroll_runs`（archived_at / archive_dir / archive_manifest / 路径 / report_snapshot），清掉同月过期记录的路径（629–703）。
+- **反月结**：页面「反月结」只在 `row.archiveDir` 存在时显示（`MonthlyPayrollPage.vue:2443`）→ `monthly-payroll:cancel-month-close` → `cancelMonthlyPayrollMonthClose`（718）：关卡 `assertMonthCloseCanBeReversed`（1730；需要有 `period-advance` 日志，逐行按 `id` 比对非 md_ 字段，行数也比对），事务内依次恢复期间、恢复补发补扣并重算、复制回源文件、`archiveBatchManagesAutomaticHistory` 为真时删除该月 local 历史、解除所有同月记录的归档；提交后再删归档文件。
+- **重跑**：同一入口。按三张表状态分支：`from` + 已封存 → 指纹比对；`to` → 不再推进、只补文件与记录；`to` + 无历史 → 拒绝。选批次用 `latestArchiveOperationBatch`（优先带 `period-advance` 的批次）。
+- **出口**：历史工资页、工资条打印等读 `history_salary_*`；工资报账页 / 生成流程读 `monthly_payroll_runs.archived_at`（"已月结不能再生成"）；三张表的期间供下月生成与导入护栏使用；`工资数据\YYYY-MM` 归档文件；全量备份。
+- **同步**：三张表、`history_salary_*`、`monthly_payroll_runs`、`operation_batches` / `record_change_logs` / `file_operation_logs` 都登记为 `sync`；但 `monthly_payroll_runs` 的 `archive_manifest`、`archive_dir` 和所有 `*_path` 列是本机列（`columnPolicy.ts:22–33`、`54–62`），各表的整数 `id` 也不随同步（`syncEngine.ts:317`），归档文件本身不过机器。接收端收到工资变更后会把本机未归档、指纹不符的报表标过期，标记时关闭了变更采集，不会回传（`syncSalaryInvalidation.ts`、`syncEngine.ts:521–522`）。
+
+### 规则对照
+
+| 规则 | 结论 | 说明 |
+|---|---|---|
+| Monthly Close 1：结转 → 归档 → 推进 | 遵守 | 代码顺序 490 → 557 → 621；推进与清零补发补扣在同一事务。中途失败的重跑：文件日志失败、重算失败、清单失败、解除月结保存失败都有测试。指纹不一致后**无法恢复**，见 R-GZ-20261013-03。 |
+| Monthly Close 1：重跑指纹比对能挡住"封存后又改过" | 遵守 | 指纹覆盖本月全部行的全部业务字段、行数和证件号码（`localReconcileState.ts:58`），数值同值异写不误报；`to` 态不比对（数据已在下月，属正常）。比对分支没有服务级测试，见 -07。 |
+| Monthly Close 1：`enabled` 保留在批次 meta；反月结不碰 `enabled: false` | 遵守 | meta 写入 516–521；判断 2073–2085；选批次优先带推进日志的那一批，`false` 的老批次不会删历史。没有测试，见 -07。补充（未报）：判断只看 `enabled`，不看 `created`，所以反月结也会删掉"月结时已存在、并非本次创建"的 local 封存快照。这样设计是对的（重跑批次的 `created` 本来就是 false）；唯一例外是 2026-09-06 前手动"月结快照"按钮生成、到升级时仍未月结的月份，该时间窗已过，未报。 |
+| Monthly Close 2：三张表只放当月 | 遵守 | 月结要求三张表全部在本月（`from`）或全部已推进（`to`），混月与空表拒绝；工资表模式下三张表为空也不能月结，与 `docs/已实施-工资本地主本改造.md` 十一.6 一致，属已确认口径。 |
+| Monthly Close 3 / Salary Import 8 | 遵守 | 月结、反月结不经过导入；推进是原地改期间。反月结前有新增、删除、修改都拒绝（有测试）。 |
+| Monthly Close 4：封存只读；local 不被一体化覆盖 | 遵守（本批范围内） | 月结只写 `local` + 封存，经门禁；本月原为未封存 integrated 时被覆盖，属预期。反月结用 DELETE 直接删 local 期间，不经写入门禁，属设计；若该月原先是 integrated 回补数据，反月结后该月历史为空，需要重新回补（未报，影响小）。一体化回补 / 文件导入路径属 B03。 |
+| 回滚说明：数据随同步扩散 | 部分无法确认 | 月结、反月结的结果完整过机器；反月结只能在月结机做，见 -05。两机各自写同月历史时 `UNIQUE(unit_key, year, month)` 的撞车属 B03 / B04，未展开。 |
+
+### R-GZ-20261013-03：月结中途失败后三张表又被改动，重跑被拒，提示的两条出路都走不通
+
+- **类型**：缺陷
+- **模块**：B01 月结 / 反月结
+- **位置**：
+  - `app/src/main/services/localSalarySnapshot.ts:170`–`:185`（指纹不一致时的拒绝与提示文字）
+  - `app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts:490`（先封存历史），`:557`–`:570`、`:618`–`:627`（之后才搬文件、推进，任何一步失败都留下"已封存、未推进"）
+  - `app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts:1733`–`:1737`（反月结要求有月结批次和 `period-advance` 日志）
+  - `app/src/renderer/src/components/MonthlyPayrollPage.vue:2443`（反月结按钮只在已归档时显示）
+  - `app/src/main/ipc/handlers/historySalaryIpc.ts:16`–`:23`（历史工资只有"清空全部"，没有按月删除）
+- **触发条件**：月结在封存历史之后、推进之前失败。最常见的是源工资表或导入文件正在 Excel 里打开，搬文件失败；另外还有归档目录无法创建、重算报错等。失败后用户在重跑前改了三张表的任何业务值，例如换了个税 / 社保文件重新生成报表（生成会把个税写回在职工资），或手工修正一行。
+- **影响**：重跑月结被拒，提示"请先取消该月月结记录或删除该月本地历史后，再重新月结"。但这两条都做不到：
+  - 反月结在页面上不出现（记录未归档）；后端也会因为"缺少工资月份推进快照"拒绝；删除这条报账记录也不会动历史。
+  - 历史工资页没有按月删除，唯一能删的是「清空全部」，会连其他所有月份的本地封存档案一起删掉。按 `historySalary.ts:186` 的注释，这些档案没有第二个来源。
+
+  结果是这个月无法月结，用户只能把三张表一分不差地改回去、从备份恢复，或者清空全部历史。
+- **证据**：代码路径如上。`monthlyPayrollLifecyclePersistence.test.ts:134`–`:143` 已证明"文件日志失败后历史已封存（3 行）、月份仍为 8"这个中间态真实存在，只是测试在重跑前没有改表。反证：①拒绝本身是对的（防止用旧快照封存新数据），问题只在没有出路和提示不实；②查了 IPC 和页面，没有其他能删除单月 local 封存历史的入口；③「回收站恢复批次」能否把"清空全部"再恢复回来，本次未核实，所以"清空全部"是否算可逆记为无法确认。
+- **把握程度**：确定（被拒且无出路）；"用户在失败后会去改表"是推断，属常见操作。
+- **建议优先级**：P2。不丢数据，但当月月结被卡死，唯一的软件内出路是破坏性操作。
+- **如何证明**：在 `monthlyPayrollLifecyclePersistence` 的测试环境里：`failLog = 2` 让 `archiveMonthlyPayrollRun(1)` 失败；改一行 `在职工资` 的业务字段；再次月结，断言被拒；再调 `cancelMonthlyPayrollMonthClose(1)`，断言以"缺少工资月份推进快照"被拒。
+- **修复方向**：需要业务决定。一种做法是给"已封存、未推进、对应记录未归档"的中间态提供一个专门的、带日志和快照的撤销动作，或允许在这种状态下用当前数据重新结转；另一种做法是只修正提示文字，如实告诉用户怎么办。两种都涉及月结流程或历史封存规则，需人工确认。
+- **状态**：待确认
+- **审查版本**：main / `f04b051`
+
+### R-GZ-20261013-04：归档搬文件"复制成功、删源失败"时留下无记录的重复件
+
+- **类型**：缺陷
+- **模块**：B01 月结 / 反月结
+- **位置**：`app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts:1468`–`:1473`（`moveArchiveFile`：rename 失败后改为 copyFile + unlink），`:1474`–`:1482`（日志在其后才写）
+- **触发条件**：Windows 下源文件被占用，例如工资表在 Excel 里打开。这时 rename 失败，copyFile 能成功（共享读），unlink 失败（EBUSY / EPERM），异常抛出时还没写 `move-to-archive` 日志。用户关掉 Excel 后重跑。
+- **影响**：第一次复制的件留在 `工资数据\YYYY-MM`，不在清单、没有日志；重跑时源文件仍在，会另存为 `_2`。归档目录里多出一份同名重复件；反月结只删清单内的文件，这份留下，目录也删不掉。不影响数据和金额。
+- **证据**：重跑时 `existsSync(sourcePath)` 为真，走 `uniqueArchivePath` 生成新名（1460–1467）；`findCompletedArchiveTarget` 只认有日志的落点。反证：1483–1491 的回退只处理"日志写失败"，不处理"unlink 失败"；`monthlyPayrollArchiveRecovery` 测试模拟的是日志失败，不是删除失败。
+- **把握程度**：很可能（"Excel 打开时 rename 失败、复制成功"是 Windows 的常见行为，本次未实测）
+- **建议优先级**：P3。只多一个文件，可人工删除。
+- **如何证明**：mock `unlink` 对源文件抛 EBUSY、`rename` 抛 EXDEV，月结失败后恢复 mock 再重跑，断言归档目录只有一份该文件。
+- **修复方向**：unlink 失败时删掉刚复制的目标件再抛错（与日志失败时的回退对称）。
+- **状态**：待确认
+- **审查版本**：main / `f04b051`
+
+### R-GZ-20261013-05：反月结只能在执行月结的那台机器上做，另一台没有入口也没有说明
+
+- **类型**：口径疑问（兼文档缺口）
+- **模块**：B01 月结 / 反月结（同步一致性）
+- **位置**：
+  - `app/src/shared/sync/columnPolicy.ts:22`–`:33`、`:54`–`:62`（`archive_dir`、`archive_manifest`、各 `*_path` 不同步）
+  - `app/src/renderer/src/components/MonthlyPayrollPage.vue:2443`（反月结按钮依赖 `archiveDir`）；`app/src/renderer/src/integration/monthlyRunLifecycle.ts:10`（已归档时月结按钮也禁用）
+  - `app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts:1748`、`:1798`、`:1952`（反月结按本机整数 `id` 对行；`id` 不随同步，见 `app/src/main/services/sync/syncEngine.ts:317`）
+- **触发条件**：A 机月结并同步到 B 机后，需要在 B 机反月结。例如月结的是 A，但 A 不在手边，或 A 已重装。
+- **影响**：B 机上该月显示"已月结"（`archived_at` 同步过来了），但没有反月结按钮，也没有任何提示说要去 A 机操作。就算绕过界面调用通道，`record_change_logs` 里的 `id` 是 A 机的行号，B 机按 `id` 找行，几乎必然对不上，会被拒并提示"在月结后已被修改"，这个说法不实。A 机反月结的结果同步到 B 机时是一致的，无数据问题。
+- **证据**：B 机的 `archive_dir` 为空，所以按钮条件为假。同步引擎不搬整数主键，`record_change_logs` 只有声明的外键 `batch_id` 按 sync_uid 映射，`before_values` JSON 中的 `id` 不映射。反证：两台机器的行 `id` 恰好完全一致时（例如插入顺序相同）能通过，并且只会对上业务字段完全相同的行，不会改错行，所以不是数据安全问题。另外源文件和归档文件只在 A 机，从设计上看反月结本来就应在 A 机做。`docs/已实施-工资本地主本改造.md` 九节、`docs/操作手册-草稿.md` 都没有写明这一点。
+- **把握程度**：确定（代码路径）
+- **建议优先级**：P3。有替代办法（回 A 机操作），不影响数据。
+- **如何证明**：用两份库模拟一次月结并同步后，在 B 机打开该月记录，看按钮；或在测试里改动 `id` 后调用 `cancelMonthlyPayrollMonthClose`，断言被拒及其提示。
+- **修复方向**：由用户决定"反月结只在月结机做"是否就是口径。是的话，在 B 机已月结记录上提示"请在执行月结的电脑上反月结"，并写进操作手册；不是的话，属于功能调整，需另议。
+- **状态**：待确认
+- **审查版本**：main / `f04b051`
+
+### R-GZ-20261013-06：月结 / 反月结与导入监控之间没有互斥
+
+- **类型**：潜在风险
+- **模块**：B01 月结 / 反月结（与 B08 导入监控交界）
+- **位置**：`app/src/main/ipc/handlers/printAndRunsIpc.ts:125`–`:134`（`withSyncBusy` 只供自动同步判断）；`app/src/main/services/excelImportWatcher.ts:177`–`:185`（导入只标记忙，不检查月结是否在进行）；`app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts:490`–`:621`（结转与推进之间隔着逐个搬文件）
+- **触发条件**：月结正在搬文件时（结转已完成、推进未开始），导入目录恰好落进一份当月的一体化工资明细，其中有三张表里还没有的人员（只增不改会插入新行）。
+- **影响**：新行带着本月期间被一并推进到下月，但历史快照里没有这些人，本月历史档案就不完整。之后反月结也会因行数不符被拒。如果导入正好落在推进事务内，还可能因同一连接嵌套 `BEGIN` 报错，或把导入的写入混进月结事务。
+- **证据**：两条路径都异步运行在同一个数据库连接上，代码中没有共享锁。反证：时间窗只有几秒，需要用户同时往导入目录放文件；导入护栏只看期间，不挡这种情况。没有实测。
+- **把握程度**：怀疑
+- **建议优先级**：P3。概率低，但一旦发生，本月历史会悄悄缺人。
+- **如何证明**：在测试中让 `moveArchiveFile` 等待一个 Promise，期间调用三张表的导入写入一行同期间新人员，放行后断言历史行数与推进后的行数不一致。
+- **修复方向**：月结、反月结运行期间，让导入监控推迟本轮（与自动同步同一套忙标记，但导入侧需要检查）。
+- **状态**：待确认
+- **审查版本**：main / `f04b051`
+
+### R-GZ-20261013-07：月结重跑的三条拒绝分支和 enabled:false 分支没有服务级测试
+
+- **类型**：测试缺口
+- **模块**：B01 月结 / 反月结
+- **位置**：`app/src/main/services/localSalarySnapshot.ts:180`–`:185`（已封存但指纹不一致）、`:200`–`:205`（已推进但没有历史）、`:207`–`:211`（已有非本地封存历史）；`app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts:763`–`:766`、`:2073`–`:2085`（`enabled: false` 时反月结保留历史）
+- **触发条件**：以后改动月结或历史写入时，把上述任一分支改坏。
+- **影响**：这几条正是 AGENTS.md Monthly Close 1 点名的保护（"mismatch is refused rather than silently overwritten"、"never touch those"），目前只有纯函数测试（`localReconcileState`、`payrollPeriod`）守着，被改坏时 `test:local-master-cycle` 仍会是绿的。
+- **证据**：在 `app/tests` 中搜索这几条的提示文字和 `automaticHistory` / `enabled: false`，没有命中；`monthlyPayrollLifecyclePersistence.test.ts` 的重跑用例都没有在中断后改表。
+- **把握程度**：确定
+- **建议优先级**：P3。现有代码逻辑正确，缺的是防回归。
+- **如何证明**：把 `localSalarySnapshot.ts:180` 的条件改为恒假，现有测试仍全部通过。
+- **修复方向**：在 `monthlyPayrollLifecyclePersistence` 的测试环境里补四个用例：中断后改表再重跑被拒且历史不变；手工推进期间、删掉历史后重跑被拒；预置 integrated 封存期间后月结被拒；预置 meta `enabled: false` 的推进批次后反月结，历史保留。
+- **状态**：待确认
+- **审查版本**：main / `f04b051`
+
+### 范围外线索（未展开）
+
+- B03：`app/src/main/services/historySalary.ts:284` 的提示"请先在历史工资页删除该月快照"，同样指向一个不存在的按月删除入口。
+- B03 / B04：两台机器各自为同一月写入历史期间（各自回补，或一台回补、一台月结），且之前没有同步时，`history_salary_periods` 的 `UNIQUE(unit_key, year, month)` 会让整个同步包撞车回滚。
+- B13：已月结记录在另一台机器上没有文件，依赖「重出导入文件」，其正确性归 B13。
