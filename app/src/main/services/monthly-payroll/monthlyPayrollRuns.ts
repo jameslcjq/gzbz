@@ -908,7 +908,12 @@ export async function assertMonthlyPayrollRunPushable(
       reconciliation
     }
   }
-  if (reconciliation.status !== 'passed') {
+  // 白名单：只放行 passed 和 warning，其余状态（failed、not_run 及以后新增的状态）一律拦下。
+  // warning 是"提醒"，例如个税文件里有不在在职工资表的临时人员，金额已核对正确，不能因此
+  // 挡住工资/保险/凭证推送（对 warning 的处理与生成侧 monthlyPayroll.ts 一致）。
+  // 注意：warning 是整体放行的，以后在复核里新增任何 warning 类型都会自动不挡推送，
+  // 新增前要确认这是否符合预期；不该放行的问题应记为 error。
+  if (reconciliation.status !== 'passed' && reconciliation.status !== 'warning') {
     const firstIssue = reconciliation.issues.find((issue) => issue.severity === 'error') ??
       reconciliation.issues[0]
     return {

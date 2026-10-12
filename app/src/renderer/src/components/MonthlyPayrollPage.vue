@@ -2577,7 +2577,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           <p
             v-if="report.reconciliation"
             class="reconciliation-summary"
-            :class="{ failed: report.reconciliation.status !== 'passed' }"
+            :class="{ failed: report.reconciliation.status === 'failed' }"
           >
             {{ report.reconciliation.summary }}
           </p>
@@ -2585,7 +2585,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             v-for="issue in report.reconciliation?.issues.slice(0, 4) ?? []"
             :key="`${issue.checkKey}-${issue.message}`"
             class="reconciliation-issue"
-          >复核差异：{{ issue.message }}</small>
+          >{{ issue.severity === 'warning' ? '复核提醒' : '复核差异' }}：{{ issue.message }}</small>
           <small v-if="report?.salaryImportPath">工资导入：{{ report.salaryImportPath }}</small>
           <small v-if="report?.payrollBackpayPath">补发工资：{{ report.payrollBackpayPath }}</small>
           <small v-if="report?.insuranceImportPath">保险导入：{{ report.insuranceImportPath }}</small>
