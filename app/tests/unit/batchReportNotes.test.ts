@@ -30,32 +30,32 @@ describe('批次报表按本机发票回补备注', () => {
 
   it('老批次的缓存明细能补上备注，多行原样保留', () => {
     const rows: any[] = [
-      { id: 83, invoiceNo: '25327000000012345678', payeeName: '沭阳县沭城华海电气经营部', amount: 1300 },
-      { id: 79, invoiceNo: '25117000000087654321', payeeName: '北京京东朝弘贸易有限公司', amount: 4541.6 }
+      { id: 83, invoiceNo: 'TEST-INV-0001', payeeName: '测试供应商甲', amount: 100 },
+      { id: 79, invoiceNo: 'TEST-INV-0002', payeeName: '测试供应商乙', amount: 200.5 }
     ]
     const local = [
-      { id: 83, invoiceNo: '25327000000012345678', sourceType: 'invoice' },
-      { id: 79, invoiceNo: '25117000000087654321', sourceType: 'invoice' }
+      { id: 83, invoiceNo: 'TEST-INV-0001', sourceType: 'invoice' },
+      { id: 79, invoiceNo: 'TEST-INV-0002', sourceType: 'invoice' }
     ]
     applyInvoiceNotes(rows, localInvoiceIdsForRows(rows, local), new Map([
-      [83, '一共两张  暂付1300'],
-      [79, '3512\n399.2\n528\n102.4']
+      [83, '虚构备注：两张合开  暂付100'],
+      [79, '100\n200.5\n300\n400.25']
     ]))
-    expect(rows[0].notes).toBe('一共两张  暂付1300')
-    expect(rows[1].notes).toBe('3512\n399.2\n528\n102.4')
+    expect(rows[0].notes).toBe('虚构备注：两张合开  暂付100')
+    expect(rows[1].notes).toBe('100\n200.5\n300\n400.25')
   })
 
   it('同步过来的快照里 id 是对方机器的行号：按发票号对到本机发票，不拿 id 直接查', () => {
     // 生成方行号 83；本机同一张发票是 120，而本机的 83 是另一张发票。
-    const rows: any[] = [{ id: 83, invoiceNo: 'A001', amount: 1300 }]
+    const rows: any[] = [{ id: 83, invoiceNo: 'A001', amount: 100 }]
     const local = [{ id: 120, invoiceNo: 'A001', sourceType: 'invoice' }]
     const localIds = localInvoiceIdsForRows(rows, local)
     expect(localIds).toEqual([120])
     applyInvoiceNotes(rows, localIds, new Map([
       [83, '本机 83 号是别的发票，这条不该出现'],
-      [120, '一共两张  暂付1300']
+      [120, '虚构备注：两张合开  暂付100']
     ]))
-    expect(rows[0].notes).toBe('一共两张  暂付1300')
+    expect(rows[0].notes).toBe('虚构备注：两张合开  暂付100')
   })
 
   it('本批次本机认不出的发票号留空，不去猜', () => {
@@ -87,17 +87,17 @@ describe('批次报表按本机发票回补备注', () => {
 
   it('落库的 report_json 不带 notes，其余字段原样保留', () => {
     const data = {
-      batchNo: '20260910001',
-      totalAmount: 1300,
-      detailRows: [{ id: 83, payeeName: '华海电气', amount: 1300, notes: '一共两张  暂付1300' }],
-      importRows: [{ '*金额': 1300 }]
+      batchNo: '20990101001',
+      totalAmount: 100,
+      detailRows: [{ id: 83, payeeName: '测试供应商甲', amount: 100, notes: '虚构备注：两张合开  暂付100' }],
+      importRows: [{ '*金额': 100 }]
     }
     const stripped = stripInvoiceNotes(data) as any
     expect(stripped.detailRows[0]).not.toHaveProperty('notes')
-    expect(stripped.detailRows[0].payeeName).toBe('华海电气')
+    expect(stripped.detailRows[0].payeeName).toBe('测试供应商甲')
     expect(stripped.importRows).toEqual(data.importRows)
     // 原对象不动：调用方拿着的还是补过备注的那份，照常显示。
-    expect(data.detailRows[0].notes).toBe('一共两张  暂付1300')
+    expect(data.detailRows[0].notes).toBe('虚构备注：两张合开  暂付100')
   })
 })
 
