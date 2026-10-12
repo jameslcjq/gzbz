@@ -193,7 +193,7 @@
 **B17 报账批次**
 - 文件：`main/reimbursement/ipc/reimbursement.ts`、`crud.ts`、`import.ts`、`export.ts`、`main/reimbursement/services/reimbursementPackage.ts`、`batchReportNotes.ts`、`sourceReimbursementService.ts`、`balanceService.ts`、`paymentService.ts`、`accountingCheckDataService.ts`、`main/reimbursement/repositories/`、`main/reimbursement/security/crudPolicy.ts`、`renderer/src/reimbursement/components/ImportDialog.vue`
 - 入口：`reimbursement:prepareBatchPackage` / `confirmBatch` / `revertBatch` / `prepareBatchImportPush` / `markBatchImportPushResult`；`crud:*`；`import:*`（报账表格导入）
-- 测试：`batchReportNotes`、`reimbursementCrudPolicy`、`reimbursementImportPaths`、`reimbursementImportFile`（未提交）
+- 测试：`batchReportNotes`、`reimbursementCrudPolicy`、`reimbursementImportPaths`、`reimbursementImportFile`
 
 **B18 门户推送·工资**
 - 文件：`renderer/src/integration/salaryQuotaMatchScript.ts`（1940 行）、`salarySendReviewScript.ts`、`salarySystemImportScript.ts`、`salaryExportScript.ts`、`integratedPushController.ts`、`integrationPushPreflightScript.ts`、`monthlyRunLifecycle.ts`、`salaryPlanInputScript.ts`（及 `salaryPlanInput.user.js`）
@@ -312,7 +312,7 @@
 | 组 | 内容 | 涉及文件 | 核心组件 / 人工确认 | 用户决定（2026-10-12） |
 |---|---|---|---|---|
 | A | 批次报表「备注」改为按发票号对到本机本批次发票再回读，不再直接用 `report_json` 里生成方机器的行号 | `reimbursement/services/batchReportNotes.ts`、`reimbursement/ipc/reimbursement.ts`、测试 `batchReportNotes` | 否 | 保留 |
-| B | 报账导入表落「数据输出」改为不覆盖（重名加 `(n)`）；复用时只认本机 `import_path`，不再按批次号在目录里猜文件 | `reimbursement/ipc/reimbursement.ts`、`reimbursement/paths.ts`、`reimbursement/services/reimbursementPackage.ts`、测试 `reimbursementImportFile` 及 3 个测试的 mock | 否（只调用 `config/paths.ts`，未修改） | 保留 |
+| B | 报账导入表落「数据输出」改为不覆盖（重名加 `(n)`）；复用时只认本机 `import_path`，不再按批次号在目录里猜文件 | `reimbursement/ipc/reimbursement.ts`、`reimbursement/paths.ts`、`reimbursement/services/reimbursementPackage.ts`、测试 `reimbursementImportFile` 及 3 个测试的 mock | 否（只调用 `config/paths.ts`，未修改） | 保留；**已合入 main**（`2101277`），已验证 |
 | C | 工资推送前检查与生成侧同口径，复核 `warning` 不再挡推送，只拦 `failed`；页面把提醒与差异分开显示 | `monthly-payroll/monthlyPayrollRuns.ts`、`MonthlyPayrollPage.vue`、测试 `monthlyPayrollPushGuard` | **是**（`monthlyPayrollRuns.ts` 为核心公共组件） | 保留 |
 | — | 版本号 2.6.51 → 2.6.52（`app/package.json`、`app/package-lock.json`） | — | **是**（版本号变更） | **不合并** |
 
@@ -320,6 +320,7 @@
 
 - A 组的剩余风险：发票号为空的发票，原生成机上原本能显示备注，改后为空；库里是否存在这类带备注的已报发票未核实。
 - C 组当前唯一的 `warning` 来源是 `monthlyPayrollReconciliation.ts:282`（临时人员个税提醒）；以后新增的 `warning` 类型会自动被推送放行，需在新增时自行评估。
+- B 组合入状态：已于 2026-10-12 合入 `main`（提交 `2101277`，只取 B 组，未带 A、C 组和版本号）。验证状态：**已验证**——typecheck 0 错误、单元测试 112 文件 / 876 用例全通过、build 通过；用户已在开发环境用测试数据按手动步骤验证（同批次连续生成两次，第二份为 `(2)` 且第一份未被覆盖；确认后推送使用本机记录的 `import_path`；`import_path` 缺失时重新生成而不拾取同名文件），结果符合预期。
 - A、B、C 合入时建议分三次提交，不带版本号；每组提交前在合入后的代码上跑 `typecheck`、`test`、`build` 并与基线对比。
 
 ### R-GZ-20261012-02：批次报表备注测试含疑似真实的供应商名称、发票备注原文和金额
@@ -347,7 +348,7 @@
 
 - **类型**：测试缺口
 - **模块**：B17 报账批次（报账导入表落盘与复用）
-- **位置**：WIP 分支 `app/tests/unit/reimbursementImportFile.test.ts`（新增文件，`main` 上不存在）
+- **位置**：`app/tests/unit/reimbursementImportFile.test.ts`（随 B 组于 `2101277` 合入 `main`）
 - **触发条件**：B 组合入后，若 `getUniqueReimbursementExportPath` / `getUniqueDataOutputPath` 的行为被改坏（例如重名时又覆盖），而源码字符串没变，测试仍为绿。
 - **影响**：「数据输出」不覆盖的规则在报账导入表上只有字符串层面的保护，覆盖上一份导入表或复用错文件时不会被测试发现。
 - **证据**：该测试三条用例都是 `readFileSync` 读源码后 `toContain` / `not.toContain` / `toMatch`，没有调用 `writeImportWorkbook` 写文件，也没有构造同名文件验证 `(n)` 后缀。与 AGENTS.md 工作流程 B"验证外部可观察行为"的要求有差距。
@@ -356,4 +357,4 @@
 - **如何证明**：把 `getUniqueReimbursementExportPath` 改回固定 `path.join` 返回同名路径，现有测试仍会通过。
 - **修复方向**：补一个在临时目录真实调用 `writeImportWorkbook` 两次（同批次号）的用例，断言生成两个文件、第二个带 `(n)` 且第一个未被覆盖；`ensureBatchImportFile` 在 `import_path` 缺失时重新生成而不拾取目录中同名文件。
 - **状态**：待确认
-- **审查版本**：WIP / `cd9838e`
+- **审查版本**：WIP / `cd9838e`；合入后 main / `2101277`（测试内容未变，缺口仍在）
