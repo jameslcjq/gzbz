@@ -40,7 +40,7 @@ export type ReimbursementPackageRow = {
   payeeBank: string
   payeeAccount: string
   deptEcoClass: string
-  // 人工备注，由 batchReportNotes 在读批次报表时按发票 ID 回补，不落 report_json。
+  // 人工备注，由 batchReportNotes 在读批次报表时按发票号对到本机本批次的发票再回补，不落 report_json。
   notes?: string
   // 非发票来源（当前是差旅登记）多带的来源标识，发票行没有。
   sourceType?: string

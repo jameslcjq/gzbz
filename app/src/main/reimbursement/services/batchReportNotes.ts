@@ -1,9 +1,9 @@
-// 批次报表的「备注」列：读时按发票 ID 回补 invoice.notes，不进快照、不进缓存。
+// 批次报表的「备注」列：读时按本机发票回补 invoice.notes，不进快照、不进缓存。
 //
 // 人工备注（合并开票的金额拆分「1416 720两张发票」、「一共两张 暂付1300」、「走专项」）
 // 从来没有进过 invoice.reimbursement_entries 的分期快照，也没有进过
-// reimbursement_batch.report_json —— 所以老批次的报表里这一列补不出来，只能按明细行
-// 自带的发票 ID 回读当前值。
+// reimbursement_batch.report_json —— 所以老批次的报表里这一列补不出来，只能读时回补
+// 当前值。
 //
 // 为什么是读时补，而不是往快照/缓存里写一份：
 //   1. 老批次的快照里本来就没有这个字段，写了也只有以后的新批次能看到，同一张报表
@@ -19,6 +19,11 @@
 // 只认发票来源。非发票来源（当前是差旅登记）的明细行，id 里存的是 travel-web 服务端的
 // 登记 ID（见 sourceReimbursementService.activeSourceBatchDetails），拿它去查 invoice
 // 会命中一条毫不相干的发票、把别人的备注挂上去。差旅行带 sourceType，发票行没有。
+//
+// 发票行也不能直接拿明细行的 id 去查：report_json 是同步表的字段，里面的 id 是生成那台
+// 机器的 invoice 行号，同步插入时不带整数主键，另一台上同一张发票的行号往往不同——
+// 直接查会串成别的发票的备注或者查空。所以按发票号对到本机本批次的分期明细
+// （invoiceInstallmentService.activeBatchDetails，id 是本机行号），再拿本机 id 回读。
 
 export type BatchReportDetailRow = Record<string, unknown> & {
   id?: unknown
@@ -33,30 +38,44 @@ export function isInvoiceSourcedRow(row: BatchReportDetailRow | null | undefined
   return sourceType === undefined || sourceType === null || sourceType === '' || sourceType === 'invoice'
 }
 
-/** 需要回读备注的发票 ID，去重后返回；非发票来源和非法 ID 一律不参与查询。 */
-export function invoiceIdsNeedingNotes(rows: readonly BatchReportDetailRow[]): number[] {
-  const ids = new Set<number>()
-  for (const row of rows) {
-    if (!isInvoiceSourcedRow(row)) continue
-    const id = Number(row.id)
-    if (Number.isInteger(id) && id > 0) ids.add(id)
+/**
+ * 明细行 → 本机发票 ID（与 rows 一一对应，认不出的是 undefined）。
+ * localDetails 是本机本批次的分期明细；同一发票号对应到两张不同的本机发票时认不准，宁可留空。
+ */
+export function localInvoiceIdsForRows(
+  rows: readonly BatchReportDetailRow[],
+  localDetails: readonly BatchReportDetailRow[]
+): Array<number | undefined> {
+  const idByInvoiceNo = new Map<string, number | null>()
+  for (const detail of localDetails) {
+    if (!isInvoiceSourcedRow(detail)) continue
+    const invoiceNo = String(detail.invoiceNo ?? '').trim()
+    const id = Number(detail.id)
+    if (!invoiceNo || !Number.isInteger(id) || id <= 0) continue
+    const existing = idByInvoiceNo.get(invoiceNo)
+    idByInvoiceNo.set(invoiceNo, existing === undefined || existing === id ? id : null)
   }
-  return [...ids]
+  return rows.map(row => {
+    if (!isInvoiceSourcedRow(row)) return undefined
+    return idByInvoiceNo.get(String(row.invoiceNo ?? '').trim()) ?? undefined
+  })
 }
 
 /**
- * 就地把备注写进明细行。查不到的发票和非发票来源都显式置空字符串——
- * 缓存里可能残留着上一次写进去的旧值（见 stripInvoiceNotes 的说明），
+ * 就地把备注写进明细行。localIds 来自 localInvoiceIdsForRows；认不出的行和非发票来源都显式
+ * 置空字符串——缓存里可能残留着上一次写进去的旧值（见 stripInvoiceNotes 的说明），
  * 必须整列覆盖，不能只填有值的那几行。
  */
 export function applyInvoiceNotes(
   rows: BatchReportDetailRow[],
+  localIds: ReadonlyArray<number | undefined>,
   notesById: ReadonlyMap<number, string>
 ): void {
-  for (const row of rows) {
-    if (!row || typeof row !== 'object') continue
-    row.notes = isInvoiceSourcedRow(row) ? String(notesById.get(Number(row.id)) ?? '').trim() : ''
-  }
+  rows.forEach((row, index) => {
+    if (!row || typeof row !== 'object') return
+    const id = localIds[index]
+    row.notes = id === undefined ? '' : String(notesById.get(id) ?? '').trim()
+  })
 }
 
 /**

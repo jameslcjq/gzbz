@@ -14,7 +14,7 @@ import {
 } from '../services/reimbursementPackage'
 import {
   applyInvoiceNotes,
-  invoiceIdsNeedingNotes,
+  localInvoiceIdsForRows,
   stripInvoiceNotes
 } from '../services/batchReportNotes'
 
@@ -302,21 +302,22 @@ function parseBatchDate(batchNo: string): string {
 }
 
 /**
- * 明细行补「备注」列：按发票 ID 回读 invoice.notes。
- * 为什么是读时补而不是写进快照或缓存，见 services/batchReportNotes.ts 开头。
+ * 明细行补「备注」列：按发票号对到本机本批次的发票，再回读 invoice.notes。
+ * 为什么是读时补、为什么不能直接用明细行的 id，见 services/batchReportNotes.ts 开头。
  */
-function attachInvoiceNotes(db: any, rows: any): void {
+function attachInvoiceNotes(db: any, batchNo: string, rows: any): void {
   if (!Array.isArray(rows) || !rows.length) return
-  const ids = invoiceIdsNeedingNotes(rows)
+  const localIds = localInvoiceIdsForRows(rows, activeBatchDetails(db, batchNo))
+  const ids = [...new Set(localIds.filter((id): id is number => id !== undefined))]
   const found = ids.length
     ? (db.prepare(`SELECT id, notes FROM invoice WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids) as any[])
     : []
-  applyInvoiceNotes(rows, new Map(found.map(row => [Number(row.id), String(row.notes || '')])))
+  applyInvoiceNotes(rows, localIds, new Map(found.map(row => [Number(row.id), String(row.notes || '')])))
 }
 
 function buildArchivedBatchReportData(batchNo: string): any {
   const data = resolveArchivedBatchReportData(batchNo)
-  attachInvoiceNotes(getDb(), data?.detailRows)
+  attachInvoiceNotes(getDb(), batchNo, data?.detailRows)
   return data
 }
 
