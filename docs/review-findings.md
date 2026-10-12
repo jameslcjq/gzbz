@@ -1,0 +1,279 @@
+# 审查发现清单
+
+审查规则见 `docs/review-rules.md`。新发现追加在对应模块下，格式见审查规则第 2 节。
+
+状态：待确认 → 已证实 / 误报 / 不处理 → 已修复
+
+不得在本文件中记录真实人员、工资、身份证号、银行账号、学校账套等数据。
+
+---
+
+## 审查计划
+
+制定日期：2026-10-11；依据版本：`main` / `9b11e85`（工作区有未提交改动，见"开审前提"）。
+只做了盘点（文件清单、行数、IPC 通道、引用关系），**尚未审查任何模块**。
+
+### 规模总览
+
+- `app/src` 共 364 个源文件、约 11.0 万行（主进程约 5.6 万、渲染端约 4.6 万、shared 约 0.8 万）；`app/tests` 约 1.4 万行、113 个单元测试文件。
+- 估算口径：一个会话按 2,000–4,000 行主进程代码或 4,000–5,000 行渲染端代码计；超过的拆批。表中"规模"为本批需要通读的文件数 / 行数（不含测试）。
+
+### 开审前提
+
+- 审查规范 1.1 要求工作区干净。当前未提交改动涉及 `monthlyPayrollRuns.ts`、`MonthlyPayrollPage.vue`、报账模块 4 个文件、版本号文件以及若干测试。**B01、B13、B17、B21、B27 在这些改动提交或撤销前不宜开审**，否则结论可能混入半成品。
+- 其余批次不碰这些文件，可先行。
+
+### 批次表（按建议审查顺序排列）
+
+| 批次 | 模块 | 风险 | 规模 | 相关规则（AGENTS.md） | 状态 |
+|---|---|---|---|---|---|
+| B01 | 月结 / 反月结（结转→归档→推进；反月结；重跑指纹比对） | 高 | 9 文件 / ~2.6k | Monthly Close 1–4；回滚说明（数据随同步扩散） | 未审 |
+| B02 | 一体化三张工资表写入与初始化（自动导入、手动导入、期间护栏、在职/退休换表拦截、初始化、导入回滚） | 高 | 10 文件 / ~3.3k | Salary Import 4、8；回滚说明（清空本表） | 未审 |
+| B03 | 历史工资档案（回补、文件导入、重新同步本月、清空） | 高 | 7 文件 / ~1.8k | Monthly Close 4（封存只读、local 不被覆盖）、6 | 未审 |
+| B04 | 两机同步 A：同步引擎与同步包 | 高 | 7 文件 / ~2.4k | Unified Sync 1–5；Clean-Build 1、6 | 未审 |
+| B05 | 两机同步 B：变更采集、身份、表登记、自动同步、同步后失效标记 | 高 | 17 文件 / ~2.8k | Unified Sync 1–5；预算/经费年报"删功能留表" | 未审 |
+| B06 | 数据库初始化与启动校验（工资库建表、报账迁移、元数据） | 高 | 9 文件 / ~2.0k | Unified Sync 4–5；Clean-Build 1 | 未审 |
+| B07 | 备份 / 恢复、实例路径与输出目录 | 高 | 9 文件 / ~1.9k | Output Directories；Project Paths；回滚说明 | 未审 |
+| B08 | 导入识别与分流（监控目录、按内容识别、别名候选、已导入/导入失败） | 高 | 7 文件 / ~2.0k | Salary Import 1–7；Clean-Build 4 | 未审 |
+| B09 | 工作表增删改、清空本表、回收站、操作记录、在职转退休、全部清空 | 高 | 9 文件 / ~2.4k | 回滚说明（三表破坏性操作必须走清空本表）；Salary Import 8 | 未审 |
+| B10 | 月度工资报账生成 A：工资表模式（源文件版本、解析、取数、期间校验、个税/社保汇总） | 高 | 14 文件 / ~4.2k | General 2–4；Salary Import 3；Monthly Close 2 | 未审 |
+| B11 | 月度工资报账生成 B：一体化模式计算（扣款口径、期间交叉核对、批次合计） | 高 | 6 文件 / ~2.1k | General 2–4；Salary Import 8 末两条；Monthly Close 6 | 未审 |
+| B12 | 凭证表与对账 | 高 | 4 文件 / ~1.2k | General 3 | 未审 |
+| B13 | 回传文件与推送防重复（在职变动、退休房补变动、补发累加、推送/验收状态、导入文件重建） | 高 | 14 文件 / ~2.3k | Salary Import 8 末条（needs-repush）；退休房补与回传（Relevant Code 节） | 未审 |
+| B14 | 工资调整写入（调资简表、调整房补、新房补、乡镇补贴核对、留痕与撤销） | 高 | 13 文件 / ~2.5k | Monthly Close 5–6；退休房补规则（基数取上年 12 月历史） | 未审 |
+| B15 | 年度调整（社保基数预览/写入、个税导入表生成） | 高 | 3 文件 / ~3.5k | Monthly Close 6（人事看最新）；Output Directories | 未审 |
+| B16 | 授权、IPC 安全与文件访问边界 | 高 | 16 文件 / ~3.5k | Clean-Build 5；维护硬性规则 11（核心公共组件） | 未审 |
+| B17 | 报账批次（打包、确认、撤销、备注、通用增删改、表格导入） | 高 | 15 文件 / ~2.3k | Output Directories；Unified Sync 2 | 未审 |
+| B18 | 一体化门户推送·工资（额度匹配、送审、工资系统导入、导出、推送前检查） | 高 | 8 文件 / ~5.6k（渲染端注入脚本） | Clean-Build 2–3；General 4 | 未审 |
+| B19 | 一体化门户推送·凭证（自动生成、自动录入、推送、科目映射） | 高 | 7 文件 / ~4.0k | Clean-Build 2–3 | 未审 |
+| B20 | 一体化门户·直接支付同步与社保推送 | 高 | 8 文件 / ~3.0k | Clean-Build 2–3；Unified Sync 2 | 未审 |
+| B21 | 月度工资页面（渲染端关卡、只处理当月、数据源模式显示） | 中 | 6 文件 / ~4.8k | General 3–5 | 未审 |
+| B22 | 发票识别解析（PDF/OFD 解析、识别 worker、分类） | 中 | 12 文件 / ~2.7k | Salary Import 1（报账发票也走同一导入目录） | 未审 |
+| B23 | 发票登记入库（去重、分期、发票工作簿导入、待处理队列） | 中 | 13 文件 / ~2.1k | Salary Import 1；Unified Sync 2 | 未审 |
+| B24 | 临时人员工资（导入、申报表、对账） | 中 | 8 文件 / ~2.4k | Unified Sync 2；Output Directories | 未审 |
+| B25 | 乡镇补贴生成、绩效工资、人员经费预算预填 | 中 | 6 文件 / ~1.6k | Monthly Close 6；Output Directories | 未审 |
+| B26 | 人事信息维护与同步（人事主表同步、教师明细、乡镇人员、学历/职级规整、一致性审计） | 中 | 12 文件 / ~3.1k | Monthly Close 5–6；统计数据源只认人事信息 | 未审 |
+| B27 | 差旅报账（本地副本与本地修改、多人收款、单据打印） | 中 | 11 文件 / ~4.1k | Unified Sync 2；Clean-Build 3 | 未审 |
+| B28 | 移动扫码发票（云端拉取、本地服务、账号） | 中 | 7 文件 / ~1.5k | Clean-Build 3；Unified Sync 4 | 未审 |
+| B29 | 工作表页面（渲染端：列表、批量编辑、导入对话框、字段结构） | 中 | 6 文件 / ~2.7k | General 5 | 未审 |
+| B30 | 报账页面（渲染端：发票列表、已归档、批量录入、打印） | 中 | 10 文件 / ~5.8k，可能要两个会话 | — | 未审 |
+| B31 | 一体化·凭证核对与合并 PDF 下载 | 中 | 4 文件 / ~4.4k | Clean-Build 2；Output Directories（合并 PDF 落数据输出） | 未审 |
+| B32 | 一体化门户外壳、录制、诊断、导航、预算项目编码 | 中 | 18 文件 / ~6.0k，可能要两个会话 | Clean-Build 2–3；预算模块已删除节 | 未审 |
+| B33 | 工资表打印与 PDF | 低 | 11 文件 / ~2.0k | Output Directories | 未审 |
+| B34 | 设置、单位配置、规则库 | 低 | 9 文件 / ~2.5k | Clean-Build 4 | 未审 |
+| B35 | 统计报表与透视 | 低 | 6 文件 / ~2.5k | 统计数据源只认人事信息 | 未审 |
+| B36 | 邮件附件下载 | 低 | 9 文件 / ~1.7k | Salary Import 1 | 未审 |
+| B37 | 应用外壳与零散代码 | 低 | 约 12 文件 / ~6.0k（多为 UI 外壳与类型） | — | 未审 |
+
+### 风险理由（一句话）
+
+| 批次 | 理由 |
+|---|---|
+| B01 | 顺序错一步当月数据就丢，且结果会随同步扩散到另一台机器。 |
+| B02 | 三张表是本地主本，任何绕过"空表全量、非空只增不改"的路径都会让下游覆盖上游。 |
+| B03 | 一次"重新同步本月"可覆盖已封存或本地快照期间，是已发生过的事故类型。 |
+| B04 | 同步引擎出错会把一台机器的错误数据或缺列写进另一台，基本无法事后分辨。 |
+| B05 | 表漏登记或分类错，要么启动被拦停，要么某张业务表静默不同步。 |
+| B06 | 建表/迁移出错程序起不来，或两台机器结构不一致导致同步被拒。 |
+| B07 | 备份是数据修复的唯一底牌，范围漏一个根目录就恢复不全（已有 P0 先例）。 |
+| B08 | 识别错表会把数据写进错误的工资表或被月度专项流程误扣留。 |
+| B09 | "清空本表"是三张工资表唯一合法的破坏性入口，回收站恢复失败即丢数据。 |
+| B10 | 直接决定报账金额与汇总表，算错即上报错。 |
+| B11 | 一体化模式金额计算与期间交叉核对，月份错位会静默算错一个月。 |
+| B12 | 凭证金额与明细不符直接进账。 |
+| B13 | 防重复失效会让补发重复累加或已推送文件被重复上报。 |
+| B14 | 直接改写三张表与人事信息的金额字段，撤销不当会覆盖他人修改。 |
+| B15 | 写社保基数并生成个税导入表，影响申报；约 2.9k 行且**没有单元测试**。 |
+| B16 | 写操作授权与路径越界检查若有漏口，等于全系统无保护。 |
+| B17 | 确认/撤销报账批次决定账面与推送状态，撤销已推送批次有一致性风险。 |
+| B18 | 注入脚本把金额填进门户并提交，填错即上报错。 |
+| B19 | 凭证自动生成与推送直接进一体化账务。 |
+| B20 | 社保推送影响申报；直接支付同步结果写入本地并参与同步。 |
+| B21 | "只处理当月"在前端也有一道关卡，但主进程另有校验，出错多为体验问题。 |
+| B22 | 识别错金额有人工核对兜底，但会影响报账金额。 |
+| B23 | 去重失效会重复报账；有人工核对兜底。 |
+| B24 | 生成申报表金额，有对账功能兜底。 |
+| B25 | 生成金额文件，需人工复核后才上报。 |
+| B26 | 改人事最新值，不直接算金额，但影响报表和后续核算。 |
+| B27 | 本地主本与网页记录的覆盖关系复杂，错了会丢本地修改。 |
+| B28 | 涉及外网与账号口令，但只进待处理队列，入库需人工确认。 |
+| B29–B30 | 渲染端页面，写入都经主进程关卡。 |
+| B31 | 以只读核对为主，合并 PDF 只落文件。 |
+| B32 | 主要风险是门户依赖渗进主进程业务服务，破坏干净版可拆性。 |
+| B33 | 只影响打印；页数喂给凭证附件页码，算错影响有限。 |
+| B34 | 配置错误可能影响生成，但改动面小且可见。 |
+| B35 | 只读查询。 |
+| B36 | 只把附件下到导入目录，后续仍走导入识别。 |
+| B37 | 外壳与公共类型，业务逻辑少。 |
+
+### 各批次明细
+
+路径相对 `app/src`（测试相对 `app/tests/unit`）。入口里的 `xxx:yyy` 为 IPC 通道。
+
+**B01 月结 / 反月结**
+- 文件：`main/services/monthly-payroll/monthlyPayrollRuns.ts`（重点 `archiveMonthlyPayrollRun` 437 行起、`cancelMonthlyPayrollMonthClose` 718 行起、`moveArchiveFile` / `restoreCompletedArchiveMove` / `cleanupPartiallyArchivedGeneratedFiles` 1433 行起）、`main/services/localSalarySnapshot.ts`、`main/services/localSalaryCycle.ts`、`shared/localReconcileState.ts`、`main/services/monthly-payroll/salaryTablesFingerprint.ts`、`shared/historySalary.ts`、`shared/salaryPeriod.ts`、`shared/monthlyPayrollArchiveNaming.ts`、`main/config/paths.ts`（工资数据期间目录部分）
+- 入口：月度工资页「月结」「反月结」按钮 → `monthly-payroll:archive-run`、`monthly-payroll:cancel-month-close`
+- 测试：`monthlyPayrollSimpleMonthClose`、`monthlyPayrollArchiveRecovery`、`monthlyPayrollLifecyclePersistence`、`localSalarySnapshotMapping`、`localReconcileState`、`monthlyPayrollArchiveNaming`、`salaryPeriod`；`npm run test:local-master-cycle`
+
+**B02 三张工资表写入与初始化**
+- 文件：`main/services/excelImport.ts`（1749 行）、`shared/integratedSalaryImportMode.ts`、`main/services/monthly-payroll/integratedAutoImportGuard.ts`、`payrollPeriod.ts`、`retirementImportConflictGuard.ts`、`shared/retirementImportConflict.ts`、`main/services/integratedSalaryInitialization.ts`、`monthly-payroll/detailImport.ts`、`salaryImportScope.ts`
+- 入口：导入监控自动入库；`import:preview` / `import:commit` / `import:rollback-batch`；`integrated-salary:initialize`（初始化工资数据）
+- 测试：`integratedSalaryImportMode`、`integratedSalaryInitializationGuard`、`payrollPeriod`、`retirementImportConflict`、`monthlyPayrollIntegratedPeriod`、`worksheetMutationPersistence`
+
+**B03 历史工资档案**
+- 文件：`main/services/historySalary.ts`、`historySalaryFileImport.ts`、`historySalarySnapshot.ts`、`main/integration/historySalaryPortal.ts`、`main/db/historySalarySchema.ts`、`main/ipc/handlers/historySalaryIpc.ts`、`renderer/src/components/HistorySalaryPage.vue`
+- 入口：`history-salary:sync-missing` / `import-files` / `resync-period` / `clear-all` / 查询类
+- 测试：`historySalarySnapshot`；`historyPeriodWriteRejection` 只在 `localSalarySnapshotMapping` 中出现，回补/重同步路径的覆盖需在审查时核实
+
+**B04 同步引擎**
+- 文件：`main/services/sync/syncEngine.ts`（1708 行）、`syncPackageFile.ts`、`syncPackageCrypto.ts`、`shared/sync/protocol.ts`、`changeLog.ts`、`columnPolicy.ts`、`uniqueCollision.ts`
+- 入口：右上角「同步数据」→ `sync:run`、`sync:resolve-conflict`、`sync:list-conflicts`
+- 测试：`syncKernel`、`syncPackageFile`；`npm run test:unified-sync-capture`
+
+**B05 同步采集与登记**
+- 文件：`shared/syncTableRegistry.ts`、`main/services/sync/syncCapture.ts`、`syncIdentity.ts`、`syncSchema.ts`、`syncRegistryStore.ts`、`syncInitialPackage.ts`、`syncSalaryInvalidation.ts`、`autoSync.ts`、`syncBusy.ts`、`shared/sync/appSettingsPolicy.ts`、`runtime.ts`、`packageNaming.ts`、`main/ipc/handlers/unifiedSyncIpc.ts`、`renderer/src/components/UnifiedSyncDialog.vue`、`renderer/src/syncDataRefresh.ts`、`syncDiffHelpers.ts`
+- 入口：`sync:create-initial-package` / `import-initial-package` / `reset` / `get-auto-settings` / `set-auto-settings`；定时任务 `startAutoSync`（`main.ts`）
+- 测试：`syncTableRegistry`、`autoSync`、`syncSalaryInvalidation`、`syncDataRefresh`
+
+**B06 数据库初始化与启动校验**
+- 文件：`main/db/connection.ts`（1092 行）、`schema.ts`、`metadata.ts`、`temporaryPayrollSchema.ts`、`main/reimbursement/db/migrate.ts`、`seed.ts`、`client.ts`、`main/reimbursement/db/migrations/`、`docs/data/worksheets-retained.json`、`main/services/lookupSeeds.ts`
+- 入口：应用启动（`main.ts` → `connection.ts`、`reimbursement/register.ts`）
+- 测试：`databaseConnectionLifecycle`、`syncTableRegistry`
+
+**B07 备份 / 恢复、实例路径与输出目录**
+- 文件：`main/services/backup.ts`、`main/reimbursement/services/globalBackupService.ts`、`main/security/safeZip.ts`、`main/services/restoreMarker.ts`、`shared/payrollInstance.ts`、`main/config/paths.ts`、`main/reimbursement/paths.ts`、`main/reimbursement/security/paths.ts`、`renderer/src/components/SettingsDialog.vue`（备份段）
+- 入口：`backup:create-full` / `list-full` / `restore-full`；每日自动备份 `runDailyAutoBackup`（`main.ts`）
+- 测试：`fullBackupRestore`、`globalBackupOutputRestore`、`payrollInstancePaths`、`payrollInstanceLayout`、`installerPaths`
+
+**B08 导入识别与分流**
+- 文件：`main/services/excelImportWatcher.ts`、`worksheetInference.ts`、`excelWorkbookRows.ts`、`portalDownloadClassifier.ts`、`readExternalWorkbook.ts`、`excelIo.ts`、`monthly-payroll/salaryImportWorkbook.ts`（专项源文件判定部分）
+- 入口：导入目录文件监控；`import-watcher:get-status` / `open-folder` / `clear-logs`；门户下载落「下载待识别」
+- 测试：`worksheetInference`、`portalDownloadClassifier`、`monthlyPayrollWorkbookClassification`、`readExternalWorkbook`、`sheetjsCompatibility`；`tests/fixtures/` 脱敏样本回归
+
+**B09 工作表增删改、清空、回收站、在职转退休**
+- 文件：`main/services/worksheetRecords.ts`、`worksheetFields.ts`、`worksheetTable.ts`、`worksheetExport.ts`、`operationLog.ts`、`activeRetirementTransfer.ts`（791 行）、`main/ipc/handlers/worksheetDataIpc.ts`、`main/ipc/worksheetViews.ts`、`monthly-payroll/invalidateWorksheetPayrollRuns.ts`
+- 入口：`worksheet:create-record` / `update-record` / `delete-record(s)` / `clear` / `save-fields` / `retire-active-employee` / `preview-active-retirement-transfer`；`recycle-bin:restore-batch` / `revert-retirement`；`system:wipe-all`
+- 测试：`worksheetMutationPersistence`（在职转退休没有测试；全部清空覆盖程度待核实）
+
+**B10 生成 A：工资表模式**
+- 文件：`main/services/monthly-payroll/monthlyPayroll.ts`（1992 行）、`monthlyPayrollSources.ts`、`monthlyPayrollParsers.ts`、`monthlyPayrollDataLoaders.ts`、`monthlyPayrollTax.ts`、`socialSecuritySummary.ts`、`monthlyPayrollIdentityAliases.ts`、`monthlyPayrollSettings.ts`、`monthlyPayrollUtils.ts`、`monthlyPayrollWorkbookUtils.ts`、`monthlyPayrollTypes.ts`、`main/services/workflowRegistry.ts`、`lookupFailureQueries.ts`、`monthlyPayrollRuns.ts`（`persistMonthlyPayrollRun` 段）
+- 入口：`app:run-workflow`（月度工资报账预处理 / 汇总生成）；`monthly-payroll:list-source-versions` / `set-source-version-current` / `inspect-source-periods`
+- 测试：`monthlyPayrollSocialAppend`、`monthlyPayrollBackpayPeriod`、`monthlyPayrollSettingsMerge`、`monthlyPayrollUtils`、`monthlyPayrollGeneratedFileNaming`
+
+**B11 生成 B：一体化模式计算**
+- 文件：`monthly-payroll/integratedPayroll.ts`（1386 行）、`integratedPayrollRules.ts`、`monthlyPayrollPeriodChecks.ts`、`batchTotals.ts`、`monthlyPayrollBusinessSummary.ts`、`quotaMatchLocalSummary.ts`
+- 入口：同 B10（`dataSourceMode = integrated`）；`salary-quota-match:local-summary`
+- 测试：`integratedActiveDeductions`、`batchTotals`、`monthlyPayrollIntegratedPeriod`
+
+**B12 凭证表与对账**
+- 文件：`monthly-payroll/voucherSheet.ts`、`monthlyPayrollReconciliation.ts`、`monthlyPayrollReconciliationCore.ts`、`payrollRunFingerprint.ts`
+- 入口：生成流程内部；`monthly-payroll:get-run-report`
+- 测试：`monthly-payroll-reconciliation`、`monthly-payroll-voucher-sheet`、`backpayTaxReconciliation`；`npm run test:monthly-payroll-reconciliation` / `test:monthly-payroll-voucher`
+
+**B13 回传文件与推送防重复**
+- 文件：`monthly-payroll/activeSalaryChangeFile.ts`、`retireeHousingChangeFile.ts`、`salaryPushPreparation.ts`、`shared/backpayPushLedger.ts`、`backpayPushWorkbook.ts`、`backpayAdjustmentRows.ts`、`salaryBackpayAdjustments.ts`、`retiredBackpaySheet.ts`、`importFileRebuild.ts`、`retireePushReminder.ts`、`insuranceImportPayee.ts`、`integratedSalaryExcelExport.ts`、`monthlyPayrollRuns.ts`（推送/验收状态与逐文件结果段，833–1430 行）、`main/ipc/handlers/printAndRunsIpc.ts`
+- 入口：`monthly-payroll:prepare-salary-push` / `assert-pushable` / `record-push-file-result` / `update-push-status` / `update-review-status` / `export-import-files` / `delete-run`
+- 测试：`activeSalaryChangeFile`、`retireeHousingChangeFile`、`salaryPushPreparation`、`backpayPushLedger`、`monthlyPayrollImportFileRebuild`、`insuranceImportPayee`、`monthlyPayrollPushGuard`（未提交）
+
+**B14 工资调整写入**
+- 文件：`main/services/salaryBrief/salaryBriefAdjustment.ts`、`shared/salaryBrief.ts`、`shared/retireeHousing.ts`、`main/services/housing-subsidy/newHousingSubsidy.ts`、`retireeHousingData.ts`、`main/services/township-allowance/townshipAllowanceCheck.ts`、`shared/townshipAllowanceCheck.ts`、`main/services/loggedFieldUpdates.ts`、`main/ipc/handlers/adjustmentIpc.ts`、`renderer/src/components/SalaryAdjustmentActions.vue`、`SalaryBriefPanel.vue`、`RetireeHousingPanel.vue`、`TownshipAllowanceCheckPanel.vue`
+- 入口：在职工资工具栏「调资」、退休工资工具栏「调整房补」、乡镇补贴页核对 → `salary-brief:*`、`retiree-housing:*`、`township-check:*`
+- 测试：`salaryBrief`、`salaryBriefAdjustment`、`retireeHousing`、`newHousingSubsidy`、`townshipAllowanceCheck`
+
+**B15 年度调整**
+- 文件：`main/services/annualAdjustment.ts`、`annualAdjustmentHelpers.ts`（2660 行）、`renderer/src/components/AnnualAdjustmentPage.vue`
+- 入口：`annual-adjustment:choose-files`、`social-base:preview` / `apply`、`personal-tax:generate-import`
+- 测试：**未找到**
+
+**B16 授权、IPC 安全与文件访问**
+- 文件：`main/services/licenseService.ts`（961 行）、`hardwareFingerprint.ts`、`main/ipc/ipcSecurity.ts`、`ipcGuard.ts`、`ipcChannelPolicies.ts`、`licenseApi.ts`、`appApi.ts`（auth 段）、`main/core/`、`main/security/externalFileGuard.ts`、`windowSecurity.ts`、`main/reimbursement/security/`、`main/reimbursement/safeFileProtocol.ts`、`main/reimbursement/register.ts`、`preload/preload.ts`、`shared/permissions.ts`
+- 入口：所有 IPC 调用的包装层；`license:*`、`auth:*`
+- 测试：`authPermissions`、`ipcBoundary`、`ipcWritePermissions`、`settingsIpcAccess`、`externalFileGuard`、`safeFileProtocol`、`windowSecurity`、`preloadTypeSurface`、`portalOriginGuard`；`npm run test:electron-security`
+
+**B17 报账批次**
+- 文件：`main/reimbursement/ipc/reimbursement.ts`、`crud.ts`、`import.ts`、`export.ts`、`main/reimbursement/services/reimbursementPackage.ts`、`batchReportNotes.ts`、`sourceReimbursementService.ts`、`balanceService.ts`、`paymentService.ts`、`accountingCheckDataService.ts`、`main/reimbursement/repositories/`、`main/reimbursement/security/crudPolicy.ts`、`renderer/src/reimbursement/components/ImportDialog.vue`
+- 入口：`reimbursement:prepareBatchPackage` / `confirmBatch` / `revertBatch` / `prepareBatchImportPush` / `markBatchImportPushResult`；`crud:*`；`import:*`（报账表格导入）
+- 测试：`batchReportNotes`、`reimbursementCrudPolicy`、`reimbursementImportPaths`、`reimbursementImportFile`（未提交）
+
+**B18 门户推送·工资**
+- 文件：`renderer/src/integration/salaryQuotaMatchScript.ts`（1940 行）、`salarySendReviewScript.ts`、`salarySystemImportScript.ts`、`salaryExportScript.ts`、`integratedPushController.ts`、`integrationPushPreflightScript.ts`、`monthlyRunLifecycle.ts`、`salaryPlanInputScript.ts`（及 `salaryPlanInput.user.js`）
+- 入口：一体化系统页面的推送 / 匹配按钮（webview 注入）
+- 测试：`salarySystemImportScript`、`automationScriptReuse`；`npm run check:scripts`
+
+**B19 门户推送·凭证**
+- 文件：`renderer/src/reimbursement/modules/integration/scripts/autoVoucherGenerateScript.ts`、`pushVoucherScript.ts`、`renderer/src/integration/autoVoucherEntryScript.ts`、`shared/autoVoucherGenerateRules.ts`、`main/reimbursement/services/autoVoucherGenerateRules.ts`、`integratedSubjectMapping.ts`、`renderer/src/components/AutoVoucherGenerateRulesPage.vue`
+- 入口：一体化系统页面凭证生成 / 录入 / 推送；`settings:getAutoVoucherGenerateRuleLibrary`
+- 测试：`integratedSubjectMapping`
+
+**B20 门户·直接支付与社保推送**
+- 文件：`main/reimbursement/services/integratedDirectPaymentSyncService.ts`、`renderer/src/reimbursement/modules/integration/scripts/pushDirectPayExternalDataScript.ts`、`syncDirectPaymentExportsScript.ts`、`renderer/src/integration/pushInsuranceScript.ts`、`insurancePushQueue.ts`、`main/services/insurance-push/parseInsuranceImportXlsx.ts`、`shared/insuranceDeclaration.ts`、`main/ipc/handlers/pushImportIpc.ts`
+- 入口：`integration:save-direct-payment-sync`、`insurance-push:parse-xlsx`、`voucher-push:read-xlsx`；已归档发票页「推送」
+- 测试：`pushInsuranceScriptOutcome`、`reimbursementHiddenDirectPaymentPages`
+
+**B21–B37**（中、低风险，开审时再细化入口）
+- B21：`renderer/src/components/MonthlyPayrollPage.vue`（4263 行）、`monthlyPayrollPageHelpers.ts`、`monthlyPayrollGuidance.ts`、`renderer/src/monthly-payroll/`；测试 `monthlyPayrollGuidance`、`monthlyPayrollHistoryColumns`
+- B22：`main/reimbursement/services/invoiceParser/`、`invoiceProcessingCore.ts`、`invoiceProcessor.ts`、`invoiceProcessorFlow.ts`、`invoiceParsingWorkerCore.ts`、`invoiceClassifier.ts`、`workers/invoiceProcessorWorker.ts`；测试 `invoiceParserPartySections`、`invoiceProcessingCompletion`、`invoiceProcessorWorkerBoundary`、`invoiceClassifierAmountGuard`
+- B23：`main/reimbursement/ipc/invoice.ts`、`invoiceDedup.ts`、`invoiceFileUtils.ts`、`pendingFileStore.ts`、`invoiceWorkbookImport.ts`、`invoiceInstallmentService.ts`、`shared/invoice*.ts`；测试 `invoiceDedupKey`、`invoiceWorkbookImport`、`invoiceInstallments`、`invoiceRules`、`invoiceDate`、`invoiceBatchEntry`、`invoiceSubjectSummary`
+- B24：`main/services/temporary-payroll/`、`shared/temporaryPayroll.ts`、`main/db/temporaryPayrollSchema.ts`、`temporaryPayrollIpc.ts`；测试 `temporaryPayroll*`（4 个）
+- B25：`main/services/township-allowance/townshipAllowance.ts`、`performancePayroll.ts`、`personnelExpensePlanPrefill.ts`、`shared/performancePayrollEligibility.ts`、`PerformancePayrollPage.vue`；测试 `townshipAllowanceAnnualIncrease`、`performancePayroll*`
+- B26：`hrMasterSync.ts`、`teacherDetailHrSync.ts`、`townshipHrSync.ts`、`hrDetailChildParsers.ts`、`personnelStatus.ts`、`educationNormalize.ts`、`salaryLevelNormalize.ts`、`rankResumeImport.ts`、`schoolLookup.ts`、`consistencyAudit.ts`、`ConsistencyAuditPage.vue`；入口 `hr-master-sync:*`、`teacher-detail-sync:*`、`township-sync:*`、`consistency-audit:*`；测试**未找到**
+- B27：`main/services/travel-reimbursement/`、`main/reimbursement/services/travelBatchReimbursementService.ts`、`travelLocalCopyService.ts`、`main/ipc/travelReimbursementApi.ts`、`shared/travel*.ts`、`TravelReimbursementList.vue`、`TravelReimbursementDocuments.vue`；测试 `travel*`（9 个，部分有未提交改动）
+- B28：`mobileInvoiceSyncService.ts`（953 行）、`mobileSyncServer.ts`、`mobileSyncSecrets.ts`、`mobileInvoicePayee.ts`、`ipc/mobileSync.ts`、`MobileCaptureQueue.vue`；测试 `mobileInvoicePayee`、`mobileSyncSecrets`
+- B29：`WorksheetView.vue`（2017 行）、`RecordFormDialog.vue`、`FieldStructureDialog.vue`、`ImportDialog.vue`、`worksheetViewConfig.ts`；测试 `worksheetBatchEditPopover`
+- B30：`InvoiceList.vue`（3471 行）、`ArchivedInvoiceList.vue`、`InvoiceBatchEntry.vue`、`invoiceListHelpers.ts`、`reimbursementPrint.ts`、`ReimbursementPrintControls.vue`、`AccountSubjectList.vue`、`BankAccountList.vue`、`ReimbursementWorkspace.vue`
+- B31：`voucherCheckScript.ts`（2322 行）、`voucherMergeScript.ts`（1740 行）、`shared/voucherCheckRules.ts`、`main/services/voucherCheckRules.ts`；测试 `voucherCheckFixedAsset`
+- B32：`IntegratedPortalPage.vue`（2475 行）、`recorderScript.ts`、`recorderDevTools.ts`、`portalDiagnosticsScript.ts`、`integrationModuleNavigationScript.ts`、`budgetProjectCodeScript.ts`、`portalSession.ts`、`main/ipc/nativeRecorder.ts`、`main/integration/portalFrameExecution.ts`、`main/automation/`、`main/services/automation/automationHelper.ts`、`AutomationDiagnosticsPage.vue`、`externalSiteAutofill.ts`、`externalSiteCredentials.ts`、`shared/portalHost.ts`、`portalAutomationInstall.ts`；测试 `portalAutomationInstall`、`budgetProjectCodeScript`
+- B33：`monthly-payroll/salaryPrint*.ts`、`salaryHtmlPrintService.ts`、`printSalaryViaExcel.ts`、`integratedSalaryPrint.ts`、`printSettings.ts`、`shared/salaryPrintPaper.ts`、`main/reimbursement/ipc/print.ts`；测试 `salaryPrintHtml`、`salaryPrintScripts`、`integratedSalaryPrint`
+- B34：`unitSettings.ts`、`ruleLibrary.ts`、`shared/ruleLibrary.ts`、`main/reimbursement/services/settingsService.ts`、`settingsRulesIpc.ts`、`SettingsDialog.vue`（非备份段）、`externalSites.ts`、`shared/moduleFeatures.ts`；测试 `rendererSettingsKeys`、`settingsIpcAccess`、`unitSettingsTemporaryStaff`
+- B35：`statReports.ts`、`pivot.ts`、`pivotExport.ts`、`syncReportsIpc.ts`（报表段）、`StatReportPage.vue`、`PivotPage.vue`；测试 `reportSheetNames`
+- B36：`main/services/mail/`、`main/ipc/mailApi.ts`、`MailAttachmentPage.vue`；测试 `mailEncryptionMigration`
+- B37：见下节"零散代码"
+
+### 不属于任何模块的零散代码
+
+| 位置 | 说明 |
+|---|---|
+| `main/main.ts`、`renderer/src/App.vue`（2561 行）、`appModules.ts`、`appShellHelpers.ts`、`internalToolsMode.ts`、`renderer/src/main.ts` | 应用外壳、窗口与模块切换；启动顺序（建库→注册 IPC→监控→自动备份→自动同步）需在 B06/B07 时顺带核对 |
+| `shared/types.ts`（1619 行）、`shared/types/` | 公共类型，随各模块审查时查阅 |
+| `main/services/mainLog.ts`、`pushLog.ts`、`main/core/audit/` | 日志；B16 时核对是否记录敏感信息 |
+| `PageTipsButton.vue`、`pageTips.ts` | 页面提示文案 |
+| `main/services/excelIo.ts`、`readExternalWorkbook.ts` | Excel 读写公共函数（已并入 B08） |
+| `renderer/src/automation/portalPushQueue.ts` | 对 `integration/insurancePushQueue.ts` 的转发，仍有引用 |
+| `app/scripts/`（构建、注入脚本检查、测试驱动） | 不在业务审查范围，`test:local-master-cycle` 现在只是转调两个 vitest 文件 |
+
+### 疑似死代码（仅为盘点线索，未逐条确认，审查对应批次时再下结论）
+
+| 位置 | 依据 |
+|---|---|
+| `main/automation/registry.ts` | 全仓库无任何 import |
+| `main/services/sync/syncActivation.ts` | 全仓库无任何 import；内容是旧交换包停用提示，交换子系统已于 2026-08-08 删除 |
+| `renderer/src/integration/portalDomRecorderScript.ts` | 全仓库无任何 import |
+| `main/reimbursement/services/hardwareFingerprint.ts`、`licenseService.ts`、`pushLog.ts` | 单行 `export *` 转发，无消费者（使用方都直接引 `main/services/` 下的原文件） |
+| `renderer/src/integration/voucherMergeScript.ts` | 单行转发，无消费者（同目录 `voucherCheckScript.ts`、`pushVoucherScript.ts` 两个转发仍被 `IntegratedPortalPage.vue` 使用） |
+| `renderer/src/shared/types/ipc.d.ts`、`reimbursement.d.ts` | 单行转发声明，未见直接引用；是否被 tsconfig 路径依赖待核实（怀疑） |
+
+不属于死代码、不应报告的：`funding_report*`、六张预算表、人员明细导出 / 新房补两表（"删功能留表"，AGENTS.md 已确认）；`backup.ts` 中的 `exchange` 恢复根（只为恢复老备份包而保留）。
+
+### 盘点中发现的测试空白（待审查确认）
+
+- B15 年度调整（`annualAdjustmentHelpers.ts` 2660 行，写社保基数）没有找到任何单元测试。
+- B26 人事信息同步类（`hrMasterSync` / `teacherDetailHrSync` / `townshipHrSync` / `consistencyAudit`）没有找到单元测试。
+- B09 在职转退休（`activeRetirementTransfer.ts`）没有找到测试；全部清空只在 `worksheetMutationPersistence` 中被引用，覆盖程度待核实。
+
+---
+
+## 汇总
+
+| 编号 | 标题 | 类型 | 优先级 | 把握 | 状态 |
+|---|---|---|---|---|---|
+
+---
+
+## 审查批次记录
+
+| 日期 | 范围 | 审查版本 | 发现数 |
+|---|---|---|---|
+
+---
+
+<!-- 各模块的发现追加在下方，每个模块一个二级标题 -->
