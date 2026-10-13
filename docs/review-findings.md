@@ -29,7 +29,7 @@
 |---|---|---|---|---|---|
 | B01 | 月结 / 反月结（结转→归档→推进；反月结；重跑指纹比对） | 高 | 9 文件 / ~2.6k | Monthly Close 1–4；回滚说明（数据随同步扩散） | 已审（2026-10-13，`f04b051`） |
 | B02 | 一体化三张工资表写入与初始化（自动导入、手动导入、期间护栏、在职/退休换表拦截、初始化、导入回滚） | 高 | 10 文件 / ~3.3k | Salary Import 4、8；回滚说明（清空本表） | 已审（2026-10-13，`1d1facd`） |
-| B03 | 历史工资档案（回补、文件导入、重新同步本月、清空） | 高 | 7 文件 / ~1.8k | Monthly Close 4（封存只读、local 不被覆盖）、6 | 未审 |
+| B03 | 历史工资档案（回补、文件导入、重新同步本月、清空） | 高 | 7 文件 / ~1.8k | Monthly Close 4（封存只读、local 不被覆盖）、6 | 已审（2026-10-13，`24c45f9`） |
 | B04 | 两机同步 A：同步引擎与同步包 | 高 | 7 文件 / ~2.4k | Unified Sync 1–5；Clean-Build 1、6 | 未审 |
 | B05 | 两机同步 B：变更采集、身份、表登记、自动同步、同步后失效标记 | 高 | 17 文件 / ~2.8k | Unified Sync 1–5；预算/经费年报"删功能留表" | 未审 |
 | B06 | 数据库初始化与启动校验（工资库建表、报账迁移、元数据） | 高 | 9 文件 / ~2.0k | Unified Sync 4–5；Clean-Build 1 | 未审 |
@@ -283,6 +283,11 @@
 | R-GZ-20261013-12 | 初始化的"三张表为空"检查与清空之间没有互斥，期间落库的数据会被清掉 | 潜在风险 | P3 | 怀疑 | 待确认 |
 | R-GZ-20261013-13 | "空表全量、非空只增不改"只有纯函数测试，真实导入路径上的过滤和计数失败兜底没有测试 | 测试缺口 | P2 | 确定 | 待确认（用户同意 P2；修复轮补测试） |
 | R-GZ-20261013-14 | 五险一金更新在在职工资为空时按电脑日期写业务月份，不按三张表当前期间 | 缺陷 | P3 | 很可能 | 待确认 |
+| R-GZ-20261013-15 | 回补、重新同步、文件导入都是"整月替换"，只导入一类工资文件会删掉该月其他类别的历史，且不留快照 | 缺陷 | P2 | 确定（代码路径） | 待确认 |
+| R-GZ-20261013-16 | 两台机器各自为同一月新建历史期间后同步，整包回滚且每次重试都失败，提示的出路不存在 | 缺陷 | P2 | 确定（代码路径） | 待确认 |
+| R-GZ-20261013-17 | 两台机器并发改写同一月，同步后该月明细两份并存，本地封存月混入一体化行 | 缺陷 | P2 | 很可能 | 待确认 |
+| R-GZ-20261013-18 | 文件导入多个月时遇到已月结的月份会中途报错、留下一半；"删除该月快照"入口不存在 | 缺陷 | P3 | 确定 | 待确认 |
+| R-GZ-20261013-19 | 历史档案写入门禁只有纯函数测试，回补、重新同步、文件导入、清空与恢复的真实路径都没有测试 | 测试缺口 | P3 | 确定 | 待确认 |
 
 ---
 
@@ -292,6 +297,7 @@
 |---|---|---|---|
 | 2026-10-13 | B01 月结 / 反月结 | main / `f04b051` | 5（P2 1，P3 4） |
 | 2026-10-13 | B02 三张工资表写入与初始化 | main / `1d1facd` | 7（P1 1，P2 2，P3 4） |
+| 2026-10-13 | B03 历史工资档案 | main / `24c45f9` | 5（P2 3，P3 2） |
 
 ---
 
@@ -721,3 +727,152 @@
 - B09：后端 `restoreRecycleBinBatch` 不拒绝"转退休"批次，只靠界面把按钮换成「撤销退休」（`SettingsDialog.vue:1566`）；转退休撤销用的 `insertedRetiredIds` 是本机 id，跨机器情况同 -09。
 - B26：一致性审计"人事信息回写来源表"会改三张表的姓名 / 单位 / 人员状态，无留痕、无失效（`consistencyAudit.ts:404`–`:410`）。
 - B10：工资表模式回写三张表（`integratedPayroll.ts:809`–`:849`）没有逐格留痕。
+
+## B03 历史工资档案（2026-10-13）
+
+审查版本：`main` / `24c45f9`，工作区干净，`app/package.json` 版本 2.6.51。只读审查。
+基线：`typecheck` 0 错误；`test` 113 文件 / 882 用例全通过；`test:local-master-cycle` 2 文件 / 20 用例全通过。
+
+### 链路：所有写入 / 删除历史工资档案的路径
+
+两张表：`history_salary_periods`（`UNIQUE(unit_key, year, month)`，`historySalarySchema.ts:19`）、`history_salary_records`（`period_id` 外键 `ON DELETE CASCADE`，无业务唯一键）。两表都登记为 `sync`（`syncTableRegistry.ts:115`–`:116`）。路径相对 `app/src/main`。
+
+| 路径 | 入口 | 写入方式 | 经过的关卡 | 留痕 / 回收站 | 测试 |
+|---|---|---|---|---|---|
+| 月结结转 | B01：`monthly-payroll:archive-run` → `saveAutomaticMonthCloseHistory`（`services/localSalarySnapshot.ts:161`）→ `savePeriod(..., 'local', true)` | 整月替换：已有期间行就地 UPDATE、删光明细再插入；没有就 INSERT（`services/historySalary.ts:298`–`:387`，一个事务） | 写入门禁 `assertHistoryPeriodWritable`（`:256`，事务外）；本月已有 local 封存时指纹比对、已推进无历史拒绝、已有其他封存拒绝（`localSalarySnapshot.ts:170`–`:211`） | 无逐行快照（属"新建档案"）；归档批次 meta 记 `enabled` | `monthlyPayrollLifecyclePersistence`（结转成功、中断态）；拒绝分支无测试，见 -07 |
+| 同步缺少月份（一体化回补） | 历史工资页「同步缺少月份」→ `history-salary:sync-missing` → `syncMissingHistorySalary`（`integration/historySalaryPortal.ts:56`） | 只写本机还没有的月份，`savePeriod(..., 'integrated', false)` | 本机已有的月份跳过（`:58`–`:59`）；门禁；分页不完整整月不写（`:353`–`:366`）；零行不覆盖（`:115`–`:118`） | 无 | 无（只有 `historySalarySnapshot` 测记录构造） |
+| 重新同步当前月份 | 历史工资页按钮（确认框）→ `history-salary:resync-period` → `resyncHistorySalaryPeriod`（`:63`） | 整月替换 | 月份须在一体化可同步月份内（`:70`–`:73`）；门禁：local 或封存的月份拒绝 | 无快照（被替换的旧明细直接 DELETE） | 无 |
+| 从文件导入历史工资 | 历史工资页按钮 → `history-salary:import-files` → `importHistorySalaryFiles`（`services/historySalaryFileImport.ts:44`） | 按行里的 业务年度 / 月份 分组，**每个月整月替换**（`:128`–`:133`） | 文件须识别为三张工资表之一（`:65`–`:69`）；门禁；不核对单位编码；不核对文件是否覆盖该月全部工资类别 | 无快照 | 无 |
+| 清空历史工资 | 历史工资页按钮（确认框写明本地封存月数和"会同步到另一端"）→ `history-salary:clear-all` → `clearAllHistorySalary`（`services/historySalary.ts:194`） | 两表全部 DELETE（不分单位） | 无业务关卡；权限 `payroll.edit` | 操作批次 `history-salary.clear-all` + 两表整表 `clear` 快照，同一事务（`:214`–`:241`）；回收站可见 | 无 |
+| 回收站恢复 | 设置 → 数据维护 → 回收站 → `recycle-bin:restore-batch` → `restoreRecycleBinBatch`（`services/operationLog.ts:174`） | 按原 `id`、原 `sync_uid` 重新插入；按表名排序，期间先于明细 | 原 `id` 或唯一键已占用即跳过，不覆盖；不经写入门禁 | 记 `restore` | 无 |
+| 反月结 | B01：`cancelMonthlyPayrollMonthClose` → `removeAutomaticMonthCloseHistory`（`localSalarySnapshot.ts:229`） | 删除该月 local 期间及明细（SAVEPOINT） | 仅当批次 meta `enabled` 为真且该月为 local | 无快照（由反月结整体负责） | 只有源码字符串断言（`monthlyPayrollSimpleMonthClose.test.ts:46`） |
+| 同步接收 | `sync:run` → `applyIncomingChanges` → `upsertIncomingRow`（`services/sync/syncEngine.ts:284`、`:423`） | 按 `sync_uid` 增 / 改 / 删 | **不经写入门禁**；同一行版本冲突进 `sync_conflicts`；业务唯一键撞车整包回滚（`:335`–`:341`） | — | 属 B04 |
+| 全量备份恢复 / 同步基线 | `backup:restore-full`、基线包 | 整库 / 整表 | 属 B07 / B04 | — | 属 B07 / B04 |
+
+其他：门户下载落到「下载待识别」的历史工资文件只提示用户，不自动入库（`portalDownloadClassifier.ts:175`、`IntegratedPortalPage.vue:1494`）；`system:wipe-all` 不碰历史两表（已核对 `worksheetRecords.ts`）。
+
+**出口（只读）**：历史工资页；工资条打印（`monthly-payroll/integratedSalaryPrint.ts`）；在职变动回传对比上月（`monthly-payroll/activeSalaryChangeFile.ts:270`）；退休房补基数取上年 12 月（`housing-subsidy/retireeHousingData.ts:79`，期间存在但没有退休人员时返回空数组而不是 `null`）；绩效工资资格（`performancePayroll.ts`）；临时工社保合计（`temporary-payroll/activeSideTotals.ts:97`）；月结重跑指纹（`localSalarySnapshot.ts:114`）。
+
+### 规则对照
+
+| 规则 | 结论 | 说明 |
+|---|---|---|
+| Monthly Close 4：已封存期间只读 | 本机遵守；跨机器违反 | 本机三个写入点（月结、回补、文件导入）都只经 `savePeriod`，都过门禁；封存月只有删除类路径（清空全部、反月结）能动，属设计。同步接收不经门禁，两台机器并发改同一月时，封存月会混进另一台写入的明细，见 -17。 |
+| Monthly Close 4：local 期间不得被一体化覆盖 | 本机遵守；跨机器违反 | 回补、重新同步、文件导入都传 `'integrated'`，遇 local 被门禁拒绝。跨机器：同一月一台月结、一台回补 / 文件导入时，要么同步整包卡死（-16），要么明细翻倍、local 月混入一体化行（-17）。门禁只有纯函数测试，见 -19。 |
+| Monthly Close 5：只有当前期间能更新人事信息；历史流程不得回写 | 遵守 | 历史表的全部读取方（上面"出口"）都没有写 人事信息；工资年报模块已删除（`shared/historySalary.ts:37`）；B01/B02 中写 人事信息 的路径（调资记人员编号等）不读历史表。 |
+| Monthly Close 6：工资看期间、人事看最新 | 遵守 | 历史读取都按 `unit_key + year + month` 取期间；绩效工资判断人员去向读 人事信息 当前值（`performancePayroll.ts:234`）；退休房补基数取上年 12 月历史、当前期间用 `resolveCurrentSalaryPeriod()`（`newHousingSubsidy.ts:99`–`:101`）。 |
+| 回滚说明：三表破坏性操作走"清空"并带记录 / 回收站 | 遵守（清空全部）；缺口（整月替换） | 清空全部有操作批次和整表快照，同一事务，回收站可恢复。但回补 / 重新同步 / 文件导入替换一个月时，被替换的旧明细直接 DELETE、不留快照，见 -15。 |
+| 数据随同步扩散 | 部分违反 | 清空全部会同步到另一台（确认框已写明）；两机同月并发写入的两种后果见 -16、-17。 |
+
+**清空全部的结论**（任务第 4 点）：删掉两张表的全部行（含所有单位、所有本地封存月）；删除前整表快照进 `record_change_logs`，挂在一个操作批次下，与删除同一事务；回收站里显示为原始 kind 文字 `history-salary.clear-all`（`SettingsDialog.vue:974`–`:984` 没有对应中文名，P3 文案，未单报）。同一台机器上恢复是完整的：按原 `id`、原 `sync_uid` 插回，期间先于明细，外键对得上。例外：清空后若又生成了同一月份（例如点了「同步缺少月份」），该月期间撞唯一键被跳过，其明细因外键失败计为"冲突"，恢复结果提示里能看到冲突数；办法是再清空一次后恢复原批次，可补救，所以不单报。跨机器恢复（另一台机器拿到同步过来的批次后恢复，`period_id` 是原机器的整数 id）未核实，记为范围外线索。确认框与实际删除范围的唯一差别：界面按当前单位统计月数（`listHistorySalaryPeriods` 过滤 `unit_key`），删除不分单位；单位设置变更后才有差别，未单报。
+
+### R-GZ-20261013-15：回补、重新同步、文件导入都是"整月替换"，只导入一类工资文件会删掉该月其他类别的历史，且不留快照
+
+- **类型**：缺陷
+- **模块**：B03 历史工资档案
+- **位置**：
+  - `app/src/main/services/historySalaryFileImport.ts:64`–`:124`（每个文件识别为一张表，所有行按月份分组）、`:128`–`:133`（每组调 `savePeriod` 整月替换）
+  - `app/src/main/services/historySalary.ts:309`–`:329`（已有期间：UPDATE 期间行后 `DELETE FROM history_salary_records WHERE period_id = ?`，再插入本次记录；无快照）
+  - `app/src/renderer/src/components/HistorySalaryPage.vue:229`–`:243`（成功提示"已从文件导入 N 个月、X 条"，不提示替换了什么）
+- **触发条件**：某月（一体化回补的月份，即 2026-08 改造前的月份）已有历史，例如 2025 年 12 月已回补了在职和退休。用户分两次从文件导入：先选在职工资导出文件，再选退休工资导出文件；或者只为补一个类别而导入一个文件。
+- **影响**：每次导入都把该月整月替换成"这次选中的文件里的行"。第二次导入退休文件后，该月在职明细被删；只导入一个类别时，其他类别被删。被删的明细没有操作记录、不进回收站，界面也不提示。下游后果举例：退休房补的基数取上年 12 月历史（`newHousingSubsidy.ts:100`–`:101`），该月若只剩在职人员，`loadRetireeHistoryRows` 返回空数组而不是 `null`，不会触发"请先回补"的提示，所有退休人员都变成"没有上年基数"；工资条打印、在职变动对比同理缺人。重新同步当前月份对"门户只返回了部分类别"的情况有同样效果（门户返回零行的类别直接跳过，`historySalaryPortal.ts:103`）。
+- **证据**：代码路径如上，`savePeriod` 不区分类别，替换的是整月。反证：①在同一个对话框里同时选中全部类别的文件（`multiSelections`）不会丢；②被删的数据若仍在一体化，可用「重新同步当前月份」或一次选齐文件重新导入补回，所以是"可恢复的静默丢失"；③门禁会挡住 local / 封存月，只影响一体化来源的月份；④在 `app/tests` 中没有任何测试调用 `importHistorySalaryFiles` 或 `savePeriod`。
+- **把握程度**：确定（代码路径）；"分两次导入"是推断，属自然操作（一体化按工资类别分别导出）。
+- **建议优先级**：P2。会静默删掉一个月某一类别的历史并影响房补基数等下游，但只涉及一体化来源月份，且能从一体化重新取回。
+- **如何证明**：在数据库测试里先 `savePeriod(u, {2025,12}, [在职 1 行, 退休 1 行], ..., 'integrated')`，再 `savePeriod(u, {2025,12}, [退休 1 行], ..., 'integrated')`，断言该月只剩 1 行且 `record_change_logs` 无快照；或手动：分两次从文件导入同月的在职和退休导出文件，看历史工资页该月只剩后一类。
+- **修复方向**：文件导入按"月份 × 工资类别"替换，只动本次文件涉及的类别；或替换前把旧明细记进操作批次快照，并在提示里写明替换了哪几个月、删了多少行。改写入方式需人工确认。
+- **状态**：待确认
+- **审查版本**：main / `24c45f9`
+
+### R-GZ-20261013-16：两台机器各自为同一月新建历史期间后同步，整包回滚且每次重试都失败，提示的出路不存在
+
+- **类型**：缺陷
+- **模块**：B03 历史工资档案（与 B04 同步引擎交界）
+- **位置**：
+  - `app/src/main/db/historySalarySchema.ts:19`（`UNIQUE(unit_key, year, month)`）
+  - `app/src/main/services/sync/syncEngine.ts:327`–`:341`（新增撞业务唯一键即抛错）、`:435`、`:524`–`:527`（整包回滚）、`:1378`–`:1383`（包留在目录里，每次同步重试）
+  - `app/src/shared/sync/uniqueCollision.ts:34`–`:41`、`:60`（`history_salary_periods` 没有专门提示，落到通用的"请先在本机撤销或删除其中一条"）
+  - `app/src/main/ipc/handlers/historySalaryIpc.ts:16`–`:23`（历史工资没有按月删除的入口，只有清空全部）
+- **触发条件**：两台机器同步之前，各自为同一个月新建了期间行（不是更新同一行），例如：
+  - A 机月结 9 月（新建 local 封存期间）；同步前，B 机点「同步缺少月份」，一体化已审核 9 月，B 新建 integrated 9 月；
+  - 或两台机器各自从文件导入 / 回补了同一个本机还没有的月份。
+
+  任一端已有该月、另一端是 UPDATE 同一行时不会触发（那是 -17 的情形）。
+- **影响**：A 的包在 B 上、B 的包在 A 上都撞 `history_salary_periods` 的唯一键，**整包回滚**：同包里的其他变更（如三张表推进到下月、`monthly_payroll_runs` 的月结标记、调资）也一条都进不来。每次「同步数据」都重试、都失败。用户看到的是"同步导入中止：对方的 history_salary_periods 记录与本机已有记录撞了同一个业务键（unit_key=…，year=2026，month=9）……请先在本机撤销或删除其中一条，再重新同步"，但：
+  - 没有按月删除历史的入口；
+  - 能删掉该月的只有「清空历史工资」（删所有月份，并会同步到另一端删掉对方的封存档案，确认框也这么写），或在 A 机反月结（会连带撤销归档、推进）。
+
+  两条都是破坏性的大动作，且旧包是否会在之后被"作废"从而不再重试，本次未核实（属 B04）。
+- **证据**：B01 范围外线索第 2 条，本次核实：`upsertIncomingRow` 只按 `sync_uid` 找已有行，不按业务键合并；`history_salary_records` 没有业务唯一键，所以撞车只发生在期间表，但足以让整包回滚。触发需要的 `syncMissingHistorySalary` 会把"一体化已审核、本机还没有"的所有月份都写进来，包括刚审核的当月。反证：①只要两台机器在各自写之前先同步一次就不会撞；②若只有一台机器能登录门户，回补只在那一台做，但文件导入和月结两台都能做；③撞车回滚本身是对的（防止两条档案并存），问题在于没有可用的出路。未实测。
+- **把握程度**：确定（撞车与整包回滚的代码路径）；"提示的出路不存在"确定；之后能否靠作废旧包自动恢复，无法确认。
+- **建议优先级**：P2。不丢数据，但会让同步整体停摆，而解开它的唯一软件内办法是破坏性的。
+- **如何证明**：在 `syncKernel` 的两库测试环境里：A 库 `savePeriod(u, {2026,9}, ..., 'local', true)`，B 库 `savePeriod(u, {2026,9}, ..., 'integrated')`，各自产生增量包后互相导入，断言两边都抛出唯一键错误且同包内其他表变更未落库。
+- **修复方向**：需要业务决定：一种做法是给历史期间提供按月删除（带快照、能同步）并在撞车提示里指向它；另一种是同步接收时对历史期间按业务键处理（例如 local 优先、integrated 让位）。都涉及 `syncEngine.ts` 或历史档案规则，需人工确认。
+- **状态**：待确认
+- **审查版本**：main / `24c45f9`
+
+### R-GZ-20261013-17：两台机器并发改写同一月（一台月结、一台重新同步或文件导入），同步后该月明细两份并存，本地封存月混入一体化行
+
+- **类型**：缺陷
+- **模块**：B03 历史工资档案（与 B04 同步引擎交界）
+- **位置**：
+  - `app/src/main/services/historySalary.ts:309`–`:329`、`:359`–`:382`（已有期间：UPDATE 同一期间行，删光旧明细，插入新明细，新明细是新的 `sync_uid`）
+  - `app/src/main/services/sync/syncEngine.ts:462`–`:495`（同一行版本冲突只把那一行放进 `sync_conflicts`）、`:505`–`:510`（对方新插入的明细本机没有版本记录，直接插入）；`app/src/shared/sync/changeLog.ts:133`–`:139`
+  - 写入门禁只查本机（`historySalary.ts:256`–`:286`），同步接收不经门禁
+- **触发条件**：某月已经在两台机器上同步一致（例如之前回补过的 integrated 9 月，或先前同步过来的期间行）。同步前：A 机月结 9 月（`savePeriod(..., 'local', true)`，就地改成 local 封存），B 机对 9 月点「重新同步当前月份」或从文件导入（B 本机看到的是未封存的 integrated，门禁放行）。然后同步。
+- **影响**：期间行两边都改了，进 `sync_conflicts` 等人处理；旧明细两边都删了，删除冲突无害；**但两边新插入的明细 `sync_uid` 各不相同，没有冲突，全部落库**。同步后两台机器的 9 月都同时挂着 A 的本地明细和 B 的一体化明细，每人两行。
+  - A 的 9 月是 local 封存月，却混进了一体化数据，违反 Monthly Close 4，也不再满足"封存只读"的含义；
+  - 在职变动回传（拿上月封存比）、退休房补、工资条打印、临时工合计读这个月都会看到重复人员；
+  - A 下次重跑月结的指纹比对会读到混入的行（`localSalarySnapshot.ts:114`–`:136`），9 月若需重跑会被拒；
+  - 用户处理 `sync_conflicts` 只能选期间行用哪一边，明细的重复不会消失。只能清空全部或从备份恢复。
+- **证据**：代码路径如上；`detectConflict` 对"本机没有该 `sync_uid`"直接判为不冲突，明细表没有业务唯一键兜底。反证：①需要用户在两台机器上对同一个月分别操作且中间不同步；②本次未在两库环境实测，同步采集端如何记录删除版本属 B05，推断依据是 `applyIncomingChanges` 的通用逻辑；③若 B 用的是「同步缺少月份」（只写本机没有的月份），不会走到这里。
+- **把握程度**：很可能（代码路径推理，未实测）
+- **建议优先级**：P2。会让本地封存档案混入外部数据且同步扩散，但触发需要两机交叉操作同一月，较少见。
+- **如何证明**：两库测试：两边先有同一 integrated 9 月（同一 `sync_uid`，各 2 行）；A 调 `savePeriod(..., 'local', true)` 写 2 行，B 调 `savePeriod(..., 'integrated')` 写 2 行；互导增量包；断言两边 9 月明细都是 4 行、`sync_conflicts` 只有期间行一条。
+- **修复方向**：历史期间应作为整体同步（明细随期间版本走），或在同步接收时对 local / 封存期间执行与本机相同的门禁；属 `syncEngine.ts` / 同步表处理方式变更，需人工确认。
+- **状态**：待确认
+- **审查版本**：main / `24c45f9`
+
+### R-GZ-20261013-18：文件导入多个月时遇到已月结的月份会中途报错、留下一半；"请在历史工资页删除该月快照"指向不存在的入口
+
+- **类型**：缺陷
+- **模块**：B03 历史工资档案
+- **位置**：
+  - `app/src/main/services/historySalary.ts:283`–`:285`（"如确需改用一体化数据，请先在历史工资页删除该月快照"）；`app/src/renderer/src/components/HistorySalaryPage.vue:351`–`:364`（页面只有清空全部、重新同步、文件导入、同步缺少月份）
+  - `app/src/main/services/historySalaryFileImport.ts:128`–`:133`（逐月 `savePeriod`，每月各自一个事务；某月被门禁拒绝即抛错，前面的月份已写入，后面的不再处理）；`HistorySalaryPage.vue:238`–`:239`（失败只显示错误，不刷新、不说已写入哪些月）
+- **触发条件**：①对 local 未封存的旧月份（2026-09-06 前手动"月结快照"留下的，若还有）点「重新同步当前月份」或文件导入；②同一次文件导入含多个月，其中一个是已月结（local 封存）月，例如一体化导出的全年明细含已月结的 8、9 月。
+- **影响**：①门禁先判封存（`shared/historySalary.ts:23`），月结写的 local 都是封存的，所以现役数据上用户看到的是"已封存，不能再写入；如需更正请在当月做补发/补扣"，这句是对的；"请先在历史工资页删除该月快照"只在 local 未封存的旧数据上出现，指向一个不存在的按钮，唯一能删的是清空全部（会连其他本地封存月一起删并同步到另一台）。②文件导入报错后，行顺序在前的月份已被整月替换（且按 -15 无快照），在后的月份没导入；界面只弹错误，用户不知道部分成功，重试会再次在同一月报错。
+- **证据**：全仓库 IPC 与页面中没有按月删除历史的入口（与 R-GZ-20261013-03 同源）；`importHistorySalaryFiles` 没有在写入前对所有月份预检门禁。反证：门禁本身正确，拒绝是对的；部分写入的月份都是一体化来源月份，能重新取回。
+- **把握程度**：确定
+- **建议优先级**：P3。不丢本地主本，是提示不实和半成品导入，有替代办法（导入前先剔除已月结月份的行）。
+- **如何证明**：从文件导入一份含 2026-07（integrated）和 2026-08（local 封存）两个月、且 7 月行在前的文件，断言 7 月已被替换、8 月报错、界面没有刷新 7 月。
+- **修复方向**：写入前对所有月份先过一遍门禁，有被拒的月份就整体不写并列出月份（或跳过这些月并在结果里说明）；提示文字改成实际可行的做法。与 R-GZ-20261013-03 的"按月删除"一并由用户决定。
+- **状态**：待确认
+- **审查版本**：main / `24c45f9`
+
+### R-GZ-20261013-19：历史档案写入门禁只有纯函数测试，回补、重新同步、文件导入、清空与恢复的真实路径都没有测试
+
+- **类型**：测试缺口
+- **模块**：B03 历史工资档案
+- **位置**：`app/tests/unit/localSalarySnapshotMapping.test.ts:100`–`:120`（只测 `historyPeriodWriteRejection`）；被保护的代码 `app/src/main/services/historySalary.ts:256`–`:297`（`assertHistoryPeriodWritable` 及其在 `savePeriod` 中的调用）、`app/src/main/integration/historySalaryPortal.ts:123`、`app/src/main/services/historySalaryFileImport.ts:130`、`app/src/main/services/historySalary.ts:194`
+- **触发条件**：以后重构 `savePeriod`（例如把门禁挪进调用方、或给某个调用方加"强制覆盖"参数），或新增一个写历史的调用方而不经 `savePeriod`。
+- **影响**：`docs/known-issues.md`"一次『重新同步本月』会覆盖本地主本"写明"这条的回归测试不得删除"，但现有测试只证明判定函数正确，不证明真实写入路径调用了它。上面任何一种改动都不会让 `test` 或 `test:local-master-cycle` 变红。清空全部的快照、回收站恢复两表顺序与外键，也没有测试。
+- **证据**：在 `app/tests` 中搜索 `savePeriod`、`importHistorySalaryFiles`、`syncMissingHistorySalary`、`resyncHistorySalaryPeriod`、`clearAllHistorySalary`，均无命中；涉及 `historySalary` 服务的两个测试（`integratedSalaryPrint`、`temporaryPayrollStore`）都把它 mock 掉了。
+- **把握程度**：确定
+- **建议优先级**：P3。现有代码逻辑正确，缺的是防回归；若用户认为与 R-GZ-20261013-13 同理（守的是已发生过的事故类型），可上调到 P2。
+- **如何证明**：把 `historySalary.ts:297` 的 `await assertHistoryPeriodWritable(...)` 注释掉，运行 `npm.cmd run test` 与 `npm.cmd run test:local-master-cycle`，仍全部通过。
+- **修复方向**：在 `monthlyPayrollLifecyclePersistence` 的数据库测试环境里补：local 封存月被 `savePeriod(..., 'integrated')` 拒绝且明细不变；封存月被 `'local'` 再写也拒绝；文件导入含封存月时的结果；清空全部后回收站恢复，两表行数、`sync_uid` 与外键一致。并纳入 `test:local-master-cycle`。
+- **状态**：待确认
+- **审查版本**：main / `24c45f9`
+
+### 覆盖说明
+
+- **已审查**：`main/services/historySalary.ts`（全文）、`historySalaryFileImport.ts`（全文）、`historySalarySnapshot.ts`（全文）、`main/integration/historySalaryPortal.ts`（全文，门户接口字段解析只看了是否会写不完整数据）、`main/db/historySalarySchema.ts`、`main/ipc/handlers/historySalaryIpc.ts`、`ipcChannelPolicies.ts` 中历史通道的权限、`shared/historySalary.ts`、`HistorySalaryPage.vue`（按钮与四个动作的确认 / 提示段）、`localSalarySnapshot.ts`（结转与反月结删除段）、`operationLog.ts`（回收站恢复）、`SettingsDialog.vue`（回收站段）、`syncEngine.ts`（接收、撞车、冲突与包重试段）、`uniqueCollision.ts`、`changeLog.ts:133`；历史表的全部读取方只看了是否写 人事信息 和是否按期间读取。
+- **未审查**：同步采集端如何记录删除与新增的版本（B05）；同步包失败后旧包是否会被作废（B04）；全量备份恢复与同步基线对历史表的处理（B07 / B04）；`HistorySalaryPage.vue` 的查询、分页、字段显示段；工资条打印、绩效、临时工合计对重复行的具体表现。未运行应用、未接触真实数据、未做两库实测。
+
+### 范围外线索（未展开）
+
+- B04 / B09：清空全部的回收站批次会随同步出现在另一台机器上；在另一台恢复时，`history_salary_records.period_id` 用的是原机器的整数 id，若与本机后来新建的期间 id 相同，明细会挂到别的月份上（怀疑，未核实）。
+- B04：一个同步包因撞车失败、留在目录里重试时，对方后续的包是否照常被应用（导致本机收到"后面的变更"却缺"前面的变更"），未核实。
+- B04 / B05：清空全部的快照把每行约 7 KB 的 `raw_json` 整表写进 `record_change_logs`，而该表参与同步；历史月数多时同步包体积会很大（未量化）。
+- B05：`retireeHousingData.ts:87` 查期间失败时 `.catch(() => [])` 当作"该月不存在"，与"查询出错"无法区分（轻微）。
