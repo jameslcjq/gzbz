@@ -28,7 +28,7 @@
 | 批次 | 模块 | 风险 | 规模 | 相关规则（AGENTS.md） | 状态 |
 |---|---|---|---|---|---|
 | B01 | 月结 / 反月结（结转→归档→推进；反月结；重跑指纹比对） | 高 | 9 文件 / ~2.6k | Monthly Close 1–4；回滚说明（数据随同步扩散） | 已审（2026-10-13，`f04b051`） |
-| B02 | 一体化三张工资表写入与初始化（自动导入、手动导入、期间护栏、在职/退休换表拦截、初始化、导入回滚） | 高 | 10 文件 / ~3.3k | Salary Import 4、8；回滚说明（清空本表） | 未审 |
+| B02 | 一体化三张工资表写入与初始化（自动导入、手动导入、期间护栏、在职/退休换表拦截、初始化、导入回滚） | 高 | 10 文件 / ~3.3k | Salary Import 4、8；回滚说明（清空本表） | 已审（2026-10-13，`1d1facd`） |
 | B03 | 历史工资档案（回补、文件导入、重新同步本月、清空） | 高 | 7 文件 / ~1.8k | Monthly Close 4（封存只读、local 不被覆盖）、6 | 未审 |
 | B04 | 两机同步 A：同步引擎与同步包 | 高 | 7 文件 / ~2.4k | Unified Sync 1–5；Clean-Build 1、6 | 未审 |
 | B05 | 两机同步 B：变更采集、身份、表登记、自动同步、同步后失效标记 | 高 | 17 文件 / ~2.8k | Unified Sync 1–5；预算/经费年报"删功能留表" | 未审 |
@@ -276,6 +276,13 @@
 | R-GZ-20261013-05 | 反月结只能在执行月结的那台机器上做，另一台没有入口也没有说明 | 口径疑问 | P3 | 确定 | 待确认（用户 2026-10-13 确认口径：反月结只在月结机做；提示与文档待定） |
 | R-GZ-20261013-06 | 月结 / 反月结与导入监控之间没有互斥 | 潜在风险 | P3 | 怀疑 | 待确认 |
 | R-GZ-20261013-07 | 月结重跑的三条拒绝分支和 enabled:false 分支没有服务级测试 | 测试缺口 | P3 | 确定 | 待确认 |
+| R-GZ-20261013-08 | 调资、调整房补、乡镇核对、转退休、回收站恢复改了三张表却不让本月报表过期，调整可能永远到不了一体化 | 缺陷 | P1 | 确定（代码路径） | 待确认 |
+| R-GZ-20261013-09 | 「撤销上次写入」按本机整数 id 找行，在另一台机器上可能改到别人 | 缺陷 | P2 | 很可能 | 待确认 |
+| R-GZ-20261013-10 | 工资工作表的「Excel 导入」对话框自 2.4.0 起没有打开入口，手动导入和导入回滚成了死代码 | 死代码 | P3 | 确定 | 待确认 |
+| R-GZ-20261013-11 | 期间护栏放行"比三张表当前月更晚"的文件，未月结时会把新人以下月期间插进来 | 潜在风险 | P3 | 很可能 | 待确认 |
+| R-GZ-20261013-12 | 初始化的"三张表为空"检查与清空之间没有互斥，期间落库的数据会被清掉 | 潜在风险 | P3 | 怀疑 | 待确认 |
+| R-GZ-20261013-13 | "空表全量、非空只增不改"只有纯函数测试，真实导入路径上的过滤和计数失败兜底没有测试 | 测试缺口 | P2 | 确定 | 待确认 |
+| R-GZ-20261013-14 | 五险一金更新在在职工资为空时按电脑日期写业务月份，不按三张表当前期间 | 缺陷 | P3 | 很可能 | 待确认 |
 
 ---
 
@@ -284,6 +291,7 @@
 | 日期 | 范围 | 审查版本 | 发现数 |
 |---|---|---|---|
 | 2026-10-13 | B01 月结 / 反月结 | main / `f04b051` | 5（P2 1，P3 4） |
+| 2026-10-13 | B02 三张工资表写入与初始化 | main / `1d1facd` | 7（P1 1，P2 2，P3 4） |
 
 ---
 
@@ -524,3 +532,187 @@
 - B03：`app/src/main/services/historySalary.ts:284` 的提示"请先在历史工资页删除该月快照"，同样指向一个不存在的按月删除入口。
 - B03 / B04：两台机器各自为同一月写入历史期间（各自回补，或一台回补、一台月结），且之前没有同步时，`history_salary_periods` 的 `UNIQUE(unit_key, year, month)` 会让整个同步包撞车回滚。
 - B13：已月结记录在另一台机器上没有文件，依赖「重出导入文件」，其正确性归 B13。
+
+## B02 三张工资表写入与初始化（2026-10-13）
+
+审查版本：`main` / `1d1facd`，工作区干净，`app/package.json` 版本 2.6.51。只读审查。
+基线：`typecheck` 0 错误；`test` 113 文件 / 882 用例全通过；`test:local-master-cycle` 2 文件 / 20 用例全通过。
+
+### 链路：所有写入三张表的路径
+
+路径相对 `app/src/main/services`。"失效"指把本月未归档报表标为过期（`invalidateWorksheetPayrollRuns` 或 `markIntegratedPeriodRunsOutdated`）。
+
+| 路径 | 入口 | 写入方式 | 经过的关卡 | 失效 / 留痕 | 测试 |
+|---|---|---|---|---|---|
+| 导入监控自动入库 | 导入目录文件 → `excelImportWatcher.ts:209` → `commitExcelImport(..., { integratedAutoConfirm: true })` | 新增（非空表过滤掉 update，`excelImport.ts:540`–`:543`） | 期间护栏 `excelImport.ts:313`–`:317`；换表拦截 `:319`–`:323`；缺证件号码整份拒绝 `:546`；`importQueue` 串行 `:251`–`:264`；一个事务 `:579`–`:659` | 失效：落库后标本期过期（`:335`、`:369`），在事务外、失败只打日志（`:373`–`:381`）；留痕：`import_batches` / `import_batch_rows` | 只有纯函数测试，见 -13 |
+| 手动导入 | `import:preview` / `import:commit`（`worksheetDataIpc.ts:174`–`:186`） | 同上 | 只有换表拦截、缺键拒绝；**无期间护栏**；**无失效** | 同上 | 无；**界面入口已不存在**，见 -10 |
+| 导入批次回滚 | `import:rollback-batch`（`syncReportsIpc.ts:77`）→ `rollbackImportBatch`（`excelImport.ts:1145`） | 删除本批新增行；还原更新行 | 无期间检查 | 操作批次 `import.rollback` + `delete` 快照（进回收站）；**无失效** | 无；界面入口已不存在，见 -10 |
+| 初始化工资数据 | 一体化页 / 工作表「从一体化重新初始化」→ `integrated-salary:initialize` → `initializeIntegratedSalaryData`（`integratedSalaryInitialization.ts:31`） | 清空 + 新增（走 `commitExcelImport`，带期间护栏） | 三张表全空（计数失败即停）`:42`–`:53`；无未月结报表 `:55`–`:62`；先全量备份 `:71` | 清空记 `wipe` 快照；失败自动还原并删掉快照（`:231`）；新增经导入路径失效 | `integratedSalaryInitializationGuard`（4 例，只测准入） |
+| 清空本表 | 工作表「清空本表」→ `worksheet:clear` → `clearWorksheet`（`worksheetRecords.ts:207`） | 删除全部 | 无 | 操作批次 `worksheet.clear` + `clear` 快照（进回收站）；**有失效**（同事务） | `worksheetMutationPersistence` |
+| 全部清空 | `system:wipe-all` → `wipeAllWorksheetData`（`worksheetRecords.ts:252`） | 删除全部 | 无 | `wipe` 快照进回收站；报账记录表一并清空 | `worksheetMutationPersistence`（1 例） |
+| 回收站恢复 | `recycle-bin:restore-batch` → `restoreRecycleBinBatch`（`operationLog.ts:174`） | 按原 id 新增 | 原 id 或唯一索引（证件号码+工资批次编码，`db/connection.ts:768`–`:828`）冲突即跳过；**无期间检查** | 记 `restore`；**无失效** | 无 |
+| 界面新增 / 修改 / 删除 / 批量删 / 批量改值 | `worksheet:create-record` / `update-record` / `delete-record(s)` | 新增 / 修改 / 删除 | 修改时按公式重算应发、实发（`worksheetRecords.ts:81`–`:87`）；无期间检查 | **有失效**（同事务）；删除有快照；新增、修改**无逐格留痕** | `worksheetMutationPersistence` |
+| 调资 | 在职工资「调资」→ `salary-brief:apply` → `applySalaryBrief`（`salaryBrief/salaryBriefAdjustment.ts:180`）→ `applyLoggedUpdates` | 修改 岗位工资 / 薪级工资 / 岗位津贴 / 生活补贴（只本地数据模式） | 写入前重新比对；只比 001 批次 | 带留痕、可撤销；**无失效、不重算应发实发**，见 -08；撤销见 -09 | `salaryBriefAdjustment`（不含失效、重算） |
+| 调整房补 | 退休工资「调整房补」→ `retiree-housing:apply` → `applyRetireeHousing`（`housing-subsidy/newHousingSubsidy.ts:175`） | 修改 住房补贴 | 写入前重新比对 | 同上 | `newHousingSubsidy`（同上） |
+| 乡镇补贴核对 | 乡镇补贴页 → `township-check:apply` → `applyTownshipCheck`（`township-allowance/townshipAllowanceCheck.ts:97`） | 修改 其他一、备注一（只本地数据模式） | 写入前重新比对 | 同上 | `townshipAllowanceCheck`（同上） |
+| 在职转退休 / 撤销退休 | `worksheet:retire-active-employee`、`recycle-bin:revert-retirement`（`activeRetirementTransfer.ts:70`） | 在职删除 + 退休新增；撤销反向 | 计划校验 `canApply` | 操作批次 + 删除快照；**无失效** | 无（B09 盘点已记） |
+| 五险一金更新回写 | 年度调整 `social-base:apply`（`annualAdjustment.ts:136`） | 在职工资为空：新增种子行（`annualAdjustmentHelpers.ts:2399`）；非空：修改社保字段并重算（`:2559`） | 种子只查在职工资为空；无期间护栏、无换表拦截 | 种子记导入批次；修改**无留痕、无失效**；种子期间见 -14 | 无（B15 已记） |
+| 生成报表时重算 | 生成流程 → `applyTaxAndRecomputeIntegratedActive` / `recomputeIntegratedOtherLikeWorksheet`（`monthly-payroll/integratedPayroll.ts:172`、`:344`） | 修改个税、应发、实发 | 属 B11 | 生成本身产出新报表 | 属 B11 |
+| 工资表模式回写 | 生成流程 → `applyIntegratedWriteBackPlan`（`integratedPayroll.ts:809`） | 修改 | 人工确认差异 | 记导入范围；无逐格留痕 | 属 B10 |
+| 一致性审计回写 | `consistency-audit:apply`（`consistencyAudit.ts:404`） | 修改 姓名 / 单位 / 人员状态 | 只处理 warning 级 | 无留痕、无失效 | 属 B26 |
+| 月结推进 / 反月结 | B01 | 修改期间、清零补发补扣 | 见 B01 | 见 B01 | 见 B01 |
+| 同步接收 | `sync:run` → `applyIncomingChanges` | 按 `sync_uid` 新增 / 修改 / 删除 | 属 B04 | 接收端按指纹失效（`sync/syncSalaryInvalidation.ts`） | 属 B04 / B05 |
+| 全量备份恢复 | `backup:restore-full` | 整库替换 | 属 B07 | — | 属 B07 |
+
+**出口**：月度工资报表生成（读三张表）；推送前检查只看 `is_outdated` 和复核结果（`monthly-payroll/monthlyPayrollRuns.ts:887`–`:926`）；月结结转把三张表原样封存进历史（`localSalarySnapshot.ts:161`）；在职 / 退休房补变动文件拿本月三张表与上月封存比（`monthly-payroll/activeSalaryChangeFile.ts:23`）。
+
+### 规则对照
+
+| 规则 | 结论 | 说明 |
+|---|---|---|
+| Salary Import 4：一体化明细直接入库，不扣留为专项文件；"成功 0 行"必须说明原因 | 遵守（现役路径） | 监控器先判专项文件（`excelImportWatcher.ts:195`），再直接入库；全部跳过时消息写明"新增 0 行，跳过已存在 N 行"及整体替换办法（`describeAppendOnlyResult`）；无期间的空文件被护栏拒绝。已失去入口的手动导入对话框只显示"导入完成：0 行"，见 -10。 |
+| Salary Import 5：按 工资类别名称 等内容推断目标表 | 无法确认 | 推断逻辑在 `worksheetInference.ts`，属 B08，本批未审。 |
+| Salary Import 6：其他工资是退休工资按 备注一 拆出的 | 遵守 | 拆分规则 非空→其他工资、空→退休工资，覆盖所有行（`worksheetInference.ts:136`–`:143`）；导入时按行分组分别写入。补充（未单报）：两组分开提交，后一组失败时前一组已落库，且这时不会执行失效标记（`excelImport.ts:348`–`:369`），已并入 -08。 |
+| Salary Import 7：文件名别名只是候选 | 遵守 | `fileNameAliases` 为空数组（`worksheetInference.ts:37`）。 |
+| Salary Import 8：空表全量、非空只增不改 | 遵守（所有导入路径） | 唯一的导入写入点是 `insertRowsAsBatch`，非空时过滤掉 update（`excelImport.ts:540`–`:543`）；三张表另有唯一索引（证件号码+工资批次编码）兜底。初始化走同一函数；五险一金种子只在在职工资为空时写。只有纯函数测试，见 -13。 |
+| Salary Import 8：计数失败按非空处理 | 遵守 | 导入：失败时 `existing = 1`（`excelImport.ts:1284`–`:1293`）；初始化：失败即停（`integratedSalaryInitialization.ts:273`–`:275`，有测试）；五险一金种子：计数失败直接抛错，不写。没有路径把计数失败当成空表。 |
+| Salary Import 8：整体替换先清空本表，破坏性一步单独承担 | 遵守 | 导入不删不改已有行。删除全部行的入口有四个：清空本表、全部清空、初始化（只在全空时）、导入回滚（只删本批新增）；都写操作批次和删除快照，都能在回收站恢复。恢复按原 id 和唯一索引跳过冲突行，不覆盖现有行；恢复不检查期间、不使报表过期（见 -08）。初始化失败时会删掉自己的快照，见 -12。 |
+| Salary Import 8：期间护栏（单一期间、不早于表内最新、不晚于下一自然月） | 部分遵守 | 覆盖导入监控和初始化两个现役自动入口；手动导入（已无界面）和五险一金种子不经过护栏。护栏放行"晚于三张表当前月"的文件，见 -11。 |
+| Salary Import 8：直接导入后标记本期报表过期 + needs-repush | 遵守（有缺口） | 有标记，但在事务外、失败只打日志；且标记用的是另一份 UPDATE，与 `invalidateWorksheetPayrollRuns.ts:13`–`:15` 注释"只有一份"不符。并入 -08。 |
+| Monthly Close 2：三张表只放当月 | 部分违反 | 导入护栏、回收站恢复、五险一金种子三处都可能写进别的月份（-11、-14；恢复见规则 8 一行）。下游生成和月结都会拒绝混月（`payrollPeriod.ts:50`–`:75`、`:88`–`:98`），所以不会算错，但要人工删行。调资、调整房补、乡镇核对只改表内现有行，期间随行，遵守。 |
+| Monthly Close 3：覆盖保护靠规则 8，不靠期间比较 | 遵守 | 导入匹配已有行只看证件号码+工资批次编码，不看期间（`excelImport.ts:1417`–`:1438`），与本条一致。 |
+
+### R-GZ-20261013-08：调资、调整房补、乡镇核对、转退休、回收站恢复改了三张表却不让本月报表过期，调整可能永远到不了一体化
+
+- **类型**：缺陷
+- **模块**：B02 三张工资表写入（与 B13 推送、B14 工资调整交界）
+- **位置**：
+  - `app/src/main/services/loggedFieldUpdates.ts:31`–`:58`（`applyLoggedUpdates` 只改格子，不调失效，也不重算应发 / 实发）、`:98`–`:122`（撤销同样）
+  - 调用方：`salaryBrief/salaryBriefAdjustment.ts:213`、`housing-subsidy/newHousingSubsidy.ts:188`、`township-allowance/townshipAllowanceCheck.ts:130`
+  - `app/src/main/services/activeRetirementTransfer.ts:83`–`:145`（转退休）、`app/src/main/services/operationLog.ts:174`–`:247`（回收站恢复）、`app/src/main/services/annualAdjustmentHelpers.ts:2559`–`:2600`（五险一金修改）：都不调失效
+  - `app/src/main/services/excelImport.ts:348`–`:354`、`:369`（拆分导入后一组失败时，前一组已落库但不会走到失效）；`:373`–`:381`（失效在事务外，失败只 `console.warn`）
+  - 对照：`app/src/main/services/worksheetRecords.ts:55`、`:100`–`:102`、`:141`、`:186`、`:235` 在同一事务里失效，`worksheetMutationPersistence.test.ts` 还测了"失效失败则修改回滚"
+  - `app/src/main/services/sync/syncSalaryInvalidation.ts:17`–`:18`：注释称"本地每一条写路径都调了 invalidateWorksheetPayrollRuns 或 markIntegratedPeriodRunsOutdated"，与上面不符
+- **触发条件**：本地数据模式，本月报表已生成、未月结，然后执行调资、调整房补、乡镇补贴核对（或它们的撤销）、在职转退休、回收站恢复中的任意一项，之后没有手动重新生成就推送和月结。
+- **影响**：以调资为例：
+  1. 报表仍显示有效，推送前检查只看 `is_outdated`（`monthlyPayrollRuns.ts:900`），放行。推送出去的在职变动文件是调资前生成的，不含这个人的变动。
+  2. 月结把调资后的三张表原样封存（`localSalarySnapshot.ts:161`）。由于格子是直接改的、没有重算，封存里这个人的岗位工资是新值，应发 / 实发仍是旧值，前后不一致。
+  3. 下月生成时，在职变动文件拿本月和**已含新值的**上月封存比（`activeSalaryChangeFile.ts:23`），这个人没有变化，不出文件。
+
+  结果是这次调资永远没有送进一体化，系统里也没有任何提示。调整房补走退休房补变动文件，同理。转退休、回收站恢复是人员增减，后果是报表少人或多人。
+- **证据**：上述路径中搜索 `invalidateWorksheetPayrollRuns`、`markPayrollRunsOutdated`、`markIntegratedPeriodRunsOutdated`，均无调用（全 `main` 目录只有 `worksheetRecords.ts` 和 `excelImport.ts` 两处调用）。月结和推送都不比对 `salary_tables_fingerprint`，该指纹只在同步接收时读取（`syncSalaryInvalidation.ts:97`–`:110`）。反证：①三个调整功能的提示写着"生成月度报表时会对比上月封存，自动出变动文件"，暗示要重新生成，但没有强制，也没有把已有报表标过期；②生成时会重算应发实发并写回（`integratedPayroll.ts:172`、`:344`），所以只要重新生成，第 2 步的不一致会消失；③三个调整功能的测试都没有断言失效或重算。
+- **把握程度**：确定（代码路径）；"用户生成后又调资且不重新生成"是推断，属正常操作顺序之一（复核发现问题再改）。
+- **建议优先级**：P1。关键金额变动静默丢失、不会进入下游，且月结后无法从界面发现；不是数据损坏，不到 P0。
+- **如何证明**：在 `monthlyPayrollLifecyclePersistence` 的测试环境里：生成一条本月报表；调用 `applySalaryBrief` 改一人岗位工资；断言该报表 `is_outdated` 仍为 0、`assertMonthlyPayrollRunPushable` 返回 ok；再月结，断言封存记录里该人岗位工资为新值、应发未变。
+- **修复方向**：让 `applyLoggedUpdates` / 撤销、转退休、回收站恢复、五险一金修改在同一事务里调 `invalidateWorksheetPayrollRuns`，并在改金额格子时按公式重算应发实发（与 `updateRecord` 一致）；导入的失效改为在写入事务内、失败即整体失败。涉及多个模块和"三张表写入规则"，需人工确认。
+- **状态**：待确认
+- **审查版本**：main / `1d1facd`
+
+### R-GZ-20261013-09：「撤销上次写入」按本机整数 id 找行，在另一台机器上可能改到别人
+
+- **类型**：缺陷
+- **模块**：B02 三张工资表写入（带留痕写入，与 B14 交界）
+- **位置**：`app/src/main/services/loggedFieldUpdates.ts:81`–`:88`（取最近一次未撤销的批次，不分机器）、`:110`–`:120`（按 `record_id` 取行，只比对改过的那几列，相等就写回旧值）；`record_change_logs.record_id` 不随同步映射（见 R-GZ-20261013-05 的证据：`syncEngine.ts:317`）
+- **触发条件**：A 机做了调资（或调整房补、乡镇核对）并同步到 B 机，在 B 机点「撤销上次写入」。两台机器同一个人的行 `id` 不同（清空重导、各自导入、同步基线都会造成），而 B 机上恰好以 A 机那个 `id` 存在的行，被改的那几列刚好等于写入后的值。
+- **影响**：B 机把另一个人的岗位工资 / 住房补贴 / 其他一改回成 A 机那个人的旧值，提示"已撤销 N 行"，真正该撤销的人没撤。错误随同步扩散回 A 机。调资常常只改一两项，标准金额（岗位工资、乡镇补贴标准）在同一单位里大量重复，"刚好相等"并不罕见。
+- **证据**：`operation_batches`、`record_change_logs` 都是同步表（B01 链路），B 机能找到 A 机的批次；撤销的行定位只有 `WHERE id = ?`，没有核对证件号码或 `sync_uid`。反证：行不存在或值不等时会跳过（安全）；同一台机器上撤销是正确的。R-05 已确认"反月结只在月结机做"，但这里是另一个入口，界面上没有类似限制。另外撤销不检查批次 meta 里的 `period`：月结后再撤销，会把已封存月的调整从当前月改回去（相当于一次新的当月更正，记为口径疑问，不单报）。
+- **把握程度**：很可能（代码路径确定；实际撞上的概率取决于两机 id 是否错开和金额是否相同，未实测）
+- **建议优先级**：P2。会改错人的金额并同步扩散，但需要跨机器撤销这一前提，且撤销者通常会看到结果。
+- **如何证明**：在测试中造两行（甲 id=1、乙 id=2，岗位工资相同），对甲写一条 `record_id=2` 的调资日志（模拟另一台机器的 id），调用 `revertLastSalaryBrief`，断言乙的岗位工资被改。
+- **修复方向**：撤销时按 `before_values` 里的证件号码（或 `sync_uid`）再核对一次身份，对不上就跳过；或与反月结一样，限定只在写入的那台机器上撤销并给出提示。
+- **状态**：待确认
+- **审查版本**：main / `1d1facd`
+
+### R-GZ-20261013-10：工资工作表的「Excel 导入」对话框自 2.4.0 起没有打开入口，手动导入和导入回滚成了死代码
+
+- **类型**：死代码（兼文档不一致）
+- **模块**：B02 三张工资表写入
+- **位置**：
+  - `app/src/renderer/src/App.vue:180`（`importDialogVisible` 只有初值 false）、`:1829`–`:1834`（对话框挂着但无人打开）；打开按钮在 `d349fa5`（2.4.0，2026-07-22）删除
+  - `app/src/renderer/src/components/ImportDialog.vue`（整个组件）；报账模块两处同名引用 `@/components/ImportDialog.vue` 指向 `renderer/src/reimbursement/components/`（`app/vite.config.mts` 中 `@` 的别名），不是这一个
+  - 仍注册的通道：`app/src/main/ipc/handlers/worksheetDataIpc.ts:167`–`:190`（`import:choose-file` / `preview` / `commit` / `list-batches`）、`app/src/main/ipc/handlers/syncReportsIpc.ts:77`（`import:rollback-batch`）
+- **触发条件**：无（已无入口）。
+- **影响**：本文件审查计划把 `import:preview` / `import:commit` / `import:rollback-batch` 列为 B02 入口，实际用户无法到达；用户也就没有"回滚导入批次"可用，误导入只能删行或清空本表。若以后有人重新接上这个对话框，下面这些潜伏问题会一起回来：①预览不按只增不改算差异（`excelImport.ts:238`），会提示"更新 N 行"，确认框写"系统将只更新变化字段"，实际提交时这些更新全被过滤（`ImportDialog.vue:96`–`:112`）；②成功提示只显示"导入完成：0 行"，不显示跳过原因（`ImportDialog.vue:113`），违反 Salary Import 4；③手动提交不经期间护栏、不标报表过期（`excelImport.ts:313`）；④回滚不标报表过期。
+- **证据**：全仓库搜索 `importDialogVisible`，渲染端只有声明和 `v-model` 两处；`git log -S"importDialogVisible = true"` 指向 `d349fa5`。`commitExcelImport`、`previewExcelFile` 仍被导入监控和初始化在主进程内直接调用，不是死代码；死的是这条 IPC 入口和对话框。
+- **把握程度**：确定
+- **建议优先级**：P3。不影响现有业务；属清理项。
+- **如何证明**：全局搜索 `importDialogVisible.value = true` 无结果；运行程序，工资工作表上找不到"导入"按钮。
+- **修复方向**：由用户决定删除（对话框、上述 IPC 通道、preload 方法）还是重新接上；重新接上需先修掉上面四点。删除代码需人工确认，应作为独立任务。
+- **状态**：待确认
+- **审查版本**：main / `1d1facd`
+
+### R-GZ-20261013-11：期间护栏放行"比三张表当前月更晚"的文件，未月结时会把新人以下月期间插进来
+
+- **类型**：潜在风险
+- **模块**：B02 三张工资表写入（期间护栏）
+- **位置**：`app/src/main/services/monthly-payroll/payrollPeriod.ts:112`–`:127`（只拦早于表内最新、晚于下一自然月）；`app/src/main/services/monthly-payroll/integratedAutoImportGuard.ts:37`；`app/src/main/services/excelImport.ts:1417`–`:1438`（找已有行只看证件号码+工资批次编码，不看期间）、`:540`–`:543`
+- **触发条件**：三张表停在 9 月、尚未月结，一份 10 月的一体化工资明细落进导入目录（例如一体化那边先做了月结，或下载了下月数据）。文件期间 10 月 ≥ 表内 9 月、≤ 下一自然月，护栏放行。
+- **影响**：只增不改把已有的人全部跳过，只把 10 月才有的新人以 10 月期间插进来，三张表变成 9 月 + 10 月混月。标过期的是 10 月报表（不存在），9 月报表不受影响。之后生成和月结都会以"三张工资表必须全部为 9 月数据"拒绝，需要人工找出并删掉这几行；删掉后这几个新人要等月结推进后重新导入。不会算错钱。
+- **证据**：护栏注释写明上界放到下一自然月是为"月结后中转数据前滚"留口子（`integratedAutoImportGuard.ts:15`–`:16`），即设想的是表已推进到 10 月的情况；表还在 9 月时没有对应判断。反证：生成侧 `assertIntegratedTablePeriodStates`、月结侧 `decideMonthCloseWorksheetState` 都会拒绝混月，所以是"堵住后要人工清理"，不是静默算错。
+- **把握程度**：很可能（代码路径确定；实际有多常见未核实）
+- **建议优先级**：P3。下游有拦截，影响是返工。
+- **如何证明**：调用 `decideIntegratedAutoImport([{ year: 2026, month: 10 }], { year: 2026, month: 9 }, { year: 2026, month: 11 })`，断言返回 `ok`；再在表内放一行 9 月数据、导入一份含新人的 10 月文件，断言表内出现 10 月行。
+- **修复方向**：非空表时要求文件期间等于表内当前期间（`resolveCurrentSalaryPeriod()`），只在表为空时放行到下一自然月；改护栏属三张表写入规则改动，需人工确认。
+- **状态**：待确认
+- **审查版本**：main / `1d1facd`
+
+### R-GZ-20261013-12：初始化的"三张表为空"检查与清空之间没有互斥，期间落库的数据会被清掉
+
+- **类型**：潜在风险
+- **模块**：B02 初始化工资数据
+- **位置**：`app/src/main/services/integratedSalaryInitialization.ts:42`–`:53`（计数检查）、`:69`–`:76`（之后才暂存文件、取快照、做全量备份、清空）、`:94`–`:95`、`:231`（失败时按旧快照还原，并删掉本次清空的回收站快照）；`app/src/main/services/excelImport.ts:251`–`:264`（`importQueue` 只串行 `commitExcelImport`，不包括初始化的检查和清空）；初始化不调用 `markSyncBusy`
+- **触发条件**：初始化执行中（全量备份要打包整个数据目录，耗时数秒以上），导入监控恰好入库了一份三张表文件，或自动同步收到了三张表的数据。
+- **影响**：
+  - 新数据落在"计数检查之后、清空之前"：被清空。若初始化最终成功，这些行只在回收站里，原导入批次仍显示"已导入"，用户不知道被清掉了。若初始化失败，按旧快照还原（不含这些行），再删掉回收站快照（`:231`），这些行就彻底没了，只能从「已导入」目录重新导入或从备份恢复。
+  - 新数据落在"清空之后、初始化导入之前"：初始化自己的导入变成只增不改，同一人同批次的行被跳过，结果显示成功。
+  - 两种情况都等于"三张表不全为空时初始化没有停下"。
+- **证据**：代码路径如上；与 R-GZ-20261013-06（月结与导入无互斥）同类。反证：初始化是首次建账动作，通常在导入目录空闲时进行；时间窗不大；落库数据的源文件仍在「已导入」目录，可补救。未实测。
+- **把握程度**：怀疑
+- **建议优先级**：P3。概率低、可补救。
+- **如何证明**：在测试里让 `createBackup` 等待一个 Promise，期间调用 `commitExcelImport` 向在职工资写一行，放行后断言初始化仍成功且该行不在表中；再让后续导入抛错，断言回收站中也找不到该行。
+- **修复方向**：初始化全程标记忙（导入监控和自动同步都检查），并在清空的同一事务里再数一次三张表，不为空就停下。
+- **状态**：待确认
+- **审查版本**：main / `1d1facd`
+
+### R-GZ-20261013-13："空表全量、非空只增不改"只有纯函数测试，真实导入路径上的过滤和计数失败兜底没有测试
+
+- **类型**：测试缺口
+- **模块**：B02 三张工资表写入
+- **位置**：`app/tests/unit/integratedSalaryImportMode.test.ts`（只测 `decideIntegratedSalaryImportMode` / `describeAppendOnlyResult`）；被保护的代码 `app/src/main/services/excelImport.ts:540`–`:544`（过滤 update）、`:1279`–`:1295`（计数失败按非空）；`app/scripts/run-local-master-cycle-test.mjs`；AGENTS.md「检查命令」中 `test:local-master-cycle` 一行
+- **触发条件**：以后重构导入时，删掉 `:541`–`:543` 的过滤，或把 `:1292` 的兜底改成 `existing = 0`。
+- **影响**：AGENTS.md 要求月结、三张表写入相关改动"必须保证 test:local-master-cycle 中「空表全量 / 非空只增不改」断言为绿"，而这条命令只跑纯函数，上面两种改坏都不会让它变红。这是 `docs/known-issues.md`"一体化导出改写已有行，下游覆盖上游"的唯一防线。期间护栏的数据库胶水（`integratedAutoImportGuard.ts`）和换表拦截在真实导入路径上的调用顺序（必须在任何写入之前）同样只有纯函数测试。
+- **证据**：在 `app/tests` 中搜索 `commitExcelImport`、`resolveIntegratedSalaryAppendOnly`、`assertIntegratedAutoImportPeriod`、`assertNoRetirementImportConflict`，只有 `integratedSalaryInitializationGuard` 引用 `commitExcelImport`，且是 mock 掉的。
+- **把握程度**：确定
+- **建议优先级**：P2。现有代码逻辑正确，但被保护的是已发生过的事故类型，且项目文档明确依赖这条测试命令把关；按测试缺口惯例应为 P3，因防线唯一而上调一级，请用户定夺。
+- **如何证明**：把 `excelImport.ts:542` 改为直接用 `rawImportPlan`（不过滤），运行 `npm.cmd run test:local-master-cycle`，仍为绿。
+- **修复方向**：在 `monthlyPayrollLifecyclePersistence` 的数据库测试环境里补：非空表导入同一人新金额，断言已有行不变、新增人员插入、提示含跳过数；计数查询抛错时同样不改；旧期间文件被护栏拒绝且无写入；换表冲突整份拒绝且拆分的两组都没写。并把这几例纳入 `test:local-master-cycle`。
+- **状态**：待确认
+- **审查版本**：main / `1d1facd`
+
+### R-GZ-20261013-14：五险一金更新在在职工资为空时按电脑日期写业务月份，不按三张表当前期间
+
+- **类型**：缺陷
+- **模块**：B02 三张工资表写入（与 B15 年度调整交界）
+- **位置**：`app/src/main/services/annualAdjustmentHelpers.ts:2399`–`:2410`（只查在职工资是否为空）、`:2529`–`:2530`（`业务年度` / `月份` 取 `new Date()`）；调用处 `app/src/main/services/annualAdjustment.ts:169`–`:176`
+- **触发条件**：工资表数据源、勾选回写数据库，在职工资为空而退休工资 / 其他工资已有数据，且执行当天的自然月与三张表当前月不同（例如 1 月初做上年 12 月的年度调整）。
+- **影响**：在职工资被写成另一个月，三张表混月，生成和月结被拒，需要人工改月份或删行。这条路径也不经过期间护栏和在职 / 退休换表拦截。
+- **证据**：Monthly Close 2 要求操作"三张表当前所在月"时用 `resolveCurrentSalaryPeriod()`，不要自己推；这里按电脑日期推。反证：在职工资为空时这条路径才触发，实际多在首次建账时用到；退休 / 其他也为空时不会混月；下游会拒绝混月。
+- **把握程度**：很可能（代码路径确定；实际触发频率未核实）
+- **建议优先级**：P3。触发面窄，下游有拦截。
+- **如何证明**：退休工资放一行 2025 年 12 月数据，把系统时间设在 2026 年 1 月，调用 `seedIntegratedActiveFromSalarySummary`，断言新行月份为 2026-01。
+- **修复方向**：种子行期间取 `resolveCurrentSalaryPeriod()`，三张表全空时再退回到自然月或要求用户指定；属三张表写入规则改动，需人工确认。
+- **状态**：待确认
+- **审查版本**：main / `1d1facd`
+
+### 覆盖说明
+
+- **已审查**：`excelImport.ts`（导入、预览、回滚、只增不改、计数兜底、拆分）、`shared/integratedSalaryImportMode.ts`、`integratedAutoImportGuard.ts`、`payrollPeriod.ts`、`retirementImportConflictGuard.ts`、`shared/retirementImportConflict.ts`、`integratedSalaryInitialization.ts`、`excelImportWatcher.ts`（三张表入库段）、`worksheetRecords.ts`、`operationLog.ts`（回收站）、`loggedFieldUpdates.ts`、调资 / 调整房补 / 乡镇核对的写入与撤销段、`activeRetirementTransfer.ts`（写入段）、`annualAdjustmentHelpers.ts`（写在职工资两段）、`invalidateWorksheetPayrollRuns.ts`、推送前检查、`ImportDialog.vue` 及其入口。
+- **未审查**：`monthly-payroll/detailImport.ts`（只写社保 / 个税明细表，不写三张表，已核实）；`salaryImportScope.ts`（只记导入范围）；`worksheetInference.ts` 的推断规则（B08）；生成时重算（B11）、工资表模式回写（B10）、一致性审计（B26）、同步接收（B04）、备份恢复（B07）只列入链路表，未展开；渲染端调整面板的交互未看。未运行应用、未接触真实数据。
+
+### 范围外线索（未展开）
+
+- B11：`monthly-payroll/integratedPayroll.ts:365`–`:373` 退休 / 其他工资重算只取同一证件号码 `id` 最大的一行，同一人有两个工资批次时，另一行的实发是否重算、是否计入合计，待核实（怀疑）。
+- B04 / B05：回收站恢复按原 `sync_uid` 重新插入已删除的行，对方机器是否接受一个曾被删除的 `sync_uid` 重新出现，未核实。
+- B09：后端 `restoreRecycleBinBatch` 不拒绝"转退休"批次，只靠界面把按钮换成「撤销退休」（`SettingsDialog.vue:1566`）；转退休撤销用的 `insertedRetiredIds` 是本机 id，跨机器情况同 -09。
+- B26：一致性审计"人事信息回写来源表"会改三张表的姓名 / 单位 / 人员状态，无留痕、无失效（`consistencyAudit.ts:404`–`:410`）。
+- B10：工资表模式回写三张表（`integratedPayroll.ts:809`–`:849`）没有逐格留痕。
