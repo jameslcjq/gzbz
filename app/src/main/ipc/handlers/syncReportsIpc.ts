@@ -24,7 +24,7 @@ import { STAT_REPORT_DEFS, drillStatReport, exportStatReport, runStatReport } fr
 import { applyHrMasterSyncFromIntegrated, previewHrMasterSyncFromIntegrated } from '../../services/hrMasterSync'
 import { applyTeacherDetailMasterSync, previewTeacherDetailMasterSync } from '../../services/teacherDetailHrSync'
 import { applyTownshipMasterSync, fillTownshipIdCardsByHrName, previewTownshipMasterSync } from '../../services/townshipHrSync'
-import { createFullBackup, listFullBackups, restoreFullBackup } from '../../services/backup'
+import { createFullBackup, listFullBackups, scheduleFullBackupRestore } from '../../services/backup'
 import { deletePivotConfig, getPivotConfig, listPivotConfigs, runPivot, savePivotConfig } from '../../services/pivot'
 import { exportPivotToExcel } from '../../services/pivotExport'
 import { listLookupFailures } from '../../services/lookupFailureQueries'
@@ -73,7 +73,7 @@ export function registerSyncReportsIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   ipcMain.handle('backup:create-full', (): Promise<FullBackupSummary | null> => createFullBackup())
   ipcMain.handle(
     'backup:restore-full',
-    (_event, fileName?: string): Promise<FullBackupSummary | null> => restoreFullBackup(fileName)
+    (_event, fileName?: string): Promise<FullBackupSummary | null> => scheduleFullBackupRestore(fileName)
   )
 
   ipcMain.handle('pivot:list-configs', (): Promise<PivotConfigSummary[]> => listPivotConfigs())

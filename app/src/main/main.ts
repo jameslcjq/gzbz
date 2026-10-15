@@ -34,7 +34,7 @@ import {
 } from './services/excelImportWatcher'
 import { applyAnnualTownshipYearIncreaseIfNeeded } from './services/township-allowance/townshipAllowance'
 import { appendMainLog, installMainProcessLogging } from './services/mainLog'
-import { runDailyAutoBackup } from './services/backup'
+import { offerEmergencyRestore, runDailyAutoBackup, runScheduledRestoreAtStartup } from './services/backup'
 import { readRestoreMaintenanceRequired } from './services/restoreMarker'
 import { ensureSyncTableRegistry } from './services/sync/syncRegistryStore'
 import { ensureSyncSchema } from './services/sync/syncSchema'
@@ -519,13 +519,12 @@ app.whenReady().then(async () => {
 
   const restoreMaintenance = readRestoreMaintenanceRequired()
   if (restoreMaintenance) {
-    dialog.showErrorBox(
-      '数据恢复未完成',
-      `上次恢复及自动回滚均未完成，程序已进入维护状态，不能继续办理业务。\n\n${restoreMaintenance.message}\n\n恢复前安全备份：${restoreMaintenance.safetyBackupPath}\n\n请保留该文件并使用应急恢复入口处理。`
-    )
+    await offerEmergencyRestore(`数据恢复未完成：${restoreMaintenance.message}\n\n原安全备份或原件位置：${restoreMaintenance.safetyBackupPath}`)
     app.quit()
     return
   }
+
+  if (await runScheduledRestoreAtStartup()) return
 
   installMainProcessLogging()
   appendMainLog('info', 'startup', `应用启动 ${appDisplayName} v${app.getVersion()}`)
@@ -542,10 +541,7 @@ app.whenReady().then(async () => {
   } catch (error) {
     // 数据库打不开继续跑只会让后续每个操作散点报错——明示并退出（R-07 fail-fast）。
     appendMainLog('fatal', 'startup', '数据库初始化失败', error)
-    dialog.showErrorBox(
-      '数据库初始化失败',
-      `工资数据库无法打开，程序无法继续运行。\n\n${error instanceof Error ? error.message : String(error)}\n\n请检查数据目录是否可写、磁盘是否已满，或从备份恢复后重试。`
-    )
+    await offerEmergencyRestore(`工资数据库无法打开：${error instanceof Error ? error.message : String(error)}`)
     app.quit()
     return
   }

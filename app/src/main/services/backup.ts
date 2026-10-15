@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import {
   copyFile,
+  cp,
   mkdtemp,
   mkdir,
   readFile,
@@ -27,11 +28,13 @@ import {
 } from '../config/paths'
 import { closeDatabase, exec, getDatabase, getDatabasePath } from '../db/connection'
 import { BUSINESS_BACKUP_ZIP_LIMITS, visitSafeZip } from '../security/safeZip'
-import { getCachedLicenseStatus } from './licenseService'
+import { getCachedLicenseStatus, getEmergencyRestoreLicenseStatus } from './licenseService'
+import { inspectEmergencyRestoreDatabase } from './emergencyRestoreDatabase'
 import {
   clearRestoreMaintenanceRequired,
   markBusinessDataRestored,
-  markRestoreMaintenanceRequired
+  markRestoreMaintenanceRequired,
+  readRestoreMaintenanceRequired
 } from './restoreMarker'
 import type { BackupSummary, FullBackupSummary } from '../../shared/types'
 
@@ -191,9 +194,55 @@ export async function createFullBackupAtPath(destinationPath: string): Promise<F
   return buildFullBackupPackage(ensureBackupExtension(destinationPath))
 }
 
-export async function restoreFullBackup(fileName?: string): Promise<FullBackupSummary | null> {
+const RESTORE_ARGUMENT = '--gongzi-restore-file='
+
+function normalRestartArguments(): string[] {
+  return process.argv.slice(1).filter(arg => !arg.startsWith(RESTORE_ARGUMENT))
+}
+
+export async function scheduleFullBackupRestore(fileName?: string): Promise<null> {
+  let sourcePath: string | undefined
+  if (fileName) sourcePath = resolveBackupPackagePath(fileName)
+  else {
+    const selected = await dialog.showOpenDialog({ title: '选择全量数据备份', properties: ['openFile'],
+      filters: [{ name: '全量备份（含旧版）', extensions: ['ljgzbackup', 'zip'] }] })
+    if (selected.canceled) return null
+    sourcePath = selected.filePaths[0]
+  }
+  if (!sourcePath || !existsSync(sourcePath)) throw new Error('全量备份文件不存在')
+  const choice = await dialog.showMessageBox({ type: 'warning', title: '进入专用恢复阶段',
+    message: '程序将关闭业务窗口并重启，暂停所有后台任务后校验备份。',
+    detail: '请先保存正在编辑的内容。备份校验完成后，还会再次确认是否覆盖数据。',
+    buttons: ['保存后重启恢复', '取消'], defaultId: 1, cancelId: 1 })
+  if (choice.response !== 0) return null
+  app.relaunch({ args: [...normalRestartArguments(), RESTORE_ARGUMENT + resolve(sourcePath)] })
+  app.quit()
+  return null
+}
+
+/** 必须在启动业务模块和后台任务之前调用。 */
+export async function runScheduledRestoreAtStartup(): Promise<boolean> {
+  const requests = process.argv.filter(arg => arg.startsWith(RESTORE_ARGUMENT))
+  if (!requests.length) return false
+  try {
+    if (requests.length !== 1) throw new Error('恢复启动参数重复')
+    const source = requests[0].slice(RESTORE_ARGUMENT.length)
+    if (!source) throw new Error('缺少待恢复备份路径')
+    const result = await restoreFullBackup(undefined, source)
+    if (result) app.relaunch({ args: normalRestartArguments() })
+  } catch (error) {
+    dialog.showErrorBox('恢复未完成', error instanceof Error ? error.message : String(error))
+    if (!readRestoreMaintenanceRequired()) app.relaunch({ args: normalRestartArguments() })
+  }
+  app.quit()
+  return true
+}
+
+export async function restoreFullBackup(fileName?: string, startupSourcePath?: string): Promise<FullBackupSummary | null> {
   let sourcePath: string
-  if (fileName) {
+  if (startupSourcePath) {
+    sourcePath = startupSourcePath
+  } else if (fileName) {
     sourcePath = resolveBackupPackagePath(fileName)
   } else {
     const picked = await dialog.showOpenDialog({
@@ -407,6 +456,91 @@ export async function restoreSafetyBackupAfterFailedRestore(sourcePath: string):
   const manifest = await readFullBackupManifest(sourcePath)
   await validateFullBackupContents(sourcePath, manifest)
   await overwriteBusinessDataFromCurrentBackup(sourcePath, manifest)
+}
+
+/** 仅由启动失败分支调用，此时业务窗口、监控和自动同步均尚未启动。 */
+export async function offerEmergencyRestore(reason: string): Promise<void> {
+  const choice = await dialog.showMessageBox({
+    type: 'error', title: '需要恢复业务数据', message: reason,
+    detail: '可选择当前格式全量备份（.ljgzbackup）。程序会先检查备份和授权，再原样留存当前文件；取消则退出，不开启业务。',
+    buttons: ['选择备份恢复', '退出'], defaultId: 1, cancelId: 1
+  })
+  if (choice.response !== 0) return
+  const selected = await dialog.showOpenDialog({ title: '选择应急恢复备份', properties: ['openFile'], filters: [FULL_BACKUP_FILTER] })
+  if (selected.canceled || !selected.filePaths[0]) return
+  try {
+    await restoreEmergencyFullBackup(selected.filePaths[0])
+    app.relaunch({ args: normalRestartArguments() })
+  } catch (error) {
+    dialog.showErrorBox('应急恢复未完成', error instanceof Error ? error.message : String(error))
+  }
+}
+
+export async function restoreEmergencyFullBackup(sourcePath: string): Promise<void> {
+  const temp = await mkdtemp(join(tmpdir(), 'gongzi-emergency-'))
+  try {
+    if ((await stat(sourcePath)).size > BUSINESS_BACKUP_ZIP_LIMITS.maxArchiveBytes) throw new Error('备份超过安全大小上限')
+    const snapshot = join(temp, 'source.ljgzbackup')
+    await copyFile(sourcePath, snapshot)
+    const manifest = await readFullBackupManifest(snapshot)
+    await validateFullBackupContents(snapshot, manifest)
+    const candidate = join(temp, 'candidate.sqlite')
+    await visitSafeZip(snapshot, '应急恢复备份', BUSINESS_BACKUP_ZIP_LIMITS, async (entry, openStream) => {
+      if (entry.fileName === 'data/salary-system.sqlite') {
+        await pipeline(await openStream(), createWriteStream(candidate, { flags: 'wx' }))
+      }
+    })
+    const unit = inspectEmergencyRestoreDatabase(candidate)
+    const license = await getEmergencyRestoreLicenseStatus(unit)
+    if (!license.valid || (!license.customer_code && !license.customer_name)) {
+      throw new Error(license.message || '无法验证备份单位与本机授权，未恢复')
+    }
+    const confirmation = await dialog.showMessageBox({
+      type: 'warning', title: '确认应急恢复',
+      message: `将以 ${unit.unitFullName} 的备份恢复本机业务数据。`,
+      detail: '当前所有业务文件（含损坏数据库和 WAL 原件）会原样保存在备份目录。恢复后必须人工重建两机同步。',
+      buttons: ['保留原件并恢复', '取消'], defaultId: 1, cancelId: 1
+    })
+    if (confirmation.response !== 0) throw new Error('已取消恢复，当前数据未改动')
+    await closeDatabase()
+    const original = await mkdtemp(join(getBackupFolder(), '应急恢复前原件-'))
+    const roots = [
+      ['data', dataRoot], ['import', businessImportRoot],
+      ['salary-output', salaryOutputRoot], ['data-output', dataOutputRoot]
+    ] as const
+    // 不打开当前数据库、不 checkpoint；保留损坏文件和 WAL 供后续抢救。
+    for (const [key, root] of roots) {
+      await mkdir(join(original, key), { recursive: true })
+      if (!existsSync(root)) continue
+      for (const child of await readdir(root)) {
+        if (key === 'data' && child.toLowerCase() === 'backups') continue
+        await cp(join(root, child), join(original, key, child), { recursive: true, errorOnExist: true, force: false })
+      }
+    }
+    markBusinessDataRestored()
+    markRestoreMaintenanceRequired(original, '应急恢复尚未完成；此路径为原件目录，不是普通备份包。')
+    try {
+      await overwriteBusinessDataFromCurrentBackup(snapshot, manifest)
+      clearRestoreMaintenanceRequired()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      try {
+        for (const [key, root] of roots) {
+          await clearDirectoryContents(root, key === 'data' ? DATA_ROOT_EXCLUDED_NAMES : undefined)
+          for (const child of await readdir(join(original, key))) {
+            if (key === 'data' && DATA_ROOT_EXCLUDED_NAMES.has(child.toLowerCase())) continue
+            await cp(join(original, key, child), join(root, child), { recursive: true })
+          }
+        }
+      } catch (rollbackError) {
+        throw new Error(`应急恢复及原件回滚失败，保持维护状态。原件目录：${original}。${String(rollbackError)}`)
+      }
+      // 原始状态本来就可能损坏；还原原件后继续保留维护状态。
+      throw new Error(`应急恢复失败，已还原原件并保持维护状态。原件目录：${original}。${message}`)
+    }
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
 }
 
 async function checkpointDatabase(): Promise<string> {
@@ -708,7 +842,7 @@ function removeStaleSqliteWalFiles(): void {
 
 function relaunchSoon(): void {
   setTimeout(() => {
-    app.relaunch()
+    app.relaunch({ args: normalRestartArguments() })
     app.exit(0)
   }, 200)
 }

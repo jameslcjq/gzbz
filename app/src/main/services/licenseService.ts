@@ -545,9 +545,11 @@ function offlineStatus(
   }
 }
 
-async function validateLicenseUnitBinding(status: LicenseStatus): Promise<LicenseStatus> {
+type RestoreUnit = { unitImportCode: string; unitFullName: string }
+
+async function validateLicenseUnitBinding(status: LicenseStatus, restoreUnit?: RestoreUnit): Promise<LicenseStatus> {
   if (!status.valid) return status
-  const settings = await readUnitSettings()
+  const settings = restoreUnit ?? await readUnitSettings()
   const localCode = normalizeCustomerCode(settings.unitImportCode)
   const licensedCode = normalizeCustomerCode(status.customer_code || '')
   const localName = normalizeCustomerName(settings.unitFullName)
@@ -574,7 +576,7 @@ async function validateLicenseUnitBinding(status: LicenseStatus): Promise<Licens
   return status
 }
 
-async function validateOfflineLicenseEnvelope(envelope: OfflineLicenseFile, deviceId: string): Promise<LicenseStatus> {
+async function validateOfflineLicenseEnvelope(envelope: OfflineLicenseFile, deviceId: string, restoreUnit?: RestoreUnit): Promise<LicenseStatus> {
   const payload = envelope?.payload
   if (!payload || typeof payload !== 'object') {
     return offlineStatus('offline_invalid', '离线授权文件格式不正确')
@@ -646,17 +648,17 @@ async function validateOfflineLicenseEnvelope(envelope: OfflineLicenseFile, devi
     cached: true,
     checkedAt: new Date().toISOString(),
     device_id: normalizedDeviceId
-  })
+  }, restoreUnit)
 }
 
-async function readOfflineLicenseStatus(): Promise<LicenseStatus | null> {
+async function readOfflineLicenseStatus(restoreUnit?: RestoreUnit): Promise<LicenseStatus | null> {
   try {
     const filePath = getOfflineLicensePath()
     if (!fs.existsSync(filePath)) return null
     const raw = fs.readFileSync(filePath, 'utf-8')
     const envelope = JSON.parse(raw) as OfflineLicenseFile
     const device = await buildDevicePayload()
-    return await validateOfflineLicenseEnvelope(envelope, device.device_id)
+    return await validateOfflineLicenseEnvelope(envelope, device.device_id, restoreUnit)
   } catch {
     return offlineStatus('offline_invalid', '离线授权文件读取失败')
   }
@@ -958,4 +960,13 @@ export async function getCachedLicenseStatus(): Promise<LicenseStatus> {
     license_key: getSavedLicenseKey() || undefined,
     reason: 'not_found'
   }
+}
+
+/** 启动应急恢复只读检查目标库的单位，不能依赖当前已损坏的库。 */
+export async function getEmergencyRestoreLicenseStatus(unit: RestoreUnit): Promise<LicenseStatus> {
+  const offline = await readOfflineLicenseStatus(unit)
+  if (offline) return offline
+  const cache = readCache()
+  if (cache) return validateLicenseUnitBinding(statusFromCache(cache), unit)
+  return { valid: false, reason: 'not_found', message: '无法验证本机授权，请保留原件并联系维护人员。' }
 }

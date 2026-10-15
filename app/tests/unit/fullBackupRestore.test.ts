@@ -19,7 +19,10 @@ const roots = vi.hoisted(() => {
   }
 })
 
-const faults = vi.hoisted(() => ({ writes: 0, failAt: [] as number[] }))
+const faults = vi.hoisted(() => ({ writes: 0, failAt: [] as number[], databaseBroken: false, licenseValid: true, confirmation: 0 }))
+vi.mock('../../src/main/services/emergencyRestoreDatabase', () => ({
+  inspectEmergencyRestoreDatabase: () => ({ unitFullName: '虚构学校', unitImportCode: 'TEST' })
+}))
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   return { ...actual, createWriteStream: (...args: Parameters<typeof actual.createWriteStream>) => {
@@ -34,13 +37,14 @@ vi.mock('electron', () => ({
     getName: () => '老九工资系统',
     getVersion: () => '2.6.5',
     getPath: () => roots.root,
-    relaunch: () => undefined,
+    relaunch: vi.fn(),
+    quit: vi.fn(),
     exit: () => undefined
   },
   dialog: {
     showSaveDialog: async () => ({ canceled: true, filePath: '' }),
     showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
-    showMessageBox: async () => ({ response: 0 })
+    showMessageBox: async () => ({ response: faults.confirmation })
   }
 }))
 
@@ -57,20 +61,25 @@ vi.mock('../../src/main/config/paths', () => ({
 vi.mock('../../src/main/db/connection', () => ({
   closeDatabase: async () => undefined,
   exec: async () => undefined,
-  getDatabase: async () => ({}),
+  getDatabase: async () => { if (faults.databaseBroken) throw new Error('当前库损坏'); return {} },
   getDatabasePath: () => join(roots.dataRoot, 'salary-system.sqlite')
 }))
 
 vi.mock('../../src/main/services/licenseService', () => ({
-  getCachedLicenseStatus: async () => ({ valid: true, message: '' })
+  getCachedLicenseStatus: async () => ({ valid: true, message: '' }),
+  getEmergencyRestoreLicenseStatus: async () => ({ valid: faults.licenseValid, customer_code: 'TEST' })
 }))
 
 import {
   describeBackupBytes,
   getBackupFolder,
+  restoreEmergencyFullBackup,
+  scheduleFullBackupRestore,
+  runScheduledRestoreAtStartup,
   restoreFullBackup
 } from '../../src/main/services/backup'
 import { readRestoreMaintenanceRequired } from '../../src/main/services/restoreMarker'
+import { app } from 'electron'
 
 const DB_CONTENT = 'sqlite-main-database'
 
@@ -148,6 +157,9 @@ describe('全量备份恢复', () => {
   beforeEach(() => {
     faults.writes = 0
     faults.failAt = []
+    faults.databaseBroken = false
+    faults.licenseValid = true
+    faults.confirmation = 0
     rmSync(roots.root, { recursive: true, force: true })
     for (const dir of [roots.dataRoot, roots.businessImportRoot, roots.salaryOutputRoot, roots.dataOutputRoot]) {
       mkdirSync(dir, { recursive: true })
@@ -156,6 +168,76 @@ describe('全量备份恢复', () => {
   })
 
   afterAll(() => rmSync(roots.root, { recursive: true, force: true }))
+
+  it('R-GZ-20261013-35 窗口恢复只安排重启，不在业务进程覆盖文件', async () => {
+    await buildPackage([{ root: 'data', relativePath: 'salary-system.sqlite', content: '候选库' }], { fileName: '重启恢复.ljgzbackup' })
+    vi.mocked(app.relaunch).mockClear()
+    await scheduleFullBackupRestore('重启恢复.ljgzbackup')
+    expect(readFileSync(join(roots.dataRoot, 'salary-system.sqlite'), 'utf8')).toBe(DB_CONTENT)
+    expect(app.relaunch).toHaveBeenCalledWith({ args: expect.arrayContaining([expect.stringContaining('--gongzi-restore-file=')]) })
+    expect(app.quit).toHaveBeenCalled()
+  })
+
+  it('R-GZ-20261013-35 启动恢复完成后清除恢复参数，避免重复恢复循环', async () => {
+    const source = await buildPackage([{ root: 'data', relativePath: 'salary-system.sqlite', content: '候选库' }], { fileName: '启动恢复.ljgzbackup' })
+    const argv = process.argv
+    process.argv = [...argv, '--gongzi-restore-file=' + source]
+    vi.mocked(app.relaunch).mockClear()
+    try {
+      expect(await runScheduledRestoreAtStartup()).toBe(true)
+      expect(readFileSync(join(roots.dataRoot, 'salary-system.sqlite'), 'utf8')).toBe('候选库')
+      expect(app.relaunch).toHaveBeenCalledWith({ args: argv.slice(1) })
+    } finally { process.argv = argv }
+  })
+
+  it('R-GZ-20261013-37 确认窗口取消保持原件，坏包在确认前拒绝', async () => {
+    const source = await buildPackage([
+      { root: 'data', relativePath: 'salary-system.sqlite', content: '候选库' }
+    ], { fileName: '取消应急.ljgzbackup' })
+    faults.confirmation = 1
+    await expect(restoreEmergencyFullBackup(source)).rejects.toThrow('取消')
+    expect(readFileSync(join(roots.dataRoot, 'salary-system.sqlite'), 'utf8')).toBe(DB_CONTENT)
+    const zip = await JSZip.loadAsync(readFileSync(source))
+    zip.file('data/salary-system.sqlite', '篡改')
+    writeFileSync(source, await zip.generateAsync({ type: 'nodebuffer' }))
+    await expect(restoreEmergencyFullBackup(source)).rejects.toThrow('校验失败')
+    expect(readFileSync(join(roots.dataRoot, 'salary-system.sqlite'), 'utf8')).toBe(DB_CONTENT)
+  })
+
+  it('R-GZ-20261013-37 当前库打不开时保留损坏库及WAL原件并完成应急恢复', async () => {
+    const source = await buildPackage([
+      { root: 'data', relativePath: 'salary-system.sqlite', content: '候选库' }
+    ], { fileName: '应急.ljgzbackup' })
+    write(join(roots.dataRoot, 'salary-system.sqlite'), '损坏原件')
+    write(join(roots.dataRoot, 'salary-system.sqlite-wal'), 'WAL原件')
+    faults.databaseBroken = true
+    await restoreEmergencyFullBackup(source)
+    const original = readdirSync(getBackupFolder()).find(name => name.startsWith('应急恢复前原件-'))!
+    expect(readFileSync(join(getBackupFolder(), original, 'data', 'salary-system.sqlite'), 'utf8')).toBe('损坏原件')
+    expect(readFileSync(join(getBackupFolder(), original, 'data', 'salary-system.sqlite-wal'), 'utf8')).toBe('WAL原件')
+    expect(readFileSync(join(roots.dataRoot, 'salary-system.sqlite'), 'utf8')).toBe('候选库')
+    expect(readRestoreMaintenanceRequired()).toBeNull()
+  })
+
+  it('R-GZ-20261013-37 授权不符时不覆盖任何当前文件', async () => {
+    const source = await buildPackage([
+      { root: 'data', relativePath: 'salary-system.sqlite', content: '候选库' }
+    ], { fileName: '拒绝应急.ljgzbackup' })
+    faults.licenseValid = false
+    await expect(restoreEmergencyFullBackup(source)).rejects.toThrow('授权')
+    expect(readFileSync(join(roots.dataRoot, 'salary-system.sqlite'), 'utf8')).toBe(DB_CONTENT)
+  })
+
+  it('R-GZ-20261013-37 写盘失败后还原原件并保持维护状态', async () => {
+    const source = await buildPackage([
+      { root: 'data', relativePath: 'salary-system.sqlite', content: '候选库' }
+    ], { fileName: '失败应急.ljgzbackup' })
+    faults.databaseBroken = true
+    faults.failAt = [2] // 首次写临时候选库，第二次才是业务覆盖
+    await expect(restoreEmergencyFullBackup(source)).rejects.toThrow('已还原原件')
+    expect(readFileSync(join(roots.dataRoot, 'salary-system.sqlite'), 'utf8')).toBe(DB_CONTENT)
+    expect(readRestoreMaintenanceRequired()).not.toBeNull()
+  })
 
   it('R-GZ-20261013-35 第二个文件写入失败后还原数据库及原有输出', async () => {
     await buildPackage([
