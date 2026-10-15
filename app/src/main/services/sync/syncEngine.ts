@@ -1,4 +1,5 @@
 import { app, dialog } from 'electron'
+import { withBusinessOperation } from '../businessOperationGate'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
@@ -1531,7 +1532,7 @@ export function runUnifiedSync(database: DatabaseConnection): Promise<UnifiedSyn
   }
   if (initialImports.has(database)) return Promise.reject(new Error('正在导入首次同步包，请等待完成'))
   if (!activeRun) {
-    activeRun = performUnifiedSync(database).finally(() => {
+    activeRun = withBusinessOperation(() => performUnifiedSync(database)).finally(() => {
       activeRun = undefined
     })
   }

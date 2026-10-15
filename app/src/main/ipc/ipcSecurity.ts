@@ -5,6 +5,7 @@ import { assertTrustedIpcSender } from './ipcGuard'
 import { getCachedLicenseStatus } from '../services/licenseService'
 import { moduleFeatures } from '../../shared/moduleFeatures'
 import { IPC_CHANNEL_POLICIES } from './ipcChannelPolicies'
+import { withBusinessOperation } from '../services/businessOperationGate'
 
 export type IpcSensitiveLevel = 'public' | 'internal' | 'sensitive' | 'restricted'
 
@@ -48,7 +49,7 @@ export function createSecureIpcMain(base: Pick<IpcMain, 'handle'> = electronIpcM
         const policy = await assertIpcSecurity(event, channel)
         if (policy.audit) writeAuditLog({ channel, module: policy.module, action: policy.action, args })
         try {
-          const result = await listener(event, ...args)
+          const result = await withBusinessOperation(async () => listener(event, ...args))
           if (policy.audit) writeAuditLog({ channel, module: policy.module, action: policy.action, success: true })
           return result
         } catch (error) {

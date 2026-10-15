@@ -13,6 +13,7 @@ import { commitExcelImport, previewExcelFile } from './excelImport'
 import { listMonthlyPayrollRuns } from './monthly-payroll/monthlyPayrollRuns'
 import { createOperationBatch, logRowsBeforeDelete } from './operationLog'
 import { tableNameOf } from './worksheetTable'
+import { withExclusiveBusinessOperation } from './businessOperationGate'
 
 const integratedSalaryWorksheetNames = ['在职工资', '退休工资', '其他工资'] as const
 const allowedExtensions = new Set(['.xls', '.xlsx', '.csv'])
@@ -29,6 +30,12 @@ type WorksheetSnapshot = {
  * 日常导入不得借此入口覆盖已有数据；确需整体重建时，必须先逐张执行独立的清空操作。
  */
 export async function initializeIntegratedSalaryData(
+  files: IntegratedSalaryInitializationFile[]
+): Promise<IntegratedSalaryInitializationResult> {
+  return withExclusiveBusinessOperation('初始化工资数据', () => initializeIntegratedSalaryDataExclusive(files))
+}
+
+async function initializeIntegratedSalaryDataExclusive(
   files: IntegratedSalaryInitializationFile[]
 ): Promise<IntegratedSalaryInitializationResult> {
   if (!Array.isArray(files) || files.length === 0) {
@@ -159,6 +166,8 @@ async function clearIntegratedSalaryWorksheets(
 ): Promise<number> {
   await run(database, 'BEGIN TRANSACTION')
   try {
+    const current = await countIntegratedSalaryRows()
+    if (current.some(item => item.rowCount > 0)) throw new Error('初始化准备期间工资数据已变化，已停止；请重新核对三张表')
     const batchId = await createOperationBatch(database, {
       kind: 'integrated-salary.initialize',
       targetType: 'integrated-salary',

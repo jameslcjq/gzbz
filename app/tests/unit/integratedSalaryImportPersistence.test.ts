@@ -154,6 +154,26 @@ beforeEach(() => {
 
 afterEach(() => state.db?.close())
 
+it('R-GZ-20261013-12: exclusive initialization can call the real import queue while unrelated imports wait', async () => {
+  const { withExclusiveBusinessOperation } = await import('../../src/main/services/businessOperationGate')
+  let release!: () => void
+  let entered!: () => void
+  const ready = new Promise<void>(resolve => { entered = resolve })
+  const hold = new Promise<void>(resolve => { release = resolve })
+  const initialization = withExclusiveBusinessOperation('初始化工资数据', async () => {
+    entered(); await hold
+    state.rows = [{ 证件号码: 'INIT-OWN', 工资批次编码: '001', 姓名: '测试', 岗位工资: 2000 }]
+    return commitExcelImport('initial.xlsx', 'active-salary')
+  })
+  await ready
+  try {
+    await expect(commitExcelImport('other.xlsx', 'active-salary')).rejects.toThrow('初始化工资数据')
+    expect(salaryRows()).toHaveLength(0)
+  } finally { release(); await initialization }
+  expect(salaryRows()).toHaveLength(1)
+  expect(salaryRows()[0].证件号码).toBe('INIT-OWN')
+})
+
 it('R-GZ-20261013-06: imports wait until an active payroll operation completes', async () => {
   const { withPayrollImportQueue } = await import('../../src/main/services/payrollImportQueue')
   let release!: () => void

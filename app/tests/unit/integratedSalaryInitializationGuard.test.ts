@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mockState = vi.hoisted(() => ({
   rowCounts: { 在职工资: 0, 退休工资: 0, 其他工资: 0 },
   countQueryShouldFail: false,
+  backupAddsRows: false,
   runSqlStatements: [] as string[]
 }))
 
@@ -42,7 +43,10 @@ vi.mock('../../src/main/db/metadata', () => ({
 vi.mock('../../src/main/services/worksheetTable', () => ({
   tableNameOf: (worksheet: { name: string }) => `"${worksheet.name}"`
 }))
-vi.mock('../../src/main/services/backup', () => ({ createBackup: async () => ({ filePath: '' }) }))
+vi.mock('../../src/main/services/backup', () => ({ createBackup: async () => {
+  if (mockState.backupAddsRows) mockState.rowCounts.在职工资 = 1
+  return { filePath: '' }
+} }))
 vi.mock('../../src/main/services/excelImport', () => ({
   commitExcelImport: async () => ({ id: 1, worksheetName: '在职工资', rowCount: 1 }),
   previewExcelFile: async () => ({ worksheetName: '在职工资', worksheetId: '1', totalRows: 1 })
@@ -56,6 +60,7 @@ vi.mock('../../src/main/services/operationLog', () => ({
 }))
 
 import { initializeIntegratedSalaryData } from '../../src/main/services/integratedSalaryInitialization'
+import { withBusinessOperation } from '../../src/main/services/businessOperationGate'
 
 const someFile = [{ filename: 'x.xls', base64: 'AA==' }]
 
@@ -65,6 +70,7 @@ describe('初始化工资数据的准入', () => {
     mockState.rowCounts.退休工资 = 0
     mockState.rowCounts.其他工资 = 0
     mockState.countQueryShouldFail = false
+    mockState.backupAddsRows = false
     mockState.runSqlStatements.length = 0
   })
 
@@ -76,9 +82,28 @@ describe('初始化工资数据的准入', () => {
     await expect(initializeIntegratedSalaryData(someFile)).rejects.toThrow(/先在工资数据页面逐张清空/)
   })
 
+  it('R-GZ-20261013-12: initialization refuses while another write is in flight, then releases after failure', async () => {
+    let release!: () => void
+    const editing = withBusinessOperation(() => new Promise<void>(resolve => { release = resolve }))
+    mockState.rowCounts.在职工资 = 1
+    try {
+      await expect(initializeIntegratedSalaryData(someFile)).rejects.toThrow('其他业务操作')
+      expect(mockState.runSqlStatements).toEqual([])
+    } finally { release(); await editing }
+    await expect(initializeIntegratedSalaryData(someFile)).rejects.toThrow('不能重新初始化')
+    await expect(withBusinessOperation(async () => '可继续')).resolves.toBe('可继续')
+  })
+
   it('只要有一张表非空就拒绝', async () => {
     mockState.rowCounts.其他工资 = 3
     await expect(initializeIntegratedSalaryData(someFile)).rejects.toThrow(/不能重新初始化/)
+  })
+
+  it('R-GZ-20261013-12: a late row discovered after backup is never cleared', async () => {
+    mockState.backupAddsRows = true
+    await expect(initializeIntegratedSalaryData(someFile)).rejects.toThrow('初始化准备期间工资数据已变化')
+    expect(mockState.runSqlStatements.some(sql => /DELETE FROM/.test(sql))).toBe(false)
+    expect(mockState.rowCounts.在职工资).toBe(1)
   })
 
   // 关键：不能有"传个参数就放行"的后门——破坏性重置必须走清空那条独立路径

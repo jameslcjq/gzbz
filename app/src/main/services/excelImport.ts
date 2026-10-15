@@ -68,6 +68,7 @@ import type {
 
 import { withPayrollImportQueue } from './payrollImportQueue'
 import { ImportDeferredError } from './importDeferred'
+import { withBusinessOperation } from './businessOperationGate'
 
 type CommitExcelImportOptions = {
   /** 后台入口必须在排队后和真正写入前重新核对授权。 */
@@ -245,7 +246,7 @@ export function commitExcelImport(
   worksheetId: string,
   options: CommitExcelImportOptions = {}
 ): Promise<ImportBatchSummary> {
-  return withPayrollImportQueue(() => commitExcelImportWithLog(filePath, worksheetId, options))
+  return withPayrollImportQueue(() => withBusinessOperation(() => commitExcelImportWithLog(filePath, worksheetId, options)))
 }
 
 async function commitExcelImportWithLog(
