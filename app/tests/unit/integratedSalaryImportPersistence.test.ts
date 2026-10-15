@@ -6,7 +6,9 @@ const state = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
   failCount: false,
   periodError: undefined as Error | undefined,
-  conflictError: undefined as Error | undefined
+  conflictError: undefined as Error | undefined,
+  invalidations: 0,
+  invalidationError: undefined as Error | undefined
 }))
 
 const worksheets = vi.hoisted(() => [
@@ -54,6 +56,12 @@ vi.mock('../../src/main/services/monthly-payroll/integratedPayrollRules', () => 
 vi.mock('../../src/main/services/monthly-payroll/monthlyPayrollRuns', () => ({
   markIntegratedPeriodRunsOutdated: async () => undefined
 }))
+vi.mock('../../src/main/services/monthly-payroll/invalidateWorksheetPayrollRuns', () => ({
+  invalidateWorksheetPayrollRuns: async () => {
+    state.invalidations += 1
+    if (state.invalidationError) throw state.invalidationError
+  }
+}))
 vi.mock('../../src/main/services/monthly-payroll/integratedAutoImportGuard', () => ({
   assertIntegratedAutoImportPeriod: async () => {
     if (state.periodError) throw state.periodError
@@ -97,6 +105,8 @@ beforeEach(() => {
   state.failCount = false
   state.periodError = undefined
   state.conflictError = undefined
+  state.invalidations = 0
+  state.invalidationError = undefined
   state.db = new DatabaseSync(':memory:')
   state.db.exec(`
     CREATE TABLE "在职工资" (
@@ -158,6 +168,16 @@ describe('R-GZ-20261013-13 实际工资导入链路', () => {
     ])
     expect(result).toMatchObject({ insertedRows: 1, updatedRows: 0, rowCount: 1 })
     expect(result.message).toContain('跳过已存在 1 行')
+    expect(state.invalidations).toBe(1)
+  })
+
+  it('旧报表失效失败时回滚工资导入', async () => {
+    state.rows = [{ 证件号码: 'ID-NEW', 工资批次编码: '001', 姓名: '乙', 岗位工资: 2000 }]
+    state.invalidationError = new Error('模拟报表失效失败')
+
+    await expect(commitExcelImport('fictional-active.xlsx', 'active-salary'))
+      .rejects.toThrow('模拟报表失效失败')
+    expect(salaryRows()).toHaveLength(0)
   })
 
   it('计数查询失败时仍按非空表处理，不覆盖旧值', async () => {

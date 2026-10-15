@@ -21,6 +21,7 @@ import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
 import type { PayrollPerson, SalarySummary } from './monthly-payroll/monthlyPayrollTypes'
 import type { SalaryPeriod } from '../../shared/salaryPeriod'
 import { resolvePersonalTaxHousingFund } from './annualAdjustmentHousingFund'
+import { invalidateWorksheetPayrollRuns } from './monthly-payroll/invalidateWorksheetPayrollRuns'
 import type {
   AnnualAdjustmentPreviewInput,
   AnnualAdjustmentSourceRow,
@@ -2493,6 +2494,7 @@ export async function seedIntegratedActiveFromSalarySummary(
       `INSERT INTO import_logs (file_name, worksheet_name, ok, imported_rows, message, batch_id) VALUES (?, ?, 1, ?, ?, ?)`,
       ['五险一金更新自动写入', worksheet.name, insertedRows, message, batchId]
     )
+    await invalidateWorksheetPayrollRuns(database, worksheet)
     await run(database, 'COMMIT')
   } catch (error) {
     await run(database, 'ROLLBACK')
@@ -2612,6 +2614,12 @@ export async function applyIntegratedPlan(plan: IntegratedPlan): Promise<void> {
         [...columnNames.map((columnName) => values[columnName]), now, rowId]
       )
     }
+    await invalidateWorksheetPayrollRuns(
+      database,
+      worksheet,
+      `"id" IN (${[...updatesByRow.keys()].map(() => '?').join(', ')})`,
+      [...updatesByRow.keys()]
+    )
     await run(database, 'COMMIT')
   } catch (error) {
     await run(database, 'ROLLBACK')

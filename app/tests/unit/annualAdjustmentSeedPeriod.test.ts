@@ -4,7 +4,9 @@ const state = vi.hoisted(() => ({
   period: { year: 2025, month: 12 },
   periodError: undefined as Error | undefined,
   salaryInsertSql: '',
-  salaryInsertParams: [] as unknown[]
+  salaryInsertParams: [] as unknown[],
+  invalidations: 0,
+  invalidationError: undefined as Error | undefined
 }))
 
 const fields = [
@@ -51,6 +53,12 @@ vi.mock('../../src/main/services/monthly-payroll/integratedPayrollRules', () => 
   applyIntegratedComputedFieldsForUpdate: () => undefined,
   applyIntegratedComputedFieldsToRows: () => undefined
 }))
+vi.mock('../../src/main/services/monthly-payroll/invalidateWorksheetPayrollRuns', () => ({
+  invalidateWorksheetPayrollRuns: async () => {
+    state.invalidations += 1
+    if (state.invalidationError) throw state.invalidationError
+  }
+}))
 vi.mock('../../src/main/db/connection', () => ({
   getDatabase: async () => ({}),
   all: async (_db: unknown, sql: string) => sql.includes('COUNT(*)') ? [{ total: 0 }] : [],
@@ -72,6 +80,8 @@ beforeEach(() => {
   state.periodError = undefined
   state.salaryInsertSql = ''
   state.salaryInsertParams = []
+  state.invalidations = 0
+  state.invalidationError = undefined
 })
 
 describe('R-GZ-20261013-14 五险一金种子行期间', () => {
@@ -94,6 +104,16 @@ describe('R-GZ-20261013-14 五险一金种子行期间', () => {
     expect(state.salaryInsertSql).toContain('"月份"')
     expect(state.salaryInsertParams).toContain(2025)
     expect(state.salaryInsertParams).toContain(12)
+    expect(state.invalidations).toBe(1)
+  })
+
+  it('旧报表失效失败时中止五险一金种子写入', async () => {
+    state.invalidationError = new Error('模拟报表失效失败')
+
+    await expect(seedIntegratedActiveFromSalarySummary({
+      active: {}, survivor: {}, survivorPeople: [],
+      activePeople: [{ idCard: 'TEST-ID-004', name: '测试人员四', account: '', rowNumber: 1, values: {} }]
+    }, [])).rejects.toThrow('模拟报表失效失败')
   })
 
   it('三张表全空时才回退到当前自然月', async () => {

@@ -44,6 +44,7 @@ import {
 } from '../security/externalFileGuard'
 import { applyIntegratedComputedFieldsToRows } from './monthly-payroll/integratedPayrollRules'
 import { markIntegratedPeriodRunsOutdated } from './monthly-payroll/monthlyPayrollRuns'
+import { invalidateWorksheetPayrollRuns } from './monthly-payroll/invalidateWorksheetPayrollRuns'
 import { assertIntegratedAutoImportPeriod } from './monthly-payroll/integratedAutoImportGuard'
 import { assertNoRetirementImportConflict } from './monthly-payroll/retirementImportConflictGuard'
 import type { PayrollPeriod } from './monthly-payroll/payrollPeriod'
@@ -641,6 +642,9 @@ async function insertRowsAsBatch(
 
     if (worksheet.name === '\u4e61\u9547\u8865\u8d34') {
       townshipAdjustment = await normalizeTownshipAllowanceImportedRows(batchId)
+    }
+    if (insertedRows > 0 || updatedRows > 0) {
+      await invalidateWorksheetPayrollRuns(database, worksheet)
     }
     await run(database, 'COMMIT')
     transactionStarted = false

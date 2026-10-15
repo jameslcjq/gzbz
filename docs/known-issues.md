@@ -50,12 +50,12 @@
 - **防护**：月结固定顺序为 结转 → 归档 → 推进；重跑半完成的月结时，已封存月份用内容指纹比对，不一致则拒绝而不是覆盖。
 - **相关**：`archiveMonthlyPayrollRun`、`localSalarySnapshot.ts`、`monthlyPayrollRuns.ts`
 
-### 工资调整后旧报表仍可推送（P1，2026-10-15 部分修复）
+### 工资调整后旧报表仍可推送（P1，2026-10-15 修复）
 
 - **现象**：本月报表生成后再做调资、退休房补、乡镇补贴、转退休或回收站恢复，旧报表没有失效，可能继续推送调整前的文件。
 - **原因**：这些工资写入绕过普通工作表修改入口，没有调用既有的报表失效保护。
-- **防护**：调整及其撤销、转退休及其撤销、回收站恢复现已在同一事务内标记对应月份未归档报表过期；失效失败时工资修改一并回滚。五险一金回写和拆分导入尚未接入，执行这两个剩余入口后仍须重新生成报表再推送。
-- **相关**：`R-GZ-20261013-08`、`app/src/main/services/loggedFieldUpdates.ts`、`activeRetirementTransfer.ts`、`operationLog.ts`、`worksheetMutationPersistence.test.ts`
+- **防护**：调整及其撤销、转退休及其撤销、回收站恢复、五险一金回写和工资明细导入均在各自写入事务内标记对应月份未归档报表过期；失效失败时工资修改一并回滚。拆分导入逐张表处理，每张表写入后即完成失效，后续分组失败也不会漏掉已写入部分。
+- **相关**：`R-GZ-20261013-08`、`app/src/main/services/loggedFieldUpdates.ts`、`activeRetirementTransfer.ts`、`operationLog.ts`、`annualAdjustmentHelpers.ts`、`excelImport.ts`、`worksheetMutationPersistence.test.ts`
 
 ### 分次导入历史工资删除同月其他类别（P1，2026-10-15 修复）
 
