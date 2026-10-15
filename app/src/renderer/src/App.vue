@@ -17,7 +17,6 @@ import {
 } from '@element-plus/icons-vue'
 import { setSwitchToIntegration } from './integration/insurancePushQueue'
 import FieldStructureDialog from './components/FieldStructureDialog.vue'
-import ImportDialog from './components/ImportDialog.vue'
 import RecordFormDialog from './components/RecordFormDialog.vue'
 import SettingsDialog from './components/SettingsDialog.vue'
 import UnifiedSyncDialog from './components/UnifiedSyncDialog.vue'
@@ -56,7 +55,6 @@ import {
 import type {
   AppSummary,
   ExcelImportLog,
-  ImportBatchSummary,
   ImportWatcherStatus,
   IntegratedSalaryInitializationResult,
   LookupFailureEntry,
@@ -177,7 +175,6 @@ const syncDiffAllSelected = computed(
   () => syncDiffRows.value.length > 0 && syncDiffRows.value.every((row) => row.selected)
 )
 
-const importDialogVisible = ref(false)
 const settingsDialogVisible = ref(false)
 const unifiedSyncDialogVisible = ref(false)
 const settingsInitialTab = ref('unit')
@@ -859,12 +856,6 @@ async function exportCurrentWorksheet() {
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '导出失败')
   }
-}
-
-async function onImported(summary?: ImportBatchSummary) {
-  await loadRecords()
-  if (summary?.status !== 'imported') return
-  await handleImportedWorksheetName(summary.worksheetName)
 }
 
 async function handleImportedWorksheetName(worksheetName?: string) {
@@ -1833,13 +1824,6 @@ onUnmounted(() => {
       :fields="selectedWorksheet.fields"
       :saving="fieldSaving"
       @save="saveFields"
-    />
-
-    <ImportDialog
-      v-model="importDialogVisible"
-      :worksheets="worksheetOptions"
-      :preferred-worksheet-id="selectedWorksheetId"
-      @imported="onImported"
     />
 
     <el-dialog

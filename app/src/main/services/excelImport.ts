@@ -1,5 +1,4 @@
 import { readWorkbookBuffer } from './readExternalWorkbook'
-import { dialog } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import * as XLSX from 'xlsx'
@@ -130,19 +129,6 @@ const worksheetPartitionFieldNames = new Map<string, string[]>([
   ['退休工资', ['工资批次编码']],
   ['其他工资', ['工资批次编码']]
 ])
-
-export async function chooseExcelFile(): Promise<{ filePath: string; fileName: string } | null> {
-  const result = await dialog.showOpenDialog({
-    title: '选择要导入的 Excel 文件',
-    properties: ['openFile'],
-    filters: [{ name: 'Excel', extensions: ['xlsx', 'xls', 'csv'] }]
-  })
-
-  if (result.canceled || result.filePaths.length === 0) return null
-
-  const filePath = result.filePaths[0]
-  return { filePath, fileName: basename(filePath) }
-}
 
 export async function previewExcelFile(
   filePath: string,
@@ -1112,152 +1098,6 @@ function buildIntegratedComputedMessages(summary: {
   return messages
 }
 
-export async function listImportBatches(limit = 50): Promise<ImportBatchSummary[]> {
-  const database = await getDatabase()
-  const rows = await all<{
-    id: number
-    source_name: string
-    worksheet_id: string | null
-    worksheet_name: string | null
-    status: string
-    row_count: number
-    message: string | null
-    created_at: string
-  }>(
-    database,
-    `SELECT id, source_name, worksheet_id, worksheet_name, status, row_count, message, created_at
-     FROM import_batches ORDER BY id DESC LIMIT ?`,
-    [Math.min(Math.max(limit, 1), 200)]
-  )
-
-  return rows.map((row) => ({
-    id: row.id,
-    sourceName: row.source_name ?? '',
-    worksheetId: row.worksheet_id ?? undefined,
-    worksheetName: row.worksheet_name ?? undefined,
-    status: (row.status as ImportBatchSummary['status']) ?? 'imported',
-    rowCount: row.row_count,
-    message: row.message ?? undefined,
-    createdAt: row.created_at
-  }))
-}
-
-export async function rollbackImportBatch(batchId: number): Promise<ImportBatchSummary> {
-  const database = await getDatabase()
-  const batch = await get<{
-    id: number
-    source_name: string
-    worksheet_id: string | null
-    worksheet_name: string | null
-    status: string
-    row_count: number
-    created_at: string
-  }>(database, `SELECT * FROM import_batches WHERE id = ?`, [batchId])
-
-  if (!batch) throw new Error(`未找到导入批次：${batchId}`)
-  if (batch.status === 'rolled-back') {
-    throw new Error('该批次已经回滚')
-  }
-  if (!batch.worksheet_name) {
-    throw new Error('批次缺少目标工作表，无法回滚')
-  }
-
-  await run(database, 'BEGIN TRANSACTION')
-  let removed = 0
-  try {
-    const rollbackBatchId = await createOperationBatch(database, {
-      kind: 'import.rollback',
-      targetType: 'import_batch',
-      targetName: String(batchId),
-      reason: '回滚导入批次',
-      meta: {
-        batchId,
-        sourceName: batch.source_name,
-        worksheetName: batch.worksheet_name
-      }
-    })
-    const rows = await all<{ worksheet_name: string; record_id: number; action: string | null; previous_values: string | null }>(
-      database,
-      `SELECT worksheet_name, record_id, action, previous_values FROM import_batch_rows WHERE batch_id = ?`,
-      [batchId]
-    )
-
-    // 新增行仍然删除；更新行按导入时保存的旧值还原，避免回滚时删掉原有人。
-    const idsByWorksheet = new Map<string, number[]>()
-    for (const row of rows) {
-      if ((row.action ?? 'insert') === 'update') continue
-      const ids = idsByWorksheet.get(row.worksheet_name) ?? []
-      ids.push(row.record_id)
-      idsByWorksheet.set(row.worksheet_name, ids)
-    }
-
-    for (const row of rows.filter((item) => (item.action ?? 'insert') === 'update')) {
-      const previousValues = parsePreviousImportValues(row.previous_values)
-      const columnNames = Object.keys(previousValues)
-      if (columnNames.length === 0) continue
-      const tableName = quoteIdentifier(row.worksheet_name)
-      const assignments = columnNames
-        .map((column) => `${quoteIdentifier(column)} = ?`)
-        .concat('"md_updated_at" = ?')
-        .join(', ')
-      await run(
-        database,
-        `UPDATE ${tableName} SET ${assignments} WHERE "id" = ?`,
-        [...columnNames.map((column) => previousValues[column]), new Date().toISOString(), row.record_id]
-      )
-      removed += 1
-    }
-
-    for (const [worksheetName, ids] of idsByWorksheet) {
-      const tableName = quoteIdentifier(worksheetName)
-      for (const chunk of chunkArray(ids, 400)) {
-        const placeholders = chunk.map(() => '?').join(', ')
-        await logRowsBeforeDelete(database, {
-          batchId: rollbackBatchId,
-          tableName: worksheetName,
-          worksheetName,
-          action: 'delete',
-          whereSql: `"id" IN (${placeholders})`,
-          params: chunk
-        })
-        await run(database, `DELETE FROM ${tableName} WHERE "id" IN (${placeholders})`, chunk)
-        removed += chunk.length
-      }
-    }
-    await run(database, `DELETE FROM import_batch_rows WHERE batch_id = ?`, [batchId])
-    await run(
-      database,
-      `UPDATE import_batches SET status = 'rolled-back', message = ? WHERE id = ?`,
-      [`已回滚 ${removed} 行（新增行删除，更新行还原）`, batchId]
-    )
-    await run(database, 'COMMIT')
-  } catch (error) {
-    await run(database, 'ROLLBACK')
-    throw error
-  }
-
-  return {
-    id: batch.id,
-    sourceName: batch.source_name ?? '',
-    worksheetId: batch.worksheet_id ?? undefined,
-    worksheetName: batch.worksheet_name ?? undefined,
-    status: 'rolled-back',
-    rowCount: removed,
-    message: `已回滚 ${removed} 行（新增行删除，更新行还原）`,
-    createdAt: batch.created_at
-  }
-}
-
-function parsePreviousImportValues(value: string | null): Record<string, WorksheetRecordValue> {
-  if (!value) return {}
-  try {
-    const parsed = JSON.parse(value) as Record<string, WorksheetRecordValue>
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
 function mapRow(
   row: Record<string, unknown>,
   headerMap: Map<string, string>
@@ -1514,14 +1354,6 @@ function findPartitionColumnNames(
 function normalizeUniqueValue(value: WorksheetRecordValue | undefined): string {
   if (value === undefined || value === null) return ''
   return String(value).trim().replace(/[,\s]+/g, '').toUpperCase()
-}
-
-function chunkArray<T>(values: T[], size: number): T[][] {
-  const result: T[][] = []
-  for (let index = 0; index < values.length; index += size) {
-    result.push(values.slice(index, index + size))
-  }
-  return result
 }
 
 function coerceValue(value: unknown): WorksheetRecordValue {

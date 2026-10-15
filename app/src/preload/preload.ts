@@ -19,8 +19,6 @@ import type {
   ConsistencyAuditResult,
   AutomationCaptureResult,
   AutomationHelperStatus,
-  ImportBatchSummary,
-  ImportPreview,
   ImportWatcherStatus,
   HrMasterSyncApplyResult,
   HrMasterSyncPreview,
@@ -591,18 +589,6 @@ const salaryApi = {
   saveWorksheetFields: (worksheetId: string, fields: WorksheetField[]): Promise<AppSummary> =>
     ipcRenderer.invoke('worksheet:save-fields', worksheetId, fields),
 
-  chooseImportFile: (): Promise<{ filePath: string; fileName: string } | null> =>
-    ipcRenderer.invoke('import:choose-file'),
-  previewImport: (filePath: string, worksheetId?: string): Promise<ImportPreview> =>
-    ipcRenderer.invoke('import:preview', filePath, worksheetId),
-  commitImport: (
-    filePath: string,
-    worksheetId: string,
-    options?: { confirmUpdates?: boolean }
-  ): Promise<ImportBatchSummary> =>
-    ipcRenderer.invoke('import:commit', filePath, worksheetId, options),
-  listImportBatches: (limit?: number): Promise<ImportBatchSummary[]> =>
-    ipcRenderer.invoke('import:list-batches', limit),
   previewHrMasterSyncFromIntegrated: (): Promise<HrMasterSyncPreview> =>
     ipcRenderer.invoke('hr-master-sync:preview-integrated'),
   applyHrMasterSyncFromIntegrated: (
@@ -623,9 +609,6 @@ const salaryApi = {
     selections?: MasterSyncSelectionItem[]
   ): Promise<TownshipMasterSyncApplyResult> =>
     ipcRenderer.invoke('township-sync:apply-master', selections),
-  rollbackImportBatch: (batchId: number): Promise<ImportBatchSummary> =>
-    ipcRenderer.invoke('import:rollback-batch', batchId),
-
   listFullBackups: (): Promise<BackupSummary[]> => ipcRenderer.invoke('backup:list-full'),
   createFullBackup: (): Promise<FullBackupSummary | null> =>
     ipcRenderer.invoke('backup:create-full'),

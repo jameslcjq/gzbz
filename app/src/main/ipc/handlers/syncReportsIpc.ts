@@ -3,7 +3,6 @@ import type {
   FullBackupSummary,
   HrMasterSyncApplyResult,
   HrMasterSyncPreview,
-  ImportBatchSummary,
   LookupFailureEntry,
   MasterSyncSelectionItem,
   PivotConfig,
@@ -29,7 +28,6 @@ import { createFullBackup, listFullBackups, restoreFullBackup } from '../../serv
 import { deletePivotConfig, getPivotConfig, listPivotConfigs, runPivot, savePivotConfig } from '../../services/pivot'
 import { exportPivotToExcel } from '../../services/pivotExport'
 import { listLookupFailures } from '../../services/lookupFailureQueries'
-import { rollbackImportBatch } from '../../services/excelImport'
 
 // 主数据同步/备份/透视/存档查询/统计报表（从 appApi.ts 抽出）
 export function registerSyncReportsIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
@@ -69,13 +67,6 @@ export function registerSyncReportsIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     'township-sync:apply-master',
     (_event, selections?: MasterSyncSelectionItem[]): Promise<TownshipMasterSyncApplyResult> =>
       applyTownshipMasterSync(selections)
-  )
-
-  ipcMain.handle(
-    'import:rollback-batch',
-    (_event, batchId: number): Promise<ImportBatchSummary> => {
-      return rollbackImportBatch(batchId)
-    }
   )
 
   ipcMain.handle('backup:list-full', (): BackupSummary[] => listFullBackups())

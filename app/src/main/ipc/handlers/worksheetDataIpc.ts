@@ -1,8 +1,7 @@
 import { getVisibleViews } from '../worksheetViews'
-import type { ActiveRetirementRevertPreview, ActiveRetirementRevertResult, ActiveRetirementTransferPreview, ActiveRetirementTransferResult, AppSummary, ImportBatchSummary, ImportPreview, IntegratedSalaryInitializationFile, IntegratedSalaryInitializationResult, RecycleBinBatch, RecycleBinRestoreResult, WorksheetField, WorksheetMutationResult, WorksheetRecordValue, WorksheetRecordsQuery, WorksheetRecordsResult } from '../../../shared/types'
+import type { ActiveRetirementRevertPreview, ActiveRetirementRevertResult, ActiveRetirementTransferPreview, ActiveRetirementTransferResult, AppSummary, IntegratedSalaryInitializationFile, IntegratedSalaryInitializationResult, RecycleBinBatch, RecycleBinRestoreResult, WorksheetField, WorksheetMutationResult, WorksheetRecordValue, WorksheetRecordsQuery, WorksheetRecordsResult } from '../../../shared/types'
 import type { IpcMain } from 'electron'
 import type { PersonnelChildRecords } from '../../services/worksheetRecords'
-import { chooseExcelFile, commitExcelImport, listImportBatches, previewExcelFile } from '../../services/excelImport'
 import { clearWorksheet, createRecord, deleteRecord, deleteRecords, listPersonnelChildRecords, listRecords, updateRecord, wipeAllWorksheetData } from '../../services/worksheetRecords'
 import { exportWorksheetToExcel } from '../../services/worksheetExport'
 import { getDatabasePath } from '../../db/connection'
@@ -164,28 +163,4 @@ export function registerWorksheetDataIpc(ipcMain: Pick<IpcMain, 'handle'>): void
     }
   )
 
-  ipcMain.handle(
-    'import:choose-file',
-    (): Promise<{ filePath: string; fileName: string } | null> => {
-      return chooseExcelFile()
-    }
-  )
-
-  ipcMain.handle(
-    'import:preview',
-    async (_event, filePath: string, worksheetId?: string): Promise<ImportPreview> => {
-      return (await previewExcelFile(filePath, worksheetId))
-    }
-  )
-
-  ipcMain.handle(
-    'import:commit',
-    (_event, filePath: string, worksheetId: string, options?: { confirmUpdates?: boolean }): Promise<ImportBatchSummary> => {
-      return commitExcelImport(filePath, worksheetId, options)
-    }
-  )
-
-  ipcMain.handle('import:list-batches', (_event, limit?: number): Promise<ImportBatchSummary[]> => {
-    return listImportBatches(limit)
-  })
 }
