@@ -350,6 +350,7 @@ export async function recomputeIntegratedOtherLikeWorksheet(
     columns.find((column) => column.field.name === name)?.columnName
   const idColumn = colByName('证件号码')
   const payableColumn = colByName('应发工资小计')
+  const batchColumn = colByName('工资批次编码')
   const deductionColumn = colByName('代扣工资')
   const actualPayColumn = colByName('实发合计')
   if (!idColumn || !actualPayColumn) {
@@ -363,11 +364,15 @@ export async function recomputeIntegratedOtherLikeWorksheet(
   const table = tableNameOf(worksheet)
   const rows = await all<Record<string, unknown>>(database, `SELECT * FROM ${table}`)
   const latestById = new Map<string, Record<string, unknown>>()
+  const people = new Set<string>()
   for (const row of rows) {
     const idCard = normalizeIdCard(row[idColumn])
     if (!idCard) continue
-    const previous = latestById.get(idCard)
-    if (!previous || num(row.id) > num(previous.id)) latestById.set(idCard, row)
+    people.add(idCard)
+    // R-GZ-20261014-07：金额保留各批最新行，人数仍按人员去重，与报表读取口径一致。
+    const key = integratedCurrentRowKey(idCard, row, batchColumn)
+    const previous = latestById.get(key)
+    if (!previous || num(row.id) > num(previous.id)) latestById.set(key, row)
   }
 
   const latest = Array.from(latestById.values())
@@ -405,7 +410,7 @@ export async function recomputeIntegratedOtherLikeWorksheet(
     throw error
   }
   return {
-    rowCount: latest.length,
+    rowCount: people.size,
     actualPayTotal
   }
 }
