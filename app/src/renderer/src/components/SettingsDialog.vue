@@ -1219,12 +1219,9 @@ function formatSize(bytes: number): string {
 
             <el-divider content-position="left">个税规则</el-divider>
             <el-form-item label="个税写入字段">
-              <el-radio-group v-model="payrollSettings.taxField">
-                <el-radio-button label="补扣工资">补扣工资</el-radio-button>
-                <el-radio-button label="当月个人所得税">当月个人所得税</el-radio-button>
-              </el-radio-group>
+              <span>补扣工资</span>
               <div class="unit-option-hint">
-                个税文件按身份证匹配在职工资后，写入当前启用字段；另一个个税字段写入时清零。
+                个税统一写入补扣工资并参与实发扣减；写入时清零当月个人所得税，避免重复扣税。
               </div>
             </el-form-item>
 

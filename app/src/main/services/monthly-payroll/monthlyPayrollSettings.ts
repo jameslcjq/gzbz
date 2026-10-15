@@ -63,7 +63,8 @@ export async function readMonthlyPayrollSettings(): Promise<MonthlyPayrollSettin
     const parsed = JSON.parse(row.value) as Partial<MonthlyPayrollSettings>
     return {
       ...defaultMonthlyPayrollSettings,
-      taxField: normalizeMonthlyPayrollTaxField(parsed.taxField),
+      // 已确认统一使用补扣工资；保留历史记录解析函数，避免改写历史展示。
+      taxField: defaultMonthlyPayrollSettings.taxField,
       dataSourceMode: normalizeMonthlyPayrollDataSourceMode(parsed.dataSourceMode),
       remoteTownshipAllowance: normalizeAllowance(parsed.remoteTownshipAllowance)
     }
@@ -84,7 +85,7 @@ export async function writeMonthlyPayrollSettings(
   const database = await getDatabase()
   const current = await readMonthlyPayrollSettings()
   const merged: MonthlyPayrollSettings = {
-    taxField: normalizeMonthlyPayrollTaxField(settings.taxField ?? current.taxField),
+    taxField: defaultMonthlyPayrollSettings.taxField,
     dataSourceMode: normalizeMonthlyPayrollDataSourceMode(
       settings.dataSourceMode ?? current.dataSourceMode
     ),

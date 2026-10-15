@@ -98,6 +98,17 @@ it.each(['archive', 'reverse'] as const)('R-GZ-20261013-06: %s waits for an in-f
   expect(Number(rows()[0].月份)).toBe(operation === 'archive' ? 9 : 8)
 })
 
+it('R-GZ-20261014-08: old tax settings still deduct the tax exactly once', async () => {
+  state.db!.prepare('INSERT INTO app_settings(key,value) VALUES (?,?)').run('monthly-payroll', JSON.stringify({ taxField: '当月个人所得税', dataSourceMode: 'integrated' }))
+  state.db!.exec(`UPDATE "在职工资" SET "证件号码"='110101199001010011',"岗位工资"=1000,"补发工资"=0,"补扣工资"=77,"当月个人所得税"=88`)
+  const { applyTaxAndRecomputeIntegratedActive } = await import('../../src/main/services/monthly-payroll/integratedPayroll')
+  const result = await applyTaxAndRecomputeIntegratedActive({ '110101199001010011': 100 })
+  expect(result.actualPayTotal).toBe(900)
+  expect(Number(rows()[0].补扣工资)).toBe(100)
+  expect(Number(rows()[0].当月个人所得税)).toBe(0)
+  expect((await applyTaxAndRecomputeIntegratedActive({ '110101199001010011': 100 })).actualPayTotal).toBe(900)
+})
+
 it('R-GZ-20261013-06: a failed month close releases the next operation', async () => {
   const failed = expect(archiveMonthlyPayrollRun(-1)).rejects.toThrow('未找到')
   const valid = archiveMonthlyPayrollRun(1)

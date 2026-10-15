@@ -27,6 +27,13 @@ beforeEach(() => {
   store.clear()
 })
 
+it('R-GZ-20261014-08: legacy tax settings use the approved deduction field without changing source mode', async () => {
+  store.set(KEY, JSON.stringify({ taxField: '当月个人所得税', dataSourceMode: 'integrated', remoteTownshipAllowance: 12 }))
+  expect(await readMonthlyPayrollSettings()).toEqual({ taxField: '补扣工资', dataSourceMode: 'integrated', remoteTownshipAllowance: 12 })
+  expect((await writeMonthlyPayrollSettings({ taxField: '当月个人所得税' })).taxField).toBe('补扣工资')
+  expect(JSON.parse(store.get(KEY)!).taxField).toBe('补扣工资')
+})
+
 describe('月结业务配置的默认口径', () => {
   it('没有记录时返回默认值，权威来源是工资表', () => {
     // AGENTS.md：salary-workbook 是默认模式，未经用户明确同意不得替换为一体化。
@@ -62,15 +69,15 @@ describe('合并式更新：只覆盖显式传入的字段', () => {
     await writeMonthlyPayrollSettings({ dataSourceMode: 'integrated' })
     const after = await writeMonthlyPayrollSettings({ taxField: '当月个人所得税' })
 
-    expect(after).toEqual({ taxField: '当月个人所得税', dataSourceMode: 'integrated', remoteTownshipAllowance: 0 })
+    expect(after).toEqual({ taxField: '补扣工资', dataSourceMode: 'integrated', remoteTownshipAllowance: 0 })
     await expect(readMonthlyPayrollSettings()).resolves.toEqual(after)
   })
 
-  it('只保存权威来源时，不会把个税规则重置掉', async () => {
+  it('只保存权威来源时，保留已统一的个税规则', async () => {
     await writeMonthlyPayrollSettings({ taxField: '当月个人所得税' })
     const after = await writeMonthlyPayrollSettings({ dataSourceMode: 'integrated' })
 
-    expect(after).toEqual({ taxField: '当月个人所得税', dataSourceMode: 'integrated', remoteTownshipAllowance: 0 })
+    expect(after).toEqual({ taxField: '补扣工资', dataSourceMode: 'integrated', remoteTownshipAllowance: 0 })
   })
 
   it('空对象不改变任何已存的值', async () => {
@@ -79,7 +86,7 @@ describe('合并式更新：只覆盖显式传入的字段', () => {
       dataSourceMode: 'integrated'
     })
     const after = await writeMonthlyPayrollSettings({})
-    expect(after).toEqual({ taxField: '当月个人所得税', dataSourceMode: 'integrated', remoteTownshipAllowance: 0 })
+    expect(after).toEqual({ taxField: '补扣工资', dataSourceMode: 'integrated', remoteTownshipAllowance: 0 })
   })
 
   it('传非法值时落回默认，而不是写进库里', async () => {

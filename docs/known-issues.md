@@ -263,3 +263,6 @@ R-GZ-20261013-09：共用留痕撤销按快照sync_uid唯一定位并核对写�
 
 ### 2026-10-16 月结与表格导入须串行（R-GZ-20261013-06）
 syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayrollRun、cancelMonthlyPayrollMonthClose、commitExcelImport在服务边界共用payrollImportQueue；失败必须释放后续任务，队列内不得再次排队并等待自身。范围不包括所有手工写入或初始化全流程，不得据此关闭初始化并发问题。回归：monthlyPayrollLifecyclePersistence.test.ts、integratedSalaryImportPersistence.test.ts。
+
+### 2026-10-16 个税统一补扣工资（R-GZ-20261014-08）
+用户批准取消可选个税字段。当前设置读取/保存固定补扣工资，旧配置自动按此口径处理；历史报账记录仍解析其原字段。不得同时扣两列。实际服务回归验证税100、应发1000、实发900且重算幂等；两种数据来源仍保留。
