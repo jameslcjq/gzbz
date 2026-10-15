@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
@@ -35,16 +35,46 @@ export function markBusinessDataRestored(at = new Date()): void {
 function readRestoreMarker(): RestoreMarker | null {
   try {
     const path = markerPath()
-    if (!existsSync(path)) return null
-    return JSON.parse(readFileSync(path, 'utf8')) as RestoreMarker
-  } catch {
-    return null
+    let content: string
+    try {
+      content = readFileSync(path, 'utf8')
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null
+      throw error
+    }
+    const parsed: unknown = JSON.parse(content)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('格式无效')
+    const validDate = (value: unknown): value is string =>
+      typeof value === 'string' && Number.isFinite(Date.parse(value))
+    if ('restoredAt' in parsed && !validDate(parsed.restoredAt)) throw new Error('恢复日期无效')
+    if ('syncRebuildRequired' in parsed && typeof parsed.syncRebuildRequired !== 'boolean') throw new Error('同步状态无效')
+    let maintenance: RestoreMarker['maintenance']
+    if ('maintenance' in parsed) {
+      const value = parsed.maintenance
+      if (!value || typeof value !== 'object' ||
+        !('requiredAt' in value) || !validDate(value.requiredAt) ||
+        !('safetyBackupPath' in value) || typeof value.safetyBackupPath !== 'string' || !value.safetyBackupPath ||
+        !('message' in value) || typeof value.message !== 'string') throw new Error('维护状态无效')
+      maintenance = { requiredAt: value.requiredAt, safetyBackupPath: value.safetyBackupPath, message: value.message }
+    }
+    if (!('restoredAt' in parsed) && !maintenance) throw new Error('缺少恢复日期和维护状态')
+    return {
+      restoredAt: 'restoredAt' in parsed && validDate(parsed.restoredAt) ? parsed.restoredAt : undefined,
+      syncRebuildRequired: 'syncRebuildRequired' in parsed && typeof parsed.syncRebuildRequired === 'boolean' ? parsed.syncRebuildRequired : undefined,
+      maintenance
+    }
+  } catch (error) {
+    throw new Error(`恢复安全标记无法确认，已停止操作：${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
 export function isSyncRebuildRequiredAfterRestore(): boolean {
-  const marker = readRestoreMarker()
-  return marker?.syncRebuildRequired === true || (marker === null && existsSync(markerPath()))
+  try {
+    const marker = readRestoreMarker()
+    return marker?.syncRebuildRequired === true || Boolean(marker?.maintenance)
+  } catch {
+    return true
+  }
 }
 
 export function clearSyncRebuildRequiredAfterRestore(): void {
@@ -61,6 +91,8 @@ export function markRestoreMaintenanceRequired(
   const marker = readRestoreMarker() ?? {}
   writeFileSync(markerPath(), JSON.stringify({
     ...marker,
+    restoredAt: marker.restoredAt ?? at.toISOString(),
+    syncRebuildRequired: true,
     maintenance: { requiredAt: at.toISOString(), safetyBackupPath, message }
   }), 'utf8')
 }
@@ -73,27 +105,19 @@ export function clearRestoreMaintenanceRequired(): void {
 }
 
 export function readRestoreMaintenanceRequired(): RestoreMarker['maintenance'] | null {
-  const marker = readRestoreMarker()
-  if (marker?.maintenance) return marker.maintenance
-  if (marker === null && existsSync(markerPath())) {
+  try {
+    return readRestoreMarker()?.maintenance ?? null
+  } catch (error) {
     return {
       requiredAt: new Date().toISOString(),
       safetyBackupPath: '请从备份目录人工选择最近的“恢复前全量备份”',
-      message: '恢复安全标记无法读取，为避免错误放行，程序按维护状态处理。'
+      message: error instanceof Error ? error.message : String(error)
     }
   }
-  return null
 }
 
 export function readLastBusinessRestoreAt(): Date | null {
-  try {
-    const parsed = readRestoreMarker()
-    if (!parsed) {
-      return existsSync(markerPath()) ? new Date(8_640_000_000_000_000) : null
-    }
-    const date = new Date(String(parsed.restoredAt ?? ''))
-    return Number.isNaN(date.getTime()) ? null : date
-  } catch {
-    return null
-  }
+  const parsed = readRestoreMarker()
+  if (parsed?.maintenance) throw new Error('恢复安全标记处于维护状态，不能继续推送')
+  return parsed?.restoredAt ? new Date(parsed.restoredAt) : null
 }
