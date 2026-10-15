@@ -421,6 +421,10 @@ export function setupInvoiceIpc() {
         return { success: false, error: '发票ID无效' }
       }
 
+      const db = getDb()
+      const original = db.prepare('SELECT * FROM invoice WHERE id = ?').get(invoiceId) as { file_path?: string | null } | undefined
+      if (!original) return { success: false, error: '发票记录已不存在，请刷新列表' }
+
       const result = await dialog.showOpenDialog({
         title: payload.currentFilePath ? '选择新的发票图片或文件' : '选择发票图片或文件',
         properties: ['openFile'],
@@ -452,22 +456,36 @@ export function setupInvoiceIpc() {
         ext,
       }) || `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`
       const destPath = uniquePath(subDir, businessName)
-      fs.copyFileSync(sourcePath, destPath)
-      const fileHash = await hashFile(destPath)
-
       let oldFileMovedTo: string | null = null
-      if (payload.currentFilePath && normalizePath(payload.currentFilePath) !== normalizePath(destPath)) {
+      let copied = false
+      try {
+        fs.copyFileSync(sourcePath, destPath, fs.constants.COPYFILE_EXCL)
+        copied = true
+        const fileHash = await hashFile(destPath)
+        // R-GZ-20261014-44：等待选文件/计算哈希期间记录可能变化；只更新最初看到的那条记录。
+        const row = db.transaction(() => {
+          const current = db.prepare('SELECT * FROM invoice WHERE id = ?').get(invoiceId)
+          if (JSON.stringify(current) !== JSON.stringify(original)) {
+            throw new Error('发票记录已变化，请刷新后重新选择附件')
+          }
+          db.prepare('UPDATE invoice SET file_path = ?, file_hash = ? WHERE id = ?')
+            .run(destPath, fileHash, invoiceId)
+          if (original.file_path && normalizePath(original.file_path) !== normalizePath(destPath)) {
+            oldFileMovedTo = moveManagedFileToTrash(original.file_path)
+          }
+          return db.prepare('SELECT * FROM invoice WHERE id = ?').get(invoiceId)
+        })()
+        return { success: true, data: { canceled: false, filePath: destPath, oldFileMovedTo, invoice: row } }
+      } catch (error) {
+        // 数据库事务回滚后，把已移动的旧附件放回；补偿失败时保留所有副本并明确报出位置。
         try {
-          oldFileMovedTo = moveManagedFileToTrash(payload.currentFilePath)
-        } catch {
-          oldFileMovedTo = null
+          if (oldFileMovedTo && original.file_path) fs.renameSync(oldFileMovedTo, original.file_path)
+          if (copied && fs.existsSync(destPath)) fs.unlinkSync(destPath)
+        } catch (recoveryError) {
+          throw new Error(`附件保存失败，自动还原未完成。旧附件备份：${oldFileMovedTo || original.file_path || '无'}；新附件：${destPath}。${String(error)}；${String(recoveryError)}`)
         }
+        throw error
       }
-
-      getDb().prepare('UPDATE invoice SET file_path = ?, file_hash = ? WHERE id = ?')
-        .run(destPath, fileHash, invoiceId)
-      const row = getDb().prepare('SELECT * FROM invoice WHERE id = ?').get(invoiceId)
-      return { success: true, data: { canceled: false, filePath: destPath, oldFileMovedTo, invoice: row } }
     } catch (error: any) {
       return { success: false, error: error.message }
     }
