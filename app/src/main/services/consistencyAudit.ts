@@ -1,4 +1,4 @@
-import { all, getDatabase, refreshAllPersonnelStatuses, run } from '../db/connection'
+import { all, getDatabase, refreshAllPersonnelStatuses } from '../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readWorksheetMetadata } from '../db/metadata'
 import { normalizeEducationForCompare } from './educationNormalize'
@@ -370,8 +370,25 @@ export async function applyConsistencyAuditUpdates(
 
   // 批量回写必须放在一个事务里：中途某行报错（如撞唯一约束）能整体回滚，
   // 不会留下"前半应用、后半未应用"的半成品；WAL 下也省去逐行 fsync。
-  await run(database, 'BEGIN TRANSACTION')
+  database.exec('BEGIN IMMEDIATE')
   try {
+    // R-GZ-20261015-05：先核对整批两端快照；此事务内不让出执行权，避免多字段自相冲突。
+    for (const issue of issues) {
+      if (issue.severity !== 'warning' || !issue.master) continue
+      for (const snapshot of [issue.source, issue.master]) {
+        const worksheet = worksheets.find(item => item.name === snapshot.worksheetName)
+        if (!worksheet || !snapshot.recordId) throw new Error('审计记录已变化，请重新审计后再确认')
+        const ctx = buildSheetCtx(worksheet)
+        const column = ctx.columns.get(snapshot.fieldName)
+        const identityColumn = findColumn(ctx, identityCandidates)
+        const row = database.prepare(`SELECT * FROM ${ctx.tableName} WHERE id = ?`).get(snapshot.recordId) as Row | undefined
+        if (!row || !column || !identityColumn ||
+            normalizeValue(row[identityColumn], 'identity') !== normalizeValue(issue.idCard, 'identity') ||
+            text(row[column]) !== snapshot.value || text(row.md_updated_at) !== text(snapshot.updatedAt)) {
+          throw new Error('审计来源或目标已变化，本批未写入，请重新审计后再确认')
+        }
+      }
+    }
     for (const issue of issues) {
       if (issue.severity !== 'warning' || !issue.master) {
         skippedRows += 1
@@ -402,18 +419,16 @@ export async function applyConsistencyAuditUpdates(
         continue
       }
 
-      await run(
-        database,
+      database.prepare(
         `UPDATE ${quoteIdentifier(worksheet.name)}
          SET ${quoteIdentifier(column.columnName)} = ?, "md_updated_at" = ?
-         WHERE "id" = ?`,
-        [targetValue.value, new Date().toISOString(), targetRecord.recordId]
-      )
+         WHERE "id" = ?`
+      ).run(targetValue.value, new Date().toISOString(), targetRecord.recordId)
       updatedRows += 1
     }
-    await run(database, 'COMMIT')
+    database.exec('COMMIT')
   } catch (error) {
-    await run(database, 'ROLLBACK').catch(() => undefined)
+    database.exec('ROLLBACK')
     throw error
   }
 
