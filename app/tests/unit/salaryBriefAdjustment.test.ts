@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as XLSX from 'xlsx'
@@ -125,6 +125,32 @@ describe('R-GZ-20261014-16 重复人员编号不得自动选人', () => {
 })
 
 describe('调资简表写入（本地数据模式）', () => {
+  it('R-GZ-20261014-15 从工资表模式切到本地写入必须重新确认', async () => {
+    state.mode = 'salary-workbook'
+    const filePath = writeBrief(rows)
+    const preview = await previewSalaryBrief({ filePath })
+    state.mode = 'integrated'
+    const result = await applySalaryBrief({ filePath, selectedKeys: preview.changes.map(c => c.key) })
+    expect(result.updatedFields).toBe(0)
+    expect(active('A').薪级工资).toBe(1100)
+  })
+  it('R-GZ-20261014-15 预览后本地金额变化不沿用旧勾选', async () => {
+    const filePath = writeBrief(rows)
+    const preview = await previewSalaryBrief({ filePath })
+    state.db!.exec(`UPDATE "在职工资" SET "薪级工资"=2000 WHERE "证件号码"='A' AND "工资批次编码"='001'`)
+    const result = await applySalaryBrief({ filePath, selectedKeys: preview.changes.map(c => c.key) })
+    expect(result.updatedFields).toBe(0)
+    expect(active('A').薪级工资).toBe(2000)
+  })
+  it('R-GZ-20261014-15 预览后简表目标变化不沿用旧勾选', async () => {
+    const filePath = writeBrief(rows)
+    const preview = await previewSalaryBrief({ filePath })
+    const changed = rows.map(row => [...row]); changed[0][7] = 900
+    copyFileSync(writeBrief(changed), filePath)
+    const result = await applySalaryBrief({ filePath, selectedKeys: preview.changes.map(c => c.key) })
+    expect(result.updatedFields).toBe(0)
+    expect(active('A').薪级工资).toBe(1100)
+  })
   it('预览：按姓名对上的记编号；错别字给候选；清零默认要人确认', async () => {
     const path = writeBrief(rows)
     const preview = await previewSalaryBrief({ filePath: path })

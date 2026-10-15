@@ -114,11 +114,18 @@ afterEach(() => {
 })
 
 describe('乡镇补贴核对写入', () => {
+  it('R-GZ-20261014-15 预览后金额变化时旧勾选不写入', async () => {
+    const preview = await previewTownshipCheck()
+    state.db!.exec(`UPDATE "在职工资" SET "其他一"=2000 WHERE "证件号码"='A' AND "工资批次编码"='001'`)
+    const result = await applyTownshipCheck({ selectedKeys: preview.changes.filter(c => c.idCard === 'A').map(c => c.key) })
+    expect(result.updatedRows).toBe(0)
+    expect(otherOne('A').v).toBe(2000)
+  })
   it('本地数据模式：写其他一与备注一，只改 001 批次；可撤销', async () => {
     const preview = await previewTownshipCheck()
     expect(preview.lastIncreaseYear).toBe(2026)
     expect(preview.changes.map((change) => [change.idCard, change.expected])).toEqual([['A', 1160], ['B', 180]])
-    const result = await applyTownshipCheck({ selectedKeys: ['A', 'B'] })
+    const result = await applyTownshipCheck({ selectedKeys: preview.changes.map(c => c.key) })
     expect(result.updatedRows).toBe(2)
     expect(otherOne('A')).toEqual({ v: 1160, r: '乡镇补贴' })
     expect(otherOne('B')).toEqual({ v: 180, r: '乡镇补贴' })
@@ -134,7 +141,8 @@ describe('乡镇补贴核对写入', () => {
 
   it('工资表模式：不改在职工资，导出两列分开的差异清单', async () => {
     state.mode = 'salary-workbook'
-    const result = await applyTownshipCheck({ selectedKeys: ['A'] })
+    const preview = await previewTownshipCheck()
+    const result = await applyTownshipCheck({ selectedKeys: preview.changes.filter(c => c.idCard === 'A').map(c => c.key) })
     expect(otherOne('A').v).toBe(1100)
     expect(result.exportPath && existsSync(result.exportPath)).toBe(true)
     const rows = XLSX.utils.sheet_to_json<unknown[]>(XLSX.readFile(result.exportPath!).Sheets['乡镇补贴差异'], { header: 1 })

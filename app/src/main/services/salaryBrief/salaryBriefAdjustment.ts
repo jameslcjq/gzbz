@@ -156,7 +156,10 @@ async function buildContext(input: SalaryBriefPreviewInput) {
     warnings.push(`${noHrRow.map((item) => item.person.name).join('、')} 在人事信息里没有记录，人员编号无法保存，明年仍需按姓名对人`)
   }
   const { dataSourceMode } = await readMonthlyPayrollSettings()
-  return { parsed, database, active, col, rowByIdCard, hr, hrCol, hrRowByIdCard, match, changes, codesToSave, warnings, dataSourceMode }
+  const period = await resolveCurrentSalaryPeriod()
+  // R-GZ-20261014-15：勾选绑定当时的现值/目标值/期间/模式，不能复用过期确认。
+  for (const change of changes) change.key = JSON.stringify([change, period, dataSourceMode, rowByIdCard.get(change.idCard)?.id])
+  return { parsed, database, active, col, rowByIdCard, hr, hrCol, hrRowByIdCard, match, changes, codesToSave, warnings, dataSourceMode, period }
 }
 
 export async function previewSalaryBrief(input: SalaryBriefPreviewInput): Promise<SalaryBriefPreview> {
@@ -196,7 +199,7 @@ export async function applySalaryBrief(input: SalaryBriefApplyInput): Promise<Sa
   const chosen = ctx.changes.filter((change) => selected.has(change.key))
   const staleCount = selected.size - chosen.length
   const messages: string[] = []
-  const period = await resolveCurrentSalaryPeriod()
+  const period = ctx.period
 
   const updates: LoggedRowUpdate[] = []
   const touchedPeople = new Set<string>()
@@ -240,7 +243,7 @@ export async function applySalaryBrief(input: SalaryBriefApplyInput): Promise<Sa
     messages.unshift(`当前是工资表模式，本地在职工资未改动。差异清单已导出：${exportPath}`)
     messages.push('请照清单修改工资表，预处理时会把工资表写回本地并生成工资导入文件')
   }
-  if (staleCount > 0) messages.push(`${staleCount} 项勾选的差异已不存在（本地值已被改过），未写入`)
+  if (staleCount > 0) messages.push(`${staleCount} 项勾选的内容已变化或差异已消失，未写入，请重新预览确认`)
   return { batchId, mode: ctx.dataSourceMode, updatedRows, updatedFields: ctx.dataSourceMode === 'integrated' ? chosen.length : 0, exportPath, messages }
 }
 

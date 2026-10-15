@@ -74,7 +74,11 @@ async function buildContext() {
     remoteStandard: settings.remoteTownshipAllowance
   })
   const increase = await all<{ value: string | null }>(database, 'SELECT value FROM app_settings WHERE key = ?', [ANNUAL_INCREASE_KEY])
+  const period = await resolveCurrentSalaryPeriod()
+  // R-GZ-20261014-15：不能把旧勾选套在变化后的补贴金额上。
+  for (const change of result.changes) change.key = JSON.stringify([change, period, settings.dataSourceMode, rowByIdCard.get(change.idCard)?.id])
   return {
+    period,
     result,
     aCol,
     rowByIdCard,
@@ -126,7 +130,7 @@ export async function applyTownshipCheck(input: { selectedKeys: string[] }): Pro
       }
     })
   }
-  const period = await resolveCurrentSalaryPeriod()
+  const period = ctx.period
   await applyLoggedUpdates({
     kind: APPLY_KIND,
     targetName: ACTIVE,
@@ -136,7 +140,7 @@ export async function applyTownshipCheck(input: { selectedKeys: string[] }): Pro
   })
   messages.push(`已更新在职工资 ${updates.length} 人的其他一（乡镇补贴 + 边远补贴）`)
   messages.push('生成月度报表时会对比上月封存，自动出在职变动文件；如需追溯补发，请自行算好填入补发工资')
-  if (staleCount > 0) messages.push(`${staleCount} 人勾选的差异已不存在（其他一已被改过），未写入`)
+  if (staleCount > 0) messages.push(`${staleCount} 人勾选的内容已变化或差异已消失，未写入，请重新预览确认`)
   return { mode: ctx.mode, updatedRows: updates.length, messages }
 }
 

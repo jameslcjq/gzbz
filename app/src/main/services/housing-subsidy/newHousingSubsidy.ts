@@ -153,7 +153,9 @@ async function buildContext(filePath: string) {
     .filter((idCard) => !retiredByIdCard.has(idCard))
     .map((idCard) => ({ idCard, name: pension.names.get(idCard) ?? '' }))
 
-  return { pension, basePeriod, changes, skipped, unchanged, pensionOnly, retiredByIdCard }
+  // R-GZ-20261014-15：确认键绑定房补现值、核算目标和当前工资期间。
+  for (const change of changes) change.key = JSON.stringify([change, currentPeriod, pension.period, retiredByIdCard.get(change.idCard)?.[0]?.id])
+  return { pension, basePeriod, changes, skipped, unchanged, pensionOnly, retiredByIdCard, currentPeriod }
 }
 
 export async function previewRetireeHousing(input: { filePath: string }): Promise<RetireeHousingPreview> {
@@ -184,7 +186,7 @@ export async function applyRetireeHousing(input: RetireeHousingApplyInput): Prom
     if (!row) continue
     updates.push({ worksheetName: RETIRED, row: { ...row.raw, id: row.id }, after: { [housingColumn]: change.target } })
   }
-  const period = await resolveCurrentSalaryPeriod()
+  const period = ctx.currentPeriod
   await applyLoggedUpdates({
     kind: APPLY_KIND,
     targetName: RETIRED,
@@ -207,7 +209,7 @@ export async function applyRetireeHousing(input: RetireeHousingApplyInput): Prom
     '追溯差额请按生效月份自行核算，填入退休工资的补发工资；生成月度报表时会自动出退休房补变动文件'
   ]
   const staleCount = selected.size - chosen.length
-  if (staleCount > 0) messages.push(`${staleCount} 人勾选的差异已不存在，未写入`)
+  if (staleCount > 0) messages.push(`${staleCount} 人勾选的内容已变化或差异已消失，未写入，请重新预览确认`)
   return { updatedRows: updates.length, detailPath, messages }
 }
 

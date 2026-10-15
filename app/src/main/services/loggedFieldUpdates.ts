@@ -51,13 +51,14 @@ export async function applyLoggedUpdates(input: {
         afterValues: update.after
       })
       await invalidateWorksheetPayrollRuns(database, worksheet, '"id" = ?', [update.row.id])
-      await run(
-        database,
+      // R-GZ-20261014-15：最后一刻仍须匹配读取时的整行，防止异步准备期间发生覆盖。
+      const beforeColumns = Object.keys(update.row).filter(column => column !== 'id')
+      const result = database.prepare(
         `UPDATE ${tableNameOf(worksheet)}
             SET ${columns.map((column) => `${quoteIdentifier(column)} = ?`).join(', ')}, "md_updated_at" = ?
-          WHERE "id" = ?`,
-        [...columns.map((column) => update.after[column]), now, update.row.id]
-      )
+          WHERE "id" = ?${beforeColumns.map(column => ` AND ${quoteIdentifier(column)} IS ?`).join('')}`
+      ).run(...columns.map(column => update.after[column]), now, update.row.id, ...beforeColumns.map(column => update.row[column] ?? null))
+      if (Number(result.changes) !== 1) throw new Error('数据已变化，本次写入已取消，请重新预览确认')
     }
     await run(database, 'COMMIT')
     return batchId

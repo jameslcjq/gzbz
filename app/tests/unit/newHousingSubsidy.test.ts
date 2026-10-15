@@ -178,13 +178,30 @@ describe('退休房补调整：比对', () => {
 })
 
 describe('退休房补调整：写入', () => {
+  it('R-GZ-20261014-15 工资期间变化必须重新确认', async () => {
+    addDecemberHistory([{ idCard: 'A', housing: 1500 }]); addRetired('A', 1500); addPension('A', 6548.7)
+    const preview = await previewRetireeHousing({ filePath: FILE })
+    state.period = { ...state.period, month: state.period.month + 1 }
+    const result = await applyRetireeHousing({ filePath: FILE, selectedKeys: preview.changes.map(c => c.key) })
+    expect(result.updatedRows).toBe(0)
+    expect(housingOf('A')).toBe(1500)
+  })
+  it('R-GZ-20261014-15 预览后房补现值变化不降低工资', async () => {
+    addDecemberHistory([{ idCard: 'A', housing: 1500 }]); addRetired('A', 1500); addPension('A', 6548.7)
+    const preview = await previewRetireeHousing({ filePath: FILE })
+    state.db!.exec(`UPDATE "退休工资" SET "住房补贴"=2000 WHERE "证件号码"='A'`)
+    const result = await applyRetireeHousing({ filePath: FILE, selectedKeys: preview.changes.map(c => c.key) })
+    expect(result.updatedRows).toBe(0)
+    expect(housingOf('A')).toBe(2000)
+  })
   it('房补写入成功但核算明细导出失败时明确返回部分完成', async () => {
     addDecemberHistory([{ idCard: 'A', housing: 1500 }])
     addRetired('A', 1500)
     addPension('A', 6548.7)
     state.failExport = true
 
-    const result = await applyRetireeHousing({ filePath: FILE, selectedKeys: ['A'] })
+    const preview = await previewRetireeHousing({ filePath: FILE })
+    const result = await applyRetireeHousing({ filePath: FILE, selectedKeys: preview.changes.map(c => c.key) })
 
     expect(housingOf('A')).toBe(1610)
     expect(result.updatedRows).toBe(1)
@@ -200,7 +217,8 @@ describe('退休房补调整：写入', () => {
     addPension('A', 6548.7)
     addPension('B', 6548.7)
 
-    const result = await applyRetireeHousing({ filePath: FILE, selectedKeys: ['A', 'B'] })
+    const preview = await previewRetireeHousing({ filePath: FILE })
+    const result = await applyRetireeHousing({ filePath: FILE, selectedKeys: preview.changes.map(c => c.key) })
     expect(result.updatedRows).toBe(2)
     expect(housingOf('A')).toBe(1610)
     expect(housingOf('B')).toBe(1610)
