@@ -4,6 +4,7 @@ import { mkdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { app } from 'electron'
 import { closeDb } from '../db/client'
 import { getBusinessImportRootDir, getDataRootDir, getDatabasePath, getWatchDir } from '../paths'
 import { dataOutputRoot, salaryOutputRoot } from '../../config/paths'
@@ -11,7 +12,11 @@ import { isInsideOrEqual } from '../security/paths'
 import { getSetting } from './settingsService'
 import { getDatabase } from '../../db/connection'
 import { BUSINESS_BACKUP_ZIP_LIMITS, visitSafeZip } from '../../security/safeZip'
-import { markBusinessDataRestored } from '../../services/restoreMarker'
+import {
+  clearRestoreMaintenanceRequired,
+  markBusinessDataRestored,
+  markRestoreMaintenanceRequired
+} from '../../services/restoreMarker'
 
 export interface GlobalBackupResult {
   filePath: string
@@ -220,19 +225,35 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
     // 必须在覆盖任何现有文件前留下恢复安全标记；写入失败则保持当前数据不动。
     markBusinessDataRestored()
 
-    const restoredDataCount = copyDataRestoreContents(path.join(extractRoot, 'data'), getDataRootDir())
-    const restoredImportCount = copyWatchRestoreContents(path.join(extractRoot, 'import'), getBusinessImportRootDir())
-    const restoredWatchCount = copyWatchRestoreContents(path.join(extractRoot, 'watch'), getWatchDir())
-    const restoredSalaryOutputCount = copyWatchRestoreContents(
-      path.join(extractRoot, 'salary-output'),
-      salaryOutputRoot,
-    )
-    const restoredDataOutputCount = copyWatchRestoreContents(
-      path.join(extractRoot, 'data-output'),
-      dataOutputRoot,
-    )
-    replaceDatabaseFromSnapshot(path.join(extractRoot, 'data', UNIFIED_DATABASE_BACKUP_NAME))
-    await getDatabase()
+    let restoredDataCount: number
+    let restoredImportCount: number
+    let restoredWatchCount: number
+    let restoredSalaryOutputCount: number
+    let restoredDataOutputCount: number
+    try {
+      restoredDataCount = copyDataRestoreContents(path.join(extractRoot, 'data'), getDataRootDir())
+      restoredImportCount = copyWatchRestoreContents(path.join(extractRoot, 'import'), getBusinessImportRootDir())
+      restoredWatchCount = copyWatchRestoreContents(path.join(extractRoot, 'watch'), getWatchDir())
+      restoredSalaryOutputCount = copyWatchRestoreContents(path.join(extractRoot, 'salary-output'), salaryOutputRoot)
+      restoredDataOutputCount = copyWatchRestoreContents(path.join(extractRoot, 'data-output'), dataOutputRoot)
+      replaceDatabaseFromSnapshot(path.join(extractRoot, 'data', UNIFIED_DATABASE_BACKUP_NAME))
+      await getDatabase()
+      clearRestoreMaintenanceRequired()
+    } catch (restoreError) {
+      const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+      try {
+        const { restoreSafetyBackupAfterFailedRestore } = await import('../../services/backup')
+        await restoreSafetyBackupAfterFailedRestore(safetyBackup.filePath)
+        clearRestoreMaintenanceRequired()
+      } catch (rollbackError) {
+        const rollbackMessage = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+        markRestoreMaintenanceRequired(safetyBackup.filePath, `旧备份恢复失败：${restoreMessage}；自动回滚失败：${rollbackMessage}`)
+        setTimeout(() => app.exit(1), 500)
+        throw new Error(`恢复失败且自动回滚失败，程序已进入维护状态。安全备份：${safetyBackup.filePath}。${rollbackMessage}`)
+      }
+      setTimeout(() => { app.relaunch(); app.exit(0) }, 200)
+      throw new Error(`恢复失败，已使用恢复前安全备份自动还原当前数据：${restoreMessage}`)
+    }
 
     return {
       filePath: sourcePath,

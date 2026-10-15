@@ -35,6 +35,7 @@ import {
 import { applyAnnualTownshipYearIncreaseIfNeeded } from './services/township-allowance/townshipAllowance'
 import { appendMainLog, installMainProcessLogging } from './services/mainLog'
 import { runDailyAutoBackup } from './services/backup'
+import { readRestoreMaintenanceRequired } from './services/restoreMarker'
 import { ensureSyncTableRegistry } from './services/sync/syncRegistryStore'
 import { ensureSyncSchema } from './services/sync/syncSchema'
 import { initializeUnifiedSyncRuntime } from './services/sync/syncEngine'
@@ -511,6 +512,16 @@ app.whenReady().then(async () => {
         '',
         '目录位置是固定的，程序不会自动换到别处——换了会把数据劈成两份。'
       ].join('\n')
+    )
+    app.quit()
+    return
+  }
+
+  const restoreMaintenance = readRestoreMaintenanceRequired()
+  if (restoreMaintenance) {
+    dialog.showErrorBox(
+      '数据恢复未完成',
+      `上次恢复及自动回滚均未完成，程序已进入维护状态，不能继续办理业务。\n\n${restoreMaintenance.message}\n\n恢复前安全备份：${restoreMaintenance.safetyBackupPath}\n\n请保留该文件并使用应急恢复入口处理。`
     )
     app.quit()
     return

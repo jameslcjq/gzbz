@@ -14,6 +14,11 @@ const MARKER_FILE = 'last-business-restore.json'
 type RestoreMarker = {
   restoredAt?: string
   syncRebuildRequired?: boolean
+  maintenance?: {
+    requiredAt: string
+    safetyBackupPath: string
+    message: string
+  }
 }
 
 function markerPath(): string {
@@ -38,7 +43,8 @@ function readRestoreMarker(): RestoreMarker | null {
 }
 
 export function isSyncRebuildRequiredAfterRestore(): boolean {
-  return readRestoreMarker()?.syncRebuildRequired === true
+  const marker = readRestoreMarker()
+  return marker?.syncRebuildRequired === true || (marker === null && existsSync(markerPath()))
 }
 
 export function clearSyncRebuildRequiredAfterRestore(): void {
@@ -47,10 +53,44 @@ export function clearSyncRebuildRequiredAfterRestore(): void {
   writeFileSync(markerPath(), JSON.stringify({ ...marker, syncRebuildRequired: false }), 'utf8')
 }
 
+export function markRestoreMaintenanceRequired(
+  safetyBackupPath: string,
+  message: string,
+  at = new Date()
+): void {
+  const marker = readRestoreMarker() ?? {}
+  writeFileSync(markerPath(), JSON.stringify({
+    ...marker,
+    maintenance: { requiredAt: at.toISOString(), safetyBackupPath, message }
+  }), 'utf8')
+}
+
+export function clearRestoreMaintenanceRequired(): void {
+  const marker = readRestoreMarker()
+  if (!marker?.maintenance) return
+  const { maintenance: _maintenance, ...remaining } = marker
+  writeFileSync(markerPath(), JSON.stringify(remaining), 'utf8')
+}
+
+export function readRestoreMaintenanceRequired(): RestoreMarker['maintenance'] | null {
+  const marker = readRestoreMarker()
+  if (marker?.maintenance) return marker.maintenance
+  if (marker === null && existsSync(markerPath())) {
+    return {
+      requiredAt: new Date().toISOString(),
+      safetyBackupPath: '请从备份目录人工选择最近的“恢复前全量备份”',
+      message: '恢复安全标记无法读取，为避免错误放行，程序按维护状态处理。'
+    }
+  }
+  return null
+}
+
 export function readLastBusinessRestoreAt(): Date | null {
   try {
     const parsed = readRestoreMarker()
-    if (!parsed) return null
+    if (!parsed) {
+      return existsSync(markerPath()) ? new Date(8_640_000_000_000_000) : null
+    }
     const date = new Date(String(parsed.restoredAt ?? ''))
     return Number.isNaN(date.getTime()) ? null : date
   } catch {

@@ -28,7 +28,11 @@ import {
 import { closeDatabase, exec, getDatabase, getDatabasePath } from '../db/connection'
 import { BUSINESS_BACKUP_ZIP_LIMITS, visitSafeZip } from '../security/safeZip'
 import { getCachedLicenseStatus } from './licenseService'
-import { markBusinessDataRestored } from './restoreMarker'
+import {
+  clearRestoreMaintenanceRequired,
+  markBusinessDataRestored,
+  markRestoreMaintenanceRequired
+} from './restoreMarker'
 import type { BackupSummary, FullBackupSummary } from '../../shared/types'
 
 // 打包（buildFullBackupPackage）与恢复校验（validateManifestEntry）必须共用这一份清单。
@@ -256,36 +260,27 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
 
   // 用清单实际条目数判断，不用 manifest.contains：迁移前生成的老备份包没有
   // salaryOutputFiles / dataOutputFiles 字段，读出来是 undefined。
-    const backedUpFileCount = (root: BackupRootKey): number =>
-      manifest.files.filter((entry) => entry.root === root).length
-    const declaresOutputRoot = (
-    field: 'salaryOutputFiles' | 'dataOutputFiles',
-    root: 'salary-output' | 'data-output'
-  ): boolean => Object.prototype.hasOwnProperty.call(manifest.contains, field) || backedUpFileCount(root) > 0
-
-    await createPreRestoreFullBackup()
+    const safetyBackupPath = await createPreRestoreFullBackup()
     // 标记在任何当前数据被清理前持久化；失败时整次恢复尚未触碰业务数据。
     markBusinessDataRestored()
-    await closeDatabase()
-    await clearDirectoryContents(dataRoot, DATA_ROOT_EXCLUDED_NAMES)
-    await clearDirectoryContents(businessImportRoot)
-    if (backedUpFileCount('exchange') > 0) {
-      await clearDirectoryContents(legacyExchangeRoot)
+    let restoredFiles: number
+    try {
+      restoredFiles = await overwriteBusinessDataFromCurrentBackup(snapshotPath, manifest)
+      clearRestoreMaintenanceRequired()
+    } catch (restoreError) {
+      const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError)
+      try {
+        await restoreSafetyBackupAfterFailedRestore(safetyBackupPath)
+        clearRestoreMaintenanceRequired()
+      } catch (rollbackError) {
+        const rollbackMessage = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+        markRestoreMaintenanceRequired(safetyBackupPath, `恢复失败：${restoreMessage}；自动回滚失败：${rollbackMessage}`)
+        setTimeout(() => app.exit(1), 500)
+        throw new Error(`恢复失败且自动回滚失败，程序已进入维护状态。安全备份：${safetyBackupPath}。${rollbackMessage}`)
+      }
+      relaunchSoon()
+      throw new Error(`恢复失败，已使用恢复前安全备份自动还原当前数据：${restoreMessage}`)
     }
-  // 这两个根是后加的，迁移前的备份包结构上就不可能含有它们。无条件清空的话，
-  // 用老包恢复会把月结归档和数据输出清掉且没有任何文件写回——纯丢数据。
-  // data / import 不做同样的判断：它们一直在备份范围内，空就是真的空。
-    if (declaresOutputRoot('salaryOutputFiles', 'salary-output')) {
-      await clearDirectoryContents(salaryOutputRoot)
-    }
-    if (declaresOutputRoot('dataOutputFiles', 'data-output')) {
-      await clearDirectoryContents(dataOutputRoot)
-    }
-
-    const restoredFiles = await restoreFullBackupContents(snapshotPath, manifest)
-
-    ensureBusinessFolders()
-    removeStaleSqliteWalFiles()
     relaunchSoon()
 
     return {
@@ -378,6 +373,35 @@ async function restoreFullBackupContents(
     restoredFiles += 1
   })
   return restoredFiles
+}
+
+async function overwriteBusinessDataFromCurrentBackup(
+  sourcePath: string,
+  manifest: FullBackupManifest
+): Promise<number> {
+  const backedUpFileCount = (root: BackupRootKey): number =>
+    manifest.files.filter((entry) => entry.root === root).length
+  const declaresOutputRoot = (
+    field: 'salaryOutputFiles' | 'dataOutputFiles',
+    root: 'salary-output' | 'data-output'
+  ): boolean => Object.prototype.hasOwnProperty.call(manifest.contains, field) || backedUpFileCount(root) > 0
+
+  await closeDatabase()
+  await clearDirectoryContents(dataRoot, DATA_ROOT_EXCLUDED_NAMES)
+  await clearDirectoryContents(businessImportRoot)
+  if (backedUpFileCount('exchange') > 0) await clearDirectoryContents(legacyExchangeRoot)
+  if (declaresOutputRoot('salaryOutputFiles', 'salary-output')) await clearDirectoryContents(salaryOutputRoot)
+  if (declaresOutputRoot('dataOutputFiles', 'data-output')) await clearDirectoryContents(dataOutputRoot)
+  const restoredFiles = await restoreFullBackupContents(sourcePath, manifest)
+  ensureBusinessFolders()
+  removeStaleSqliteWalFiles()
+  return restoredFiles
+}
+
+export async function restoreSafetyBackupAfterFailedRestore(sourcePath: string): Promise<void> {
+  const manifest = await readFullBackupManifest(sourcePath)
+  await validateFullBackupContents(sourcePath, manifest)
+  await overwriteBusinessDataFromCurrentBackup(sourcePath, manifest)
 }
 
 async function checkpointDatabase(): Promise<string> {
@@ -577,11 +601,12 @@ async function consumeReadable(stream: Readable, onChunk: (chunk: Buffer) => voi
   })
 }
 
-async function createPreRestoreFullBackup(): Promise<void> {
+async function createPreRestoreFullBackup(): Promise<string> {
   const stamp = buildTimestamp()
   const destinationPath = join(getBackupFolder(), `恢复前全量备份-${stamp}.${FULL_BACKUP_EXTENSION}`)
   try {
     await buildFullBackupPackage(destinationPath)
+    return destinationPath
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`恢复前自动全量备份当前数据失败，已停止恢复：${message}`)

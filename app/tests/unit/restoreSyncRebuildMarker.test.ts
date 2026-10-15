@@ -9,9 +9,12 @@ mkdirSync(root, { recursive: true })
 vi.mock('electron', () => ({ app: { getPath: () => root } }))
 
 import {
+  clearRestoreMaintenanceRequired,
   clearSyncRebuildRequiredAfterRestore,
   isSyncRebuildRequiredAfterRestore,
   markBusinessDataRestored,
+  markRestoreMaintenanceRequired,
+  readRestoreMaintenanceRequired,
   readLastBusinessRestoreAt
 } from '../../src/main/services/restoreMarker'
 
@@ -30,5 +33,17 @@ describe('R-GZ-20261013-33 恢复后同步重建标记', () => {
 
     expect(isSyncRebuildRequiredAfterRestore()).toBe(false)
     expect(readLastBusinessRestoreAt()?.toISOString()).toBe(restoredAt.toISOString())
+  })
+
+  it('自动回滚也失败时跨重启保留维护状态和安全备份位置', () => {
+    markRestoreMaintenanceRequired('D:/backup/恢复前全量备份.ljgzbackup', '模拟回滚失败')
+
+    expect(readRestoreMaintenanceRequired()).toMatchObject({
+      safetyBackupPath: 'D:/backup/恢复前全量备份.ljgzbackup',
+      message: '模拟回滚失败'
+    })
+
+    clearRestoreMaintenanceRequired()
+    expect(readRestoreMaintenanceRequired()).toBeNull()
   })
 })
