@@ -72,6 +72,7 @@ export interface UnifiedSyncStatus {
   openConflicts: number
   lastSyncAt?: string
   lastSyncMessage?: string
+  lastResetBackupPath?: string
 }
 
 export interface SyncInitialActionResult {

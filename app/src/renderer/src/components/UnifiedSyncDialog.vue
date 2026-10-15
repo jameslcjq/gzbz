@@ -99,7 +99,7 @@ async function chooseMedia(): Promise<void> {
 async function resetSync(): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      '只会清除本机的同步关系、增量日志、确认游标和冲突记录，不会删除工资、预算、报账等业务数据。两端都必须分别执行重建，并清理摆渡目录中的旧同步 ZIP。是否继续？',
+      '先自动保存本机完整备份，备份成功后再清除同步关系和同步记录，不删除业务数据。两端都要分别重建；旧同步包请另行保留，不再放回同步目录。核对双方资料后，选择数据完整的一端创建首次同步包。是否继续？',
       '重建首次同步',
       {
         type: 'warning',
@@ -116,7 +116,7 @@ async function resetSync(): Promise<void> {
     initialError.value = ''
     result.value = null
     conflicts.value = []
-    initialMessage.value = '本机同步关系已重置。请在另一端也执行重建，并清理摆渡目录中的旧同步 ZIP。'
+    initialMessage.value = `本机同步关系已重置，重建前完整备份：${status.value.lastResetBackupPath}。请在另一端也执行重建，旧同步包另行保留；核对资料后选择完整的一端创建首次同步包。`
     ElMessage.success('同步关系已重置，业务数据保持不变')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '重建首次同步失败')

@@ -1558,7 +1558,25 @@ export function runUnifiedSync(database: DatabaseConnection): Promise<UnifiedSyn
 }
 
 export async function resetUnifiedSync(
-  database: DatabaseConnection
+  database: DatabaseConnection,
+  runtime: { createRecoveryBackup?: () => Promise<string> } = {}
+): Promise<UnifiedSyncStatus> {
+  return withExclusiveBusinessOperation('备份并重建同步', async () => {
+    const { pauseMobileSyncServerForDatabaseWork } = await import('../../reimbursement/services/mobileSyncServer')
+    const resume = await pauseMobileSyncServerForDatabaseWork()
+    try {
+      const backupPath = runtime.createRecoveryBackup
+        ? await runtime.createRecoveryBackup()
+        : (await (await import('../backup')).createBackup()).filePath
+      if (!backupPath) throw new Error('未取得重建前备份，已停止重建')
+      return await resetUnifiedSyncAfterBackup(database, backupPath)
+    } finally { await resume().catch(error => console.error('重建结束，但手机接收服务未恢复，请手动启动', error)) }
+  })
+}
+
+async function resetUnifiedSyncAfterBackup(
+  database: DatabaseConnection,
+  backupPath: string
 ): Promise<UnifiedSyncStatus> {
   if (activeRun || initialImports.has(database)) throw new Error('当前正在同步，请等待同步完成后再重建首次同步')
   const incomplete = hasIncompleteInitialSync(database)
@@ -1590,6 +1608,7 @@ export async function resetUnifiedSync(
       [now(), self.node_id]
     )
     await run(database, 'DELETE FROM sync_local_state')
+    await writeSyncLocalState(database, 'last_reset_backup', backupPath)
     if (incomplete) {
       await writeSyncLocalState(database, 'baseline_role', 'receiver')
       await writeSyncLocalState(database, 'baseline_status', 'failed')

@@ -750,13 +750,19 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     const authorityUid = (authority.prepare(
       `SELECT sync_uid FROM business_records WHERE business_key = 'salary-202607'`
     ).get() as { sync_uid: string }).sync_uid
-    const resetAuthority = await resetUnifiedSync(authority)
-    const resetReceiver = await resetUnifiedSync(receiver)
+    const beforeResetLogCount = authority.prepare('SELECT COUNT(*) n FROM sync_change_log').get()!.n
+    await assert.rejects(resetUnifiedSync(authority, { createRecoveryBackup: async () => { throw new Error('模拟备份失败') } }), /模拟备份失败/)
+    assert.equal(authority.prepare('SELECT COUNT(*) n FROM sync_change_log').get()!.n, beforeResetLogCount)
+    assert.equal((await getUnifiedSyncStatus(authority)).paired, true)
+    const backupForReset = async () => join(mediaFolder, 'fictional-reset-backup.zip')
+    const resetAuthority = await resetUnifiedSync(authority, { createRecoveryBackup: backupForReset })
+    const resetReceiver = await resetUnifiedSync(receiver, { createRecoveryBackup: backupForReset })
+    assert.equal(resetAuthority.lastResetBackupPath, await backupForReset())
     assert.equal(resetAuthority.paired, false)
     assert.equal(resetReceiver.paired, false)
     // R-GZ-20261013-27：重建不能把尚未接全的数据重新放行业务或导出为基准。
     receiver.exec("INSERT OR REPLACE INTO sync_local_state(key,value) VALUES ('baseline_role','receiver'),('baseline_status','failed')")
-    await resetUnifiedSync(receiver)
+    await resetUnifiedSync(receiver, { createRecoveryBackup: backupForReset })
     assert.throws(() => assertInitialSyncComplete(receiver), /首次同步尚未完成/)
     await assert.rejects(createUnifiedSyncInitialPackage(receiver), /首次同步尚未完成/)
     assert.equal((authority.prepare(

@@ -277,6 +277,7 @@ export async function getUnifiedSyncStatus(
     syncPairId: self.sync_pair_id ?? undefined,
     baselineRole: role,
     baselineError: await readSyncLocalState(database, 'baseline_error') || undefined,
+    lastResetBackupPath: await readSyncLocalState(database, 'last_reset_backup') || undefined,
     baselineStatus: allowedStatuses.has(baselineStatusText as SyncBaselineStatus)
       ? baselineStatusText as SyncBaselineStatus
       : fallbackStatus,
