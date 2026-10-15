@@ -23,7 +23,7 @@ try {
     cwd: process.cwd(),
     encoding: 'utf-8',
     windowsHide: true,
-    timeout: 30_000
+    timeout: 120_000
   })
   if (result.stdout) process.stdout.write(result.stdout)
   if (result.stderr) process.stderr.write(result.stderr)

@@ -392,6 +392,21 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
 
     CREATE INDEX IF NOT EXISTS idx_monthly_payroll_runs_ym ON monthly_payroll_runs (year DESC, month DESC, created_at DESC);
 
+    CREATE TABLE IF NOT EXISTS monthly_payroll_backpay_push_ledger (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      year INTEGER NOT NULL,
+      month INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      row_key TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      file_name TEXT,
+      message TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_monthly_payroll_backpay_push_ledger_period
+      ON monthly_payroll_backpay_push_ledger (year, month, row_key);
+
     CREATE TABLE IF NOT EXISTS monthly_payroll_source_versions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       year INTEGER NOT NULL,

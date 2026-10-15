@@ -1342,14 +1342,35 @@ export async function recordMonthlyPayrollPushFileResult(
     throw new Error('推送结果格式不正确')
   }
   const database = await getDatabase()
-  const rows = await all<{ push_file_results: string | null }>(
+  const rows = await all<{ year: number; month: number; push_file_results: string | null }>(
     database,
-    'SELECT push_file_results FROM monthly_payroll_runs WHERE id = ? LIMIT 1',
+    'SELECT year, month, push_file_results FROM monthly_payroll_runs WHERE id = ? LIMIT 1',
     [runId]
   )
   if (!rows[0]) throw new Error('未找到工资报账记录，推送结果未保存')
   const next = [...parsePushFileResults(rows[0].push_file_results), { ...result, at: result.at || new Date().toISOString() }]
-  await run(database, 'UPDATE monthly_payroll_runs SET push_file_results = ? WHERE id = ?', [JSON.stringify(next), runId])
+  await run(database, 'BEGIN IMMEDIATE')
+  try {
+    await run(database, 'UPDATE monthly_payroll_runs SET push_file_results = ? WHERE id = ?', [JSON.stringify(next), runId])
+    if (
+      (result.kind === 'backpay' || result.kind === 'retired-backpay') &&
+      (result.outcome === 'success' || result.outcome === 'unknown')
+    ) {
+      for (const rowKey of new Set((result.rowKeys ?? []).map((value) => String(value).trim()).filter(Boolean))) {
+        await run(
+          database,
+          `INSERT INTO monthly_payroll_backpay_push_ledger
+             (year, month, kind, row_key, outcome, file_name, message, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [rows[0].year, rows[0].month, result.kind, rowKey, result.outcome, result.fileName, result.message ?? null, result.at || new Date().toISOString()]
+        )
+      }
+    }
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK')
+    throw error
+  }
 }
 
 /**
@@ -1366,7 +1387,31 @@ export async function listPeriodPushFileResults(
     'SELECT id, push_file_results FROM monthly_payroll_runs WHERE year = ? AND month = ? ORDER BY id',
     [year, month]
   )
-  return rows.flatMap((row) => parsePushFileResults(row.push_file_results).map((item) => ({ ...item, runId: Number(row.id) })))
+  const runResults = rows.flatMap((row) => parsePushFileResults(row.push_file_results).map((item) => ({ ...item, runId: Number(row.id) })))
+  const ledgerRows = await all<{
+    kind: 'backpay' | 'retired-backpay'
+    row_key: string
+    outcome: 'success' | 'unknown'
+    file_name: string | null
+    message: string | null
+    created_at: string
+  }>(
+    database,
+    `SELECT kind, row_key, outcome, file_name, message, created_at
+       FROM monthly_payroll_backpay_push_ledger
+      WHERE year = ? AND month = ?`,
+    [year, month]
+  )
+  const ledgerResults = ledgerRows.map((row) => ({
+    kind: row.kind,
+    fileName: row.file_name || '永久补发防重复账本',
+    outcome: row.outcome,
+    message: row.message || undefined,
+    rowKeys: [row.row_key],
+    at: row.created_at,
+    runId: 0
+  }))
+  return [...runResults, ...ledgerResults]
 }
 
 function parseArchiveManifest(value: unknown): string[] {

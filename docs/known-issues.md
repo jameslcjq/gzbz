@@ -172,3 +172,10 @@
 - **原因**：每个文件分别改写同一报账记录的工资推送状态，最后完成的文件覆盖此前结果。
 - **防护**：同一报账记录、同一推送目标按整组汇总；任一文件失败即保持失败，只有全部文件成功才标记成功。重新推送时仍重新建立本轮汇总，不影响正常恢复。
 - **相关**：`R-GZ-20261014-31`、`renderer/src/integration/pushStatusAggregation.ts`、`renderer/src/components/IntegratedPortalPage.vue`、`tests/unit/pushStatusAggregation.test.ts`
+
+### 删除报账记录导致补发防重复凭据丢失（P2，2026-10-15 修复）
+
+- **现象**：未月结报账记录已经推送补发后，如果删除该记录并重新生成，同一笔补发曾可能再次自动上传；一体化补发是累加导入，会形成重复补发风险。
+- **原因**：逐文件推送结果只保存在可删除的 `monthly_payroll_runs` 行内，删除记录时唯一防重依据一并消失。
+- **防护**：新增同步表 `monthly_payroll_backpay_push_ledger`，永久保存成功或结果不明的补发行级业务键；普通报账记录删除不影响账本。明确失败不写账本，允许正常重试。
+- **相关**：`R-GZ-20261014-11`、`monthlyPayrollRuns.ts`、`syncTableRegistry.ts`、`salaryPushPreparation.test.ts`

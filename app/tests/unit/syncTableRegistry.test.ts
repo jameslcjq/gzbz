@@ -27,7 +27,7 @@ const WORKSHEET_TABLES = new Set<string>([
 // 系统表（db/connection.ts）+ 服务表 + 报账表（reimbursement/db/migrations）。
 const NON_WORKSHEET_TABLES = [
   // 系统表
-  'app_settings', 'import_batches', 'import_batch_rows', 'monthly_payroll_runs',
+  'app_settings', 'import_batches', 'import_batch_rows', 'monthly_payroll_runs', 'monthly_payroll_backpay_push_ledger',
   'monthly_payroll_source_versions', 'monthly_payroll_identity_aliases', 'exchange_packages',
   'import_logs', 'workflow_runs', 'field_mappings', 'lookup_failures', 'personnel_status_index',
   'pivot_configs', 'mail_accounts', 'mail_download_rules', 'mail_download_records',

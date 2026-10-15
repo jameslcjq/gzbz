@@ -78,6 +78,11 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
     note: '月结业务记录；source_*_path/archive_dir 等路径列按第 6 节迁移为附件库相对引用；exchange_* 列随旧交换包下线（第 2.1 节）。'
   },
   {
+    table: 'monthly_payroll_backpay_push_ledger',
+    syncClass: 'sync',
+    note: '补发累加导入的永久防重复账本；独立于可删除的报账记录，两端都必须保留成功或结果不明的业务键。'
+  },
+  {
     table: 'monthly_payroll_source_versions',
     syncClass: 'sync',
     hasFilePathColumns: true,

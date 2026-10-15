@@ -57,7 +57,11 @@ beforeEach(() => {
     id INTEGER PRIMARY KEY, year INTEGER, month INTEGER, unit_full_name TEXT,
     insurance_import_path TEXT, voucher_import_path TEXT, salary_import_path TEXT, payroll_backpay_path TEXT,
     retired_salary_import_path TEXT, retired_backpay_path TEXT, push_file_results TEXT, salary_push_status TEXT DEFAULT 'not-pushed',
-    report_snapshot TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`)
+    report_snapshot TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE monthly_payroll_backpay_push_ledger (
+      id INTEGER PRIMARY KEY, year INTEGER, month INTEGER, kind TEXT, row_key TEXT,
+      outcome TEXT, file_name TEXT, message TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`)
 })
 afterEach(() => {
   state.db?.close()
@@ -143,6 +147,23 @@ describe('补发推送防重复', () => {
     insertRun(2, { retiredBackpay: second })
     const plan2 = await prepareMonthlyPayrollSalaryPush(2)
     expect(plan2.backpayFiles[0].blockedReason).toContain('已经上传过')
+  })
+
+  it('删除原报账记录后，永久账本仍阻止同一笔补发再次上传', async () => {
+    const first = writeXls('退休补发_删除前.xls', [{ name: '补发工资', aoa: [BACKPAY_HEADER, ['A1', 3, '甲', '事业退休', 2026, 220, '', '']] }])
+    insertRun(1, { retiredBackpay: first })
+    await recordSalaryPushFileResult(1, {
+      kind: 'retired-backpay',
+      fileName: '退休补发_删除前.xls',
+      outcome: 'success',
+      rowKeys: ['A1|2026|3|事业退休'],
+      at: '2026-03-10T00:00:00.000Z'
+    })
+    state.db!.prepare('DELETE FROM monthly_payroll_runs WHERE id = 1').run()
+
+    const second = writeXls('退休补发_删除后.xls', [{ name: '补发工资', aoa: [BACKPAY_HEADER, ['A1', 3, '甲', '事业退休', 2026, 300, '', '']] }])
+    insertRun(2, { retiredBackpay: second })
+    expect((await prepareMonthlyPayrollSalaryPush(2)).backpayFiles[0].blockedReason).toContain('已经上传过')
   })
 
   it('结果不明也拦；明确失败可以重来', async () => {
