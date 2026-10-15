@@ -8,8 +8,10 @@ const state = vi.hoisted(() => ({
   periodError: undefined as Error | undefined,
   conflictError: undefined as Error | undefined,
   invalidations: 0,
-  invalidationError: undefined as Error | undefined
+  invalidationError: undefined as Error | undefined,
+  licenseChecks: [] as boolean[]
 }))
+vi.mock('../../src/main/services/licenseService', () => ({ getCachedLicenseStatus: async () => ({ valid: state.licenseChecks.shift() ?? true, message: '测试授权暂停' }) }))
 
 const worksheets = vi.hoisted(() => [
   {
@@ -107,6 +109,7 @@ beforeEach(() => {
   state.conflictError = undefined
   state.invalidations = 0
   state.invalidationError = undefined
+  state.licenseChecks = []
   state.db = new DatabaseSync(':memory:')
   state.db.exec(`
     CREATE TABLE "在职工资" (
@@ -169,6 +172,17 @@ describe('R-GZ-20261013-13 实际工资导入链路', () => {
     expect(result).toMatchObject({ insertedRows: 1, updatedRows: 0, rowCount: 1 })
     expect(result.message).toContain('跳过已存在 1 行')
     expect(state.invalidations).toBe(1)
+  })
+
+  it.each([[false], [true, false]])('R-GZ-20261014-26 授权在排队后或写入前失效时暂停：%j', async (...checks) => {
+    state.rows = [{ 证件号码: 'TEST-A', 工资批次编码: '001', 姓名: '虚构人员', 岗位工资: 100 }]
+    state.licenseChecks = checks
+    await expect(commitExcelImport('fictional-active.xlsx', 'active-salary', { backgroundImport: true } as any)).rejects.toThrow('测试授权暂停')
+    expect(salaryRows()).toHaveLength(0)
+    expect(state.db!.prepare('SELECT count(*) AS total FROM import_batches').get()).toMatchObject({ total: 0 })
+    state.licenseChecks = [true, true]
+    await commitExcelImport('fictional-active.xlsx', 'active-salary', { backgroundImport: true } as any)
+    expect(salaryRows()).toHaveLength(1)
   })
 
   it('旧报表失效失败时回滚工资导入', async () => {

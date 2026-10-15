@@ -67,6 +67,8 @@ import type {
 } from '../../shared/types'
 
 type CommitExcelImportOptions = {
+  /** 后台入口必须在排队后和真正写入前重新核对授权。 */
+  backgroundImport?: boolean
   confirmUpdates?: boolean
   // 一体化导出的三张工资表自动入库时开启：跳过“字段有变化需人工确认”门槛，
   // 改由期间护栏（assertIntegratedAutoImportPeriod）把关，仅监控器路径使用。
@@ -255,10 +257,16 @@ async function commitExcelImportWithLog(
   worksheetId: string,
   options: CommitExcelImportOptions = {}
 ): Promise<ImportBatchSummary> {
+  if (options.backgroundImport) {
+    const { assertBackgroundImportLicense } = await import('./backgroundImportLicense')
+    await assertBackgroundImportLicense()
+  }
   try {
     return await commitExcelImportInternal(filePath, worksheetId, options)
   } catch (error) {
     // 将失败记录写入 import_logs，使通知区域能显示本次失败
+    const { BackgroundImportPausedError } = await import('./backgroundImportLicense')
+    if (error instanceof BackgroundImportPausedError) throw error
     const sourceName = basename(filePath)
     const errMsg = error instanceof Error ? error.message : '导入失败'
     const worksheetName =
@@ -549,6 +557,10 @@ async function insertRowsAsBatch(
     )
   }
 
+  if (options.backgroundImport) {
+    const { assertBackgroundImportLicense } = await import('./backgroundImportLicense')
+    await assertBackgroundImportLicense()
+  }
   const { lastId: batchId } = await runWithLastId(
     database,
     `INSERT INTO import_batches (source_name, worksheet_id, worksheet_name, status) VALUES (?, ?, ?, 'pending')`,

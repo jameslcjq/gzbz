@@ -14,6 +14,7 @@ import type {
 import { looksLikeSalaryBrief } from '../../shared/salaryBrief'
 import { markSyncBusy } from './sync/syncBusy'
 import { commitExcelImport } from './excelImport'
+import { assertBackgroundImportLicense, BackgroundImportPausedError } from './backgroundImportLicense'
 import { inferWorksheet } from './worksheetInference'
 import { isPersonnelExpensePlanWorkbook } from './personnelExpensePlanPrefill'
 import { importFailedFolder, importFolder, importSucceededFolder } from '../config/paths'
@@ -62,6 +63,8 @@ const fixedImportFolder = importFolder
 let watcher: FSWatcher | undefined
 let folderPath = ''
 let running = false
+const licensePausedFiles = new Set<string>()
+let licenseRetryTimer: ReturnType<typeof setInterval> | undefined
 
 /**
  * 同步取当前监控文件夹路径（不存在则回退到默认值）。
@@ -94,11 +97,25 @@ export async function startExcelImportWatcher(_customFolderPath?: string): Promi
   watcher.on('add', enqueueImportFile)
 
   running = true
+  if (licenseRetryTimer) clearInterval(licenseRetryTimer)
+  licenseRetryTimer = setInterval(() => {
+    if (!running || !licensePausedFiles.size) return
+    void assertBackgroundImportLicense().then(() => {
+      if (!running) return
+      for (const filePath of licensePausedFiles) enqueueImportFile(filePath)
+      licensePausedFiles.clear()
+    }).catch(error => {
+      if (!(error instanceof BackgroundImportPausedError)) console.warn('自动导入授权复核失败', error)
+    })
+  }, 30000)
+  licenseRetryTimer.unref()
   scanExistingImportFiles(folderPath)
   return getImportWatcherStatus()
 }
 
 export async function stopExcelImportWatcher(): Promise<ImportWatcherStatus> {
+  if (licenseRetryTimer) clearInterval(licenseRetryTimer)
+  licenseRetryTimer = undefined
   if (watcher) {
     await watcher.close()
     watcher = undefined
@@ -208,7 +225,8 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
     // 在职/退休换表的人在写入前整份拦下，然后直接落库，不弹出字段差异确认。
     if (directImportMonthlyPayrollWorksheetNames.has(worksheet.name)) {
       const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
-        integratedAutoConfirm: true
+        integratedAutoConfirm: true,
+        backgroundImport: true
       })
       moveProcessedFile(filePath, 'imported')
       pushMemoryLog({
@@ -225,7 +243,8 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
 
     // 其他表维持默认，需人工确认更新。
     const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
-      integratedAutoConfirm: false
+      integratedAutoConfirm: false,
+      backgroundImport: true
     })
     moveProcessedFile(filePath, 'imported')
     pushMemoryLog({
@@ -238,6 +257,12 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
       createdAt: new Date().toISOString()
     })
   } catch (error) {
+    if (error instanceof BackgroundImportPausedError) {
+      if (!licensePausedFiles.has(filePath)) pushMemoryLog({ fileName: basename(filePath), ok: false, importedRows: 0,
+        message: `${error.message}；原文件保留，授权恢复后自动重试`, createdAt: new Date().toISOString() })
+      licensePausedFiles.add(filePath)
+      return
+    }
     const reservedWorkflowNameAfterFailure = (await reservedWorkflowWorksheetName(filePath))
     if (reservedWorkflowNameAfterFailure) {
       // 专项处理文件保留给业务模块使用，不在导入监控里刷提示。
