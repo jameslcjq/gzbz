@@ -594,6 +594,17 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
        ), 0)`
     ).get() as { count: number }).count, 0)
 
+    // R-GZ-20261013-21：原机删除已同步，再恢复相同身份，未改动的对端应自动接收。
+    const beforeRestore = authority.prepare("SELECT * FROM business_records WHERE business_key='salary-202607'").get()!
+    authority.exec("DELETE FROM business_records WHERE business_key='salary-202607'")
+    await performUnifiedSync(authority, runtime)
+    await performUnifiedSync(receiver, runtime)
+    assert.equal(receiver.prepare("SELECT COUNT(*) AS n FROM business_records WHERE business_key='salary-202607'").get()!.n, 0)
+    authority.prepare('INSERT INTO business_records(id,business_key,amount,file_path,sync_uid) VALUES (?,?,?,?,?)').run(beforeRestore.id, beforeRestore.business_key, beforeRestore.amount, beforeRestore.file_path, beforeRestore.sync_uid)
+    await performUnifiedSync(authority, runtime)
+    const restoredSync = await performUnifiedSync(receiver, runtime)
+    assert.equal(restoredSync.conflicts, 0, '恢复原记录不应导致无意义冲突')
+    assert.equal(receiver.prepare("SELECT amount FROM business_records WHERE business_key='salary-202607'").get()!.amount, 120)
     authority.prepare(
       `UPDATE business_records SET amount = 140 WHERE business_key = 'salary-202607'`
     ).run()

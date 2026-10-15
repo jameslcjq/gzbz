@@ -179,14 +179,18 @@ async function recreateCaptureTriggersForTable(
        INSERT INTO sync_change_log
          (node_id, sequence, table_name, sync_uid, operation, base_revision, new_revision,
           content_hash, changed_at, payload_json, voided)
-       SELECT node_id, last_sequence, ${sqlText(tableName)}, ${currentUid}, 'insert', 0, 1,
+       SELECT node_id, last_sequence, ${sqlText(tableName)}, ${currentUid}, 'insert',
+              COALESCE((SELECT revision FROM sync_record_revisions WHERE table_name = ${sqlText(tableName)} AND sync_uid = ${currentUid}), 0),
+              COALESCE((SELECT revision FROM sync_record_revisions WHERE table_name = ${sqlText(tableName)} AND sync_uid = ${currentUid}), 0) + 1,
               '', ${changedAt}, NULL, 0
        FROM sync_nodes WHERE role = 'self';
        INSERT INTO sync_record_revisions
          (table_name, sync_uid, revision, content_hash, deleted, updated_at)
-       VALUES (${sqlText(tableName)}, ${currentUid}, 1, '', 0, ${changedAt})
+       VALUES (${sqlText(tableName)}, ${currentUid},
+         COALESCE((SELECT revision FROM sync_record_revisions WHERE table_name = ${sqlText(tableName)} AND sync_uid = ${currentUid}), 0) + 1,
+         '', 0, ${changedAt})
        ON CONFLICT(table_name, sync_uid) DO UPDATE SET
-         revision = 1, deleted = 0, updated_at = excluded.updated_at;
+         revision = excluded.revision, deleted = 0, updated_at = excluded.updated_at;
      END;
 
      CREATE TRIGGER ${updateName}

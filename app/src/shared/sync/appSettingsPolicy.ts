@@ -28,6 +28,7 @@ export const SYNC_PREFIXES: readonly string[] = [
  * 这里额外列出是为了让 mobile.sync.desktopToken 等**机器绑定密钥/令牌**有据可查（决策 11）。
  */
 export const LOCAL_KNOWN: readonly string[] = [
+  'local.recycle-origin', // 回收站原实例凭据，绝不随批次传到另一端
   'auto_db_backup_enabled', // 备份，按机器
   'auto_db_backup_last_date',
   'monthlyPayrollPrintSettings', // 打印机，按机器

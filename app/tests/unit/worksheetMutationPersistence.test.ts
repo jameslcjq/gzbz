@@ -44,6 +44,7 @@ beforeEach(() => {
       is_outdated INTEGER DEFAULT 0,outdated_at TEXT,outdated_reason TEXT,
       salary_push_status TEXT DEFAULT 'success',insurance_push_status TEXT DEFAULT 'success',voucher_push_status TEXT DEFAULT 'pending');
     INSERT INTO monthly_payroll_runs(id,year,month,archived_at) VALUES (1,2026,9,NULL),(2,2026,10,NULL),(3,2026,9,'archived');
+    CREATE TABLE app_settings(key TEXT PRIMARY KEY,value TEXT);
     CREATE TABLE operation_batches(id INTEGER PRIMARY KEY,kind TEXT,target_type TEXT,target_name TEXT,reason TEXT,meta_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE record_change_logs(id INTEGER PRIMARY KEY,batch_id INTEGER,table_name TEXT,worksheet_name TEXT,record_id INTEGER,action TEXT,before_values TEXT,after_values TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE import_batch_rows(batch_id INTEGER,worksheet_name TEXT,record_id INTEGER);
@@ -99,6 +100,16 @@ describe('手工工资变更与报表状态同事务保存', () => {
     expect(restored.restoredRows).toBe(1)
     expect(run()).toMatchObject({ is_outdated: 1, salary_push_status: 'needs-repush', insurance_push_status: 'needs-repush' })
     expect(run(2).is_outdated).toBe(0)
+  })
+
+  it.each(['another-installation', ''])('R-GZ-20261013-21: foreign or missing origin %s cannot restore local rows', async origin => {
+    await clearWorksheet('在职工资')
+    const batch = state.db!.prepare("SELECT id FROM operation_batches WHERE kind='worksheet.clear' ORDER BY id DESC LIMIT 1").get() as { id: number }
+    state.db!.prepare('UPDATE operation_batches SET meta_json=? WHERE id=?').run(JSON.stringify({ restoreOrigin: origin }), batch.id)
+    await expect(restoreRecycleBinBatch(batch.id)).rejects.toThrow('原实例')
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM "在职工资"').get()!.n).toBe(0)
+    const { isSyncableSettingKey } = await import('../../src/shared/sync/appSettingsPolicy')
+    expect(isSyncableSettingKey('local.recycle-origin')).toBe(false)
   })
 
   it('回收站旧月工资不能混入当前三张工资表', async () => {

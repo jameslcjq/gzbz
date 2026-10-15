@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import type { DatabaseConnection as Database } from '../db/connection'
@@ -11,6 +11,16 @@ import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
 import { formatSalaryPeriod, isSameSalaryPeriod, type SalaryPeriod } from '../../shared/salaryPeriod'
 
 const salaryWorksheetNames = new Set(['在职工资', '退休工资', '其他工资'])
+const RESTORE_ORIGIN_KEY = 'local.recycle-origin'
+
+async function readRestoreOrigin(database: Database, create = false): Promise<string | undefined> {
+  const existing = await get<{ value: string }>(database, 'SELECT value FROM app_settings WHERE key = ?', [RESTORE_ORIGIN_KEY])
+  if (existing?.value) return existing.value
+  if (!create) return undefined
+  const origin = randomUUID()
+  await run(database, 'INSERT INTO app_settings(key,value) VALUES (?,?)', [RESTORE_ORIGIN_KEY, origin])
+  return origin
+}
 export type OperationBatchInput = {
   kind: string
   targetType?: string
@@ -59,6 +69,13 @@ export async function logRecordSnapshots(
     afterValues?: Record<string, unknown> | null
   }
 ): Promise<void> {
+  if (input.rows.length && ['delete', 'clear', 'wipe'].includes(input.action)) {
+    const batch = await get<{ meta_json: string | null }>(database, 'SELECT meta_json FROM operation_batches WHERE id = ?', [input.batchId])
+    if (!batch) throw new Error('删除操作缺少留痕批次，已停止')
+    const meta = parseObject(batch.meta_json)
+    meta.restoreOrigin = await readRestoreOrigin(database, true)
+    await run(database, 'UPDATE operation_batches SET meta_json = ? WHERE id = ?', [JSON.stringify(meta), input.batchId])
+  }
   for (const row of input.rows) {
     await run(
       database,
@@ -208,6 +225,11 @@ export async function restoreRecycleBinBatch(batchId: number): Promise<RecycleBi
     }
   }
 
+  const batch = await get<{ meta_json: string | null }>(database, 'SELECT meta_json FROM operation_batches WHERE id = ?', [batchId])
+  const origin = batch && parseObject(batch.meta_json).restoreOrigin
+  if (typeof origin !== 'string' || !origin || origin !== await readRestoreOrigin(database)) {
+    throw new Error('请在执行删除的原实例恢复；旧批次缺少可靠的原实例标记，不能自动恢复，请保留快照交由维护核对')
+  }
   const result: RecycleBinRestoreResult = {
     batchId,
     restoredRows: 0,

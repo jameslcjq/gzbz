@@ -275,3 +275,6 @@ syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayroll
 
 ### 2026-10-16 首次同步失败必须暂停业务（R-GZ-20261013-27）
 接收端baseline_role=receiver且baseline_status未complete时，IPC和后台导入必须拒绝业务读写；同步、备份恢复和必要管理走明确允许清单。reset不能清除这个保护，也不能把半套数据导出作基准。首次/增量同步独占期间必须等待手机接收子进程退出；HTTP入口自身也核对状态。回归initialSyncBusinessGuard、mobileInitialSyncGuard、mobileSyncPause及unified-sync-capture-harness。
+
+### 2026-10-16 回收站恢复延续同步版本（R-GZ-20261013-21）
+删除后插回相同sync_uid必须以删除版本继续递增，不能重置base0/new1；否则未修改的对端也产生冲突。新删除快照绑定本地local.recycle-origin，不随同步传递该键；异机与缺标记旧批次拒绝自动恢复，保留快照。两库harness同时验证恢复无冲突及后续并发修改仍冲突。整库跨机恢复不属于该来源标记保护范围。
