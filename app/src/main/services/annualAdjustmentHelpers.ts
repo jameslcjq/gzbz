@@ -416,6 +416,10 @@ export function resolveSocialBaseManual(
   )
   return manual.map((item) => {
     const chosen = selectionByKey.get(`${item.idCard}::${item.fieldName}`) ?? item.defaultBatchCode
+    // R-GZ-20261014-20：过时选择或同批次重复行不能变成清零/重复写入计划。
+    if (item.batchRows.filter(row => row.batchCode === chosen).length !== 1) {
+      throw new Error(`${item.name}的${item.fieldName}所选批次已变化或存在重复，请重新预览并选择批次`)
+    }
     return {
       idCard: item.idCard,
       name: item.name,
