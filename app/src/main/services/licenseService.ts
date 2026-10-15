@@ -344,22 +344,36 @@ function isSystemClockRolledBack(): boolean {
   return Date.now() + 5 * 60 * 1000 < trustedTimeMs
 }
 
-function readCache(): LicenseCache | null {
+let sessionCache: LicenseCache | null = null
+
+async function readCache(): Promise<LicenseCache | null> {
   try {
-    const cachePath = getCachePath()
-    if (!fs.existsSync(cachePath)) return null
-    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf-8')) as Partial<LicenseCache>
-    if (typeof parsed?.valid === 'boolean' && typeof parsed.cachedAt === 'string') {
-      return parsed as LicenseCache
+    let parsed = sessionCache
+    if (!parsed) {
+      if (!safeStorage?.isEncryptionAvailable?.() || !fs.existsSync(getCachePath())) return null
+      const envelope = JSON.parse(fs.readFileSync(getCachePath(), 'utf-8'))
+      if (envelope?.format !== 'payroll.license-cache' || envelope.version !== 1 || typeof envelope.protected !== 'string') return null
+      parsed = JSON.parse(safeStorage.decryptString(Buffer.from(envelope.protected, 'base64')))
     }
+    if (!parsed || typeof parsed.valid !== 'boolean' || typeof parsed.cachedAt !== 'string' ||
+        parsed.source !== 'online' || parsed.product_key !== PRODUCT_KEY ||
+        !parsed.license_key || normalizeLicenseKey(parsed.license_key) !== getSavedLicenseKey()) return null
+    const device = await buildDevicePayload()
+    if (!parsed.device_id || normalizeDeviceId(parsed.device_id) !== normalizeDeviceId(device.device_id)) return null
+    return parsed
   } catch {
-    // Ignore invalid cache.
+    // 解密或绑定失败即不信任，绝不回退到可编辑明文。
   }
   return null
 }
 
 function writeCache(cache: LicenseCache): void {
-  fs.writeFileSync(getCachePath(), JSON.stringify(cache, null, 2), 'utf-8')
+  // 离线授权每次验原始签名文件，不能用布尔缓存替代签名。
+  if (cache.source !== 'online') return
+  sessionCache = cache
+  if (!safeStorage?.isEncryptionAvailable?.()) throw new Error('系统授权缓存保护不可用，请保留有效离线授权或联网验证')
+  fs.writeFileSync(getCachePath(), JSON.stringify({ format: 'payroll.license-cache', version: 1,
+    protected: safeStorage.encryptString(JSON.stringify(cache)).toString('base64') }), 'utf-8')
 }
 
 function isCacheFresh(cache: LicenseCache): boolean {
@@ -378,7 +392,7 @@ function statusFromCache(cache: LicenseCache): LicenseStatus {
   if (valid && !isExpiryCurrent(cache.expires_at)) {
     valid = false
     reason = 'expired'
-  } else if (valid && cache.source !== 'offline' && !isCacheFresh(cache)) {
+  } else if (valid && (!isCacheFresh(cache) || isSystemClockRolledBack())) {
     valid = false
     reason = 'network_error'
   }
@@ -824,6 +838,8 @@ export async function importOfflineLicenseText(raw: string): Promise<LicenseStat
     const device = await buildDevicePayload()
     const status = await validateOfflineLicenseEnvelope(envelope, device.device_id)
     if (!status.valid) return status
+    const cached = await readCache()
+    if (cached && isOnlineBlockingStatus(cached)) return statusFromCache(cached)
 
     fs.writeFileSync(getOfflineLicensePath(), JSON.stringify(envelope, null, 2), 'utf-8')
     writeCache(cacheFromStatus(status))
@@ -901,14 +917,15 @@ export async function verifyLicense(licenseKeyInput = ''): Promise<LicenseStatus
 
   const apiBase = getLicenseServerUrl()
   try {
+    const device = await buildDevicePayload()
     const preflight = await fetchOnlineLicenseStatus(apiBase, requestedLicenseKey)
+    preflight.device_id = device.device_id
     if (isOnlineBlockingStatus(preflight)) {
       writeCache(cacheFromStatus(preflight))
       saveLicenseMetadata(preflight)
       return preflight
     }
 
-    const device = await buildDevicePayload()
     const result = await httpPost(`${apiBase}/v2/verify`, {
       product_key: PRODUCT_KEY,
       license_key: requestedLicenseKey,
@@ -923,14 +940,8 @@ export async function verifyLicense(licenseKeyInput = ''): Promise<LicenseStatus
     saveLicenseMetadata(status)
     return status
   } catch {
-    const offline = await readOfflineLicenseStatus()
-    if (offline?.valid) {
-      writeCache(cacheFromStatus(offline))
-      return offline
-    }
-
-    const cache = readCache()
-    if (cache) return await validateLicenseUnitBinding(statusFromCache(cache))
+    const local = await selectLocalLicenseStatus()
+    if (local) return local
     return {
       valid: false,
       product_key: PRODUCT_KEY,
@@ -947,11 +958,8 @@ export async function getCachedLicenseStatus(): Promise<LicenseStatus> {
   const developmentStatus = await getDevelopmentLicenseStatus()
   if (developmentStatus) return developmentStatus
 
-  const offline = await readOfflineLicenseStatus()
-  if (offline) return offline
-
-  const cache = readCache()
-  if (cache) return await validateLicenseUnitBinding(statusFromCache(cache))
+  const local = await selectLocalLicenseStatus()
+  if (local) return local
 
   return {
     valid: false,
@@ -964,9 +972,17 @@ export async function getCachedLicenseStatus(): Promise<LicenseStatus> {
 
 /** 启动应急恢复只读检查目标库的单位，不能依赖当前已损坏的库。 */
 export async function getEmergencyRestoreLicenseStatus(unit: RestoreUnit): Promise<LicenseStatus> {
-  const offline = await readOfflineLicenseStatus(unit)
-  if (offline) return offline
-  const cache = readCache()
-  if (cache) return validateLicenseUnitBinding(statusFromCache(cache), unit)
+  const local = await selectLocalLicenseStatus(unit)
+  if (local) return local
   return { valid: false, reason: 'not_found', message: '无法验证本机授权，请保留原件并联系维护人员。' }
+}
+
+async function selectLocalLicenseStatus(unit?: RestoreUnit): Promise<LicenseStatus | null> {
+  const cache = await readCache()
+  const online = cache ? await validateLicenseUnitBinding(statusFromCache(cache), unit) : null
+  // 只把服务器原始否定当作撤销，不能把本地宽限到期误当服务器停用。
+  if (cache && isOnlineBlockingStatus(cache)) return online
+  if (online?.valid) return online
+  const offline = await readOfflineLicenseStatus(unit)
+  return offline?.valid ? offline : online ?? offline
 }
