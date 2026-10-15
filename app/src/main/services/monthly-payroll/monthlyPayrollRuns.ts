@@ -130,97 +130,94 @@ export async function persistMonthlyPayrollRun(
     await appendSocialToMonthlyPayrollRun(database, oldRows[0], oldRuns[0], payload, salaryTablesFingerprint)
     return { appendedRunId: oldRuns[0].id }
   }
-  await run(
-    database,
-    `UPDATE monthly_payroll_runs
-        SET is_outdated = 1,
-            outdated_at = COALESCE(outdated_at, ?),
-            outdated_reason = COALESCE(outdated_reason, ?),
-            insurance_push_status = CASE WHEN insurance_push_status = 'success' THEN 'needs-repush' ELSE insurance_push_status END,
-            voucher_push_status = CASE WHEN voucher_push_status = 'success' THEN 'needs-repush' ELSE voucher_push_status END,
-            salary_push_status = CASE WHEN salary_push_status = 'success' THEN 'needs-repush' ELSE salary_push_status END
-      WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 0`,
-    [
-      outdatedAt,
-      '同月已重新生成工资报账结果',
-      payload.year,
-      payload.month
-    ]
-  )
-  const outdatedRows = await all<Record<string, unknown>>(
-    database,
-    `SELECT * FROM monthly_payroll_runs
-      WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 1`,
-    [payload.year, payload.month]
-  )
-  const outdatedRuns = outdatedRows.map(mapRunRow)
-  if (outdatedRuns.length > 0) {
-    const batchId = await createOperationBatch(database, {
-      kind: 'monthly-payroll.replace-generated-files',
-      targetType: 'monthly-payroll',
-      targetName: `${payload.year}-${String(payload.month).padStart(2, '0')}`,
-      reason: '同月重新生成工资报账结果，清理旧导出文件',
-      meta: { year: payload.year, month: payload.month, replacedRunIds: oldRuns.map((run) => run.id) }
-    })
-    await cleanupMonthlyPayrollGeneratedFiles(database, batchId, outdatedRuns)
-    await run(
-      database,
+  // R-GZ-20261014-04：同步事务中只改记录；提交前绝不删除旧输出文件。
+  database.exec('BEGIN IMMEDIATE')
+  try {
+    database.prepare(
       `UPDATE monthly_payroll_runs
-          SET insurance_import_path = NULL,
-              salary_import_path = NULL,
-              payroll_backpay_path = NULL,
-              voucher_import_path = NULL,
-              retired_salary_import_path = NULL,
-              retired_backpay_path = NULL
-        WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 1`,
-      [payload.year, payload.month]
+          SET is_outdated = 1,
+              outdated_at = COALESCE(outdated_at, ?),
+              outdated_reason = COALESCE(outdated_reason, ?),
+              insurance_push_status = CASE WHEN insurance_push_status = 'success' THEN 'needs-repush' ELSE insurance_push_status END,
+              voucher_push_status = CASE WHEN voucher_push_status = 'success' THEN 'needs-repush' ELSE voucher_push_status END,
+              salary_push_status = CASE WHEN salary_push_status = 'success' THEN 'needs-repush' ELSE salary_push_status END
+        WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 0`,
+    ).run(
+        outdatedAt,
+        '同月已重新生成工资报账结果',
+        payload.year,
+        payload.month
     )
+    database.prepare(
+      `INSERT INTO monthly_payroll_runs (
+        year, month, unit_full_name,
+        active_count, survivor_count, retired_housing_count,
+        salary_total, withholding_total, tax_total, actual_pay,
+        active_actual_pay, survivor_actual_pay, retired_housing_actual_pay, retired_housing,
+        source_salary_path, source_social_path, source_tax_path,
+        insurance_import_path, voucher_import_path, salary_import_path, payroll_backpay_path,
+        retired_salary_import_path, retired_backpay_path,
+        report_fingerprint, tax_field, data_source_mode, report_snapshot,
+        quota_match_local_summary, salary_tables_fingerprint
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+        payload.year,
+        payload.month,
+        payload.unitFullName,
+        payload.activeCount,
+        payload.survivorCount,
+        payload.retiredHousingCount,
+        payload.salaryTotal,
+        payload.withholdingTotal,
+        payload.taxTotal,
+        payload.actualPay,
+        payload.activeActualPay,
+        payload.survivorActualPay,
+        payload.retiredHousingActualPay,
+        payload.retiredHousing,
+        payload.sourceSalaryPath,
+        payload.sourceSocialPath,
+        payload.sourceTaxPath,
+        payload.insuranceImportPath,
+        payload.voucherImportPath,
+        payload.salaryImportPath,
+        payload.payrollBackpayPath,
+        payload.retiredSalaryImportPath ?? null,
+        payload.retiredBackpayPath ?? null,
+        payload.reportFingerprint,
+        payload.taxField,
+        payload.dataSourceMode,
+        payload.reportSnapshot ? JSON.stringify(payload.reportSnapshot) : null,
+        payload.quotaMatchLocalSummary ? JSON.stringify(payload.quotaMatchLocalSummary) : null,
+        salaryTablesFingerprint
+    )
+    database.exec('COMMIT')
+  } catch (error) {
+    database.exec('ROLLBACK')
+    throw error
   }
-  await run(
-    database,
-    `INSERT INTO monthly_payroll_runs (
-      year, month, unit_full_name,
-      active_count, survivor_count, retired_housing_count,
-      salary_total, withholding_total, tax_total, actual_pay,
-      active_actual_pay, survivor_actual_pay, retired_housing_actual_pay, retired_housing,
-      source_salary_path, source_social_path, source_tax_path,
-      insurance_import_path, voucher_import_path, salary_import_path, payroll_backpay_path,
-      retired_salary_import_path, retired_backpay_path,
-      report_fingerprint, tax_field, data_source_mode, report_snapshot,
-      quota_match_local_summary, salary_tables_fingerprint
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      payload.year,
-      payload.month,
-      payload.unitFullName,
-      payload.activeCount,
-      payload.survivorCount,
-      payload.retiredHousingCount,
-      payload.salaryTotal,
-      payload.withholdingTotal,
-      payload.taxTotal,
-      payload.actualPay,
-      payload.activeActualPay,
-      payload.survivorActualPay,
-      payload.retiredHousingActualPay,
-      payload.retiredHousing,
-      payload.sourceSalaryPath,
-      payload.sourceSocialPath,
-      payload.sourceTaxPath,
-      payload.insuranceImportPath,
-      payload.voucherImportPath,
-      payload.salaryImportPath,
-      payload.payrollBackpayPath,
-      payload.retiredSalaryImportPath ?? null,
-      payload.retiredBackpayPath ?? null,
-      payload.reportFingerprint,
-      payload.taxField,
-      payload.dataSourceMode,
-      payload.reportSnapshot ? JSON.stringify(payload.reportSnapshot) : null,
-      payload.quotaMatchLocalSummary ? JSON.stringify(payload.quotaMatchLocalSummary) : null,
-      salaryTablesFingerprint
-    ]
-  )
+  // 新记录已可靠保存；清理失败不能再向调用方报告“生成失败”诱发重复生成。
+  try {
+    const outdatedRows = await all<Record<string, unknown>>(database,
+      `SELECT * FROM monthly_payroll_runs WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 1`,
+      [payload.year, payload.month])
+    const outdatedRuns = outdatedRows.map(mapRunRow)
+    if (outdatedRuns.length > 0) {
+      const batchId = await createOperationBatch(database, {
+        kind: 'monthly-payroll.replace-generated-files', targetType: 'monthly-payroll',
+        targetName: `${payload.year}-${String(payload.month).padStart(2, '0')}`,
+        reason: '同月重新生成工资报账结果，清理旧导出文件',
+        meta: { year: payload.year, month: payload.month, replacedRunIds: oldRuns.map((run) => run.id) }
+      })
+      await cleanupMonthlyPayrollGeneratedFiles(database, batchId, outdatedRuns)
+      await run(database, `UPDATE monthly_payroll_runs SET insurance_import_path = NULL,
+        salary_import_path = NULL, payroll_backpay_path = NULL, voucher_import_path = NULL,
+        retired_salary_import_path = NULL, retired_backpay_path = NULL
+        WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 1`, [payload.year, payload.month])
+    }
+  } catch (error) {
+    appendMainLog('warn', 'monthly-payroll', '新报账结果已保存，但旧文件清理未完成', error)
+  }
   return { appendedRunId: null }
 }
 
