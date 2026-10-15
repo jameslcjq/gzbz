@@ -1,4 +1,5 @@
 import { readExternalWorkbook } from '../readExternalWorkbook'
+import { withPayrollImportQueue } from '../payrollImportQueue'
 import { existsSync, mkdirSync } from 'node:fs'
 import { copyFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
@@ -432,6 +433,10 @@ function parseReconciliationLite(value: unknown): MonthlyPayrollReconciliationRe
 }
 
 export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayrollArchiveResult> {
+  return withPayrollImportQueue(() => archiveMonthlyPayrollRunExclusive(id))
+}
+
+async function archiveMonthlyPayrollRunExclusive(id: number): Promise<MonthlyPayrollArchiveResult> {
   const database = await getDatabase()
   const rows = await all<Record<string, unknown>>(
     database,
@@ -713,6 +718,10 @@ export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayro
 }
 
 export async function cancelMonthlyPayrollMonthClose(id: number): Promise<MonthlyPayrollRun> {
+  return withPayrollImportQueue(() => cancelMonthlyPayrollMonthCloseExclusive(id))
+}
+
+async function cancelMonthlyPayrollMonthCloseExclusive(id: number): Promise<MonthlyPayrollRun> {
   const database = await getDatabase()
   const rows = await all<Record<string, unknown>>(
     database,

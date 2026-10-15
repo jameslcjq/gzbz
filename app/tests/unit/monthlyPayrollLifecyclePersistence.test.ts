@@ -81,6 +81,32 @@ beforeEach(() => {
 })
 afterEach(() => { state.db?.close(); rmSync(state.root, { recursive: true, force: true }) })
 
+it.each(['archive', 'reverse'] as const)('R-GZ-20261013-06: %s waits for an in-flight import', async operation => {
+  const { withPayrollImportQueue } = await import('../../src/main/services/payrollImportQueue')
+  if (operation === 'reverse') await archiveMonthlyPayrollRun(1)
+  const before = rows(), beforeHistory = historyCount(), beforeRun = runRow()
+  let release!: () => void
+  const importing = withPayrollImportQueue(() => new Promise<void>(resolve => { release = resolve }))
+  await Promise.resolve()
+  const closing = operation === 'archive' ? archiveMonthlyPayrollRun(1) : cancelMonthlyPayrollMonthClose(1)
+  try {
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(historyCount()).toBe(beforeHistory)
+    expect(rows()).toEqual(before)
+    expect(runRow()).toEqual(beforeRun)
+  } finally { release(); await importing; await closing }
+  expect(Number(rows()[0].月份)).toBe(operation === 'archive' ? 9 : 8)
+})
+
+it('R-GZ-20261013-06: a failed month close releases the next operation', async () => {
+  const failed = expect(archiveMonthlyPayrollRun(-1)).rejects.toThrow('未找到')
+  const valid = archiveMonthlyPayrollRun(1)
+  await failed
+  await valid
+  expect(historyCount()).toBe(3)
+  expect(Number(rows()[0].月份)).toBe(9)
+})
+
 describe('实际月结与反月结服务（隔离 SQLite 和文件目录）', () => {
   const changePlan = (fieldName: string, value: number): IntegratedWriteBackPlan => ({
     manual: [], identityReviews: [], changes: [{ worksheetName: '在职工资', idCard: 'test-person', name: '测试',

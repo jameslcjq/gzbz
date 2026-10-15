@@ -154,6 +154,21 @@ beforeEach(() => {
 
 afterEach(() => state.db?.close())
 
+it('R-GZ-20261013-06: imports wait until an active payroll operation completes', async () => {
+  const { withPayrollImportQueue } = await import('../../src/main/services/payrollImportQueue')
+  let release!: () => void
+  const blocker = withPayrollImportQueue(() => new Promise<void>(resolve => { release = resolve }))
+  await Promise.resolve()
+  state.rows = [{ 证件号码: 'QUEUE-NEW', 工资批次编码: '001', 姓名: '测试', 岗位工资: 2000 }]
+  const importing = commitExcelImport('fictional-active.xlsx', 'active-salary')
+  try {
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(salaryRows()).toHaveLength(0)
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM import_batches').get()!.n).toBe(0)
+  } finally { release(); await blocker; await importing }
+  expect(salaryRows()).toHaveLength(1)
+})
+
 describe('R-GZ-20261013-13 实际工资导入链路', () => {
   it('非空表只追加新人，不覆盖已有人金额', async () => {
     state.db!.prepare('INSERT INTO "在职工资" ("证件号码","工资批次编码","姓名","岗位工资") VALUES (?,?,?,?)')

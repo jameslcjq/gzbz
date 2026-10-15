@@ -260,3 +260,6 @@ R-GZ-20261013-09：共用留痕撤销按快照sync_uid唯一定位并核对写�
 
 ### 2026-10-16 自动导入必须复核授权（R-GZ-20261014-26）
 后台监控不经过交互IPC，不能因此跳过商业授权。工作表提交排队后和创建批次前复核；失效保留源文件并暂停，授权恢复后重试。授权失效不得当作文件格式错误移入失败目录。回归：integratedSalaryImportPersistence.test.ts、importWatcherLicense.test.ts。现有授权缓存信任及离线文件优先级另行处理。
+
+### 2026-10-16 月结与表格导入须串行（R-GZ-20261013-06）
+syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayrollRun、cancelMonthlyPayrollMonthClose、commitExcelImport在服务边界共用payrollImportQueue；失败必须释放后续任务，队列内不得再次排队并等待自身。范围不包括所有手工写入或初始化全流程，不得据此关闭初始化并发问题。回归：monthlyPayrollLifecyclePersistence.test.ts、integratedSalaryImportPersistence.test.ts。

@@ -66,6 +66,8 @@ import type {
   WorksheetRecordValue
 } from '../../shared/types'
 
+import { withPayrollImportQueue } from './payrollImportQueue'
+
 type CommitExcelImportOptions = {
   /** 后台入口必须在排队后和真正写入前重新核对授权。 */
   backgroundImport?: boolean
@@ -237,19 +239,12 @@ export async function previewExcelFile(
   }
 }
 
-let importQueue: Promise<unknown> = Promise.resolve()
-
 export function commitExcelImport(
   filePath: string,
   worksheetId: string,
   options: CommitExcelImportOptions = {}
 ): Promise<ImportBatchSummary> {
-  const next = importQueue.then(
-    () => commitExcelImportWithLog(filePath, worksheetId, options),
-    () => commitExcelImportWithLog(filePath, worksheetId, options)
-  )
-  importQueue = next.catch(() => undefined)
-  return next
+  return withPayrollImportQueue(() => commitExcelImportWithLog(filePath, worksheetId, options))
 }
 
 async function commitExcelImportWithLog(
