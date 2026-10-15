@@ -345,19 +345,13 @@ function detectInvoiceType(text: string): string | undefined {
 
 function findTotalAmount(text: string): string | undefined {
   const normalized = normalizeText(text);
-  const smallAmount = bestMoneyAfterKeywords(normalized, ['价税合计(小写)', '价税合计 小写', '(小写)', '小写'], 180);
-  if (smallAmount) return smallAmount;
-
+  const smallAmount = labelledMoneyAfterKeywords(normalized, ['价税合计(小写)', '价税合计 小写', '(小写)', '小写']);
   const cnAmount = extractChineseTotalAmount(normalized);
+  // R-GZ-20261014-41：只取标签所属金额，不从附近备注里挑最大值；冲突留给人工。
+  if (smallAmount && cnAmount && Number(smallAmount) !== Number(cnAmount)) return undefined;
+  if (smallAmount) return smallAmount;
   if (cnAmount) return cnAmount;
-
-  const lines = normalized.split('\n').map((line) => line.trim()).filter(Boolean);
-  const smallLineIndex = lines.findIndex((line) => /小写/.test(line));
-  if (smallLineIndex >= 0) {
-    const window = lines.slice(smallLineIndex, smallLineIndex + 3).join(' ');
-    const match = bestMoney(window);
-    if (match) return match;
-  }
+  if (/小写/.test(normalized)) return undefined;
 
   return findAmountByPriority(normalized, ['价税合计', '合计金额']);
 }
@@ -401,26 +395,16 @@ function firstValidDate(text: string): string | undefined {
   return undefined;
 }
 
-function bestMoneyAfterKeywords(text: string, keywords: string[], windowSize = 120): string | undefined {
+function labelledMoneyAfterKeywords(text: string, keywords: string[]): string | undefined {
   for (const keyword of keywords) {
     const idx = text.indexOf(keyword);
     if (idx < 0) continue;
-    const window = text.slice(idx + keyword.length, idx + keyword.length + windowSize);
-    const value = bestMoney(window);
+    const window = text.slice(idx + keyword.length, idx + keyword.length + 180);
+    const match = window.match(new RegExp(`^[\\s:：)）]*(${MONEY_RE.source})(?![\\d.,])`));
+    const value = match ? normalizeAmount(match[1]) : undefined;
     if (value) return value;
   }
   return undefined;
-}
-
-function bestMoney(text: string): string | undefined {
-  const regex = new RegExp(MONEY_RE.source, 'g');
-  const values = Array.from(text.matchAll(regex))
-    .filter((m) => /[￥¥]|\.\d{1,2}\b/.test(m[0]))
-    .map((m) => normalizeAmount(m[0]))
-    .filter(Boolean) as string[];
-  return values
-    .filter((value) => Number(value) > 0 && Number(value) < 1000000)
-    .sort((a, b) => Number(b) - Number(a))[0];
 }
 
 function extractChineseTotalAmount(text: string): string | undefined {
