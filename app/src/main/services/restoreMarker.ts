@@ -21,14 +21,10 @@ function markerPath(): string {
 }
 
 export function markBusinessDataRestored(at = new Date()): void {
-  try {
-    writeFileSync(markerPath(), JSON.stringify({
-      restoredAt: at.toISOString(),
-      syncRebuildRequired: true
-    }), 'utf8')
-  } catch (error) {
-    console.warn('写入恢复标记失败', error)
-  }
+  writeFileSync(markerPath(), JSON.stringify({
+    restoredAt: at.toISOString(),
+    syncRebuildRequired: true
+  }), 'utf8')
 }
 
 function readRestoreMarker(): RestoreMarker | null {

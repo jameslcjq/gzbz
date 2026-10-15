@@ -264,6 +264,8 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
   ): boolean => Object.prototype.hasOwnProperty.call(manifest.contains, field) || backedUpFileCount(root) > 0
 
     await createPreRestoreFullBackup()
+    // 标记在任何当前数据被清理前持久化；失败时整次恢复尚未触碰业务数据。
+    markBusinessDataRestored()
     await closeDatabase()
     await clearDirectoryContents(dataRoot, DATA_ROOT_EXCLUDED_NAMES)
     await clearDirectoryContents(businessImportRoot)
@@ -675,8 +677,6 @@ function removeStaleSqliteWalFiles(): void {
 }
 
 function relaunchSoon(): void {
-  // 三条恢复路径都只在成功后走到这里：记下恢复时间，补发推送据此转人工核实。
-  markBusinessDataRestored()
   setTimeout(() => {
     app.relaunch()
     app.exit(0)

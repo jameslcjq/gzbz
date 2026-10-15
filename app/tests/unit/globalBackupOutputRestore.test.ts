@@ -55,7 +55,7 @@ vi.mock('../../src/main/db/connection', () => ({
 }))
 
 vi.mock('electron', () => ({
-  app: { getName: () => 'test', getVersion: () => '2.6.6', relaunch: () => undefined, exit: () => undefined },
+  app: { getName: () => 'test', getVersion: () => '2.6.6', getPath: () => roots.root, relaunch: () => undefined, exit: () => undefined },
   dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [path.join(roots.root, 'legacy.zip')] }), showMessageBox: async () => ({ response: 0 }) }
 }))
 vi.mock('../../src/main/services/licenseService', () => ({ getCachedLicenseStatus: async () => ({ valid: true }) }))

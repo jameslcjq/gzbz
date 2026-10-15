@@ -11,6 +11,7 @@ import { isInsideOrEqual } from '../security/paths'
 import { getSetting } from './settingsService'
 import { getDatabase } from '../../db/connection'
 import { BUSINESS_BACKUP_ZIP_LIMITS, visitSafeZip } from '../../security/safeZip'
+import { markBusinessDataRestored } from '../../services/restoreMarker'
 
 export interface GlobalBackupResult {
   filePath: string
@@ -216,6 +217,8 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
     assertSameUnit(currentUnit, backupUnit)
 
     const safetyBackup = await createGlobalBackup()
+    // 必须在覆盖任何现有文件前留下恢复安全标记；写入失败则保持当前数据不动。
+    markBusinessDataRestored()
 
     const restoredDataCount = copyDataRestoreContents(path.join(extractRoot, 'data'), getDataRootDir())
     const restoredImportCount = copyWatchRestoreContents(path.join(extractRoot, 'import'), getBusinessImportRootDir())

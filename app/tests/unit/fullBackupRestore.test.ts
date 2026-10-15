@@ -23,6 +23,7 @@ vi.mock('electron', () => ({
   app: {
     getName: () => '老九工资系统',
     getVersion: () => '2.6.5',
+    getPath: () => roots.root,
     relaunch: () => undefined,
     exit: () => undefined
   },
