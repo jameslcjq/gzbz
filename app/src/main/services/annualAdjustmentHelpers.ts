@@ -415,7 +415,8 @@ export function resolveSocialBaseManual(
     batchSelections.map((selection) => [`${selection.idCard}::${selection.fieldName}`, selection.batchCode])
   )
   return manual.map((item) => {
-    const chosen = selectionByKey.get(`${item.idCard}::${item.fieldName}`) ?? item.defaultBatchCode
+    const chosen = selectionByKey.get(`${item.idCard}::${item.fieldName}`)
+    if (!chosen) throw new Error(`${item.name}的${item.fieldName}尚未确认批次，请重新预览并选择批次`)
     // R-GZ-20261014-20：过时选择或同批次重复行不能变成清零/重复写入计划。
     if (item.batchRows.filter(row => row.batchCode === chosen).length !== 1) {
       throw new Error(`${item.name}的${item.fieldName}所选批次已变化或存在重复，请重新预览并选择批次`)

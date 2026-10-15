@@ -123,8 +123,7 @@ export async function previewSocialInsuranceBase(input: SocialBasePreviewInput):
     housingAmountTotal,
     autoChanges: plan.autoChanges.map(({ updates: _updates, ...rest }) => rest).slice(0, 500),
     manualChanges: plan.manual
-      .map(({ batchRows: _batchRows, ...rest }) => rest)
-      .slice(0, 500),
+      .map(({ batchRows: _batchRows, ...rest }) => rest),
     missing: plan.missing.slice(0, 5000),
     canWriteSalaryWorkbook: source.canWriteSalaryWorkbook,
     housingAccountAvailable: Boolean(input.housingAccountWorkbookPath),
@@ -147,6 +146,10 @@ export async function applySocialInsuranceBase(input: SocialBaseApplyInput): Pro
   // 算一次计划：既用于 DB 回写，也用于变动明细的"变动人员"判定
   const plan = await buildSocialBaseIntegratedPlan(source.people)
   const { changed: changedIds, manual: manualIds } = changedIdsFromPlan(plan)
+  // R-GZ-20261014-21：所有待选项必须有明确选择，在任何工资文件写回之前检查。
+  const changes = input.writeDatabase
+    ? [...plan.autoChanges, ...resolveSocialBaseManual(plan.manual, input.batchSelections)]
+    : []
 
   // 1) 回写花名册（可叠加，仅工资表数据源）+ 复核闸门（五险一金合计一致）
   let salaryOutputPath: string | undefined
@@ -178,7 +181,6 @@ export async function applySocialInsuranceBase(input: SocialBaseApplyInput): Pro
         warnings.push('在职工资为空且无工资表可作为种子数据，已跳过数据库回写。')
       }
     } else {
-      const changes = [...plan.autoChanges, ...resolveSocialBaseManual(plan.manual, input.batchSelections)]
       await applyIntegratedPlan({ changes, manual: [], missing: [], existingRowCount: plan.existingRowCount })
       integratedApplied = changes.length
     }

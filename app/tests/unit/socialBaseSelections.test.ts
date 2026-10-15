@@ -18,3 +18,9 @@ it('R-GZ-20261014-20: valid choice preserves the target total', () => {
   const [resolved] = resolveSocialBaseManual([item()], [{ idCard: 'TEST-A', fieldName: '养老保险缴费', batchCode: '003' }])
   expect(resolved.updates).toEqual([{ rowId: 1, value: 0 }, { rowId: 2, value: 150 }])
 })
+it('R-GZ-20261014-21: an unseen or newly added item cannot silently use the default batch', () => {
+  const items = Array.from({ length: 501 }, (_, i) => item(`TEST-${i}`))
+  const selections = items.slice(0, 500).map(i => ({ idCard: i.idCard, fieldName: i.fieldName, batchCode: '003' }))
+  expect(() => resolveSocialBaseManual(items, selections)).toThrow('重新预览')
+  expect(resolveSocialBaseManual(items, [...selections, { idCard: 'TEST-500', fieldName: items[500].fieldName, batchCode: '003' }])).toHaveLength(501)
+})
