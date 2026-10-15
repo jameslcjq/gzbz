@@ -1,5 +1,6 @@
 import { readExternalWorkbook } from '../readExternalWorkbook'
 import { withPayrollImportQueue } from '../payrollImportQueue'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { existsSync, mkdirSync } from 'node:fs'
 import { copyFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
@@ -383,7 +384,7 @@ export async function listMonthlyPayrollRuns(): Promise<MonthlyPayrollRun[]> {
       created_at
      FROM monthly_payroll_runs ORDER BY created_at DESC`
   )
-  return rows.map(mapRunRow)
+  return attachIncompleteMonthCloseState(rows.map(mapRunRow))
 }
 
 // 历史列表精简版：不取体积巨大的 report_snapshot（整套报表 JSON），只用 json_extract 取出对账摘要。
@@ -420,6 +421,14 @@ export async function listMonthlyPayrollRunListItems(): Promise<MonthlyPayrollRu
     return item
   })
   appendMainLog('info', 'perf:list-runs', `lite ${items.length} 条，耗时 ${Date.now() - startedAt}ms`)
+  return attachIncompleteMonthCloseState(items)
+}
+
+async function attachIncompleteMonthCloseState(items: MonthlyPayrollRun[]): Promise<MonthlyPayrollRun[]> {
+  const { hasAutomaticMonthCloseReceipt } = await import('../localSalarySnapshot')
+  for (const item of items) {
+    if (!item.archivedAt) item.canCancelIncompleteMonthClose = await hasAutomaticMonthCloseReceipt(item)
+  }
   return items
 }
 
@@ -718,7 +727,7 @@ async function archiveMonthlyPayrollRunExclusive(id: number): Promise<MonthlyPay
 }
 
 export async function cancelMonthlyPayrollMonthClose(id: number): Promise<MonthlyPayrollRun> {
-  return withPayrollImportQueue(() => cancelMonthlyPayrollMonthCloseExclusive(id))
+  return withPayrollImportQueue(() => withExclusiveBusinessOperation('撤销月结', () => cancelMonthlyPayrollMonthCloseExclusive(id)))
 }
 
 async function cancelMonthlyPayrollMonthCloseExclusive(id: number): Promise<MonthlyPayrollRun> {
@@ -730,6 +739,7 @@ async function cancelMonthlyPayrollMonthCloseExclusive(id: number): Promise<Mont
   )
   if (!rows[0]) throw new Error('未找到要取消月结的工资报账记录')
   const targetRun = mapRunRow(rows[0])
+  if (!targetRun.archivedAt) return cancelIncompleteMonthClose(database, targetRun)
   const archiveBatch = await latestArchiveOperationBatch(database, targetRun.year, targetRun.month)
   const monthRows = await all<Record<string, unknown>>(
     database,
@@ -801,6 +811,37 @@ async function cancelMonthlyPayrollMonthCloseExclusive(id: number): Promise<Mont
     [id]
   )
   return mapRunRow(updatedRows[0])
+}
+
+async function cancelIncompleteMonthClose(database: Awaited<ReturnType<typeof getDatabase>>, target: MonthlyPayrollRun): Promise<MonthlyPayrollRun> {
+  const { hasAutomaticMonthCloseReceipt, removeAutomaticMonthCloseHistory } = await import('../localSalarySnapshot')
+  const period = { year: target.year, month: target.month }
+  const assertRecoverable = async () => {
+    const archived = await all(database, 'SELECT id FROM monthly_payroll_runs WHERE year=? AND month=? AND archived_at IS NOT NULL', [target.year, target.month])
+    if (archived.length || assertMonthCloseWorksheetState(await inspectMonthCloseWorksheetPeriods(database, period), period) !== 'from') {
+      throw new Error('该月已经完成或工资已推进，不能按未完成月结撤销。')
+    }
+    if (!await hasAutomaticMonthCloseReceipt(period)) throw new Error('缺少本机未完成月结的可靠留痕，请保留备份交维护核对，不能自动删除历史。')
+  }
+  await assertRecoverable()
+  const monthRows = await all<Record<string, unknown>>(database, 'SELECT * FROM monthly_payroll_runs WHERE year=? AND month=?', [target.year, target.month])
+  const moves = await readCompletedArchiveMoves(database, target.year, target.month)
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await assertRecoverable()
+    const batchId = await createOperationBatch(database, { kind: 'monthly-payroll.cancel-incomplete', targetType: 'monthly-payroll',
+      targetName: monthlyPayrollOperationTargetName(target.year, target.month), reason: '撤销未完成月结，保留当前工资，重新生成报表' })
+    await logRecordSnapshots(database, { batchId, tableName: 'monthly_payroll_runs', action: 'cancel-archive', rows: monthRows })
+    // 保留归档原件；复制失败时历史及恢复留痕均保持不变，可重试。
+    await restoreMonthlyPayrollSourceFiles(monthRows.map(mapRunRow), moves, true)
+    await removeAutomaticMonthCloseHistory(period, batchId)
+    await run(database, 'UPDATE monthly_payroll_runs SET is_outdated=1 WHERE year=? AND month=?', [target.year, target.month])
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK')
+    throw error
+  }
+  return { ...target, isOutdated: true, canCancelIncompleteMonthClose: false }
 }
 
 export async function deleteMonthlyPayrollRun(id: number): Promise<boolean> {
@@ -1468,6 +1509,7 @@ async function readCompletedArchiveMoves(
        JOIN operation_batches batch_log ON batch_log.id = file_log.batch_id
       WHERE batch_log.kind = 'monthly-payroll.archive-month'
         AND batch_log.target_name = ?
+        AND batch_log.id > COALESCE((SELECT MAX(id) FROM operation_batches WHERE kind='monthly-payroll.cancel-incomplete' AND target_name=batch_log.target_name),0)
         AND file_log.action = 'move-to-archive'
         AND file_log.target_path IS NOT NULL
       ORDER BY file_log.id DESC`,

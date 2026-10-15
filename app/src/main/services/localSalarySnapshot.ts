@@ -29,6 +29,7 @@ import type {
 } from '../../shared/historySalary'
 import type { HistorySalarySnapshotRecord } from './historySalarySnapshot'
 import { computeLocalReconcileFingerprint } from '../../shared/localReconcileState'
+import { logRecordSnapshots } from './operationLog'
 
 type Row = Record<string, unknown>
 
@@ -180,7 +181,7 @@ export async function saveAutomaticMonthCloseHistory(
       if (storedFingerprint !== currentFingerprint) {
         throw new Error(
           `${period.year}年${period.month}月 的历史工资已经保存，但三张工资表后来又被修改，不能直接月结。` +
-            '请先取消该月月结记录或删除该月本地历史后，再重新月结。'
+            '请在工资报账历史中撤销未完成月结，再核对并重新生成报表；旧记录缺少恢复留痕时请保留备份交维护处理。'
         )
       }
     }
@@ -216,7 +217,15 @@ export async function saveAutomaticMonthCloseHistory(
       `三张工资表中没有 ${period.year}年${period.month}月 的数据，无法自动结转到历史工资信息表。`
     )
   }
-  await savePeriod(unitKey, period, records, fieldConfigs, 'local', true)
+  const database = await getDatabase()
+  await savePeriod(unitKey, period, records, fieldConfigs, 'local', true, {
+    // 与历史本身同一事务提交，连归档目录创建失败也有可靠恢复凭据。
+    onSaved: async periodId => {
+      await run(database, 'INSERT OR REPLACE INTO app_settings(key,value) VALUES (?,?)', [
+        monthCloseReceiptKey(period), JSON.stringify({ unitKey, periodId, fingerprint: snapshotFingerprint(records) })
+      ])
+    }
+  })
   return {
     enabled: true,
     created: true,
@@ -225,9 +234,28 @@ export async function saveAutomaticMonthCloseHistory(
   }
 }
 
+function monthCloseReceiptKey(period: HistorySalaryPeriod): string {
+  return `local.month-close-receipt.${period.year}-${String(period.month).padStart(2, '0')}`
+}
+
+/** 只有本机原子留痕与当前历史仍一致，才提供未完成月结的撤销出口。 */
+export async function hasAutomaticMonthCloseReceipt(period: HistorySalaryPeriod): Promise<boolean> {
+  const database = await getDatabase()
+  const receipts = await all<{ value: string }>(database, 'SELECT value FROM app_settings WHERE key=?', [monthCloseReceiptKey(period)])
+  if (!receipts[0]) return false
+  const receipt = JSON.parse(receipts[0].value)
+  const unit = await readUnitSettings()
+  const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
+  const stored = await readStoredLocalSnapshotState(unitKey, period)
+  return !!stored && stored.snapshot_source === 'local' && Number(stored.sealed) === 1 &&
+    receipt.unitKey === unitKey && receipt.periodId === stored.id &&
+    receipt.fingerprint === await readStoredSnapshotFingerprint(stored.id)
+}
+
 /** 取消普通月结时，只撤回该月由本地月结管理的历史工资。 */
 export async function removeAutomaticMonthCloseHistory(
-  period: HistorySalaryPeriod
+  period: HistorySalaryPeriod,
+  recoveryBatchId?: number
 ): Promise<boolean> {
   const unit = await readUnitSettings()
   const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
@@ -237,8 +265,15 @@ export async function removeAutomaticMonthCloseHistory(
   const database = await getDatabase()
   await run(database, 'SAVEPOINT remove_month_history')
   try {
+    if (recoveryBatchId !== undefined) {
+      for (const [tableName, where] of [['history_salary_periods', 'id'], ['history_salary_records', 'period_id']] as const) {
+        await logRecordSnapshots(database, { batchId: recoveryBatchId, tableName, action: 'cancel-archive',
+          rows: await all(database, `SELECT * FROM ${tableName} WHERE ${where}=?`, [stored.id]) })
+      }
+    }
     await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [stored.id])
     await run(database, 'DELETE FROM history_salary_periods WHERE id = ?', [stored.id])
+    await run(database, 'DELETE FROM app_settings WHERE key=?', [monthCloseReceiptKey(period)])
     await run(database, 'RELEASE SAVEPOINT remove_month_history')
   } catch (error) {
     await run(database, 'ROLLBACK TO SAVEPOINT remove_month_history').catch(() => undefined)

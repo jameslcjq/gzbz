@@ -1391,7 +1391,9 @@ async function archiveHistoryRun(row: MonthlyPayrollRun | null): Promise<void> {
 async function cancelHistoryMonthClose(row: MonthlyPayrollRun): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `反月结 ${row.year}年${row.month}月 后该月解锁，源文件放回监控文件夹，三张工资表恢复到该月。月结后改过数据的会被拒绝。`,
+      row.canCancelIncompleteMonthClose
+        ? `撤销 ${row.year}年${row.month}月 未完成的月结：保留当前工资数据，撤回这次产生的历史快照。之后请核对并重新生成报表。`
+        : `反月结 ${row.year}年${row.month}月 后该月解锁，源文件放回监控文件夹，三张工资表恢复到该月。月结后改过数据的会被拒绝。`,
       '反月结',
       {
         type: 'warning',
@@ -1407,7 +1409,7 @@ async function cancelHistoryMonthClose(row: MonthlyPayrollRun): Promise<void> {
   cancelingMonthCloseId.value = row.id
   try {
     const updated = await window.salaryApi.cancelMonthlyPayrollMonthClose(row.id)
-    ElMessage.success('已反月结')
+    ElMessage.success(row.canCancelIncompleteMonthClose ? '已撤销未完成月结，请核对并重新生成报表' : '已反月结')
     await refreshHistory()
     await loadHistoryReport(updated, false)
   } catch (error) {
@@ -2468,13 +2470,13 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                   @click="rebuildImportFiles(row)"
                 >重出导入文件</el-button>
                 <el-button
-                  v-if="row.archiveDir"
+                  v-if="row.archiveDir || row.canCancelIncompleteMonthClose"
                   size="small"
                   text
                   type="danger"
                   :loading="cancelingMonthCloseId === row.id"
                   @click="cancelHistoryMonthClose(row)"
-                >反月结</el-button>
+                >{{ row.canCancelIncompleteMonthClose ? '撤销未完成月结' : '反月结' }}</el-button>
                 <el-tooltip
                   v-else-if="row.archivedAt"
                   content="反月结只能在执行本次月结的电脑上操作"

@@ -624,6 +624,7 @@ export type MonthlyPayrollRun = {
   dataSourceMode: MonthlyPayrollDataSourceMode | null
   archivedAt: string | null
   archiveDir: string | null
+  canCancelIncompleteMonthClose?: boolean
   archiveManifest: string[]
   reportSnapshot?: MonthlyPayrollReportResult | null
   /** 历史列表精简版只带对账摘要（不带完整 reportSnapshot），点开某条报表时再懒加载完整快照。 */

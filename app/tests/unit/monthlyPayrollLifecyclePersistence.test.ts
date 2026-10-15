@@ -197,6 +197,37 @@ describe('实际月结与反月结服务（隔离 SQLite 和文件目录）', ()
     await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('已经推进到下月')
     expect(historyCount()).toBe(0)
   })
+  it('R-GZ-20261013-03 撤销未完成月结保留后来修改的工资，并允许重新生成后月结', async () => {
+    state.failLog = 2
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('模拟文件日志失败')
+    state.db!.exec(`UPDATE "在职工资" SET "补发工资"='999'`)
+    const current = rows()
+    state.failLog = 0
+    await cancelMonthlyPayrollMonthClose(1)
+    expect(rows()).toEqual(current)
+    expect(historyCount()).toBe(0)
+    expect(runRow().is_outdated).toBe(1)
+    expect(existsSync(runRow().source_salary_path)).toBe(true)
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('已过期')
+    // 模拟用户核对后重新生成报表，恢复所需输出。
+    const insurance = join(state.root, 'input', '重新生成保险.xls')
+    writeFileSync(insurance, 'fictional')
+    state.db!.prepare('UPDATE monthly_payroll_runs SET is_outdated=0, insurance_import_path=? WHERE id=1').run(insurance)
+    await archiveMonthlyPayrollRun(1)
+    expect(historyCount()).toBe(3)
+    expect(Number(rows()[0].月份)).toBe(9)
+  })
+  it.each(['missing', 'changed'])('R-GZ-20261013-03 %s 留痕或历史不吻合时禁止撤销', async condition => {
+    state.failLog = 2
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('模拟文件日志失败')
+    state.failLog = 0
+    if (condition === 'missing') state.db!.exec("DELETE FROM app_settings WHERE key LIKE 'local.month-close-receipt.%'")
+    else state.db!.exec("UPDATE history_salary_records SET values_json='{}'")
+    const current = rows(), before = state.db!.prepare('SELECT * FROM history_salary_records').all()
+    await expect(cancelMonthlyPayrollMonthClose(1)).rejects.toThrow('可靠留痕')
+    expect(rows()).toEqual(current)
+    expect(state.db!.prepare('SELECT * FROM history_salary_records').all()).toEqual(before)
+  })
   it('R-GZ-20261013-07 已有一体化封存历史时拒绝月结覆盖', async () => {
     await savePeriod('u|测试学校', { year: 2026, month: 8 }, [{
       year: 2026,

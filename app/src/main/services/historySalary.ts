@@ -302,7 +302,7 @@ export async function savePeriod(
   fieldConfigs: HistorySalaryFieldConfig[],
   snapshotSource: HistorySalarySnapshotSource = 'integrated',
   sealed = false,
-  options: { replaceSalaryTypeIds?: string[] } = {}
+  options: { replaceSalaryTypeIds?: string[]; onSaved?: (periodId: number) => Promise<void> } = {}
 ): Promise<void> {
   const database = await getDatabase()
   await assertHistoryPeriodWritable(unitKey, period, snapshotSource)
@@ -427,6 +427,7 @@ export async function savePeriod(
         ]
       )
     }
+    await options.onSaved?.(periodId)
     await run(database, 'COMMIT')
   } catch (error) {
     await run(database, 'ROLLBACK')
