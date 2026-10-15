@@ -14,6 +14,18 @@ const sender = { isDestroyed: () => false, mainFrame: frame } as any
 trustMainWindow(sender, frame.url)
 const event = { sender, senderFrame: frame } as any
 describe('工资写接口权限矩阵', () => {
+  it('R-GZ-20261014-25 历史工资读取遵守工资查看权限', async () => {
+    for (const channel of ['history-salary:list-periods', 'history-salary:query-records', 'history-salary:get-record-raw']) {
+      for (const role of ['reimbursement-viewer', 'reimbursement-user', 'reimbursement-admin']) {
+        state.roles = [role]
+        await expect(assertIpcSecurity(event, channel)).rejects.toThrow('缺少权限')
+      }
+      for (const role of ['payroll-viewer', 'payroll-user', 'payroll-admin']) {
+        state.roles = [role]
+        await expect(assertIpcSecurity(event, channel)).resolves.toMatchObject({ permission: 'payroll.view' })
+      }
+    }
+  })
   it('只读角色不能月结、反月结、删记录或运行写工作流', async () => {
     state.roles = ['payroll-viewer']
     for (const channel of ['monthly-payroll:archive-run', 'monthly-payroll:cancel-month-close', 'monthly-payroll:delete-run', 'app:run-workflow', 'monthly-payroll:update-review-status', 'monthly-payroll:export-import-files', 'integrated-salary:initialize', 'performance-payroll:generate-from-history', 'personnel-expense-plan:prefill']) {
