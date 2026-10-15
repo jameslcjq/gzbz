@@ -199,6 +199,8 @@ IPC 安全入口：
 | `app/src/shared/payrollInstance.ts` | 两个实例的所有根路径只在这里定义一次 |
 | `app/src/main/config/paths.ts` | 输出目录规则（扁平、不覆盖）和历史目录回落 |
 | `app/src/main/ipc/ipcSecurity.ts`、`ipcGuard.ts`、`app/src/main/core/security/` | 授权检查与 IPC 安全策略 |
+| `app/src/main/services/businessOperationGate.ts` | 初始化、同步及撤销月结的独占操作与嵌套调用身份；不得绕过或等待自身 |
+| `app/src/main/services/sync/syncBusinessGuard.ts` | 首次同步未完成时仅开放恢复与必要管理，后台导入亦受约束 |
 
 ### 工资数据保护（业务不变量）
 
