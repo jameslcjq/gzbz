@@ -263,6 +263,7 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
     const safetyBackupPath = await createPreRestoreFullBackup()
     // 标记在任何当前数据被清理前持久化；失败时整次恢复尚未触碰业务数据。
     markBusinessDataRestored()
+    markRestoreMaintenanceRequired(safetyBackupPath, '恢复尚未完成，请使用恢复前安全备份处理。')
     let restoredFiles: number
     try {
       restoredFiles = await overwriteBusinessDataFromCurrentBackup(snapshotPath, manifest)
@@ -274,8 +275,12 @@ export async function restoreFullBackup(fileName?: string): Promise<FullBackupSu
         clearRestoreMaintenanceRequired()
       } catch (rollbackError) {
         const rollbackMessage = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
-        markRestoreMaintenanceRequired(safetyBackupPath, `恢复失败：${restoreMessage}；自动回滚失败：${rollbackMessage}`)
-        setTimeout(() => app.exit(1), 500)
+        try {
+          markRestoreMaintenanceRequired(safetyBackupPath, `恢复失败：${restoreMessage}；自动回滚失败：${rollbackMessage}`)
+        } finally {
+          // 即使磁盘不能再更新错误详情，覆盖前留下的维护记录仍有效，当前进程也必须退出。
+          setTimeout(() => app.exit(1), 500)
+        }
         throw new Error(`恢复失败且自动回滚失败，程序已进入维护状态。安全备份：${safetyBackupPath}。${rollbackMessage}`)
       }
       relaunchSoon()

@@ -19,6 +19,16 @@ const roots = vi.hoisted(() => {
   }
 })
 
+const faults = vi.hoisted(() => ({ writes: 0, failAt: [] as number[] }))
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return { ...actual, createWriteStream: (...args: Parameters<typeof actual.createWriteStream>) => {
+    faults.writes += 1
+    if (faults.failAt.includes(faults.writes)) throw new Error('模拟写盘失败')
+    return actual.createWriteStream(...args)
+  } }
+})
+
 vi.mock('electron', () => ({
   app: {
     getName: () => '老九工资系统',
@@ -60,6 +70,7 @@ import {
   getBackupFolder,
   restoreFullBackup
 } from '../../src/main/services/backup'
+import { readRestoreMaintenanceRequired } from '../../src/main/services/restoreMarker'
 
 const DB_CONTENT = 'sqlite-main-database'
 
@@ -135,6 +146,8 @@ describe('全量备份恢复', () => {
   })
 
   beforeEach(() => {
+    faults.writes = 0
+    faults.failAt = []
     rmSync(roots.root, { recursive: true, force: true })
     for (const dir of [roots.dataRoot, roots.businessImportRoot, roots.salaryOutputRoot, roots.dataOutputRoot]) {
       mkdirSync(dir, { recursive: true })
@@ -143,6 +156,31 @@ describe('全量备份恢复', () => {
   })
 
   afterAll(() => rmSync(roots.root, { recursive: true, force: true }))
+
+  it('R-GZ-20261013-35 第二个文件写入失败后还原数据库及原有输出', async () => {
+    await buildPackage([
+      { root: 'data', relativePath: 'salary-system.sqlite', content: '备份中的旧库' },
+      { root: 'data-output', relativePath: '目标.xlsx', content: '目标文件' }
+    ], { fileName: '中途失败.ljgzbackup' })
+    write(join(roots.dataOutputRoot, '当前.xlsx'), '恢复前文件')
+    faults.failAt = [2]
+    await expect(restoreFullBackup('中途失败.ljgzbackup')).rejects.toThrow('已使用恢复前安全备份自动还原')
+    expect(readFileSync(join(roots.dataRoot, 'salary-system.sqlite'), 'utf8')).toBe(DB_CONTENT)
+    expect(readFileSync(join(roots.dataOutputRoot, '当前.xlsx'), 'utf8')).toBe('恢复前文件')
+    expect(readRestoreMaintenanceRequired()).toBeNull()
+  })
+
+  it('R-GZ-20261013-35 原恢复与回滚均失败时保留可定位的维护记录', async () => {
+    await buildPackage([
+      { root: 'data', relativePath: 'salary-system.sqlite', content: '备份中的旧库' },
+      { root: 'data-output', relativePath: '目标.xlsx', content: '目标文件' }
+    ], { fileName: '二次失败.ljgzbackup' })
+    faults.failAt = [2, 3]
+    await expect(restoreFullBackup('二次失败.ljgzbackup')).rejects.toThrow('自动回滚失败')
+    const maintenance = readRestoreMaintenanceRequired()
+    expect(maintenance?.message).toContain('模拟写盘失败')
+    expect(existsSync(maintenance!.safetyBackupPath)).toBe(true)
+  })
 
   it('含工资数据与数据输出的备份包可以恢复（P0 回归：白名单曾漏这两个根）', async () => {
     const packagePath = await buildPackage(

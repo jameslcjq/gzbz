@@ -224,6 +224,7 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
     const safetyBackup = await createGlobalBackup()
     // 必须在覆盖任何现有文件前留下恢复安全标记；写入失败则保持当前数据不动。
     markBusinessDataRestored()
+    markRestoreMaintenanceRequired(safetyBackup.filePath, '旧备份恢复尚未完成，请使用恢复前安全备份处理。')
 
     let restoredDataCount: number
     let restoredImportCount: number
@@ -247,8 +248,11 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
         clearRestoreMaintenanceRequired()
       } catch (rollbackError) {
         const rollbackMessage = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
-        markRestoreMaintenanceRequired(safetyBackup.filePath, `旧备份恢复失败：${restoreMessage}；自动回滚失败：${rollbackMessage}`)
-        setTimeout(() => app.exit(1), 500)
+        try {
+          markRestoreMaintenanceRequired(safetyBackup.filePath, `旧备份恢复失败：${restoreMessage}；自动回滚失败：${rollbackMessage}`)
+        } finally {
+          setTimeout(() => app.exit(1), 500)
+        }
         throw new Error(`恢复失败且自动回滚失败，程序已进入维护状态。安全备份：${safetyBackup.filePath}。${rollbackMessage}`)
       }
       setTimeout(() => { app.relaunch(); app.exit(0) }, 200)
