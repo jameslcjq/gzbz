@@ -445,6 +445,7 @@ export async function applyIncomingChanges(
   await run(database, 'BEGIN TRANSACTION')
   try {
     await setSyncCaptureSuppressed(database, true)
+    await assertHistoryMonthsCanApply(database, payload.changes)
     for (const sequence of payload.voidedSequences ?? []) {
       if (Number.isInteger(sequence) && sequence > 0) {
         await recordReceivedChange(database, sourceNodeId, sequence, true)
@@ -537,6 +538,35 @@ export async function applyIncomingChanges(
     throw error
   }
   return { applied, skipped, conflicts }
+}
+
+/** 历史父子记录是一份月档案；不能跳过冲突父行后继续插入另一套明细。 */
+async function assertHistoryMonthsCanApply(database: DatabaseConnection, changes: SyncChange[]): Promise<void> {
+  const history = changes.filter(change => ['history_salary_periods', 'history_salary_records'].includes(change.tableName))
+  if (!history.length) return
+  const reject = (label: string): never => {
+    throw new Error(`${label}历史工资存在整月冲突，本包未写入，不能逐行拼接。请保留两端备份及失败包，核对整月以哪端为准；未核对前不要重试覆盖。确定完整基准后可在两端使用“重建首次同步”（会先完整备份）。`)
+  }
+  const open = await get(database, "SELECT id FROM sync_conflicts WHERE status='open' AND table_name IN ('history_salary_periods','history_salary_records') LIMIT 1")
+  if (open) reject('尚未处理的')
+  const revisions = new Map<string, number>()
+  for (const change of history.sort((a, b) => a.sequence - b.sequence)) {
+    if (await get(database, 'SELECT change_id FROM sync_received_changes WHERE change_id=?', [formatChangeId(change.nodeId, change.sequence)])) continue
+    const key = `${change.tableName}/${change.syncUid}`
+    const revision = revisions.get(key) ?? (await get<RevisionRow>(database, 'SELECT revision FROM sync_record_revisions WHERE table_name=? AND sync_uid=?', [change.tableName, change.syncUid]))?.revision
+    const rowPayload = change.payload as unknown as SyncRowPayload | null
+    const values = rowPayload?.values
+    const label = values?.year && values?.month ? `${values.year}年${values.month}月` : ''
+    if (detectConflict(change, revision)) reject(label)
+    revisions.set(key, change.newRevision)
+    if (change.tableName === 'history_salary_periods' && change.operation !== 'delete' && values) {
+      const existing = await get<{ sync_uid: string; snapshot_source: string; sealed: number }>(database,
+        'SELECT sync_uid,snapshot_source,sealed FROM history_salary_periods WHERE unit_key=? AND year=? AND month=?',
+        [values.unit_key, values.year, values.month])
+      if (existing && (existing.sync_uid !== change.syncUid ||
+          (existing.snapshot_source === 'local' && Number(existing.sealed) === 1 && values.snapshot_source !== 'local'))) reject(label)
+    }
+  }
 }
 
 /** 合并后的父记录序号可能晚于子记录；仅把缺失的关联记录提前，保留同一行的版本顺序。 */
@@ -1722,6 +1752,9 @@ export async function resolveUnifiedSyncConflict(
     [conflictId]
   )
   if (!conflict || conflict.status !== 'open') throw new Error('同步冲突不存在或已经处理')
+  if (['history_salary_periods', 'history_salary_records'].includes(conflict.table_name)) {
+    throw new Error('历史工资必须按整月核对，不能逐行选择。请保留两端备份，确定完整基准后重建首次同步。')
+  }
   const change = parseJsonObject(conflict.incoming_payload_json) as unknown as SyncChange
   const registrations = await listSyncableTableRegistrations(database)
   const registration = registrationMap(registrations).get(conflict.table_name)
