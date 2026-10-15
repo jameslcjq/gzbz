@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { roleHasPermission } from '../../src/shared/permissions'
 const state = vi.hoisted(() => ({ roles: ['payroll-viewer'] }))
 vi.mock('electron', () => ({ ipcMain: {} }))
+vi.mock('../../src/main/services/sync/syncBusinessGuard', () => ({ assertIpcInitialSyncReady: async () => {} }))
 vi.mock('../../src/main/core/audit/auditLog', () => ({ writeAuditLog: () => undefined }))
 vi.mock('../../src/main/services/licenseService', () => ({ getCachedLicenseStatus: async () => ({ valid: true }) }))
 vi.mock('../../src/main/core/permissions/permissions', () => ({

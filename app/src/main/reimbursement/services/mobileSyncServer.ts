@@ -168,3 +168,20 @@ export function stopMobileSyncServer(): MobileSyncServerStatus {
   serverProcess = null
   return normalizeStatus('')
 }
+
+/** 同步写入前必须等独立进程真正退出，不能只发 kill 就开始改同一个数据库。 */
+export async function pauseMobileSyncServerForDatabaseWork(): Promise<() => Promise<void>> {
+  const child = serverProcess
+  if (!child || child.exitCode !== null) return async () => {}
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.off('exit', exited)
+      reject(new Error('手机接收服务未停止，已取消同步以保护数据'))
+    }, 5000)
+    const exited = () => { clearTimeout(timer); resolve() }
+    child.once('exit', exited)
+    if (!child.kill()) { clearTimeout(timer); child.off('exit', exited); reject(new Error('无法停止手机接收服务，已取消同步')) }
+  })
+  if (serverProcess === child) serverProcess = null
+  return async () => { await startMobileSyncServer() }
+}

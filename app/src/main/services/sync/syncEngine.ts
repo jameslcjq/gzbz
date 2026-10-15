@@ -1,5 +1,6 @@
 import { app, dialog } from 'electron'
-import { withBusinessOperation } from '../businessOperationGate'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
+import { assertInitialSyncComplete, hasIncompleteInitialSync } from './syncBusinessGuard'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
@@ -1110,6 +1111,7 @@ export async function createUnifiedSyncInitialPackage(
   database: DatabaseConnection,
   runtime: UnifiedSyncInitialRuntimeOverrides = {}
 ): Promise<SyncInitialActionResult> {
+  assertInitialSyncComplete(database)
   const existingPeer = await getPeerSyncNode(database)
   if (existingPeer) throw new Error('本实例已经完成首次同步，不能重复创建首次同步包')
   const picked = runtime.saveFilePath
@@ -1204,9 +1206,19 @@ export async function importUnifiedSyncInitialPackage(
   database: DatabaseConnection,
   runtime: UnifiedSyncInitialRuntimeOverrides = {}
 ): Promise<SyncInitialActionResult> {
+  return withExclusiveBusinessOperation('导入首次同步', () => importUnifiedSyncInitialPackageExclusive(database, runtime))
+}
+
+async function importUnifiedSyncInitialPackageExclusive(
+  database: DatabaseConnection,
+  runtime: UnifiedSyncInitialRuntimeOverrides
+): Promise<SyncInitialActionResult> {
   if (initialImports.has(database) || activeRun) throw new Error('当前正在同步，请等待完成后再导入')
   initialImports.add(database)
+  let resumeMobile: (() => Promise<void>) | undefined
   try {
+    const { pauseMobileSyncServerForDatabaseWork } = await import('../../reimbursement/services/mobileSyncServer')
+    resumeMobile = await pauseMobileSyncServerForDatabaseWork()
     return await importUnifiedSyncInitialPackageInternal(database, runtime)
   } catch (error) {
     const status = await getUnifiedSyncStatus(database)
@@ -1217,6 +1229,7 @@ export async function importUnifiedSyncInitialPackage(
     throw error
   } finally {
     initialImports.delete(database)
+    if (resumeMobile) await resumeMobile().catch(error => console.error('同步已结束，但手机接收服务未恢复，请手动启动', error))
   }
 }
 
@@ -1532,7 +1545,12 @@ export function runUnifiedSync(database: DatabaseConnection): Promise<UnifiedSyn
   }
   if (initialImports.has(database)) return Promise.reject(new Error('正在导入首次同步包，请等待完成'))
   if (!activeRun) {
-    activeRun = withBusinessOperation(() => performUnifiedSync(database)).finally(() => {
+    activeRun = withExclusiveBusinessOperation('同步数据', async () => {
+      const { pauseMobileSyncServerForDatabaseWork } = await import('../../reimbursement/services/mobileSyncServer')
+      const resume = await pauseMobileSyncServerForDatabaseWork()
+      try { return await performUnifiedSync(database) }
+      finally { await resume().catch(error => console.error('同步已结束，但手机接收服务未恢复，请手动启动', error)) }
+    }).finally(() => {
       activeRun = undefined
     })
   }
@@ -1543,6 +1561,7 @@ export async function resetUnifiedSync(
   database: DatabaseConnection
 ): Promise<UnifiedSyncStatus> {
   if (activeRun || initialImports.has(database)) throw new Error('当前正在同步，请等待同步完成后再重建首次同步')
+  const incomplete = hasIncompleteInitialSync(database)
   const self = await ensureLocalSyncNode(database)
   await run(database, 'BEGIN TRANSACTION')
   try {
@@ -1571,6 +1590,11 @@ export async function resetUnifiedSync(
       [now(), self.node_id]
     )
     await run(database, 'DELETE FROM sync_local_state')
+    if (incomplete) {
+      await writeSyncLocalState(database, 'baseline_role', 'receiver')
+      await writeSyncLocalState(database, 'baseline_status', 'failed')
+      await writeSyncLocalState(database, 'baseline_error', '首次同步尚未完成，重建后仍须导入完整同步包或恢复备份')
+    }
     await run(database, 'DELETE FROM sync_runtime_flags')
     await run(
       database,

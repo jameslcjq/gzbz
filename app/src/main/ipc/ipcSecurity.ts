@@ -6,6 +6,7 @@ import { getCachedLicenseStatus } from '../services/licenseService'
 import { moduleFeatures } from '../../shared/moduleFeatures'
 import { IPC_CHANNEL_POLICIES } from './ipcChannelPolicies'
 import { withBusinessOperation } from '../services/businessOperationGate'
+import { assertIpcInitialSyncReady } from '../services/sync/syncBusinessGuard'
 
 export type IpcSensitiveLevel = 'public' | 'internal' | 'sensitive' | 'restricted'
 
@@ -38,6 +39,7 @@ export async function assertIpcSecurity(event: IpcMainInvokeEvent, channel: stri
   if (policy.module === 'reimbursement' && !moduleFeatures.reimbursement) throw new Error('报账模块已关闭')
   await assertLicenseForPolicy(channel, policy)
   if (policy.permission) assertPermission(policy.permission)
+  await assertIpcInitialSyncReady(channel)
   return policy
 }
 

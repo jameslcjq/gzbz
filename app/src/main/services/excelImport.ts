@@ -69,6 +69,7 @@ import type {
 import { withPayrollImportQueue } from './payrollImportQueue'
 import { ImportDeferredError } from './importDeferred'
 import { withBusinessOperation } from './businessOperationGate'
+import { assertInitialSyncComplete } from './sync/syncBusinessGuard'
 
 type CommitExcelImportOptions = {
   /** 后台入口必须在排队后和真正写入前重新核对授权。 */
@@ -254,6 +255,7 @@ async function commitExcelImportWithLog(
   worksheetId: string,
   options: CommitExcelImportOptions = {}
 ): Promise<ImportBatchSummary> {
+  assertInitialSyncComplete(await getDatabase())
   if (options.backgroundImport) {
     const { assertBackgroundImportLicense } = await import('./backgroundImportLicense')
     await assertBackgroundImportLicense()

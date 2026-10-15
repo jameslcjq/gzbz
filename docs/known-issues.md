@@ -272,3 +272,6 @@ syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayroll
 
 ### 2026-10-16 初始化必须独占工资写入（R-GZ-20261013-12）
 初始化不只是一次导入，空表检查、备份、导入和失败还原必须作为整体保护。businessOperationGate跟踪IPC、后台导入及自动同步，初始化有其他活动时拒绝，独占期间只允许本次内部调用。不能把初始化塞进非重入payrollImportQueue并等待内部导入。最后清空前再次检查空表，异常行不能被清除。实际服务与实际SQLite导入的交叉测试守护这一约束。
+
+### 2026-10-16 首次同步失败必须暂停业务（R-GZ-20261013-27）
+接收端baseline_role=receiver且baseline_status未complete时，IPC和后台导入必须拒绝业务读写；同步、备份恢复和必要管理走明确允许清单。reset不能清除这个保护，也不能把半套数据导出作基准。首次/增量同步独占期间必须等待手机接收子进程退出；HTTP入口自身也核对状态。回归initialSyncBusinessGuard、mobileInitialSyncGuard、mobileSyncPause及unified-sync-capture-harness。

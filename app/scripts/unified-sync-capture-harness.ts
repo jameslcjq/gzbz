@@ -1,4 +1,5 @@
 import { invoiceProgress } from '../src/shared/invoiceInstallments'
+import { assertInitialSyncComplete } from '../src/main/services/sync/syncBusinessGuard'
 import { travelEditSyncUid } from '../src/shared/travelLocalEdit'
 import { saveInstallment, cancelInstallmentBatch } from '../src/main/reimbursement/services/invoiceInstallmentService'
 import assert from 'node:assert/strict'
@@ -511,6 +512,7 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     await assert.rejects(importUnifiedSyncInitialPackage(receiver, importRuntime), /test history chunk interrupted/)
     const interrupted = await getUnifiedSyncStatus(receiver)
     assert.equal(interrupted.baselineStatus, 'failed')
+    assert.throws(() => assertInitialSyncComplete(receiver), /首次同步尚未完成/)
     assert.match(interrupted.baselineError!, /test history chunk interrupted/)
     assert.ok(Number(receiver.prepare('SELECT next_chunk FROM sync_baseline_progress').get()!.next_chunk) > 0)
     receiver.exec(`UPDATE sync_local_state SET value='importing' WHERE key='baseline_status'`)
@@ -518,6 +520,7 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     assert.equal((await getUnifiedSyncStatus(receiver)).baselineStatus, 'failed')
     receiver.exec('DROP TRIGGER fail_history_chunk')
     const initialReceived = await importUnifiedSyncInitialPackage(receiver, importRuntime)
+    assert.doesNotThrow(() => assertInitialSyncComplete(receiver))
     assert.equal(initialReceived.status.baselineError, undefined)
     const historyRecord = receiver.prepare(`SELECT r.period_id,p.id,p.snapshot_source,p.sealed
       FROM history_salary_records r JOIN history_salary_periods p ON p.id=r.period_id`).get()!
@@ -740,6 +743,11 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     const resetReceiver = await resetUnifiedSync(receiver)
     assert.equal(resetAuthority.paired, false)
     assert.equal(resetReceiver.paired, false)
+    // R-GZ-20261013-27：重建不能把尚未接全的数据重新放行业务或导出为基准。
+    receiver.exec("INSERT OR REPLACE INTO sync_local_state(key,value) VALUES ('baseline_role','receiver'),('baseline_status','failed')")
+    await resetUnifiedSync(receiver)
+    assert.throws(() => assertInitialSyncComplete(receiver), /首次同步尚未完成/)
+    await assert.rejects(createUnifiedSyncInitialPackage(receiver), /首次同步尚未完成/)
     assert.equal((authority.prepare(
       `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`
     ).get() as { amount: number }).amount, 145)
@@ -769,6 +777,7 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       createBaselineBackup: runtime.createBaselineBackup
     })
     assert.equal(rebuiltReceived.status.baselineStatus, 'complete')
+    assert.doesNotThrow(() => assertInitialSyncComplete(receiver))
     assert.equal((receiver.prepare(
       `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`
     ).get() as { amount: number }).amount, 145)

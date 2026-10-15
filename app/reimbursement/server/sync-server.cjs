@@ -1602,6 +1602,14 @@ function createApp(options = {}) {
         return
       }
 
+      // 桌面首次同步未完成时，不让手机入口读取或写入半套业务资料。
+      if (ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_local_state'").get()) {
+        const baselineState = new Map(ctx.db.prepare("SELECT key,value FROM sync_local_state WHERE key IN ('baseline_role','baseline_status')").all().map(row => [row.key, row.value]))
+        if (baselineState.get('baseline_role') === 'receiver' && baselineState.get('baseline_status') !== 'complete') {
+          throw new HttpError(503, '首次同步尚未完成，请先在电脑上继续同步或恢复备份')
+        }
+      }
+
       if (req.method === 'POST' && (url.pathname === '/api/fpgl/mp/session' || url.pathname === '/api/mp/session')) {
         await handleMiniProgramSession(req, res, ctx)
         return
