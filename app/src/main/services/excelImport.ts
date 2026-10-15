@@ -67,6 +67,7 @@ import type {
 } from '../../shared/types'
 
 import { withPayrollImportQueue } from './payrollImportQueue'
+import { ImportDeferredError } from './importDeferred'
 
 type CommitExcelImportOptions = {
   /** 后台入口必须在排队后和真正写入前重新核对授权。 */
@@ -260,8 +261,7 @@ async function commitExcelImportWithLog(
     return await commitExcelImportInternal(filePath, worksheetId, options)
   } catch (error) {
     // 将失败记录写入 import_logs，使通知区域能显示本次失败
-    const { BackgroundImportPausedError } = await import('./backgroundImportLicense')
-    if (error instanceof BackgroundImportPausedError) throw error
+    if (error instanceof ImportDeferredError) throw error
     const sourceName = basename(filePath)
     const errMsg = error instanceof Error ? error.message : '导入失败'
     const worksheetName =

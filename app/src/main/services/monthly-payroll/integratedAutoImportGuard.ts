@@ -2,6 +2,8 @@ import { all, getDatabase } from '../../db/connection'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../../db/schema'
 import type { WorksheetMeta } from '../../../shared/types'
 import type { SplitConfig } from '../worksheetInference'
+import { resolveCurrentSalaryPeriod } from '../localSalaryCycle'
+import { ImportDeferredError } from '../importDeferred'
 import {
   comparePayrollPeriod,
   decideIntegratedAutoImport,
@@ -24,7 +26,7 @@ export async function assertIntegratedAutoImportPeriod(
   const filePeriods = collectDistinctPeriods(rows)
 
   // 覆盖主表与分流目标表：文件期间必须不早于任一目标表已有的最新期间，避免旧文件把某张表倒退。
-  const targetNames = new Set<string>([worksheet.name])
+  const targetNames = new Set<string>(['在职工资', '退休工资', '其他工资', worksheet.name])
   for (const rule of splitConfig?.rules ?? []) targetNames.add(rule.target)
   let tableMax: PayrollPeriod | undefined
   for (const name of targetNames) {
@@ -37,6 +39,12 @@ export async function assertIntegratedAutoImportPeriod(
   const decision = decideIntegratedAutoImport(filePeriods, tableMax, nextNaturalMonth())
   switch (decision.status) {
     case 'ok':
+      if (tableMax) {
+        const current = await resolveCurrentSalaryPeriod()
+        if (comparePayrollPeriod(decision.period, current) > 0) {
+          throw new ImportDeferredError(`${worksheet.name}文件为${formatPayrollPeriod(decision.period)}，三张工资表仍为${formatPayrollPeriod(current)}；请先完成月结，原文件保留，月份推进后自动重试`)
+        }
+      }
       // 三张表的覆盖保护不在这里：见 shared/integratedSalaryImportMode.ts
       // 「空表全量、非空只增不改」——那是针对写入本身的约束，比按期间判断更直接。
       return decision.period

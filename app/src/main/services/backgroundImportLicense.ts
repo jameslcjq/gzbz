@@ -1,5 +1,6 @@
 /** 后台没有交互登录，不代表可以绕过商业授权；暂停不应把合法源文件当成坏文件。 */
-export class BackgroundImportPausedError extends Error {}
+import { ImportDeferredError } from './importDeferred'
+export class BackgroundImportPausedError extends ImportDeferredError {}
 
 export async function assertBackgroundImportLicense(): Promise<void> {
   const { getCachedLicenseStatus } = await import('./licenseService')

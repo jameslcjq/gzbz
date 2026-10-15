@@ -15,6 +15,7 @@ import { looksLikeSalaryBrief } from '../../shared/salaryBrief'
 import { markSyncBusy } from './sync/syncBusy'
 import { commitExcelImport } from './excelImport'
 import { assertBackgroundImportLicense, BackgroundImportPausedError } from './backgroundImportLicense'
+import { ImportDeferredError } from './importDeferred'
 import { inferWorksheet } from './worksheetInference'
 import { isPersonnelExpensePlanWorkbook } from './personnelExpensePlanPrefill'
 import { importFailedFolder, importFolder, importSucceededFolder } from '../config/paths'
@@ -63,8 +64,8 @@ const fixedImportFolder = importFolder
 let watcher: FSWatcher | undefined
 let folderPath = ''
 let running = false
-const licensePausedFiles = new Set<string>()
-let licenseRetryTimer: ReturnType<typeof setInterval> | undefined
+const deferredImportFiles = new Set<string>()
+let deferredImportRetryTimer: ReturnType<typeof setInterval> | undefined
 
 /**
  * 同步取当前监控文件夹路径（不存在则回退到默认值）。
@@ -97,25 +98,24 @@ export async function startExcelImportWatcher(_customFolderPath?: string): Promi
   watcher.on('add', enqueueImportFile)
 
   running = true
-  if (licenseRetryTimer) clearInterval(licenseRetryTimer)
-  licenseRetryTimer = setInterval(() => {
-    if (!running || !licensePausedFiles.size) return
+  if (deferredImportRetryTimer) clearInterval(deferredImportRetryTimer)
+  deferredImportRetryTimer = setInterval(() => {
+    if (!running || !deferredImportFiles.size) return
     void assertBackgroundImportLicense().then(() => {
       if (!running) return
-      for (const filePath of licensePausedFiles) enqueueImportFile(filePath)
-      licensePausedFiles.clear()
+      for (const filePath of deferredImportFiles) enqueueImportFile(filePath)
     }).catch(error => {
       if (!(error instanceof BackgroundImportPausedError)) console.warn('自动导入授权复核失败', error)
     })
   }, 30000)
-  licenseRetryTimer.unref()
+  deferredImportRetryTimer.unref()
   scanExistingImportFiles(folderPath)
   return getImportWatcherStatus()
 }
 
 export async function stopExcelImportWatcher(): Promise<ImportWatcherStatus> {
-  if (licenseRetryTimer) clearInterval(licenseRetryTimer)
-  licenseRetryTimer = undefined
+  if (deferredImportRetryTimer) clearInterval(deferredImportRetryTimer)
+  deferredImportRetryTimer = undefined
   if (watcher) {
     await watcher.close()
     watcher = undefined
@@ -229,6 +229,7 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
         backgroundImport: true
       })
       moveProcessedFile(filePath, 'imported')
+      deferredImportFiles.delete(filePath)
       pushMemoryLog({
         fileName: basename(filePath),
         worksheetName: worksheet.name,
@@ -247,6 +248,7 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
       backgroundImport: true
     })
     moveProcessedFile(filePath, 'imported')
+    deferredImportFiles.delete(filePath)
     pushMemoryLog({
       fileName: basename(filePath),
       worksheetName: worksheet.name,
@@ -257,12 +259,13 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
       createdAt: new Date().toISOString()
     })
   } catch (error) {
-    if (error instanceof BackgroundImportPausedError) {
-      if (!licensePausedFiles.has(filePath)) pushMemoryLog({ fileName: basename(filePath), ok: false, importedRows: 0,
-        message: `${error.message}；原文件保留，授权恢复后自动重试`, createdAt: new Date().toISOString() })
-      licensePausedFiles.add(filePath)
+    if (error instanceof ImportDeferredError) {
+      if (!deferredImportFiles.has(filePath)) pushMemoryLog({ fileName: basename(filePath), ok: false, importedRows: 0,
+        message: error instanceof BackgroundImportPausedError ? `${error.message}；原文件保留，授权恢复后自动重试` : error.message, createdAt: new Date().toISOString() })
+      deferredImportFiles.add(filePath)
       return
     }
+    deferredImportFiles.delete(filePath)
     const reservedWorkflowNameAfterFailure = (await reservedWorkflowWorksheetName(filePath))
     if (reservedWorkflowNameAfterFailure) {
       // 专项处理文件保留给业务模块使用，不在导入监控里刷提示。

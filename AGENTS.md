@@ -296,6 +296,7 @@ These rules are critical. Do not undo them during refactors.
    - The count query failing is treated as non-empty (append-only): better to under-write than to
      overwrite. (Why the earlier period-switch approach was removed: see `docs/known-issues.md`.)
    - A period guardrail (`integratedAutoImportGuard.ts` / `payrollPeriod.ts`) protects auto-import: the file must carry a single business period, no older than any target table's newest period (blocks stale-file rollback) and no later than the next natural month (allows post-month-close forward roll; blocks abnormal future data).
+   - 2026-10-16 用户确认：三张表非空时，文件不得先于月结进入更晚月份；下月文件保留在导入目录，待三张表月结推进到该月后自动重试。三张表全空的首次初始化仍受下一自然月上界保护。
    - Business order is fixed: finish the current month's payroll first, then run the integrated month-close. The report generator cross-checks this (`assertIntegratedTablesMatchPeriod`): if the three tables were already advanced past the report month, generation is blocked rather than silently computing a wrong month.
    - After a direct integrated import, the file's period marks that month's unarchived runs outdated + `needs-repush` (`markIntegratedPeriodRunsOutdated`).
 
