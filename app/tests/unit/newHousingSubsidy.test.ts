@@ -103,7 +103,7 @@ beforeEach(() => {
   state.pensionRows = []
   state.failExport = false
   state.db.exec(`
-    CREATE TABLE "退休工资" (id INTEGER PRIMARY KEY, ${RETIRED_COLUMNS.map((column) => `"${column}"`).join(', ')}, md_updated_at TEXT);
+    CREATE TABLE "退休工资" (id INTEGER PRIMARY KEY, ${RETIRED_COLUMNS.map((column) => `"${column}"`).join(', ')}, md_updated_at TEXT); ALTER TABLE "退休工资" ADD COLUMN sync_uid TEXT; CREATE TRIGGER "uid_退休工资" AFTER INSERT ON "退休工资" BEGIN UPDATE "退休工资" SET sync_uid='test-'||NEW.id WHERE id=NEW.id; END;
     CREATE TABLE history_salary_periods (id INTEGER PRIMARY KEY, unit_key TEXT, year INTEGER, month INTEGER);
     CREATE TABLE history_salary_records (id INTEGER PRIMARY KEY, period_id INTEGER, salary_type_id TEXT, salary_category TEXT, batch_id TEXT, name TEXT, id_card TEXT, values_json TEXT);
     CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);

@@ -96,6 +96,9 @@ export async function revertLatestLoggedUpdates(input: {
     `SELECT table_name, record_id, before_values, after_values FROM record_change_logs WHERE batch_id = ? ORDER BY id DESC`,
     [batch.id]
   )
+  if (logs.some(log => typeof parseObject(log.before_values).sync_uid !== 'string' || !String(parseObject(log.before_values).sync_uid).trim())) {
+    throw new Error('这批旧操作缺少可靠的记录身份，不能按本机行号自动撤销，请人工核对')
+  }
   let restored = 0
   let skipped = 0
   const now = new Date().toISOString()
@@ -111,18 +114,20 @@ export async function revertLatestLoggedUpdates(input: {
       const before = parseObject(log.before_values)
       const after = parseObject(log.after_values ?? '{}')
       const table = tableNameOf(getWorksheetByName(log.table_name))
-      const current = await get<Record<string, unknown>>(database, `SELECT * FROM ${table} WHERE id = ?`, [log.record_id])
+      // R-GZ-20261013-09：同步不会映射日志里的整数行号，必须按快照的稳定身份找人。
+      const candidates = await all<Record<string, unknown>>(database, `SELECT * FROM ${table} WHERE sync_uid = ?`, [before.sync_uid])
+      const current = candidates.length === 1 ? candidates[0] : undefined
       const columns = Object.keys(after)
       if (!current || !columns.every((column) => String(current[column] ?? '') === String(after[column] ?? ''))) {
         skipped += 1
         continue
       }
-      await invalidateWorksheetPayrollRuns(database, getWorksheetByName(log.table_name), '"id" = ?', [log.record_id])
-      await run(
-        database,
-        `UPDATE ${table} SET ${columns.map((column) => `${quoteIdentifier(column)} = ?`).join(', ')}, "md_updated_at" = ? WHERE id = ?`,
-        [...columns.map((column) => before[column] ?? null), now, log.record_id]
-      )
+      await invalidateWorksheetPayrollRuns(database, getWorksheetByName(log.table_name), '"id" = ?', [current.id])
+      const result = database.prepare(
+        `UPDATE ${table} SET ${columns.map((column) => `${quoteIdentifier(column)} = ?`).join(', ')}, "md_updated_at" = ?
+         WHERE sync_uid = ?${columns.map(column => ` AND ${quoteIdentifier(column)} IS ?`).join('')}`
+      ).run(...columns.map(column => before[column] ?? null), now, before.sync_uid, ...columns.map(column => current[column] ?? null))
+      if (Number(result.changes) !== 1) throw new Error('撤销期间记录发生变化，本批已取消，请重新核对')
       restored += 1
     }
     await run(database, 'COMMIT')

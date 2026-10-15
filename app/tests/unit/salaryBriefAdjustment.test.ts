@@ -77,8 +77,8 @@ beforeEach(() => {
   state.mode = 'integrated'
   state.db = new DatabaseSync(':memory:')
   state.db.exec(`
-    CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "姓名" TEXT, "证件号码" TEXT, "工资批次编码" TEXT, "业务年度" TEXT DEFAULT '2026', "月份" TEXT DEFAULT '10', "岗位工资" REAL, "薪级工资" REAL, "岗位津贴" REAL, "生活补贴" REAL, md_updated_at TEXT);
-    CREATE TABLE "人事信息" (id INTEGER PRIMARY KEY, "姓名" TEXT, "身份证号码" TEXT, "人员编号" TEXT, md_updated_at TEXT);
+    CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "姓名" TEXT, "证件号码" TEXT, "工资批次编码" TEXT, "业务年度" TEXT DEFAULT '2026', "月份" TEXT DEFAULT '10', "岗位工资" REAL, "薪级工资" REAL, "岗位津贴" REAL, "生活补贴" REAL, md_updated_at TEXT); ALTER TABLE "在职工资" ADD COLUMN sync_uid TEXT; CREATE TRIGGER "uid_在职工资" AFTER INSERT ON "在职工资" BEGIN UPDATE "在职工资" SET sync_uid='test-'||NEW.id WHERE id=NEW.id; END;
+    CREATE TABLE "人事信息" (id INTEGER PRIMARY KEY, "姓名" TEXT, "身份证号码" TEXT, "人员编号" TEXT, md_updated_at TEXT); ALTER TABLE "人事信息" ADD COLUMN sync_uid TEXT; CREATE TRIGGER "uid_人事信息" AFTER INSERT ON "人事信息" BEGIN UPDATE "人事信息" SET sync_uid='test-'||NEW.id WHERE id=NEW.id; END;
     CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT);
     CREATE TABLE monthly_payroll_runs (id INTEGER PRIMARY KEY, year INTEGER, month INTEGER, archived_at TEXT, is_outdated INTEGER DEFAULT 0, outdated_at TEXT, outdated_reason TEXT, salary_push_status TEXT DEFAULT 'success', insurance_push_status TEXT DEFAULT 'success', voucher_push_status TEXT DEFAULT 'success');
