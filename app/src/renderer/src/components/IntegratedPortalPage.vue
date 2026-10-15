@@ -45,6 +45,7 @@ import {
   type SalarySystemImportPushStep
 } from '../integration/insurancePushQueue'
 import { appendPushLogLine, openPushLogFolder } from '../integration/pushLogger'
+import { createPushStatusAggregation } from '../integration/pushStatusAggregation'
 import { internalToolsEnabled } from '../internalToolsMode'
 import { buildPortalDiagnosticsScript } from '../integration/portalDiagnosticsScript'
 import {
@@ -1167,6 +1168,7 @@ async function processPushQueue(): Promise<void> {
 
     const succeeded: string[] = []
     const failed: { name: string; msg: string }[] = []
+	    const pushStatusAggregation = createPushStatusAggregation(queuedSteps)
     let stoppedMessage = ''
     // 用开工时的快照 queuedSteps 迭代，而不是边推边 shift 实时队列：
     // 推送途中 pendingPushQueue 若被响应式改动（页面切换/enqueue setTimeout/watcher 时序），
@@ -1177,7 +1179,8 @@ async function processPushQueue(): Promise<void> {
       const name = stepKindLabel(step)
       pushCurrentLabel.value = name
       try {
-        await markPushStatus(step, 'queued')
+	        const queuedStatus = pushStatusAggregation.start(step)
+	        if (queuedStatus) await markPushStatus(step, queuedStatus)
         if (step.kind === 'salary-system-import') {
           logPush(runId, 'info', '上传', `${name}：后台接口推送，无需跳转页面`, '后台接口')
         } else {
@@ -1212,11 +1215,13 @@ async function processPushQueue(): Promise<void> {
             await new Promise((r) => window.setTimeout(r, RETRY_DELAY_MS))
           }
         }
-        await markPushStatus(step, 'success')
+	        const successStatus = pushStatusAggregation.finish(step, true)
+	        if (successStatus) await markPushStatus(step, successStatus)
         logPush(runId, 'ok', '完成', `${name}：完成`)
         succeeded.push(name)
       } catch (error) {
-        await markPushStatus(step, 'failed')
+	        const failureStatus = pushStatusAggregation.finish(step, false)
+	        if (failureStatus) await markPushStatus(step, failureStatus)
         const msg = error instanceof Error ? error.message : String(error)
         failed.push({ name, msg })
         stoppedMessage = isFullAutomation ? `${name}：推送失败，流水线已停止：${msg}` : ''

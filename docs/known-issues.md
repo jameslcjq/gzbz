@@ -165,3 +165,10 @@
 ### 内网执行端与摆渡交换包（2026-08-08 删除）
 
 `APP_FLAVOR`、`shared/appFlavor.ts`、`RunnerCockpit.vue`、两个 `electron-builder.runner*.yml`、整个 `services/exchange/` 子系统全部删除。两台机器装同一客户端，通过「同步数据」交换。
+
+### 多工资文件推送状态被最后一个文件覆盖（P2，2026-10-15 修复）
+
+- **现象**：一次工资推送包含多个文件时，前一文件失败、后一文件成功，整条工资推送曾被最终标成成功；以后点击“全部推送”会误以为工资已完成并跳过。
+- **原因**：每个文件分别改写同一报账记录的工资推送状态，最后完成的文件覆盖此前结果。
+- **防护**：同一报账记录、同一推送目标按整组汇总；任一文件失败即保持失败，只有全部文件成功才标记成功。重新推送时仍重新建立本轮汇总，不影响正常恢复。
+- **相关**：`R-GZ-20261014-31`、`renderer/src/integration/pushStatusAggregation.ts`、`renderer/src/components/IntegratedPortalPage.vue`、`tests/unit/pushStatusAggregation.test.ts`
