@@ -100,6 +100,30 @@ const rows = [
   [2, '测试学校', '254', '慧晶晶', '见习试用', 1563, 0, 0, 578, 985]
 ]
 
+describe('R-GZ-20261014-16 重复人员编号不得自动选人', () => {
+  it.each([false, true])('不受人事记录顺序影响，reverse=%s', async (reverse) => {
+    state.db!.exec('DELETE FROM "人事信息"; DELETE FROM "在职工资";')
+    addActive('TEST-A', '虚构甲', [100, 0, 0, 0])
+    addActive('TEST-B', '虚构乙', [100, 0, 0, 0])
+    for (const id of reverse ? ['TEST-B', 'TEST-A'] : ['TEST-A', 'TEST-B']) addHr(id, id)
+    state.db!.exec(`UPDATE "人事信息" SET "人员编号"='DUP'`)
+    const filePath = writeBrief([[1, '虚构单位', 'DUP', '虚构乙', '测试级别', 150, 150, 0, 0, 0]])
+    const preview = await previewSalaryBrief({ filePath })
+    expect(preview.changes).toEqual([])
+    expect(preview.unmatched).toHaveLength(1)
+    expect(preview.unmatched[0].reason).toContain('重复')
+    const result = await applySalaryBrief({ filePath, selectedKeys: ['TEST-A|岗位工资', 'TEST-B|岗位工资'] })
+    expect(result.updatedFields).toBe(0)
+    expect(active('TEST-A').岗位工资).toBe(100)
+    expect(active('TEST-B').岗位工资).toBe(100)
+    const assigned = await previewSalaryBrief({ filePath, assignments: { DUP: 'TEST-B' } })
+    expect(assigned.changes).toHaveLength(1)
+    await applySalaryBrief({ filePath, assignments: { DUP: 'TEST-B' }, selectedKeys: assigned.changes.map(c => c.key) })
+    expect(active('TEST-A').岗位工资).toBe(100)
+    expect(active('TEST-B').岗位工资).toBe(150)
+  })
+})
+
 describe('调资简表写入（本地数据模式）', () => {
   it('预览：按姓名对上的记编号；错别字给候选；清零默认要人确认', async () => {
     const path = writeBrief(rows)

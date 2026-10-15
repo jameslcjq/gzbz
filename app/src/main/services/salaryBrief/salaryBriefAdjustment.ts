@@ -93,6 +93,7 @@ async function buildContext(input: SalaryBriefPreviewInput) {
   }
   const hrRows = await all<Record<string, unknown> & { id: number }>(database, `SELECT * FROM ${tableNameOf(hr)} ORDER BY id`)
   const codeToIdCard = new Map<string, string>()
+  const duplicateCodes = new Set<string>()
   const idCardToCode = new Map<string, string>()
   const hrRowByIdCard = new Map<string, Record<string, unknown> & { id: number }>()
   for (const row of hrRows) {
@@ -104,19 +105,31 @@ async function buildContext(input: SalaryBriefPreviewInput) {
     idCardToCode.set(idCard, code)
     const existing = codeToIdCard.get(code)
     if (existing && existing !== idCard) {
+      duplicateCodes.add(code)
       warnings.push(`人事信息里人员编号 ${code} 同时记在两个人名下，请先更正`)
       continue
     }
     codeToIdCard.set(code, idCard)
   }
 
+  // R-GZ-20261014-16：歧义编号不能落到“第一人”，也不能悄悄回退姓名自动匹配。
+  const ambiguous = parsed.records.filter(record => duplicateCodes.has(record.personCode) && !input.assignments?.[record.personCode])
   const match = matchSalaryBrief({
-    records: parsed.records,
+    records: parsed.records.filter(record => !ambiguous.includes(record)),
     active: people,
     codeToIdCard,
     idCardToCode,
     assignments: input.assignments ?? {}
   })
+  for (const record of ambiguous) {
+    match.unmatched.push({
+      record,
+      reason: '人事信息中人员编号重复，请先更正或明确指定对应人员',
+      candidates: people.filter(person => idCardToCode.get(person.idCard) === record.personCode)
+        .map(person => ({ idCard: person.idCard, name: person.name }))
+    })
+  }
+  match.unmatched.sort((left, right) => left.record.rowNumber - right.record.rowNumber)
   const changes = diffSalaryBrief(match.matches)
   // 只补空的编号，而且这个编号不能已经记在别人名下：人员编号必须一人一个，否则明年会按编号对错人。
   const codesToSave = match.matches.filter((item) => {
