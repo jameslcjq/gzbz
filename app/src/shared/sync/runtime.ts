@@ -60,6 +60,7 @@ export interface UnifiedSyncPayload {
 
 export interface UnifiedSyncStatus {
   paired: boolean
+  restoreRebuildRequired?: boolean
   selfNodeId: string
   peerNodeId?: string
   syncPairId?: string

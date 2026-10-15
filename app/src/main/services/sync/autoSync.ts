@@ -72,11 +72,12 @@ export function normalizeSettings(input: Partial<UnifiedSyncAutoSettings>): Unif
 // ---------------------------------------------------------------------------
 // 调度
 // ---------------------------------------------------------------------------
-export type AutoSyncDecision = 'run' | 'skip-disabled' | 'skip-not-ready' | 'skip-media' | 'skip-busy' | 'wait'
+export type AutoSyncDecision = 'run' | 'skip-disabled' | 'skip-restore-rebuild' | 'skip-not-ready' | 'skip-media' | 'skip-busy' | 'wait'
 
 /** 纯判断：到没到该同步的时候、能不能跑。单测用。 */
 export function decideAutoSync(input: {
   settings: UnifiedSyncAutoSettings
+  restoreRebuildRequired?: boolean
   paired: boolean
   baselineStatus: string
   mediaAvailable: boolean
@@ -87,6 +88,7 @@ export function decideAutoSync(input: {
   reason: 'startup' | 'tick'
 }): AutoSyncDecision {
   if (!input.settings.enabled) return 'skip-disabled'
+  if (input.restoreRebuildRequired) return 'skip-restore-rebuild'
   if (!input.paired || !['complete', 'exported'].includes(input.baselineStatus)) return 'skip-not-ready'
   if (!input.mediaAvailable) return 'skip-media'
   const due =
@@ -119,6 +121,7 @@ async function tick(getWindow: () => BrowserWindow | null, reason: 'startup' | '
     const mediaAvailable = Boolean(status.mediaPath && existsSync(status.mediaPath))
     const decision = decideAutoSync({
       settings,
+      restoreRebuildRequired: status.restoreRebuildRequired,
       paired: status.paired,
       baselineStatus: status.baselineStatus,
       mediaAvailable,

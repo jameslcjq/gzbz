@@ -15,6 +15,7 @@ import {
   type SyncBaselineStatus,
   type UnifiedSyncStatus
 } from '../../../shared/sync/runtime'
+import { isSyncRebuildRequiredAfterRestore } from '../restoreMarker'
 
 const KEY_DIR = getDataPath('sync', 'keys')
 const MEDIA_SETTING_KEY = 'unified_sync_media_path'
@@ -270,6 +271,7 @@ export async function getUnifiedSyncStatus(
   ])
   return {
     paired,
+    restoreRebuildRequired: isSyncRebuildRequiredAfterRestore(),
     selfNodeId: self.node_id,
     peerNodeId: peer?.node_id,
     syncPairId: self.sync_pair_id ?? undefined,

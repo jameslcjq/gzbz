@@ -277,6 +277,16 @@ watch(
   <el-dialog v-model="visible" title="同步数据" width="min(1080px, 94vw)" :close-on-click-modal="false">
     <div v-loading="loading" class="sync-dialog">
       <el-alert
+        v-if="status?.restoreRebuildRequired"
+        class="section-alert"
+        type="error"
+        :closable="false"
+        show-icon
+        title="恢复备份后必须重建首次同步"
+        description="普通同步和自动同步已停用，重建完成前请暂停办理业务。请先在两台电脑上分别点击“重建首次同步”，再由人工选择数据完整的一端创建首次同步包，另一端负责导入。"
+      />
+
+      <el-alert
         v-if="!status?.paired"
         type="info"
         :closable="false"
@@ -358,6 +368,7 @@ watch(
             <el-button
               :icon="FolderOpened"
               :loading="actionLoading === 'media'"
+              :disabled="Boolean(status?.restoreRebuildRequired)"
               @click="chooseMedia"
             >
               选择摆渡盘
@@ -395,6 +406,7 @@ watch(
             <el-switch
               :model-value="autoSettings.enabled"
               :loading="autoSaving"
+              :disabled="Boolean(status?.restoreRebuildRequired)"
               @change="(value: string | number | boolean) => saveAutoSettings({ enabled: Boolean(value) })"
             />
           </div>
@@ -481,7 +493,7 @@ watch(
         v-if="status?.paired"
         type="primary"
         :icon="Refresh"
-        :disabled="!status.mediaPath"
+        :disabled="!status.mediaPath || Boolean(status.restoreRebuildRequired)"
         :loading="actionLoading === 'sync'"
         @click="runSync"
       >

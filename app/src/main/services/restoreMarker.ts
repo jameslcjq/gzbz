@@ -11,23 +11,50 @@ import { join } from 'node:path'
  */
 const MARKER_FILE = 'last-business-restore.json'
 
+type RestoreMarker = {
+  restoredAt?: string
+  syncRebuildRequired?: boolean
+}
+
 function markerPath(): string {
   return join(app.getPath('userData'), MARKER_FILE)
 }
 
 export function markBusinessDataRestored(at = new Date()): void {
   try {
-    writeFileSync(markerPath(), JSON.stringify({ restoredAt: at.toISOString() }), 'utf8')
+    writeFileSync(markerPath(), JSON.stringify({
+      restoredAt: at.toISOString(),
+      syncRebuildRequired: true
+    }), 'utf8')
   } catch (error) {
     console.warn('写入恢复标记失败', error)
   }
 }
 
-export function readLastBusinessRestoreAt(): Date | null {
+function readRestoreMarker(): RestoreMarker | null {
   try {
     const path = markerPath()
     if (!existsSync(path)) return null
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { restoredAt?: unknown }
+    return JSON.parse(readFileSync(path, 'utf8')) as RestoreMarker
+  } catch {
+    return null
+  }
+}
+
+export function isSyncRebuildRequiredAfterRestore(): boolean {
+  return readRestoreMarker()?.syncRebuildRequired === true
+}
+
+export function clearSyncRebuildRequiredAfterRestore(): void {
+  const marker = readRestoreMarker()
+  if (!marker?.syncRebuildRequired) return
+  writeFileSync(markerPath(), JSON.stringify({ ...marker, syncRebuildRequired: false }), 'utf8')
+}
+
+export function readLastBusinessRestoreAt(): Date | null {
+  try {
+    const parsed = readRestoreMarker()
+    if (!parsed) return null
     const date = new Date(String(parsed.restoredAt ?? ''))
     return Number.isNaN(date.getTime()) ? null : date
   } catch {

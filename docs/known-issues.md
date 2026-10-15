@@ -34,6 +34,13 @@
 - **现象**：2.4.0（2026-07-22）把 `工资数据`、`数据输出` 移出 `gzbzdata` 成为顶层目录后，全量备份照常生成，但恢复任何新备份包都报「全量备份包包含无效文件根目录」。平时不会发现，只有数据库损坏、真要恢复时才暴露。
 - **原因**：打包侧加了 `salary-output` / `data-output` 两个根，恢复校验 `validateManifestEntry` 的白名单仍是另写的一份 `['data', 'import', 'exchange']`，两份清单没有同步。
 - **防护**：打包和校验共用同一份 `BACKUP_ROOT_KEYS`；恢复路径表 `resolveManagedRestorePath` 用 `Record<BackupRootKey, string>`，以后加根目录漏写这里会编译失败；`fullBackupRestore.test.ts` 覆盖含两个输出根的包可恢复、老备份包恢复时不清空这两个目录、哈希损坏在清理前停止等情况（旧格式恢复由 `globalBackupOutputRestore.test.ts` 覆盖）。
+
+### 恢复旧备份后沿用旧同步序号（P1，2026-10-15 修复）
+
+- **现象**：一台电脑恢复到较早备份后继续同步，新产生的修改可能重复使用对端已经接收过的序号，被当成旧消息跳过。
+- **原因**：整库恢复同时恢复了旧的同步身份、发送序号和确认进度，程序重启后仍按原配对继续增量同步。
+- **防护**：恢复成功后在备份范围外写入“必须重建首次同步”标记；普通同步和自动同步均停用，直到两台电脑分别执行重建，并由人工选择数据完整的一端创建首次同步包。重建不会自动抬高序号，也不会自行覆盖另一台数据。
+- **相关**：`R-GZ-20261013-33`、`restoreMarker.ts`、`syncEngine.ts`、`UnifiedSyncDialog.vue`
 - **相关**：`app/src/main/services/backup.ts`、`app/src/main/reimbursement/services/globalBackupService.ts`，修复提交 `d5111c4`
 
 ### 用历史期间数据回写人事信息

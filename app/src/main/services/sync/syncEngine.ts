@@ -14,6 +14,10 @@ import { quoteIdentifier } from '../../db/schema'
 import { assertExternalFileForRead } from '../../security/externalFileGuard'
 import { getBackupFolder } from '../backup'
 import {
+  clearSyncRebuildRequiredAfterRestore,
+  isSyncRebuildRequiredAfterRestore
+} from '../restoreMarker'
+import {
   canonicalizeForHash,
   contiguousCursor,
   detectConflict,
@@ -1522,6 +1526,9 @@ export async function performUnifiedSync(
 }
 
 export function runUnifiedSync(database: DatabaseConnection): Promise<UnifiedSyncRunResult> {
+  if (isSyncRebuildRequiredAfterRestore()) {
+    return Promise.reject(new Error('本机恢复过旧备份，必须先在两台电脑上重建首次同步，并人工选择数据完整的一端作为基准端'))
+  }
   if (initialImports.has(database)) return Promise.reject(new Error('正在导入首次同步包，请等待完成'))
   if (!activeRun) {
     activeRun = performUnifiedSync(database).finally(() => {
@@ -1573,6 +1580,7 @@ export async function resetUnifiedSync(
     await run(database, 'ROLLBACK').catch(() => undefined)
     throw error
   }
+  clearSyncRebuildRequiredAfterRestore()
   return getUnifiedSyncStatus(database)
 }
 

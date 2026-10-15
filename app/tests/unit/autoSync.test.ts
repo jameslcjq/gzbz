@@ -37,6 +37,11 @@ describe('自动同步调度', () => {
     expect(decideAutoSync({ ...base, reason: 'startup', settings: { enabled: false, intervalMinutes: 20 } })).toBe('skip-disabled')
   })
 
+  it('恢复过旧备份后停止自动同步，等待人工重建首次同步', () => {
+    expect(decideAutoSync({ ...base, reason: 'startup', restoreRebuildRequired: true }))
+      .toBe('skip-restore-rebuild')
+  })
+
   it('共享文件夹不可用时跳过，恢复后不等间隔立即同步', () => {
     expect(decideAutoSync({ ...base, now: 200 * MINUTE, mediaAvailable: false })).toBe('skip-media')
     expect(decideAutoSync({ ...base, mediaWasAvailable: false })).toBe('run')
