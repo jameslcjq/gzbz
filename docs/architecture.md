@@ -188,6 +188,7 @@ IPC 安全入口：
 | --- | --- |
 | `app/src/shared/syncTableRegistry.ts` | 所有表的同步分类；未分类的表会让启动严格校验拦停程序 |
 | `syncEngine.ts` | 两台机器同步的核心；按版本号精确匹配拒绝不一致的包 |
+| `app/src/main/services/sync/historyMonthSync.ts` | 历史工资整月原件、因果版本、冲突选择及双端收敛；禁止退回逐行混合 |
 | `app/src/main/db/connection.ts` | 工资库初始化、建表、索引 |
 | `docs/data/worksheets-retained.json` | 运行时元数据，缺失或改错会导致初始化失败 |
 | `app/src/main/reimbursement/db/migrations/` | 报账模块迁移，上线后基本不可回滚 |

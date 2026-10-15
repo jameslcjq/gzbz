@@ -101,6 +101,7 @@ export interface UnifiedSyncRunResult {
 }
 
 export interface UnifiedSyncConflict {
+  historyMonth?: { label: string; localCount: number; peerCount: number; localDeleted: boolean; peerDeleted: boolean; localActualPay: string | null; peerActualPay: string | null; differences: Array<{ person: string; field: string; local: string; peer: string }> }
   id: number
   tableName: string
   syncUid: string

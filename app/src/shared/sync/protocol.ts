@@ -2,8 +2,8 @@
 //
 // 纯逻辑，无 electron / node 依赖，可在主进程与渲染层复用，并可独立单测。
 
-/** 同步包线格式版本；版本 2 将完整基线的全部分块合并到一个外部 ZIP。 */
-export const SYNC_PROTOCOL_VERSION = 2
+/** 版本 3：历史工资以完整月份和因果版本同步；旧客户端必须拒收，避免逐行混入。 */
+export const SYNC_PROTOCOL_VERSION = 3
 
 /** 同步相关的数据结构版本；改动参与同步的表结构 / sync_uid 规则时递增。 */
 export const SYNC_SCHEMA_VERSION = 4

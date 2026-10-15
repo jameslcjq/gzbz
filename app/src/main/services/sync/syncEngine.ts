@@ -1,6 +1,8 @@
 import { app, dialog } from 'electron'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { assertInitialSyncComplete, hasIncompleteInitialSync } from './syncBusinessGuard'
+import { seedHistoryMonths, prepareHistoryMonthChanges, receiveHistoryMonth, resolveHistoryMonth, refreshHistoryConflict,
+  historyBaselineStates, adoptHistoryBaselineStates, historyConflictView, type HistoryMonthSnapshot } from './historyMonthSync'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
@@ -445,7 +447,7 @@ export async function applyIncomingChanges(
   await run(database, 'BEGIN TRANSACTION')
   try {
     await setSyncCaptureSuppressed(database, true)
-    await assertHistoryMonthsCanApply(database, payload.changes)
+    await assertHistoryMonthsCanApply(database, payload.changes.filter(change => !change.payload?.historyMonth))
     for (const sequence of payload.voidedSequences ?? []) {
       if (Number.isInteger(sequence) && sequence > 0) {
         await recordReceivedChange(database, sourceNodeId, sequence, true)
@@ -460,6 +462,15 @@ export async function applyIncomingChanges(
       )
       if (already) {
         skipped++
+        continue
+      }
+      if (change.payload?.historyMonth) {
+        if (change.tableName !== 'history_salary_periods') throw new Error('整月历史载荷类型不一致')
+        const result = await receiveHistoryMonth(database, change)
+        if (result === 'conflict') conflicts++
+        else if (result === 'applied') applied++
+        else skipped++
+        await recordReceivedChange(database, change.nodeId, change.sequence, false)
         continue
       }
       const registration = byName.get(change.tableName)
@@ -633,13 +644,15 @@ async function clearBaselineTables(
   }
   await run(database, `DELETE FROM sync_record_revisions`)
   await run(database, `DELETE FROM sync_change_log`)
+  await run(database, "DELETE FROM sync_local_state WHERE key LIKE 'history-month.v1.%'")
 }
 
 async function applyBaselineChunk(
   database: DatabaseConnection,
   chunk: SyncBaselineChunk,
   registrations: SyncableTableRegistration[],
-  createBaselineBackup: (database: DatabaseConnection) => Promise<string>
+  createBaselineBackup: (database: DatabaseConnection) => Promise<string>,
+  historyStates: HistoryMonthSnapshot[] = []
 ): Promise<'applied' | 'duplicate' | 'waiting'> {
   const identity = await getLocalSyncIdentity(database)
   const status = await getUnifiedSyncStatus(database)
@@ -709,7 +722,10 @@ async function applyBaselineChunk(
        WHERE sync_pair_id = ?`,
       [chunk.chunkIndex + 1, completed ? now() : null, identity.syncPairId]
     )
-    if (completed) await writeSyncLocalState(database, 'baseline_status', 'complete')
+    if (completed) {
+      await adoptHistoryBaselineStates(database, historyStates)
+      await writeSyncLocalState(database, 'baseline_status', 'complete')
+    }
     await setSyncCaptureSuppressed(database, false)
     await run(database, 'COMMIT')
     if (completed) await ensureSyncCaptureTriggers(database)
@@ -893,7 +909,7 @@ async function collectBaselinePayload(
       ...(index === 0 ? { resetTables: registrations.map((item) => item.tableName) } : {})
     })
   }
-  const payload: UnifiedSyncPayload = { kind: 'baseline', changes: [], baselineChunks: chunks }
+  const payload: UnifiedSyncPayload = { kind: 'baseline', changes: [], baselineChunks: chunks, historyMonthStates: await historyBaselineStates(database) }
   return { baselineId, chunks, payload }
 }
 
@@ -936,6 +952,7 @@ async function buildIncrementalPackage(
 async function collectIncrementalPayload(database: DatabaseConnection): Promise<UnifiedSyncPayload> {
   await run(database, 'BEGIN TRANSACTION')
   try {
+    await prepareHistoryMonthChanges(database)
     const self = await ensureLocalSyncNode(database)
     const peer = await getPeerSyncNode(database)
     if (!peer) throw new Error('尚未完成对端配对')
@@ -1140,6 +1157,18 @@ function assertInitialOffer(value: SyncInitialOffer): void {
 export async function createUnifiedSyncInitialPackage(
   database: DatabaseConnection,
   runtime: UnifiedSyncInitialRuntimeOverrides = {}
+): Promise<SyncInitialActionResult> {
+  return withExclusiveBusinessOperation('创建首次同步', async () => {
+    const { pauseMobileSyncServerForDatabaseWork } = await import('../../reimbursement/services/mobileSyncServer')
+    const resume = await pauseMobileSyncServerForDatabaseWork()
+    try { return await createUnifiedSyncInitialPackageExclusive(database, runtime) }
+    finally { await resume().catch(error => console.error('首次导出结束，但手机接收服务未恢复，请手动启动', error)) }
+  })
+}
+
+async function createUnifiedSyncInitialPackageExclusive(
+  database: DatabaseConnection,
+  runtime: UnifiedSyncInitialRuntimeOverrides
 ): Promise<SyncInitialActionResult> {
   assertInitialSyncComplete(database)
   const existingPeer = await getPeerSyncNode(database)
@@ -1372,7 +1401,8 @@ async function importUnifiedSyncInitialPackageInternal(
       database,
       chunk,
       registrations,
-      runtime.createBaselineBackup ?? createSyncBaselineBackup
+      runtime.createBaselineBackup ?? createSyncBaselineBackup,
+      payload.historyMonthStates as HistoryMonthSnapshot[] | undefined
     )
     if (applied === 'waiting') throw new Error('首次同步包内的基线分块顺序异常')
     if (applied === 'applied') appliedChunks++
@@ -1469,7 +1499,8 @@ export async function performUnifiedSync(
               database,
               chunk,
               registrations,
-              runtime.createBaselineBackup ?? createSyncBaselineBackup
+              runtime.createBaselineBackup ?? createSyncBaselineBackup,
+              payload.historyMonthStates as HistoryMonthSnapshot[] | undefined
             )
             if (applied === 'waiting') {
               waiting = true
@@ -1663,6 +1694,7 @@ export async function initializeUnifiedSyncRuntime(
 ): Promise<void> {
   await ensureSyncUidColumns(database)
   await ensureLocalSyncNode(database)
+  await seedHistoryMonths(database)
   const status = await getUnifiedSyncStatus(database)
   if (!initialImports.has(database) && !activeRun && status.baselineRole === 'receiver' && status.baselineStatus === 'importing') {
     await writeSyncLocalState(database, 'baseline_status', 'failed')
@@ -1680,6 +1712,12 @@ export async function initializeUnifiedSyncRuntime(
 }
 
 export async function listUnifiedSyncConflicts(
+  database: DatabaseConnection
+): Promise<UnifiedSyncConflict[]> {
+  return withExclusiveBusinessOperation('核对同步冲突', () => listUnifiedSyncConflictsExclusive(database))
+}
+
+async function listUnifiedSyncConflictsExclusive(
   database: DatabaseConnection
 ): Promise<UnifiedSyncConflict[]> {
   const rows = await all<{
@@ -1702,13 +1740,16 @@ export async function listUnifiedSyncConflicts(
      WHERE status = 'open'
      ORDER BY created_at DESC, id DESC`
   )
-  return rows.map((row) => {
+  return Promise.all(rows.map(async (row) => {
     const incoming = parseJsonObject(row.incoming_payload_json)
     const incomingPayload = incoming.payload && typeof incoming.payload === 'object'
       ? incoming.payload as Record<string, unknown>
       : {}
     const localPayload = parseJsonObject(row.local_payload_json)
+    const peerMonth = incomingPayload.historyMonth as HistoryMonthSnapshot | undefined
+    const month = peerMonth ? historyConflictView(await refreshHistoryConflict(database, row.id, peerMonth), peerMonth) : undefined
     return {
+      ...(month ? { historyMonth: month } : {}),
       id: row.id,
       tableName: row.table_name,
       syncUid: row.sync_uid,
@@ -1730,7 +1771,7 @@ export async function listUnifiedSyncConflicts(
         ? incomingPayload.values as Record<string, unknown>
         : {}
     }
-  })
+  }))
 }
 
 export async function resolveUnifiedSyncConflict(
@@ -1752,6 +1793,21 @@ export async function resolveUnifiedSyncConflict(
     [conflictId]
   )
   if (!conflict || conflict.status !== 'open') throw new Error('同步冲突不存在或已经处理')
+  const parsed = parseJsonObject(conflict.incoming_payload_json)
+  if ((parsed.payload as Record<string, unknown> | undefined)?.historyMonth) {
+    return withExclusiveBusinessOperation('选择整月历史', async () => {
+      await run(database, 'BEGIN TRANSACTION')
+      try {
+        await setSyncCaptureSuppressed(database, true)
+        await resolveHistoryMonth(database, conflictId, decision)
+        await setSyncCaptureSuppressed(database, false)
+        await run(database, 'COMMIT')
+      } catch (error) {
+        await run(database, 'ROLLBACK')
+        throw error
+      }
+    })
+  }
   if (['history_salary_periods', 'history_salary_records'].includes(conflict.table_name)) {
     throw new Error('历史工资必须按整月核对，不能逐行选择。请保留两端备份，确定完整基准后重建首次同步。')
   }

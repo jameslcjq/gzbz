@@ -747,6 +747,43 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     await syncInvoices()
     assert.equal(receiverTravelEdit(7), undefined)
 
+    // R-GZ-20261013-16/17：真实捕获→冻结→加密ZIP→收件→整月选择→回传。
+    const addMonth = (database: DatabaseConnection, month: number, source: string, amount: number) => {
+      const result = database.prepare(`INSERT INTO history_salary_periods
+        (unit_key,year,month,row_count,salary_categories,snapshot_source,sealed)
+        VALUES('school',2026,?,1,'[]',?,1)`).run(month, source)
+      database.prepare(`INSERT INTO history_salary_records
+        (period_id,salary_type_id,salary_category,batch_id,batch_name,name,id_card,row_index,values_json)
+        VALUES(?,'active','事业','batch','工资','虚构甲','fictional-month-person',0,?)`).run(result.lastInsertRowid, JSON.stringify({ 实发合计: amount }))
+    }
+    const monthAmounts = (database: DatabaseConnection, month: number) => database.prepare(`SELECT r.values_json
+      FROM history_salary_records r JOIN history_salary_periods p ON p.id=r.period_id WHERE p.month=?`).all(month).map(row => JSON.parse(String(row.values_json)).实发合计)
+    addMonth(authority, 10, 'local', 100)
+    addMonth(receiver, 10, 'local', 200)
+    assert.equal((await performUnifiedSync(authority, runtime)).failedPackages, 0)
+    assert.equal((await performUnifiedSync(receiver, runtime)).failedPackages, 0)
+    const monthConflict = (await listUnifiedSyncConflicts(receiver)).find(item => item.historyMonth?.label === '2026年10月')
+    assert.ok(monthConflict)
+    assert.equal(monthConflict.historyMonth!.localActualPay, '200.00')
+    assert.equal(monthConflict.historyMonth!.peerActualPay, '100.00')
+    await resolveUnifiedSyncConflict(receiver, monthConflict.id, 'keep-local')
+    await performUnifiedSync(receiver, runtime)
+    await performUnifiedSync(authority, runtime)
+    await performUnifiedSync(receiver, runtime)
+    assert.deepEqual(monthAmounts(authority, 10), [200])
+    assert.deepEqual(monthAmounts(receiver, 10), [200])
+    assert.equal((await listUnifiedSyncConflicts(authority)).length, 0)
+    assert.equal((await listUnifiedSyncConflicts(receiver)).length, 0)
+    addMonth(authority, 11, 'integrated', 300)
+    addMonth(receiver, 11, 'local', 400)
+    await performUnifiedSync(authority, runtime)
+    await performUnifiedSync(receiver, runtime)
+    await performUnifiedSync(authority, runtime)
+    assert.deepEqual(monthAmounts(authority, 11), [400])
+    assert.deepEqual(monthAmounts(receiver, 11), [400])
+    assert.deepEqual(monthAmounts(receiver, 10), [200])
+    assert.equal((await listUnifiedSyncConflicts(receiver)).length, 0)
+
     const authorityUid = (authority.prepare(
       `SELECT sync_uid FROM business_records WHERE business_key = 'salary-202607'`
     ).get() as { sync_uid: string }).sync_uid

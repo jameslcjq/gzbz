@@ -158,9 +158,12 @@ async function resolveConflict(
   decision: 'keep-local' | 'take-peer'
 ): Promise<void> {
   const action = decision === 'keep-local' ? '保留本机数据' : '采用对端数据'
+  const deletesMonth = conflict.historyMonth && (decision === 'keep-local' ? conflict.historyMonth.localDeleted : conflict.historyMonth.peerDeleted)
   try {
     await ElMessageBox.confirm(
-      `确认对“${conflictTableLabel(conflict.tableName)}”中的冲突记录${action}？处理结果将在下次同步时发给对端。`,
+      conflict.historyMonth
+        ? `确认${conflict.historyMonth.label}整月${action}？${deletesMonth ? '选定的一侧已删除本月，这会删除该月历史。' : '月份和全部人员明细一起采用。'}另一份保留记录，不影响其他月份或当前工资表。结果将在下次同步时发给对端。封存后的更正仍应在当前月处理。`
+        : `确认对“${conflictTableLabel(conflict.tableName)}”中的冲突记录${action}？处理结果将在下次同步时发给对端。`,
       '处理同步冲突',
       { type: 'warning', confirmButtonText: action, cancelButtonText: '取消' }
     )
@@ -174,6 +177,7 @@ async function resolveConflict(
     ElMessage.success(`已${action}`)
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '处理同步冲突失败')
+    conflicts.value = await window.salaryApi.listUnifiedSyncConflicts()
   } finally {
     notifySyncDataChanged()
     actionLoading.value = ''
@@ -431,6 +435,16 @@ watch(
           <el-table :data="conflicts" border size="small" max-height="300">
             <el-table-column type="expand">
               <template #default="{ row }">
+                <div v-if="row.historyMonth" class="travel-conflict-details">
+                  <p>{{ row.historyMonth.label }}：本机 {{ row.historyMonth.localCount }} 行，对端 {{ row.historyMonth.peerCount }} 行。请展开核对全部差异，再选择采用哪一份整月档案；不会逐人混合。</p>
+                  <p>实发合计：本机 {{ row.historyMonth.localActualPay ?? '字段不齐，请逐项核对' }}；对端 {{ row.historyMonth.peerActualPay ?? '字段不齐，请逐项核对' }}。</p>
+                  <el-table :data="row.historyMonth.differences" border size="small" max-height="440">
+                    <el-table-column prop="person" label="人员或月份" min-width="220" />
+                    <el-table-column prop="field" label="不同项目" min-width="160" />
+                    <el-table-column prop="local" label="本机内容" min-width="200" />
+                    <el-table-column prop="peer" label="对端内容" min-width="200" />
+                  </el-table>
+                </div>
                 <div v-if="row.tableName === 'travel_application_edit'" class="travel-conflict-details">
                   <p>逐项核对两台机器的完整登记内容；黄色标出的项目存在差异。</p>
                   <el-table :data="compareTravelConflictValues(row.localValues || {}, row.incomingOperation === 'delete' ? {} : (row.incomingValues || {}))" border size="small"
@@ -443,17 +457,17 @@ watch(
               </template>
             </el-table-column>
             <el-table-column label="数据表" width="130">
-              <template #default="{ row }">{{ conflictTableLabel(row.tableName) }}</template>
+              <template #default="{ row }">{{ row.historyMonth ? row.historyMonth.label + '历史工资' : conflictTableLabel(row.tableName) }}</template>
             </el-table-column>
             <el-table-column prop="createdAt" label="发现时间" width="180" />
             <el-table-column label="本机记录" min-width="230" show-overflow-tooltip>
               <template #default="{ row }">
-                {{ summarizeConflictValues(row.tableName, row.localValues, '本机无此记录') }}
+                {{ row.historyMonth ? '整月 ' + row.historyMonth.localCount + ' 行（展开查看差异）' : summarizeConflictValues(row.tableName, row.localValues, '本机无此记录') }}
               </template>
             </el-table-column>
             <el-table-column label="对端记录" min-width="230" show-overflow-tooltip>
               <template #default="{ row }">
-                {{ row.incomingOperation === 'delete'
+                {{ row.historyMonth ? '整月 ' + row.historyMonth.peerCount + ' 行（展开查看差异）' : row.incomingOperation === 'delete'
                   ? '对端已删除此记录'
                   : summarizeConflictValues(row.tableName, row.incomingValues, '对端记录无可显示字段') }}
               </template>
