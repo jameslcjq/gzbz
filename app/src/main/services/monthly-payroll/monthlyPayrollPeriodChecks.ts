@@ -201,6 +201,10 @@ export function validateMonthlyPayrollSourcePeriods(
   if (tax) {
     const expectedKey = periodKey(previousPayrollPeriod(targetDate))
     const expectedLabel = periodLabelFromKey(expectedKey)
+    if (tax.invalidPeriodRows?.length) {
+      const examples = tax.invalidPeriodRows.slice(0, 3).map((row) => `第${row.rowNumber}行${row.name ? `（${row.name}）` : ''}`)
+      throw new Error(`个税文件有税额记录缺少有效的税款所属期：${examples.join('、')}。请补全所属期后重试。`)
+    }
     if (tax.periods.length === 0) {
       throw new Error('个税文件未识别到“税款所属期起/止”，无法确认是否为上月个税，请更换为含所属期列的个税计算表。')
     }

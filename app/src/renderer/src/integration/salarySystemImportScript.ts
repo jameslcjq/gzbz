@@ -257,7 +257,7 @@ export function buildSalarySystemImportScript(options: SalarySystemImportScriptO
     if (!json) return false
     if (json && json.__httpOk === false) return false
     var code = json && json.status_code != null ? String(json.status_code) : ''
-    if (!code) return json.success !== false && json.ok !== false
+    if (!code) return json.success === true || json.ok === true
     return code === '1000' || code === '1001' || code === '0000' || code === '200'
   }
 
@@ -301,7 +301,7 @@ export function buildSalarySystemImportScript(options: SalarySystemImportScriptO
         reason: '上传接口返回了页面内容，不是导入结果。请确认一体化登录未失效，并停在工资导入页面。'
       }
     }
-    return json || { __httpOk: true, __fieldName: fieldName, status_code: '1000', reason: '接口未返回 JSON，HTTP 已成功' }
+    return json || { __httpOk: true, __fieldName: fieldName, __unconfirmed: true, reason: '上传接口没有返回可确认的导入结果' }
   }
 
   async function uploadWithFallback(url, file) {
@@ -327,6 +327,7 @@ export function buildSalarySystemImportScript(options: SalarySystemImportScriptO
 
   function isBusinessFailureResponse(json) {
     if (!json || json.__httpOk === false) return false
+    if (json.__unconfirmed === true) return false
     if (json.__fieldName && json.__fieldName !== 'ImportFile') return false
     return json.status_code != null || json.reason != null || json.message != null || json.data != null
   }

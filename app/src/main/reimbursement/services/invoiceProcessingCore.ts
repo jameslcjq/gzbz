@@ -25,6 +25,7 @@ import {
   type InvoiceParseBundle,
   type RecognitionStep,
 } from './invoiceParsingWorkerCore'
+import { isSameCachedInvoiceFile } from './invoiceCacheIdentity'
 
 // ── 识别缓存：同一文件（路径+大小+修改时间）已识别过就直接返回 ──
 
@@ -45,6 +46,7 @@ async function lookupOcrCache(filePath: string, currentFileHash: string | null):
       'SELECT parsed_data, parse_type, parse_reason, mismatch_fields, file_hash, file_size, ocr_engine_version, rule_version FROM pending_files WHERE file_path = ?'
     ).get(filePath) as any
     if (!row?.parsed_data) return null
+    if (!isSameCachedInvoiceFile(row.file_hash, currentFileHash)) return null
     const parsedData = prepareCachedParsedData(JSON.parse(row.parsed_data), currentFileHash)
     // 有完整识别结果才算命中缓存
     if (!parsedData || (!parsedData.seller_name && !parsedData.invoice_no && !parsedData.total_amount)) return null

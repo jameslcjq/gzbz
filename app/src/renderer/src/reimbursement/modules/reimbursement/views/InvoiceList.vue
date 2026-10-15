@@ -1411,6 +1411,15 @@ function applyBankAccountToForm(item: any) {
   form.payee_account = item.payee_account || ''
 }
 
+async function lookupAndApplyBankAccount(expectedName: string) {
+  const normalizedName = normalizePayeeName(expectedName)
+  const expectedEditingId = editingId.value
+  const item = await lookupBankAccount(expectedName)
+  if (!dialogVisible.value || editingId.value !== expectedEditingId) return
+  if (normalizePayeeName(form.payee_name) !== normalizedName || form.payee_account) return
+  applyBankAccountToForm(item)
+}
+
 function handlePayeeSelect(item: any) {
   form.payee_name = item.payee_name || form.payee_name
   applyBankAccountToForm(item)
@@ -1421,7 +1430,7 @@ function handlePayeeSelect(item: any) {
 
 async function handlePayeeBlur() {
   if (!form.payee_name || form.payee_account) return
-  applyBankAccountToForm(await lookupBankAccount(form.payee_name))
+  await lookupAndApplyBankAccount(form.payee_name)
 }
 
 async function handlePayeeTypeChange(value: string | number | boolean | undefined) {
@@ -1431,7 +1440,7 @@ async function handlePayeeTypeChange(value: string | number | boolean | undefine
     }
     if (form.reimburser_name) {
       form.payee_name = form.reimburser_name
-      applyBankAccountToForm(await lookupBankAccount(form.reimburser_name))
+      await lookupAndApplyBankAccount(form.reimburser_name)
     } else {
       form.payee_bank = ''
       form.payee_account = ''
@@ -1440,7 +1449,7 @@ async function handlePayeeTypeChange(value: string | number | boolean | undefine
   }
   form.reimburser_name = ''
   if (!form.payee_name && form.seller_name) form.payee_name = form.seller_name
-  applyBankAccountToForm(await lookupBankAccount(form.payee_name || form.seller_name || ''))
+  await lookupAndApplyBankAccount(form.payee_name || form.seller_name || '')
 }
 
 function handleReimburserSelect(item: any) {
@@ -1455,7 +1464,7 @@ async function handleReimburserBlur() {
   if (!reimburserName) return
   form.reimburser_name = reimburserName
   form.payee_name = reimburserName
-  applyBankAccountToForm(await lookupBankAccount(reimburserName))
+  await lookupAndApplyBankAccount(reimburserName)
 }
 
 function isMissingAccount(row: Invoice): boolean {
@@ -1863,6 +1872,7 @@ function handleCancel() {
 }
 
 async function handleSave(addAnother = false) {
+  const saveEditingId = editingId.value
   const data = { ...form }
   data.payee_type = data.payee_type === 'advance' ? 'advance' : 'vendor'
   if (data.payee_type === 'advance') {
@@ -1939,8 +1949,8 @@ async function handleSave(addAnother = false) {
   }
 
   let insertedId: number | null = null
-  if (editingId.value) {
-    const res = await window.api.crud.update('invoice', editingId.value, data)
+  if (saveEditingId) {
+    const res = await window.api.crud.update('invoice', saveEditingId, data)
     if (!res.success) { ElMessage.error('更新失败: ' + res.error); return }
     ElMessage.success('更新成功')
   } else {
@@ -1971,7 +1981,7 @@ async function handleSave(addAnother = false) {
       sellerName: data.seller_name,
     })
     if (renameRes?.success && renameRes.renamed && renameRes.data !== data.file_path) {
-      const targetId = editingId.value || insertedId
+      const targetId = saveEditingId || insertedId
       if (targetId) {
         await window.api.crud.update('invoice', targetId, { file_path: renameRes.data })
       }

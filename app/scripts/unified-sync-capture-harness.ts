@@ -4,7 +4,7 @@ import { saveInstallment, cancelInstallmentBatch } from '../src/main/reimburseme
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { app } from 'electron'
@@ -26,6 +26,8 @@ import {
 import { getUnifiedSyncStatus, upsertPeerSyncNode } from '../src/main/services/sync/syncIdentity'
 import { ensureHistorySalarySchema } from '../src/main/db/historySalarySchema'
 import { ensureSyncUidColumns } from '../src/main/services/sync/syncSchema'
+import { assembleSyncPackage } from '../src/main/services/sync/syncPackageFile'
+import { SYNC_PROTOCOL_VERSION, SYNC_SCHEMA_VERSION } from '../src/shared/sync/protocol'
 
 const require = createRequire(import.meta.url)
 const BetterSqlite = require('better-sqlite3') as new (path: string) => BetterSqliteDatabase
@@ -356,6 +358,15 @@ function openIntegrationDatabase(
     );
     CREATE UNIQUE INDEX uniq_mobile_capture_sync_uid
       ON mobile_invoice_captures(sync_uid) WHERE sync_uid IS NOT NULL;
+    CREATE TABLE temporary_payroll_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL DEFAULT '',
+      coverage_injury INTEGER NOT NULL DEFAULT 0,
+      coverage_known_mask INTEGER NOT NULL DEFAULT 0,
+      sync_uid TEXT
+    );
+    CREATE UNIQUE INDEX uniq_temporary_payroll_records_sync_uid
+      ON temporary_payroll_records(sync_uid) WHERE sync_uid IS NOT NULL;
 
     INSERT INTO sync_nodes
       (node_id, role, sync_pair_id, display_name, last_sequence, paired_at)
@@ -372,7 +383,8 @@ function openIntegrationDatabase(
       ('business_records', 'sync', 1, 0, 0),
       ('app_settings', 'sync', 0, 0, 1),
       ('mobile_invoice_captures', 'sync', 1, 0, 0), ('invoice', 'sync', 1, 0, 0),
-      ('travel_application_edit', 'sync', 0, 0, 0);
+      ('travel_application_edit', 'sync', 0, 0, 0),
+      ('temporary_payroll_records', 'sync', 0, 0, 0);
   `)
   return database as DatabaseConnection
 }
@@ -429,6 +441,10 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       `INSERT INTO mobile_invoice_captures
        (id, raw_json, sync_state, local_invoice_id, imported_at, updated_at)
        VALUES ('capture-business-id', '{"invoice":"001"}', 'imported', 99, '2026-07-18', '2026-07-18')`
+    ).run()
+    authority.prepare(
+      `INSERT INTO temporary_payroll_records (name, coverage_injury, coverage_known_mask)
+       VALUES ('临时人员', 0, 0)`
     ).run()
     receiver.prepare(
       `INSERT INTO business_records (business_key, amount, file_path)
@@ -530,6 +546,9 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       sync_state: 'imported',
       local_invoice_id: null
     }])
+    assert.deepEqual(receiver.prepare(
+      'SELECT name, coverage_injury, coverage_known_mask FROM temporary_payroll_records'
+    ).all(), [{ name: '临时人员', coverage_injury: 0, coverage_known_mask: 0 }])
 
     // 差旅本地修改随首次基线过去，sync_uid 原样保留（两台按同一个值认同一条登记）。
     assert.equal(JSON.parse(receiverTravelEdit(4)!.edited_json).applicant_name, '李毅')
@@ -552,6 +571,16 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     assert.equal((receiver.prepare(
       `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`
     ).get() as { amount: number }).amount, 120)
+    authority.prepare(
+      `UPDATE temporary_payroll_records
+          SET coverage_injury = 1, coverage_known_mask = 8
+        WHERE name = '临时人员'`
+    ).run()
+    await performUnifiedSync(authority, runtime)
+    await performUnifiedSync(receiver, runtime)
+    assert.deepEqual(receiver.prepare(
+      'SELECT coverage_injury, coverage_known_mask FROM temporary_payroll_records'
+    ).get(), { coverage_injury: 1, coverage_known_mask: 8 })
     await performUnifiedSync(authority, runtime)
     assert.equal((authority.prepare(
       `SELECT COUNT(*) AS count
@@ -776,6 +805,22 @@ async function testOverlappingPackagesAndParentUpdates(): Promise<void> {
     await performUnifiedSync(receiver, runtime)
     await performUnifiedSync(authority, runtime)
 
+    await setSyncCaptureSuppressed(receiver, true)
+    receiver.exec("INSERT INTO business_records(business_key,amount,file_path,sync_uid) VALUES('unique-retry',1,'local','receiver-blocker')")
+    await setSyncCaptureSuppressed(receiver, false)
+    authority.exec("INSERT INTO business_records(business_key,amount,file_path) VALUES('unique-retry',2,'remote')")
+    await performUnifiedSync(authority, runtime)
+    const uniqueFailed = await performUnifiedSync(receiver, runtime)
+    assert.equal(uniqueFailed.failedPackages, 1, '唯一键撞车应让整包回滚并保留为可重试状态')
+    assert.equal(receiver.prepare("SELECT amount FROM business_records WHERE business_key='unique-retry'").get()!.amount, 1)
+    await setSyncCaptureSuppressed(receiver, true)
+    receiver.exec("DELETE FROM business_records WHERE sync_uid='receiver-blocker'")
+    await setSyncCaptureSuppressed(receiver, false)
+    const uniqueRetried = await performUnifiedSync(receiver, runtime)
+    assert.equal(uniqueRetried.failedPackages, 0, uniqueRetried.warnings.join(';'))
+    assert.equal(receiver.prepare("SELECT amount FROM business_records WHERE business_key='unique-retry'").get()!.amount, 2)
+    await performUnifiedSync(authority, runtime)
+
     // 与在职转退休相同：先建父批次，再写子快照，最后回填父批次。
     authority.exec(`INSERT INTO operation_batches(id,meta_json) VALUES(50,'before');
       INSERT INTO record_change_logs(batch_id,before_values) VALUES(50,'snapshot');
@@ -794,11 +839,21 @@ async function testOverlappingPackagesAndParentUpdates(): Promise<void> {
     await rename(join(mediaFolder, firstPackage), join(mediaFolder, '数据包-20000101-000001.zip'))
     authority.exec("UPDATE business_records SET amount=200 WHERE business_key='overlap'")
     await performUnifiedSync(authority, runtime)
+    assert.equal(
+      (await readdir(mediaFolder)).filter(name => name.endsWith('.zip')).length,
+      1,
+      '新的未确认超集包写入后应替换本机旧包，不能每轮累积'
+    )
     const received = await performUnifiedSync(receiver, runtime)
     assert.equal(received.failedPackages, 0, received.warnings.join(';'))
     assert.equal(received.conflicts, 0, '连续导出后依次接收不能产生假冲突')
     assert.equal(receiver.prepare("SELECT amount FROM business_records WHERE business_key='overlap'").get()!.amount, 200)
     await performUnifiedSync(authority, runtime)
+    assert.equal(
+      authority.prepare('SELECT COUNT(*) AS count FROM sync_change_log WHERE payload_json IS NOT NULL').get()!.count,
+      0,
+      '对端确认后应清空已确认变更的整行载荷副本'
+    )
 
     // 第一份文件丢失时，后一包仍包含全部未确认的固定快照。
     authority.exec("UPDATE business_records SET amount=300 WHERE business_key='overlap'")
@@ -823,6 +878,39 @@ async function testOverlappingPackagesAndParentUpdates(): Promise<void> {
   }
 }
 
+async function testVersionMismatchQuarantine(): Promise<void> {
+  const root = await mkdtemp(join(app.getPath('temp'), 'sync-version-reject-'))
+  const mediaFolder = join(root, 'media')
+  await mkdir(mediaFolder)
+  const database = openIntegrationDatabase(':memory:', 'receiver', 'sender', 'version-pair', 'receiver')
+  const key = randomBytes(32)
+  try {
+    database.prepare("UPDATE sync_local_state SET value='complete' WHERE key='baseline_status'").run()
+    const bytes = await assembleSyncPackage({
+      manifest: {
+        protocolVersion: SYNC_PROTOCOL_VERSION,
+        schemaVersion: SYNC_SCHEMA_VERSION,
+        appVersion: '0.0.0-test-mismatch',
+        syncPairId: 'version-pair',
+        packageId: 'wrong-version-package',
+        fromNodeId: 'sender',
+        toNodeId: 'receiver',
+        ackCursors: {},
+        createdAt: new Date().toISOString()
+      },
+      payload: { kind: 'incremental', changes: [] }
+    }, key)
+    await writeFile(join(mediaFolder, '数据包-20000101-000001.zip'), bytes)
+    const result = await performUnifiedSync(database, { mediaFolder, pairingKey: key })
+    assert.equal(result.failedPackages, 1)
+    assert.match(result.warnings.join(';'), /版本不一致/)
+    assert.ok(existsSync(join(mediaFolder, '已拒收', '数据包-20000101-000001.zip')))
+  } finally {
+    database.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
 void app.whenReady().then(async () => {
   try {
     await testPeerPairingPersistence()
@@ -831,7 +919,8 @@ void app.whenReady().then(async () => {
     await testEchoSuppression()
     await testTwoNodeBaselineIncrementalAndConflict()
     await testOverlappingPackagesAndParentUpdates()
-    console.log('统一同步 Electron 回归通过（变更捕获、首次基线、增量、冲突、重叠包与关联顺序）')
+    await testVersionMismatchQuarantine()
+    console.log('统一同步 Electron 回归通过（变更捕获、首次基线、增量、冲突、失败重试、版本隔离与关联顺序）')
     app.quit()
   } catch (error) {
     console.error(error)

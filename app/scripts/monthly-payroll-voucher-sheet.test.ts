@@ -248,4 +248,36 @@ assert.equal(toChineseRmb(1200000), '壹佰贰拾万元整')
 assert.equal(toChineseRmb(0), '零元整')
 assert.equal(toChineseRmb(0.5), '零元伍角')
 
+// R-GZ-20261014-10：退休、其他工资的代扣是以前月份发放错误在本月扣回。
+// 本月凭证直接按实发列支：退休应发 100、扣回 30，只将实发 70 计入本月费用；
+// 其他工资同理按实发 50 列支，不新增代扣往来科目。
+const correctionSheet = buildVoucherSheet(
+  {
+    unit,
+    today: new Date('2026-10-15T00:00:00'),
+    active: { 养老保险: 0, 职业年金: 0, 医保大病统筹: 0, 失业保险: 0, 住房公积金: 0, 个税: 0 },
+    activeTax: 0,
+    actualPay: 1020,
+    basicActual: 900,
+    teachingAge: 0,
+    ruralTotal: 0,
+    housing: 0,
+    performance: 0,
+    traffic: 0,
+    survivorTotal: 50,
+    retiredHousing: 70,
+    salaryReimburseTotal: 1020,
+    insuranceVoucherTotal: 0,
+    withholdingTotal: 0,
+    salaryVoucherInsurance: 0
+  },
+  { includeSalaryVoucher: true, includeInsuranceVoucher: false }
+)
+const correctionRows = correctionSheet.rows.filter((row) => row[2] === '1')
+assert.equal(round2(correctionRows.reduce((sum, row) => sum + Number(row[5] || 0), 0)), 2040)
+assert.equal(round2(correctionRows.reduce((sum, row) => sum + Number(row[6] || 0), 0)), 2040)
+assert.equal(correctionRows.find((row) => row[7] === '遗补')?.[5], 50)
+assert.equal(correctionRows.find((row) => row[7] === '退休房补')?.[5], 70)
+assert.equal(correctionRows.some((row) => String(row[7]).includes('退休') && String(row[7]).includes('代扣')), false)
+
 console.log('monthly payroll voucher sheet tests passed')

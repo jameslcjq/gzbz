@@ -25,6 +25,8 @@ export type TaxSummary = {
   totalTax: number
   rows: TaxPerson[]
   missingIdCards: TaxPerson[]
+  /** 有税额但所属期起止均无法解析的行。 */
+  invalidPeriodRows?: TaxPerson[]
   periods: PayrollPeriodRange[]
 }
 

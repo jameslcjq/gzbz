@@ -37,5 +37,17 @@ const XLSX = req('xlsx'), AdmZip = req('adm-zip')
   if (data.exceljs) {
     const ExcelJS = req('exceljs'); const book = new ExcelJS.Workbook()
     await book.xlsx.load(buffer); parentPort.postMessage({ok:true, value:book.model})
-  } else parentPort.postMessage({ok:true, value:XLSX.read(buffer, {...data.options, type:'buffer'})})
+  } else {
+    const options = {...data.options, type:'buffer'}
+    if (data.filePath && /\.csv$/i.test(data.filePath) && options.codepage == null) {
+      const hasUtf8Bom = buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
+      try {
+        new TextDecoder('utf-8', {fatal:true}).decode(buffer)
+        if (!hasUtf8Bom) options.codepage = 65001
+      } catch {
+        options.codepage = 936
+      }
+    }
+    parentPort.postMessage({ok:true, value:XLSX.read(buffer, options)})
+  }
 })().catch(error => parentPort.postMessage({ok:false, error:error.message}))

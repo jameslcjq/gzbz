@@ -90,7 +90,7 @@ export async function generatePerformancePayrollFromHistory(
   ].filter(Boolean)
   if (emptyEligiblePeriods.length) {
     throw new Error(
-      `${emptyEligiblePeriods.join('、')} 的历史工资信息表中没有工资类别为“事业”的人员，不能生成绩效工资`
+      `${emptyEligiblePeriods.join('、')} 的历史工资信息表中没有工资类别为“事业”的001基本工资批次人员，不能生成绩效工资`
     )
   }
   const unit = await readUnitSettings()
@@ -129,7 +129,7 @@ async function loadLocalHistoryDataset(
     })),
     sourceRecordCount: records.length,
     warnings: [
-      `${periodLabel(period)} 已使用本地历史工资信息表：工资类别为“事业” ${eligibleRecords.length} 人，排除 ${records.length - eligibleRecords.length} 人`
+      `${periodLabel(period)} 已使用本地历史工资信息表：工资类别为“事业”的001基本工资批次 ${eligibleRecords.length} 人，排除 ${records.length - eligibleRecords.length} 条其他类别或批次记录`
     ]
   }
 }

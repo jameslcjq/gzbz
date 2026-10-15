@@ -138,18 +138,15 @@ export async function parseTaxWorkbook(filePath: string): Promise<TaxSummary> {
   const periodIndex = findHeaderIndex(headers, ['税款所属期', '所得期间'])
   const taxRows: TaxPerson[] = []
   const missingIdCards: TaxPerson[] = []
+  const invalidPeriodRows: TaxPerson[] = []
   const periods = new Map<string, PayrollPeriodRange>()
 
   for (let index = headerIndex + 1; index < rows.length; index += 1) {
     const row = rows[index]
-    if (text(row[nameIndex]) || text(row[idIndex])) {
-      addPeriodRange(periods, {
-        startValue: periodStartIndex >= 0 ? row[periodStartIndex] : periodIndex >= 0 ? row[periodIndex] : undefined,
-        endValue: periodEndIndex >= 0 ? row[periodEndIndex] : periodIndex >= 0 ? row[periodIndex] : undefined
-      })
-    }
+    const rawTaxAmount = text(row[amountIndex])
+    // 空白表示文件没有提供税额；明确的 0 必须保留，用来清掉工资表中的旧税额。
+    if (!rawTaxAmount) continue
     const taxAmount = num(row[amountIndex])
-    if (taxAmount === 0) continue
     const item = {
       idCard: normalizeIdCard(row[idIndex]),
       name: text(row[nameIndex]),
@@ -158,12 +155,26 @@ export async function parseTaxWorkbook(filePath: string): Promise<TaxSummary> {
     }
     taxRows.push(item)
     if (!item.idCard) missingIdCards.push(item)
+    const hasPeriod = addPeriodRange(periods, {
+      startValue: periodStartIndex >= 0
+        ? mergedCellValue(sheet, rows, index, periodStartIndex)
+        : periodIndex >= 0
+          ? mergedCellValue(sheet, rows, index, periodIndex)
+          : undefined,
+      endValue: periodEndIndex >= 0
+        ? mergedCellValue(sheet, rows, index, periodEndIndex)
+        : periodIndex >= 0
+          ? mergedCellValue(sheet, rows, index, periodIndex)
+          : undefined
+    })
+    if (!hasPeriod) invalidPeriodRows.push(item)
   }
 
   return {
     totalTax: roundMoney(taxRows.reduce((sum, row) => sum + row.taxAmount, 0)),
     rows: taxRows,
     missingIdCards,
+    invalidPeriodRows,
     periods: Array.from(periods.values())
   }
 }
@@ -265,12 +276,12 @@ function findTaxAmountColumn(headers: string[]): number {
 function addPeriodRange(
   ranges: Map<string, PayrollPeriodRange>,
   values: { startValue: CellValue; endValue: CellValue }
-): void {
+): boolean {
   const startMonth = parsePeriodMonth(values.startValue)
   const endMonth = parsePeriodMonth(values.endValue)
   const start = startMonth ?? endMonth
   const end = endMonth ?? startMonth
-  if (!start || !end) return
+  if (!start || !end) return false
   const key = `${start}|${end}`
   const current = ranges.get(key)
   if (current) {
@@ -278,6 +289,22 @@ function addPeriodRange(
   } else {
     ranges.set(key, { startMonth: start, endMonth: end, rowCount: 1 })
   }
+  return true
+}
+
+function mergedCellValue(
+  sheet: XLSX.WorkSheet,
+  rows: CellValue[][],
+  rowIndex: number,
+  columnIndex: number
+): CellValue {
+  const direct = rows[rowIndex]?.[columnIndex]
+  if (text(direct)) return direct
+  const merged = (sheet['!merges'] ?? []).find((range) =>
+    rowIndex >= range.s.r && rowIndex <= range.e.r &&
+    columnIndex >= range.s.c && columnIndex <= range.e.c
+  )
+  return merged ? rows[merged.s.r]?.[merged.s.c] : direct
 }
 
 function parsePeriodMonth(value: CellValue): string | undefined {

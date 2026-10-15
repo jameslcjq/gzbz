@@ -2,7 +2,7 @@ import type { HistorySalaryRecord } from './historySalary'
 
 type PerformanceSalaryRecord = Pick<
   HistorySalaryRecord,
-  'salaryCategory' | 'values' | 'rawValues'
+  'salaryCategory' | 'batchId' | 'values' | 'rawValues'
 >
 
 export function isPublicInstitutionSalaryCategory(value: unknown): boolean {
@@ -12,7 +12,17 @@ export function isPublicInstitutionSalaryCategory(value: unknown): boolean {
 export function isEligiblePerformanceSalaryRecord(
   record: PerformanceSalaryRecord
 ): boolean {
-  return isPublicInstitutionSalaryCategory(historySalaryCategory(record))
+  return isPublicInstitutionSalaryCategory(historySalaryCategory(record)) && historySalaryBatch(record) === '001'
+}
+
+function historySalaryBatch(record: PerformanceSalaryRecord): string {
+  for (const values of [record.values, record.rawValues]) {
+    for (const key of ['工资批次编码', 'salbatch_id', 'salbatchid']) {
+      const value = text(values[key])
+      if (value) return value
+    }
+  }
+  return text(record.batchId)
 }
 
 function historySalaryCategory(record: PerformanceSalaryRecord): string {

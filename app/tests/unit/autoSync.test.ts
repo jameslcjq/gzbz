@@ -5,7 +5,7 @@ vi.mock('../../src/main/services/mainLog', () => ({ appendMainLog: vi.fn() }))
 vi.mock('../../src/main/services/sync/syncIdentity', () => ({ getUnifiedSyncStatus: vi.fn() }))
 vi.mock('../../src/main/services/sync/syncEngine', () => ({ runUnifiedSync: vi.fn() }))
 
-import { decideAutoSync, normalizeSettings } from '../../src/main/services/sync/autoSync'
+import { decideAutoSync, mergeAutoSyncSettings, normalizeSettings } from '../../src/main/services/sync/autoSync'
 import { currentSyncBusyLabels, markSyncBusy, withSyncBusy } from '../../src/main/services/sync/syncBusy'
 
 const MINUTE = 60_000
@@ -53,6 +53,17 @@ describe('自动同步调度', () => {
     expect(normalizeSettings({ enabled: false, intervalMinutes: 1 })).toEqual({ enabled: false, intervalMinutes: 5 })
     expect(normalizeSettings({ intervalMinutes: 9999 }).intervalMinutes).toBe(240)
     expect(normalizeSettings({ intervalMinutes: Number.NaN }).intervalMinutes).toBe(20)
+  })
+
+  it('局部修改开关或间隔时保留未提供的设置', () => {
+    expect(mergeAutoSyncSettings(
+      { enabled: true, intervalMinutes: 60 },
+      { enabled: false, intervalMinutes: undefined }
+    )).toEqual({ enabled: false, intervalMinutes: 60 })
+    expect(mergeAutoSyncSettings(
+      { enabled: false, intervalMinutes: 60 },
+      { intervalMinutes: 30 }
+    )).toEqual({ enabled: false, intervalMinutes: 30 })
   })
 
   it('忙碌标记在操作结束（含抛错）后释放', async () => {

@@ -17,7 +17,10 @@ import {
   applyIntegratedComputedFieldsToRows
 } from './monthly-payroll/integratedPayrollRules'
 import { activeBackpayAdjustmentTotals } from './monthly-payroll/salaryBackpayAdjustments'
+import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
 import type { PayrollPerson, SalarySummary } from './monthly-payroll/monthlyPayrollTypes'
+import type { SalaryPeriod } from '../../shared/salaryPeriod'
+import { resolvePersonalTaxHousingFund } from './annualAdjustmentHousingFund'
 import type {
   AnnualAdjustmentPreviewInput,
   AnnualAdjustmentSourceRow,
@@ -625,7 +628,11 @@ export async function buildPersonalTaxRows(incomeFields: string[]): Promise<Pers
       return roundMoney(personRows.reduce((sum, row) => sum + num(row[columnName]), 0))
     }
     const income = roundMoney(incomeFields.reduce((sum, field) => sum + sumField(field), 0))
-    const housing = sumField('公积金') || (canCalculateHousingFund ? calculateHousingFundAmount(sumField) : 0)
+    const housing = resolvePersonalTaxHousingFund(
+      colByField.has('公积金'),
+      sumField('公积金'),
+      canCalculateHousingFund ? calculateHousingFundAmount(sumField) : 0
+    )
     taxRows.push({
       idCard,
       name: text(representative[nameColumn]),
@@ -2242,7 +2249,8 @@ export function validateUpdatedSalaryInsuranceTotals(
     ['养老保险缴费', '养老保险', '养老保险'],
     ['职业年金缴费', '职业年金', '职业年金'],
     ['医疗保险', '医保大病统筹', '医疗保险'],
-    ['失业保险', '失业保险', '失业保险']
+    ['失业保险', '失业保险', '失业保险'],
+    ['住房公积金', '公积金', '公积金']
   ]
   const messages: string[] = []
   for (const [sourceField, salarySummaryField, label] of mappings) {
@@ -2414,6 +2422,7 @@ export async function seedIntegratedActiveFromSalarySummary(
 
   const unitSettings = await readUnitSettings()
   const salaryType = unitSettings.salaryExportSaltypes?.[0]
+  const period = await resolveIntegratedActiveSeedPeriod()
   const sourceByIdCard = new Map(sourcePeople.map((person) => [person.idCard, person]))
   const rows = salary.activePeople
     .map((person, index) =>
@@ -2422,6 +2431,7 @@ export async function seedIntegratedActiveFromSalarySummary(
         unitName: unitSettings.unitFullName,
         salaryTypeCode: salaryType?.saltype_id ?? '2',
         salaryTypeName: salaryType?.saltype_name ?? '002事业',
+        period,
         source: sourceByIdCard.get(person.idCard)
       })
     )
@@ -2498,6 +2508,16 @@ export async function seedIntegratedActiveFromSalarySummary(
   return insertedRows
 }
 
+async function resolveIntegratedActiveSeedPeriod(): Promise<SalaryPeriod> {
+  try {
+    return await resolveCurrentSalaryPeriod()
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== '三张工资表里没有数据，无法判断当前月份。') throw error
+    const now = new Date()
+    return { year: now.getFullYear(), month: now.getMonth() + 1 }
+  }
+}
+
 
 export function buildIntegratedActiveSeedRow(
   person: PayrollPerson,
@@ -2508,6 +2528,7 @@ export function buildIntegratedActiveSeedRow(
     unitName: string
     salaryTypeCode: string
     salaryTypeName: string
+    period: SalaryPeriod
     source?: AnnualSourcePerson
   }
 ): Record<string, WorksheetRecordValue> {
@@ -2521,13 +2542,12 @@ export function buildIntegratedActiveSeedRow(
     assign(fieldName, salaryPersonNumber(person, sourceNames))
   }
 
-  const now = new Date()
   assign('单位编码', defaults.unitCode)
   assign('单位名称', defaults.unitName)
   assign('工资类别编码', defaults.salaryTypeCode)
   assign('工资类别名称', defaults.salaryTypeName)
-  assign('业务年度', now.getFullYear())
-  assign('月份', now.getMonth() + 1)
+  assign('业务年度', defaults.period.year)
+  assign('月份', defaults.period.month)
   assign('姓名', person.name)
   assign('证件号码', person.idCard)
   assign('工资批次编码', '001')

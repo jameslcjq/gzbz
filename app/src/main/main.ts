@@ -16,12 +16,9 @@ import { payrollInstance } from './config/paths'
 import { getDatabase } from './db/connection'
 import { registerAppIpc } from './ipc/appApi'
 import { registerLicenseIpc } from './ipc/licenseApi'
-import { registerMailIpc } from './ipc/mailApi'
 import { registerTravelReimbursementIpc } from './ipc/travelReimbursementApi'
 import { initializeReimbursementModule } from './reimbursement/register'
 import { registerSafeFileProtocol } from './reimbursement/safeFileProtocol'
-import { startAutoCheck } from './services/mail/mailImapService'
-import { getCachedLicenseStatus } from './services/licenseService'
 import {
   appDisplayName,
   dataOutputRoot,
@@ -525,14 +522,9 @@ app.whenReady().then(async () => {
   ensureImportFolderDesktopShortcut()
   registerSafeFileProtocol()
 
-  // DB 初始化在后台启动，不阻塞建窗：渲染层加载本就要数秒，DB 在这期间并行初始化即可。
-  // getDatabase 已做在途 Promise 记忆化，后续 IPC handler 再 await 同一个 Promise，不会重复初始化。
+  // 先初始化数据库和注册 IPC，再建窗。渲染层不得在 handler 尚未注册时启动，
+  // 否则慢磁盘/首次迁移时会把 "No handler" 当成未登录且不再重试。
   const dbReady = getDatabase()
-
-  // 立刻建窗，消除“等 DB 初始化才出现窗口”的等待（IPC handler 在渲染层数秒后才会被调用，
-  // 这里 await dbReady 之后再注册 IPC，时间上仍远早于首个调用）。
-  createWindow()
-  if (mainWindowRef) registerExternalSiteSessions(mainWindowRef)
 
   try {
     await dbReady
@@ -564,11 +556,23 @@ app.whenReady().then(async () => {
     console.error('每日自动备份失败', error)
   })
   // IPC 注册依赖 DB 已就绪（reimbursement 的 runMigrations/runSeed 在注册时同步执行）。
-  registerAppIpc()
-  registerLicenseIpc()
-  registerMailIpc()
-  registerTravelReimbursementIpc()
-  initializeReimbursementModule()
+  try {
+    registerAppIpc()
+    registerLicenseIpc()
+    registerTravelReimbursementIpc()
+    initializeReimbursementModule()
+  } catch (error) {
+    appendMainLog('fatal', 'startup', '业务模块初始化失败', error)
+    dialog.showErrorBox(
+      '业务模块初始化失败',
+      `报账数据库升级或基础数据初始化失败，程序无法继续运行。\n\n${error instanceof Error ? error.message : String(error)}\n\n请保留当前数据，不要反复操作；排除磁盘或数据库问题后重试。`
+    )
+    app.quit()
+    return
+  }
+
+  createWindow()
+  if (mainWindowRef) registerExternalSiteSessions(mainWindowRef)
 
   // 同步表分类登记与校验（方案阶段 A）。放在报账迁移之后，确保系统表、工作表业务表、
   // 服务表与报账表都已建好，校验可覆盖全部实际存在的表。任何未登记业务表都属于
@@ -606,8 +610,13 @@ app.whenReady().then(async () => {
     // 已配对、首次同步完成的，打开程序后静默同步一次，之后按设置定时同步。
     startAutoSync(() => mainWindowRef)
   } catch (error) {
-    appendMainLog('error', 'sync-runtime', '同步基础设施初始化失败', error)
-    console.error('同步基础设施初始化失败', error)
+    appendMainLog('fatal', 'sync-runtime', '同步基础设施初始化失败，程序已停止', error)
+    dialog.showErrorBox(
+      '数据同步初始化失败',
+      `同步结构或变更采集保护未能完整启动，程序已停止，避免两台电脑出现漏同步。\n\n${error instanceof Error ? error.message : String(error)}\n\n请升级或修复数据库问题后重试。`
+    )
+    app.quit()
+    return
   }
 
   // 手机扫码同步是报账（发票）功能，仅在报账模块启用时启动。
@@ -624,19 +633,6 @@ app.whenReady().then(async () => {
     console.error('Excel 导入监听启动失败', error)
   })
 
-  // 启动后 5 秒自动检测邮件附件
-  setTimeout(() => {
-    ;(async () => {
-      const licenseStatus = await getCachedLicenseStatus()
-      if (!licenseStatus.valid) {
-        console.info('邮件自动检测已跳过：授权未通过')
-        return
-      }
-      await startAutoCheck(30)
-    })().catch((error) => {
-      console.error('邮件自动检测失败', error)
-    })
-  }, 5000)
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })

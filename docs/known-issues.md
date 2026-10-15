@@ -50,6 +50,27 @@
 - **防护**：月结固定顺序为 结转 → 归档 → 推进；重跑半完成的月结时，已封存月份用内容指纹比对，不一致则拒绝而不是覆盖。
 - **相关**：`archiveMonthlyPayrollRun`、`localSalarySnapshot.ts`、`monthlyPayrollRuns.ts`
 
+### 工资调整后旧报表仍可推送（P1，2026-10-15 部分修复）
+
+- **现象**：本月报表生成后再做调资、退休房补、乡镇补贴、转退休或回收站恢复，旧报表没有失效，可能继续推送调整前的文件。
+- **原因**：这些工资写入绕过普通工作表修改入口，没有调用既有的报表失效保护。
+- **防护**：调整及其撤销、转退休及其撤销、回收站恢复现已在同一事务内标记对应月份未归档报表过期；失效失败时工资修改一并回滚。五险一金回写和拆分导入尚未接入，执行这两个剩余入口后仍须重新生成报表再推送。
+- **相关**：`R-GZ-20261013-08`、`app/src/main/services/loggedFieldUpdates.ts`、`activeRetirementTransfer.ts`、`operationLog.ts`、`worksheetMutationPersistence.test.ts`
+
+### 分次导入历史工资删除同月其他类别（P1，2026-10-15 修复）
+
+- **现象**：先导入某月在职文件，再导入同月退休文件时，整月替换会删掉先前的在职历史。
+- **原因**：历史导入把单个工资类型的文件当成该月全部数据，`savePeriod` 删除整月明细后再写入。
+- **防护**：文件导入按 `salary_type_id` 局部替换，保留同月其他工资类型；替换后在事务中重算期间统计和字段配置。
+- **相关**：`R-GZ-20261013-15`、`app/src/main/services/historySalary.ts`、`historySalaryFileImport.ts`、`historySalaryFileImportMerge.test.ts`
+
+### 跨机撤销转退休按本机行号删错人（P1，2026-10-15 修复）
+
+- **现象**：A 机办理转退休后，在 B 机撤销时可能按 A 机的整数行号删掉 B 机上的另一人。
+- **原因**：操作批次的 `meta_json` 只保存新建退休行的本机 `id`，而整数 `id` 不参与两机同步身份映射。
+- **防护**：新批次记录退休行和源操作批次的 `sync_uid`，撤销按稳定身份预检、删除和判重；旧批次缺少稳定身份时停止自动撤销。
+- **相关**：`R-GZ-20261013-22`、`app/src/main/services/activeRetirementTransfer.ts`、`activeRetirementCrossMachineRevert.test.ts`
+
 ---
 
 ## 同步与版本类
@@ -100,6 +121,14 @@
 - **相关**：`AGENTS.md` Salary Import Rules 第 4 条
 
 ---
+
+### 退休、其他工资扣回按本月实发列支（P2，2026-10-15 修复）
+
+- **现象**：退休工资或其他工资存在“代扣工资”时，报销凭证仍按应发金额列支，实际付款却应按实发金额，复核因金额不一致而阻止生成。
+- **原因**：报表只处理了在职工资的五险一金、个税代扣，没有定义退休、其他工资扣回的业务含义。
+- **确认口径**：这类扣回是工资发放以后发现错误，在以后月份更正；本月报账和记账直接按扣回后的“实发合计”列支，不另记代扣往来科目。
+- **防护**：工资汇总、自动生成表、报销凭证用途和记账凭证统一使用退休、其他工资“实发合计”；在职工资原有五险一金、个税代扣保持不变，并保留凭证借贷平衡回归。
+- **相关**：`R-GZ-20261014-10`、`app/src/main/services/monthly-payroll/monthlyPayroll.ts`、`app/scripts/monthly-payroll-voucher-sheet.test.ts`
 
 ## 设计教训类
 

@@ -48,7 +48,11 @@ import {
   ownIncrementalPackageLastSequence,
   syncPackageFileName
 } from '../../../shared/sync/packageNaming'
-import { assembleSyncPackage, readSyncPackage } from './syncPackageFile'
+import {
+  assembleSyncPackage,
+  MAX_SYNC_PACKAGE_BYTES,
+  readSyncPackage
+} from './syncPackageFile'
 import { sha256Hex } from './syncPackageCrypto'
 import { ensureSyncUidColumns } from './syncSchema'
 import {
@@ -726,6 +730,12 @@ async function writePackageAtomically(
   folder: string,
   bytes: Buffer
 ): Promise<string> {
+  if (bytes.length > MAX_SYNC_PACKAGE_BYTES) {
+    throw new Error(
+      `待发送同步包超过 ${Math.floor(MAX_SYNC_PACKAGE_BYTES / 1024 / 1024)} MB，` +
+      '已停止写入；请先处理积压变更或重建首次同步'
+    )
+  }
   const createdAt = new Date()
   let collisionIndex = 0
   let fileName = syncPackageFileName(createdAt, collisionIndex)
@@ -738,6 +748,41 @@ async function writePackageAtomically(
   await writeFile(temporary, bytes)
   await rename(temporary, finalPath)
   return finalPath
+}
+
+async function cleanupSupersededOwnPackages(
+  database: DatabaseConnection,
+  folder: string,
+  key: Buffer,
+  keepPath: string
+): Promise<number> {
+  const identity = await getLocalSyncIdentity(database)
+  const peer = await getPeerSyncNode(database)
+  if (!peer) return 0
+  const recipientIdentity = { ...identity, nodeId: peer.node_id }
+  let deleted = 0
+  for (const fileName of await readdir(folder)) {
+    const filePath = join(folder, fileName)
+    if (filePath === keepPath || !isUnifiedSyncPackageFileName(fileName)) continue
+    try {
+      assertExternalFileForRead(filePath, '同步数据包', { maxFileBytes: MAX_SYNC_PACKAGE_BYTES })
+      const bytes = await readFile(filePath)
+      if (await isSyncInitialPackage(bytes)) continue
+      const read = await readSyncPackage(bytes, key, recipientIdentity)
+      if (
+        read.ok &&
+        read.manifest.fromNodeId === identity.nodeId &&
+        read.manifest.syncPairId === identity.syncPairId &&
+        (read.payload as unknown as UnifiedSyncPayload).kind === 'incremental'
+      ) {
+        await unlink(filePath)
+        deleted++
+      }
+    } catch {
+      // 无法确认归属的文件原样保留，接收流程会单独报告或隔离。
+    }
+  }
+  return deleted
 }
 
 async function manifestForPackage(
@@ -846,7 +891,8 @@ async function buildIncrementalPackage(
   const packageId = randomUUID()
   const bytes = await assembleSyncPackage(
     { manifest: await manifestForPackage(database, packageId), payload }, key)
-  await writePackageAtomically(folder, bytes)
+  const filePath = await writePackageAtomically(folder, bytes)
+  await cleanupSupersededOwnPackages(database, folder, key, filePath)
   return { packages: 1, changes: payload.changes.length }
 }
 
@@ -1006,6 +1052,26 @@ async function cleanupAcknowledgedOwnPackages(
     deleted++
   }
   return deleted
+}
+
+async function clearAcknowledgedChangePayloads(database: DatabaseConnection): Promise<void> {
+  const self = await ensureLocalSyncNode(database)
+  const peer = await getPeerSyncNode(database)
+  if (!peer) return
+  const cursor = (await get<{ cursor: number }>(
+    database,
+    `SELECT cursor FROM sync_peer_cursors
+     WHERE peer_node_id = ? AND source_node_id = ?`,
+    [peer.node_id, self.node_id]
+  ))?.cursor ?? 0
+  if (cursor <= 0) return
+  await run(
+    database,
+    `UPDATE sync_change_log
+     SET payload_json = NULL
+     WHERE node_id = ? AND sequence <= ? AND payload_json IS NOT NULL`,
+    [self.node_id, cursor]
+  )
 }
 
 function assertInitialOffer(value: SyncInitialOffer): void {
@@ -1313,8 +1379,18 @@ export async function performUnifiedSync(
     for (const fileName of files) {
       const filePath = join(folder, fileName)
       if (!existsSync(filePath)) continue
-      assertExternalFileForRead(filePath, '同步数据包', { maxFileBytes: 512 * 1024 * 1024 })
-      const fileBytes = await readFile(filePath)
+      let fileBytes: Buffer
+      try {
+        assertExternalFileForRead(filePath, '同步数据包', { maxFileBytes: MAX_SYNC_PACKAGE_BYTES })
+        fileBytes = await readFile(filePath)
+      } catch (error) {
+        result.failedPackages++
+        result.warnings.push(
+          `${fileName}：${error instanceof Error ? error.message : String(error)}` +
+          `${await quarantineNote(folder, fileName)}`
+        )
+        continue
+      }
       if (await isSyncInitialPackage(fileBytes)) continue
       const read = await readSyncPackage(fileBytes, key, identity)
       if (!read.ok) {
@@ -1383,6 +1459,7 @@ export async function performUnifiedSync(
       }
     }
 
+    await clearAcknowledgedChangePayloads(database)
     const statusAfterImport = await getUnifiedSyncStatus(database)
     if (
       statusAfterImport.baselineRole === 'authority' &&

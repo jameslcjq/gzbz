@@ -139,9 +139,13 @@ import { saveConfirmedIdentityAliases } from './monthlyPayrollIdentityAliases'
 import {
   applyTaxToSalarySummary,
   backupAndWriteTaxToSalaryWorkbook,
-  buildTaxByIdCardFromSummary
+  buildTaxByIdCardFromSummary,
+  taxRowsForActivePayroll
 } from './monthlyPayrollTax'
-import { reconcileMonthlyPayrollReport } from './monthlyPayrollReconciliation'
+import {
+  isMonthlyPayrollReconciliationReusable,
+  reconcileMonthlyPayrollReport
+} from './monthlyPayrollReconciliation'
 export {
   archiveMonthlyPayrollRun,
   cancelMonthlyPayrollMonthClose,
@@ -823,7 +827,8 @@ export async function generateMonthlyPayrollReportView(
     dataSourceMode
   )
   if (
-    previousRun?.reportSnapshot?.reconciliation?.status === 'passed' &&
+    previousRun &&
+      isMonthlyPayrollReconciliationReusable(previousRun.reportSnapshot?.reconciliation?.status) &&
       !shouldGenerateSalaryImport
   ) {
     await recordRunSalaryTablesFingerprint(previousRun.id, salaryTablesFingerprint)
@@ -1090,8 +1095,10 @@ function buildReportSheets(
   const summarySurvivorCount = useIntegrated
     ? integratedOther!.count
     : num(salary.survivor['人数']) || salary.survivorPeople.length
-  const summarySurvivorTotal = useIntegrated ? integratedOther!.应发工资小计 : survivorTotal
-  const summaryRetiredHousingTotal = useIntegrated ? integratedRetired!.应发工资小计 : retiredHousing
+  // 退休、其他工资里的“代扣工资”是以前月份发放错误在本月扣回。
+  // 本月报账和记账按本月实际发放额列支，不再把这部分作为本月代扣往来款。
+  const summarySurvivorTotal = useIntegrated ? integratedOther!.实发合计 : survivorTotal
+  const summaryRetiredHousingTotal = useIntegrated ? integratedRetired!.实发合计 : retiredHousing
   const summaryActivePayable = useIntegrated
     ? integratedActive!.应发工资
     : roundMoney(
@@ -1146,8 +1153,8 @@ function buildReportSheets(
   const autoBasicActual = useIntegrated
     ? roundMoney(integratedActive!.基本工资 - autoActiveWithholding)
     : basicActual
-  const autoSurvivorTotal = useIntegrated ? integratedOther!.应发工资小计 : survivorTotal
-  const autoRetiredHousing = useIntegrated ? integratedRetired!.应发工资小计 : retiredHousing
+  const autoSurvivorTotal = useIntegrated ? integratedOther!.实发合计 : survivorTotal
+  const autoRetiredHousing = useIntegrated ? integratedRetired!.实发合计 : retiredHousing
   const autoActiveTax = useIntegrated ? integratedActive!.个税 : activeTax
   const autoPension = useIntegrated ? integratedActive!.养老保险 : num(active['养老保险'])
   const autoAnnuity = useIntegrated ? integratedActive!.职业年金 : num(active['职业年金'])
@@ -1379,20 +1386,21 @@ function buildReportSheets(
         today,
         active,
         socialSecurity,
-        activeTax,
-        actualPay,
-        basicActual,
-        teachingAge: num(active['教龄津贴']),
-        ruralTotal: roundMoney(num(active['乡镇补贴']) + num(active['边远乡镇补贴'])),
-        housing: num(active['住房补贴']),
-        performance: num(active['基础性绩效']),
-        traffic: num(active['交通补贴']),
-        survivorTotal,
-        retiredHousing,
-        salaryReimburseTotal,
+        activeTax: autoActiveTax,
+        insuranceTax: activeTax,
+        actualPay: useIntegrated ? voucherActualPay : actualPay,
+        basicActual: useIntegrated ? autoBasicActual : basicActual,
+        teachingAge,
+        ruralTotal,
+        housing,
+        performance,
+        traffic,
+        survivorTotal: autoSurvivorTotal,
+        retiredHousing: autoRetiredHousing,
+        salaryReimburseTotal: voucherReimburseTotal,
         insuranceVoucherTotal,
-        withholdingTotal,
-        salaryVoucherInsurance: activeWithholdingTotal
+        withholdingTotal: voucherWithholding,
+        salaryVoucherInsurance: useIntegrated ? autoActiveWithholding : activeWithholdingTotal
       },
       { includeSalaryVoucher: true, includeInsuranceVoucher: true }
     )
@@ -1793,7 +1801,6 @@ function buildBackpayRows(
   // 业务年度/月份取本次报账期间，不取电脑日期。
   const { year, month } = period
   const rowsById = new Map<string, Array<string | number>>()
-  const rowsWithoutId: Array<Array<string | number>> = []
 
   const ensureRow = (idCard: string, name: string): Array<string | number> => {
     const outputIdCard = activeIdCardResolver?.(idCard, name) ?? idCard
@@ -1814,19 +1821,13 @@ function buildBackpayRows(
     addSignedBackpayAdjustment(row, performanceBackpay, 'performanceIncrease', 'performanceDeduction')
   }
 
-  for (const item of tax?.rows ?? []) {
+  for (const item of taxRowsForActivePayroll(salary, tax, activeIdCardResolver)) {
     const taxBackpay = -item.taxAmount
-    if (!item.idCard) {
-      const row = createBackpayAdjustmentRow('', item.name, year, month)
-      addBackpayAdjustment(row, 'taxDeduction', taxBackpay)
-      rowsWithoutId.push(row)
-      continue
-    }
     const row = ensureRow(item.idCard, item.name)
     addBackpayAdjustment(row, 'taxDeduction', taxBackpay)
   }
 
-  return [...rowsById.values(), ...rowsWithoutId].filter(hasBackpayAdjustments)
+  return [...rowsById.values()].filter(hasBackpayAdjustments)
 }
 
 // 工资表口径下，按身份证汇总每人补发负数(补扣)，供重算补扣工资 = 补发负数 + 个税(文件)

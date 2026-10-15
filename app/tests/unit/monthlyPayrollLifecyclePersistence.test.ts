@@ -19,7 +19,8 @@ vi.mock('../../src/main/db/connection', () => ({
   runWithLastId: async (_db: unknown, sql: string, params: any[] = []) => {
     const result = state.db!.prepare(sql).run(...params)
     return { lastId: Number(result.lastInsertRowid), changes: result.changes }
-  }
+  },
+  refreshAllPersonnelStatuses: async () => undefined
 }))
 vi.mock('../../src/main/db/schema', () => ({
   quoteIdentifier: (name: string) => `"${name}"`,
@@ -44,6 +45,8 @@ import { archiveMonthlyPayrollRun, cancelMonthlyPayrollMonthClose } from '../../
 import { applyIntegratedWriteBackPlan, type IntegratedWriteBackPlan } from '../../src/main/services/monthly-payroll/integratedPayroll'
 import { readSalaryImportScope, mergeSalaryImportScopes } from '../../src/main/services/monthly-payroll/salaryImportScope'
 import { buildSalaryImportWorkbookSheets } from '../../src/main/services/monthly-payroll/salaryImportWorkbook'
+import { clearAllHistorySalary, savePeriod } from '../../src/main/services/historySalary'
+import { restoreRecycleBinBatch } from '../../src/main/services/operationLog'
 
 function rows(name = '在职工资') { return (state.db!.prepare(`SELECT * FROM "${name}" ORDER BY id`).all() as any[]).map(row => ({ ...row, 补发工资: String(Number(row.补发工资)), 补扣工资: String(Number(row.补扣工资)) })) }
 function historyCount() {
@@ -64,7 +67,7 @@ beforeEach(() => {
       retired_salary_import_path TEXT, retired_backpay_path TEXT, push_file_results TEXT,
       archived_at TEXT, archive_dir TEXT, archive_manifest TEXT, is_outdated INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-    CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT);
+    CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE file_operation_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, action TEXT, file_path TEXT, target_path TEXT, file_label TEXT, existed INTEGER, file_size INTEGER, sha256 TEXT, error TEXT);
   `)
   for (const name of names) {
@@ -141,6 +144,53 @@ describe('实际月结与反月结服务（隔离 SQLite 和文件目录）', ()
     await cancelMonthlyPayrollMonthClose(1)
     expect(rows()[0].补发工资).toBe('100')
   })
+  it('R-GZ-20261013-07 中断封存后工资内容变化，重跑拒绝且保留原历史', async () => {
+    state.failLog = 2
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('模拟文件日志失败')
+    const beforeHistory = state.db!.prepare('SELECT values_json FROM history_salary_records ORDER BY id').all()
+    state.db!.exec(`UPDATE "在职工资" SET "补发工资"='999', md_updated_at='changed-after-snapshot'`)
+    state.failLog = 0
+
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('后来又被修改')
+    expect(Number(rows()[0].月份)).toBe(8)
+    expect(state.db!.prepare('SELECT values_json FROM history_salary_records ORDER BY id').all()).toEqual(beforeHistory)
+  })
+  it('R-GZ-20261013-07 三张表已推进但历史缺失时拒绝重跑', async () => {
+    for (const name of names) state.db!.exec(`UPDATE "${name}" SET "月份"='9'`)
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('已经推进到下月')
+    expect(historyCount()).toBe(0)
+  })
+  it('R-GZ-20261013-07 已有一体化封存历史时拒绝月结覆盖', async () => {
+    await savePeriod('u|测试学校', { year: 2026, month: 8 }, [{
+      year: 2026,
+      month: 8,
+      salaryTypeId: 'fictional-active',
+      salaryCategory: '在职',
+      batchId: '001',
+      batchName: '测试批次',
+      unitCode: 'u',
+      unitName: '测试学校',
+      name: '历史人员',
+      idCard: 'HISTORY-ID-001',
+      values: { 岗位工资: 1000 },
+      rawValues: { 岗位工资: 1000 }
+    }], [], 'integrated', true)
+
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('已有封存的历史工资')
+    expect(historyCount()).toBe(1)
+    expect(Number(rows()[0].月份)).toBe(8)
+  })
+  it('R-GZ-20261013-07 旧批次 automaticHistory.enabled=false 时反月结保留历史', async () => {
+    await archiveMonthlyPayrollRun(1)
+    const batch = state.db!.prepare("SELECT id, meta_json FROM operation_batches WHERE kind='monthly-payroll.archive-month' ORDER BY id DESC LIMIT 1").get() as { id: number; meta_json: string }
+    const meta = JSON.parse(batch.meta_json)
+    meta.automaticHistory.enabled = false
+    state.db!.prepare('UPDATE operation_batches SET meta_json=? WHERE id=?').run(JSON.stringify(meta), batch.id)
+
+    await cancelMonthlyPayrollMonthClose(1)
+    expect(historyCount()).toBe(3)
+    expect(Number(rows()[0].月份)).toBe(8)
+  })
   it('反月结重算失败时数据库整体回滚，重试可以完成', async () => {
     const archived = await archiveMonthlyPayrollRun(1)
     const files = archived.files.map(path => [path, readFileSync(path).toString('base64')])
@@ -163,6 +213,100 @@ describe('实际月结与反月结服务（隔离 SQLite 和文件目录）', ()
     expect(Number(rows()[0].月份)).toBe(9)
     await cancelMonthlyPayrollMonthClose(1)
     expect(rows()[0]).toMatchObject({ 月份: '8', 补发工资: '100', 补扣工资: '20' })
+  })
+})
+
+describe('R-GZ-20261013-19 历史工资实际写入门禁', () => {
+  const record = (period: { year: number; month: number }, amount: number) => ({
+    ...period,
+    salaryTypeId: 'fictional-active',
+    salaryCategory: '在职',
+    batchId: '001',
+    batchName: '测试批次',
+    unitCode: 'fictional-unit',
+    unitName: '测试学校',
+    name: '测试人员',
+    idCard: 'TEST-ID-001',
+    values: { 岗位工资: amount },
+    rawValues: { 岗位工资: amount }
+  })
+
+  it('本地快照月份拒绝一体化覆盖，旧明细保持不变', async () => {
+    const period = { year: 2025, month: 12 }
+    await savePeriod('fictional-unit|测试学校', period, [record(period, 1000)], [], 'local', false)
+
+    await expect(savePeriod('fictional-unit|测试学校', period, [record(period, 9000)], [], 'integrated'))
+      .rejects.toThrow('不能用一体化同步覆盖')
+    const stored = state.db!.prepare('SELECT values_json FROM history_salary_records').get() as { values_json: string }
+    expect(JSON.parse(stored.values_json)).toMatchObject({ 岗位工资: 1000 })
+  })
+
+  it('已封存月份拒绝任何来源再写，旧明细保持不变', async () => {
+    const period = { year: 2025, month: 11 }
+    await savePeriod('fictional-unit|测试学校', period, [record(period, 1000)], [], 'local', true)
+
+    await expect(savePeriod('fictional-unit|测试学校', period, [record(period, 9000)], [], 'local', true))
+      .rejects.toThrow('已封存，不能再写入')
+    const stored = state.db!.prepare('SELECT values_json FROM history_salary_records').get() as { values_json: string }
+    expect(JSON.parse(stored.values_json)).toMatchObject({ 岗位工资: 1000 })
+  })
+
+  it('清空后从回收站恢复期间和明细，保留同步身份与外键', async () => {
+    const period = { year: 2025, month: 10 }
+    await savePeriod('fictional-unit|测试学校', period, [record(period, 1000)], [], 'local', true)
+    state.db!.exec('ALTER TABLE history_salary_periods ADD COLUMN sync_uid TEXT')
+    state.db!.exec('ALTER TABLE history_salary_records ADD COLUMN sync_uid TEXT')
+    state.db!.exec("UPDATE history_salary_periods SET sync_uid='period-uid'")
+    state.db!.exec("UPDATE history_salary_records SET sync_uid='record-uid'")
+    const originalPeriodId = Number(state.db!.prepare('SELECT id FROM history_salary_periods').get()!.id)
+
+    await clearAllHistorySalary()
+    expect(state.db!.prepare('SELECT COUNT(*) AS total FROM history_salary_periods').get()).toMatchObject({ total: 0 })
+    expect(state.db!.prepare('SELECT COUNT(*) AS total FROM history_salary_records').get()).toMatchObject({ total: 0 })
+    const batchId = Number(state.db!.prepare("SELECT id FROM operation_batches WHERE kind='history-salary.clear-all'").get()!.id)
+    const restored = await restoreRecycleBinBatch(batchId)
+
+    expect(restored).toMatchObject({ restoredRows: 2, conflictRows: 0, failedRows: 0 })
+    expect(state.db!.prepare('SELECT id, sync_uid FROM history_salary_periods').get())
+      .toMatchObject({ id: originalPeriodId, sync_uid: 'period-uid' })
+    expect(state.db!.prepare('SELECT period_id, sync_uid FROM history_salary_records').get())
+      .toMatchObject({ period_id: originalPeriodId, sync_uid: 'record-uid' })
+  })
+})
+
+describe('R-GZ-20261013-15 历史工资分类文件分次导入', () => {
+  const row = (category: string, idCard: string) => ({
+    year: 2025,
+    month: 12,
+    salaryTypeId: category,
+    salaryCategory: category,
+    batchId: '001',
+    batchName: '测试批次',
+    unitCode: 'fictional-unit',
+    unitName: '测试学校',
+    name: `测试-${category}`,
+    idCard,
+    values: {},
+    rawValues: {}
+  })
+
+  it('同月先写在职和退休，再单独导入退休时保留在职', async () => {
+    const period = { year: 2025, month: 12 }
+    const unitKey = 'fictional-unit|测试学校'
+    await savePeriod(unitKey, period, [row('在职', 'ACTIVE-001'), row('退休', 'RETIRED-001')], [], 'integrated')
+    await savePeriod(unitKey, period, [row('退休', 'RETIRED-001')], [], 'integrated', false, {
+      replaceSalaryTypeIds: ['退休']
+    })
+
+    const records = state.db!.prepare('SELECT salary_category FROM history_salary_records ORDER BY id').all() as Array<{ salary_category: string }>
+    expect(records.map((item) => item.salary_category).sort()).toEqual(['在职', '退休'].sort())
+    const summary = state.db!.prepare('SELECT row_count, valid_row_count, salary_categories FROM history_salary_periods').get() as {
+      row_count: number
+      valid_row_count: number
+      salary_categories: string
+    }
+    expect(summary).toMatchObject({ row_count: 2, valid_row_count: 2 })
+    expect(JSON.parse(summary.salary_categories).sort()).toEqual(['在职', '退休'].sort())
   })
 })
 

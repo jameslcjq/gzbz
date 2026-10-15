@@ -1,6 +1,30 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, extname, join } from 'node:path'
 import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
+
+const outputRoot = mkdtempSync(join(tmpdir(), 'gzbz-reimbursement-import-'))
+
+vi.mock('../../src/main/reimbursement/paths', () => ({
+  getUniqueReimbursementExportPath: (fileName: string) => {
+    const ext = extname(fileName)
+    const stem = basename(fileName, ext)
+    let candidate = join(outputRoot, fileName)
+    let index = 2
+    while (existsSync(candidate)) {
+      candidate = join(outputRoot, `${stem}(${index})${ext}`)
+      index += 1
+    }
+    return candidate
+  }
+}))
+vi.mock('../../src/main/reimbursement/db/client', () => ({ getDb: () => ({}) }))
+vi.mock('../../src/main/reimbursement/services/settingsService', () => ({ getSetting: () => '' }))
+
+import { writeImportWorkbook } from '../../src/main/reimbursement/services/reimbursementPackage'
+
+afterAll(() => rmSync(outputRoot, { recursive: true, force: true }))
 
 /**
  * 报账导入表的落盘与复用。
@@ -34,5 +58,18 @@ describe('报账导入表', () => {
   it('认不出就按当前报表数据重新生成', () => {
     const body = ipc.slice(ipc.indexOf('async function ensureBatchImportFile'))
     expect(body).toMatch(/if \(!importPath\) \{\s*importPath = await writeImportWorkbook\(data\)\s*regenerated = true/)
+  })
+
+  it('R-GZ-20261012-03 同批次连续生成会保留原文件并写入 (2) 文件', async () => {
+    const data = { batchNo: 'TEST-BATCH', importRows: [] }
+    const firstPath = await writeImportWorkbook(data)
+    const firstBytes = readFileSync(firstPath)
+    const secondPath = await writeImportWorkbook(data)
+
+    expect(basename(firstPath)).toBe('报账导入_TEST-BATCH.xlsx')
+    expect(basename(secondPath)).toBe('报账导入_TEST-BATCH(2).xlsx')
+    expect(existsSync(firstPath)).toBe(true)
+    expect(existsSync(secondPath)).toBe(true)
+    expect(readFileSync(firstPath)).toEqual(firstBytes)
   })
 })

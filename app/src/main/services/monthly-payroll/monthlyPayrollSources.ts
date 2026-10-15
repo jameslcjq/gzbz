@@ -50,6 +50,7 @@ export async function registerMonthlyPayrollSources(
         ORDER BY created_at DESC LIMIT 1`,
       [year, month, candidate.kind]
     )
+    const isFirstSocialSource = candidate.kind === 'social' && !current[0]
     if (current[0]?.sha256 === file.sha256) {
       if (!current[0].archive_path || !existsSync(current[0].archive_path)) {
         const archivePath = await copySourceVersionFile(
@@ -143,7 +144,12 @@ export async function registerMonthlyPayrollSources(
           ]
         )
       }
-      await markMonthlyPayrollRunsOutdatedForSourceChange(database, year, month, candidate.kind)
+      // 分阶段报账允许先工资、后社保。首次登记社保时先保留工资阶段记录，随后由
+      // persistMonthlyPayrollRun 根据工资内容是否未变决定追加或正常淘汰旧记录。
+      // 已经登记过社保后的版本变更仍立即失效，避免沿用旧社保结果。
+      if (!isFirstSocialSource) {
+        await markMonthlyPayrollRunsOutdatedForSourceChange(database, year, month, candidate.kind)
+      }
       await run(database, 'COMMIT')
     } catch (error) {
       await run(database, 'ROLLBACK')

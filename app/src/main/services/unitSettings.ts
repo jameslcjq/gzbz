@@ -10,6 +10,16 @@ import { ensureSchoolLookupSeed } from './schoolLookup'
 
 const STORAGE_KEY = 'unit'
 const retainedBaseTables = new Set(['岗位工资对照', '薪级工资对照', '乡镇工作年限对照', '学校对照表'])
+const reimbursementLockTables = [
+  { table: 'invoice', name: '发票登记' },
+  { table: 'reimbursement_batch', name: '报账批次' },
+  { table: 'reimbursement_source_item', name: '非发票报账明细' },
+  { table: 'travel_application_edit', name: '差旅申请' },
+  { table: 'payment_voucher', name: '付款凭证' },
+  { table: 'mobile_invoice_captures', name: '扫码发票记录' },
+  { table: 'integrated_direct_payment_entry', name: '一体化直接支付记录' },
+  { table: 'integrated_direct_payment_notice', name: '一体化直接支付通知' }
+] as const
 
 export const defaultSalaryExportSaltypes: SalaryExportSaltype[] = [
   { saltype_id: '2', saltype_name: '002事业' },
@@ -149,6 +159,17 @@ export async function getUnitSettingsLockState(): Promise<UnitSettingsLockState>
   )
   if ((payrollRuns?.total ?? 0) > 0) {
     tables.push({ name: '工资报账记录', rows: payrollRuns?.total ?? 0 })
+  }
+
+  // 单位信息同样决定发票、差旅、报账批次和扫码等报账数据的归属。
+  // 缓存、日志和待处理文件不属于已形成的业务事实，不参与锁定。
+  for (const item of reimbursementLockTables) {
+    const row = await get<{ total: number }>(
+      database,
+      `SELECT COUNT(*) AS total FROM ${quoteIdentifier(item.table)}`
+    )
+    const rows = row?.total ?? 0
+    if (rows > 0) tables.push({ name: item.name, rows })
   }
 
   const rowCount = tables.reduce((sum, item) => sum + item.rows, 0)

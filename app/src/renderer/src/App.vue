@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
 import { ALL_PAGE_SIZE, noticeKindText, notificationStatusText } from './appShellHelpers'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
-import { notifySyncDataChanged } from './syncDataRefresh'
+import { notifySyncDataChanged, watchSyncDataRefresh } from './syncDataRefresh'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import {
   Bell,
@@ -454,6 +454,15 @@ async function loadRecords() {
   }
 }
 
+watchSyncDataRefresh(
+  () => showWorksheetGroup.value && Boolean(selectedWorksheetId.value) && isLicenseValid.value,
+  async () => {
+    await loadSummary()
+    await loadRecords()
+  },
+  (err) => ElMessage.error(err instanceof Error ? err.message : '同步后刷新工作表失败')
+)
+
 function onSortChange(value: { column: string; order: 'asc' | 'desc' } | null) {
   sortState.value = value
   page.value = 1
@@ -846,7 +855,7 @@ async function exportCurrentWorksheet() {
       activeView.value
     )
     if (!result) return
-    ElMessage.success(`已导出 ${result.rowCount} 行`)
+    ElMessage.success(`已导出 ${result.rowCount} 行：${result.filePath}`)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '导出失败')
   }
@@ -1301,7 +1310,7 @@ function buildTownshipNameIssueMessage(result: TownshipIdCardFillResult): string
   })
   const more = result.issues.length > 30 ? `<p>仅显示前 30 条，另有 ${result.issues.length - 30} 条未展示。</p>` : ''
   return [
-    `<p>身份证号已自动更新 ${result.updatedRows} 条；查不到 ${result.notFoundRows} 条，重名 ${result.duplicateRows} 条。</p>`,
+    `<p>身份证号已自动更新 ${result.updatedRows} 条；查不到 ${result.notFoundRows} 条，重名 ${result.duplicateRows} 条，已有不同身份证号 ${result.conflictRows} 条。</p>`,
     `<ul style="max-height: 280px; overflow: auto; padding-left: 18px; margin: 8px 0;">${rows.join('')}</ul>`,
     more
   ].join('')

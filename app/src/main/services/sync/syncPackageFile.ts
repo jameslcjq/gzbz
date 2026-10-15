@@ -20,10 +20,12 @@ import {
 } from '../../../shared/sync/protocol'
 import { decodePayload, encodePayload, openPayload, sealPayload, sha256Hex } from './syncPackageCrypto'
 
+export const MAX_SYNC_PACKAGE_BYTES = 512 * 1024 * 1024
+
 const SYNC_ZIP_LIMITS: SafeZipLimits = {
-  maxArchiveBytes: 512 * 1024 * 1024,
+  maxArchiveBytes: MAX_SYNC_PACKAGE_BYTES,
   maxEntries: 16,
-  maxEntryBytes: 512 * 1024 * 1024,
+  maxEntryBytes: MAX_SYNC_PACKAGE_BYTES,
   maxTotalBytes: 1024 * 1024 * 1024,
 }
 

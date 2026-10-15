@@ -18,7 +18,11 @@ vi.mock('../../src/main/db/schema', () => ({
   quoteIdentifier: (name: string) => `"${name}"`,
   getWorksheetLocalColumns: () => ['业务年度', '月份', '岗位工资'].map(name => ({ columnName: name, field: { name } }))
 }))
-vi.mock('../../src/main/services/worksheetTable', () => ({ getWorksheetById: (name: string) => ({ name, worksheetId: name }) }))
+vi.mock('../../src/main/services/worksheetTable', () => ({
+  getWorksheetById: (name: string) => ({ name, worksheetId: name }),
+  getWorksheetByName: (name: string) => ({ name, worksheetId: name }),
+  tableNameOf: (worksheet: { name: string }) => `"${worksheet.name}"`
+}))
 vi.mock('../../src/main/services/personnelStatus', () => ({
   isPersonnelStatusSourceWorksheet: () => false,
   isPersonnelStatusTargetWorksheet: () => false,
@@ -31,6 +35,7 @@ vi.mock('../../src/main/services/monthly-payroll/integratedPayrollRules', () => 
 }))
 import { createRecord, updateRecord, deleteRecord, deleteRecords, clearWorksheet, wipeAllWorksheetData } from '../../src/main/services/worksheetRecords'
 import { sourceAlreadyReimbursed } from '../../src/main/reimbursement/services/sourceReimbursementService'
+import { restoreRecycleBinBatch } from '../../src/main/services/operationLog'
 
 beforeEach(() => {
   state.db = new DatabaseSync(':memory:')
@@ -39,8 +44,8 @@ beforeEach(() => {
       is_outdated INTEGER DEFAULT 0,outdated_at TEXT,outdated_reason TEXT,
       salary_push_status TEXT DEFAULT 'success',insurance_push_status TEXT DEFAULT 'success',voucher_push_status TEXT DEFAULT 'pending');
     INSERT INTO monthly_payroll_runs(id,year,month,archived_at) VALUES (1,2026,9,NULL),(2,2026,10,NULL),(3,2026,9,'archived');
-    CREATE TABLE operation_batches(id INTEGER PRIMARY KEY,kind TEXT,target_type TEXT,target_name TEXT,reason TEXT,meta_json TEXT);
-    CREATE TABLE record_change_logs(id INTEGER PRIMARY KEY,batch_id INTEGER,table_name TEXT,worksheet_name TEXT,record_id INTEGER,action TEXT,before_values TEXT,after_values TEXT);
+    CREATE TABLE operation_batches(id INTEGER PRIMARY KEY,kind TEXT,target_type TEXT,target_name TEXT,reason TEXT,meta_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE record_change_logs(id INTEGER PRIMARY KEY,batch_id INTEGER,table_name TEXT,worksheet_name TEXT,record_id INTEGER,action TEXT,before_values TEXT,after_values TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE import_batch_rows(batch_id INTEGER,worksheet_name TEXT,record_id INTEGER);
   `)
   for (const name of ['在职工资', '退休工资', '其他工资', '人事信息']) {
@@ -85,6 +90,24 @@ describe('手工工资变更与报表状态同事务保存', () => {
     state.db!.exec(`CREATE TRIGGER reject_salary BEFORE UPDATE ON "在职工资" BEGIN SELECT RAISE(ABORT,'模拟工资失败'); END`)
     await expect(updateRecord('在职工资', 1, { 岗位工资: 2000 })).rejects.toThrow('模拟工资失败')
     expect(run().is_outdated).toBe(0)
+  })
+  it('从回收站恢复工资后，同月旧报表失效', async () => {
+    await clearWorksheet('在职工资')
+    const batch = state.db!.prepare("SELECT id FROM operation_batches WHERE kind='worksheet.clear' ORDER BY id DESC LIMIT 1").get() as { id: number }
+    state.db!.exec(`UPDATE monthly_payroll_runs SET is_outdated=0,outdated_at=NULL,outdated_reason=NULL,salary_push_status='success',insurance_push_status='success',voucher_push_status='pending'`)
+    const restored = await restoreRecycleBinBatch(batch.id)
+    expect(restored.restoredRows).toBe(1)
+    expect(run()).toMatchObject({ is_outdated: 1, salary_push_status: 'needs-repush', insurance_push_status: 'needs-repush' })
+    expect(run(2).is_outdated).toBe(0)
+  })
+
+  it('回收站旧月工资不能混入当前三张工资表', async () => {
+    await clearWorksheet('在职工资')
+    const batch = state.db!.prepare("SELECT id FROM operation_batches WHERE kind='worksheet.clear' ORDER BY id DESC LIMIT 1").get() as { id: number }
+    state.db!.exec(`UPDATE "退休工资" SET "业务年度"='2026',"月份"='10'; UPDATE "其他工资" SET "业务年度"='2026',"月份"='10';`)
+
+    await expect(restoreRecycleBinBatch(batch.id)).rejects.toThrow('不能跨月恢复')
+    expect(state.db!.prepare('SELECT COUNT(*) AS total FROM "在职工资"').get()).toMatchObject({ total: 0 })
   })
 })
 

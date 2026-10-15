@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, firstVisibleSheetName, formatMoney, historySocialTaxTotal, insertSalaryWebTabsBeforeRetiredHousing, isReportPrintSheet, isSalaryWebSheetName, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, salaryPrintPageNumbersToRanges, salaryWorkbookSheetCandidates, shouldApplySalaryPreviewResponse, shouldApplyVoucherPageSummary, sourceKindText, splitAutomaticReportSheet } from './monthlyPayrollPageHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Clock, Document, DocumentChecked, Download, FolderOpened, Printer, Refresh, VideoPlay } from '@element-plus/icons-vue'
@@ -69,6 +69,8 @@ import type {
   WorkflowRunResult
 } from '@shared/types'
 import { findMonthlyPayrollArchivedSourcePaths } from '@shared/monthlyPayrollArchiveNaming'
+import { resolveMonthlyPayrollSourceVersion } from '../monthly-payroll/sourceVersionSelection'
+import { canRequestImportFileRebuild, shouldEnsureImportFiles } from '../monthly-payroll/importFileAvailability'
 
 const props = defineProps<{
   importWatcher?: ImportWatcherStatus | null
@@ -93,6 +95,7 @@ const history = ref<MonthlyPayrollRun[]>([])
 const historyLoading = ref(false)
 const sourceVersions = ref<MonthlyPayrollSourceVersion[]>([])
 const switchingSourceVersionId = ref<number | null>(null)
+const manuallySelectedSourceVersionIds = ref<Partial<Record<MonthlyPayrollSourceKind, number>>>({})
 // 2026-09-22 前权威来源存在本机 localStorage，两台客户端可能各选各的，与
 // shared/sync/appSettingsPolicy.ts 的既有决策（monthly-payroll 键同步、含 dataSourceMode）矛盾。
 // 现已改存 app_settings 的 monthly-payroll 键，跟着同步走。下面这个常量只用于一次性迁移旧值。
@@ -148,12 +151,21 @@ const printing = ref(false)
 const voucherPrintTotalPages = ref<number | null>(null)
 const voucherPrintTotalPagesLoading = ref(false)
 let voucherPageSummaryRequestId = 0
+let historyReportRequestId = 0
+const currentDate = ref(new Date())
+let currentDateTimer: ReturnType<typeof setInterval> | null = null
 
 onMounted(() => {
+  currentDate.value = new Date()
+  currentDateTimer = setInterval(() => { currentDate.value = new Date() }, 60_000)
   void refreshHistory({ autoOpenCurrentMonth: true })
   void loadPrintOptions()
   void loadMonthlyPayrollSettings()
   void loadTemporaryStaffOption()
+})
+
+onUnmounted(() => {
+  if (currentDateTimer) clearInterval(currentDateTimer)
 })
 
 watch(
@@ -304,7 +316,7 @@ const rebuildingImportFilesRunId = ref<number | null>(null)
  */
 async function ensureImportFilesReady(row: MonthlyPayrollRun): Promise<void> {
   const hasAll = row.insuranceImportPath && row.voucherImportPath && row.salaryImportPath
-  if (hasAll) return
+  if (!shouldEnsureImportFiles(Boolean(row.hasReportSnapshot), Boolean(hasAll))) return
   try {
     const result: MonthlyPayrollImportFileResult = await window.salaryApi.exportMonthlyPayrollImportFiles(row.id)
     row.insuranceImportPath = result.insuranceImportPath ?? row.insuranceImportPath
@@ -324,15 +336,7 @@ async function ensureImportFilesReady(row: MonthlyPayrollRun): Promise<void> {
 
 /** 有快照但四个导入文件在本机一个都没有——同步过来的记录就长这样。 */
 function canRebuildImportFiles(row: MonthlyPayrollRun): boolean {
-  if (!row.hasReportSnapshot) return false
-  return (
-    !row.insuranceImportPath &&
-    !row.voucherImportPath &&
-    !row.salaryImportPath &&
-    !row.payrollBackpayPath &&
-    !row.retiredSalaryImportPath &&
-    !row.retiredBackpayPath
-  )
+  return canRequestImportFileRebuild(Boolean(row.hasReportSnapshot))
 }
 
 function hasSalaryPushFiles(row: MonthlyPayrollRun): boolean {
@@ -467,7 +471,9 @@ async function viewHistoryReport(row: MonthlyPayrollRun) {
 }
 
 async function loadHistoryReport(row: MonthlyPayrollRun, showMessage: boolean) {
+  const requestId = ++historyReportRequestId
   const snapshot = await window.salaryApi.getMonthlyPayrollRunReport(row.id)
+  if (requestId !== historyReportRequestId) return
   if (!snapshot) {
     if (showMessage) ElMessage.warning('这条历史记录没有可查看的报表快照，且导出文件不存在')
     return
@@ -601,7 +607,7 @@ watch(
 )
 
 const currentPeriodKey = computed(() => {
-  const now = new Date()
+  const now = currentDate.value
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 })
 
@@ -615,6 +621,7 @@ const selectedPeriodText = computed(
   () => `${selectedPeriod.value.year}-${String(selectedPeriod.value.month).padStart(2, '0')}`
 )
 watch(selectedMonth, () => {
+  manuallySelectedSourceVersionIds.value = {}
   void refreshSourceVersions()
   // 换月份后上个月的核对结论不能留在屏幕上，否则容易被当成本月的。
   temporaryReconcile.value = null
@@ -707,18 +714,34 @@ function sourceVersionPath(version: MonthlyPayrollSourceVersion): string {
   return version.archivePath || version.filePath
 }
 
+function selectedSourceVersion(kind: MonthlyPayrollSourceKind): MonthlyPayrollSourceVersion | null {
+  const selectedId = manuallySelectedSourceVersionIds.value[kind]
+  if (!selectedId) return null
+  return sourceVersions.value.find((item) => item.id === selectedId && item.kind === kind) ?? null
+}
+
 function effectiveSourcePath(kind: MonthlyPayrollSourceKind, detectedPath?: string): string | undefined {
-  const version = currentSourceVersion(kind)
-  return detectedPath || (version ? sourceVersionPath(version) : undefined) || undefined
+  return resolveMonthlyPayrollSourceVersion({
+    detectedValue: detectedPath,
+    selectedVersion: selectedSourceVersion(kind),
+    currentVersion: currentSourceVersion(kind),
+    versionValue: sourceVersionPath
+  })
 }
 
 function effectiveSourceName(kind: MonthlyPayrollSourceKind, detectedName?: string): string | undefined {
-  return detectedName || currentSourceVersion(kind)?.fileName || undefined
+  return resolveMonthlyPayrollSourceVersion({
+    detectedValue: detectedName,
+    selectedVersion: selectedSourceVersion(kind),
+    currentVersion: currentSourceVersion(kind),
+    versionValue: (version) => version.fileName
+  })
 }
 
 function sourceVersionHint(kind: MonthlyPayrollSourceKind, fallback: string, detectedPath?: string): string {
-  if (detectedPath) return fallback
-  const version = currentSourceVersion(kind)
+  const selectedVersion = selectedSourceVersion(kind)
+  if (detectedPath && !selectedVersion) return fallback
+  const version = selectedVersion ?? currentSourceVersion(kind)
   if (!version) return fallback
   return `当前有效版本：${version.fileName}，${version.rowCount} 行，合计 ${formatMoney(version.totalAmount)}`
 }
@@ -746,6 +769,10 @@ async function switchSourceVersion(version: MonthlyPayrollSourceVersion): Promis
   switchingSourceVersionId.value = version.id
   try {
     await window.salaryApi.setMonthlyPayrollSourceVersionCurrent(version.id)
+    manuallySelectedSourceVersionIds.value = {
+      ...manuallySelectedSourceVersionIds.value,
+      [version.kind]: version.id
+    }
     ElMessage.success('已切回源文件版本')
     await refreshHistory()
   } catch (error) {
@@ -1522,16 +1549,17 @@ function resolveSalaryPrintPaths():
       extraSheets: salaryCompanionSheets()
     }
   }
-  const salaryWorkbookPath =
-    salarySourcePath.value || selectedHistoryRun.value?.sourceSalaryPath || ''
+  const viewingHistory = !isSelectedMonthCurrent.value && Boolean(selectedHistoryRun.value)
+  const salaryWorkbookPath = viewingHistory
+    ? selectedHistoryRun.value?.sourceSalaryPath || salarySourcePath.value || ''
+    : salarySourcePath.value || selectedHistoryRun.value?.sourceSalaryPath || ''
   if (!salaryWorkbookPath) return null
   return {
     salaryWorkbookPath,
     salaryWorkbookFallbackPaths: getArchivedSalaryWorkbookPaths(selectedHistoryRun.value),
-    taxWorkbookPath:
-      effectiveSourcePath('tax', detected.value?.taxWorkbookPath) ||
-      selectedHistoryRun.value?.sourceTaxPath ||
-      undefined,
+    taxWorkbookPath: viewingHistory
+      ? selectedHistoryRun.value?.sourceTaxPath || effectiveSourcePath('tax', detected.value?.taxWorkbookPath) || undefined
+      : effectiveSourcePath('tax', detected.value?.taxWorkbookPath) || selectedHistoryRun.value?.sourceTaxPath || undefined,
     taxWorkbookFallbackPaths: getArchivedTaxWorkbookPaths(selectedHistoryRun.value),
     // 业务顺序：公办在职 → 遗补 → 退休房补，三张表同一份输出、同一种纸张。
     extraSheets: salaryCompanionSheets()
@@ -2447,6 +2475,13 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                   :loading="cancelingMonthCloseId === row.id"
                   @click="cancelHistoryMonthClose(row)"
                 >反月结</el-button>
+                <el-tooltip
+                  v-else-if="row.archivedAt"
+                  content="反月结只能在执行本次月结的电脑上操作"
+                  placement="top"
+                >
+                  <el-tag size="small" type="info">请到月结电脑反月结</el-tag>
+                </el-tooltip>
                 <el-button
                   v-else
                   size="small"

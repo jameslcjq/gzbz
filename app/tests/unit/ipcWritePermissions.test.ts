@@ -16,7 +16,7 @@ const event = { sender, senderFrame: frame } as any
 describe('工资写接口权限矩阵', () => {
   it('只读角色不能月结、反月结、删记录或运行写工作流', async () => {
     state.roles = ['payroll-viewer']
-    for (const channel of ['monthly-payroll:archive-run', 'monthly-payroll:cancel-month-close', 'monthly-payroll:delete-run', 'app:run-workflow', 'monthly-payroll:update-review-status', 'monthly-payroll:export-import-files', 'integrated-salary:initialize', 'mail:check', 'performance-payroll:generate-from-history', 'personnel-expense-plan:prefill']) {
+    for (const channel of ['monthly-payroll:archive-run', 'monthly-payroll:cancel-month-close', 'monthly-payroll:delete-run', 'app:run-workflow', 'monthly-payroll:update-review-status', 'monthly-payroll:export-import-files', 'integrated-salary:initialize', 'performance-payroll:generate-from-history', 'personnel-expense-plan:prefill']) {
       await expect(assertIpcSecurity(event, channel)).rejects.toThrow('缺少权限')
     }
     await expect(assertIpcSecurity(event, 'monthly-payroll:get-run-report')).resolves.toBeDefined()

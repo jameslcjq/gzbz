@@ -41,6 +41,9 @@ const LOCAL_ONLY_COLUMNS_BY_TABLE: ReadonlyMap<string, ReadonlySet<string>> = ne
   // 两台机器上同一张发票行号不同，而这张表没有声明外键、引擎无法按 sync_uid 映射，
   // 硬搬过去会指向错误的发票。updated_at 同样留本机，只是本地写入的记账时间。
   ['mobile_invoice_captures', new Set(['local_invoice_id', 'updated_at'])],
+  // 疑似重复引用保存的是本机 invoice.id。另一台的整数行号没有相同含义；
+  // 详情会按收款人、日期、金额实时查重，因此该提示引用只留在生成它的机器。
+  ['invoice', new Set(['dup_warning_id'])],
   ['reimbursement_batch', new Set(['import_status', 'updated_at'])]
 ])
 

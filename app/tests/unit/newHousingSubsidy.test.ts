@@ -15,10 +15,22 @@ const state = vi.hoisted(() => ({
   db: undefined as DatabaseSync | undefined,
   root: '',
   period: { year: 2026, month: 3 },
-  pensionRows: [] as Array<Record<string, unknown>>
+  pensionRows: [] as Array<Record<string, unknown>>,
+  failExport: false
 }))
 
-const RETIRED_COLUMNS = ['单位名称', '工资类别编码', '工资类别名称', '姓名', '证件号码', '工资批次编码', '住房补贴', '补发工资']
+vi.mock('xlsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('xlsx')>()
+  return {
+    ...actual,
+    writeFile: (...args: Parameters<typeof actual.writeFile>) => {
+      if (state.failExport) throw new Error('模拟核算明细导出失败')
+      return actual.writeFile(...args)
+    }
+  }
+})
+
+const RETIRED_COLUMNS = ['单位名称', '工资类别编码', '工资类别名称', '姓名', '证件号码', '工资批次编码', '业务年度', '月份', '住房补贴', '补发工资']
 
 vi.mock('../../src/main/db/connection', () => ({
   getDatabase: async () => state.db,
@@ -61,7 +73,7 @@ const FILE = 'D:/下载/人员明细导出.xls'
 
 function addRetired(idCard: string, housing: number | string | null): void {
   state.db!.prepare(
-    `INSERT INTO "退休工资" ("单位名称","工资类别编码","工资类别名称","姓名","证件号码","工资批次编码","住房补贴") VALUES ('测试学校','006','事业退休',?,?,'001',?)`
+    `INSERT INTO "退休工资" ("单位名称","工资类别编码","工资类别名称","姓名","证件号码","工资批次编码","业务年度","月份","住房补贴") VALUES ('测试学校','006','事业退休',?,?,'001',2026,3,?)`
   ).run(`人员${idCard}`, idCard, housing)
 }
 
@@ -89,12 +101,15 @@ beforeEach(() => {
   state.db = new DatabaseSync(':memory:')
   state.period = { year: 2026, month: 3 }
   state.pensionRows = []
+  state.failExport = false
   state.db.exec(`
     CREATE TABLE "退休工资" (id INTEGER PRIMARY KEY, ${RETIRED_COLUMNS.map((column) => `"${column}"`).join(', ')}, md_updated_at TEXT);
     CREATE TABLE history_salary_periods (id INTEGER PRIMARY KEY, unit_key TEXT, year INTEGER, month INTEGER);
     CREATE TABLE history_salary_records (id INTEGER PRIMARY KEY, period_id INTEGER, salary_type_id TEXT, salary_category TEXT, batch_id TEXT, name TEXT, id_card TEXT, values_json TEXT);
     CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT);
+    CREATE TABLE monthly_payroll_runs (id INTEGER PRIMARY KEY, year INTEGER, month INTEGER, archived_at TEXT, is_outdated INTEGER DEFAULT 0, outdated_at TEXT, outdated_reason TEXT, salary_push_status TEXT DEFAULT 'success', insurance_push_status TEXT DEFAULT 'success', voucher_push_status TEXT DEFAULT 'success');
+    INSERT INTO monthly_payroll_runs(id,year,month) VALUES(1,2026,3);
   `)
 })
 afterEach(() => {
@@ -163,6 +178,21 @@ describe('退休房补调整：比对', () => {
 })
 
 describe('退休房补调整：写入', () => {
+  it('房补写入成功但核算明细导出失败时明确返回部分完成', async () => {
+    addDecemberHistory([{ idCard: 'A', housing: 1500 }])
+    addRetired('A', 1500)
+    addPension('A', 6548.7)
+    state.failExport = true
+
+    const result = await applyRetireeHousing({ filePath: FILE, selectedKeys: ['A'] })
+
+    expect(housingOf('A')).toBe(1610)
+    expect(result.updatedRows).toBe(1)
+    expect(result.detailPath).toBe('')
+    expect(result.messages.join('\n')).toContain('已经写入，请勿重复执行')
+    expect(result.messages.join('\n')).toContain('模拟核算明细导出失败')
+  })
+
   it('写入只改勾选的人；再比对时已是新标准；重复写入不出错；可撤销', async () => {
     addDecemberHistory([{ idCard: 'A', housing: 1500 }, { idCard: 'B', housing: 1500 }])
     addRetired('A', 1500)
@@ -175,6 +205,7 @@ describe('退休房补调整：写入', () => {
     expect(housingOf('A')).toBe(1610)
     expect(housingOf('B')).toBe(1610)
     expect(result.detailPath).toContain('退休房补核算_')
+    expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get()!.is_outdated).toBe(1)
 
     const again = await previewRetireeHousing({ filePath: FILE })
     expect(again.changes).toEqual([])
@@ -182,11 +213,13 @@ describe('退休房补调整：写入', () => {
     expect((await applyRetireeHousing({ filePath: FILE, selectedKeys: ['A'] })).updatedRows).toBe(0)
 
     state.db!.exec(`UPDATE "退休工资" SET "住房补贴" = 1700 WHERE "证件号码" = 'B'`)
+    state.db!.exec(`UPDATE monthly_payroll_runs SET is_outdated=0,outdated_at=NULL,outdated_reason=NULL,salary_push_status='success',insurance_push_status='success',voucher_push_status='success'`)
     // 上面那次没有可写的人，不留批次；撤销的就是真正的那次写入
     const reverted = await revertLastRetireeHousing()
     expect(housingOf('A')).toBe(1500)
     expect(housingOf('B')).toBe(1700) // 写入后被改过：不覆盖
     expect(reverted.skippedRows).toBe(1)
+    expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get()!.is_outdated).toBe(1)
     await expect(revertLastRetireeHousing()).rejects.toThrow('没有可撤销')
   })
 })

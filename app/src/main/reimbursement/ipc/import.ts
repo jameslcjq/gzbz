@@ -188,6 +188,7 @@ export function setupImportIpc() {
       const db = getDb()
       
       let insertedCount = 0
+      let skippedCount = 0
       
       runInTransaction(() => {
         for (let i = 2; i <= sheet.rowCount; i++) {
@@ -239,14 +240,9 @@ export function setupImportIpc() {
              sql = `INSERT OR REPLACE INTO ${tableSql} (${cols}) VALUES (${placeholders})`
           }
           
-          try {
-             db.prepare(sql).run(...values)
-             insertedCount++
-          } catch (e) {
-             if (duplicateStrategy !== 'skip') {
-               throw e;
-             }
-          }
+          const result = db.prepare(sql).run(...values)
+          if (result.changes > 0) insertedCount++
+          else skippedCount++
         }
       })
 
@@ -254,7 +250,7 @@ export function setupImportIpc() {
       if (tableName === 'account_subject' && insertedCount > 0) schedulePushAccountSubjects()
 
       revokeImportFile(safePath)
-      return { success: true, insertedCount }
+      return { success: true, insertedCount, skippedCount }
     } catch (error: any) {
       return { success: false, error: error.message }
     }

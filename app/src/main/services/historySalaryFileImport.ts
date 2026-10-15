@@ -9,7 +9,12 @@ import type { HistorySalarySnapshotRecord } from './historySalarySnapshot'
 import { readWorkbookRows } from './excelWorkbookRows'
 import { inferWorksheet } from './worksheetInference'
 import { getWorksheetByName } from './worksheetTable'
-import { historyUnitKey, listHistorySalaryPeriods, savePeriod } from './historySalary'
+import {
+  assertHistoryPeriodsWritable,
+  historyUnitKey,
+  listHistorySalaryPeriods,
+  savePeriod
+} from './historySalary'
 import { readUnitSettings } from './unitSettings'
 
 const supportedWorksheetNames = new Set(['在职工资', '退休工资', '其他工资'])
@@ -125,9 +130,16 @@ export async function importHistorySalaryFiles(): Promise<HistorySalarySyncResul
 
   const syncedPeriods: HistorySalaryPeriod[] = []
   let syncedRows = 0
-  for (const target of grouped.values()) {
-    if (target.records.length === 0) continue
-    await savePeriod(unitKey, target.period, target.records, target.configs, 'integrated')
+  const targets = Array.from(grouped.values()).filter((target) => target.records.length > 0)
+  await assertHistoryPeriodsWritable(
+    unitKey,
+    targets.map((target) => target.period),
+    'integrated'
+  )
+  for (const target of targets) {
+    await savePeriod(unitKey, target.period, target.records, target.configs, 'integrated', false, {
+      replaceSalaryTypeIds: target.configs.map((config) => config.salaryTypeId)
+    })
     syncedPeriods.push(target.period)
     syncedRows += target.records.length
   }

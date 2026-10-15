@@ -42,7 +42,7 @@ watch(
   { immediate: true }
 )
 
-async function runPreview(): Promise<void> {
+async function runPreview(options: { preserveResult?: boolean } = {}): Promise<void> {
   if (!filePath.value) {
     ElMessage.warning('请先选择调资简表，或把简表放进导入目录')
     return
@@ -53,7 +53,7 @@ async function runPreview(): Promise<void> {
     preview.value = next
     // 普通差异默认勾选；清零、降低默认不勾，逐条确认。
     selectedKeys.value = next.changes.filter((change) => change.flag === 'normal').map((change) => change.key)
-    result.value = null
+    if (!options.preserveResult) result.value = null
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -77,7 +77,7 @@ async function apply(): Promise<void> {
     })
     ElMessage.success(result.value.messages[0] ?? '已完成')
     emit('changed')
-    await runPreview()
+    await runPreview({ preserveResult: true })
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {

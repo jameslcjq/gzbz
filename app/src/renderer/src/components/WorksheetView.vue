@@ -180,10 +180,12 @@ watch(() => props.worksheet.worksheetId, () => {
 watch(
   () => props.records?.rows,
   (rows) => {
-    const currentIds = new Set((rows ?? []).map(recordKey))
-    selectedRows.value = selectedRows.value.filter((row) => currentIds.has(recordKey(row)))
-    if (selectedRecord.value && !currentIds.has(recordKey(selectedRecord.value))) {
-      selectedRecord.value = null
+    const currentById = new Map((rows ?? []).map((row) => [recordKey(row), row]))
+    selectedRows.value = selectedRows.value
+      .map((row) => currentById.get(recordKey(row)))
+      .filter((row): row is WorksheetRecord => Boolean(row))
+    if (selectedRecord.value) {
+      selectedRecord.value = currentById.get(recordKey(selectedRecord.value)) ?? null
     }
   }
 )

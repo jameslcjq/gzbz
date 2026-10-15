@@ -85,6 +85,10 @@ export async function fillTownshipIdCardsByHrName(): Promise<TownshipIdCardFillR
 
       const current = normalizeIdCard(readValue(township, row, '身份证号'))
       if (current === idCard) continue
+      if (current) {
+        issues.push({ name, rowId, reason: 'conflict', matchedCount: 1 })
+        continue
+      }
       await run(
         database,
         `UPDATE ${township.tableName} SET ${quoteIdentifier(idCardColumn)} = ?, "md_updated_at" = ? WHERE "id" = ?`,
@@ -107,6 +111,7 @@ export async function fillTownshipIdCardsByHrName(): Promise<TownshipIdCardFillR
     updatedRows,
     notFoundRows: issues.filter((issue) => issue.reason === 'not-found').length,
     duplicateRows: issues.filter((issue) => issue.reason === 'duplicate').length,
+    conflictRows: issues.filter((issue) => issue.reason === 'conflict').length,
     issues
   }
 }

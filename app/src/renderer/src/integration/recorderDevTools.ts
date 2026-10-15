@@ -139,6 +139,8 @@ export function mountPortalRecorderDevTools(options: {
     const nativeRes = await startNativeRecording(targets)
     const installRes = await installRecorderIntoTargets(targets, buildRecorderInstallScript(sessionId))
     if (!installRes.ok || installRes.frameCount <= 0) {
+      await stopNativeRecording()
+      sessionId = ''
       window.alert(
         '录制安装失败：' +
           (installRes.reason || '没有成功注入到门户页面，请等页面加载完成后再试')
@@ -208,6 +210,7 @@ export function mountPortalRecorderDevTools(options: {
       }
       if (sessionId) {
         appendNativeEvents(await stopNativeRecording())
+        sessionId = ''
       }
     } finally {
       stopping = false
@@ -494,6 +497,7 @@ export function mountPortalRecorderDevTools(options: {
 
   return () => {
     if (pollTimer !== null) window.clearInterval(pollTimer)
+    if (sessionId) void stopNativeRecording().finally(() => { sessionId = '' })
     startBtn.remove()
     stopBtn.remove()
   }

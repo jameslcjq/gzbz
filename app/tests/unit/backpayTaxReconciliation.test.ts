@@ -12,7 +12,11 @@ vi.mock('../../src/main/services/monthly-payroll/monthlyPayrollIdentityAliases',
   readConfirmedIdentityAliasMap: async () => state.aliases
 }))
 
-import { reconcileMonthlyPayrollReport } from '../../src/main/services/monthly-payroll/monthlyPayrollReconciliation'
+import {
+  buildMonthlyPayrollReconciliationSummary,
+  isMonthlyPayrollReconciliationReusable,
+  reconcileMonthlyPayrollReport
+} from '../../src/main/services/monthly-payroll/monthlyPayrollReconciliation'
 
 // 补发工资明细：第 10 列（下标 9）是个税扣款，负数。
 const backpaySheet = (rows: Array<[string, number]>) => ({
@@ -43,16 +47,27 @@ async function taxIssues(input: { taxRows: Array<[string, string, number]>; back
 // 回测 2026-09 发现：个税文件里有不在在职工资表的临时人员（杨振邦 61.10），
 // 以前一律按错误处理，报表直接出不来。
 describe('补发工资个税核对：不在在职工资表的人只提醒', () => {
+  it('无错误的通过或提醒状态都可沿用相同报表，失败状态不可沿用', () => {
+    expect(isMonthlyPayrollReconciliationReusable('passed')).toBe(true)
+    expect(isMonthlyPayrollReconciliationReusable('warning')).toBe(true)
+    expect(isMonthlyPayrollReconciliationReusable('failed')).toBe(false)
+    expect(isMonthlyPayrollReconciliationReusable(undefined)).toBe(false)
+  })
+
   it('临时人员的个税不算错误，单列提醒写明是谁、多少钱', async () => {
-    const issues = await taxIssues({
+    const input = {
       taxRows: [['A', '单建昌', 58.54], ['B', '孙玉之', 55.99], ['X', '杨振邦', 61.1]],
       backpay: [['A', 58.54], ['B', 55.99]],
       active: ['A', 'B']
-    })
+    }
+    const issues = await taxIssues(input)
     expect(issues.filter((issue) => issue.severity === 'error')).toEqual([])
     expect(issues).toHaveLength(1)
     expect(issues[0].severity).toBe('warning')
     expect(issues[0].message).toContain('杨振邦 61.10')
+
+    expect(buildMonthlyPayrollReconciliationSummary('warning', 5, 0, 1))
+      .toBe('自动复核通过，有 1 项提醒')
   })
 
   it('在职工资表上的人个税对不上，仍是错误', async () => {

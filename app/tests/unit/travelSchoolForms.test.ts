@@ -4,6 +4,24 @@ import { renderSchoolForms, schoolFormCss } from '../../src/shared/travelSchoolF
 const line = { travel_date: '2026-09-16', start_place: '学校', end_place: '县城', purpose: '培训', days: 1, meal_allowance: 20, transport_fee: 100, hotel_fee: 200, city_transport_fee: 10, allowance_amount: 30, insurance_fee: 5, ticket_fee: 2 }
 const app = { school_id: 1, school_name: '沭阳塘沟高级中学', applicant_name: '<张老师>', total_amount: 367, lines: [line] }
 describe('两张学校差旅样表', () => {
+  it('R-GZ-20261015-18：多日行程的至日期按天数推算，并正确跨月跨年', () => {
+    const html = renderSchoolForms('school-expense', [{
+      ...app,
+      lines: [
+        { ...line, travel_date: '2026-09-30', days: 2 },
+        { ...line, travel_date: '2026-12-31', days: 2 }
+      ]
+    }])
+    const rows = [...html.matchAll(/<tr class="sf-trip">([\s\S]*?)<\/tr>/g)].map(match => match[1])
+    const cell = (row: string, className: string): string =>
+      new RegExp(`<td class="${className}"><span class="tv-v">([^<]*)<\\/span>`).exec(row)?.[1] || ''
+
+    expect([cell(rows[0], 'sf-c-start-date'), cell(rows[0], 'sf-c-start-day')]).toEqual(['09', '30'])
+    expect([cell(rows[0], 'sf-c-end-date'), cell(rows[0], 'sf-c-end-day')]).toEqual(['10', '01'])
+    expect([cell(rows[1], 'sf-c-start-date'), cell(rows[1], 'sf-c-start-day')]).toEqual(['12', '31'])
+    expect([cell(rows[1], 'sf-c-end-date'), cell(rows[1], 'sf-c-end-day')]).toEqual(['01', '01'])
+  })
+
   it('报销单各项合计包含保险订退票费，签字不预填', () => {
     const html = renderSchoolForms('school-expense', [app])
     expect(html).toContain('沭阳塘沟高级中学报销单')

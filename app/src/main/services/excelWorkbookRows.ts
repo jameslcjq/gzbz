@@ -1,7 +1,7 @@
 import { readExternalWorkbook } from './readExternalWorkbook'
 import * as XLSX from 'xlsx'
 import { getWorksheetLocalColumns } from '../db/schema'
-import { getHeaderAliases, getMultiRowConfig } from './worksheetInference'
+import { findBestHeaderRow, getHeaderAliases, getMultiRowConfig } from './worksheetInference'
 import type { WorksheetMeta } from '../../shared/types'
 
 type ReadWorkbookRowsOptions = {
@@ -135,10 +135,17 @@ function readSimpleSheet(
     defval: null,
     raw: false
   })
-  const headerRow = aoa[0] as unknown[] | undefined
+  // 与 inferWorksheet 共用同一套前 30 行表头定位，避免识别成功后又把标题行当字段。
+  const detectedHeader = findBestHeaderRow(aoa, [worksheet])
+  const headerRowIndex = detectedHeader?.rowIndex ?? 0
+  const headerRow = aoa[headerRowIndex] as unknown[] | undefined
   if (!headerRow) throw new Error('Excel 中没有可读取的表头')
   validateSimpleSheetHeaders(trimEmptyHeaders(headerRow.map((value) => normalizeCell(value))), worksheet, options)
-  return XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: null, raw: false })
+  return XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+    defval: null,
+    raw: false,
+    range: headerRowIndex
+  })
 }
 
 function validateSimpleSheetHeaders(

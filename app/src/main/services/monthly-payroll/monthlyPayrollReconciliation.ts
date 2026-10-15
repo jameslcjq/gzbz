@@ -41,6 +41,23 @@ type CheckResult = Omit<MonthlyPayrollReconciliationCheck, 'issueCount' | 'statu
 
 const MONEY_TOLERANCE = 0.01
 
+export function buildMonthlyPayrollReconciliationSummary(
+  status: MonthlyPayrollReconciliationResult['status'],
+  passedCheckCount: number,
+  errorCount: number,
+  warningCount: number
+): string {
+  if (status === 'passed') return `自动复核通过：${passedCheckCount} 项关卡已通过`
+  if (status === 'warning') return `自动复核通过，有 ${warningCount} 项提醒`
+  return `自动复核未通过：发现 ${errorCount} 项错误、${warningCount} 项提醒`
+}
+
+export function isMonthlyPayrollReconciliationReusable(
+  status: MonthlyPayrollReconciliationResult['status'] | undefined
+): boolean {
+  return status === 'passed' || status === 'warning'
+}
+
 export async function reconcileMonthlyPayrollReport(
   input: ReconcileInput
 ): Promise<MonthlyPayrollReconciliationResult> {
@@ -128,9 +145,12 @@ export async function reconcileMonthlyPayrollReport(
   return {
     status,
     generatedAt: new Date().toISOString(),
-    summary: status === 'passed'
-      ? `自动复核通过：${checks.filter((check) => check.status === 'passed').length} 项关卡已通过`
-      : `自动复核未通过：发现 ${errorCount} 项错误、${warningCount} 项提醒`,
+    summary: buildMonthlyPayrollReconciliationSummary(
+      status,
+      checks.filter((check) => check.status === 'passed').length,
+      errorCount,
+      warningCount
+    ),
     checks,
     issues
   }

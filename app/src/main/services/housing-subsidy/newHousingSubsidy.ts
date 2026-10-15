@@ -192,10 +192,18 @@ export async function applyRetireeHousing(input: RetireeHousingApplyInput): Prom
     meta: { filePath: input.filePath, period, basePeriod: ctx.basePeriod, pensionPeriod: ctx.pension.period },
     updates
   })
-  const detailPath = writeDetailWorkbook(ctx, chosen)
+  let detailPath = ''
+  let detailError = ''
+  try {
+    detailPath = writeDetailWorkbook(ctx, chosen)
+  } catch (error) {
+    detailError = error instanceof Error ? error.message : String(error)
+  }
   const messages = [
-    `已调整 ${updates.length} 人的退休房补`,
-    `核算明细已导出：${detailPath}`,
+    `已调整 ${updates.length} 人的退休房补并记录操作日志`,
+    detailPath
+      ? `核算明细已导出：${detailPath}`
+      : `核算明细导出失败，但退休房补已经写入，请勿重复执行；失败原因：${detailError}`,
     '追溯差额请按生效月份自行核算，填入退休工资的补发工资；生成月度报表时会自动出退休房补变动文件'
   ]
   const staleCount = selected.size - chosen.length

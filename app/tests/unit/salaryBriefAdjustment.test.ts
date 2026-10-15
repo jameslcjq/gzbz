@@ -23,7 +23,10 @@ vi.mock('../../src/main/db/connection', () => ({
     return { lastId: Number(result.lastInsertRowid), changes: result.changes }
   }
 }))
-vi.mock('../../src/main/db/schema', () => ({ quoteIdentifier: (name: string) => `"${name}"` }))
+vi.mock('../../src/main/db/schema', () => ({
+  quoteIdentifier: (name: string) => `"${name}"`,
+  getWorksheetLocalColumns: () => ['业务年度', '月份'].map(name => ({ columnName: name, field: { name } }))
+}))
 vi.mock('../../src/main/services/worksheetTable', () => ({
   getWorksheetByName: (name: string) => ({ name }),
   tableNameOf: (sheet: { name: string }) => `"${sheet.name}"`,
@@ -74,10 +77,12 @@ beforeEach(() => {
   state.mode = 'integrated'
   state.db = new DatabaseSync(':memory:')
   state.db.exec(`
-    CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "姓名" TEXT, "证件号码" TEXT, "工资批次编码" TEXT, "岗位工资" REAL, "薪级工资" REAL, "岗位津贴" REAL, "生活补贴" REAL, md_updated_at TEXT);
+    CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "姓名" TEXT, "证件号码" TEXT, "工资批次编码" TEXT, "业务年度" TEXT DEFAULT '2026', "月份" TEXT DEFAULT '10', "岗位工资" REAL, "薪级工资" REAL, "岗位津贴" REAL, "生活补贴" REAL, md_updated_at TEXT);
     CREATE TABLE "人事信息" (id INTEGER PRIMARY KEY, "姓名" TEXT, "身份证号码" TEXT, "人员编号" TEXT, md_updated_at TEXT);
     CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT);
+    CREATE TABLE monthly_payroll_runs (id INTEGER PRIMARY KEY, year INTEGER, month INTEGER, archived_at TEXT, is_outdated INTEGER DEFAULT 0, outdated_at TEXT, outdated_reason TEXT, salary_push_status TEXT DEFAULT 'success', insurance_push_status TEXT DEFAULT 'success', voucher_push_status TEXT DEFAULT 'success');
+    INSERT INTO monthly_payroll_runs(id,year,month) VALUES(1,2026,10);
   `)
   addActive('A', '叶志中', [2404, 1100, 882, 985])
   addActive('A', '叶志中', [0, 0, 0, 0], '002') // 数币批次不参加比对
@@ -120,6 +125,7 @@ describe('调资简表写入（本地数据模式）', () => {
     expect(active('H').岗位工资).toBe(2398) // 清零没勾，不动
     expect(hrCode('A')).toBe('001')
     expect(hrCode('H')).toBe('254')
+    expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get()!.is_outdated).toBe(1)
 
     // 第二年：不用再指定，按编号对上
     const next = await previewSalaryBrief({ filePath: path })
@@ -133,12 +139,14 @@ describe('调资简表写入（本地数据模式）', () => {
     await applySalaryBrief({ filePath: path, assignments: { '254': 'H' }, selectedKeys: preview.changes.map((change) => change.key) })
     expect(active('H').岗位工资).toBe(0)
     state.db!.exec(`UPDATE "在职工资" SET "岗位工资" = 100 WHERE "证件号码" = 'H' AND "工资批次编码" = '001'`)
+    state.db!.exec(`UPDATE monthly_payroll_runs SET is_outdated=0,outdated_at=NULL,outdated_reason=NULL,salary_push_status='success',insurance_push_status='success',voucher_push_status='success'`)
 
     const reverted = await revertLastSalaryBrief()
     expect(active('A').薪级工资).toBe(1100)
     expect(active('H').岗位工资).toBe(100) // 写入后被改过：不覆盖
     expect(reverted.skippedRows).toBe(1)
     expect(hrCode('A')).toBe('')
+    expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get()!.is_outdated).toBe(1)
     await expect(revertLastSalaryBrief()).rejects.toThrow('没有可撤销')
   })
 })

@@ -152,13 +152,27 @@ export async function runPivot(config: PivotConfig): Promise<PivotResult> {
     return `${alias}.${quoteIdentifier(localColumn)}`
   }
 
+  const usedAliases = new Set<string>()
+  const uniqueAlias = (worksheetId: string, fieldName: string): string => {
+    if (!usedAliases.has(fieldName)) {
+      usedAliases.add(fieldName)
+      return fieldName
+    }
+    const worksheetName = worksheets.find((item) => item.worksheetId === worksheetId)?.name || worksheetId
+    let alias = `${fieldName}（${worksheetName}）`
+    let suffix = 2
+    while (usedAliases.has(alias)) alias = `${fieldName}（${worksheetName}${suffix++}）`
+    usedAliases.add(alias)
+    return alias
+  }
+
   const rowExpressions = config.rows.map((row) => ({
     expr: resolveColumn(row.worksheetId, row.fieldName),
-    alias: rowAliasFor(row.fieldName)
+    alias: uniqueAlias(row.worksheetId, row.fieldName)
   }))
   const columnExpressions = config.columns.map((col) => ({
     expr: resolveColumn(col.worksheetId, col.fieldName),
-    alias: rowAliasFor(col.fieldName)
+    alias: uniqueAlias(col.worksheetId, col.fieldName)
   }))
   const valueExpressions = config.values.map((value, index) => {
     const ref = resolveColumn(value.worksheetId, value.fieldName)
@@ -224,10 +238,6 @@ export async function runPivot(config: PivotConfig): Promise<PivotResult> {
     rows,
     totalRows: rows.length
   }
-}
-
-function rowAliasFor(fieldName: string): string {
-  return fieldName
 }
 
 function buildAggregation(columnExpr: string, agg: PivotConfig['values'][number]['agg']): string {

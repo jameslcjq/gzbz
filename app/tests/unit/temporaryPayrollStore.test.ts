@@ -16,7 +16,8 @@ import templateFixture from '../fixtures/temporary-payroll-template-v1.json'
 
 const state = vi.hoisted(() => ({
   db: undefined as DatabaseSync | undefined,
-  workbooks: new Map<string, unknown>()
+  workbooks: new Map<string, unknown>(),
+  workbookReads: 0
 }))
 
 vi.mock('../../src/main/db/connection', () => ({
@@ -47,6 +48,7 @@ vi.mock('../../src/main/services/localSalaryCycle', () => ({
 }))
 vi.mock('../../src/main/services/readExternalWorkbook', () => ({
   readExternalWorkbook: async (filePath: string) => {
+    state.workbookReads += 1
     const workbook = state.workbooks.get(filePath)
     if (!workbook) throw new Error(`测试未准备这个文件：${filePath}`)
     return workbook
@@ -178,6 +180,7 @@ beforeEach(async () => {
   state.db = new DatabaseSync(':memory:')
   state.db.exec('PRAGMA foreign_keys = ON')
   state.workbooks.clear()
+  state.workbookReads = 0
   await ensureTemporaryPayrollSchema(state.db as never)
   registerWorkbook('/declaration.xls', declarationRows, 'Sheet1')
 })
@@ -548,6 +551,29 @@ describe('月度核对关卡', () => {
     const totals = await readTemporaryPayrollTotals('2026-09')
     expect(totals.headcount.injury).toBe(4)
     expect(totals.headcount['pension-enterprise']).toBe(5)
+  })
+
+  it('R-GZ-20261015-01：参保开关留空不落成未参保，回读按金额判断', async () => {
+    seedActiveFrom241(241)
+    const 人员 = [{ ...临时五人[0], 是否参加工伤保险: '' }]
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...人员), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+
+    const stored = state.db!.prepare(
+      'SELECT coverage_injury, coverage_known_mask FROM temporary_payroll_records'
+    ).get() as { coverage_injury: number; coverage_known_mask: number }
+    expect(stored.coverage_injury).toBe(0)
+    expect(stored.coverage_known_mask & (1 << 3)).toBe(0)
+
+    const totals = await readTemporaryPayrollTotals('2026-09')
+    expect(totals.headcount.injury).toBe(1)
+  })
+
+  it('提交只读取并解析一次工作簿', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', 临时五人[0]), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    expect(state.workbookReads).toBe(1)
   })
 
   it('没填证件号码的人照样算人——按姓名认，不能只统计非空证件号码', async () => {

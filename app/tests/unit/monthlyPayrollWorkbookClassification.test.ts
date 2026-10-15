@@ -20,7 +20,16 @@ vi.mock('../../src/main/config/paths', () => ({
   importFailedFolder: ''
 }))
 
-import { classifyMonthlyPayrollFile } from '../../src/main/services/excelImportWatcher'
+import {
+  classifyMonthlyPayrollFile,
+  reservedWorkflowWorksheetName
+} from '../../src/main/services/excelImportWatcher'
+
+const RETIRED_SALARY_HEADERS = [
+  '单位编码', '单位名称', '工资类别编码', '工资类别名称', '业务年度', '月份', '姓名', '证件号码',
+  '工资批次编码', '工资批次名称', '内设部门编码', '内设部门名称', '住房补贴', '补发工资', '其他一',
+  '应发工资小计', '代扣工资', '实发合计', '备注一', '备注'
+]
 
 describe('工资报账来源文件按真实工作簿内容分类', () => {
   let root = ''
@@ -89,5 +98,19 @@ describe('工资报账来源文件按真实工作簿内容分类', () => {
       ['019124', '张三', '320101199001010011', 3210, 396.16, 198.08, 99.04, 24.29]
     ])
     expect((await classifyMonthlyPayrollFile(active))).not.toBe('temporary-payroll')
+  })
+
+  it.each([
+    'grxxlist工资明细.xlsx',
+    '正常工资薪金所得-工资明细.xlsx',
+    '参保职工列表模板-工资明细.xlsx'
+  ])('已按内容确认的工资明细不会被专项文件名截留：%s', async (fileName) => {
+    const row = RETIRED_SALARY_HEADERS.map(() => '' as unknown)
+    row[RETIRED_SALARY_HEADERS.indexOf('工资类别名称')] = '事业单位退休人员'
+    row[RETIRED_SALARY_HEADERS.indexOf('姓名')] = '张三'
+    row[RETIRED_SALARY_HEADERS.indexOf('证件号码')] = '320101199001010011'
+    const detail = workbook(fileName, 'Sheet1', [RETIRED_SALARY_HEADERS, row])
+
+    expect((await reservedWorkflowWorksheetName(detail))).toBeUndefined()
   })
 })

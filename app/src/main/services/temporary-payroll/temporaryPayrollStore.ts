@@ -112,10 +112,11 @@ function resolveImportPeriod(
 
 export async function previewTemporaryPayrollImport(
   filePath: string,
-  fallbackPeriod?: string
+  fallbackPeriod?: string,
+  parsedOverride?: Awaited<ReturnType<typeof parseTemporaryPayrollWorkbook>>
 ): Promise<TemporaryPayrollImportPreview> {
   await ensureSchema()
-  const parsed = await parseTemporaryPayrollWorkbook(filePath)
+  const parsed = parsedOverride ?? await parseTemporaryPayrollWorkbook(filePath)
   const blockers: string[] = []
   const period = resolveImportPeriod(parsed, fallbackPeriod, blockers)
 
@@ -189,12 +190,12 @@ export async function commitTemporaryPayrollImport(
   filePath: string,
   fallbackPeriod?: string
 ): Promise<TemporaryPayrollImportResult> {
-  const preview = await previewTemporaryPayrollImport(filePath, fallbackPeriod)
+  const parsed = await parseTemporaryPayrollWorkbook(filePath)
+  const preview = await previewTemporaryPayrollImport(filePath, fallbackPeriod, parsed)
   if (preview.blockers.length) {
     throw new Error(`临时人员工资表不能导入：${preview.blockers.join('；')}`)
   }
 
-  const parsed = await parseTemporaryPayrollWorkbook(filePath)
   const { unitKey, unitCode, unitName } = await currentUnitKey()
   const { year, month } = splitPeriod(preview.period)
   const database = await getDatabase()
@@ -302,6 +303,12 @@ const COVERAGE_COLUMN: ReadonlyArray<[string, CoverageFlagKey]> = [
   ['coverage_housing', 'housing']
 ]
 
+const coverageKnownMask = (row: TemporaryPayrollRow): number =>
+  COVERAGE_COLUMN.reduce(
+    (mask, [, key], index) => row.coverage[key] === undefined ? mask : mask | (1 << index),
+    0
+  )
+
 const BASE_COLUMN: ReadonlyArray<[string, CoverageFlagKey]> = [
   ['base_pension', 'pension'],
   ['base_medical', 'medical'],
@@ -342,6 +349,7 @@ async function insertRecord(
     ['employer_total', totals.employerTotal],
     // 应发为零但有单位缴费的人：离职当月「仅缴社保」，必须留有位置。
     ['insurance_only', totals.grossPay === 0 && totals.employerTotal > 0 ? 1 : 0],
+    ['coverage_known_mask', coverageKnownMask(row)],
     ['remark', row.remark ?? ''],
     ...PERSONAL_COLUMN.map(([column, key]) => [column, row.personalInsurance[key] ?? 0] as [string, unknown]),
     ...EMPLOYER_COLUMN.map(([column, key]) => [column, row.employerInsurance[key] ?? 0] as [string, unknown]),
@@ -449,25 +457,25 @@ export async function readTemporaryPayrollTotals(period: string): Promise<{
    * 与解析层 `isInsured` 的回退一致。不回退的话，没有开关的模板入库后开关全是 0，
    * 参保人数会变成零，人数关卡误报、大额医疗按人数推算也会漏算。
    */
-  const hasCoverageFlags = Number(existing.has_coverage_flags ?? 0) === 1
   const headcount: Partial<Record<InsuranceItemKey, number>> = {}
-  const coverageOf: ReadonlyArray<[InsuranceItemKey, string, readonly string[]]> = [
-    ['pension-enterprise', 'coverage_pension', ['pension_personal', 'pension_employer']],
-    ['medical-basic', 'coverage_medical', ['medical_basic_personal', 'medical_basic_employer']],
-    ['medical-large', 'coverage_medical', ['medical_large_personal', 'medical_large_employer']],
-    ['unemployment', 'coverage_unemployment', ['unemployment_personal', 'unemployment_employer']],
-    ['injury', 'coverage_injury', ['injury_employer']],
-    ['maternity', 'coverage_maternity', ['maternity_employer']],
-    ['housing', 'coverage_housing', ['housing_personal', 'housing_employer']]
+  const coverageOf: ReadonlyArray<[InsuranceItemKey, string, number, readonly string[]]> = [
+    ['pension-enterprise', 'coverage_pension', 0, ['pension_personal', 'pension_employer']],
+    ['medical-basic', 'coverage_medical', 1, ['medical_basic_personal', 'medical_basic_employer']],
+    ['medical-large', 'coverage_medical', 1, ['medical_large_personal', 'medical_large_employer']],
+    ['unemployment', 'coverage_unemployment', 2, ['unemployment_personal', 'unemployment_employer']],
+    ['injury', 'coverage_injury', 3, ['injury_employer']],
+    ['maternity', 'coverage_maternity', 4, ['maternity_employer']],
+    ['housing', 'coverage_housing', 5, ['housing_personal', 'housing_employer']]
   ]
-  for (const [key, column, amountColumns] of coverageOf) {
+  for (const [key, column, bit, amountColumns] of coverageOf) {
     const insured = new Set(
       rows
-        .filter((row) =>
-          hasCoverageFlags
+        .filter((row) => {
+          const isKnown = (Number(row.coverage_known_mask ?? 0) & (1 << bit)) !== 0
+          return isKnown
             ? Number(row[column] ?? 0) === 1
             : amountColumns.some((amount) => Number(row[amount] ?? 0) !== 0)
-        )
+        })
         .map(identityOf)
     )
     insured.delete('')

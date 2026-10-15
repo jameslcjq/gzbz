@@ -5,7 +5,8 @@ import { resolve } from 'node:path'
 const result = spawnSync(process.execPath, [
   resolve('node_modules/vitest/vitest.mjs'), 'run',
   'tests/unit/monthlyPayrollLifecyclePersistence.test.ts',
-  'tests/unit/integratedSalaryImportMode.test.ts'
+  'tests/unit/integratedSalaryImportMode.test.ts',
+  'tests/unit/integratedSalaryImportPersistence.test.ts'
 ], { cwd: process.cwd(), stdio: 'inherit', windowsHide: true, timeout: 30000 })
 if (result.error) throw result.error
 process.exitCode = result.status ?? 1

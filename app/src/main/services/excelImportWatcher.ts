@@ -564,8 +564,11 @@ function safeMtimeMs(filePath: string): number {
   }
 }
 
-async function reservedWorkflowWorksheetName(filePath: string): Promise<string | undefined> {
-  if ((await classifyMonthlyPayrollFile(filePath)) && !(await isDirectImportMonthlyPayrollWorkbook(filePath))) {
+export async function reservedWorkflowWorksheetName(filePath: string): Promise<string | undefined> {
+  // 三张工资表明细已经由字段和工资类别确认时，文件名不能把它截到年度专项流程。
+  // 这也保持监控入口与 inferWorksheet 的“按内容分类”结果一致。
+  if (await isDirectImportMonthlyPayrollWorkbook(filePath)) return undefined
+  if ((await classifyMonthlyPayrollFile(filePath))) {
     return '工资报账'
   }
   if ((await isPersonnelExpensePlanWorkbook(filePath))) return '人员经费核对'
@@ -641,13 +644,15 @@ async function getWorkbookFacts(filePath: string): Promise<WorkbookFacts> {
   const cached = workbookFactsCache.get(key)
   if (cached && cached.signature === signature) return cached.facts
   const facts = (await computeWorkbookFacts(filePath))
+  // 读取失败与“读取成功但不匹配”不是同一种结果。失败不进缓存，下一轮继续尝试。
+  if (!facts) return emptyWorkbookFacts
   workbookFactsCache.set(key, { signature, facts })
   return facts
 }
 
-async function computeWorkbookFacts(filePath: string): Promise<WorkbookFacts> {
+async function computeWorkbookFacts(filePath: string): Promise<WorkbookFacts | undefined> {
   const workbook = (await readWorkbookSample(filePath))
-  if (!workbook) return emptyWorkbookFacts
+  if (!workbook) return undefined
   return {
     isHousingBaseAdjustment: workbookLooksLikeHousingBaseAdjustment(workbook),
     looksLikeSalary: looksLikeSalaryWorkbook(workbook),

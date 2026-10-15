@@ -69,7 +69,10 @@ vi.mock('../../src/main/db/connection', () => ({
     return { lastId: Number(result.lastInsertRowid), changes: result.changes }
   }
 }))
-vi.mock('../../src/main/db/schema', () => ({ quoteIdentifier: (name: string) => `"${name}"` }))
+vi.mock('../../src/main/db/schema', () => ({
+  quoteIdentifier: (name: string) => `"${name}"`,
+  getWorksheetLocalColumns: () => ['业务年度', '月份'].map(name => ({ columnName: name, field: { name } }))
+}))
 vi.mock('../../src/main/services/worksheetTable', () => ({
   getWorksheetByName: (name: string) => ({ name }),
   tableNameOf: (sheet: { name: string }) => `"${sheet.name}"`,
@@ -91,11 +94,13 @@ beforeEach(() => {
   state.mode = 'integrated'
   state.db = new DatabaseSync(':memory:')
   state.db.exec(`
-    CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "姓名" TEXT, "证件号码" TEXT, "工资批次编码" TEXT, "其他一" REAL, "备注一" TEXT, md_updated_at TEXT);
+    CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "姓名" TEXT, "证件号码" TEXT, "工资批次编码" TEXT, "业务年度" TEXT DEFAULT '2026', "月份" TEXT DEFAULT '10', "其他一" REAL, "备注一" TEXT, md_updated_at TEXT);
     CREATE TABLE "乡镇补贴" (id INTEGER PRIMARY KEY, "姓名" TEXT, "身份证号" TEXT, "新标准" REAL, "人员状态" TEXT, md_updated_at TEXT);
     CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
     CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT);
+    CREATE TABLE monthly_payroll_runs (id INTEGER PRIMARY KEY, year INTEGER, month INTEGER, archived_at TEXT, is_outdated INTEGER DEFAULT 0, outdated_at TEXT, outdated_reason TEXT, salary_push_status TEXT DEFAULT 'success', insurance_push_status TEXT DEFAULT 'success', voucher_push_status TEXT DEFAULT 'success');
+    INSERT INTO monthly_payroll_runs(id,year,month) VALUES(1,2026,10);
   `)
   state.db.exec(`
     INSERT INTO "在职工资" ("姓名","证件号码","工资批次编码","其他一","备注一") VALUES ('甲','A','001',1100,'乡镇补贴'), ('甲','A','002',0,''), ('乙','B','001',0,'');
@@ -118,10 +123,13 @@ describe('乡镇补贴核对写入', () => {
     expect(otherOne('A')).toEqual({ v: 1160, r: '乡镇补贴' })
     expect(otherOne('B')).toEqual({ v: 180, r: '乡镇补贴' })
     expect((await previewTownshipCheck()).changes).toEqual([])
+    expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get()!.is_outdated).toBe(1)
 
+    state.db!.exec(`UPDATE monthly_payroll_runs SET is_outdated=0,outdated_at=NULL,outdated_reason=NULL,salary_push_status='success',insurance_push_status='success',voucher_push_status='success'`)
     await revertLastTownshipCheck()
     expect(otherOne('A')).toEqual({ v: 1100, r: '乡镇补贴' })
     expect(otherOne('B')).toEqual({ v: 0, r: '' })
+    expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get()!.is_outdated).toBe(1)
   })
 
   it('工资表模式：不改在职工资，导出两列分开的差异清单', async () => {

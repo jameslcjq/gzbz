@@ -146,6 +146,20 @@ export function exec(database: DatabaseConnection, sql: string): Promise<void> {
   })
 }
 
+export async function runAtomicSchemaUpgrade(
+  database: DatabaseConnection,
+  upgrade: () => Promise<void>
+): Promise<void> {
+  await exec(database, 'BEGIN TRANSACTION')
+  try {
+    await upgrade()
+    await exec(database, 'COMMIT')
+  } catch (error) {
+    await exec(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
+}
+
 export function all<T>(
   database: DatabaseConnection,
   sql: string,
@@ -507,65 +521,6 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
-    CREATE TABLE IF NOT EXISTS mail_accounts (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      email TEXT NOT NULL,
-      imap_host TEXT NOT NULL,
-      imap_port INTEGER NOT NULL DEFAULT 993,
-      username TEXT NOT NULL,
-      auth_code_encrypted TEXT NOT NULL,
-      display_name TEXT,
-      folder TEXT,
-      from_filter TEXT,
-      enabled INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS mail_download_rules (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      account_id INTEGER NOT NULL,
-      enabled INTEGER NOT NULL DEFAULT 1,
-      from_contains TEXT,
-      subject_contains TEXT,
-      extension_filter TEXT,
-      target_dir TEXT,
-      save_subdir TEXT NOT NULL DEFAULT '下载附件',
-      folder TEXT,
-      only_unread INTEGER DEFAULT 0,
-      mark_seen INTEGER DEFAULT 0,
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (account_id) REFERENCES mail_accounts(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS mail_download_records (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      account_id INTEGER NOT NULL,
-      message_uid INTEGER NOT NULL,
-      message_id TEXT,
-      message_date TEXT,
-      from_address TEXT,
-      subject TEXT,
-      attachment_filename TEXT NOT NULL,
-      attachment_size INTEGER NOT NULL DEFAULT 0,
-      attachment_hash TEXT,
-      saved_path TEXT NOT NULL,
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE UNIQUE INDEX IF NOT EXISTS uniq_mail_record_dedup
-      ON mail_download_records (account_id, message_uid, attachment_filename, attachment_size);
-
-    CREATE TABLE IF NOT EXISTS mail_download_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      account_id INTEGER,
-      level TEXT NOT NULL DEFAULT 'info',
-      message TEXT NOT NULL,
-      detail TEXT,
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    );
-
     CREATE TABLE IF NOT EXISTS operation_batches (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       kind TEXT NOT NULL,
@@ -625,7 +580,8 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
   await ensureColumns(database, 'file_operation_logs', [
     { name: 'target_path', definition: 'TEXT' }
   ])
-  const addedMonthlyPayrollColumns = await ensureColumns(database, 'monthly_payroll_runs', [
+  await runAtomicSchemaUpgrade(database, async () => {
+    const addedMonthlyPayrollColumns = await ensureColumns(database, 'monthly_payroll_runs', [
     { name: 'retired_housing_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
     { name: 'active_actual_pay', definition: 'REAL NOT NULL DEFAULT 0' },
     { name: 'survivor_actual_pay', definition: 'REAL NOT NULL DEFAULT 0' },
@@ -663,18 +619,19 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
     { name: 'retired_backpay_path', definition: 'TEXT' },
     // 逐文件推送结果（JSON 数组）。参与同步：补发是累加导入，两台都要看得到哪些已经上传过。
     { name: 'push_file_results', definition: 'TEXT' }
-  ])
-  if (addedMonthlyPayrollColumns.includes('voucher_push_status')) {
-    await exec(
-      database,
-      `UPDATE monthly_payroll_runs
-          SET voucher_push_status = insurance_push_status,
-              voucher_pushed_at = insurance_pushed_at
-        WHERE voucher_import_path IS NOT NULL
-          AND voucher_push_status = 'not-pushed'
-          AND insurance_push_status <> 'not-pushed'`
-    )
-  }
+    ])
+    if (addedMonthlyPayrollColumns.includes('voucher_push_status')) {
+      await exec(
+        database,
+        `UPDATE monthly_payroll_runs
+            SET voucher_push_status = insurance_push_status,
+                voucher_pushed_at = insurance_pushed_at
+          WHERE voucher_import_path IS NOT NULL
+            AND voucher_push_status = 'not-pushed'
+            AND insurance_push_status <> 'not-pushed'`
+      )
+    }
+  })
   await ensureColumns(database, 'monthly_payroll_source_versions', [
     { name: 'archive_path', definition: 'TEXT' }
   ])
@@ -684,13 +641,6 @@ async function ensureSystemTables(database: DatabaseConnection): Promise<void> {
     { name: 'source_tables', definition: 'TEXT NOT NULL DEFAULT \'\'' },
     { name: 'is_conflict', definition: 'INTEGER NOT NULL DEFAULT 0' },
     { name: 'updated_at', definition: 'TEXT' }
-  ])
-  await ensureColumns(database, 'mail_accounts', [
-    { name: 'folder', definition: 'TEXT' },
-    { name: 'from_filter', definition: 'TEXT' }
-  ])
-  await ensureColumns(database, 'mail_download_rules', [
-    { name: 'folder', definition: 'TEXT' }
   ])
 }
 

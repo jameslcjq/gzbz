@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AutoVoucherGenerateRulesPage from './AutoVoucherGenerateRulesPage.vue'
 import ConsistencyAuditPage from './ConsistencyAuditPage.vue'
-import MailAttachmentPage from './MailAttachmentPage.vue'
+import { buildRecycleBinRestoreNotice } from '../utils/recycleBinRestoreMessage'
 import {
   internalToolsEnabled,
   setInternalToolsEnabled,
@@ -471,9 +471,8 @@ async function restoreRecycleBatch(row: RecycleBinBatch) {
   recycleRestoringId.value = row.id
   try {
     const result = await window.salaryApi.restoreRecycleBinBatch(row.id)
-    ElMessage.success(
-      `已恢复 ${result.restoredRows} 行，冲突 ${result.conflictRows} 行，跳过 ${result.skippedRows} 行`
-    )
+    const notice = buildRecycleBinRestoreNotice(result)
+    ElMessage[notice.level](notice.message)
     await refreshRecycleBin()
     emit('changed')
   } catch (error) {
@@ -537,11 +536,11 @@ async function revertRetirement(row: RecycleBinBatch) {
 async function wipeAll() {
   try {
     await ElMessageBox.confirm(
-      '将清空工资业务表、报账发票/档案、银行账号、报账批次、一体化直接支付数据、手机扫码暂存、导入批次、工资报账记录和摆渡包记录；基础对照、单位设置、规则库和授权信息会保留。本次清空会写入永久操作留痕。建议先建一份备份。确定继续吗？',
-      '一键清空所有数据',
+      '将清空普通工作表数据、报账发票/档案、银行账号、报账批次、一体化直接支付数据、手机扫码暂存、导入批次、工资报账记录和摆渡包记录。不会清空历史工资、临时人员工资、差旅申请主本、基础对照、单位设置、规则库和授权信息。本次清空会写入永久操作留痕。建议先建一份备份。确定继续吗？',
+      '清空主要业务数据',
       {
         type: 'error',
-        confirmButtonText: '清空全部',
+        confirmButtonText: '执行清空',
         cancelButtonText: '取消',
         confirmButtonClass: 'el-button--danger'
       }
@@ -572,7 +571,7 @@ async function wipeAll() {
   wiping.value = true
   try {
     const summary = await window.salaryApi.wipeAllData()
-    ElMessage.success(`已清空 ${summary.tables} 张业务表/记录表，共 ${summary.rows} 行，基础设置已保留`)
+    ElMessage.success(`已清空 ${summary.tables} 张业务表/记录表，共 ${summary.rows} 行；页面列明的保留数据未清空`)
     unitSettingsLock.value = await window.salaryApi.getUnitSettingsLockState()
     emit('changed')
   } catch (error) {
@@ -1597,10 +1596,6 @@ function formatSize(bytes: number): string {
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="邮件附件" name="mail">
-        <MailAttachmentPage />
-      </el-tab-pane>
-
       <el-tab-pane v-if="showInternalTools" label="采集助手" name="automation">
         <component :is="AutomationDiagnosticsPage" />
       </el-tab-pane>
@@ -1638,9 +1633,9 @@ function formatSize(bytes: number): string {
       <el-tab-pane label="危险操作" name="danger">
         <div class="settings-section danger-section">
           <h4>危险操作</h4>
-          <p>清空后不可恢复，先建一份备份再操作。基础对照、单位设置、规则库和授权信息会保留。</p>
+          <p>清空普通工作表和报账等主要业务数据。历史工资、临时人员工资、差旅申请主本、基础对照、单位设置、规则库和授权信息会保留。先建一份备份再操作。</p>
           <div>
-            <el-button type="danger" :loading="wiping" @click="wipeAll">一键清空所有数据</el-button>
+            <el-button type="danger" :loading="wiping" @click="wipeAll">清空主要业务数据</el-button>
           </div>
         </div>
         <div class="settings-section diagnostic-section">

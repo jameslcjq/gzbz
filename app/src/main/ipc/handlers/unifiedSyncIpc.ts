@@ -42,7 +42,7 @@ export function registerUnifiedSyncIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   ipcMain.handle(
     'sync:set-auto-settings',
     async (_event, input: Partial<UnifiedSyncAutoSettings>): Promise<UnifiedSyncAutoSettings> =>
-      writeAutoSyncSettings({ enabled: input?.enabled, intervalMinutes: input?.intervalMinutes })
+      writeAutoSyncSettings(input ?? {})
   )
   ipcMain.handle('sync:reset', async () => {
     return resetUnifiedSync(await getDatabase())

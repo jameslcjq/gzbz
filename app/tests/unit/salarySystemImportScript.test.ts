@@ -110,4 +110,15 @@ describe('上传结果判定', () => {
     expect(result.outcome).toBe('failed')
     expect(result.message).toContain('证件号码不存在')
   })
+
+  it.each([
+    ['', '空响应'],
+    ['upstream unavailable', '普通文本'],
+    [{}, '空对象']
+  ])('%s不能当作导入成功', async (body) => {
+    installFakePortal((url) => batchRoute(url) ?? { body })
+    const result = await runScript({ mode: 'backpay', batchCode: '001' })
+    expect(result.ok).toBe(false)
+    expect(result.outcome).toBe('unknown')
+  })
 })

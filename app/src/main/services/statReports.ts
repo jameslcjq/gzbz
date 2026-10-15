@@ -380,11 +380,10 @@ function inRange(value: number | null, lo: number | null, hi: number | null): bo
   return true
 }
 
-function parsePostLevel(row: RawRow): { category: PostCategory; level: number | null } {
+export function parsePostLevel(row: RawRow): { category: PostCategory; level: number | null } {
   const raw = text(row, '职级')
   const title = text(row, '职称')
   const post = text(row, '岗位职务')
-  const combined = `${raw} ${title} ${post}`
   let category: PostCategory = '其他'
   if (/^管理|^管|管理岗位/.test(raw)) category = '管理人员'
   else if (/^专技|^专业技术|专业技术岗位/.test(raw)) category = '专业技术人员'
@@ -394,9 +393,9 @@ function parsePostLevel(row: RawRow): { category: PostCategory; level: number | 
   else if (/校长|书记|主任|负责人|会计|出纳/.test(post)) category = '管理人员'
 
   let level: number | null = null
-  const cn = combined.match(/(十三|十二|十一|十|九|八|七|六|五|四|三|二|一)级/)
+  const cn = raw.match(/(十三|十二|十一|十|九|八|七|六|五|四|三|二|一)级/)
   if (cn) level = LEVEL_NUM.indexOf(cn[1]) + 1
-  const digit = combined.match(/(\d{1,2})级/)
+  const digit = raw.match(/(\d{1,2})级/)
   if (level === null && digit) level = Number(digit[1])
   if (level === null && category === '专业技术人员') {
     if (/正高级|正高/.test(title)) level = 4

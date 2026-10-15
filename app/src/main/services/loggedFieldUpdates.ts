@@ -2,6 +2,7 @@ import { all, get, getDatabase, run } from '../db/connection'
 import { quoteIdentifier } from '../db/schema'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
+import { invalidateWorksheetPayrollRuns } from './monthly-payroll/invalidateWorksheetPayrollRuns'
 
 /**
  * 带留痕的逐格改写与撤销。调资简表、乡镇补贴核对共用。
@@ -40,6 +41,7 @@ export async function applyLoggedUpdates(input: {
     for (const update of input.updates) {
       const columns = Object.keys(update.after)
       if (!columns.length) continue
+      const worksheet = getWorksheetByName(update.worksheetName)
       await logRecordSnapshots(database, {
         batchId,
         tableName: update.worksheetName,
@@ -48,9 +50,10 @@ export async function applyLoggedUpdates(input: {
         rows: [update.row],
         afterValues: update.after
       })
+      await invalidateWorksheetPayrollRuns(database, worksheet, '"id" = ?', [update.row.id])
       await run(
         database,
-        `UPDATE ${tableNameOf(getWorksheetByName(update.worksheetName))}
+        `UPDATE ${tableNameOf(worksheet)}
             SET ${columns.map((column) => `${quoteIdentifier(column)} = ?`).join(', ')}, "md_updated_at" = ?
           WHERE "id" = ?`,
         [...columns.map((column) => update.after[column]), now, update.row.id]
@@ -113,6 +116,7 @@ export async function revertLatestLoggedUpdates(input: {
         skipped += 1
         continue
       }
+      await invalidateWorksheetPayrollRuns(database, getWorksheetByName(log.table_name), '"id" = ?', [log.record_id])
       await run(
         database,
         `UPDATE ${table} SET ${columns.map((column) => `${quoteIdentifier(column)} = ?`).join(', ')}, "md_updated_at" = ? WHERE id = ?`,

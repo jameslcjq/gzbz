@@ -19,7 +19,7 @@ E:\工资报账
 
 ## 运行时入口
 
-- `app/src/main/main.ts`：创建窗口、初始化路径、注册工资 IPC、授权 IPC、邮件 IPC、报账模块、导入监控和自动备份。
+- `app/src/main/main.ts`：创建窗口、初始化路径、注册工资 IPC、授权 IPC、报账模块、导入监控和自动备份。
 - `app/src/preload/preload.ts`：暴露 `window.salaryApi` 和 `window.api`。
 - `app/src/renderer/src/App.vue`：顶层页面、模块切换、授权态、工资和报账模块承载。
 - `app/src/renderer/src/appModules.ts`：模块列表（内网执行端的隐藏规则已随 runner 一并删除）。

@@ -253,7 +253,7 @@ export async function ensureHistorySalaryTables(): Promise<void> {
  * 2. 本地快照来源(local)的月份不得被一体化同步覆盖 —— 否则会把本地主本冲掉。
  *    这是 raw_json 消费者盘点识别出的唯一真实陷阱，在线同步和文件导入都必须经过此门禁。
  */
-async function assertHistoryPeriodWritable(
+export async function assertHistoryPeriodWritable(
   unitKey: string,
   period: HistorySalaryPeriod,
   snapshotSource: HistorySalarySnapshotSource
@@ -281,8 +281,18 @@ async function assertHistoryPeriodWritable(
     throw new Error(`${label} 历史工资已封存，不能再写入；如需更正请在当月做补发/补扣。`)
   }
   throw new Error(
-    `${label} 历史工资来自本地三张表快照，不能用一体化同步覆盖；如确需改用一体化数据，请先在历史工资页删除该月快照。`
+    `${label} 历史工资来自本地三张表快照，不能用一体化同步覆盖。请保留该月本地快照；如确需更换来源，请先做全量备份并按专项数据修复处理。`
   )
+}
+
+export async function assertHistoryPeriodsWritable(
+  unitKey: string,
+  periods: HistorySalaryPeriod[],
+  snapshotSource: HistorySalarySnapshotSource
+): Promise<void> {
+  for (const period of periods) {
+    await assertHistoryPeriodWritable(unitKey, period, snapshotSource)
+  }
 }
 
 export async function savePeriod(
@@ -291,42 +301,42 @@ export async function savePeriod(
   records: HistorySalarySnapshotRecord[],
   fieldConfigs: HistorySalaryFieldConfig[],
   snapshotSource: HistorySalarySnapshotSource = 'integrated',
-  sealed = false
+  sealed = false,
+  options: { replaceSalaryTypeIds?: string[] } = {}
 ): Promise<void> {
   const database = await getDatabase()
   await assertHistoryPeriodWritable(unitKey, period, snapshotSource)
   await run(database, 'BEGIN TRANSACTION')
   try {
     const first = records[0]
-    const periodRow = await all<{ id: number }>(
+    const periodRow = await all<{ id: number; field_configs_json: string }>(
       database,
-      'SELECT id FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ?',
+      'SELECT id, field_configs_json FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ?',
       [unitKey, period.year, period.month]
     )
     let periodId = periodRow[0]?.id
+    const replaceSalaryTypeIds = Array.from(new Set(options.replaceSalaryTypeIds?.filter(Boolean) ?? []))
+    const partialReplace = Boolean(periodId && replaceSalaryTypeIds.length > 0)
+    const existingConfigs = periodRow[0] ? parseFieldConfigs(periodRow[0].field_configs_json) : []
+    const mergedFieldConfigs = partialReplace
+      ? [
+          ...existingConfigs.filter((config) => !replaceSalaryTypeIds.includes(config.salaryTypeId)),
+          ...fieldConfigs
+        ]
+      : fieldConfigs
     const salaryCategories = Array.from(new Set(records.map((record) => record.salaryCategory).filter(Boolean)))
     const validRowCount = records.filter((record) => record.name && record.idCard).length
     if (periodId) {
-      await run(
-        database,
-        `UPDATE history_salary_periods
-         SET unit_code = ?, unit_name = ?, row_count = ?, valid_row_count = ?, raw_complete = 1,
-             salary_categories = ?, field_configs_json = ?, snapshot_source = ?, sealed = ?,
-             synced_at = CURRENT_TIMESTAMP
-         WHERE id = ?`,
-        [
-          first?.unitCode ?? '',
-          first?.unitName ?? '',
-          records.length,
-          validRowCount,
-          JSON.stringify(salaryCategories),
-          JSON.stringify(fieldConfigs),
-          snapshotSource,
-          sealed ? 1 : 0,
-          periodId
-        ]
-      )
-      await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [periodId])
+      if (partialReplace) {
+        const placeholders = replaceSalaryTypeIds.map(() => '?').join(', ')
+        await run(
+          database,
+          `DELETE FROM history_salary_records WHERE period_id = ? AND salary_type_id IN (${placeholders})`,
+          [periodId, ...replaceSalaryTypeIds]
+        )
+      } else {
+        await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [periodId])
+      }
     } else {
       await run(
         database,
@@ -343,7 +353,7 @@ export async function savePeriod(
           records.length,
           validRowCount,
           JSON.stringify(salaryCategories),
-          JSON.stringify(fieldConfigs),
+          JSON.stringify(mergedFieldConfigs),
           snapshotSource,
           sealed ? 1 : 0
         ]
@@ -377,6 +387,43 @@ export async function savePeriod(
           index + 1,
           JSON.stringify(record.values),
           JSON.stringify(record.rawValues)
+        ]
+      )
+    }
+    if (periodRow[0]) {
+      const totals = await all<{
+        row_count: number
+        valid_row_count: number
+      }>(
+        database,
+        `SELECT COUNT(*) AS row_count,
+                SUM(CASE WHEN TRIM(name) <> '' AND TRIM(id_card) <> '' THEN 1 ELSE 0 END) AS valid_row_count
+         FROM history_salary_records WHERE period_id = ?`,
+        [periodId]
+      )
+      const categoryRows = await all<{ salary_category: string }>(
+        database,
+        `SELECT DISTINCT salary_category FROM history_salary_records
+         WHERE period_id = ? AND TRIM(salary_category) <> '' ORDER BY salary_category`,
+        [periodId]
+      )
+      await run(
+        database,
+        `UPDATE history_salary_periods
+         SET unit_code = ?, unit_name = ?, row_count = ?, valid_row_count = ?, raw_complete = 1,
+             salary_categories = ?, field_configs_json = ?, snapshot_source = ?, sealed = ?,
+             synced_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        [
+          first?.unitCode ?? '',
+          first?.unitName ?? '',
+          Number(totals[0]?.row_count ?? 0),
+          Number(totals[0]?.valid_row_count ?? 0),
+          JSON.stringify(categoryRows.map((row) => row.salary_category)),
+          JSON.stringify(mergedFieldConfigs),
+          snapshotSource,
+          sealed ? 1 : 0,
+          periodId
         ]
       )
     }

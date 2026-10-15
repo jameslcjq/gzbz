@@ -120,7 +120,9 @@ async function syncHistorySalaryPeriods(
     if (invalidForPeriod) {
       warnings.push(`${formatPeriod(period)} 有 ${invalidForPeriod} 条原始记录缺少姓名或证件号码，已保留并标记为人员信息不完整`)
     }
-    await savePeriod(context.unitKey, period, records, fieldConfigs)
+    await savePeriod(context.unitKey, period, records, fieldConfigs, 'integrated', false, {
+      replaceSalaryTypeIds: context.saltypes.map((saltype) => saltype.saltype_id)
+    })
     syncedPeriods.push(period)
     syncedRows += records.length
     invalidRows += invalidForPeriod

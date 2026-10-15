@@ -79,6 +79,19 @@ describe('invoice workbook import detection', () => {
     expect(result.rows.map((row) => row.data.invoice_date)).toEqual(['2026-09-15', '2026-09-16'])
   })
 
+  it('零金额、负金额和括号负数均不进入导入计划', () => {
+    const workbook = workbookWithSheet('发票登记', [
+      ['收款人姓名', '记账科目', '支付金额', '开票日期'],
+      ['正数', '办公费', 100, '20260915'],
+      ['零', '办公费', 0, '20260915'],
+      ['负数', '办公费', -100, '20260915'],
+      ['括号负数', '办公费', '(100)', '20260915'],
+    ])
+    const result = extractInvoiceWorkbookRows(workbook)
+    expect(result.rows.map((row) => row.data.payee_name)).toEqual(['正数'])
+    expect(result.skippedCount).toBe(3)
+  })
+
   it('treats reimbursement templates as invoice workbooks and only imports 发票登记', () => {
     const workbook = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(

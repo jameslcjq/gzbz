@@ -24,6 +24,7 @@ import {
 } from './worksheetTable'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
 import { applyIntegratedComputedFieldsToRows } from './monthly-payroll/integratedPayrollRules'
+import { invalidateWorksheetPayrollRuns } from './monthly-payroll/invalidateWorksheetPayrollRuns'
 import {
   getIdentityColumnName,
   getPersonnelStatusColumnName,
@@ -106,9 +107,16 @@ export async function retireActiveEmployee(
       whereSql: `"id" IN (${idPlaceholders})`,
       params: plan.activeRecordIds
     })
+    await invalidateWorksheetPayrollRuns(
+      database,
+      plan.activeWorksheet,
+      `"id" IN (${idPlaceholders})`,
+      plan.activeRecordIds
+    )
 
-    // 记下本次新建的退休行 id，撤销时据此精确删除，不会误删该人已有的退休记录。
+    // 撤销会随操作批次同步到另一台机器；整数 id 是本机值，只能用 sync_uid 跨机定位。
     const insertedRetiredIds: number[] = []
+    const insertedRetiredSyncUids: string[] = []
     for (const values of plan.targetRows) {
       const columns = Object.keys(values)
       const placeholders = columns.map(() => '?').join(', ')
@@ -119,9 +127,20 @@ export async function retireActiveEmployee(
          VALUES (${placeholders}, ?, ?)`,
         [...columns.map((column) => values[column]), now, now]
       )
-      if (Number.isFinite(lastId) && lastId > 0) insertedRetiredIds.push(lastId)
+      if (Number.isFinite(lastId) && lastId > 0) {
+        insertedRetiredIds.push(lastId)
+        const inserted = await get<{ sync_uid: string | null }>(
+          database,
+          `SELECT sync_uid FROM ${quoteIdentifier(plan.retiredWorksheet.name)} WHERE "id" = ? LIMIT 1`,
+          [lastId]
+        )
+        const syncUid = normalizeText(inserted?.sync_uid)
+        if (!syncUid) throw new Error('转退休新建行缺少同步身份，已回滚，请重试')
+        insertedRetiredSyncUids.push(syncUid)
+      }
     }
     batchMeta.insertedRetiredIds = insertedRetiredIds
+    batchMeta.insertedRetiredSyncUids = insertedRetiredSyncUids
     await run(database, `UPDATE operation_batches SET meta_json = ? WHERE id = ?`, [
       JSON.stringify(batchMeta),
       batchId
@@ -459,6 +478,7 @@ async function markPersonnelRetiredAcrossWorksheets(
 
 type RetireBatchInfo = {
   batchId: number
+  batchSyncUid: string
   kind: string
   idCard: string
   name: string
@@ -466,6 +486,7 @@ type RetireBatchInfo = {
   activeRecordIds: number[]
   // null 表示旧版本退休批次未登记退休行，无法自动撤销
   insertedRetiredIds: number[] | null
+  insertedRetiredSyncUids: string[] | null
 }
 
 type RetireDeleteSnapshot = {
@@ -496,9 +517,9 @@ export async function previewActiveRetirementRevert(
   const blockMessage = await resolveRevertBlock(database, info, batchId)
   if (blockMessage) return { ...base, message: blockMessage }
 
-  const insertedRetiredIds = info!.insertedRetiredIds ?? []
+  const insertedRetiredSyncUids = info!.insertedRetiredSyncUids ?? []
   const activeRowsToRestore = await countActiveDeleteSnapshots(database, batchId)
-  const retiredStat = await inspectRetiredRows(database, insertedRetiredIds)
+  const retiredStat = await inspectRetiredRows(database, insertedRetiredSyncUids)
   return {
     ...base,
     canRevert: true,
@@ -517,7 +538,7 @@ export async function revertActiveRetirement(
   const blockMessage = await resolveRevertBlock(database, info, batchId)
   if (blockMessage) throw new Error(blockMessage)
 
-  const insertedRetiredIds = info!.insertedRetiredIds ?? []
+  const insertedRetiredSyncUids = info!.insertedRetiredSyncUids ?? []
   const snapshots = await all<RetireDeleteSnapshot>(
     database,
     `SELECT id, table_name, worksheet_name, record_id, before_values
@@ -551,6 +572,7 @@ export async function revertActiveRetirement(
       reason: '撤销人员转退休，恢复为在职',
       meta: {
         sourceBatchId: batchId,
+        sourceBatchSyncUid: info!.batchSyncUid,
         idCard: info!.idCard,
         name: info!.name,
         batches: info!.batches
@@ -561,15 +583,31 @@ export async function revertActiveRetirement(
     // 1) 按原 id 补回在职工资行；若该 id 已被占用则跳过，不覆盖现有数据
     for (const snapshot of snapshots) {
       const status = await restoreActiveRow(database, revertBatchId, snapshot)
-      if (status === 'restored') result.restoredActiveRows += 1
+      if (status === 'restored') {
+        result.restoredActiveRows += 1
+        await invalidateWorksheetPayrollRuns(
+          database,
+          getWorksheetByName(activeWorksheetName),
+          '"id" = ?',
+          [snapshot.record_id]
+        )
+      }
       else if (status === 'conflict') result.conflictActiveRows += 1
     }
 
     // 2) 删除本次退休新建的退休工资行；删除前留快照便于审计（强制撤销，手工改动会一并删除）
+    if (insertedRetiredSyncUids.length) {
+      await invalidateWorksheetPayrollRuns(
+        database,
+        getWorksheetByName(retiredWorksheetName),
+        `"sync_uid" IN (${insertedRetiredSyncUids.map(() => '?').join(', ')})`,
+        insertedRetiredSyncUids
+      )
+    }
     result.deletedRetiredRows = await deleteInsertedRetiredRows(
       database,
       revertBatchId,
-      insertedRetiredIds
+      insertedRetiredSyncUids
     )
 
     await run(database, 'COMMIT')
@@ -596,9 +634,9 @@ async function loadRetireBatch(
   database: Database,
   batchId: number
 ): Promise<RetireBatchInfo | undefined> {
-  const row = await get<{ id: number; kind: string; meta_json: string | null }>(
+  const row = await get<{ id: number; sync_uid: string | null; kind: string; meta_json: string | null }>(
     database,
-    `SELECT id, kind, meta_json FROM operation_batches WHERE id = ? LIMIT 1`,
+    `SELECT id, sync_uid, kind, meta_json FROM operation_batches WHERE id = ? LIMIT 1`,
     [batchId]
   )
   if (!row) return undefined
@@ -606,8 +644,12 @@ async function loadRetireBatch(
   const insertedRetiredIds = Array.isArray(meta.insertedRetiredIds)
     ? toIdList(meta.insertedRetiredIds)
     : null
+  const insertedRetiredSyncUids = Array.isArray(meta.insertedRetiredSyncUids)
+    ? uniqueStrings(meta.insertedRetiredSyncUids.map((value) => normalizeText(value)))
+    : null
   return {
     batchId: Number(row.id),
+    batchSyncUid: normalizeText(row.sync_uid),
     kind: normalizeText(row.kind),
     idCard: normalizeText(meta.idCard),
     name: normalizeText(meta.name),
@@ -615,7 +657,8 @@ async function loadRetireBatch(
       ? uniqueStrings(meta.batches.map((value) => normalizeText(value)))
       : [],
     activeRecordIds: Array.isArray(meta.activeRecordIds) ? toIdList(meta.activeRecordIds) : [],
-    insertedRetiredIds
+    insertedRetiredIds,
+    insertedRetiredSyncUids
   }
 }
 
@@ -626,17 +669,18 @@ async function resolveRevertBlock(
 ): Promise<string | undefined> {
   if (!info) return '未找到该操作批次'
   if (info.kind !== retireBatchKind) return '该批次不是人员转退休操作'
-  if (info.insertedRetiredIds === null) {
-    return '此退休记录由旧版本生成，未登记退休行，无法自动撤销，请手工处理'
+  if (!info.batchSyncUid || info.insertedRetiredSyncUids === null) {
+    return '此退休记录由旧版本生成，未登记跨机稳定身份，为避免删错人已停止自动撤销，请按专项数据修复处理'
   }
-  const existingRevert = await findExistingRevertBatchId(database, batchId)
+  const existingRevert = await findExistingRevertBatchId(database, batchId, info.batchSyncUid)
   if (existingRevert) return '该退休操作已撤销过，无需重复撤销'
   return undefined
 }
 
 async function findExistingRevertBatchId(
   database: Database,
-  sourceBatchId: number
+  sourceBatchId: number,
+  sourceBatchSyncUid: string
 ): Promise<number | undefined> {
   const rows = await all<{ id: number; meta_json: string | null }>(
     database,
@@ -645,6 +689,11 @@ async function findExistingRevertBatchId(
   )
   for (const row of rows) {
     const meta = parseMetaObject(row.meta_json)
+    const recordedSyncUid = normalizeText(meta.sourceBatchSyncUid)
+    if (recordedSyncUid) {
+      if (recordedSyncUid === sourceBatchSyncUid) return Number(row.id)
+      continue
+    }
     if (Number(meta.sourceBatchId) === sourceBatchId) return Number(row.id)
   }
   return undefined
@@ -665,18 +714,18 @@ async function countActiveDeleteSnapshots(database: Database, batchId: number): 
 
 async function inspectRetiredRows(
   database: Database,
-  ids: number[]
+  syncUids: string[]
 ): Promise<{ present: number; missing: number; modified: number }> {
   const retiredTable = quoteIdentifier(retiredWorksheetName)
   let present = 0
   let missing = 0
   let modified = 0
-  for (const id of ids) {
+  for (const syncUid of syncUids) {
     const row = await get<{ created: unknown; updated: unknown }>(
       database,
       `SELECT "md_created_at" AS created, "md_updated_at" AS updated
-         FROM ${retiredTable} WHERE "id" = ? LIMIT 1`,
-      [id]
+         FROM ${retiredTable} WHERE "sync_uid" = ? LIMIT 1`,
+      [syncUid]
     )
     if (!row) {
       missing += 1
@@ -748,15 +797,15 @@ async function restoreActiveRow(
 async function deleteInsertedRetiredRows(
   database: Database,
   revertBatchId: number,
-  ids: number[]
+  syncUids: string[]
 ): Promise<number> {
   const retiredTable = quoteIdentifier(retiredWorksheetName)
   let deleted = 0
-  for (const id of ids) {
+  for (const syncUid of syncUids) {
     const row = await get<Record<string, unknown>>(
       database,
-      `SELECT * FROM ${retiredTable} WHERE "id" = ? LIMIT 1`,
-      [id]
+      `SELECT * FROM ${retiredTable} WHERE "sync_uid" = ? LIMIT 1`,
+      [syncUid]
     )
     if (!row) continue
     await logRecordSnapshots(database, {
@@ -766,7 +815,7 @@ async function deleteInsertedRetiredRows(
       action: 'archive',
       rows: [row]
     })
-    await run(database, `DELETE FROM ${retiredTable} WHERE "id" = ?`, [id])
+    await run(database, `DELETE FROM ${retiredTable} WHERE "sync_uid" = ?`, [syncUid])
     deleted += 1
   }
   return deleted

@@ -20,6 +20,29 @@ const travelerCount = (app: any): number => {
   return Number.isFinite(value) && value >= 1 ? value : 1
 }
 
+/** 打印终点日期：登记只存起始日期，结束日按“起始日 + 天数 - 1”计算。 */
+const travelDateParts = (travelDate: unknown, days: unknown): { start: string[]; end: string[] } => {
+  const start = String(travelDate || '').split('-')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(travelDate || ''))) return { start, end: start }
+  const duration = Number(days)
+  if (!Number.isInteger(duration) || duration < 1) return { start, end: start }
+
+  const date = new Date(Date.UTC(Number(start[0]), Number(start[1]) - 1, Number(start[2])))
+  if (
+    date.getUTCFullYear() !== Number(start[0]) ||
+    date.getUTCMonth() !== Number(start[1]) - 1 ||
+    date.getUTCDate() !== Number(start[2])
+  ) return { start, end: start }
+
+  date.setUTCDate(date.getUTCDate() + duration - 1)
+  const end = [
+    String(date.getUTCFullYear()),
+    String(date.getUTCMonth() + 1).padStart(2, '0'),
+    String(date.getUTCDate()).padStart(2, '0')
+  ]
+  return { start, end }
+}
+
 
 export const schoolFormCss = `
 @page schoolForm { size: A4 landscape; margin: 12mm; }
@@ -86,7 +109,7 @@ export const schoolFormCss = `
 .school-form td.sf-c-start-date { position: relative; left: calc(var(--sf-trip-left, 25.28mm) + 0.85mm); }  /* 起点 月 */
 .school-form td.sf-c-start-day { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 0.15mm); }  /* 起点 日 */
 .school-form td.sf-c-start-place { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 1mm); }  /* 起点 地点 */
-.school-form td.sf-c-end-date { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 4mm); }     /* 终点 月/日 */
+.school-form td.sf-c-end-date, .school-form td.sf-c-end-day { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 4mm); }     /* 终点 月/日 */
 .school-form td.sf-c-end-place { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 5mm); }    /* 终点 地点 */
 .school-form td.sf-c-persons { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 8.34mm); }     /* 人数 */
 .school-form td.sf-c-days { position: relative; left: calc(var(--sf-trip-left, 25.28mm) - 8mm); }         /* 出差天数 */
@@ -226,14 +249,14 @@ function expense(app: any, settings: any, lines: any[], page: number, pages: num
   const rows: string[] = []
   for (let i = 0; i < 4; i++) {
     const l = lines[i]
-    const date = String(l?.travel_date || '').split('-')
+    const date = travelDateParts(l?.travel_date, l?.days)
     // 这张表上没有「交通保险费」「订（退）票费」两列，两项合计并进车船费，
     // 所以明细金额也不再把它们扣掉 —— 扣掉的话金额格和车船费就对不上了。
     const transport = l ? num(l.transport_fee) + num(l.insurance_fee) + num(l.ticket_fee) : 0
     const amount = l ? totals[i] : 0
     rows.push(`<tr class="sf-trip">${i === 0 ? '<td rowspan="4">差<br>旅<br>费</td>' : ''}
-      <td class="sf-c-start-date">${v(esc(date[1] || ''))}</td><td class="sf-c-start-day">${v(esc(date[2] || ''))}</td><td class="sf-c-start-place">${vFit(lastPlaceSegment(l?.start_place), FIT.place, FIT_PT.cell)}</td>
-      <td class="sf-c-end-date">${v(esc(date[1] || ''))}</td><td class="sf-c-end-date">${v(esc(date[2] || ''))}</td><td class="sf-c-end-place">${vFit(lastPlaceSegment(l?.end_place), FIT.place, FIT_PT.cell)}</td>
+      <td class="sf-c-start-date">${v(esc(date.start[1] || ''))}</td><td class="sf-c-start-day">${v(esc(date.start[2] || ''))}</td><td class="sf-c-start-place">${vFit(lastPlaceSegment(l?.start_place), FIT.place, FIT_PT.cell)}</td>
+      <td class="sf-c-end-date">${v(esc(date.end[1] || ''))}</td><td class="sf-c-end-day">${v(esc(date.end[2] || ''))}</td><td class="sf-c-end-place">${vFit(lastPlaceSegment(l?.end_place), FIT.place, FIT_PT.cell)}</td>
       <td class="sf-c-persons">${v(l ? String(persons) : '')}</td><td class="sf-c-days">${v(l ? esc(l.days) : '')}</td><td colspan="2" class="sf-c-meal">${vFit(amt(l?.meal_allowance), FIT.meal, FIT_PT.cell)}</td>
       <td class="sf-money sf-c-transport">${vFit(l ? amt(transport) : '', FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-hotel">${vFit(amt(l?.hotel_fee), FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-city">${vFit(l ? amt(num(l.allowance_amount) + num(l.city_transport_fee)) : '', FIT.money, FIT_PT.money)}</td><td class="sf-money sf-c-meeting">${vFit(amt(l?.meeting_fee), FIT.money, FIT_PT.money)}</td>${l ? digitCells(amount) : '<td></td>'.repeat(9)}</tr>`)
   }

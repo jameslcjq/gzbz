@@ -25,6 +25,7 @@ vi.mock('../../src/main/services/operationLog', () => ({
 
 import {
   cleanupPartiallyArchivedGeneratedFiles,
+  copyArchiveFileAndRemoveSource,
   findCompletedArchiveTarget,
   moveArchiveFile,
   restoreCompletedArchiveMove,
@@ -78,6 +79,18 @@ describe('月结文件中断恢复', () => {
     expect(readFileSync(salaryTarget!, 'utf8')).toBe('salary')
     expect(readFileSync(taxTarget!, 'utf8')).toBe('tax')
     expect(readdirSync(archiveDir)).toHaveLength(2)
+  })
+
+  it('跨盘复制成功但删除源文件失败时，清掉刚复制的孤立目标件', async () => {
+    const calls: string[] = []
+    await expect(copyArchiveFileAndRemoveSource('source.xlsx', 'target.xlsx', {
+      copyFile: async () => { calls.push('copy') },
+      unlink: async (path) => {
+        calls.push(`unlink:${String(path)}`)
+        if (String(path) === 'source.xlsx') throw new Error('EBUSY')
+      }
+    })).rejects.toThrow('EBUSY')
+    expect(calls).toEqual(['copy', 'unlink:source.xlsx', 'unlink:target.xlsx'])
   })
 
   it('归档清单写入失败后，重跑沿用全部已搬落点', async () => {

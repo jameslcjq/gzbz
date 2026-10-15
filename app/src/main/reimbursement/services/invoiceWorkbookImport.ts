@@ -293,7 +293,7 @@ export function extractInvoiceWorkbookRows(workbook: XLSX.WorkBook): InvoiceWork
     if (!payeeName && !subjectName && amount === null && optionalValues.every((value) => !value)) {
       continue
     }
-    if (!payeeName || !subjectName || amount === null || amount === 0) {
+    if (!payeeName || !subjectName || amount === null || amount <= 0) {
       skippedCount += 1
       continue
     }
@@ -427,12 +427,21 @@ export async function importInvoiceWorkbook(filePath: string): Promise<InvoiceWo
   }
 
   const { getDb, runInTransaction } = await import('../db/client')
+  const { findSoftDuplicate } = await import('./invoiceDedup')
   const db = getDb()
   const insertedIds: number[] = []
   runInTransaction(() => {
     const subjects = loadSubjectMap(db)
     for (const row of extracted.rows) {
       const completed = completeRowFromDictionaries(db, row.data, subjects)
+      if (!completed.dup_warning_id) {
+        const duplicate = findSoftDuplicate({
+          payeeName: completed.payee_name,
+          invoiceDate: completed.invoice_date,
+          payAmount: completed.pay_amount,
+        })
+        if (duplicate) completed.dup_warning_id = duplicate.id
+      }
       insertedIds.push(insertInvoiceRow(db, completed))
     }
   })

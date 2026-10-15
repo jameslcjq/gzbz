@@ -29,7 +29,18 @@ describe('SheetJS 升级后的业务文件兼容性', () => {
     const file = join(root, '旧式编码.csv')
     // 姓名,金额\r\n张三,1234.56\r\n；固定 GBK 字节避免写入端与读取端同时出错却互相抵消。
     writeFileSync(file, Buffer.from('d0d5c3fb2cbdf0b6ee0d0ad5c5c8fd2c313233342e35360d0a', 'hex'))
-    const book = (await readExternalWorkbook(file, { codepage: 936 }))
+    const book = (await readExternalWorkbook(file))
+    expect(XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 }))
+      .toEqual([['姓名', '金额'], ['张三', 1234.56]])
+  })
+
+  it.each([
+    ['UTF-8 CSV', '姓名,金额\r\n张三,1234.56\r\n'],
+    ['UTF-8 BOM CSV', '\ufeff姓名,金额\r\n张三,1234.56\r\n']
+  ])('%s 不会被 GBK 回退破坏', async (_label, content) => {
+    const file = join(root, `${_label}.csv`)
+    writeFileSync(file, Buffer.from(content, 'utf8'))
+    const book = (await readExternalWorkbook(file))
     expect(XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1 }))
       .toEqual([['姓名', '金额'], ['张三', 1234.56]])
   })

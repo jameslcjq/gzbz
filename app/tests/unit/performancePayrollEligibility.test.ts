@@ -18,6 +18,7 @@ describe('绩效工资人员范围', () => {
   it('只依据对应月份历史记录中的工资类别，不读取当前人员状态', () => {
     const record = {
       salaryCategory: '事业',
+      batchId: '001',
       values: {},
       rawValues: {}
     }
@@ -28,5 +29,23 @@ describe('绩效工资人员范围', () => {
     expect(
       isEligiblePerformanceSalaryRecord({ ...record, values: { 工资类别名称: '事业' } })
     ).toBe(true)
+  })
+
+  it('R-GZ-20261015-03：只取001基本工资批次，其他批次不能覆盖绩效基数', () => {
+    const record = {
+      salaryCategory: '事业',
+      batchId: '001',
+      values: {},
+      rawValues: {}
+    }
+    expect(isEligiblePerformanceSalaryRecord(record)).toBe(true)
+    expect(isEligiblePerformanceSalaryRecord({ ...record, batchId: '002' })).toBe(false)
+    expect(
+      isEligiblePerformanceSalaryRecord({
+        ...record,
+        batchId: '001',
+        values: { 工资批次编码: '002' }
+      })
+    ).toBe(false)
   })
 })

@@ -54,7 +54,11 @@ vi.mock('../../src/main/services/licenseService', () => ({
   getCachedLicenseStatus: async () => ({ valid: true, message: '' })
 }))
 
-import { getBackupFolder, restoreFullBackup } from '../../src/main/services/backup'
+import {
+  describeBackupBytes,
+  getBackupFolder,
+  restoreFullBackup
+} from '../../src/main/services/backup'
 
 const DB_CONTENT = 'sqlite-main-database'
 
@@ -122,6 +126,13 @@ async function buildPackage(entries: Array<{ root: string; relativePath: string;
 }
 
 describe('全量备份恢复', () => {
+  it('清单大小和哈希取自实际写入压缩包的字节', () => {
+    const original = Buffer.from('实际已读取的内容')
+    const entry = describeBackupBytes('data', 'salary-system.sqlite', original)
+    expect(entry.sizeBytes).toBe(original.length)
+    expect(entry.sha256).toMatch(/^[a-f0-9]{64}$/)
+  })
+
   beforeEach(() => {
     rmSync(roots.root, { recursive: true, force: true })
     for (const dir of [roots.dataRoot, roots.businessImportRoot, roots.salaryOutputRoot, roots.dataOutputRoot]) {

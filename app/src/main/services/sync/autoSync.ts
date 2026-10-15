@@ -38,7 +38,7 @@ export async function readAutoSyncSettings(): Promise<UnifiedSyncAutoSettings> {
 }
 
 export async function writeAutoSyncSettings(input: Partial<UnifiedSyncAutoSettings>): Promise<UnifiedSyncAutoSettings> {
-  const next = normalizeSettings({ ...(await readAutoSyncSettings()), ...input })
+  const next = mergeAutoSyncSettings(await readAutoSyncSettings(), input)
   const database = await getDatabase()
   await run(
     database,
@@ -47,6 +47,18 @@ export async function writeAutoSyncSettings(input: Partial<UnifiedSyncAutoSettin
     [SETTINGS_KEY, JSON.stringify(next)]
   )
   return next
+}
+
+export function mergeAutoSyncSettings(
+  current: UnifiedSyncAutoSettings,
+  input: Partial<UnifiedSyncAutoSettings>
+): UnifiedSyncAutoSettings {
+  return normalizeSettings({
+    enabled: input.enabled === undefined ? current.enabled : input.enabled,
+    intervalMinutes: input.intervalMinutes === undefined
+      ? current.intervalMinutes
+      : input.intervalMinutes
+  })
 }
 
 export function normalizeSettings(input: Partial<UnifiedSyncAutoSettings>): UnifiedSyncAutoSettings {

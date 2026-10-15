@@ -12,7 +12,10 @@ type VoucherInput = {
   today: Date
   active: Record<string, number>
   socialSecurity?: VoucherSocialSecuritySummary
+  /** 实际从在职工资中代扣、用于工资凭证的个税。 */
   activeTax: number
+  /** 个税文件全额，用于五险一金与个税凭证；未传时与 activeTax 相同。 */
+  insuranceTax?: number
   actualPay: number
   basicActual: number
   teachingAge: number
@@ -79,6 +82,7 @@ export function buildVoucherSheet(
   options: VoucherBuildOptions
 ): MonthlyPayrollReportSheet {
   const { unit, today, active, socialSecurity, activeTax } = input
+  const insuranceTax = input.insuranceTax ?? activeTax
   const date = lastDayOfPayrollMonth(today)
   const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
   // 工资凭证无社保时仍要保留基础附件数；最终报销凭证页数会在 monthlyPayroll.ts 按实际打印页覆盖。
@@ -146,7 +150,7 @@ export function buildVoucherSheet(
     { voucherNo: '2', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceUnitUnemployment, summary: '工伤失业(单位)', hasDifference: true },
     { voucherNo: '2', subjectCode: '2307', subjectName: '其他应付款', debit: housingFund, summary: '住房公积金（个人）', partyCode: '996', partyName: '扣住房公积金' },
     { voucherNo: '2', subjectCode: '500101', subjectName: '工资福利费用', debit: housingFund, summary: '住房公积金（单位）', hasDifference: true },
-    { voucherNo: '2', subjectCode: '2307', subjectName: '其他应付款', debit: activeTax, summary: '个人所得税', partyCode: 994, partyName: '扣个人所得税' },
+    { voucherNo: '2', subjectCode: '2307', subjectName: '其他应付款', debit: insuranceTax, summary: '个人所得税', partyCode: 994, partyName: '扣个人所得税' },
     { voucherNo: '2', subjectCode: '400101', subjectName: '一般公共预算财政拨款', credit: input.insuranceVoucherTotal, summary: '五险一金、个税等', hasDifference: true },
     // 平行预算会计
     { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insurancePersonalPension, summary: '养老保险（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
@@ -160,7 +164,7 @@ export function buildVoucherSheet(
     { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceUnitUnemployment, summary: '工伤失业(单位)', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30112', econName: '其他社会保障缴费', hasDifference: true },
     { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: housingFund, summary: '住房公积金（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
     { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: housingFund, summary: '住房公积金（单位）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30113', econName: '住房公积金', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: activeTax, summary: '个人所得税', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
+    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceTax, summary: '个人所得税', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
     { voucherNo: '2', subjectCode: '60010101', subjectName: '财政拨款预算收入', credit: input.insuranceVoucherTotal, summary: '五险一金、个税等', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', hasDifference: true }
     )
   }

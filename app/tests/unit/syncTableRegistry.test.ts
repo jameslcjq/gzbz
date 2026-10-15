@@ -162,6 +162,19 @@ describe('同步表分类登记', () => {
     }
   })
 
+  it('发票疑似重复引用是本机行号，不得跨机器同步', () => {
+    const registration = { tableName: 'invoice', hasFilePathColumns: true }
+    const column: SyncColumnDescriptor = {
+      name: 'dup_warning_id',
+      type: 'INTEGER',
+      notnull: 0,
+      dflt_value: null,
+      pk: 0
+    }
+
+    expect(isSynchronizedBusinessColumn(column, registration)).toBe(false)
+  })
+
   it('同步基础表与 SQLite 内部表被排除，不计入业务分类', () => {
     for (const table of SYNC_INFRA_TABLES) {
       expect(isInfraOrInternalTable(table)).toBe(true)

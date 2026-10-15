@@ -98,6 +98,7 @@ export async function ensureTemporaryPayrollSchema(database: DatabaseConnection)
       coverage_injury INTEGER NOT NULL DEFAULT 0,
       coverage_maternity INTEGER NOT NULL DEFAULT 0,
       coverage_housing INTEGER NOT NULL DEFAULT 0,
+      coverage_known_mask INTEGER NOT NULL DEFAULT 0,
       base_pension REAL NOT NULL DEFAULT 0,
       base_medical REAL NOT NULL DEFAULT 0,
       base_unemployment REAL NOT NULL DEFAULT 0,
@@ -208,6 +209,24 @@ export async function ensureTemporaryPayrollSchema(database: DatabaseConnection)
 
   await ensureColumn(database, 'temporary_payroll_records', 'insurance_only', 'INTEGER NOT NULL DEFAULT 0')
   await ensureColumn(database, 'temporary_payroll_periods', 'has_coverage_flags', 'INTEGER NOT NULL DEFAULT 0')
+  const addedCoverageKnownMask = await ensureColumn(
+    database,
+    'temporary_payroll_records',
+    'coverage_known_mask',
+    'INTEGER NOT NULL DEFAULT 0'
+  )
+  if (addedCoverageKnownMask) {
+    // 旧版本只保存 0/1，已经无法还原哪些 0 原本是空白。为保持升级前结果不变，
+    // 只要该期模板带参保列，就把六项都视为“已填写”；新导入才逐格保存三态。
+    await run(
+      database,
+      `UPDATE temporary_payroll_records
+          SET coverage_known_mask = 63
+        WHERE period_id IN (
+          SELECT id FROM temporary_payroll_periods WHERE has_coverage_flags = 1
+        )`
+    )
+  }
 }
 
 async function ensureColumn(
@@ -215,8 +234,9 @@ async function ensureColumn(
   table: string,
   column: string,
   definition: string
-): Promise<void> {
+): Promise<boolean> {
   const columns = await all<{ name: string }>(database, `PRAGMA table_info("${table}")`)
-  if (columns.some((item) => item.name === column)) return
+  if (columns.some((item) => item.name === column)) return false
   await run(database, `ALTER TABLE "${table}" ADD COLUMN "${column}" ${definition}`)
+  return true
 }

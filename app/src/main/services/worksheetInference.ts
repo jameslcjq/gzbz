@@ -214,7 +214,7 @@ function readFirstSheetAoa(workbook: XLSX.WorkBook): unknown[][] {
   })
 }
 
-function findBestHeaderRow(
+export function findBestHeaderRow(
   aoa: unknown[][],
   worksheets: WorksheetMeta[]
 ): { rowIndex: number; headers: string[] } | undefined {

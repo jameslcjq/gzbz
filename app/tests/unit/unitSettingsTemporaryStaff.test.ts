@@ -10,14 +10,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   stored: undefined as string | undefined,
-  lockedRows: 0
+  lockedRows: 0,
+  tableRows: {} as Record<string, number>
 }))
 
 vi.mock('../../src/main/db/connection', () => ({
   getDatabase: async () => ({}),
   get: async (_db: unknown, sql: string) => {
     if (sql.includes('FROM app_settings')) return state.stored ? { value: state.stored } : undefined
-    if (sql.includes('COUNT(*)')) return { total: state.lockedRows }
+    if (sql.includes('COUNT(*)')) {
+      const matched = Object.entries(state.tableRows).find(([table]) => sql.includes(`"${table}"`))
+      return { total: matched ? matched[1] : state.lockedRows }
+    }
     return undefined
   },
   run: async (_db: unknown, _sql: string, params: unknown[] = []) => {
@@ -33,6 +37,7 @@ import { defaultUnitSettings, readUnitSettings, writeUnitSettings } from '../../
 beforeEach(() => {
   state.stored = undefined
   state.lockedRows = 0
+  state.tableRows = {}
 })
 
 describe('本单位有临时人员', () => {
@@ -71,6 +76,15 @@ describe('本单位有临时人员', () => {
     state.lockedRows = 240
     await expect(
       writeUnitSettings({ ...defaultUnitSettings, unitFullName: '改名了' })
+    ).rejects.toThrow('只能修改预算项目编码')
+  })
+
+  it('R-GZ-20261015-13：只有报账数据时也锁定单位基础信息', async () => {
+    await writeUnitSettings({ ...defaultUnitSettings, unitFullName: '甲学校' })
+    state.tableRows.invoice = 1
+
+    await expect(
+      writeUnitSettings({ ...defaultUnitSettings, unitFullName: '乙学校' })
     ).rejects.toThrow('只能修改预算项目编码')
   })
 

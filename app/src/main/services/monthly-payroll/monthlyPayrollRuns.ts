@@ -1442,6 +1442,25 @@ export function findCompletedArchiveTarget(
   return moves.find((move) => move.sourcePath === sourcePath && move.label === label)?.targetPath ?? null
 }
 
+export async function copyArchiveFileAndRemoveSource(
+  sourcePath: string,
+  targetPath: string,
+  fileOps: { copyFile: typeof copyFile; unlink: typeof unlink } = { copyFile, unlink }
+): Promise<void> {
+  await fileOps.copyFile(sourcePath, targetPath)
+  try {
+    await fileOps.unlink(sourcePath)
+  } catch (error) {
+    // 复制只是 rename 失败后的降级方案；源文件没删成时，目标件不能成为无日志孤儿。
+    try {
+      await fileOps.unlink(targetPath)
+    } catch {
+      // 保留原始删除源文件错误，它更能说明月结为何没有完成。
+    }
+    throw error
+  }
+}
+
 export async function moveArchiveFile(
   database: Awaited<ReturnType<typeof getDatabase>>,
   batchId: number,
@@ -1468,8 +1487,7 @@ export async function moveArchiveFile(
   try {
     await rename(sourcePath, targetPath)
   } catch {
-    await copyFile(sourcePath, targetPath)
-    await unlink(sourcePath)
+    await copyArchiveFileAndRemoveSource(sourcePath, targetPath)
   }
   try {
     await logFileOperation(database, {

@@ -1,8 +1,16 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { effectScope, nextTick, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { notifySyncDataChanged, watchSyncDataRefresh } from '../../src/renderer/src/syncDataRefresh'
 
 describe('同步后的发票列表刷新', () => {
+  it('工资工作表外壳订阅同步刷新信号', () => {
+    const source = readFileSync(resolve('src/renderer/src/App.vue'), 'utf8')
+    expect(source).toContain("import { notifySyncDataChanged, watchSyncDataRefresh } from './syncDataRefresh'")
+    expect(source).toMatch(/watchSyncDataRefresh\([\s\S]*showWorksheetGroup\.value[\s\S]*loadRecords\(\)/)
+  })
+
   it('同步报账后更新可见登记列表，已报列表切回时读取同一批状态', async () => {
     const scope = effectScope()
     const invoiceActive = ref(true)

@@ -5,6 +5,12 @@ import type { DatabaseConnection as Database } from '../db/connection'
 import { quoteIdentifier } from '../db/schema'
 import { all, get, getDatabase, refreshAllPersonnelStatuses, run, runWithLastId } from '../db/connection'
 import type { RecycleBinBatch, RecycleBinRestoreResult } from '../../shared/types'
+import { invalidateWorksheetPayrollRuns } from './monthly-payroll/invalidateWorksheetPayrollRuns'
+import { getWorksheetByName } from './worksheetTable'
+import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
+import { formatSalaryPeriod, isSameSalaryPeriod, type SalaryPeriod } from '../../shared/salaryPeriod'
+
+const salaryWorksheetNames = new Set(['在职工资', '退休工资', '其他工资'])
 export type OperationBatchInput = {
   kind: string
   targetType?: string
@@ -211,6 +217,8 @@ export async function restoreRecycleBinBatch(batchId: number): Promise<RecycleBi
     messages: []
   }
 
+  await assertSalarySnapshotsMatchCurrentPeriod(records)
+
   await run(database, 'BEGIN TRANSACTION')
   try {
     const restoreBatchId = await createOperationBatch(database, {
@@ -223,7 +231,17 @@ export async function restoreRecycleBinBatch(batchId: number): Promise<RecycleBi
 
     for (const row of records) {
       const status = await restoreRecordSnapshot(database, restoreBatchId, row)
-      if (status.kind === 'restored') result.restoredRows += 1
+      if (status.kind === 'restored') {
+        result.restoredRows += 1
+        if (row.worksheet_name && row.record_id !== null) {
+          await invalidateWorksheetPayrollRuns(
+            database,
+            getWorksheetByName(row.worksheet_name),
+            '"id" = ?',
+            [row.record_id]
+          )
+        }
+      }
       if (status.kind === 'skipped') result.skippedRows += 1
       if (status.kind === 'conflict') result.conflictRows += 1
       if (status.kind === 'failed') result.failedRows += 1
@@ -244,6 +262,42 @@ export async function restoreRecycleBinBatch(batchId: number): Promise<RecycleBi
     result.messages.push(`已恢复 ${result.restoredRows} 行`)
   }
   return result
+}
+
+async function assertSalarySnapshotsMatchCurrentPeriod(records: RecycleBinRecordRow[]): Promise<void> {
+  const salaryRecords = records.filter((row) =>
+    salaryWorksheetNames.has(String(row.worksheet_name ?? row.table_name))
+  )
+  if (salaryRecords.length === 0) return
+
+  const snapshotPeriods = new Map<string, SalaryPeriod>()
+  for (const row of salaryRecords) {
+    const values = parseObject(row.before_values)
+    const year = Number(String(values['业务年度'] ?? values['年度'] ?? '').trim())
+    const month = Number(String(values['月份'] ?? '').trim())
+    if (!Number.isInteger(year) || year < 1 || !Number.isInteger(month) || month < 1 || month > 12) {
+      throw new Error(`回收站批次 ${row.batch_id} 的工资快照缺少有效业务期间，不能恢复。`)
+    }
+    snapshotPeriods.set(`${year}-${month}`, { year, month })
+  }
+  if (snapshotPeriods.size !== 1) {
+    throw new Error('回收站批次包含多个工资月份，不能恢复到三张工资表。')
+  }
+
+  let currentPeriod: SalaryPeriod
+  try {
+    currentPeriod = await resolveCurrentSalaryPeriod()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (message.includes('三张工资表里没有数据')) return
+    throw error
+  }
+  const snapshotPeriod = Array.from(snapshotPeriods.values())[0]
+  if (!isSameSalaryPeriod(snapshotPeriod, currentPeriod)) {
+    throw new Error(
+      `回收站工资快照是 ${formatSalaryPeriod(snapshotPeriod)}，当前三张工资表是 ${formatSalaryPeriod(currentPeriod)}，不能跨月恢复。请恢复对应月份的月结状态后再操作。`
+    )
+  }
 }
 
 type RecycleBinRecordRow = {

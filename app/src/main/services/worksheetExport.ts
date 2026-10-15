@@ -1,6 +1,6 @@
-import { dialog } from 'electron'
 import { all, getDatabase } from '../db/connection'
 import { getWorksheetLocalColumns } from '../db/schema'
+import { getUniqueDataOutputPath } from '../config/paths'
 import { writeAoaWorkbook } from './excelIo'
 import { getWorksheetById, tableNameOf } from './worksheetTable'
 import { getViewCondition } from './worksheetRecords'
@@ -21,13 +21,6 @@ export async function exportWorksheetToExcel(
     .sort((left, right) => left.displayOrder - right.displayOrder)
     .map((item) => item.column)
     .filter((column): column is NonNullable<typeof column> => Boolean(column))
-  const dialogResult = await dialog.showSaveDialog({
-    title: `导出${worksheet.name}`,
-    defaultPath: `${worksheet.name}.xlsx`,
-    filters: [{ name: 'Excel', extensions: ['xlsx'] }]
-  })
-  if (dialogResult.canceled || !dialogResult.filePath) return null
-
   const database = await getDatabase()
   const viewCondition = getViewCondition(worksheet, view.trim())
   const whereClause = viewCondition ? ` WHERE ${viewCondition}` : ''
@@ -35,8 +28,11 @@ export async function exportWorksheetToExcel(
     database,
     `SELECT * FROM ${tableNameOf(worksheet)}${whereClause} ORDER BY "id" ASC`
   )
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15)
+  const safeName = worksheet.name.replace(/[<>:"/\\|?*]/g, '_')
+  const filePath = getUniqueDataOutputPath(`${safeName}_${stamp}.xlsx`)
   writeAoaWorkbook(
-    dialogResult.filePath,
+    filePath,
     worksheet.name,
     [
       columns.map(({ field }) => field.name),
@@ -44,5 +40,5 @@ export async function exportWorksheetToExcel(
     ]
   )
 
-  return { filePath: dialogResult.filePath, rowCount: rows.length }
+  return { filePath, rowCount: rows.length }
 }

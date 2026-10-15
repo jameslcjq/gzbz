@@ -401,7 +401,9 @@ export function buildAutoVoucherGenerateScript(options: AutoVoucherGenerateScrip
     var expected = values.map(function (item) { return textValue(item) }).filter(Boolean)
     if (!expected.length) return false
     if (condition.operator === 'equals') {
-      return cleanCode(actual) === cleanCode(expected[0]) || actualCompact === normalize(expected[0])
+      var codeFields = ['gov_exp_eco_code', 'expense_eco_code']
+      if (codeFields.indexOf(condition.field) >= 0) return cleanCode(actual) === cleanCode(expected[0])
+      return actualCompact === normalize(expected[0])
     }
     if (condition.operator === 'contains') {
       return actualCompact.indexOf(normalize(expected[0])) >= 0

@@ -226,7 +226,8 @@ const executeImport = async () => {
   isImporting.value = false
 
   if (res.success) {
-    ElMessage.success(`导入成功，共写入 ${(res as any).insertedCount} 条记录`)
+    const skipped = Number((res as any).skippedCount || 0)
+    ElMessage.success(`导入成功，共写入 ${(res as any).insertedCount} 条记录${skipped > 0 ? `，跳过 ${skipped} 条` : ''}`)
     activeStep.value = 0
     filePath.value = ''
     selectedTable.value = props.defaultTable

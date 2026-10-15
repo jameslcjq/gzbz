@@ -1,8 +1,7 @@
 import { ipcMain, app, shell } from 'electron'
-import path from 'path'
 import { mkdir } from 'node:fs/promises'
 import { assertUnderAnyRoot } from '../security/paths'
-import { getReimbursementExportDir } from '../paths'
+import { getReimbursementExportDir, getUniqueReimbursementExportPath } from '../paths'
 import { getDb } from '../db/client'
 import { writeObjectRowsWorkbook, type ExcelColumn } from '../../services/excelIo'
 
@@ -71,7 +70,7 @@ export function setupExportIpc() {
       const rows = getDb().prepare(config.sql).all() as any[]
       const exportDir = getReimbursementExportDir()
       await mkdir(exportDir, { recursive: true })
-      const filePath = path.join(exportDir, `${config.label}_${timestampForFileName()}.xlsx`)
+      const filePath = getUniqueReimbursementExportPath(`${config.label}_${timestampForFileName()}.xlsx`)
 
       writeObjectRowsWorkbook(filePath, config.sheetName, config.columns, rows)
       return { success: true, filePath, data: { filePath, count: rows.length } }

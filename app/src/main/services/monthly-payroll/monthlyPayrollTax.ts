@@ -2,8 +2,24 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { getMonthlyPayrollTempPath } from '../../config/paths'
 import { writeTaxToSalaryWorkbookViaExcel } from './printSalaryViaExcel'
-import type { SalarySummary, TaxSummary } from './monthlyPayrollTypes'
-import { num, roundMoney } from './monthlyPayrollUtils'
+import type { SalarySummary, TaxPerson, TaxSummary } from './monthlyPayrollTypes'
+import { normalizeIdCard, num, roundMoney } from './monthlyPayrollUtils'
+
+export function taxRowsForActivePayroll(
+  salary: SalarySummary,
+  tax: TaxSummary | undefined,
+  idCardResolver: (idCard: string, name: string) => string = (idCard) => idCard
+): TaxPerson[] {
+  const activeIdCards = new Set(
+    salary.activePeople
+      .map((person) => normalizeIdCard(idCardResolver(person.idCard, person.name)))
+      .filter(Boolean)
+  )
+  return (tax?.rows ?? []).filter((row) => {
+    const idCard = normalizeIdCard(idCardResolver(row.idCard, row.name))
+    return Boolean(idCard) && activeIdCards.has(idCard)
+  })
+}
 
 export function buildTaxByIdCardFromSummary(tax: TaxSummary | undefined): Record<string, number> {
   const map: Record<string, number> = {}

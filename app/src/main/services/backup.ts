@@ -486,18 +486,26 @@ async function appendFolderToZip(
       const fileStat = await stat(sourcePath)
       const zipPath = `${rootKey}/${relativePath}`
       zip.file(zipPath, fileBuffer, { date: fileStat.mtime })
-      entries.push({
-        root: rootKey,
-        relativePath,
-        zipPath,
-        sizeBytes: fileStat.size,
-        sha256: sha256(fileBuffer)
-      })
+      entries.push(describeBackupBytes(rootKey, relativePath, fileBuffer))
     }
   }
 
   await walk(folderPath, [])
   return entries
+}
+
+export function describeBackupBytes(
+  root: BackupRootKey,
+  relativePath: string,
+  bytes: Buffer
+): FullBackupFileEntry {
+  return {
+    root,
+    relativePath,
+    zipPath: `${root}/${relativePath}`,
+    sizeBytes: bytes.length,
+    sha256: sha256(bytes)
+  }
 }
 
 async function readFullBackupManifest(sourcePath: string): Promise<FullBackupManifest> {
