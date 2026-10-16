@@ -4173,6 +4173,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   :global(.md-topbar),
   :global(.md-sidebar),
   .monthly-header,
+  .guidance-bar,
   .month-overview,
   .monthly-grid,
   .source-version-panel,
