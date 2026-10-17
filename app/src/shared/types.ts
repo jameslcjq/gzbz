@@ -1171,8 +1171,13 @@ export type HrMasterSyncChange = {
 
 export type MasterSyncSelectionItem = {
   sourceRecordId?: number
+  masterRecordId?: number
   idCard: string
+  name: string
+  action: 'insert' | 'update'
   fieldName: string
+  currentValue: string
+  nextValue: string
 }
 
 export type HrMasterSyncDiff = {

@@ -17,6 +17,8 @@ import type {
 } from '../../shared/types'
 import { findColumnByName, getWorksheetByName, tableNameOf, tryFindColumnByName } from './worksheetTable'
 import { resolvePersonnelStatus } from './personnelStatus'
+import { withExclusiveBusinessOperation } from './businessOperationGate'
+import { selectConfirmedMasterSyncDiffs } from './masterSyncConfirmation'
 import {
   jobLevelsEquivalent,
   normalizeJobLevelForDisplay,
@@ -52,7 +54,10 @@ export async function previewHrMasterSyncFromIntegrated(): Promise<HrMasterSyncP
 export async function applyHrMasterSyncFromIntegrated(
   selections?: MasterSyncSelectionItem[]
 ): Promise<HrMasterSyncApplyResult> {
-  const preview = filterPreview(buildSelectionSet(selections), await buildHrMasterSyncPreview())
+  return withExclusiveBusinessOperation('同步人事信息', () => applyConfirmedHrMasterSync(selections))
+}
+
+async function applyConfirmedHrMasterSync(selections?: MasterSyncSelectionItem[]): Promise<HrMasterSyncApplyResult> {
   const database = await getDatabase()
   const master = getSheetCtx(masterName)
   const masterWorksheet = getWorksheetByName(masterName)
@@ -61,9 +66,11 @@ export async function applyHrMasterSyncFromIntegrated(
   let insertedRows = 0
   let updatedRows = 0
 
-  await run(database, 'BEGIN TRANSACTION')
+  await run(database, 'BEGIN IMMEDIATE')
   try {
-    for (const diff of preview.diffs) {
+    const preview = await buildHrMasterSyncPreview()
+    const diffs = selectConfirmedMasterSyncDiffs(preview.diffs, selections, (diff) => diff.sourceRecordId)
+    for (const diff of diffs) {
       const values = valuesFromDiff(diff)
       if (diff.action === 'insert') {
         const columns = Object.keys(values)
@@ -186,39 +193,6 @@ async function buildHrMasterSyncPreview(): Promise<HrMasterSyncPreview> {
     missingLookupRows,
     diffs
   }
-}
-
-function filterPreview(
-  selectionSet: Set<string> | undefined,
-  preview: HrMasterSyncPreview
-): HrMasterSyncPreview {
-  if (!selectionSet) return preview
-  const diffs = preview.diffs
-    .map((diff) => ({
-      ...diff,
-      changes: diff.changes.filter((change) =>
-        selectionSet.has(selectionKey(diff.sourceRecordId, diff.idCard, change.fieldName))
-      )
-    }))
-    .filter((diff) => diff.changes.length > 0)
-  return {
-    ...preview,
-    diffs,
-    updatableRows: diffs.length,
-    insertRows: diffs.filter((diff) => diff.action === 'insert').length,
-    updateRows: diffs.filter((diff) => diff.action === 'update').length
-  }
-}
-
-function buildSelectionSet(selections?: MasterSyncSelectionItem[]): Set<string> | undefined {
-  if (!selections) return undefined
-  return new Set(
-    selections.map((item) => selectionKey(item.sourceRecordId, item.idCard, item.fieldName))
-  )
-}
-
-function selectionKey(sourceRecordId: number | undefined, idCard: string, fieldName: string): string {
-  return `${sourceRecordId ?? ''}|${normalizeIdCard(idCard)}|${fieldName}`
 }
 
 async function loadLookupByAmount(worksheetName: string, amountField: string): Promise<Map<number, Row>> {

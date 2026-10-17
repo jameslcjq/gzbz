@@ -50,6 +50,7 @@ import {
   buildTeacherDetailMasterSyncWarnings,
   buildTownshipMasterSyncWarnings,
   flattenSyncDiffRows,
+  toMasterSyncSelection,
   type SyncDiffTableRow
 } from './syncDiffHelpers'
 import type {
@@ -885,7 +886,10 @@ async function promptHrMasterSync() {
 
     const isEmptyMaster = preview.masterRows === 0
     if (isEmptyMaster) {
-      const result = await window.salaryApi.applyHrMasterSyncFromIntegrated()
+      const result = await window.salaryApi.applyHrMasterSyncFromIntegrated(
+        flattenSyncDiffRows(displayWorksheetName('在职工资'), preview.diffs, 'sourceRecordId')
+          .map(toMasterSyncSelection)
+      )
       ElMessage.success(
         `已更新人事信息：新增 ${result.insertedRows} 人，更新 ${result.updatedRows} 人`
       )
@@ -983,11 +987,7 @@ function confirmSyncDiffDialog() {
   }
   syncDiffDialogVisible.value = false
   syncDiffResolver?.(
-    selected.map((row) => ({
-      sourceRecordId: row.sourceRecordId,
-      idCard: row.idCard,
-      fieldName: row.fieldName
-    }))
+    selected.map(toMasterSyncSelection)
   )
   syncDiffResolver = undefined
 }
