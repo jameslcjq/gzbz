@@ -210,6 +210,7 @@ IPC 安全入口：
 | `app/src/shared/integratedSalaryImportMode.ts` | 三张工资表"空表全量、非空只增不改" |
 | `app/src/shared/historySalary.ts` | 已封存期间只读；`local` 期间不得被一体化同步覆盖 |
 | `app/src/main/services/localSalarySnapshot.ts` | 月结结转 |
+| `app/src/main/services/temporary-payroll/temporaryPayrollMonthClose.ts` | 临时工资独立历史快照、月结结转、源/下月指纹及反月结保护（待运行验证） |
 | `app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts` | 月结推进、月结顺序 |
 | `app/src/main/services/localSalaryCycle.ts` | 三张表当前所在期间的唯一判断入口 |
 | `app/src/shared/localReconcileState.ts` | 月结重跑时的内容指纹比对 |
