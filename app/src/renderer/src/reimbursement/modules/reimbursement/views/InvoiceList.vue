@@ -320,6 +320,7 @@
           <span class="reimburse-printer-label">报表打印机</span>
           <el-select
             v-model="reimbursementPrintSettings.reportPrinterName"
+            :disabled="reimbursementPrinting"
             size="small"
             filterable
             clearable
@@ -337,6 +338,7 @@
           <span class="reimburse-printer-label">票据打印机</span>
           <el-select
             v-model="reimbursementPrintSettings.voucherPrinterName"
+            :disabled="reimbursementPrinting"
             size="small"
             filterable
             clearable
@@ -356,9 +358,9 @@
           <ReimbursementPrintControls :tab="reimburseActiveTab" />
         </div>
 
-        <el-tabs v-model="reimburseActiveTab" class="reimburse-tabs">
+        <el-tabs v-model="reimburseActiveTab" class="reimburse-tabs" :before-leave="() => !reimbursementPrinting">
           <el-tab-pane label="报账明细" name="detail">
-            <div class="reimburse-print-root" :class="{ 'a4-frame': reimbursementShowA4Frame }" :style="reimbursementReportPrintStyle">
+            <div v-reimbursement-print-preview="'detail'" data-print-tab="detail" class="reimburse-print-root" :class="{ 'a4-frame': reimbursementShowA4Frame }" :style="reimbursementReportPrintStyle">
               <section class="print-sheet">
                 <h2>{{ reimbursePackage.unitName }}{{ reimbursePrintMonth }}月份报账明细表</h2>
                 <table class="print-table detail-print-table">
@@ -377,7 +379,7 @@
                       <td>{{ row.reimbursementSubject }}</td>
                       <td class="money">{{ formatAmount(row.amount) }}</td>
                     </tr>
-                    <tr>
+                    <tr class="report-total-row">
                       <td colspan="3"><b>合计</b></td>
                       <td class="money"><b>{{ formatAmount(reimbursePackage.totalAmount) }}</b></td>
                     </tr>
@@ -388,7 +390,7 @@
           </el-tab-pane>
 
           <el-tab-pane label="报销凭证" name="voucher">
-            <div class="reimburse-print-root voucher-print-root" :style="reimbursementVoucherPrintStyle">
+            <div data-print-tab="voucher" class="reimburse-print-root voucher-print-root" :style="reimbursementVoucherPrintStyle">
               <section class="print-sheet voucher-print-sheet">
                 <div
                   class="voucher-template-sheet"
@@ -409,7 +411,7 @@
           </el-tab-pane>
 
           <el-tab-pane label="导入用" name="import">
-            <div class="reimburse-print-root" :style="reimbursementReportPrintStyle">
+            <div v-reimbursement-print-preview="'import'" data-print-tab="import" class="reimburse-print-root" :class="{ 'a4-frame': reimbursementShowA4Frame }" :style="reimbursementImportPrintStyle">
               <section class="print-sheet">
                 <h2>导入用电子表格</h2>
                 <table class="print-table import-print-table">
@@ -861,7 +863,7 @@ import {
 import { hasInvoiceDedupCover, normalizeInvoiceDate } from '@shared/invoiceDate'
 import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, displayActualPayee, formatAmount, formatCurrency, formatGridAmount, formatImportCell, reimbursementVoucherTemplateItems, statusLabel, stepLabel, valuesEqualForDisplay, voucherTemplateItemStyle, voucherTemplateItemText } from './invoiceListHelpers'
 import type { VoucherTemplateItem } from './invoiceListHelpers'
-import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
+import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementImportPrintStyle, vReimbursementPrintPreview, reimbursementPrinting, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
 import ReimbursementPrintControls from './ReimbursementPrintControls.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Document, Loading, User } from '@element-plus/icons-vue'
@@ -1270,7 +1272,8 @@ async function generateReimbursementPackage() {
 
 async function printCurrentReimbursementTab() {
   if (!reimbursePackage.value) return
-  await printReimbursementTab(reimburseActiveTab.value)
+  const root = document.querySelector<HTMLElement>(`.reimburse-dialog .reimburse-print-root[data-print-tab="${reimburseActiveTab.value}"]`)
+  await printReimbursementTab(reimburseActiveTab.value, root)
 }
 
 async function openGeneratedFile(filePath?: string) {
@@ -3309,9 +3312,10 @@ onUnmounted(() => {
   position: absolute;
   box-sizing: border-box;
   display: block;
-  overflow: hidden;
+  /* 只按实物坐标定位；实际字形由打印前边界检查保护，避免固定16px框削掉字体底部。 */
+  overflow: visible;
   color: #000;
-  font-family: SimSun, "宋体", serif;
+  font-family: var(--voucher-font, SimSun, "宋体", serif);
   line-height: 1.16;
   white-space: nowrap;
   /* 套打对位：字段整体相对模板挪动，屏幕上看到的位移就是打印出来的位移。 */
@@ -3324,7 +3328,7 @@ onUnmounted(() => {
 .print-sheet h2 {
   margin: 0 0 14px;
   text-align: center;
-  font-size: 18px;
+  font-size: 15pt;
   font-weight: 700;
 }
 .voucher-meta {
@@ -3365,7 +3369,7 @@ onUnmounted(() => {
   width: auto;
   max-width: 100%;
   margin: 0 auto;
-  font-size: 12px;
+  font-size: 10pt;
 }
 .detail-print-table .money {
   white-space: nowrap;
@@ -3395,34 +3399,24 @@ onUnmounted(() => {
 .detail-print-table th {
   background: transparent;
 }
-/* 报表打印偏移：变量由打印根节点按当前设置注入，未设置时为 0。
-   页边距不能走变量（@page 不认 var），打印前在 reimbursementPrint.ts 里注入。 */
-/* A4 参考框只在屏幕上画：虚线是纸边，内缩的留白就是当前页边距。
-   必须限定 @media screen，否则打印时会把框线打出来、页边距还会叠一遍。 */
-@media screen {
-  /* 灰底是"桌面"：弹窗底色和纸都是白的，不铺灰就分不清哪里是纸边、
-     页边距留了多少。纸居中摆在上面，横向放不下时可以滚。 */
-  .reimburse-print-root.a4-frame {
-    padding: 16px;
-    overflow-x: auto;
-    background: #7f8288;
-    border-radius: 4px;
-  }
-  .reimburse-print-root.a4-frame .print-sheet {
-    width: 210mm;
-    min-height: 297mm;
-    margin: 0 auto;
-    box-sizing: border-box;
-    padding: var(--report-margin, 12mm) var(--report-side-margin, 20mm);
-    border: 0;
-    border-radius: 0;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-    background: #fff;
-  }
+/* 纸张预览由实际字体和最终比例分页；同一份页面直接用于打印。 */
+.reimburse-print-root:not(.voucher-print-root) {
+  font-family: var(--report-font, SimSun, "宋体", serif);
 }
-.reimburse-print-root:not(.voucher-print-root) .print-sheet {
-  transform: translate(var(--report-offset-x, 0mm), var(--report-offset-y, 0mm));
-  transform-origin: top left;
+.reimbursement-generated-pages { display: none; }
+.reimburse-print-root.a4-frame .reimbursement-preview-source { display: none; }
+.reimburse-print-root.a4-frame .reimbursement-generated-pages { display: block; }
+.reimbursement-preview-error { padding: 10px 12px; color: #a12622; background: #fff2ee; font-size: 13px; }
+.detail-print-table th, .detail-print-table td { padding: 1.3mm 1.8mm; line-height: 1.35; }
+.print-table .money { font-variant-numeric: tabular-nums; }
+.print-table tr { break-inside: avoid; page-break-inside: avoid; }
+@media screen {
+  .reimburse-print-root.a4-frame { padding: 16px; overflow-x: auto; background: #7f8288; border-radius: 4px; }
+  .reimburse-print-root.a4-frame .print-preview-page {
+    margin: 0 auto 24px !important; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); background: #fff;
+  }
+  .print-preview-page[data-paper="small"] .print-report-area { border-bottom: 1px dashed #aaa; box-sizing: border-box; }
+  .report-preview-page-label { position: absolute; left: 15mm; bottom: 5mm; font: 12px sans-serif; color: #777; }
 }
 @media print {
   :global(body *) {
@@ -3432,6 +3426,16 @@ onUnmounted(() => {
   .reimburse-print-root * {
     visibility: visible !important;
   }
+  .reimbursement-preview-source,
+  .reimbursement-preview-error,
+  .report-preview-page-label,
+  .reimbursement-preview-measuring { display: none !important; }
+  .reimbursement-generated-pages { display: block !important; }
+  .print-preview-page {
+    height: 297mm !important; margin: 0 !important; box-shadow: none;
+    break-inside: avoid; page-break-inside: avoid; break-after: page; page-break-after: always;
+  }
+  .print-preview-page:last-child { break-after: auto; page-break-after: auto; }
   .reimburse-print-root {
     position: absolute;
     left: 0;

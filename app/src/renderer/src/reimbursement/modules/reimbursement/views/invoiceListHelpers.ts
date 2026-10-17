@@ -57,6 +57,9 @@ export const REIMBURSE_REPORT_SIDE_MARGIN_KEY = 'reimbursement.print.reportSideM
 
 export const REIMBURSE_REPORT_A4_FRAME_KEY = 'reimbursement.print.showA4Frame'
 
+// 本机打印机 × 表型 × 纸张的排版配置；旧偏移、缩放键保留作首次迁移与回滚依据。
+export const REIMBURSE_LAYOUT_PROFILES_KEY = 'reimbursement.print.layoutProfiles'
+
 // 报账明细是交出去归档的表，左右各留 2cm 才压得住页面。
 export const REIMBURSE_REPORT_SIDE_MARGIN_DEFAULT = 20
 
