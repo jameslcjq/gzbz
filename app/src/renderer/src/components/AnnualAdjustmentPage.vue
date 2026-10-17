@@ -90,10 +90,11 @@ const housingAccountFile = ref<AnnualAdjustmentFilePick | null>(null)
 const skipHousing = ref(false)
 const preview = ref<SocialBasePreview | null>(null)
 const batchChoice = ref<Record<string, string>>({})
-const writeDatabase = ref(true)
+const reviewed = ref(false)
 const applyResult = ref<SocialBaseApplyResult | null>(null)
 const previewLoading = ref(false)
 const applyLoading = ref(false)
+let requestGeneration = 0
 
 onMounted(async () => {
   try {
@@ -135,6 +136,7 @@ async function pick(kind: keyof typeof pickTargets): Promise<void> {
 function buildSocialBaseInput() {
   return {
     dataSourceMode: dataSourceMode.value,
+    includeHousing: !skipHousing.value,
     salaryWorkbookPath: dataSourceMode.value === 'salary-workbook' ? salaryWorkbookPath.value : undefined,
     housingAccountWorkbookPath: housingAccountPath.value,
     socialBaseTemplatePath: socialBaseTemplatePath.value
@@ -155,9 +157,12 @@ const missingPeople = computed(() => {
 })
 
 // 材料一变，之前的预览就作废，回到第 1 步。
-watch([salaryWorkbookPath, housingAccountPath, socialBaseTemplatePath, dataSourceMode], () => {
-  if (step.value === 1) {
+watch([salaryWorkbookPath, housingAccountPath, socialBaseTemplatePath, dataSourceMode, skipHousing], () => {
+  requestGeneration += 1
+  if (step.value !== 0) {
     preview.value = null
+    applyResult.value = null
+    reviewed.value = false
     step.value = 0
   }
 })
@@ -168,13 +173,16 @@ async function goPreview(): Promise<void> {
     return
   }
   previewLoading.value = true
+  const generation = requestGeneration
   try {
     const next = await window.salaryApi.previewSocialInsuranceBase(buildSocialBaseInput())
+    if (generation !== requestGeneration) return
     preview.value = next
     const choice: Record<string, string> = {}
     for (const item of next.manualChanges) choice[manualKey(item)] = item.defaultBatchCode
     batchChoice.value = choice
-    writeDatabase.value = true
+    applyResult.value = null
+    reviewed.value = false
     step.value = 1
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '预览社保基数失败')
@@ -183,44 +191,68 @@ async function goPreview(): Promise<void> {
   }
 }
 
-async function confirmApply(): Promise<void> {
+async function generateReview(): Promise<void> {
   if (!preview.value) return
   applyLoading.value = true
+  const generation = requestGeneration
   try {
     const batchSelections = preview.value.manualChanges.map((item) => ({
       idCard: item.idCard,
       fieldName: item.fieldName,
       batchCode: batchChoice.value[manualKey(item)] ?? item.defaultBatchCode
     }))
-    applyResult.value = await window.salaryApi.applySocialInsuranceBase({
-      ...buildSocialBaseInput(),
-      batchSelections,
-      writeDatabase: writeDatabase.value
+    const next = await window.salaryApi.exportSocialInsuranceBase({
+      previewId: preview.value.previewId,
+      version: preview.value.version,
+      batchSelections
     })
+    if (generation !== requestGeneration) return
+    applyResult.value = next
+    preview.value.version = applyResult.value.version
+    reviewed.value = false
     step.value = 2
-    ElMessage.success(`已生成：社保基数 ${applyResult.value.changedPeopleCount} 人变动`)
+    ElMessage.success('核对文件已生成，尚未写入工资数据库')
   } catch (error) {
+    restart()
     ElMessage.error(error instanceof Error ? error.message : '生成社保、公积金文件失败')
   } finally {
     applyLoading.value = false
   }
 }
 
+async function confirmApply(): Promise<void> {
+  if (!applyResult.value?.canApply || !reviewed.value || applyLoading.value) return
+  applyLoading.value = true
+  try {
+    applyResult.value = await window.salaryApi.applySocialInsuranceBase({
+      previewId: applyResult.value.previewId,
+      version: applyResult.value.version
+    })
+    ElMessage.success(applyResult.value.message)
+  } catch (error) {
+    reviewed.value = false
+    ElMessage.error(error instanceof Error ? error.message : '写入失败，请重新核对')
+  } finally {
+    applyLoading.value = false
+  }
+}
+
 function restart(): void {
+  requestGeneration += 1
   step.value = 0
   preview.value = null
   applyResult.value = null
+  reviewed.value = false
 }
 
 const outputFiles = computed(() => {
   const result = applyResult.value
   if (!result) return []
   return [
+    { label: '年度调整核对表', path: result.reviewPath },
     { label: '社保基数', path: result.socialBasePath },
     { label: '公积金导入', path: result.housingDeclarationPath },
     { label: '五险一金变动明细', path: result.changeDetailPath },
-    { label: '工资表（已回写）', path: result.salaryOutputPath },
-    { label: '工资表原始备份', path: result.salaryBackupPath },
     { label: '未查到公积金账号的人', path: result.housingMissingLogPath }
   ].filter((item): item is { label: string; path: string } => Boolean(item.path))
 })
@@ -273,7 +305,7 @@ async function openOutputFolder(path?: string): Promise<void> {
       <el-steps :active="step" finish-status="success" simple class="wizard-steps">
         <el-step title="准备材料" />
         <el-step title="预览确认" />
-        <el-step title="完成" />
+        <el-step title="核对文件与确认写入" />
       </el-steps>
 
       <!-- 第 1 步：准备材料 -->
@@ -337,8 +369,8 @@ async function openOutputFolder(path?: string): Promise<void> {
           <strong class="warning-line">本次不生成公积金导入表。</strong>
         </div>
         <div class="preview-section">
-          <strong>自动写入 {{ preview.autoChanges.length }} 项</strong>
-          <small>单批次或清零的可以直接写，不用选。</small>
+          <strong>拟调整 {{ preview.autoChanges.length }} 项</strong>
+          <small>生成核对表后逐项核对，再单独确认写入。此时尚未修改工资。</small>
         </div>
         <div v-if="preview.manualChanges.length" class="preview-section">
           <strong>有多个批次、要选写到哪个批次（{{ preview.manualChanges.length }} 项，默认 001）</strong>
@@ -348,7 +380,7 @@ async function openOutputFolder(path?: string): Promise<void> {
             <el-table-column prop="sourceValue" label="新值" width="90" />
             <el-table-column label="目标批次">
               <template #default="{ row }">
-                <el-select v-model="batchChoice[manualKey(row)]" size="small" style="width: 100%">
+                <el-select v-model="batchChoice[manualKey(row)]" :disabled="applyLoading" size="small" style="width: 100%">
                   <el-option
                     v-for="opt in (row as SocialBaseManualChange).batchOptions"
                     :key="opt.batchCode"
@@ -367,23 +399,41 @@ async function openOutputFolder(path?: string): Promise<void> {
           </div>
         </div>
         <div class="preview-section">
-          <el-checkbox v-model="writeDatabase">把新的五险一金写回在职工资（按批次）</el-checkbox>
-          <small v-if="preview.canWriteSalaryWorkbook">同时回写工资表花名册。</small>
-          <small v-else>本次没有工资表花名册，只写回在职工资并生成导入表和变动明细。</small>
+          <strong>生成核对表及申报文件不会修改工资数据或原工资 Excel。</strong>
+          <small>本次{{ skipHousing ? '不包含' : '包含' }}公积金调整；工资表兼容模式仅生成新文件。</small>
         </div>
         <small v-for="warning in preview.warnings" :key="warning" class="warning-line">{{ warning }}</small>
         <div class="wizard-footer">
-          <el-button @click="step = 0">上一步</el-button>
-          <el-button type="primary" :loading="applyLoading" @click="confirmApply">生成文件</el-button>
+          <el-button :disabled="applyLoading" @click="restart">上一步</el-button>
+          <el-button type="primary" :loading="applyLoading" @click="generateReview">生成核对表及申报文件</el-button>
         </div>
       </div>
 
       <!-- 第 3 步：完成 -->
       <div v-else-if="step === 2 && applyResult" class="wizard-body">
+        <strong>{{ applyResult.message }}</strong>
+        <div v-if="preview" class="preview-summary">
+          单位：{{ preview.unitName }} ｜ 调整编号：{{ applyResult.previewId }} ｜ 版本：{{ applyResult.version }}
+          ｜ 执行工资期：{{ preview.executionPeriod ? `${preview.executionPeriod.year}年${preview.executionPeriod.month}月` : '未确定' }}
+          ｜ 公积金：{{ skipHousing ? '不包含' : '包含' }} ｜ 本次不安排历史补扣
+        </div>
+        <el-table :data="applyResult.reviewRows" size="small" max-height="320">
+          <el-table-column prop="name" label="姓名" />
+          <el-table-column prop="fieldName" label="工资字段" />
+          <el-table-column prop="batchCode" label="目标批次" />
+          <el-table-column prop="oldValue" label="原值" />
+          <el-table-column prop="newValue" label="新值" />
+          <el-table-column prop="difference" label="差额" />
+          <el-table-column prop="reason" label="原因（含其他批次清零）" min-width="200" />
+        </el-table>
+        <small v-for="blocker in applyResult.blockers" :key="blocker" class="warning-line">{{ blocker }}</small>
+        <strong v-if="applyResult.status === 'no-changes'">无需写入</strong>
+        <el-checkbox v-if="applyResult.canApply" v-model="reviewed" :disabled="applyLoading">
+          我已核对生成文件及上列单位、工资期、批次和清零明细，确认写入当前工资数据库
+        </el-checkbox>
         <div class="preview-summary">
           五险一金变动 {{ applyResult.changedPeopleCount }} 人，基数合计 {{ applyResult.baseTotal }}
           <template v-if="applyResult.housingAmountTotal">，公积金月缴存额合计 {{ applyResult.housingAmountTotal }}</template>
-          <template v-if="applyResult.salaryApplied">；工资表已回写 {{ applyResult.salaryApplied }} 人</template>
           <template v-if="applyResult.integratedApplied">；在职工资已回写 {{ applyResult.integratedApplied }} 项</template>
         </div>
         <div class="output-list">
@@ -391,8 +441,9 @@ async function openOutputFolder(path?: string): Promise<void> {
         </div>
         <small v-for="warning in applyResult.warnings" :key="warning" class="warning-line">{{ warning }}</small>
         <div class="wizard-footer">
+          <el-button v-if="applyResult.canApply" type="primary" :disabled="!reviewed" :loading="applyLoading" @click="confirmApply">确认写入当前工资数据库</el-button>
           <el-button @click="openOutputFolder(outputFiles[0]?.path)">打开输出目录</el-button>
-          <el-button type="primary" @click="restart">重新开始</el-button>
+          <el-button :disabled="applyLoading" @click="restart">重新开始</el-button>
         </div>
       </div>
     </section>

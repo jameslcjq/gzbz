@@ -6,7 +6,8 @@ import type { TownshipCheckApplyResult, TownshipCheckPreview, TownshipCheckRever
 import { applyTownshipCheck, previewTownshipCheck, revertLastTownshipCheck } from '../../services/township-allowance/townshipAllowanceCheck'
 import type { RetireeHousingApplyResult, RetireeHousingPreview, RetireeHousingRevertResult } from '../../../shared/types'
 import { applyRetireeHousing, previewRetireeHousing, revertLastRetireeHousing } from '../../services/housing-subsidy/newHousingSubsidy'
-import { applySocialInsuranceBase, chooseAnnualAdjustmentFiles, generatePersonalTaxImportWorkbook, previewSocialInsuranceBase } from '../../services/annualAdjustment'
+import { applySocialInsuranceBase, exportSocialInsuranceBase, chooseAnnualAdjustmentFiles, generatePersonalTaxImportWorkbook, previewSocialInsuranceBase } from '../../services/annualAdjustment'
+import type { SocialBaseExportInput } from '../../../shared/types'
 import { generatePerformancePayrollFromHistory } from '../../services/performancePayroll'
 // 年度调整/社保基数/个税导入/绩效工资（从 appApi.ts 抽出）
 export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
@@ -52,6 +53,11 @@ export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     'social-base:preview',
     (_event, input: SocialBasePreviewInput): Promise<SocialBasePreview> =>
       previewSocialInsuranceBase(input)
+  )
+
+  ipcMain.handle(
+    'social-base:export',
+    (_event, input: SocialBaseExportInput): Promise<SocialBaseApplyResult> => exportSocialInsuranceBase(input)
   )
 
   ipcMain.handle(

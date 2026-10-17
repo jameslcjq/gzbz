@@ -18,6 +18,7 @@ import {
 } from './monthly-payroll/integratedPayrollRules'
 import { activeBackpayAdjustmentTotals } from './monthly-payroll/salaryBackpayAdjustments'
 import { resolveCurrentSalaryPeriod } from './localSalaryCycle'
+import { historyUnitKey } from './historySalary'
 import type { PayrollPerson, SalarySummary } from './monthly-payroll/monthlyPayrollTypes'
 import type { SalaryPeriod } from '../../shared/salaryPeriod'
 import { resolvePersonalTaxHousingFund } from './annualAdjustmentHousingFund'
@@ -1492,6 +1493,7 @@ export function normalizeInsuranceRate(value: string): string {
 
 
 export async function writeHousingDeclarationWorkbook(input: {
+  outputPath?: string
   outputDir: string
   stamp: string
   unitName: string
@@ -1525,7 +1527,7 @@ export async function writeHousingDeclarationWorkbook(input: {
     .map((row) => `第 ${row.rowNumber} 行 | 姓名：${row.name} | 证件号码：${row.idCard}`)
   const amountTotal = dataRows.reduce((total, row) => roundMoney(total + row.unitAmount), 0)
 
-  const workbookPath = getUniqueDataOutputPath(
+  const workbookPath = input.outputPath ?? getUniqueDataOutputPath(
     `${safeFileStem(input.unitName || '公积金申报')}_公积金申报_${input.stamp}.xls`
   )
 
@@ -2583,7 +2585,7 @@ export function salaryPersonNumber(person: PayrollPerson, sourceNames: string[])
 }
 
 
-export async function applyIntegratedPlan(plan: IntegratedPlan): Promise<void> {
+export async function applyIntegratedPlan(plan: IntegratedPlan, validate?: () => Promise<void>): Promise<void> {
   if (plan.changes.length === 0) return
   const worksheet = getWorksheetByName('在职工资')
   const columns = getWorksheetLocalColumns(worksheet)
@@ -2605,6 +2607,7 @@ export async function applyIntegratedPlan(plan: IntegratedPlan): Promise<void> {
 
   await run(database, 'BEGIN TRANSACTION')
   try {
+    await validate?.()
     for (const [rowId, values] of updatesByRow.entries()) {
       await applyIntegratedComputedFieldsForUpdate(database, worksheet, rowId, values, settings.taxField)
       const columnNames = Object.keys(values)
@@ -2629,6 +2632,36 @@ export async function applyIntegratedPlan(plan: IntegratedPlan): Promise<void> {
   } catch (error) {
     await run(database, 'ROLLBACK')
     throw error
+  }
+}
+
+/** Read-only guard: include all current rows so edits to pay, identity or batches invalidate the preview. */
+export async function readSocialBaseTargetSnapshot() {
+  const database = await getDatabase()
+  const unit = await readUnitSettings()
+  const payrollSettings = await readMonthlyPayrollSettings()
+  const tables = await Promise.all(['在职工资', '退休工资', '其他工资'].map(async name => {
+    const worksheet = getWorksheetByName(name)
+    const columns = getWorksheetLocalColumns(worksheet)
+    const rows = await all<Record<string, unknown>>(database, `SELECT * FROM ${tableNameOf(worksheet)} ORDER BY id`)
+    return { name, columns: columns.map(c => ({ name: c.field.name, column: c.columnName })), rows }
+  }))
+  const period = tables.some(table => table.rows.length > 0) ? await resolveCurrentSalaryPeriod() : undefined
+  const hasHistory = await all(database, "SELECT name FROM sqlite_master WHERE type='table' AND name='history_salary_periods'")
+  const history = period && hasHistory.length ? await all<{ sealed: number }>(database,
+    'SELECT sealed FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ?',
+    [historyUnitKey(unit.unitImportCode, unit.unitFullName), period.year, period.month]) : []
+  const active = tables[0]
+  const activeRows = active.rows.map(row => ({
+    id: num(row.id),
+    values: Object.fromEntries(active.columns.map(c => [c.name, row[c.column]]))
+  }))
+  return {
+    fingerprint: createHash('sha256').update(JSON.stringify({ unit, payrollSettings, tables, period, history })).digest('hex'),
+    period,
+    sealed: history.some(row => num(row.sealed) !== 0),
+    activeRows,
+    activeFields: active.columns.map(c => c.name)
   }
 }
 

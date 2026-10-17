@@ -170,6 +170,7 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "salary-output:open-period-folder": {"module":"automation","action":"salary-output:open-period-folder","permission":"automation.execute","audit":true,"sensitiveLevel":"sensitive"},
   "salary-quota-match:local-summary": {"module":"automation","action":"salary-quota-match:local-summary","permission":"automation.execute","audit":true,"sensitiveLevel":"sensitive"},
   "social-base:apply": {"module":"payroll","action":"social-base:apply","permission":"payroll.edit","audit":true,"sensitiveLevel":"sensitive"},
+  "social-base:export": {"module":"payroll","action":"social-base:export","permission":"payroll.edit","audit":true,"sensitiveLevel":"sensitive"},
   "social-base:preview": {"module":"core","action":"social-base:preview","permission":"core.read","sensitiveLevel":"internal"},
   "stat-report:drill": {"module":"core","action":"stat-report:drill","permission":"core.read","sensitiveLevel":"internal"},
   "stat-report:export": {"module":"payroll","action":"stat-report:export","permission":"payroll.export","audit":true,"sensitiveLevel":"restricted"},

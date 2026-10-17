@@ -75,6 +75,7 @@ import type {
   SocialBasePreviewInput,
   SocialBasePreview,
   SocialBaseApplyInput,
+  SocialBaseExportInput,
   SocialBaseApplyResult,
   FullBackupSummary,
   UnifiedSyncAutoResult,
@@ -510,6 +511,8 @@ const salaryApi = {
     ipcRenderer.invoke('social-base:preview', input),
   applySocialInsuranceBase: (input: SocialBaseApplyInput): Promise<SocialBaseApplyResult> =>
     ipcRenderer.invoke('social-base:apply', input),
+  exportSocialInsuranceBase: (input: SocialBaseExportInput): Promise<SocialBaseApplyResult> =>
+    ipcRenderer.invoke('social-base:export', input),
   generatePerformancePayrollFromHistory: (
     input: PerformancePayrollHistoryGenerateInput
   ): Promise<PerformancePayrollGenerateResult> =>
