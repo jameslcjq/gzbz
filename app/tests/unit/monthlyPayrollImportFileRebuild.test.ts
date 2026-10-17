@@ -1,3 +1,5 @@
+import { overlayInsuranceBackpay } from '../../src/main/services/insuranceFinalResults'
+import { hasBackpayAdjustments } from '../../src/main/services/monthly-payroll/backpayAdjustmentRows'
 import { describe, expect, it, vi, beforeAll, afterAll } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -179,4 +181,15 @@ describe('一体化导入文件重出', () => {
     expect(second.voucherImportPath).toMatch(/\(\d+\)\.xlsx$/)
     expect(existsSync(first.voucherImportPath as string)).toBe(true)
   })
+})
+
+it('insurance-only supplement is retained and rebuilt to actual xls with negative expenditure', async()=>{
+  const snapshot=overlayInsuranceBackpay({ok:true,message:'',sheets:[]},[{key:'final',unitKey:'u',idCard:'110101199001010011',name:'虚构人员',executionMonth:'2026-07',details:[{month:'2026-06',field:'养老保险缴费',amount:80,historyDeducted:20}],amount:80,status:'scheduled',createdAt:'2026-07-01',evidence:'虚构'}],'2026-07')
+  expect(hasBackpayAdjustments(snapshot.sheets[0].rows[0])).toBe(true)
+  const result=await rebuildMonthlyPayrollImportFiles(makeRun(),snapshot)
+  const wb=XLSX.read(readFileSync(result.payrollBackpayPath!),{type:'buffer'})
+  const rows=XLSX.utils.sheet_to_json(wb.Sheets['补发工资'],{header:1}) as unknown[][]
+  expect(rows[1][23]).toBe(-80)
+  expect(wb.Sheets['补发工资'].A2.t).toBe('s')
+  expect(rows[1][0]).toBe('110101199001010011')
 })

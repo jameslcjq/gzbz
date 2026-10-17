@@ -32,6 +32,7 @@ const messages = { success: vi.fn(), error: vi.fn(), warning: vi.fn() }
 new Function('module', 'exports', 'require', js)(module, module.exports, (id: string) => {
   if (id === 'vue') return Vue
   if (id === 'element-plus') return { ElMessage: messages }
+  if (id.endsWith('InsuranceAssessmentPanel.vue')) return { default: { render: () => null } }
   if (id.endsWith('PageTipsButton.vue')) return { default: { render: () => null } }
   return require(id)
 })

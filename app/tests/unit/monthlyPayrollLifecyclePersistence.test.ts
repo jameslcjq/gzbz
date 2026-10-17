@@ -41,7 +41,7 @@ vi.mock('../../src/main/services/monthly-payroll/integratedPayroll', async origi
   } }
 })
 vi.mock('../../src/main/services/monthly-payroll/salaryHtmlPrintService', () => ({ countReportSheetPrintPages: async () => 1 }))
-import { archiveMonthlyPayrollRun, cancelMonthlyPayrollMonthClose } from '../../src/main/services/monthly-payroll/monthlyPayrollRuns'
+import { archiveMonthlyPayrollRun, cancelMonthlyPayrollMonthClose, deleteMonthlyPayrollRun } from '../../src/main/services/monthly-payroll/monthlyPayrollRuns'
 import { applyIntegratedWriteBackPlan, type IntegratedWriteBackPlan } from '../../src/main/services/monthly-payroll/integratedPayroll'
 import { readSalaryImportScope, mergeSalaryImportScopes } from '../../src/main/services/monthly-payroll/salaryImportScope'
 import { buildSalaryImportWorkbookSheets } from '../../src/main/services/monthly-payroll/salaryImportWorkbook'
@@ -405,3 +405,13 @@ it('源文件已复制后数据库保存失败，完整归档仍保留且能重�
  await cancelMonthlyPayrollMonthClose(1);
  expect(runRow().archived_at).toBeNull(); expect(Number(rows()[0].月份)).toBe(8);
 });
+
+it('final insurance result survives an attempted ordinary delete with SQLite rollback', async () => {
+  const snapshot={ok:true,message:'虚构最终报账',sheets:[],insuranceFinalResults:[] as unknown[]}
+  snapshot.insuranceFinalResults=[{key:'final-1',status:'scheduled',amount:80,details:[]}]
+  state.db!.prepare('UPDATE monthly_payroll_runs SET report_snapshot=? WHERE id=1').run(JSON.stringify(snapshot))
+  const before=runRow().report_snapshot
+  await expect(deleteMonthlyPayrollRun(1)).rejects.toThrow('不能普通删除')
+  expect(runRow().report_snapshot).toBe(before)
+  expect(state.db!.prepare("SELECT count(*) n FROM operation_batches WHERE kind='monthly-payroll.delete-run'").get()!.n).toBe(0)
+})

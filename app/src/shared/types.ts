@@ -810,6 +810,8 @@ export type MonthlyPayrollWorksheetPeriodAdvance = {
 }
 
 export type MonthlyPayrollReportResult = {
+  insuranceOutputAmounts?: Record<string, number>
+  insuranceFinalResults?: import('./insuranceAssessment').InsuranceFinalResult[]
   ok: boolean
   message: string
   outputWorkbookPath?: string

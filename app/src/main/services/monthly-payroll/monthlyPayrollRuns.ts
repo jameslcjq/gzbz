@@ -1,3 +1,4 @@
+import { preserveInsuranceResults, assertInsuranceResultDeletable, refreshInsuranceBackpaySnapshot } from '../insuranceFinalResults'
 import { readExternalWorkbook } from '../readExternalWorkbook'
 import { withPayrollImportQueue } from '../payrollImportQueue'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
@@ -351,7 +352,7 @@ async function appendSocialToMonthlyPayrollRun(
       payload.reportFingerprint,
       payload.taxField,
       payload.dataSourceMode,
-      payload.reportSnapshot ? JSON.stringify(payload.reportSnapshot) : null,
+      preserveInsuranceResults(previousRow.report_snapshot, payload.reportSnapshot),
       payload.quotaMatchLocalSummary ? JSON.stringify(payload.quotaMatchLocalSummary) : null,
       salaryTablesFingerprint,
       previous.id
@@ -868,6 +869,8 @@ export async function deleteMonthlyPayrollRun(id: number): Promise<boolean> {
       whereSql: '"id" = ?',
       params: [id]
     })
+    const latest = await all<{report_snapshot: string | null}>(database, 'SELECT report_snapshot FROM monthly_payroll_runs WHERE id=?', [id])
+    assertInsuranceResultDeletable(latest[0]?.report_snapshot)
     await run(database, `DELETE FROM monthly_payroll_runs WHERE id = ?`, [id])
     await run(database, 'COMMIT')
   } catch (error) {
@@ -988,6 +991,12 @@ export async function ensureMonthlyPayrollImportFiles(
   )
   const payrollRun = rows[0] ? mapRunRow(rows[0]) : null
   if (!payrollRun) throw new Error('未找到该工资报账记录')
+  const before = payrollRun.reportSnapshot
+  if (before && !payrollRun.archivedAt) {
+    const updated = await refreshInsuranceBackpaySnapshot(id, payrollRun.unitFullName, payrollRun.year, payrollRun.month, before)
+    if (JSON.stringify(updated) !== JSON.stringify(before)) payrollRun.payrollBackpayPath = null
+    payrollRun.reportSnapshot = updated
+  }
   return rebuildMonthlyPayrollImportFiles(payrollRun, payrollRun.reportSnapshot ?? null)
 }
 
@@ -1240,8 +1249,9 @@ function isSalaryVoucherRow(row: Array<string | number>): boolean {
 
 async function saveReportSnapshot(id: number, snapshot: MonthlyPayrollReportResult): Promise<void> {
   const database = await getDatabase()
+  const current = await all<{ report_snapshot: string }>(database, 'SELECT report_snapshot FROM monthly_payroll_runs WHERE id=?', [id])
   await run(database, `UPDATE monthly_payroll_runs SET report_snapshot = ? WHERE id = ?`, [
-    JSON.stringify(snapshot),
+    preserveInsuranceResults(current[0]?.report_snapshot, snapshot),
     id
   ])
 }

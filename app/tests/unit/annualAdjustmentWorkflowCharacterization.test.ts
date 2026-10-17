@@ -285,3 +285,9 @@ it('R-GZ-20261017-ANNUAL-REVIEW parsing uses captured bytes even when source is 
   expect(readFileSync(path)).toEqual(before)
   expect(output.reviewRows[0].newValue).toBe(100)
 })
+it('R-GZ-20261017-INSURANCE formal assessment blocks later annual overwrite',async()=>{
+  state.db!.exec('CREATE TABLE operation_batches (kind TEXT,target_name TEXT,meta_json TEXT)')
+  state.db!.prepare('INSERT INTO operation_batches VALUES(?,?,?)').run('insurance-assessment.apply','2026-10',JSON.stringify({unitKey:'fictional|'+state.unit,normalIds:['FICTIONAL-ID']}))
+  const output=await exportDraft(await preview())
+  expect(output.blockers.join()).toContain('正式核定');expect(output.canApply).toBe(false)
+})

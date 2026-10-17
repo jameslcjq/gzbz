@@ -2588,9 +2588,10 @@ export function salaryPersonNumber(person: PayrollPerson, sourceNames: string[])
 export async function applyIntegratedPlan(
   plan: IntegratedPlan,
   validate?: () => Promise<void>,
-  validateFilesBeforeCommit?: () => void
+  validateFilesBeforeCommit?: () => void,
+  persistFinalResults?: () => Promise<void>
 ): Promise<void> {
-  if (plan.changes.length === 0) return
+  if (plan.changes.length === 0 && !persistFinalResults) return
   const worksheet = getWorksheetByName('在职工资')
   const columns = getWorksheetLocalColumns(worksheet)
   const fieldColumns = new Map(columns.map((column) => [column.field.name, column.columnName]))
@@ -2626,12 +2627,13 @@ export async function applyIntegratedPlan(
         [...columnNames.map((columnName) => values[columnName]), now, rowId]
       )
     }
-    await invalidateWorksheetPayrollRuns(
+    if (updatesByRow.size) await invalidateWorksheetPayrollRuns(
       database,
       worksheet,
       `"id" IN (${[...updatesByRow.keys()].map(() => '?').join(', ')})`,
       [...updatesByRow.keys()]
     )
+    await persistFinalResults?.()
     validateFilesBeforeCommit?.()
     await run(database, 'COMMIT')
   } catch (error) {
@@ -2657,12 +2659,22 @@ export async function readSocialBaseTargetSnapshot() {
     'SELECT sealed FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ?',
     [historyUnitKey(unit.unitImportCode, unit.unitFullName), period.year, period.month]) : []
   const active = tables[0]
+  const hasOperations = await all(database, "SELECT name FROM sqlite_master WHERE type='table' AND name='operation_batches'")
+  const formalRows = period && hasOperations.length ? await all<{meta_json: string | null}>(database,
+    "SELECT meta_json FROM operation_batches WHERE kind='insurance-assessment.apply' AND target_name=?",
+    [`${period.year}-${String(period.month).padStart(2,'0')}`]) : []
+  const formalInsuranceIds: string[] = formalRows.flatMap(row => {
+    if (!row.meta_json) return []
+    const meta = JSON.parse(row.meta_json)
+    return meta.unitKey === historyUnitKey(unit.unitImportCode,unit.unitFullName) && Array.isArray(meta.normalIds) ? meta.normalIds.map(String) : []
+  })
   const activeRows = active.rows.map(row => ({
     id: num(row.id),
     values: Object.fromEntries(active.columns.map(c => [c.name, row[c.column]]))
   }))
   return {
-    fingerprint: createHash('sha256').update(JSON.stringify({ unit, payrollSettings, tables, period, history })).digest('hex'),
+    fingerprint: createHash('sha256').update(JSON.stringify({ unit, payrollSettings, tables, period, history, formalInsuranceIds })).digest('hex'),
+    formalInsuranceIds,
     period,
     sealed: history.some(row => num(row.sealed) !== 0),
     activeRows,

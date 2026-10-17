@@ -29,10 +29,10 @@ export type InsuranceSheetInspection = {
 const normalizeHeader = (value: unknown) => String(value ?? '').replace(/[\s（）()_]/g, '')
 const fields = Object.keys(aliases) as Field[]
 
-export function inspectInsuranceAssessmentWorkbook(filePath: string): {
+export function inspectInsuranceAssessmentWorkbook(filePath: string, capturedBytes?: Buffer): {
   status: 'inspection-only'; sha256: string; sheets: InsuranceSheetInspection[]
 } {
-  const bytes = readFileSync(filePath)
+  const bytes = capturedBytes ?? readFileSync(filePath)
   const workbook = XLSX.read(bytes, { type: 'buffer', cellFormula: true, cellDates: false })
   const sheets = workbook.SheetNames.map(sheetName => {
     const sheet = workbook.Sheets[sheetName]

@@ -188,6 +188,7 @@ async function assertUnchanged(draft: Draft): Promise<void> {
 }
 function applyBlockers(draft: Draft): string[] {
   const blockers: string[] = []
+  if (draft.changes.some(change => change.fieldName !== '公积金' && draft.target.formalInsuranceIds.includes(change.idCard))) blockers.push('本期人员已有正式核定结果，年度估算不得覆盖；请通过核定流程核查修订')
   if (draft.input.dataSourceMode !== 'integrated') blockers.push('工资表兼容模式只生成新文件，不写入工资数据库')
   if (!draft.target.period || draft.plan.existingRowCount === 0) blockers.push('当前在职工资或工资期为空，请先完成工资初始化')
   if (draft.target.sealed) blockers.push('当前工资期已封存，禁止写入')

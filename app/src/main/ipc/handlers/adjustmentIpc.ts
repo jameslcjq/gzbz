@@ -1,3 +1,5 @@
+import { previewInsuranceAssessment, exportInsuranceAssessment, applyInsuranceAssessment, listInsuranceFinalResults, changeInsuranceFinalResult } from '../../services/insuranceAssessment'
+import type { AssessmentInput, AssessmentToken, InsuranceResultAction } from '../../../shared/insuranceAssessment'
 import type { AnnualAdjustmentChooseFilesRequest, AnnualAdjustmentFilePick, PerformancePayrollGenerateResult, PerformancePayrollHistoryGenerateInput, PersonalTaxImportGenerateInput, PersonalTaxImportGenerateResult, SocialBaseApplyInput, SocialBaseApplyResult, SocialBasePreview, SocialBasePreviewInput } from '../../../shared/types'
 import type { IpcMain } from 'electron'
 import type { SalaryBriefApplyInput, SalaryBriefApplyResult, SalaryBriefPreview, SalaryBriefPreviewInput, SalaryBriefRevertResult } from '../../../shared/types'
@@ -11,6 +13,11 @@ import type { SocialBaseExportInput } from '../../../shared/types'
 import { generatePerformancePayrollFromHistory } from '../../services/performancePayroll'
 // 年度调整/社保基数/个税导入/绩效工资（从 appApi.ts 抽出）
 export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
+  ipcMain.handle('insurance-assessment:preview', (_event, input: AssessmentInput) => previewInsuranceAssessment(input))
+  ipcMain.handle('insurance-assessment:export', (_event, input: AssessmentToken) => exportInsuranceAssessment(input))
+  ipcMain.handle('insurance-assessment:apply', (_event, input: AssessmentToken) => applyInsuranceAssessment(input))
+  ipcMain.handle('insurance-assessment:results', () => listInsuranceFinalResults())
+  ipcMain.handle('insurance-assessment:result-action', (_event, input: InsuranceResultAction) => changeInsuranceFinalResult(input))
   // 调资简表比对：预览 → 勾选写入（本地数据模式）或导出差异清单（工资表模式）→ 可撤销最近一次写入
   ipcMain.handle('salary-brief:preview', (_event, input: SalaryBriefPreviewInput): Promise<SalaryBriefPreview> =>
     previewSalaryBrief(assertBriefInput(input))

@@ -1,3 +1,4 @@
+import type { AssessmentInput, AssessmentToken, AssessmentPreview, InsuranceFinalResult, InsuranceResultAction } from '../shared/insuranceAssessment'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { PortalFrameExecutionResult } from '../shared/portalAutomationInstall'
 import type { PayrollInstanceSummary } from '../shared/payrollInstance'
@@ -507,6 +508,11 @@ const salaryApi = {
     input: PersonalTaxImportGenerateInput
   ): Promise<PersonalTaxImportGenerateResult> =>
     ipcRenderer.invoke('personal-tax:generate-import', input),
+  previewInsuranceAssessment: (input: AssessmentInput): Promise<AssessmentPreview> => ipcRenderer.invoke('insurance-assessment:preview', input),
+  exportInsuranceAssessment: (input: AssessmentToken): Promise<AssessmentPreview> => ipcRenderer.invoke('insurance-assessment:export', input),
+  applyInsuranceAssessment: (input: AssessmentToken): Promise<AssessmentPreview> => ipcRenderer.invoke('insurance-assessment:apply', input),
+  listInsuranceFinalResults: (): Promise<InsuranceFinalResult[]> => ipcRenderer.invoke('insurance-assessment:results'),
+  changeInsuranceFinalResult: (input: InsuranceResultAction): Promise<InsuranceFinalResult> => ipcRenderer.invoke('insurance-assessment:result-action', input),
   previewSocialInsuranceBase: (input: SocialBasePreviewInput): Promise<SocialBasePreview> =>
     ipcRenderer.invoke('social-base:preview', input),
   applySocialInsuranceBase: (input: SocialBaseApplyInput): Promise<SocialBaseApplyResult> =>

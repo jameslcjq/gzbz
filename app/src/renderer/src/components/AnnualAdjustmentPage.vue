@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import PageTipsButton from './PageTipsButton.vue'
+import InsuranceAssessmentPanel from './InsuranceAssessmentPanel.vue'
 import type {
   AnnualAdjustmentFilePick,
   ImportWatcherStatus,
@@ -278,6 +279,7 @@ async function openOutputFolder(path?: string): Promise<void> {
 
 <template>
   <section class="annual-page">
+    <InsuranceAssessmentPanel />
     <section class="annual-panel">
       <div class="panel-title-row">
         <h2>个税导入文件</h2>
