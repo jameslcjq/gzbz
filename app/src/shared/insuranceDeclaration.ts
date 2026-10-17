@@ -466,7 +466,7 @@ export interface TemporaryPayrollReconcileReport {
   declarationPeriods: string[]
   /** 公积金不在社保申报文件里，这里只把两边合计摆出来并说明缺什么依据。 */
   housing: { activePersonal: number; temporaryPersonal: number; temporaryEmployer: number; note: string }
-  tax: { activePersonalTax: number; temporaryPersonalTax: number }
+  tax: { activePersonalTax: number | null; temporaryPersonalTax: number; note?: string }
   /** 大额医疗互助：临时侧金额是填的还是按标准推的，以及标准与申报是否对得上。 */
   largeMedical: LargeMedicalDerivation
 }

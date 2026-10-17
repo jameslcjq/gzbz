@@ -20,6 +20,11 @@ const state = vi.hoisted(() => ({
   workbookReads: 0
 }))
 
+vi.mock('../../src/main/config/paths', () => ({
+  getTempPath: () => '/unused-temporary-payroll-test',
+  getSalaryPeriodOutputPath: () => '/unused-temporary-payroll-test',
+  getUniqueDataOutputPath: () => '/unused-temporary-payroll-test'
+}))
 vi.mock('../../src/main/db/connection', () => ({
   getDatabase: async () => state.db,
   all: async (_db: unknown, sql: string, params: unknown[] = []) => state.db!.prepare(sql).all(...(params as [])),
@@ -140,10 +145,10 @@ function seedActiveSalary(
 ): void {
   state.db!.exec(`CREATE TABLE IF NOT EXISTS 在职工资 (
     id INTEGER PRIMARY KEY AUTOINCREMENT, 证件号码 TEXT, 姓名 TEXT, 工资批次编码 TEXT, 养老保险缴费 REAL, 职业年金缴费 REAL,
-    医疗保险 REAL, 失业保险 REAL, 公积金 REAL, 当月个人所得税 REAL)`)
+    医疗保险 REAL, 失业保险 REAL, 公积金 REAL, 补扣工资 REAL, 当月个人所得税 REAL DEFAULT 0)`)
   for (const row of rows) {
     state.db!
-      .prepare('INSERT INTO 在职工资 (证件号码, 姓名, 工资批次编码, 养老保险缴费, 职业年金缴费, 医疗保险, 失业保险, 公积金, 当月个人所得税) VALUES (?,?,?,?,?,?,?,?,?)')
+      .prepare('INSERT INTO 在职工资 (证件号码, 姓名, 工资批次编码, 养老保险缴费, 职业年金缴费, 医疗保险, 失业保险, 公积金, 补扣工资) VALUES (?,?,?,?,?,?,?,?,?)')
       .run(row.idCard, row.name ?? '', row.batch ?? '001', row.pension, row.annuity, row.medical, row.unemployment, row.housing, row.tax)
   }
 }
@@ -179,6 +184,8 @@ beforeEach(async () => {
   unitState.largeMedicalMonthlyRate = 5
   state.db = new DatabaseSync(':memory:')
   state.db.exec('PRAGMA foreign_keys = ON')
+  state.db.exec(`CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
+    INSERT INTO app_settings (key, value) VALUES ('monthly-payroll', '{"dataSourceMode":"integrated","taxField":"补扣工资"}')`)
   state.workbooks.clear()
   state.workbookReads = 0
   await ensureTemporaryPayrollSchema(state.db as never)
@@ -475,6 +482,24 @@ describe('月度核对关卡', () => {
     await commitTemporaryPayrollImport('/t1.xlsx')
     const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
     expect(report.tax).toEqual({ activePersonalTax: 163.53, temporaryPersonalTax: 61.1 })
+  })
+
+  it.each([240, 241])('R-GZ-20261017-07: unavailable active tax does not change insurance checks for %s active staff', async count => {
+    seedActiveFrom241(count)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    const before = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+    state.db!.exec(`CREATE TABLE monthly_payroll_source_versions (id INTEGER PRIMARY KEY, year INTEGER, month INTEGER,
+      kind TEXT, status TEXT, created_at TEXT);
+      UPDATE app_settings SET value='{"dataSourceMode":"salary-workbook","taxField":"补扣工资"}' WHERE key='monthly-payroll'`)
+    const after = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
+    expect(after.tax.activePersonalTax).toBeNull()
+    expect(after.tax.note).toContain('个税')
+    expect(after.tax.temporaryPersonalTax).toBe(before.tax.temporaryPersonalTax)
+    expect(after.insurance).toEqual(before.insurance)
+    expect(after.blockers).toEqual(before.blockers)
+    expect(after.passed).toBe(before.passed)
+    expect(after.passed).toBe(count === 241)
   })
 
   it('大额医疗按「每人每月标准 × 参保人数」推算，并用申报文件反算校验', async () => {
