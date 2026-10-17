@@ -664,7 +664,7 @@ function lineRowHtml(line, readOnly = false) {
   const disabled = readOnly ? 'disabled' : ''
   return `
     <tr>
-      <td><input name="travel_date" type="date" value="${esc(line.travel_date || '')}" ${disabled}></td>
+      <td><input name="travel_date" type="date" value="${esc(line.travel_date || '')}" ${disabled}><input name="hotel_nights" type="hidden" value="${esc(line.hotel_nights ?? '')}"></td>
       <td><input name="start_place" value="${esc(line.start_place || '')}" required ${disabled}></td>
       <td><input name="end_place" value="${esc(line.end_place || '')}" required ${disabled}></td>
       <td><input class="purpose-input" name="purpose" value="${esc(line.purpose || '')}" required ${disabled}></td>
@@ -748,6 +748,7 @@ function collectApplicationForm(form) {
       allowance_standard: numberInput(row, 'allowance_standard'),
       transport_fee: numberInput(row, 'transport_fee'),
       hotel_fee: numberInput(row, 'hotel_fee'),
+      hotel_nights: row.querySelector('[name="hotel_nights"]')?.value || null,
       meal_allowance: numberInput(row, 'meal_allowance'),
       city_transport_fee: numberInput(row, 'city_transport_fee'),
       insurance_fee: numberInput(row, 'insurance_fee'),

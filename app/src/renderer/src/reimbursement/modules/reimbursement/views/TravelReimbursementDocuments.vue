@@ -561,8 +561,10 @@ function buildSchoolFormSource(list: TravelApplication[]): TravelApplication[] {
  * 老数据没有 hotel_nights 这一列，走的就是兜底这一路。
  */
 function lodgingNights(line: TripLine): number {
-  const nights = Number(line.hotel_nights)
-  if (Number.isFinite(nights) && nights >= 0) return nights
+  if (line.hotel_nights != null && String(line.hotel_nights).trim() !== '') {
+    const nights = Number(line.hotel_nights)
+    if (Number.isFinite(nights) && nights >= 0) return nights
+  }
   return Math.max(numVal(line.days) - 1, 0)
 }
 

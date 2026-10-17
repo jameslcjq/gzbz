@@ -1057,6 +1057,7 @@ function normalizeLine(line, index, settings) {
     allowance_amount: allowance,
     transport_fee: money(line.transport_fee),
     hotel_fee: money(line.hotel_fee),
+    hotel_nights: defaultHotelNights(line),
     meal_allowance: money(line.meal_allowance),
     city_transport_fee: money(line.city_transport_fee),
     insurance_fee: money(line.insurance_fee),
