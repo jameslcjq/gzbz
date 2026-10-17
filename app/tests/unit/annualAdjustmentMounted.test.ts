@@ -69,7 +69,7 @@ async function mount(failExport = false) {
       Vue.h(name, ctx.attrs, name === 'el-table' ? [] : ctx.slots.default?.()) })
   }
   app.mount(root); pendingApps.push(app); await tick()
-  return { root, api }
+  return { root, api, p }
 }
 async function click(root: Node, label: string) {
   const button = find(root, label)
@@ -101,5 +101,20 @@ it('R-GZ-20261017-ANNUAL-A mounted UI failed export returns to fresh preview wit
   expect(find(root, '下一步：预览')).toBeDefined()
   expect(all(root).some(n => n.type === 'el-button' && text(n) === '确认写入当前工资数据库')).toBe(false)
   expect(messages.error).toHaveBeenCalledWith('保存失败')
+})
+
+it('R-GZ-20261017-ANNUAL-REVIEW changed scope discards an in-flight preview response', async () => {
+  const { root, api, p } = await mount()
+  let finish: (value: typeof p) => void = () => { throw new Error('preview did not start') }
+  api.previewSocialInsuranceBase.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const pending = find(root, '下一步：预览').props.onClick()
+  await tick()
+  const checkbox = all(root).find(n => n.type === 'el-checkbox' && text(n).includes('不做公积金'))!
+  checkbox.props['onUpdate:modelValue'](true); await tick()
+  finish(structuredClone(p)); await pending; await tick()
+  expect(find(root, '下一步：预览')).toBeDefined()
+  expect(all(root).some(n => n.type === 'el-button' && text(n) === '生成核对表及申报文件')).toBe(false)
+  expect(api.exportSocialInsuranceBase).not.toHaveBeenCalled()
+  expect(api.applySocialInsuranceBase).not.toHaveBeenCalled()
 })
 

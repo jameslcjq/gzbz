@@ -1,8 +1,9 @@
 import { dialog } from 'electron'
-import { mkdirSync, readFileSync, renameSync, unlinkSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, renameSync, unlinkSync, existsSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import * as XLSX from 'xlsx'
-import { basename } from 'node:path'
+import { basename, join, resolve, dirname } from 'node:path'
+import { tmpdir } from 'node:os'
 import { readUnitSettings } from './unitSettings'
 import { getCachedImportFolder } from './excelImportWatcher'
 
@@ -107,6 +108,7 @@ type Draft = {
   plan: Awaited<ReturnType<typeof buildSocialBaseIntegratedPlan>>
   target: Awaited<ReturnType<typeof readSocialBaseTargetSnapshot>>
   sourceFingerprint: string
+  fileBytes: Map<string, Buffer>
   changes: Awaited<ReturnType<typeof resolveSocialBaseManual>>
   result?: SocialBaseApplyResult
   outputFingerprint?: string
@@ -115,20 +117,55 @@ type Draft = {
 const drafts = new Map<string, Draft>()
 const RULE_VERSION = 'annual-existing-04b5d71/session-v1'
 
-function fileFingerprint(paths: Array<string | undefined>): string {
+function fileFingerprint(paths: Array<string | undefined>, captured?: Map<string, Buffer>): string {
   const hash = createHash('sha256')
   for (const path of paths.filter((value): value is string => Boolean(value))) {
-    hash.update(path).update(readFileSync(path))
+    hash.update(JSON.stringify([path, createHash('sha256').update(captured?.get(path) ?? readFileSync(path)).digest('hex')]))
   }
   return hash.digest('hex')
 }
-function sourceFingerprint(input: SocialBasePreviewInput): string {
+function sourceFingerprint(input: SocialBasePreviewInput, captured?: Map<string, Buffer>): string {
   return fileFingerprint([input.salaryWorkbookPath, input.housingAccountWorkbookPath,
-    input.socialBaseTemplatePath, input.housingTemplatePath])
+    input.socialBaseTemplatePath, input.housingTemplatePath], captured)
+}
+const sourcePathKeys = ['salaryWorkbookPath', 'housingAccountWorkbookPath', 'socialBaseTemplatePath', 'housingTemplatePath'] as const
+async function withCapturedFiles<T>(input: SocialBasePreviewInput, captured: Map<string, Buffer>, action: (copy: SocialBasePreviewInput) => Promise<T>): Promise<T> {
+  if (!captured.size) return action(input)
+  const root = resolve(mkdtempSync(join(tmpdir(), 'annual-adjustment-snapshot-')))
+  try {
+    const copy = { ...input }
+    for (const key of sourcePathKeys) {
+      const original = input[key]
+      if (!original) continue
+      const bytes = captured.get(original)
+      if (!bytes) throw new Error('Missing captured source bytes')
+      const folder = join(root, key)
+      mkdirSync(folder)
+      copy[key] = join(folder, basename(original))
+      writeFileSync(copy[key], bytes)
+    }
+    return await action(copy)
+  } finally {
+    if (dirname(root) !== resolve(tmpdir()) || !basename(root).startsWith('annual-adjustment-snapshot-')) throw new Error('Invalid snapshot cleanup path')
+    rmSync(root, { recursive: true, force: true })
+  }
 }
 function resultPaths(result: SocialBaseApplyResult): string[] {
   return [result.reviewPath, result.socialBasePath, result.housingDeclarationPath]
     .filter((value): value is string => Boolean(value))
+}
+function assertFilesUnchanged(draft: Draft): void {
+  try {
+    if (sourceFingerprint(draft.input) !== draft.sourceFingerprint) {
+      throw new Error('来源文件已变化，请重新预览并生成')
+    }
+    if (!draft.result || fileFingerprint(resultPaths(draft.result)) !== draft.outputFingerprint) {
+      throw new Error('核对文件已变化，请重新预览并生成')
+    }
+  } catch (error) {
+    draft.invalid = true
+    throw error
+  }
 }
 function findDraft(input: SocialBaseApplyInput): Draft {
   const draft = drafts.get(input?.previewId)
@@ -181,8 +218,13 @@ export async function previewSocialInsuranceBase(input: SocialBasePreviewInput):
       housingTemplatePath: input.includeHousing === false ? undefined : input.housingTemplatePath ?? resolveBuiltinTemplatePath('grjcjsList.xls')
     }
     const before = await readSocialBaseTargetSnapshot()
-    const sourceHash = sourceFingerprint(normalized)
-    const source = await resolveSocialBaseSource(normalized)
+    const fileBytes = new Map<string, Buffer>()
+    for (const key of sourcePathKeys) {
+      const path = normalized[key]
+      if (path && !fileBytes.has(path)) fileBytes.set(path, readFileSync(path))
+    }
+    const sourceHash = sourceFingerprint(normalized, fileBytes)
+    const source = await withCapturedFiles(normalized, fileBytes, resolveSocialBaseSource)
     // Scope selection affects write targets, not the existing annual calculation.
     if (normalized.includeHousing === false) {
       source.people = source.people.map(person => {
@@ -211,7 +253,7 @@ export async function previewSocialInsuranceBase(input: SocialBasePreviewInput):
       warnings: [...source.warnings, '按年度参数计算；不是社保正式核定金额。当前仅保存本次会话预览，重启后需重新核对。']
     }
     const draft: Draft = { input: normalized, preview, source, plan, target,
-      sourceFingerprint: sourceHash, changes: [], invalid: false }
+      sourceFingerprint: sourceHash, fileBytes, changes: [], invalid: false }
     drafts.set(preview.previewId, draft)
     return structuredClone(preview)
   })
@@ -290,19 +332,19 @@ export async function exportSocialInsuranceBase(input: SocialBaseExportInput): P
     const stamp = timestamp() + '_' + draft.preview.previewId.slice(0, 8) + '_v' + draft.preview.version
     const unitStem = (draft.source.unitName || '').replace(/[\\/:*?"<>|\s]/g, '')
     const socialBasePath = getUniqueDataOutputPath(unitStem + '社保基数调整_' + stamp + '.xlsx')
-    await stageWorkbook(socialBasePath, path => writeSocialInsuranceBaseWorkbook(path, draft.input.socialBaseTemplatePath,
-      socialBaseRowsFromSalaryRows(draft.source.salaryRows)))
+    await withCapturedFiles(draft.input, draft.fileBytes, captured => stageWorkbook(socialBasePath, path => writeSocialInsuranceBaseWorkbook(path, captured.socialBaseTemplatePath,
+      socialBaseRowsFromSalaryRows(draft.source.salaryRows))))
     let housingDeclarationPath: string | undefined
     if (draft.input.includeHousing !== false && draft.input.housingAccountWorkbookPath &&
         draft.source.salaryRows.every(row => draft.source.housingByIdCard.get(row.idCard)?.account)) {
       housingDeclarationPath = getUniqueDataOutputPath(unitStem + '公积金申报_' + stamp + '.xls')
-      await stageWorkbook(housingDeclarationPath, async path => {
+      await withCapturedFiles(draft.input, draft.fileBytes, captured => stageWorkbook(housingDeclarationPath!, async path => {
         await writeHousingDeclarationWorkbook({
           outputPath: path, outputDir, stamp, unitName: draft.source.unitName,
-          templateWorkbookPath: draft.input.housingTemplatePath,
+          templateWorkbookPath: captured.housingTemplatePath,
           salaryRows: draft.source.salaryRows, housingByIdCard: draft.source.housingByIdCard
         })
-      })
+      }))
     }
     const reviewPath = getUniqueDataOutputPath(unitStem + '年度调整核对_' + stamp + '.xlsx')
     await stageWorkbook(reviewPath, path => writeReview(path, draft, rows, blockers))
@@ -331,13 +373,13 @@ export async function applySocialInsuranceBase(input: SocialBaseApplyInput): Pro
     if (!draft.result || !draft.outputFingerprint) throw new Error('请先成功生成核对表及申报文件')
     if (!draft.result.canApply) throw new Error(draft.result.blockers.join('；') || '无需写入')
     await assertUnchanged(draft)
-    if (fileFingerprint(resultPaths(draft.result)) !== draft.outputFingerprint) {
-      draft.invalid = true
-      throw new Error('核对文件已变化，请重新预览并生成')
-    }
+    assertFilesUnchanged(draft)
     await applyIntegratedPlan({
       changes: draft.changes, manual: [], missing: [], existingRowCount: draft.plan.existingRowCount
-    }, () => assertUnchanged(draft))
+    }, async () => {
+      await assertUnchanged(draft)
+      assertFilesUnchanged(draft)
+    }, () => assertFilesUnchanged(draft))
     draft.result = { ...draft.result, status: 'applied', canApply: false,
       integratedApplied: draft.changes.length, message: '工资数据库已更新；未安排历史补扣' }
     return structuredClone(draft.result)

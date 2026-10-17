@@ -7,7 +7,8 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   db: undefined as DatabaseSync | undefined, root: '', failExport: false, failWrite: false, failReview: false,
-  unit: '虚构学校', amount: 100, missing: false, empty: false
+  unit: '虚构学校', amount: 100, missing: false, empty: false,
+  tamperPath: '', tamperAt: '', swapSource: ''
 }))
 const fields = ['业务年度', '月份', '姓名', '证件号码', '工资批次编码', '公积金', '养老保险缴费',
   '职业年金缴费', '医疗保险', '失业保险', '岗位工资', '应发工资', '代扣工资', '实发合计']
@@ -20,6 +21,11 @@ vi.mock('../../src/main/db/connection', () => ({
   run: async (_db: unknown, sql: string, args: any[] = []) => {
     if (state.failWrite && sql.startsWith('UPDATE "在职工资"') && args.at(-1) === 2) throw new Error('simulated second row failure')
     state.db!.prepare(sql).run(...args)
+    if (state.tamperPath && ((state.tamperAt === 'begin' && sql === 'BEGIN TRANSACTION') ||
+        (state.tamperAt === 'update' && sql.startsWith('UPDATE "在职工资"')))) {
+      writeFileSync(state.tamperPath, 'changed during apply')
+      state.tamperPath = ''
+    }
   },
   runWithLastId: async () => { throw new Error('unexpected insert') },
   refreshAllPersonnelStatuses: async () => undefined
@@ -48,13 +54,24 @@ vi.mock('../../src/main/services/annualAdjustmentHelpers', async original => {
   return {
     ...actual,
     resolveBuiltinTemplatePath: () => undefined,
-    resolveSocialBaseSource: async () => ({
+    resolveSocialBaseSource: async (input: { salaryWorkbookPath?: string }) => {
+      let amount = state.amount
+      if (state.swapSource) {
+        const original = readFileSync(state.swapSource)
+        const changed = XLSX.utils.book_new()
+        XLSX.utils.book_append_sheet(changed, XLSX.utils.aoa_to_sheet([['amount'], [999]]), 'source')
+        XLSX.writeFile(changed, state.swapSource)
+        try { amount = Number(XLSX.read(readFileSync(input.salaryWorkbookPath!), { type: 'buffer' }).Sheets.source.A2.v) }
+        finally { writeFileSync(state.swapSource, original) }
+      }
+      return {
       salaryRows: [{ rowNumber: 1, idCard: 'FICTIONAL-ID', name: '虚构人员', socialBase: 1000, housing: 50,
-        pension: state.amount, annuity: 0, medical: 0, unemployment: 0 }],
+        pension: amount, annuity: 0, medical: 0, unemployment: 0 }],
       people: [{ idCard: state.missing ? 'MISSING-ID' : 'FICTIONAL-ID', name: '虚构人员',
-        values: { 公积金: 50, 养老保险缴费: state.amount, 职业年金缴费: 0, 医疗保险: 0, 失业保险: 0 } }],
+        values: { 公积金: 50, 养老保险缴费: amount, 职业年金缴费: 0, 医疗保险: 0, 失业保险: 0 } }],
       housingByIdCard: new Map(), unitName: state.unit, canWriteSalaryWorkbook: true, warnings: []
-    }),
+      }
+    },
     writeSocialInsuranceBaseWorkbook: async (...args: Parameters<typeof actual.writeSocialInsuranceBaseWorkbook>) => {
       if (state.failExport) throw new Error('simulated export failure')
       // The test verifies source fingerprinting and file contents, without launching Excel COM.
@@ -69,6 +86,8 @@ beforeEach(() => {
   state.root = mkdtempSync(join(tmpdir(), 'annual-safe-test-'))
   state.db = new DatabaseSync(':memory:')
   state.failExport = false; state.failWrite = false; state.failReview = false; state.unit = '虚构学校'; state.amount = 100; state.missing = false
+  state.tamperPath = ''; state.tamperAt = ''
+  state.swapSource = ''
   for (const name of ['在职工资', '退休工资', '其他工资']) {
     state.db.exec('CREATE TABLE "' + name + '" (id INTEGER PRIMARY KEY, ' + fields.map(f => '"' + f + '" TEXT').join(',') + ', md_updated_at TEXT)')
   }
@@ -228,4 +247,41 @@ it('R-GZ-20261017-ANNUAL-A simultaneous apply cannot execute a plan twice', asyn
   expect(results.filter(result => result.status === 'rejected')).toHaveLength(1)
   expect((await applySocialInsuranceBase(output)).status).toBe('applied')
   expect(values().map(r => Number(r['养老保险缴费']))).toEqual([100, 0])
+})
+
+it.each(['begin', 'update'])('R-GZ-20261017-ANNUAL-REVIEW rejects review file changed at %s transaction boundary', async boundary => {
+  const output = await exportDraft(await preview()), before = values()
+  state.tamperPath = output.reviewPath; state.tamperAt = boundary
+  await expect(applySocialInsuranceBase(output)).rejects.toThrow('核对文件已变化')
+  expect(values()).toEqual(before)
+  expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs').get()!.is_outdated).toBe(0)
+})
+
+it('R-GZ-20261017-ANNUAL-REVIEW rejects source changed during salary updates', async () => {
+  const path = join(state.root, 'template.xlsx')
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['虚构模板']]), 'sheet')
+  XLSX.writeFile(wb, path)
+  const output = await exportDraft(await preview({ socialBaseTemplatePath: path })), before = values()
+  state.tamperPath = path; state.tamperAt = 'update'
+  await expect(applySocialInsuranceBase(output)).rejects.toThrow('来源文件已变化')
+  expect(values()).toEqual(before)
+  expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs').get()!.is_outdated).toBe(0)
+})
+
+it('R-GZ-20261017-ANNUAL-REVIEW export and apply consume the saved amount, not another calculation', async () => {
+  const p = await preview()
+  state.amount = 999
+  const output = await exportDraft(p)
+  expect(output.reviewRows[0].newValue).toBe(100)
+  await applySocialInsuranceBase(output)
+  expect(values().map(row => Number(row['养老保险缴费']))).toEqual([100, 0])
+})
+
+it('R-GZ-20261017-ANNUAL-REVIEW parsing uses captured bytes even when source is changed then restored', async () => {
+  const path = join(state.root, 'source.xlsx'), workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['amount'], [100]]), 'source'); XLSX.writeFile(workbook, path)
+  const before = readFileSync(path); state.swapSource = path
+  const output = await exportDraft(await preview({ dataSourceMode: 'salary-workbook', salaryWorkbookPath: path }))
+  expect(readFileSync(path)).toEqual(before)
+  expect(output.reviewRows[0].newValue).toBe(100)
 })

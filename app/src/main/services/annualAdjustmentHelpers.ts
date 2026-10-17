@@ -2585,7 +2585,11 @@ export function salaryPersonNumber(person: PayrollPerson, sourceNames: string[])
 }
 
 
-export async function applyIntegratedPlan(plan: IntegratedPlan, validate?: () => Promise<void>): Promise<void> {
+export async function applyIntegratedPlan(
+  plan: IntegratedPlan,
+  validate?: () => Promise<void>,
+  validateFilesBeforeCommit?: () => void
+): Promise<void> {
   if (plan.changes.length === 0) return
   const worksheet = getWorksheetByName('在职工资')
   const columns = getWorksheetLocalColumns(worksheet)
@@ -2628,6 +2632,7 @@ export async function applyIntegratedPlan(plan: IntegratedPlan, validate?: () =>
       `"id" IN (${[...updatesByRow.keys()].map(() => '?').join(', ')})`,
       [...updatesByRow.keys()]
     )
+    validateFilesBeforeCommit?.()
     await run(database, 'COMMIT')
   } catch (error) {
     await run(database, 'ROLLBACK')
