@@ -1,4 +1,5 @@
 import { readFinalInsuranceResults, overlayInsuranceBackpay } from '../insuranceFinalResults'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { mkdirSync } from 'node:fs'
 import { getDatabase } from '../../db/connection'
 import { mergeSalaryImportScopes, readSalaryImportScope } from './salaryImportScope'
@@ -609,6 +610,14 @@ export async function generateMonthlyPayrollReports(
 }
 
 export async function generateMonthlyPayrollReportView(
+  input?: MonthlyPayrollWorkflowInput
+): Promise<MonthlyPayrollReportResult> {
+  // 重算、读取三表、打印计页和保存必须属于同一次独占操作。
+  // 只标记已有报表过期挡不住在途生成随后保存的旧工资快照。
+  return withExclusiveBusinessOperation('生成工资报表', () => generateMonthlyPayrollReportViewExclusive(input))
+}
+
+async function generateMonthlyPayrollReportViewExclusive(
   input?: MonthlyPayrollWorkflowInput
 ): Promise<MonthlyPayrollReportResult> {
   input = normalizeMonthlyPayrollInput(input)
