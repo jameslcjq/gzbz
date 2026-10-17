@@ -9,4 +9,5 @@
 - B新增insuranceAssessmentReadOnly，仅保留工作表/表头/原单元格/来源hash及阻断诊断，不判断险种金额、不匹配人员、不写数据库，尚未接IPC/UI。4项测试全部虚构Excel。
 - 不宣称A整个业务验收完成：真实Element Plus视觉操作、COM模板、生产ABI安装运行未在本轮验证；持久跨重启判重、正式核定优先级及历史补扣属于后续审批范围。
 
-审批请优先阅读 adjustment-ledger-approval-minimal.md；原8表包保留为候选设计，不能视为已批准或必需架构。源VBS证据状态详见该补充末节，不再笼统表述“没有脚本”。
+用户最新指示已撤回持久过程台账与同步方案；当前范围以 annual-assessment-current-scope.md 为准。VBS已收到规则内容，未独立验证原附件字节；不再笼统表述没有脚本。
+
