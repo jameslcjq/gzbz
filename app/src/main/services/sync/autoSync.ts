@@ -143,6 +143,11 @@ async function tick(getWindow: () => BrowserWindow | null, reason: 'startup' | '
       appendMainLog('warn', 'auto-sync', `共享文件夹暂时不可用：${status.mediaPath ?? '未设置'}，恢复后自动同步`)
     }
     if (decision !== 'run') return
+    // R-GZ-20261014-26：后台不经过 IPC，进入同步写入服务前仍须复核商业授权。
+    // 暂停不记作一次同步尝试，授权恢复后下一轮即可继续，媒体中的原包保持不动。
+    const { getCachedLicenseStatus } = await import('../licenseService')
+    const license = await getCachedLicenseStatus()
+    if (!license.valid) throw new Error(`自动同步已暂停：${license.message || '授权无效'}；授权恢复后自动重试`)
     pendingBusyRetry = false
     lastAttemptAt = Date.now()
     const result = await runUnifiedSync(database)
