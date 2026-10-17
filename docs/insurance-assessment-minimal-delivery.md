@@ -33,3 +33,9 @@
 ## 四层回滚
 
 代码按独立提交回退，但一旦保存最终补扣，不可退回会忽略该字段的旧版继续安排；先停止该入口并保留兼容读取/删除保护。数据不删最终结果，未执行且条件满足才取消，已执行以专门核实补偿处理。配置未新增永久规则配置，确认条件随最终凭证及文件保留。发布仅生成验证安装包，未安装、部署、推送或开PR；不能将安装包生成当作生产验收。
+
+## 安装包核验
+
+构建命令：`npm run dist -- --config.npmRebuild=false --config.directories.output=release/insurance-final`，退出0。包为 `app/release/insurance-final/老九工资报账系统安装包-2.6.51.exe`，118241121字节，SHA256 `C62BBAA91A36E94D69638E42133A035E82E6ACB528A39E00477C78FE263C6FB9`。本轮代码提交ca9703d。ASAR检查通过：核定preview/apply接口、insuranceFinalResults、historyDeducted、年度捕获字节标记及五险核定页面均存在，28个编译JS文件与本轮dist/dist-electron逐字节一致。初次只读ASAR提取用正斜杠遇Windows多级路径失败，改用归档原生路径后通过；不是安装包缺文件。
+
+未运行安装程序，未重建共享依赖，不把包内容核验等同于安装后ABI/桌面验收。原仓库未提交目录保持原样，独立分支没有混入用户修改。
