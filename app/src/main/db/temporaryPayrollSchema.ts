@@ -29,6 +29,9 @@ export async function ensureTemporaryPayrollSchema(database: DatabaseConnection)
       status TEXT NOT NULL DEFAULT 'draft',
       source_file_name TEXT NOT NULL DEFAULT '',
       source_content_hash TEXT NOT NULL DEFAULT '',
+      version_source TEXT NOT NULL DEFAULT 'import',
+      has_manual_edits INTEGER NOT NULL DEFAULT 0,
+      funding_json TEXT NOT NULL DEFAULT '{}',
       row_count INTEGER NOT NULL DEFAULT 0,
       people_count INTEGER NOT NULL DEFAULT 0,
       gross_pay REAL NOT NULL DEFAULT 0,
@@ -106,6 +109,7 @@ export async function ensureTemporaryPayrollSchema(database: DatabaseConnection)
       base_maternity REAL NOT NULL DEFAULT 0,
       base_housing REAL NOT NULL DEFAULT 0,
       insurance_only INTEGER NOT NULL DEFAULT 0,
+      amount_sources_json TEXT NOT NULL DEFAULT '{}',
       remark TEXT NOT NULL DEFAULT ''
     )`
   )
@@ -209,6 +213,11 @@ export async function ensureTemporaryPayrollSchema(database: DatabaseConnection)
 
   await ensureColumn(database, 'temporary_payroll_records', 'insurance_only', 'INTEGER NOT NULL DEFAULT 0')
   await ensureColumn(database, 'temporary_payroll_periods', 'has_coverage_flags', 'INTEGER NOT NULL DEFAULT 0')
+  await ensureColumn(database, 'temporary_payroll_periods', 'version_source', "TEXT NOT NULL DEFAULT 'import'")
+  await ensureColumn(database, 'temporary_payroll_periods', 'has_manual_edits', 'INTEGER NOT NULL DEFAULT 0')
+  await ensureColumn(database, 'temporary_payroll_periods', 'funding_json', "TEXT NOT NULL DEFAULT '{}'")
+  // 旧记录只保存金额数值，已无法恢复哪些 0 原是空白；空 JSON 留给读取层标记 legacy。
+  await ensureColumn(database, 'temporary_payroll_records', 'amount_sources_json', "TEXT NOT NULL DEFAULT '{}'")
   const addedCoverageKnownMask = await ensureColumn(
     database,
     'temporary_payroll_records',

@@ -126,7 +126,7 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   {
     table: 'temporary_payroll_periods',
     syncClass: 'sync',
-    note: '临时人员月度期间与归档状态；整月替换多版本共存，来源文件名与内容哈希作追溯信息同步。'
+    note: '临时人员月度台账与归档状态；导入或人工更正保留版本，金额来源、资金配置及解析内容指纹随业务同步。'
   },
   { table: 'temporary_payroll_records', syncClass: 'sync', note: '临时人员逐人月度工资与五险一金明细。' },
   {

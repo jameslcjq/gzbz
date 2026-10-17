@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, firstVisibleSheetName, formatMoney, historySocialTaxTotal, insertSalaryWebTabsBeforeRetiredHousing, isReportPrintSheet, isSalaryWebSheetName, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, salaryPrintPageNumbersToRanges, salaryWorkbookSheetCandidates, shouldApplySalaryPreviewResponse, shouldApplyVoucherPageSummary, sourceKindText, splitAutomaticReportSheet } from './monthlyPayrollPageHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Clock, Document, DocumentChecked, Download, FolderOpened, Printer, Refresh, VideoPlay } from '@element-plus/icons-vue'
@@ -8,6 +8,7 @@ import { PAYROLL_SUMMARY_SHEET_NAME, isPayrollSummarySheetName, payrollSummaryDi
 import { pushInProgress, type PushStep } from '../integration/insurancePushQueue'
 import type { TemporaryPayrollImportResult } from '../../../shared/temporaryPayroll'
 import type { TemporaryPayrollReconcileReport } from '../../../shared/insuranceDeclaration'
+import { buildTemporaryPayrollImportConfirmation } from '../temporary-payroll/temporaryPayrollPresentation'
 import {
   appendInsurancePushStep,
   appendSalaryPushSteps,
@@ -521,12 +522,23 @@ const detected = computed(() => props.importWatcher?.monthlyPayroll)
 
 // 临时人员不是所有单位都有。开关在单位信息里，关闭时这条链路整个不出现。
 const hasTemporaryStaff = ref(false)
+let temporaryOptionRequestId = 0
 async function loadTemporaryStaffOption(): Promise<void> {
+  const requestId = ++temporaryOptionRequestId
+  ++temporaryStateRequestId
+  ++temporaryReconcileRequestId
+  temporaryReconciling.value = false
   try {
     const settings = await window.salaryApi.getUnitSettings()
+    if (requestId !== temporaryOptionRequestId) return
     hasTemporaryStaff.value = Boolean(settings.hasTemporaryStaff)
-  } catch {
+    await refreshTemporaryPayrollState()
+  } catch (error) {
+    if (requestId !== temporaryOptionRequestId) return
     hasTemporaryStaff.value = false
+    temporaryImported.value = null
+    temporaryReconcile.value = null
+    ElMessage.error(cleanRemoteErrorMessage(error, '临时人员设置读取失败'))
   }
 }
 const temporaryPayrollSourcePath = computed(() => detected.value?.temporaryPayrollWorkbookPath ?? '')
@@ -535,29 +547,85 @@ const temporaryImporting = ref(false)
 const temporaryReconciling = ref(false)
 const temporaryImported = ref<TemporaryPayrollImportResult | null>(null)
 const temporaryReconcile = ref<TemporaryPayrollReconcileReport | null>(null)
+let temporaryStateRequestId = 0
+let temporaryReconcileRequestId = 0
 
-/** 导入临时人员工资表：先预览，有阻断问题就停下并逐条说明，通过后整月替换并立即核对。 */
+/** 已保存月份可直接核对，切页/重启后不再要求重导一份 Excel。 */
+async function refreshTemporaryPayrollState(): Promise<void> {
+  const requestId = ++temporaryStateRequestId
+  ++temporaryReconcileRequestId
+  temporaryReconciling.value = false
+  const period = selectedPeriodText.value
+  if (!hasTemporaryStaff.value) {
+    temporaryImported.value = null
+    temporaryReconcile.value = null
+    return
+  }
+  try {
+    const ledger = await window.salaryApi.getTemporaryPayrollLedger({ period })
+    if (requestId !== temporaryStateRequestId || period !== selectedPeriodText.value || !hasTemporaryStaff.value) return
+    temporaryImported.value = ledger.importVersion > 0 ? {
+      period: ledger.period,
+      importVersion: ledger.importVersion,
+      rowCount: ledger.totals.rowCount,
+      peopleCount: ledger.totals.peopleCount,
+      replacedVersion: 0
+    } : null
+    temporaryReconcile.value = ledger.lastReconciliation?.report ?? null
+  } catch (error) {
+    if (requestId !== temporaryStateRequestId || period !== selectedPeriodText.value) return
+    temporaryImported.value = null
+    temporaryReconcile.value = null
+    ElMessage.error(cleanRemoteErrorMessage(error, '本月临时工资读取失败'))
+  }
+}
+
+/** 预览人员和金额变化，绑定确认过的文件内容/目标版本后保存；旧版始终保留。 */
 async function importTemporaryPayroll(): Promise<void> {
   const fileName = temporaryPayrollFileName.value
+  const period = selectedPeriodText.value
   if (!fileName) return
   temporaryImporting.value = true
   try {
     // 模板没有「所属月份」格位，期间以界面当前选中的月份为准。
-    const preview = await window.salaryApi.previewTemporaryPayrollImport(fileName, selectedPeriodText.value)
+    const preview = await window.salaryApi.previewTemporaryPayrollImport(fileName, period)
+    if (period !== selectedPeriodText.value || fileName !== temporaryPayrollFileName.value || !hasTemporaryStaff.value) return
     if (preview.blockers.length) {
       temporaryReconcile.value = null
       ElMessage.error(`临时人员工资表不能导入：${preview.blockers[0]}`)
       return
     }
-    const imported = await window.salaryApi.commitTemporaryPayrollImport(fileName, selectedPeriodText.value)
-    temporaryImported.value = imported
+    try {
+      await ElMessageBox.confirm(
+        h('div', { style: { whiteSpace: 'pre-wrap', maxHeight: '55vh', overflow: 'auto' } },
+          buildTemporaryPayrollImportConfirmation(preview)),
+        preview.hasManualEdits ? '确认替换已人工修改的临时工资' : '确认保存临时工资',
+        { type: preview.hasManualEdits ? 'warning' : 'info', confirmButtonText: '确认保存，保留旧版', cancelButtonText: '取消', closeOnClickModal: false }
+      )
+    } catch (action) {
+      if (action === 'cancel' || action === 'close') return
+      throw action
+    }
+    if (period !== selectedPeriodText.value || fileName !== temporaryPayrollFileName.value || !hasTemporaryStaff.value) {
+      ElMessage.warning('月份或来源已改变，请重新预览后再导入')
+      return
+    }
+    const imported = await window.salaryApi.commitTemporaryPayrollImport(fileName, period, {
+      expectedVersion: preview.existingVersion,
+      sourceContentHash: preview.sourceContentHash,
+      confirmReplaceManualEdits: preview.hasManualEdits
+    })
+    if (period === selectedPeriodText.value) temporaryImported.value = imported
     const replaced = imported.replacedVersion
       ? `，替换了第 ${imported.replacedVersion} 版（旧版本保留）`
       : ''
     ElMessage.success(`已导入 ${imported.period} 临时人员 ${imported.peopleCount} 人${replaced}`)
     // 降级与同名风险不阻断导入，但必须让人看见——静默降级比拦住更危险。
     for (const warning of preview.warnings) ElMessage.warning({ message: warning, duration: 8000 })
-    await runTemporaryReconcile()
+    if (period === selectedPeriodText.value) {
+      await refreshTemporaryPayrollState()
+      await runTemporaryReconcile()
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '临时人员工资表导入失败')
   } finally {
@@ -571,14 +639,21 @@ async function runTemporaryReconcile(): Promise<void> {
   if (!hasTemporaryStaff.value || !declarationName) return
   const period = selectedPeriodText.value
   if (!period) return
+  const requestId = ++temporaryReconcileRequestId
+  ++temporaryStateRequestId
   temporaryReconciling.value = true
   try {
-    temporaryReconcile.value = await window.salaryApi.reconcileTemporaryPayroll(period, declarationName)
+    const result = await window.salaryApi.reconcileTemporaryPayroll(period, declarationName)
+    if (requestId === temporaryReconcileRequestId && period === selectedPeriodText.value && hasTemporaryStaff.value) {
+      temporaryReconcile.value = result
+    }
   } catch (error) {
-    temporaryReconcile.value = null
-    ElMessage.error(error instanceof Error ? error.message : '临时人员核对失败')
+    if (requestId === temporaryReconcileRequestId && period === selectedPeriodText.value) {
+      temporaryReconcile.value = null
+      ElMessage.error(error instanceof Error ? error.message : '临时人员核对失败')
+    }
   } finally {
-    temporaryReconciling.value = false
+    if (requestId === temporaryReconcileRequestId) temporaryReconciling.value = false
   }
 }
 
@@ -626,6 +701,9 @@ watch(selectedMonth, () => {
   // 换月份后上个月的核对结论不能留在屏幕上，否则容易被当成本月的。
   temporaryReconcile.value = null
   temporaryImported.value = null
+  ++temporaryReconcileRequestId
+  temporaryReconciling.value = false
+  void refreshTemporaryPayrollState()
 })
 const isSelectedMonthCurrent = computed(() => selectedMonthLabel.value === currentPeriodKey.value)
 const selectedMonthRuns = computed(() =>
@@ -819,13 +897,15 @@ const fileRows = computed(() => [
   ...(hasTemporaryStaff.value
     ? [{
         label: '临时人员工资表',
-        required: true,
+        required: !temporaryImported.value,
         name: detected.value?.temporaryPayrollWorkbookName ?? '',
         path: temporaryPayrollSourcePath.value,
-        hint: temporaryPayrollSourcePath.value
+        hint: temporaryImported.value
+          ? `本月已保存第 ${temporaryImported.value.importVersion} 版，直接使用数据库明细；更正时可重新导入`
+          : temporaryPayrollSourcePath.value
           ? '已检测到临时人员工资表，社保按两类人员分别拆分核对'
-          : '本单位有临时人员；缺这份表就拆不出在职金额，社保核对无法通过',
-        // 这张表是外部核定结果，要单独导入；导入即整月替换，旧版本保留。
+          : '可在工资数据 → 临时工资录入，或放入临时工资表后导入',
+        // 导入先显示差异并确认；人工修改不能被旧文件静默覆盖。
         actionLabel: '导入并核对',
         actionLoading: temporaryImporting.value || temporaryReconciling.value,
         action: importTemporaryPayroll
@@ -2140,6 +2220,14 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
       </div>
     </div>
 
+    <div v-if="hasTemporaryStaff && temporaryImported" class="source-version-panel temporary-ledger-status">
+      <strong>本月临时工资已保存</strong>
+      <span>{{ temporaryImported.period }} · 第 {{ temporaryImported.importVersion }} 版 · {{ temporaryImported.peopleCount }} 人</span>
+      <el-button size="small" text type="primary" :loading="temporaryReconciling" :disabled="!detected?.socialSecurityWorkbookName || temporaryImporting" @click="runTemporaryReconcile">
+        重新核对已保存工资
+      </el-button>
+    </div>
+
     <div v-if="sourceVersions.length" class="source-version-panel">
       <strong>本月数据源版本</strong>
       <div class="source-version-list">
@@ -2225,7 +2313,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
       :class="{ blocked: !temporaryReconcile.passed }"
     >
       <div class="result-title">
-        <strong>临时人员核对（{{ temporaryReconcile.period }}）</strong>
+        <strong>临时人员核对（{{ temporaryReconcile.period }}<template v-if="temporaryReconcile.importVersion"> · 第 {{ temporaryReconcile.importVersion }} 版</template>）</strong>
         <el-tag :type="temporaryReconcile.passed ? 'success' : 'warning'" effect="plain">
           {{ temporaryReconcile.passed ? '核对通过' : '待处理' }}
         </el-tag>
@@ -2290,11 +2378,11 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           ＋ 临时 {{ formatMoney(group.temporary) }}，差额 {{ formatMoney(group.difference) }}
         </p>
         <p :class="{ warning: temporaryReconcile.largeMedical.rateMatchesDeclaration === false }">
-          大额医疗互助：{{
+          大额医疗互助：{{ temporaryReconcile.ledgerAmounts?.note || (
             temporaryReconcile.largeMedical.source === 'derived'
               ? `临时侧按每人每月 ${temporaryReconcile.largeMedical.rate} 元 × ${temporaryReconcile.largeMedical.headcount} 人推算，个人与单位各 ${formatMoney(temporaryReconcile.largeMedical.derivedAmount)}`
               : '临时侧取工资表填报值'
-          }}<span v-if="temporaryReconcile.largeMedical.declaredUnitPrice !== undefined">
+          ) }}<span v-if="temporaryReconcile.largeMedical.declaredUnitPrice !== undefined">
             ；申报文件反算单价 {{ temporaryReconcile.largeMedical.declaredUnitPrice }} 元<span
               v-if="temporaryReconcile.largeMedical.rateMatchesDeclaration === false"
             >，与设置不一致，请先核实标准</span>
@@ -2303,12 +2391,12 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         <p>
           <template v-if="temporaryReconcile.tax.activePersonalTax !== null">
             个税：在职 {{ formatMoney(temporaryReconcile.tax.activePersonalTax) }}
-            ＋ 临时 {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}
+            ＋ 临时{{ temporaryReconcile.tax.temporaryPersonalTaxComplete === false ? '已填小计' : '' }} {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}
             ＝ {{ formatMoney(temporaryReconcile.tax.activePersonalTax + temporaryReconcile.tax.temporaryPersonalTax) }}
             （与个税申报文件比对）
           </template>
           <template v-else>
-            个税：在职金额待核实，临时 {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}。
+            个税：在职金额待核实，临时{{ temporaryReconcile.tax.temporaryPersonalTaxComplete === false ? '已填小计' : '' }} {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}。
           </template>
           <span v-if="temporaryReconcile.tax.note">{{ temporaryReconcile.tax.note }}</span>
         </p>

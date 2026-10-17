@@ -2,7 +2,9 @@ import { getDatabase, run } from '../../db/connection'
 import { ensureTemporaryPayrollSchema } from '../../db/temporaryPayrollSchema'
 import { loadActiveSideTotals, type ActiveSideTotals } from './activeSideTotals'
 import { parseDeclarationWorkbook, type DeclarationParseRow } from './declarationWorkbook'
-import { readTemporaryPayrollTotals, setTemporaryPayrollStatus } from './temporaryPayrollStore'
+import { readTemporaryPayrollTotals } from './temporaryPayrollStore'
+import { readTemporaryPayrollStoredPeriod, readTemporaryPayrollUnitContext } from './temporaryPayrollLedgerService'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { readUnitSettings } from '../unitSettings'
 import {
   isReconcilePassed,
@@ -27,14 +29,23 @@ export type { TemporaryPayrollReconcileReport }
  * 这两道关卡算出来的一切都是在错的基数上比。
  * 金额差异仍然照常展示供排查，但前两道不过就不放行。
  *
- * 这个函数是唯一的关卡入口：界面走它，后台生成也走它，不存在绕过页面直接生成的路径。
+ * 当前用于临时台账的独立核对展示；不改变正常月度工资生成/月结的既有门禁。
  */
 
 export async function runTemporaryPayrollReconcile(
   period: string,
   declarationFilePath: string
 ): Promise<TemporaryPayrollReconcileReport> {
+  return withExclusiveBusinessOperation('核对临时工资台账', () => runTemporaryPayrollReconcileUnlocked(period, declarationFilePath))
+}
+
+async function runTemporaryPayrollReconcileUnlocked(
+  period: string,
+  declarationFilePath: string
+): Promise<TemporaryPayrollReconcileReport> {
   await ensureTemporaryPayrollSchema(await getDatabase())
+  const originalUnit = await readTemporaryPayrollUnitContext()
+  if (!originalUnit.enabled) throw new Error('临时人员工资功能已停用，不能重新核对')
 
   const declaration = await parseDeclarationWorkbook(declarationFilePath)
   const partition = partitionDeclarationRows(declaration.rows, period)
@@ -43,13 +54,18 @@ export async function runTemporaryPayrollReconcile(
   const active = await loadActiveSideTotals(period)
   const temporary = await readTemporaryPayrollTotals(period)
 
-  // 大额医疗互助按人头收，临时人员工资表已不再逐人填，改按标准 × 参保人数补出来。
+  // 缺少整侧来源时才提供标准×人数的观察值。明确填写的 0 保留为 0；
+  // 一部分人已填、一部分未填时不能覆盖已填金额或对整月再次推算。
   const unit = await readUnitSettings()
+  const derivePersonal = !temporary.largeMedicalPersonalComplete && !temporary.largeMedicalPersonalHasValues
+  const deriveEmployer = !temporary.largeMedicalEmployerComplete && !temporary.largeMedicalEmployerHasValues
   const largeMedical = deriveLargeMedical({
     rate: Number(unit.largeMedicalMonthlyRate ?? 0),
     declaration: summary,
     reportedPersonal: temporary.personal['medical-large'] ?? 0,
     reportedEmployer: temporary.employer['medical-large'] ?? 0,
+    derivePersonal,
+    deriveEmployer,
     // 大额与基本医疗共用「医疗」参保开关，人数以基本医疗为准。
     headcount: temporary.headcount['medical-large'] || temporary.headcount['medical-basic'] || 0
   })
@@ -57,8 +73,8 @@ export async function runTemporaryPayrollReconcile(
   const temporaryEmployer = { ...temporary.employer }
   const temporaryHeadcount = { ...temporary.headcount }
   if (largeMedical.source === 'derived') {
-    temporaryPersonal['medical-large'] = largeMedical.derivedAmount
-    temporaryEmployer['medical-large'] = largeMedical.derivedAmount
+    if (derivePersonal) temporaryPersonal['medical-large'] = largeMedical.derivedAmount
+    if (deriveEmployer) temporaryEmployer['medical-large'] = largeMedical.derivedAmount
     temporaryHeadcount['medical-large'] = largeMedical.headcount
   }
 
@@ -165,14 +181,36 @@ export async function runTemporaryPayrollReconcile(
     }
   }
 
+  if (!temporary.largeMedicalPersonalComplete && temporary.largeMedicalPersonalHasValues) {
+    blockers.push('大额医疗个人金额仅部分人员有来源，当前展示已填小计；请补齐缺失人员金额后重新核对')
+  }
+  if (!temporary.largeMedicalEmployerComplete && temporary.largeMedicalEmployerHasValues) {
+    blockers.push('大额医疗单位金额仅部分人员有来源，当前展示已填小计；请补齐缺失人员金额后重新核对')
+  }
+
   // ⑦ 临时人员本月没有数据：缺依据不能显示核对通过。
   if (!temporary.found) {
     blockers.push(`${period} 还没有导入临时人员工资表；没有这份依据就拆不出在职金额`)
   }
 
   const passed = blockers.length === 0 && isReconcilePassed(insurance)
+  const taxNote = [
+    active.personalTaxNote,
+    !temporary.personalTaxComplete ? '临时个税有缺失或旧记录缺少明确金额依据，当前金额仅为已填小计，不是完整核定总额；请补齐后再核实个税' : ''
+  ].filter(Boolean).join('；')
   const report: TemporaryPayrollReconcileReport = {
     period,
+    importVersion: temporary.importVersion,
+    ledgerAmounts: {
+      largeMedicalPersonal: temporary.personal['medical-large'] ?? 0,
+      largeMedicalEmployer: temporary.employer['medical-large'] ?? 0,
+      largeMedicalPersonalComplete: temporary.largeMedicalPersonalComplete,
+      largeMedicalEmployerComplete: temporary.largeMedicalEmployerComplete,
+      note: `本次核对对应临时工资第 ${temporary.importVersion} 版。` +
+        (largeMedical.source === 'derived'
+          ? `${[derivePersonal ? '个人' : '', deriveEmployer ? '单位' : ''].filter(Boolean).join('、')}大额医疗缺少完整填报依据，核对中按标准×人数推算 ${largeMedical.derivedAmount} 元；推算未写入台账、未扣减实发工资。`
+          : '大额医疗使用台账已填金额；明确填写的 0 保持为 0，未对个人实发追加扣款。')
+    },
     passed,
     blockers,
     activeSource: active.source,
@@ -191,14 +229,35 @@ export async function runTemporaryPayrollReconcile(
     tax: {
       activePersonalTax: active.personalTax,
       temporaryPersonalTax: temporary.personalTax,
-      ...(active.personalTaxNote ? { note: active.personalTaxNote } : {})
+      temporaryPersonalTaxComplete: temporary.personalTaxComplete,
+      ...(taxNote ? { note: taxNote } : {})
     },
     largeMedical
   }
 
   if (temporary.found) {
-    await saveReconcileSnapshot(temporary.periodId, report)
-    await setTemporaryPayrollStatus(period, passed ? 'passed' : 'reconciling')
+    const database = await getDatabase()
+    await run(database, 'BEGIN IMMEDIATE')
+    try {
+      const currentUnit = await readTemporaryPayrollUnitContext()
+      if (currentUnit.unitKey !== originalUnit.unitKey || currentUnit.unitKey !== temporary.unitKey) {
+        throw new Error('核对期间单位已变化，请重新核对')
+      }
+      if (!currentUnit.enabled) throw new Error('临时人员工资功能已停用，不能保存核对结果')
+      const current = await readTemporaryPayrollStoredPeriod(currentUnit.unitKey, period)
+      if (!current || current.id !== temporary.periodId || current.import_version !== temporary.importVersion) {
+        throw new Error('临时工资版本已变化，本次核对结果不能标记为当前；请重新核对')
+      }
+      if (current.status === 'archived') throw new Error('该月临时工资已归档，不能更新核对结果')
+      await saveReconcileSnapshot(temporary.periodId, report)
+      await run(database, `UPDATE temporary_payroll_periods SET status=?,updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND unit_key=? AND import_version=? AND is_current=1`,
+      [passed ? 'passed' : 'reconciling', temporary.periodId, currentUnit.unitKey, temporary.importVersion])
+      await run(database, 'COMMIT')
+    } catch (error) {
+      await run(database, 'ROLLBACK')
+      throw error
+    }
   }
   return report
 }
@@ -206,8 +265,7 @@ export async function runTemporaryPayrollReconcile(
 /**
  * 生成前的同一道关卡。
  *
- * 界面和后台生成接口都必须经过它——这正是 9 月那张凭证能带着 61.10 的差额出门的原因：
- * 拦截只挂在界面上，接口自己没有防线。
+ * 供明确需要核对门槛的调用方使用；正常月度工资目前没有接入这项独立核对。
  */
 export async function assertTemporaryPayrollReconciled(
   period: string,
@@ -235,6 +293,8 @@ function deriveLargeMedical(input: {
   declaration: DeclarationSummary
   reportedPersonal: number
   reportedEmployer: number
+  derivePersonal: boolean
+  deriveEmployer: boolean
   headcount: number
 }): LargeMedicalDerivation {
   const declared = input.declaration['medical-large']
@@ -243,7 +303,7 @@ function deriveLargeMedical(input: {
       ? Math.round((declared.personal / declared.headcount) * 100) / 100
       : undefined
 
-  if (input.reportedPersonal !== 0 || input.reportedEmployer !== 0) {
+  if (!input.derivePersonal && !input.deriveEmployer) {
     return {
       rate: input.rate,
       source: 'reported',

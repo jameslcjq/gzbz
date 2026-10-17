@@ -357,14 +357,41 @@ const salaryApi = {
     ipcRenderer.invoke('temporary-payroll:preview-import', fileName, period),
   commitTemporaryPayrollImport: (
     fileName: string,
-    period?: string
+    period?: string,
+    options?: import('@shared/temporaryPayrollLedger').TemporaryPayrollImportOptions
   ): Promise<import('@shared/temporaryPayroll').TemporaryPayrollImportResult> =>
-    ipcRenderer.invoke('temporary-payroll:commit-import', fileName, period),
+    ipcRenderer.invoke('temporary-payroll:commit-import', fileName, period, options),
   reconcileTemporaryPayroll: (
     period: string,
     declarationFileName: string
   ): Promise<import('@shared/insuranceDeclaration').TemporaryPayrollReconcileReport> =>
     ipcRenderer.invoke('temporary-payroll:reconcile', period, declarationFileName),
+  listTemporaryPayrollLedgerPeriods: (): Promise<import('@shared/temporaryPayrollLedger').TemporaryPayrollLedgerPeriod[]> =>
+    ipcRenderer.invoke('temporary-payroll:list-ledger-periods'),
+  getTemporaryPayrollLedger: (
+    input: import('@shared/temporaryPayrollLedger').GetTemporaryPayrollLedgerInput
+  ): Promise<import('@shared/temporaryPayrollLedger').TemporaryPayrollLedger> =>
+    ipcRenderer.invoke('temporary-payroll:get-ledger', input),
+  saveTemporaryPayrollLedger: (
+    input: import('@shared/temporaryPayrollLedger').SaveTemporaryPayrollLedgerInput
+  ): Promise<import('@shared/temporaryPayrollLedger').TemporaryPayrollLedger> =>
+    ipcRenderer.invoke('temporary-payroll:save-ledger', { salary: input }),
+  getTemporaryPayrollReportHtml: (
+    request: import('@shared/temporaryPayrollReport').TemporaryPayrollReportRequest
+  ): Promise<import('@shared/temporaryPayrollReport').TemporaryPayrollHtmlResult> =>
+    ipcRenderer.invoke('temporary-payroll:get-report-html', request),
+  exportTemporaryPayrollReportExcel: (
+    request: import('@shared/temporaryPayrollReport').TemporaryPayrollReportRequest
+  ): Promise<import('@shared/temporaryPayrollReport').TemporaryPayrollFileResult> =>
+    ipcRenderer.invoke('temporary-payroll:export-report-excel', request),
+  exportTemporaryPayrollReportPdf: (
+    request: import('@shared/temporaryPayrollReport').TemporaryPayrollReportRequest
+  ): Promise<import('@shared/temporaryPayrollReport').TemporaryPayrollFileResult> =>
+    ipcRenderer.invoke('temporary-payroll:export-report-pdf', request),
+  printTemporaryPayrollReport: (
+    request: import('@shared/temporaryPayrollReport').TemporaryPayrollReportRequest
+  ): Promise<import('@shared/temporaryPayrollReport').TemporaryPayrollPrintResult> =>
+    ipcRenderer.invoke('temporary-payroll:print-report', request),
   getUnitSettings: (): Promise<UnitSettings> => ipcRenderer.invoke('unit-settings:get'),
   getUnitSettingsLockState: (): Promise<UnitSettingsLockState> =>
     ipcRenderer.invoke('unit-settings:lock-state'),

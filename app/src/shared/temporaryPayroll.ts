@@ -209,6 +209,7 @@ export type TemporaryPayrollIssueCode =
   | 'deduction-total-mismatch'
   | 'net-pay-mismatch'
   | 'negative-amount'
+  | 'invalid-amount'
   | 'side-not-applicable'
   | 'coverage-amount-conflict'
   | 'active-only-item'
@@ -507,6 +508,11 @@ export interface TemporaryPayrollImportPreview {
   preparedBy: string
   /** 该月库里已有的版本号；0 表示首次导入。 */
   existingVersion: number
+  /** 当前月份含人工修改时，确认导入必须明确同意整月替换。 */
+  hasManualEdits: boolean
+  /** 解析内容指纹，绑定本次预览；不是原始文件字节的哈希。 */
+  sourceContentHash: string
+  personDifferences: import('./temporaryPayrollLedger').TemporaryPayrollImportPersonDifference[]
   existingPeopleCount: number
   rowCount: number
   peopleCount: number
