@@ -17,7 +17,7 @@ import type {
   WorksheetMeta,
   WorksheetRecordValue
 } from '../../shared/types'
-import { createOperationBatch, logRecordSnapshots, logRowsBeforeDelete } from './operationLog'
+import { assertSalarySnapshotsMatchCurrentPeriod, createOperationBatch, logRecordSnapshots, logRowsBeforeDelete } from './operationLog'
 import {
   getWorksheetByName,
   tryFindColumnByName
@@ -566,6 +566,8 @@ export async function revertActiveRetirement(
 
   await run(database, 'BEGIN TRANSACTION')
   try {
+    // R-GZ-20261013-43：执行时再次校验，不能用预览时的期间许可恢复旧月工资。
+    await assertSalarySnapshotsMatchCurrentPeriod(snapshots.map(snapshot => ({ ...snapshot, batch_id: batchId })))
     const revertBatchId = await createOperationBatch(database, {
       kind: retireRevertBatchKind,
       targetType: 'worksheet',
@@ -672,6 +674,18 @@ async function resolveRevertBlock(
   }
   const existingRevert = await findExistingRevertBatchId(database, batchId, info.batchSyncUid)
   if (existingRevert) return '该退休操作已撤销过，无需重复撤销'
+  const snapshots = await all<{
+    batch_id: number; table_name: string; worksheet_name: string | null; before_values: string | null
+  }>(database,
+    `SELECT batch_id, table_name, worksheet_name, before_values FROM record_change_logs
+     WHERE batch_id = ? AND table_name = ? AND action = 'delete' AND before_values IS NOT NULL`,
+    [batchId, activeWorksheetName])
+  if (!snapshots.length) return '缺少可恢复的在职删除快照，本次撤销已停止，请人工核对'
+  try {
+    await assertSalarySnapshotsMatchCurrentPeriod(snapshots)
+  } catch (error) {
+    return `不能撤销退休：${error instanceof Error ? error.message : String(error)}`
+  }
   return undefined
 }
 

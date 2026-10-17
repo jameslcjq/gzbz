@@ -20,6 +20,10 @@ vi.mock('../../src/main/services/worksheetTable', () => ({
   findColumnByName: (_worksheet: unknown, name: string) => name,
   tryFindColumnByName: () => undefined
 }))
+vi.mock('../../src/main/db/schema', () => ({
+  quoteIdentifier: (name: string) => `"${name}"`,
+  getWorksheetLocalColumns: () => ['业务年度', '月份'].map(name => ({ columnName: name, field: { name } }))
+}))
 vi.mock('../../src/main/services/monthly-payroll/invalidateWorksheetPayrollRuns', () => ({
   invalidateWorksheetPayrollRuns: vi.fn(async () => 0)
 }))
@@ -60,6 +64,8 @@ beforeEach(() => {
       sync_uid TEXT,
       姓名 TEXT,
       证件号码 TEXT,
+      业务年度 TEXT DEFAULT '2026',
+      月份 TEXT DEFAULT '9',
       md_created_at TEXT,
       md_updated_at TEXT
     );
@@ -68,9 +74,12 @@ beforeEach(() => {
       sync_uid TEXT,
       姓名 TEXT,
       证件号码 TEXT,
+      业务年度 TEXT DEFAULT '2026',
+      月份 TEXT DEFAULT '9',
       md_created_at TEXT,
       md_updated_at TEXT
     );
+    CREATE TABLE "其他工资" (id INTEGER PRIMARY KEY, 业务年度 TEXT, 月份 TEXT);
   `)
   state.db.prepare(`INSERT INTO operation_batches
     (id,sync_uid,kind,target_type,target_name,reason,meta_json) VALUES (?,?,?,?,?,?,?)`).run(
@@ -96,7 +105,7 @@ beforeEach(() => {
       '在职工资',
       1,
       'delete',
-      JSON.stringify({ id: 1, sync_uid: 'active-target', 姓名: '目标人员', 证件号码: 'TARGET-ID' })
+      JSON.stringify({ id: 1, sync_uid: 'active-target', 姓名: '目标人员', 证件号码: 'TARGET-ID', 业务年度: '2026', 月份: '9' })
     )
   state.db.prepare('INSERT INTO "退休工资" (id,sync_uid,姓名,证件号码,md_created_at,md_updated_at) VALUES (?,?,?,?,?,?)')
     .run(5, 'retired-other', '其他人员', 'OTHER-ID', 'same', 'same')
@@ -149,9 +158,39 @@ describe('R-GZ-20261013-22 跨机撤销转退休', () => {
   })
   it('R-GZ-20261013-22 旧在职快照缺少稳定身份时明确拒绝而不猜原机行号', async () => {
     state.db!.prepare('UPDATE record_change_logs SET before_values=? WHERE batch_id=20')
-      .run(JSON.stringify({ id: 1, 姓名: '目标人员', 证件号码: 'TARGET-ID' }))
+      .run(JSON.stringify({ id: 1, 姓名: '目标人员', 证件号码: 'TARGET-ID', 业务年度: '2026', 月份: '9' }))
     await expect(revertActiveRetirement(20)).rejects.toThrow('稳定身份')
     expect(state.db!.prepare('SELECT id FROM "退休工资" WHERE sync_uid=?').get('retired-target')).toEqual({ id: 99 })
     expect(state.db!.prepare('SELECT COUNT(*) n FROM "在职工资"').get()!.n).toBe(0)
+  })
+})
+
+describe('R-GZ-20261013-43 退休撤销必须遵守三张工资表当前期间', () => {
+  it('R-GZ-20261013-43 预览之后月结推进，直接执行仍拒绝恢复旧月并保留退休工资', async () => {
+    expect((await previewActiveRetirementRevert(20)).canRevert).toBe(true)
+    state.db!.exec('UPDATE "退休工资" SET 月份=10')
+    const preview = await previewActiveRetirementRevert(20)
+    expect(preview.canRevert).toBe(false)
+    expect(preview.message).toContain('跨月')
+    await expect(revertActiveRetirement(20)).rejects.toThrow('跨月')
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM "在职工资"').get()!.n).toBe(0)
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM "退休工资"').get()!.n).toBe(2)
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM operation_batches').get()!.n).toBe(1)
+  })
+  it('R-GZ-20261013-43 当前三表已经混月时不再恢复快照', async () => {
+    state.db!.exec('UPDATE "退休工资" SET 月份=10 WHERE id=99')
+    await expect(revertActiveRetirement(20)).rejects.toThrow('多个月份')
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM "退休工资"').get()!.n).toBe(2)
+  })
+  it('R-GZ-20261013-43 旧快照缺少期间时明确拒绝', async () => {
+    state.db!.prepare('UPDATE record_change_logs SET before_values=? WHERE batch_id=20')
+      .run(JSON.stringify({ id: 1, sync_uid: 'active-target', 姓名: '目标人员', 证件号码: 'TARGET-ID' }))
+    await expect(revertActiveRetirement(20)).rejects.toThrow('期间')
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM "退休工资"').get()!.n).toBe(2)
+  })
+  it('R-GZ-20261013-43 三表全空时仍允许恢复一个有效期间，不新增自然月限制', async () => {
+    state.db!.exec('DELETE FROM "退休工资"')
+    expect(await revertActiveRetirement(20)).toMatchObject({ restoredActiveRows: 1, deletedRetiredRows: 0 })
+    expect(state.db!.prepare('SELECT 业务年度,月份 FROM "在职工资"').get()).toEqual({ 业务年度: '2026', 月份: '9' })
   })
 })
