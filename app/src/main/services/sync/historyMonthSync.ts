@@ -169,10 +169,12 @@ export async function receiveHistoryMonth(db: DatabaseConnection, change: SyncCh
   if (localDominates && !peerDominates) return 'skipped'
   await supersedeLegacyConflicts(db, current, incoming)
   const same = current.hash === incoming.hash
+  const identity = (s: HistoryMonthSnapshot) => canonicalizeForHash([s.period?.sync_uid, s.records.map(r => r.sync_uid).sort()])
   let selected: HistoryMonthSnapshot | undefined
   if (same) {
     // 相同业务内容也统一身份，不能在未来又因两套行号重现同月冲突。
-    selected = String(current.period?.sync_uid ?? '') <= String(incoming.period?.sync_uid ?? '') ? current : incoming
+    // R-GZ-20261017-11：同一期间重导会只更换明细身份，选定依据必须包含明细 UID。
+    selected = identity(current) <= identity(incoming) ? current : incoming
   } else if (localSealed(current) && incoming.period?.snapshot_source === 'integrated') selected = current
   else if (localSealed(incoming) && current.period?.snapshot_source === 'integrated') selected = incoming
   else if (peerDominates && !localDominates) selected = incoming
@@ -190,7 +192,6 @@ export async function receiveHistoryMonth(db: DatabaseConnection, change: SyncCh
   }
   const merged = { ...selected, clock: mergeClock(current.clock, incoming.clock) }
   if (!same) await retain(db, change, current, 'auto-month')
-  const identity = (s: HistoryMonthSnapshot) => canonicalizeForHash([s.period?.sync_uid, s.records.map(r => r.sync_uid).sort()])
   if (selected !== current && (selected.hash !== current.hash || identity(selected) !== identity(current))) await replace(db, merged)
   const echo = identity(selected) !== identity(incoming) || selected.hash !== incoming.hash || !equalClock(merged.clock, incoming.clock)
   await save(db, { snapshot: merged, pending: echo })
