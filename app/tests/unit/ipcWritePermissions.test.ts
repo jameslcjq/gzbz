@@ -15,6 +15,17 @@ const sender = { isDestroyed: () => false, mainFrame: frame } as any
 trustMainWindow(sender, frame.url)
 const event = { sender, senderFrame: frame } as any
 describe('工资写接口权限矩阵', () => {
+  it('R-GZ-20261017-ANNUAL-A 年度导出和确认写入均要求工资写权限并审计', async () => {
+    for (const channel of ['social-base:export', 'social-base:apply']) {
+      state.roles = ['payroll-viewer']
+      await expect(assertIpcSecurity(event, channel)).rejects.toThrow('缺少权限')
+      state.roles = ['payroll-user']
+      const policy = await assertIpcSecurity(event, channel)
+      expect(policy.permission).toBe('payroll.edit')
+      expect(policy.audit).toBe(true)
+      expect(policy.licenseFree).not.toBe(true)
+    }
+  })
   it('R-GZ-20261014-25 历史工资读取遵守工资查看权限', async () => {
     for (const channel of ['history-salary:list-periods', 'history-salary:query-records', 'history-salary:get-record-raw']) {
       for (const role of ['reimbursement-viewer', 'reimbursement-user', 'reimbursement-admin']) {

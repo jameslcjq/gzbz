@@ -17,6 +17,8 @@ import type {
   WorksheetRecordValue
 } from '../../shared/types'
 import { getWorksheetByName, tableNameOf, tryFindColumnByName } from './worksheetTable'
+import { withExclusiveBusinessOperation } from './businessOperationGate'
+import { selectConfirmedMasterSyncDiffs } from './masterSyncConfirmation'
 
 type Row = Record<string, WorksheetRecordValue | number | undefined>
 
@@ -123,14 +125,19 @@ export async function previewTownshipMasterSync(): Promise<TownshipMasterSyncPre
 export async function applyTownshipMasterSync(
   selections?: MasterSyncSelectionItem[]
 ): Promise<TownshipMasterSyncApplyResult> {
-  const preview = filterPreview(buildSelectionSet(selections), await buildTownshipMasterSyncPreview())
+  return withExclusiveBusinessOperation('同步人事信息', () => applyConfirmedTownshipMasterSync(selections))
+}
+
+async function applyConfirmedTownshipMasterSync(selections?: MasterSyncSelectionItem[]): Promise<TownshipMasterSyncApplyResult> {
   const database = await getDatabase()
   const master = getSheetCtx(masterName)
   let updatedRows = 0
 
-  await run(database, 'BEGIN TRANSACTION')
+  await run(database, 'BEGIN IMMEDIATE')
   try {
-    for (const diff of preview.diffs) {
+    const preview = await buildTownshipMasterSyncPreview()
+    const diffs = selectConfirmedMasterSyncDiffs(preview.diffs, selections, (diff) => diff.townshipRecordId)
+    for (const diff of diffs) {
       const values: Record<string, string> = {}
       for (const change of diff.changes) {
         const column = master.columns.get(change.fieldName)
@@ -153,37 +160,6 @@ export async function applyTownshipMasterSync(
   }
 
   return { updatedRows, affectedRows: updatedRows }
-}
-
-function filterPreview(
-  selectionSet: Set<string> | undefined,
-  preview: TownshipMasterSyncPreview
-): TownshipMasterSyncPreview {
-  if (!selectionSet) return preview
-  const diffs = preview.diffs
-    .map((diff) => ({
-      ...diff,
-      changes: diff.changes.filter((change) =>
-        selectionSet.has(selectionKey(diff.townshipRecordId, diff.idCard, change.fieldName))
-      )
-    }))
-    .filter((diff) => diff.changes.length > 0)
-  return {
-    ...preview,
-    diffs,
-    updatableRows: diffs.length
-  }
-}
-
-function buildSelectionSet(selections?: MasterSyncSelectionItem[]): Set<string> | undefined {
-  if (!selections) return undefined
-  return new Set(
-    selections.map((item) => selectionKey(item.sourceRecordId, item.idCard, item.fieldName))
-  )
-}
-
-function selectionKey(sourceRecordId: number | undefined, idCard: string, fieldName: string): string {
-  return `${sourceRecordId ?? ''}|${normalizeIdCard(idCard)}|${fieldName}`
 }
 
 async function buildTownshipMasterSyncPreview(): Promise<TownshipMasterSyncPreview> {

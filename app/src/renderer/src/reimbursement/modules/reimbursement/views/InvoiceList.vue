@@ -2045,22 +2045,33 @@ async function handleSave(addAnother = false) {
 }
 
 async function handleDelete(row: Invoice) {
-  // 软删：文件移到 invoice_files/_trash/，DB 记录真删除。误删可从回收站找回。
-  if (row.file_path) await window.api.invoice.deleteFile(row.file_path)
-  const res = await window.api.crud.delete('invoice', row.id!)
-  if (res.success) { ElMessage.success('已删除（文件已移入回收站）'); fetchData() }
+  // 记录和当前附件由主进程一起处理，失败时保留记录并恢复附件。
+  try {
+    const res = await window.api.crud.delete('invoice', row.id!)
+    if (!res.success) { ElMessage.error(res.error || '删除失败'); return }
+    ElMessage.success('已删除（文件已移入回收站）')
+    fetchData()
+  } catch (error) {
+    ElMessage.error('删除失败：' + (error instanceof Error ? error.message : String(error)))
+  }
 }
 
 async function handleBatchDelete() {
   if (selectedRows.value.length === 0) return
   let deleted = 0
+  const failed: string[] = []
   for (const row of selectedRows.value) {
-    if (row.file_path) await window.api.invoice.deleteFile(row.file_path).catch(() => {})
-    const res = await window.api.crud.delete('invoice', row.id!).catch(() => null)
-    if (res?.success) deleted++
+    try {
+      const res = await window.api.crud.delete('invoice', row.id!)
+      if (res.success) deleted++
+      else failed.push(res.error || '删除失败')
+    } catch (error) {
+      failed.push(error instanceof Error ? error.message : String(error))
+    }
   }
   selectedRows.value = []
-  ElMessage.success(`已删除 ${deleted} 张发票（文件已移入回收站）`)
+  if (deleted) ElMessage.success(`已删除 ${deleted} 张发票（文件已移入回收站）`)
+  if (failed.length) ElMessage.error(`${failed.length} 张未删除：${failed.slice(0, 3).join('；')}`)
   fetchData()
 }
 

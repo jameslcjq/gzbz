@@ -1,6 +1,7 @@
 import { num, roundMoney } from './monthlyPayrollUtils'
 
 export const backpayAdjustmentChannels = {
+  insuranceArrears: { index: 23, label: '支出一' },
   basicIncrease: { index: 5, label: '岗位工资' },
   performanceIncrease: { index: 6, label: '薪级工资' },
   basicDeduction: { index: 7, label: '岗位津贴' },

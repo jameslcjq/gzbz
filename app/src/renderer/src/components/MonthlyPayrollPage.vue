@@ -2301,10 +2301,16 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           </span>
         </p>
         <p>
-          个税：在职 {{ formatMoney(temporaryReconcile.tax.activePersonalTax) }}
-          ＋ 临时 {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}
-          ＝ {{ formatMoney(temporaryReconcile.tax.activePersonalTax + temporaryReconcile.tax.temporaryPersonalTax) }}
-          （与个税申报文件比对）
+          <template v-if="temporaryReconcile.tax.activePersonalTax !== null">
+            个税：在职 {{ formatMoney(temporaryReconcile.tax.activePersonalTax) }}
+            ＋ 临时 {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}
+            ＝ {{ formatMoney(temporaryReconcile.tax.activePersonalTax + temporaryReconcile.tax.temporaryPersonalTax) }}
+            （与个税申报文件比对）
+          </template>
+          <template v-else>
+            个税：在职金额待核实，临时 {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}。
+          </template>
+          <span v-if="temporaryReconcile.tax.note">{{ temporaryReconcile.tax.note }}</span>
         </p>
         <p>
           公积金：在职个人 {{ formatMoney(temporaryReconcile.housing.activePersonal) }}，

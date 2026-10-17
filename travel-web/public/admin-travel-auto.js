@@ -133,6 +133,10 @@
     const purpose = read(row, 'purpose')
     const transportFee = num(row, 'transport_fee')
     const hotelFee = num(row, 'hotel_fee')
+    const savedNightsText = read(row, 'hotel_nights')
+    const savedNights = Number(savedNightsText)
+    const hasSavedNights = savedNightsText.trim() !== '' && Number.isFinite(savedNights) && savedNights >= 0
+    const hotelNights = hasSavedNights ? savedNights : Math.max(0, legacyDays - 1)
     const insuranceFee = num(row, 'insurance_fee')
     const ticketFee = num(row, 'ticket_fee')
     const meetingFee = num(row, 'meeting_fee')
@@ -145,7 +149,7 @@
       endDate,
       startPlace,
       endPlace,
-      hotelNights: Math.max(0, legacyDays - 1),
+      hotelNights,
       hotelActual: hotelFee,
       unitVehicleProvided: false,
       officialReception: false,
@@ -167,7 +171,7 @@
       <td><input name="start_place" value="${esc(startPlace)}" placeholder="如：沭阳县桑墟镇" required ${disabled}></td>
       <td><input name="end_place" value="${esc(endPlace)}" placeholder="如：南京市鼓楼区" required ${disabled}></td>
       <td><input class="purpose-input" name="purpose" value="${esc(purpose)}" required ${disabled}></td>
-      <td><input name="hotel_nights" type="number" min="0" step="1" value="${Math.max(0, legacyDays - 1)}" ${disabled}></td>
+      <td><input name="hotel_nights" type="number" min="0" step="1" value="${hotelNights}" data-touched="${hasSavedNights ? '1' : '0'}" ${disabled}></td>
       <td><input name="transport_fee" type="number" min="0" step="0.01" value="${esc(transportFee || '')}" ${disabled}></td>
       <td><input name="hotel_fee" type="number" min="0" step="0.01" value="${esc(hotelFee || '')}" ${disabled}></td>
       <td><input name="meal_allowance" type="number" min="0" step="0.01" value="${esc(money(savedMeal))}" data-touched="${mealManual ? '1' : '0'}" ${disabled}></td>

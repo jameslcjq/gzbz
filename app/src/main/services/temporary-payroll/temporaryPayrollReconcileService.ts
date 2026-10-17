@@ -188,7 +188,11 @@ export async function runTemporaryPayrollReconcile(
       temporaryEmployer: temporary.employer.housing ?? 0,
       note: '社保申报文件不含公积金，需另取在职、临时各自的公积金汇缴依据分别核对'
     },
-    tax: { activePersonalTax: active.personalTax, temporaryPersonalTax: temporary.personalTax },
+    tax: {
+      activePersonalTax: active.personalTax,
+      temporaryPersonalTax: temporary.personalTax,
+      ...(active.personalTaxNote ? { note: active.personalTaxNote } : {})
+    },
     largeMedical
   }
 

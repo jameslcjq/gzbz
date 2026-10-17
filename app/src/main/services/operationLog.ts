@@ -286,7 +286,9 @@ export async function restoreRecycleBinBatch(batchId: number): Promise<RecycleBi
   return result
 }
 
-async function assertSalarySnapshotsMatchCurrentPeriod(records: RecycleBinRecordRow[]): Promise<void> {
+export async function assertSalarySnapshotsMatchCurrentPeriod(
+  records: ReadonlyArray<Pick<RecycleBinRecordRow, 'batch_id' | 'table_name' | 'worksheet_name' | 'before_values'>>
+): Promise<void> {
   const salaryRecords = records.filter((row) =>
     salaryWorksheetNames.has(String(row.worksheet_name ?? row.table_name))
   )

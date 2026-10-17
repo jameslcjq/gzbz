@@ -41,7 +41,7 @@ vi.mock('../../src/main/services/monthly-payroll/integratedPayroll', async origi
   } }
 })
 vi.mock('../../src/main/services/monthly-payroll/salaryHtmlPrintService', () => ({ countReportSheetPrintPages: async () => 1 }))
-import { archiveMonthlyPayrollRun, cancelMonthlyPayrollMonthClose } from '../../src/main/services/monthly-payroll/monthlyPayrollRuns'
+import { archiveMonthlyPayrollRun, cancelMonthlyPayrollMonthClose, deleteMonthlyPayrollRun } from '../../src/main/services/monthly-payroll/monthlyPayrollRuns'
 import { applyIntegratedWriteBackPlan, type IntegratedWriteBackPlan } from '../../src/main/services/monthly-payroll/integratedPayroll'
 import { readSalaryImportScope, mergeSalaryImportScopes } from '../../src/main/services/monthly-payroll/salaryImportScope'
 import { buildSalaryImportWorkbookSheets } from '../../src/main/services/monthly-payroll/salaryImportWorkbook'
@@ -376,6 +376,106 @@ describe('R-GZ-20261013-15 历史工资分类文件分次导入', () => {
     expect(summary).toMatchObject({ row_count: 2, valid_row_count: 2 })
     expect(JSON.parse(summary.salary_categories).sort()).toEqual(['在职', '退休'].sort())
   })
+
+  it.each(['portal-to-file', 'file-to-portal'] as const)('R-GZ-20261013-15: %s replaces the same business category across technical type ids', async direction => {
+    const period = { year: 2025, month: 12 }, unitKey = 'fictional-unit|测试学校'
+    const oldType = direction === 'portal-to-file' ? '5' : 'file-退休工资'
+    const newType = direction === 'portal-to-file' ? 'file-退休工资' : '5'
+    const retired = (salaryTypeId: string, amount: number) => ({ ...row('事业退休', 'RETIRED-001'), salaryTypeId,
+      salaryCategory: salaryTypeId === '5' ? '5' : '事业退休',
+      values: { '住房补贴': amount }, rawValues: salaryTypeId === '5' ? { saltype_codename: '006事业退休' } : {} })
+    const config = (salaryTypeId: string) => ({ salaryTypeId, salaryCategory: salaryTypeId === '5' ? '事业退休' : '退休工资', columns: [] })
+    await savePeriod(unitKey, period, [row('在职', 'ACTIVE-001'), retired(oldType, 100)], [config(oldType)], 'integrated')
+    await savePeriod(unitKey, period, [retired(newType, 200)], [config(newType)], 'integrated', false, { replaceSalaryTypeIds: [newType] })
+
+    const records = state.db!.prepare('SELECT id_card, salary_type_id, values_json FROM history_salary_records ORDER BY id').all()
+    expect(records).toHaveLength(2)
+    expect(records.find(record => record.id_card === 'ACTIVE-001')).toBeDefined()
+    expect(records.filter(record => record.id_card === 'RETIRED-001')).toHaveLength(1)
+    expect(JSON.parse(String(records.find(record => record.id_card === 'RETIRED-001')!.values_json))['住房补贴']).toBe(200)
+    const configs = JSON.parse(String(state.db!.prepare('SELECT field_configs_json FROM history_salary_periods').get()!.field_configs_json))
+    expect(configs.map((item: { salaryTypeId: string }) => item.salaryTypeId)).toEqual([newType])
+  })
+
+  it.each([
+    ['portal-to-file', '退休工资', '事业退休'], ['file-to-portal', '退休工资', '事业退休'],
+    ['portal-to-file', '在职工资', '事业'], ['file-to-portal', '在职工资', '事业'],
+    ['portal-to-file', '其他工资', '遗属'], ['file-to-portal', '其他工资', '遗属']
+  ])('R-GZ-20261013-15: %s rejects ambiguous worksheet fallback %s versus %s without changing history', async (direction, worksheet, category) => {
+    const period = { year: 2025, month: 12 }, unitKey = 'fictional-unit|测试学校', fileType = `file-${worksheet}`
+    // 与文件实际入口相同：缺类别列时，记录和字段配置都回退到工作表名。
+    const fileRecord = { ...row(worksheet, 'SAME-001'), salaryTypeId: fileType, values: { '住房补贴': 200, '工资类别名称': '' } }
+    const portalRecord = { ...row('5', 'SAME-001'), salaryTypeId: '5', values: { '住房补贴': 100 }, rawValues: { saltype_codename: `006${category}` } }
+    const fileConfig = { salaryTypeId: fileType, salaryCategory: worksheet, columns: [] }
+    const portalConfig = { salaryTypeId: '5', salaryCategory: category, columns: [] }
+    const oldRecord = direction === 'portal-to-file' ? portalRecord : fileRecord
+    const newRecord = direction === 'portal-to-file' ? fileRecord : portalRecord
+    const oldConfig = direction === 'portal-to-file' ? portalConfig : fileConfig
+    const newConfig = direction === 'portal-to-file' ? fileConfig : portalConfig
+    await savePeriod(unitKey, period, [oldRecord, row('独立类别', 'KEEP-001')], [oldConfig], 'integrated')
+    const beforeRecords = state.db!.prepare('SELECT * FROM history_salary_records ORDER BY id').all()
+    const beforePeriod = state.db!.prepare('SELECT * FROM history_salary_periods').get()
+    await expect(savePeriod(unitKey, period, [newRecord], [newConfig], 'integrated', false, {
+      replaceSalaryTypeIds: [newConfig.salaryTypeId]
+    })).rejects.toThrow('补齐工资类别')
+    expect(state.db!.prepare('SELECT * FROM history_salary_records ORDER BY id').all()).toEqual(beforeRecords)
+    expect(state.db!.prepare('SELECT * FROM history_salary_periods').get()).toEqual(beforePeriod)
+  })
+
+  it('R-GZ-20261013-15: partial replacement retains another real category sharing the file type and its field config', async () => {
+    const period = { year: 2025, month: 12 }, unitKey = 'fictional-unit|测试学校'
+    const fileType = 'file-退休工资'
+    await savePeriod(unitKey, period, [
+      { ...row('事业退休', 'RETIRED-001'), salaryTypeId: fileType, values: { '住房补贴': 100 } },
+      { ...row('行政退休', 'ADMIN-001'), salaryTypeId: fileType, values: { '住房补贴': 300 } }
+    ], [{ salaryTypeId: fileType, salaryCategory: '退休工资', columns: [] }], 'integrated')
+    await savePeriod(unitKey, period, [{ ...row('事业退休', 'RETIRED-001'), salaryTypeId: '5', values: { '住房补贴': 200 } }],
+      [{ salaryTypeId: '5', salaryCategory: '事业退休', columns: [] }], 'integrated', false, { replaceSalaryTypeIds: ['5'] })
+    const records = state.db!.prepare('SELECT id_card, values_json FROM history_salary_records ORDER BY id').all()
+    expect(records).toHaveLength(2)
+    expect(JSON.parse(String(records.find(record => record.id_card === 'ADMIN-001')!.values_json))['住房补贴']).toBe(300)
+    expect(JSON.parse(String(records.find(record => record.id_card === 'RETIRED-001')!.values_json))['住房补贴']).toBe(200)
+    const configs = JSON.parse(String(state.db!.prepare('SELECT field_configs_json FROM history_salary_periods').get()!.field_configs_json))
+    expect(configs.map((item: { salaryTypeId: string }) => item.salaryTypeId).sort()).toEqual(['5', fileType].sort())
+  })
+
+  it('R-GZ-20261013-15: reimporting a shared file type retains columns still used by another category', async () => {
+    const period = { year: 2025, month: 12 }, unitKey = 'fictional-unit|测试学校', fileType = 'file-退休工资'
+    const amountColumn = { code: 'housing', name: '住房补贴', order: 1, raw: { version: 'old' } }
+    const retainedColumn = { code: 'admin-grade', name: '职务等级', order: 2, raw: {} }
+    await savePeriod(unitKey, period, [
+      { ...row('事业退休', 'RETIRED-001'), salaryTypeId: fileType, values: { '住房补贴': 100 } },
+      { ...row('行政退休', 'ADMIN-001'), salaryTypeId: fileType, values: { '住房补贴': 300, '职务等级': '原职级' } }
+    ], [{ salaryTypeId: fileType, salaryCategory: '退休工资', columns: [amountColumn, retainedColumn] }], 'integrated')
+    await savePeriod(unitKey, period, [{ ...row('事业退休', 'RETIRED-001'), salaryTypeId: fileType, values: { '住房补贴': 200 } }],
+      [{ salaryTypeId: fileType, salaryCategory: '退休工资', columns: [{ ...amountColumn, raw: { version: 'new' } }] }],
+      'integrated', false, { replaceSalaryTypeIds: [fileType] })
+    const records = state.db!.prepare('SELECT id_card, values_json FROM history_salary_records ORDER BY id').all()
+    expect(records).toHaveLength(2)
+    expect(JSON.parse(String(records.find(record => record.id_card === 'ADMIN-001')!.values_json)))
+      .toEqual({ '住房补贴': 300, '职务等级': '原职级' })
+    const configs = JSON.parse(String(state.db!.prepare('SELECT field_configs_json FROM history_salary_periods').get()!.field_configs_json))
+    expect(configs).toEqual([{ salaryTypeId: fileType, salaryCategory: '退休工资', columns: [
+      { ...amountColumn, raw: { version: 'new' } }, retainedColumn
+    ] }])
+  })
+
+  it('R-GZ-20261013-15: explicit type replacement removes unidentified legacy rows but retains recognized other categories', async () => {
+    const period = { year: 2025, month: 12 }, unitKey = 'fictional-unit|测试学校', fileType = 'file-退休工资'
+    await savePeriod(unitKey, period, [
+      { ...row('5', 'RETIRED-001'), salaryTypeId: fileType, values: { '住房补贴': 100 } },
+      { ...row('5', 'ADMIN-001'), salaryTypeId: fileType, values: { '住房补贴': 300 }, rawValues: { saltype_codename: '005行政退休' } },
+      { ...row('9', 'OTHER-001'), salaryTypeId: '9' }
+    ], [{ salaryTypeId: fileType, salaryCategory: '5', columns: [] }], 'integrated')
+    await savePeriod(unitKey, period, [{ ...row('事业退休', 'RETIRED-001'), salaryTypeId: fileType, values: { '住房补贴': 200 } }],
+      [{ salaryTypeId: fileType, salaryCategory: '退休工资', columns: [] }], 'integrated', false, { replaceSalaryTypeIds: [fileType] })
+    const records = state.db!.prepare('SELECT id_card, values_json FROM history_salary_records ORDER BY id').all()
+    expect(records).toHaveLength(3)
+    expect(records.filter(record => record.id_card === 'RETIRED-001')).toHaveLength(1)
+    expect(JSON.parse(String(records.find(record => record.id_card === 'RETIRED-001')!.values_json))['住房补贴']).toBe(200)
+    expect(JSON.parse(String(records.find(record => record.id_card === 'ADMIN-001')!.values_json))['住房补贴']).toBe(300)
+    expect(records.find(record => record.id_card === 'OTHER-001')).toBeDefined()
+  })
 })
 
 it('已过期的报表不能月结，工资和源文件保持不变', async () => {
@@ -405,3 +505,13 @@ it('源文件已复制后数据库保存失败，完整归档仍保留且能重�
  await cancelMonthlyPayrollMonthClose(1);
  expect(runRow().archived_at).toBeNull(); expect(Number(rows()[0].月份)).toBe(8);
 });
+
+it('final insurance result survives an attempted ordinary delete with SQLite rollback', async () => {
+  const snapshot={ok:true,message:'虚构最终报账',sheets:[],insuranceFinalResults:[] as unknown[]}
+  snapshot.insuranceFinalResults=[{key:'final-1',status:'scheduled',amount:80,details:[]}]
+  state.db!.prepare('UPDATE monthly_payroll_runs SET report_snapshot=? WHERE id=1').run(JSON.stringify(snapshot))
+  const before=runRow().report_snapshot
+  await expect(deleteMonthlyPayrollRun(1)).rejects.toThrow('不能普通删除')
+  expect(runRow().report_snapshot).toBe(before)
+  expect(state.db!.prepare("SELECT count(*) n FROM operation_batches WHERE kind='monthly-payroll.delete-run'").get()!.n).toBe(0)
+})

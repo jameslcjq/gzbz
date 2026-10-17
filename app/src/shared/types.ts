@@ -810,6 +810,8 @@ export type MonthlyPayrollWorksheetPeriodAdvance = {
 }
 
 export type MonthlyPayrollReportResult = {
+  insuranceOutputAmounts?: Record<string, number>
+  insuranceFinalResults?: import('./insuranceAssessment').InsuranceFinalResult[]
   ok: boolean
   message: string
   outputWorkbookPath?: string
@@ -999,6 +1001,7 @@ export type SocialBaseDataSourceMode = 'salary-workbook' | 'integrated'
 
 export type SocialBasePreviewInput = {
   dataSourceMode: SocialBaseDataSourceMode
+  includeHousing?: boolean
   salaryWorkbookPath?: string
   housingAccountWorkbookPath?: string
   socialBaseTemplatePath?: string
@@ -1024,6 +1027,9 @@ export type SocialBaseBatchSelection = {
 }
 
 export type SocialBasePreview = {
+  previewId: string
+  version: number
+  executionPeriod?: { year: number; month: number }
   dataSourceMode: SocialBaseDataSourceMode
   unitName: string
   personCount: number
@@ -1038,10 +1044,24 @@ export type SocialBasePreview = {
   warnings: string[]
 }
 
-export type SocialBaseApplyInput = SocialBasePreviewInput & {
-  // 多批次人工项的批次选择；缺省按 defaultBatchCode(001)
+export type SocialBaseApplyInput = {
+  previewId: string
+  version: number
+}
+
+export type SocialBaseExportInput = SocialBaseApplyInput & {
   batchSelections: SocialBaseBatchSelection[]
-  writeDatabase: boolean
+}
+
+export type SocialBaseReviewRow = {
+  name: string
+  idCard: string
+  fieldName: string
+  batchCode: string
+  oldValue: number
+  newValue: number
+  difference: number
+  reason: string
 }
 
 // 变动明细表行：只保留新值（旧值不保留）
@@ -1059,6 +1079,13 @@ export type SocialBaseChangeRow = {
 }
 
 export type SocialBaseApplyResult = {
+  previewId: string
+  version: number
+  reviewPath: string
+  reviewRows: SocialBaseReviewRow[]
+  canApply: boolean
+  blockers: string[]
+  status: 'exported' | 'applied' | 'no-changes'
   ok: boolean
   message: string
   socialBasePath: string
@@ -1144,8 +1171,13 @@ export type HrMasterSyncChange = {
 
 export type MasterSyncSelectionItem = {
   sourceRecordId?: number
+  masterRecordId?: number
   idCard: string
+  name: string
+  action: 'insert' | 'update'
   fieldName: string
+  currentValue: string
+  nextValue: string
 }
 
 export type HrMasterSyncDiff = {

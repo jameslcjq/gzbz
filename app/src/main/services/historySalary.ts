@@ -12,7 +12,8 @@ import type {
   HistorySalaryRecordQuery,
   HistorySalarySnapshotSource
 } from '../../shared/historySalary'
-import { historyPeriodWriteRejection } from '../../shared/historySalary'
+import { historyPeriodWriteRejection, resolveHistorySalaryCategoryLabel } from '../../shared/historySalary'
+import { isRetireeSalaryCategory } from '../../shared/retireeHousing'
 import { createOperationBatch, logRowsBeforeDelete } from './operationLog'
 import {
   mergeHistorySalaryFieldColumns,
@@ -295,6 +296,32 @@ export async function assertHistoryPeriodsWritable(
   }
 }
 
+function normalizeHistoryBusinessCategory(value: unknown): string {
+  const category = text(value).replace(/\s+/g, '').replace(/^\[\d+\]/, '').replace(/^\d{3}(?=\D)/, '')
+  if (!category || /^\d+$/.test(category)) return ''
+  return ['在职工资', '退休工资', '其他工资'].includes(category) ? category.slice(0, -2) : category
+}
+
+function historyBusinessCategory(
+  record: Pick<HistorySalarySnapshotRecord, 'salaryTypeId' | 'salaryCategory' | 'values' | 'rawValues'>,
+  configs: HistorySalaryFieldConfig[]
+): string {
+  return normalizeHistoryBusinessCategory(record.values['工资类别名称']) ||
+    normalizeHistoryBusinessCategory(resolveHistorySalaryCategoryLabel(record.salaryCategory, record.rawValues)) ||
+    normalizeHistoryBusinessCategory(configs.find(config => config.salaryTypeId === record.salaryTypeId)?.salaryCategory)
+}
+
+function historyCategoryGroup(category: string): string {
+  return /其他|遗属|遗补/.test(category) ? '其他' : isRetireeSalaryCategory(category) ? '退休' : '在职'
+}
+
+function isAmbiguousHistoryCategoryPair(left: string, right: string): boolean {
+  if (!left || !right || left === right) return false
+  const genericCategories = ['在职', '退休', '其他']
+  return (genericCategories.includes(left) || genericCategories.includes(right)) &&
+    historyCategoryGroup(left) === historyCategoryGroup(right)
+}
+
 export async function savePeriod(
   unitKey: string,
   period: HistorySalaryPeriod,
@@ -318,22 +345,62 @@ export async function savePeriod(
     const replaceSalaryTypeIds = Array.from(new Set(options.replaceSalaryTypeIds?.filter(Boolean) ?? []))
     const partialReplace = Boolean(periodId && replaceSalaryTypeIds.length > 0)
     const existingConfigs = periodRow[0] ? parseFieldConfigs(periodRow[0].field_configs_json) : []
-    const mergedFieldConfigs = partialReplace
-      ? [
-          ...existingConfigs.filter((config) => !replaceSalaryTypeIds.includes(config.salaryTypeId)),
-          ...fieldConfigs
-        ]
-      : fieldConfigs
+    let mergedFieldConfigs = fieldConfigs
+    const replacedRecordIds: number[] = []
+    if (partialReplace) {
+      // 门户用 saltype_id，文件用 file-工作表名；按真实工资类别替换，不能让两套技术 ID 并存。
+      // 同一文件类型可能包含事业退休、行政退休等类别，未重导的类别及字段配置必须保留。
+      const categories = new Set<string>()
+      for (const typeId of replaceSalaryTypeIds) {
+        const incoming = records.filter(record => record.salaryTypeId === typeId)
+          .map(record => historyBusinessCategory(record, fieldConfigs)).filter(Boolean)
+        const fallback = normalizeHistoryBusinessCategory(
+          fieldConfigs.find(config => config.salaryTypeId === typeId)?.salaryCategory ??
+          existingConfigs.find(config => config.salaryTypeId === typeId)?.salaryCategory
+        )
+        const typeCategories = incoming.length ? incoming : fallback ? [fallback] : []
+        for (const category of typeCategories) categories.add(category)
+      }
+      const existingRecords = await all<Pick<StoredRecordRow, 'id' | 'salary_type_id' | 'salary_category' | 'values_json' | 'raw_json'>>(
+        database,
+        'SELECT id, salary_type_id, salary_category, values_json, raw_json FROM history_salary_records WHERE period_id = ?',
+        [periodId]
+      )
+      const retainedTypeIds = new Set<string>()
+      for (const record of existingRecords) {
+        const category = historyBusinessCategory({
+          salaryTypeId: record.salary_type_id, salaryCategory: record.salary_category,
+          values: parseObject(record.values_json), rawValues: parseObject(record.raw_json)
+        }, existingConfigs)
+        const ambiguousCategory = [...categories].find(incoming => isAmbiguousHistoryCategoryPair(category, incoming))
+        if (ambiguousCategory) {
+          // 文件缺类别时只知道所属工作表，不能把“退休”猜成“事业退休”，也不能整类删除。
+          // 此时仍在删除、插入之前；失败由同一事务回滚，保留原档案。
+          throw new Error(`${period.year}年${period.month}月历史工资类别“${category}”与本次“${ambiguousCategory}”无法确定替换范围，请补齐工资类别后重新导入。`)
+        }
+        // 旧档案可能只保存了技术编号；仅无法识别类别的旧行沿用显式按 type 替换的语义。
+        // 已识别为其他业务类别的行，即使共用同一个 file-type，也不能连带删除。
+        if (categories.has(category) || (!category && replaceSalaryTypeIds.includes(record.salary_type_id))) replacedRecordIds.push(record.id)
+        else retainedTypeIds.add(record.salary_type_id)
+      }
+      const incomingTypeIds = new Set(fieldConfigs.map(config => config.salaryTypeId))
+      mergedFieldConfigs = [
+        ...existingConfigs.filter(config => retainedTypeIds.has(config.salaryTypeId) && !incomingTypeIds.has(config.salaryTypeId)),
+        ...fieldConfigs.map(config => retainedTypeIds.has(config.salaryTypeId) ? {
+          ...config,
+          columns: mergeHistorySalaryFieldColumns([
+            config,
+            ...existingConfigs.filter(existing => existing.salaryTypeId === config.salaryTypeId)
+          ])
+        } : config)
+      ]
+    }
     const salaryCategories = Array.from(new Set(records.map((record) => record.salaryCategory).filter(Boolean)))
     const validRowCount = records.filter((record) => record.name && record.idCard).length
     if (periodId) {
       if (partialReplace) {
-        const placeholders = replaceSalaryTypeIds.map(() => '?').join(', ')
-        await run(
-          database,
-          `DELETE FROM history_salary_records WHERE period_id = ? AND salary_type_id IN (${placeholders})`,
-          [periodId, ...replaceSalaryTypeIds]
-        )
+        const remove = database.prepare('DELETE FROM history_salary_records WHERE period_id = ? AND id = ?')
+        for (const recordId of replacedRecordIds) remove.run(periodId, recordId)
       } else {
         await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [periodId])
       }

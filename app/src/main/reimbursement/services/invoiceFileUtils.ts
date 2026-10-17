@@ -5,6 +5,8 @@ import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { getInvoiceArchiveDir, getWatchDir } from '../paths'
 import { isInsideOrEqual, normalizePath } from '../security/paths'
+import { uniquePath } from './invoiceTrash'
+export { uniquePath } from './invoiceTrash'
 // electron 改为 require() 延迟加载：静态 import 在 ELECTRON_RUN_AS_NODE 下
 // 会触发 cjsPreparseModuleExports fatal error
 
@@ -48,19 +50,6 @@ export function buildArchiveName(opts: {
   ].filter(Boolean)
   if (!segs.length) return null
   return segs.join('_') + opts.ext
-}
-
-// 在目录里找一个不冲突的名字。
-export function uniquePath(dir: string, baseName: string): string {
-  const ext = path.extname(baseName)
-  const stem = baseName.slice(0, baseName.length - ext.length)
-  let candidate = path.join(dir, baseName)
-  let i = 2
-  while (fs.existsSync(candidate)) {
-    candidate = path.join(dir, `${stem}_v${i}${ext}`)
-    i += 1
-  }
-  return candidate
 }
 
 // 完整的"归档+查重+重命名"流程，给 processor 内部用。

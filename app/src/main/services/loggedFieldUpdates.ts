@@ -1,4 +1,4 @@
-import { all, get, getDatabase, run } from '../db/connection'
+import { all, getDatabase, run } from '../db/connection'
 import { quoteIdentifier } from '../db/schema'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
@@ -36,7 +36,7 @@ export async function applyLoggedUpdates(input: {
       targetType: 'worksheet',
       targetName: input.targetName,
       reason: input.reason,
-      meta: input.meta
+      meta: { ...input.meta, loggedUndoIdentityVersion: 1 }
     })
     for (const update of input.updates) {
       const columns = Object.keys(update.after)
@@ -82,15 +82,32 @@ export async function revertLatestLoggedUpdates(input: {
   emptyMessage: string
 }): Promise<LoggedRevertResult> {
   const database = await getDatabase()
-  const batch = await get<{ id: number }>(
+  const reversals = await all<{ meta_json: string | null }>(
     database,
-    `SELECT b.id FROM operation_batches b
-      WHERE b.kind = ?
-        AND NOT EXISTS (SELECT 1 FROM operation_batches r WHERE r.kind = ? AND r.target_name = CAST(b.id AS TEXT))
-      ORDER BY b.id DESC LIMIT 1`,
-    [input.applyKind, input.revertKind]
+    'SELECT meta_json FROM operation_batches WHERE kind = ?',
+    [input.revertKind]
   )
+  const revertedSyncUids = new Set<string>()
+  let hasLegacyReversal = false
+  for (const reversal of reversals) {
+    const source = parseObject(reversal.meta_json ?? '{}').sourceBatchSyncUid
+    if (typeof source === 'string' && source.trim()) revertedSyncUids.add(source.trim())
+    else hasLegacyReversal = true
+  }
+  const batches = await all<{ id: number; sync_uid: string | null; meta_json: string | null }>(
+    database,
+    'SELECT id, sync_uid, meta_json FROM operation_batches WHERE kind = ? ORDER BY id DESC',
+    [input.applyKind]
+  )
+  const batch = batches.find(item => !revertedSyncUids.has(String(item.sync_uid ?? '').trim()))
   if (!batch) throw new Error(input.emptyMessage)
+  const sourceBatchSyncUid = String(batch.sync_uid ?? '').trim()
+  if (!sourceBatchSyncUid) throw new Error('这批旧操作缺少可靠的批次身份，不能自动撤销，请人工核对')
+  // R-GZ-20261013-09：旧 target_name 是另一台的整数 id，不能据此排除或选中本机批次。
+  // 新格式写入不可能被旧格式撤销引用，因此旧库仍可正常撤销升级后的新写入。
+  if (hasLegacyReversal && parseObject(batch.meta_json ?? '{}').loggedUndoIdentityVersion !== 1) {
+    throw new Error('旧撤销记录缺少来源批次的稳定身份，无法确认这批旧写入是否已撤销；已停止自动撤销，请人工核对')
+  }
   const logs = await all<{ table_name: string; record_id: number; before_values: string; after_values: string | null }>(
     database,
     `SELECT table_name, record_id, before_values, after_values FROM record_change_logs WHERE batch_id = ? ORDER BY id DESC`,
@@ -108,7 +125,8 @@ export async function revertLatestLoggedUpdates(input: {
       kind: input.revertKind,
       targetType: 'operation-batch',
       targetName: String(batch.id),
-      reason: input.reason
+      reason: input.reason,
+      meta: { sourceBatchSyncUid }
     })
     for (const log of logs) {
       const before = parseObject(log.before_values)

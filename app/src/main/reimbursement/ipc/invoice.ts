@@ -2,6 +2,7 @@ import { ipcMain, BrowserWindow, dialog } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import { buildArchiveName, hashFile, uniquePath } from '../services/invoiceFileUtils'
+import { moveManagedFileToTrash } from '../services/invoiceTrash'
 import { getDb } from '../db/client'
 import { findHardDuplicate, listSoftDuplicates } from '../services/invoiceDedup'
 import type { ItemResult, ProcessorProgress } from '../services/invoiceProcessor'
@@ -26,20 +27,6 @@ function getInvoiceDir(): string {
     fs.mkdirSync(base, { recursive: true })
   }
   return base
-}
-
-function moveManagedFileToTrash(filePath: string): string | null {
-  if (!filePath) return null
-  const safePath = assertUnderAnyRoot(filePath, getInvoiceManagedRoots(), '发票文件')
-  if (!fs.existsSync(safePath)) return null
-
-  const now = new Date()
-  const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-  const trashDir = path.join(getInvoiceDir(), '_trash', ym)
-  if (!fs.existsSync(trashDir)) fs.mkdirSync(trashDir, { recursive: true })
-  const destPath = uniquePath(trashDir, path.basename(safePath))
-  fs.renameSync(safePath, destPath)
-  return destPath
 }
 
 function ensureWatchDir() {
@@ -357,19 +344,8 @@ export function setupInvoiceIpc() {
   // 原因：用户删 DB 记录时，文件仍应保留以便复核或恢复。彻底清理走另外的"清空回收站"动作。
   ipcMain.handle('invoice:deleteFile', async (_event, filePath: string) => {
     try {
-      if (!filePath) return { success: true }
-      const safePath = assertUnderAnyRoot(filePath, getInvoiceManagedRoots(), '发票文件')
-      if (!fs.existsSync(safePath)) return { success: true }
-
-      const now = new Date()
-      const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-      const trashDir = path.join(getInvoiceDir(), '_trash', ym)
-      if (!fs.existsSync(trashDir)) fs.mkdirSync(trashDir, { recursive: true })
-
-      const baseName = path.basename(safePath)
-      const destPath = uniquePath(trashDir, baseName)
-      fs.renameSync(safePath, destPath)
-      return { success: true, data: destPath }
+      const movedTo = moveManagedFileToTrash(filePath)
+      return movedTo ? { success: true, data: movedTo } : { success: true }
     } catch (error: any) {
       return { success: false, error: error.message }
     }

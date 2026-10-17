@@ -18,6 +18,8 @@ import type {
 } from '../../shared/types'
 import { getWorksheetByName, tableNameOf, tryFindColumnByName } from './worksheetTable'
 import { resolvePersonnelStatus } from './personnelStatus'
+import { withExclusiveBusinessOperation } from './businessOperationGate'
+import { selectConfirmedMasterSyncDiffs } from './masterSyncConfirmation'
 
 type Row = Record<string, WorksheetRecordValue | number | undefined>
 
@@ -39,7 +41,10 @@ export async function previewTeacherDetailMasterSync(): Promise<TeacherDetailMas
 export async function applyTeacherDetailMasterSync(
   selections?: MasterSyncSelectionItem[]
 ): Promise<TeacherDetailMasterSyncApplyResult> {
-  const preview = filterPreview(buildSelectionSet(selections), await buildTeacherDetailMasterSyncPreview())
+  return withExclusiveBusinessOperation('同步人事信息', () => applyConfirmedTeacherDetailMasterSync(selections))
+}
+
+async function applyConfirmedTeacherDetailMasterSync(selections?: MasterSyncSelectionItem[]): Promise<TeacherDetailMasterSyncApplyResult> {
   const database = await getDatabase()
   const master = getSheetCtx(masterName)
   const { activeIds, retiredIds, otherIds } = await loadPersonnelStatusIdentitySets(database)
@@ -47,9 +52,11 @@ export async function applyTeacherDetailMasterSync(
   let insertedRows = 0
   let updatedRows = 0
 
-  await run(database, 'BEGIN TRANSACTION')
+  await run(database, 'BEGIN IMMEDIATE')
   try {
-    for (const diff of preview.diffs) {
+    const preview = await buildTeacherDetailMasterSyncPreview()
+    const diffs = selectConfirmedMasterSyncDiffs(preview.diffs, selections, (diff) => diff.sourceRecordId)
+    for (const diff of diffs) {
       const values = valuesFromDiff(master, diff, activeIds, retiredIds, otherIds)
       const columns = Object.keys(values)
       if (columns.length === 0) continue
@@ -85,39 +92,6 @@ export async function applyTeacherDetailMasterSync(
     updatedRows,
     affectedRows: insertedRows + updatedRows
   }
-}
-
-function filterPreview(
-  selectionSet: Set<string> | undefined,
-  preview: TeacherDetailMasterSyncPreview
-): TeacherDetailMasterSyncPreview {
-  if (!selectionSet) return preview
-  const diffs = preview.diffs
-    .map((diff) => ({
-      ...diff,
-      changes: diff.changes.filter((change) =>
-        selectionSet.has(selectionKey(diff.sourceRecordId, diff.idCard, change.fieldName))
-      )
-    }))
-    .filter((diff) => diff.changes.length > 0)
-  return {
-    ...preview,
-    diffs,
-    updatableRows: diffs.length,
-    insertRows: diffs.filter((diff) => diff.action === 'insert').length,
-    updateRows: diffs.filter((diff) => diff.action === 'update').length
-  }
-}
-
-function buildSelectionSet(selections?: MasterSyncSelectionItem[]): Set<string> | undefined {
-  if (!selections) return undefined
-  return new Set(
-    selections.map((item) => selectionKey(item.sourceRecordId, item.idCard, item.fieldName))
-  )
-}
-
-function selectionKey(sourceRecordId: number | undefined, idCard: string, fieldName: string): string {
-  return `${sourceRecordId ?? ''}|${normalizeIdCard(idCard)}|${fieldName}`
 }
 
 async function buildTeacherDetailMasterSyncPreview(): Promise<TeacherDetailMasterSyncPreview> {

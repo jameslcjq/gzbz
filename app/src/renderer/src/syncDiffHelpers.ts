@@ -27,6 +27,7 @@ export function flattenSyncDiffRows(
     sourceRecordId?: number
     budgetRecordId?: number
     townshipRecordId?: number
+    masterRecordId?: number
   }>,
   sourceRecordKey: 'sourceRecordId' | 'budgetRecordId' | 'townshipRecordId'
 ): SyncDiffTableRow[] {
@@ -36,6 +37,7 @@ export function flattenSyncDiffRows(
       key: `${sourceName}|${sourceRecordId ?? ''}|${diff.idCard}|${change.fieldName}`,
       sourceName,
       sourceRecordId,
+      masterRecordId: diff.masterRecordId,
       idCard: diff.idCard,
       name: diff.name,
       action: diff.action ?? 'update',
@@ -45,6 +47,19 @@ export function flattenSyncDiffRows(
       selected: true
     }))
   })
+}
+
+export function toMasterSyncSelection(row: SyncDiffTableRow): MasterSyncSelectionItem {
+  return {
+    sourceRecordId: row.sourceRecordId,
+    masterRecordId: row.masterRecordId,
+    idCard: row.idCard,
+    name: row.name,
+    action: row.action,
+    fieldName: row.fieldName,
+    currentValue: row.currentValue,
+    nextValue: row.nextValue
+  }
 }
 
 export function buildHrMasterSyncWarnings(preview: HrMasterSyncPreview): string[] {

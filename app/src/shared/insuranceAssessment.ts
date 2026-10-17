@@ -1,0 +1,25 @@
+export type InsuranceKind = 'pension-established' | 'pension-employee' | 'annuity' | 'medical' | 'unemployment' | 'major-medical'
+export type InsuranceField = '养老保险缴费' | '职业年金缴费' | '医疗保险' | '失业保险'
+export type AssessmentInput = {
+  files: Array<{ path: string; kind: InsuranceKind; medicalMode?: 'included' | 'excluded' | 'separate' }>
+  employment: 'established' | 'employee' | 'temporary'
+  batchCode: string
+  excludedIds: string[]
+  action: 'normal' | 'arrears' | 'both'
+  historyMonths: string[]
+  priorHandlingVerified: boolean
+}
+export type AssessmentRow = { idCard: string; name: string; month: string; field: InsuranceField; oldValue: number; newValue: number; difference: number; batchCode: string; historical: boolean; remaining: number }
+export type InsuranceFinalResult = {
+  key: string; unitKey: string; idCard: string; name: string; executionMonth: string
+  details: Array<{ month: string; field: InsuranceField; amount: number; historyDeducted: number }>
+  amount: number; status: 'scheduled' | 'executed' | 'cancelled'; createdAt: string
+  evidence: string; executedAt?: string; cancelledAt?: string
+}
+export type AssessmentPreview = {
+  previewId: string; version: number; unitName: string; executionMonth: string
+  rows: AssessmentRow[]; blockers: string[]; warnings: string[]
+  reviewPath?: string; canApply: boolean; applied: boolean; message?: string
+}
+export type AssessmentToken = { previewId: string; version: number }
+export type InsuranceResultAction = { key: string; action: 'execute' | 'cancel'; evidence: string }

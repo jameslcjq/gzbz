@@ -17,7 +17,7 @@ import type {
   WorksheetMeta,
   WorksheetRecordValue
 } from '../../shared/types'
-import { createOperationBatch, logRecordSnapshots, logRowsBeforeDelete } from './operationLog'
+import { assertSalarySnapshotsMatchCurrentPeriod, createOperationBatch, logRecordSnapshots, logRowsBeforeDelete } from './operationLog'
 import {
   getWorksheetByName,
   tryFindColumnByName
@@ -550,6 +550,7 @@ export async function revertActiveRetirement(
       ORDER BY id ASC`,
     [batchId, activeWorksheetName]
   )
+  if (!snapshots.length) throw new Error('缺少可恢复的在职删除快照，本次撤销已停止，请人工核对')
 
   const result: ActiveRetirementRevertResult = {
     batchId,
@@ -565,6 +566,8 @@ export async function revertActiveRetirement(
 
   await run(database, 'BEGIN TRANSACTION')
   try {
+    // R-GZ-20261013-43：执行时再次校验，不能用预览时的期间许可恢复旧月工资。
+    await assertSalarySnapshotsMatchCurrentPeriod(snapshots.map(snapshot => ({ ...snapshot, batch_id: batchId })))
     const revertBatchId = await createOperationBatch(database, {
       kind: retireRevertBatchKind,
       targetType: 'worksheet',
@@ -580,19 +583,16 @@ export async function revertActiveRetirement(
     })
     result.revertBatchId = revertBatchId
 
-    // 1) 按原 id 补回在职工资行；若该 id 已被占用则跳过，不覆盖现有数据
+    // 1) 按稳定身份补回在职工资行；数字行号冲突时分配本机 id，实质冲突整批回滚。
     for (const snapshot of snapshots) {
-      const status = await restoreActiveRow(database, revertBatchId, snapshot)
-      if (status === 'restored') {
-        result.restoredActiveRows += 1
-        await invalidateWorksheetPayrollRuns(
-          database,
-          getWorksheetByName(activeWorksheetName),
-          '"id" = ?',
-          [snapshot.record_id]
-        )
-      }
-      else if (status === 'conflict') result.conflictActiveRows += 1
+      const restoredId = await restoreActiveRow(database, revertBatchId, snapshot)
+      result.restoredActiveRows += 1
+      await invalidateWorksheetPayrollRuns(
+        database,
+        getWorksheetByName(activeWorksheetName),
+        '"id" = ?',
+        [restoredId]
+      )
     }
 
     // 2) 删除本次退休新建的退休工资行；删除前留快照便于审计（强制撤销，手工改动会一并删除）
@@ -674,6 +674,18 @@ async function resolveRevertBlock(
   }
   const existingRevert = await findExistingRevertBatchId(database, batchId, info.batchSyncUid)
   if (existingRevert) return '该退休操作已撤销过，无需重复撤销'
+  const snapshots = await all<{
+    batch_id: number; table_name: string; worksheet_name: string | null; before_values: string | null
+  }>(database,
+    `SELECT batch_id, table_name, worksheet_name, before_values FROM record_change_logs
+     WHERE batch_id = ? AND table_name = ? AND action = 'delete' AND before_values IS NOT NULL`,
+    [batchId, activeWorksheetName])
+  if (!snapshots.length) return '缺少可恢复的在职删除快照，本次撤销已停止，请人工核对'
+  try {
+    await assertSalarySnapshotsMatchCurrentPeriod(snapshots)
+  } catch (error) {
+    return `不能撤销退休：${error instanceof Error ? error.message : String(error)}`
+  }
   return undefined
 }
 
@@ -742,18 +754,29 @@ async function restoreActiveRow(
   database: Database,
   revertBatchId: number,
   snapshot: RetireDeleteSnapshot
-): Promise<'restored' | 'conflict' | 'skipped'> {
+): Promise<number> {
   const beforeValues = parseMetaObject(snapshot.before_values)
-  if (Object.keys(beforeValues).length === 0) return 'skipped'
+  if (Object.keys(beforeValues).length === 0) throw new Error('在职删除快照为空，本次撤销已停止，请人工核对')
 
   const columns = await all<{ name: string }>(
     database,
     `PRAGMA table_info(${quoteIdentifier(snapshot.table_name)})`
   )
-  if (columns.length === 0) return 'skipped'
+  if (columns.length === 0) throw new Error('在职删除快照对应的工作表不存在，本次撤销已停止')
   const columnNames = new Set(columns.map((column) => column.name))
 
   const values: Record<string, unknown> = { ...beforeValues }
+  const syncUid = normalizeText(values.sync_uid)
+  if (!columnNames.has('sync_uid') || !syncUid) {
+    throw new Error('旧在职删除快照缺少稳定身份，不能按原机行号恢复，请人工核对')
+  }
+  const existingIdentity = await get<{ id: number }>(
+    database,
+    `SELECT "id" FROM ${quoteIdentifier(snapshot.table_name)} WHERE "sync_uid" = ? LIMIT 1`,
+    [syncUid]
+  )
+  if (existingIdentity) throw new Error('要恢复的在职记录已经存在，本次撤销已停止，退休工资未删除，请人工核对')
+  values.sync_uid = syncUid
   const originalId = Object.prototype.hasOwnProperty.call(values, 'id')
     ? values.id
     : snapshot.record_id
@@ -768,14 +791,15 @@ async function restoreActiveRow(
       `SELECT "id" FROM ${quoteIdentifier(snapshot.table_name)} WHERE "id" = ? LIMIT 1`,
       [originalId]
     )
-    if (existing) return 'conflict'
-    values.id = originalId
+    // R-GZ-20261013-22：另一台的整数行号可能属于别人，稳定身份不变并使用本机新行号。
+    if (existing) delete values.id
+    else values.id = originalId
   }
 
   const insertColumns = Object.keys(values).filter((column) => columnNames.has(column))
-  if (insertColumns.length === 0) return 'skipped'
+  if (insertColumns.length === 0) throw new Error('在职删除快照没有可恢复字段，本次撤销已停止')
   const placeholders = insertColumns.map(() => '?').join(', ')
-  await run(
+  const inserted = await runWithLastId(
     database,
     `INSERT INTO ${quoteIdentifier(snapshot.table_name)}
       (${insertColumns.map(quoteIdentifier).join(', ')})
@@ -788,10 +812,10 @@ async function restoreActiveRow(
     tableName: snapshot.table_name,
     worksheetName: snapshot.worksheet_name ?? snapshot.table_name,
     action: 'restore',
-    rows: [{ id: values.id ?? originalId }],
+    rows: [{ id: inserted.lastId }],
     afterValues: { sourceChangeLogId: snapshot.id }
   })
-  return 'restored'
+  return inserted.lastId
 }
 
 async function deleteInsertedRetiredRows(

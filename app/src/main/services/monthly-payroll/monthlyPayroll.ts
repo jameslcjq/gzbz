@@ -1,3 +1,5 @@
+import { readFinalInsuranceResults, overlayInsuranceBackpay } from '../insuranceFinalResults'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { mkdirSync } from 'node:fs'
 import { getDatabase } from '../../db/connection'
 import { mergeSalaryImportScopes, readSalaryImportScope } from './salaryImportScope'
@@ -610,6 +612,14 @@ export async function generateMonthlyPayrollReports(
 export async function generateMonthlyPayrollReportView(
   input?: MonthlyPayrollWorkflowInput
 ): Promise<MonthlyPayrollReportResult> {
+  // 重算、读取三表、打印计页和保存必须属于同一次独占操作。
+  // 只标记已有报表过期挡不住在途生成随后保存的旧工资快照。
+  return withExclusiveBusinessOperation('生成工资报表', () => generateMonthlyPayrollReportViewExclusive(input))
+}
+
+async function generateMonthlyPayrollReportViewExclusive(
+  input?: MonthlyPayrollWorkflowInput
+): Promise<MonthlyPayrollReportResult> {
   input = normalizeMonthlyPayrollInput(input)
   const sourceError = missingSourceMessage(input)
   if (sourceError) {
@@ -732,6 +742,13 @@ export async function generateMonthlyPayrollReportView(
         targetDate
     )
   // 退休两个回传文件（方案第五、六节）：只在完整报账里生成，社保单独补报不动它们。
+  let insuranceOutputAmounts: Record<string, number> | undefined
+  if (input.processScope !== 'social' && useIntegratedDataSource) {
+    const finalInsurance = await readFinalInsuranceResults(unit.unitFullName)
+    const merged = overlayInsuranceBackpay({ ok: true, message: '', sheets }, finalInsurance.items.map(item => item.result), `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`)
+    sheets.splice(0, sheets.length, ...merged.sheets)
+    insuranceOutputAmounts = merged.insuranceOutputAmounts
+  }
   const retireeWarnings: string[] = []
   let retiredSalaryImportSheets: SalaryImportWorkbookSheet[] = []
   // 本地数据模式没有工资表可比，在职变动改用上月封存作基准（工资表模式不动）。
@@ -846,6 +863,7 @@ export async function generateMonthlyPayrollReportView(
       dataSourceMode,
       voucherPageCounts,
       reconciliation,
+      insuranceOutputAmounts,
       sheets,
       warnings: retireeWarnings.length ? retireeWarnings : undefined
     }
@@ -994,6 +1012,7 @@ export async function generateMonthlyPayrollReportView(
       dataSourceMode,
       voucherPageCounts,
       reconciliation,
+      insuranceOutputAmounts,
       sheets,
       salaryImportSheets: salaryImportSheets.length ? salaryImportSheets : undefined,
       retiredSalaryImportPath,
@@ -1018,6 +1037,7 @@ export async function generateMonthlyPayrollReportView(
     dataSourceMode,
     voucherPageCounts,
     reconciliation,
+    insuranceOutputAmounts,
     sheets,
     salaryImportSheets: salaryImportSheets.length ? salaryImportSheets : undefined,
     retiredSalaryImportPath,

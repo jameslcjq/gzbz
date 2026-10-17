@@ -1,6 +1,13 @@
 import { all, getDatabase } from '../../db/connection'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { normalizeIdCard, num, roundMoney, text } from '../monthly-payroll/monthlyPayrollUtils'
-import { loadIntegratedRows } from '../monthly-payroll/integratedPayroll'
+import { buildIntegratedActiveIdCardResolver, loadIntegratedRows } from '../monthly-payroll/integratedPayroll'
+import { readMonthlyPayrollSettings } from '../monthly-payroll/monthlyPayrollSettings'
+import { listMonthlyPayrollSourceVersions } from '../monthly-payroll/monthlyPayrollSources'
+import { parseTaxWorkbook } from '../monthly-payroll/monthlyPayrollParsers'
+import { validateMonthlyPayrollSourcePeriods } from '../monthly-payroll/monthlyPayrollPeriodChecks'
+import { backpayAdjustmentChannels } from '../monthly-payroll/backpayAdjustmentRows'
 import { resolveCurrentSalaryPeriod } from '../localSalaryCycle'
 import { historyUnitKey } from '../historySalary'
 import { readUnitSettings } from '../unitSettings'
@@ -39,8 +46,9 @@ export interface ActiveSideTotals {
   medicalPersonalMerged: number
   /** 住房公积金个人。社保申报文件不含公积金，另走公积金汇缴核对。 */
   housingPersonal: number
-  /** 当月个人所得税合计。 */
-  personalTax: number
+  /** 该期可确认的个人所得税合计；依据缺失时不能把混合补扣列或零冒充个税。 */
+  personalTax: number | null
+  personalTaxNote?: string
   /** 证件号码集合，用于与临时人员查重。一人一条。 */
   idCards: string[]
   /** 姓名集合。临时表没填证件号码时只能按姓名比，重名区分不了。 */
@@ -61,6 +69,7 @@ const SUMMED_FIELDS = [
   '医疗保险',
   '失业保险',
   '公积金',
+  '补扣工资',
   '当月个人所得税'
 ] as const
 
@@ -74,16 +83,18 @@ interface HistoryRow {
 export async function loadActiveSideTotals(period: string): Promise<ActiveSideTotals> {
   const current = await resolveCurrentSalaryPeriod()
   const currentText = `${current.year}-${String(current.month).padStart(2, '0')}`
-  return currentText === period ? await loadFromCurrentTables() : await loadFromHistory(period)
+  return currentText === period ? await loadFromCurrentTables(period) : await loadFromHistory(period)
 }
 
-async function loadFromCurrentTables(): Promise<ActiveSideTotals> {
+async function loadFromCurrentTables(period: string): Promise<ActiveSideTotals> {
   // 走工资链路的规范口径，返回的就是一人一条、金额已跨批次合并的行。
   const rows = await loadIntegratedRows('在职工资')
-  return summarize(
-    rows.map((row) => ({ idCard: row.idCard, name: row.name, values: row.values })),
-    'current-tables'
-  )
+  const people = rows.map((row) => ({ idCard: row.idCard, name: row.name, values: row.values }))
+  const settings = await readMonthlyPayrollSettings()
+  const tax = settings.dataSourceMode === 'integrated'
+    ? taxFromField(people, settings.taxField)
+    : await currentWorkbookTax(period, people)
+  return summarize(people, 'current-tables', tax)
 }
 
 async function loadFromHistory(period: string): Promise<ActiveSideTotals> {
@@ -100,7 +111,74 @@ async function loadFromHistory(period: string): Promise<ActiveSideTotals> {
      ORDER BY r.id`,
     [historyUnitKey(unit.unitImportCode, unit.unitFullName), year, month]
   )
-  return summarize(mergeHistoryPeople(rows), 'history')
+  const people = mergeHistoryPeople(rows)
+  const runs = await all<{ tax_field: string | null; data_source_mode: string | null; report_snapshot: string | null }>(
+    database,
+    `SELECT tax_field, data_source_mode, report_snapshot FROM monthly_payroll_runs
+     WHERE year = ? AND month = ? AND unit_full_name = ? AND COALESCE(is_outdated, 0) = 0
+     ORDER BY CASE WHEN archived_at IS NOT NULL THEN 0 ELSE 1 END, created_at DESC, id DESC LIMIT 1`,
+    [year, month, unit.unitFullName]
+  )
+  const report = runs[0]
+  const snapshot = report?.report_snapshot ? safeParse(report.report_snapshot) : {}
+  const mode = report?.data_source_mode || snapshot.dataSourceMode
+  const field = report?.tax_field || snapshot.taxField
+  const tax = mode === 'integrated' && (field === '补扣工资' || field === '当月个人所得税')
+    ? taxFromField(people, field)
+    : mode === 'salary-workbook'
+      ? historyWorkbookTax(snapshot, people)
+      : unknownTax('缺少该期有效报表的个税来源记录，请核实历史个税依据')
+  return summarize(people, 'history', tax)
+}
+
+type ActiveTax = Pick<ActiveSideTotals, 'personalTax' | 'personalTaxNote'>
+
+function unknownTax(personalTaxNote: string): ActiveTax {
+  return { personalTax: null, personalTaxNote }
+}
+
+function taxFromField(people: readonly ActivePerson[], field: string): ActiveTax {
+  return { personalTax: roundMoney(people.reduce((total, person) => total + num(person.values[field]), 0)) }
+}
+
+async function currentWorkbookTax(period: string, people: readonly ActivePerson[]): Promise<ActiveTax> {
+  const [year, month] = period.split('-').map(Number)
+  const versions = (await listMonthlyPayrollSourceVersions(year, month))
+    .filter(version => version.kind === 'tax' && version.status === 'current')
+  const version = versions[0]
+  const path = version?.archivePath
+  if (versions.length !== 1 || !path) return unknownTax('缺少唯一的本期个税源文件副本，请核实后重新预处理')
+  const fingerprint = () => createHash('sha256').update(readFileSync(path)).digest('hex')
+  try {
+    if (fingerprint() !== version.sha256) return unknownTax('本期个税源文件副本已变化，请核实后重新预处理')
+    const tax = await parseTaxWorkbook(path)
+    validateMonthlyPayrollSourcePeriods({ year, month }, undefined, tax)
+    if (fingerprint() !== version.sha256) return unknownTax('读取期间个税源文件副本已变化，请重新核实')
+    const resolveIdCard = await buildIntegratedActiveIdCardResolver()
+    const activeIds = new Set(people.map(person => person.idCard))
+    return {
+      personalTax: roundMoney(tax.rows.filter(row => activeIds.has(normalizeIdCard(resolveIdCard(row.idCard, row.name))))
+        .reduce((total, row) => total + row.taxAmount, 0)),
+      personalTaxNote: '在职个税取本期个税源文件中已匹配的在职人员金额'
+    }
+  } catch (error) {
+    return unknownTax(`本期个税依据无法核实：${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+function historyWorkbookTax(snapshot: Record<string, unknown>, people: readonly ActivePerson[]): ActiveTax {
+  if (snapshot.ok !== true || !Array.isArray(snapshot.sheets)) return unknownTax('该期报表缺少完整个税分项快照，请核实历史个税依据')
+  const sheet = snapshot.sheets.find((item: unknown) => item && typeof item === 'object' && 'name' in item && item.name === '补发工资')
+  if (!sheet || !Array.isArray(sheet.rows)) return unknownTax('该期报表缺少完整个税分项快照，请核实历史个税依据')
+  const activeIds = new Set(people.map(person => person.idCard))
+  const taxIndex = backpayAdjustmentChannels.taxDeduction.index
+  let total = 0
+  for (const row of sheet.rows) {
+    if (!Array.isArray(row) || row.length <= taxIndex) return unknownTax('该期报表个税分项快照不完整，请核实历史个税依据')
+    // 该通道保存 -taxAmount；正数是退税，读取时也必须恢复为负个税。
+    if (activeIds.has(normalizeIdCard(row[0]))) total -= num(row[taxIndex])
+  }
+  return { personalTax: roundMoney(total), personalTaxNote: '在职个税取该期有效报表保存的个税分项' }
 }
 
 /**
@@ -140,7 +218,7 @@ function safeParse(value: string): Record<string, unknown> {
   }
 }
 
-function summarize(people: readonly ActivePerson[], source: ActiveSideTotals['source']): ActiveSideTotals {
+function summarize(people: readonly ActivePerson[], source: ActiveSideTotals['source'], tax: ActiveTax): ActiveSideTotals {
   const sum = (field: string): number =>
     roundMoney(people.reduce((total, person) => total + num(person.values[field]), 0))
   return {
@@ -153,7 +231,7 @@ function summarize(people: readonly ActivePerson[], source: ActiveSideTotals['so
     },
     medicalPersonalMerged: sum('医疗保险'),
     housingPersonal: sum('公积金'),
-    personalTax: sum('当月个人所得税'),
+    ...tax,
     idCards: people.map((person) => person.idCard),
     names: people.map((person) => person.name.trim()).filter(Boolean)
   }

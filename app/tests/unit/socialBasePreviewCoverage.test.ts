@@ -4,6 +4,8 @@ vi.mock('electron', () => ({ app: { isPackaged: true, getName: () => 'test', get
 vi.mock('../../src/main/services/excelImportWatcher', () => ({}))
 vi.mock('../../src/main/services/annualAdjustmentHelpers', async (original) => ({
   ...await original<typeof import('../../src/main/services/annualAdjustmentHelpers')>(),
+  resolveBuiltinTemplatePath: () => undefined,
+  readSocialBaseTargetSnapshot: async () => ({ fingerprint: 'fictional', period: { year: 2026, month: 10 }, sealed: false, activeRows: [], activeFields: [] }),
   resolveSocialBaseSource: async () => ({ salaryRows: [{ idCard: 'TEST', name: '虚构人员', socialBase: 100, housing: 10 }], people: [], warnings: [], unitName: '虚构单位' }),
   buildSocialBaseIntegratedPlan: async () => ({ autoChanges: [], missing: [], existingRowCount: 1,
     manual: Array.from({ length: state.count }, (_, i) => ({ idCard: `TEST-${i}`, name: '虚构人员', fieldName: '公积金',

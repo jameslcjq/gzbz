@@ -693,9 +693,28 @@ function publicSchoolUrl(req, school) {
   return `${requestBaseUrl(req)}/public-form.html?s=${encodeURIComponent(school.qr_slug || '')}`
 }
 
-function schoolPublicPayload(req, school) {
+function schoolPublicPayload(school) {
+  // R-GZ-20261017-03: the unauthenticated registration form only needs school identity.
+  // Never spread the database row: it also contains the authorization-center license.
   return {
-    ...school,
+    id: school.id,
+    school_name: school.school_name
+  }
+}
+
+function schoolManagementPayload(req, school) {
+  return {
+    ...schoolPublicPayload(school),
+    school_code: school.school_code,
+    short_name: school.short_name,
+    qr_slug: school.qr_slug,
+    enabled: school.enabled,
+    created_at: school.created_at,
+    user_school_role: school.user_school_role,
+    auth_source: school.auth_source,
+    auth_status: school.auth_status,
+    auth_expires_at: school.auth_expires_at,
+    auth_synced_at: school.auth_synced_at,
     eligible: isSchoolEligible(school),
     qr_url: publicSchoolUrl(req, school)
   }
@@ -1038,6 +1057,7 @@ function normalizeLine(line, index, settings) {
     allowance_amount: allowance,
     transport_fee: money(line.transport_fee),
     hotel_fee: money(line.hotel_fee),
+    hotel_nights: defaultHotelNights(line),
     meal_allowance: money(line.meal_allowance),
     city_transport_fee: money(line.city_transport_fee),
     insurance_fee: money(line.insurance_fee),
@@ -1578,7 +1598,7 @@ async function handleApi(req, res, url) {
         sendJson(res, 404, { success: false, error: '该学校暂未开通差旅登记' })
         return
       }
-      sendJson(res, 200, { success: true, data: { school: schoolPublicPayload(req, school), settings: getSettings(school.id) } })
+      sendJson(res, 200, { success: true, data: { school: schoolPublicPayload(school), settings: getSettings(school.id) } })
       return
     }
 
@@ -1689,7 +1709,7 @@ async function handleApi(req, res, url) {
     }
 
     if (req.method === 'GET' && pathname === '/api/schools') {
-      sendJson(res, 200, { success: true, data: listSchoolsForUser(user).map((school) => schoolPublicPayload(req, school)) })
+      sendJson(res, 200, { success: true, data: listSchoolsForUser(user).map((school) => schoolManagementPayload(req, school)) })
       return
     }
 
@@ -1698,7 +1718,7 @@ async function handleApi(req, res, url) {
         sendJson(res, 403, { success: false, error: '只有管理员可以新增学校' })
         return
       }
-      sendJson(res, 200, { success: true, data: schoolPublicPayload(req, createSchool(await readJson(req))) })
+      sendJson(res, 200, { success: true, data: schoolManagementPayload(req, createSchool(await readJson(req))) })
       return
     }
 

@@ -48,6 +48,41 @@ it('13-16 相同内容不同身份自动统一；重传不重复，不不断生�
   const count = (await outgoing(a)).length
   await receive(a, await outgoing(b)); expect((await outgoing(a)).length).toBe(count)
 })
+it('R-GZ-20261017-11 同父 UID 的同内容重导统一明细身份，确认后不再反复回传整月', async () => {
+  put(a, 'shared-month', 100, 'integrated'); put(b, 'shared-month', 100, 'integrated')
+  await seedHistoryMonths(a as never); await seedHistoryMonths(b as never)
+  a.exec("INSERT INTO sync_nodes(node_id,role) VALUES('B','peer')")
+  b.exec("INSERT INTO sync_nodes(node_id,role) VALUES('A','peer')")
+
+  // 重导保留期间，删除后重建明细；仅身份变化，业务内容及整月因果版本没有变化。
+  const original = a.prepare('SELECT * FROM history_salary_records').get()!
+  a.exec('DELETE FROM history_salary_records')
+  a.prepare(`INSERT INTO history_salary_records(period_id,salary_type_id,salary_category,batch_id,batch_name,name,id_card,row_index,values_json,sync_uid)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).run(original.period_id, original.salary_type_id, original.salary_category,
+      original.batch_id, original.batch_name, original.name, original.id_card, original.row_index, original.values_json, 'a-reimported-person')
+  for (const [sequence, operation, syncUid] of [[1, 'delete', 'shared-month-person'], [2, 'insert', 'a-reimported-person']] as const) {
+    a.prepare(`INSERT INTO sync_change_log(node_id,sequence,table_name,sync_uid,operation,base_revision,new_revision,content_hash,changed_at)
+      VALUES('A',?,'history_salary_records',?,?,0,1,'','2026-08-31')`).run(sequence, syncUid, operation)
+  }
+  a.exec("UPDATE sync_nodes SET last_sequence=2 WHERE node_id='A'")
+
+  async function exchange(from: DatabaseSync, to: DatabaseSync, fromNode: string, toNode: string) {
+    const changes = await outgoing(from)
+    await receive(to, changes)
+    const sequence = Number(from.prepare('SELECT last_sequence FROM sync_nodes WHERE node_id=?').get(fromNode)!.last_sequence)
+    from.prepare(`INSERT INTO sync_peer_cursors(peer_node_id,source_node_id,cursor) VALUES(?,?,?)
+      ON CONFLICT(peer_node_id,source_node_id) DO UPDATE SET cursor=excluded.cursor`).run(toNode, fromNode, sequence)
+    from.prepare('UPDATE sync_change_log SET payload_json=NULL WHERE node_id=? AND sequence<=?').run(fromNode, sequence)
+    return changes.length
+  }
+  expect(await exchange(a, b, 'A', 'B')).toBe(1)
+  await exchange(b, a, 'B', 'A')
+  expect(a.prepare('SELECT sync_uid FROM history_salary_records').all())
+    .toEqual(b.prepare('SELECT sync_uid FROM history_salary_records').all())
+  expect(amount(a)).toEqual([100]); expect(amount(b)).toEqual([100])
+  expect(await exchange(a, b, 'A', 'B')).toBe(0)
+  expect(await exchange(b, a, 'B', 'A')).toBe(0)
+})
 it('13-16 本地封存优先于不同内容回补，两端一致且保留被替换整月', async () => {
   put(a, 'local', 100); put(b, 'integrated', 200, 'integrated')
   const aa = await outgoing(a), bb = await outgoing(b)

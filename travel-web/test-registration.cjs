@@ -4,6 +4,7 @@ const { mkdtempSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
 const net = require('node:net')
+const { DatabaseSync } = require('node:sqlite')
 
 async function main() {
   const port = await new Promise(resolve => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)) }) })
@@ -35,6 +36,27 @@ async function main() {
     assert.equal((await request('/api/auth/me')).data.username, 'admin')
     const school = (await request('/api/schools', { school_code: 'test-school', school_name: '测试学校' })).data
     assert.ok(school?.id)
+    // R-GZ-20261017-03: a public QR must not disclose the authorization-center credential.
+    // Seed only this isolated test database, including an unknown future private column,
+    // so the public contract is protected by a whitelist rather than one deleted key.
+    const seed = new DatabaseSync(path.join(root, 'test.sqlite'))
+    try {
+      seed.exec('ALTER TABLE schools ADD COLUMN test_private_token TEXT')
+      seed.prepare(`UPDATE schools SET auth_source = 'authorization-center', auth_product_key = 'payroll',
+        auth_license_key = ?, auth_customer_code = 'test-school', auth_status = 'active',
+        auth_expires_at = '2099-12-31', auth_synced_at = '2026-01-01', test_private_token = ? WHERE id = ?`)
+        .run('TEST-ONLY-LICENSE-DO-NOT-USE', 'TEST-ONLY-PRIVATE-TOKEN', school.id)
+    } finally { seed.close() }
+    const publicSchool = await request(`/api/public/schools/${school.qr_slug}`, null, false)
+    assert.equal(publicSchool.success, true, publicSchool.error)
+    assert.deepEqual(publicSchool.data.school, { id: school.id, school_name: '测试学校' }, 'R-GZ-20261017-03 public school fields')
+    const managementSchool = (await request('/api/schools')).data.find(item => item.id === school.id)
+    assert.equal(managementSchool.school_code, 'test-school')
+    assert.equal(managementSchool.auth_expires_at, '2099-12-31')
+    assert.equal(managementSchool.auth_source, 'authorization-center')
+    assert.equal(managementSchool.eligible, true)
+    assert.ok(managementSchool.qr_url.includes(school.qr_slug))
+    for (const field of ['auth_license_key', 'test_private_token']) assert.equal(Object.hasOwn(managementSchool, field), false)
     const payload = { school_id: school.id, applicant_name: '测试教师', lines: [{ travel_date: '2026-09-16', start_place: '学校', end_place: '县城', purpose: '培训', days: 1, transport_fee: 20 }] }
     const created = await request('/api/travel/applications', payload)
     assert.equal(created.success, true, created.error)
@@ -79,6 +101,32 @@ async function main() {
     assert.equal(printed.lines[0].meeting_fee, 30.25)
     assert.equal(printed.total_amount, 50.25)
     assert.equal((await request(`/api/travel/applications/${id}`)).data.lines[0].meeting_fee, 0)
+    // R-GZ-20261017-09: explicit hotel nights survive public/admin saves, relay and print data.
+    for (const nights of [0, 1, 2]) {
+      const hotelPayload = { ...payload, lines: [{ ...payload.lines[0], days: 3,
+        allowance_standard: 0, hotel_nights: nights, hotel_fee: 120 }] }
+      const saved = await request('/api/public/applications', { ...hotelPayload, school_slug: school.qr_slug }, false)
+      assert.equal(saved.success, true, saved.error)
+      assert.equal(saved.data.lines[0].hotel_nights, nights, `R-GZ-20261017-09 public nights ${nights}`)
+      assert.equal(saved.data.lines[0].hotel_fee, 120)
+      const relayed = (await request('/api/integration/applications?school_code=test-school')).data.applications.find(a => a.id === saved.data.id)
+      assert.equal(relayed.lines[0].hotel_nights, nights)
+      const nextNights = (nights + 1) % 3
+      const updated = await request(`/api/travel/applications/${saved.data.id}`, {
+        ...hotelPayload, lines: [{ ...hotelPayload.lines[0], hotel_nights: nextNights }]
+      }, true, 'PUT')
+      assert.equal(updated.success, true, updated.error)
+      const printData = (await request(`/api/travel/print-data?ids=${saved.data.id}`)).data.applications[0]
+      assert.equal(printData.lines[0].hotel_nights, nextNights, `R-GZ-20261017-09 edited nights ${nextNights}`)
+      assert.equal(printData.lines[0].hotel_fee, 120)
+      assert.equal(printData.total_amount, 140)
+    }
+    for (const missing of [undefined, null, '']) {
+      const saved = await request('/api/travel/applications', { ...payload, lines: [{ ...payload.lines[0],
+        days: 3, hotel_nights: missing, hotel_fee: 120 }] })
+      assert.equal(saved.success, true, saved.error)
+      assert.equal(saved.data.lines[0].hotel_nights, 2, 'R-GZ-20261017-09 old callers retain fallback')
+    }
     console.log('差旅登记回归通过：统一入口原生会话契约、登记即打印、停用状态流转、打印留痕、集成读取、扫码登记。')
   } finally {
     child.kill()

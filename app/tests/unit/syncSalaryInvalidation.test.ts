@@ -46,6 +46,8 @@ import {
   recordRunSalaryTablesFingerprint
 } from '../../src/main/services/monthly-payroll/monthlyPayrollRuns'
 import type { SyncChange } from '../../src/shared/sync/changeLog'
+import type { InsuranceFinalResult } from '../../src/shared/insuranceAssessment'
+import { overlayInsuranceBackpay, refreshInsuranceBackpaySnapshot, type InsuranceSnapshot } from '../../src/main/services/insuranceFinalResults'
 
 type RunRow = {
   id: number
@@ -142,7 +144,7 @@ beforeEach(() => {
     archived_at TEXT, is_outdated INTEGER NOT NULL DEFAULT 0,
     outdated_at TEXT, outdated_reason TEXT,
     insurance_push_status TEXT, voucher_push_status TEXT, salary_push_status TEXT,
-    salary_tables_fingerprint TEXT)`)
+    salary_tables_fingerprint TEXT, unit_full_name TEXT, report_snapshot TEXT, payroll_backpay_path TEXT)`)
   createSalaryTable()
 })
 
@@ -577,6 +579,144 @@ describe('同步写入路径', () => {
       await resolveUnifiedSyncConflict(db() as never, openConflict(100), 'take-peer')
 
       expect(runByUid('run-B').is_outdated).toBe(0)
+    })
+  })
+
+  describe('R-GZ-20261017-02 最终补扣同步后的独立月报失效', () => {
+    const unit = '虚构甲学校'
+    const person = 'fixture-person'
+    const salaryFingerprint = () => fingerprintOf(row('uid-1', 100))
+    const finalResult = (over: Partial<InsuranceFinalResult> = {}): InsuranceFinalResult => ({
+      key: 'final-1', unitKey: `fixture|${unit}`, idCard: person, name: '虚构人员', executionMonth: '2026-09',
+      details: [{ month: '2026-08', field: '养老保险缴费', amount: 30, historyDeducted: 10 }],
+      amount: 30, status: 'scheduled', createdAt: '2026-09-10T00:00:00Z', evidence: '虚构依据', ...over
+    })
+    function report(results: InsuranceFinalResult[], owned: InsuranceFinalResult[] = [], month = 9): InsuranceSnapshot {
+      const snapshot = overlayInsuranceBackpay({ ok: true, message: '', sheets: [] }, results, `2026-${String(month).padStart(2, '0')}`)
+      if (owned.length) snapshot.insuranceFinalResults = owned
+      return snapshot
+    }
+    function seedRun(uid: string, snapshot: InsuranceSnapshot, over: { unit?: string; month?: number; revision?: number; archived?: boolean } = {}): void {
+      insertRun(2026, over.month ?? 9, { sync_uid: uid, fingerprint: salaryFingerprint() })
+      db().prepare('UPDATE monthly_payroll_runs SET unit_full_name=?, report_snapshot=?, payroll_backpay_path=?, archived_at=? WHERE sync_uid=?')
+        .run(over.unit ?? unit, JSON.stringify(snapshot), 'fixture-old-backpay.xls', over.archived ? '2026-09-30' : null, uid)
+      db().prepare(`INSERT INTO sync_record_revisions (table_name,sync_uid,revision,content_hash,deleted,updated_at)
+        VALUES ('monthly_payroll_runs',?,?, '',0,'2026-09-10')`).run(uid, over.revision ?? 1)
+    }
+    function updateOwner(snapshot: InsuranceSnapshot, over: Partial<SyncChange> = {}): SyncChange {
+      return change({ operation: 'update', tableName: 'monthly_payroll_runs', syncUid: 'owner-A',
+        baseRevision: 1, newRevision: 2, payload: { values: { report_snapshot: JSON.stringify(snapshot) } }, ...over })
+    }
+    function receive(changes: SyncChange[]) {
+      return applyIncomingChanges(db() as never, { kind: 'incremental', changes } as never, [salaryRegistration, runsRegistration] as never, 'nodeA')
+    }
+    function incomingInsuranceRun(uid: string, snapshot: InsuranceSnapshot, sequence: number): SyncChange {
+      const incoming = incomingRun(uid, salaryFingerprint(), sequence)
+      const payload = incoming.payload as { values: Record<string, unknown> }
+      payload.values.unit_full_name = unit
+      payload.values.report_snapshot = JSON.stringify(snapshot)
+      return incoming
+    }
+    beforeEach(() => insertSalaryRow('uid-1', '2026', '9', 100))
+
+    it('只收到新增最终补扣，三表指纹未变，本机旧月报仍须重新生成', async () => {
+      seedRun('run-B', report([]))
+      const incoming = incomingInsuranceRun('owner-A', report([], [finalResult()]), 1)
+      expect((await receive([incoming])).applied).toBe(1)
+      expect(runByUid('run-B').is_outdated).toBe(1)
+      expect(runByUid('run-B').outdated_reason).toContain('补扣')
+      expect(runByUid('run-B').salary_push_status).toBe('needs-repush')
+      expect(runByUid('run-B').salary_tables_fingerprint).toBe(salaryFingerprint())
+    })
+
+    it.each(['cancel', 'remove', 'delete'] as const)('%s 最终补扣后，另一 UID 的旧补扣月报失效', async action => {
+      const scheduled = finalResult()
+      seedRun('owner-A', report([scheduled], [scheduled]))
+      seedRun('run-B', report([scheduled]))
+      const cancelled = finalResult({ status: 'cancelled', cancelledAt: '2026-09-20T00:00:00Z' })
+      const incoming = action === 'delete'
+        ? updateOwner(report([]), { operation: 'delete', payload: null })
+        : updateOwner(report([], action === 'cancel' ? [cancelled] : []))
+      await receive([incoming])
+      expect(runByUid('run-B').is_outdated).toBe(1)
+      expect(runByUid('run-B').salary_push_status).toBe('needs-repush')
+      // 同步只使旧报告失效，不把原快照的历史输出偷偷重写。
+      const stored = JSON.parse(String(db().prepare('SELECT report_snapshot FROM monthly_payroll_runs WHERE sync_uid=?').get('run-B').report_snapshot))
+      expect(stored.insuranceOutputAmounts).toEqual({ [person]: -30 })
+    })
+
+    it('执行期改变同时核对原期间与新期间，外单位、其他期间和归档记录不受影响', async () => {
+      const scheduled = finalResult()
+      seedRun('owner-A', report([scheduled], [scheduled]))
+      seedRun('old-month', report([scheduled]))
+      seedRun('new-month', report([], [], 10), { month: 10 })
+      seedRun('other-month', report([], [], 8), { month: 8 })
+      seedRun('other-unit', report([scheduled]), { unit: '虚构乙学校' })
+      seedRun('archived', report([scheduled]), { archived: true })
+      await receive([updateOwner(report([], [finalResult({ executionMonth: '2026-10' })]))])
+      expect(runByUid('old-month').is_outdated).toBe(1)
+      expect(runByUid('new-month').is_outdated).toBe(1)
+      for (const uid of ['other-month', 'other-unit', 'archived']) {
+        expect(runByUid(uid).is_outdated).toBe(0)
+        expect(runByUid(uid).salary_push_status).toBe('success')
+      }
+    })
+
+    it.each(['scheduled', 'cancelled'] as const)('同包 %s 的新报告先到，最终落库后与补扣一致则保留有效', async status => {
+      const initial = finalResult()
+      seedRun('owner-A', report([initial], [initial]))
+      seedRun('run-B', status === 'scheduled' ? report([]) : report([initial]))
+      const result = finalResult({ status })
+      const fresh = report([result])
+      await receive([
+        incomingInsuranceRun('fresh-A', fresh, 1),
+        updateOwner(report([result], [result]), { sequence: 2 })
+      ])
+      expect(runByUid('run-B').is_outdated).toBe(1)
+      expect(runByUid('fresh-A').is_outdated).toBe(0)
+      expect(runByUid('fresh-A').salary_push_status).toBe('success')
+      const stored = db().prepare('SELECT report_snapshot FROM monthly_payroll_runs WHERE sync_uid=?').get('fresh-A').report_snapshot
+      expect(stored).toBe(JSON.stringify(fresh))
+    })
+
+    it('最终结果未变时保留现有月报，正常推送的刷新仍能复用相同输出', async () => {
+      const scheduled = finalResult()
+      const local = report([scheduled])
+      seedRun('owner-A', report([scheduled], [scheduled]))
+      seedRun('run-B', local)
+      await receive([updateOwner(report([scheduled], [scheduled]))])
+      expect(runByUid('run-B').is_outdated).toBe(0)
+      expect(await refreshInsuranceBackpaySnapshot(runByUid('run-B').id, unit, 2026, 9, local)).toEqual(local)
+      expect(db().prepare('SELECT payroll_backpay_path FROM monthly_payroll_runs WHERE sync_uid=?').get('run-B').payroll_backpay_path).toBe('fixture-old-backpay.xls')
+    })
+
+    it('取消结果尚未解决冲突时，新收到的取消版报告不能覆盖本机仍然有效的安排', async () => {
+      const scheduled = finalResult()
+      seedRun('owner-A', report([scheduled], [scheduled]), { revision: 2 })
+      seedRun('run-B', report([scheduled]))
+      const cancelled = finalResult({ status: 'cancelled' })
+      const received = await receive([
+        updateOwner(report([], [cancelled])),
+        incomingInsuranceRun('fresh-A', report([]), 2)
+      ])
+      expect(received.conflicts).toBe(1)
+      expect(runByUid('run-B').is_outdated).toBe(0)
+      expect(runByUid('fresh-A').is_outdated).toBe(1)
+      const conflict = db().prepare("SELECT id FROM sync_conflicts WHERE status='open'").get()
+      await resolveUnifiedSyncConflict(db() as never, Number(conflict.id), 'take-peer')
+      expect(runByUid('run-B').is_outdated).toBe(1)
+      expect(runByUid('run-B').salary_push_status).toBe('needs-repush')
+    })
+
+    it('已输出补扣格被手工改动时保持同步可完成，受影响报告明确失效', async () => {
+      const scheduled = finalResult()
+      seedRun('owner-A', report([scheduled], [scheduled]))
+      const edited = report([scheduled])
+      edited.sheets.find(sheet => sheet.name === '补发工资')!.rows[0][23] = -40
+      seedRun('run-B', edited)
+      const received = await receive([updateOwner(report([], [finalResult({ status: 'cancelled' })]))])
+      expect(received.applied).toBe(1)
+      expect(runByUid('run-B').is_outdated).toBe(1)
     })
   })
 })
