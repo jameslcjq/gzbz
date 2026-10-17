@@ -21,15 +21,17 @@ vi.mock('../../src/main/services/worksheetTable', () => ({
   tryFindColumnByName: () => undefined
 }))
 vi.mock('../../src/main/services/monthly-payroll/invalidateWorksheetPayrollRuns', () => ({
-  invalidateWorksheetPayrollRuns: async () => 0
+  invalidateWorksheetPayrollRuns: vi.fn(async () => 0)
 }))
 
 import {
   previewActiveRetirementRevert,
   revertActiveRetirement
 } from '../../src/main/services/activeRetirementTransfer'
+import { invalidateWorksheetPayrollRuns } from '../../src/main/services/monthly-payroll/invalidateWorksheetPayrollRuns'
 
 beforeEach(() => {
+  vi.clearAllMocks()
   state.db = new DatabaseSync(':memory:')
   state.db.exec(`
     CREATE TABLE operation_batches (
@@ -115,5 +117,41 @@ describe('R-GZ-20261013-22 跨机撤销转退休', () => {
       .toEqual([{ sync_uid: 'retired-other', 证件号码: 'OTHER-ID' }])
     expect(state.db!.prepare('SELECT sync_uid,证件号码 FROM "在职工资"').get())
       .toMatchObject({ sync_uid: 'active-target', 证件号码: 'TARGET-ID' })
+  })
+  it('R-GZ-20261013-22 原机数字 ID 被别人占用时分配本机 ID，留痕和报表失效指向恢复的本人', async () => {
+    state.db!.prepare('INSERT INTO "在职工资"(id,sync_uid,姓名,证件号码) VALUES(?,?,?,?)')
+      .run(1, 'active-other', '另一在职人员', 'ACTIVE-OTHER-ID')
+    expect(await revertActiveRetirement(20)).toMatchObject({ restoredActiveRows: 1, conflictActiveRows: 0, deletedRetiredRows: 1 })
+    const restored = state.db!.prepare('SELECT id,证件号码 FROM "在职工资" WHERE sync_uid=?').get('active-target')!
+    expect(restored.id).not.toBe(1)
+    expect(restored.证件号码).toBe('TARGET-ID')
+    expect(state.db!.prepare('SELECT sync_uid FROM "在职工资" WHERE id=1').get()).toEqual({ sync_uid: 'active-other' })
+    expect(state.db!.prepare("SELECT record_id FROM record_change_logs WHERE action='restore'").get())
+      .toEqual({ record_id: restored.id })
+    expect(invalidateWorksheetPayrollRuns).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ name: '在职工资' }), '"id" = ?', [restored.id])
+  })
+  it('R-GZ-20261013-22 在职稳定身份已经存在时整批拒绝，不能先删除退休行', async () => {
+    state.db!.exec('CREATE UNIQUE INDEX active_uid ON "在职工资"(sync_uid)')
+    state.db!.prepare('INSERT INTO "在职工资"(id,sync_uid,姓名,证件号码) VALUES(?,?,?,?)')
+      .run(7, 'active-target', '已存在目标', 'TARGET-ID')
+    await expect(revertActiveRetirement(20)).rejects.toThrow()
+    expect(state.db!.prepare('SELECT id FROM "退休工资" WHERE sync_uid=?').get('retired-target')).toEqual({ id: 99 })
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM operation_batches').get()!.n).toBe(1)
+  })
+  it('R-GZ-20261013-22 后一条删除快照无法恢复时回滚前一条恢复及撤销留痕', async () => {
+    state.db!.prepare(`INSERT INTO record_change_logs(batch_id,table_name,worksheet_name,record_id,action,before_values)
+      VALUES(20,'在职工资','在职工资',2,'delete','{}')`).run()
+    await expect(revertActiveRetirement(20)).rejects.toThrow('快照')
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM "在职工资"').get()!.n).toBe(0)
+    expect(state.db!.prepare('SELECT id FROM "退休工资" WHERE sync_uid=?').get('retired-target')).toEqual({ id: 99 })
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM operation_batches').get()!.n).toBe(1)
+    expect(state.db!.prepare("SELECT COUNT(*) n FROM record_change_logs WHERE action='restore'").get()!.n).toBe(0)
+  })
+  it('R-GZ-20261013-22 旧在职快照缺少稳定身份时明确拒绝而不猜原机行号', async () => {
+    state.db!.prepare('UPDATE record_change_logs SET before_values=? WHERE batch_id=20')
+      .run(JSON.stringify({ id: 1, 姓名: '目标人员', 证件号码: 'TARGET-ID' }))
+    await expect(revertActiveRetirement(20)).rejects.toThrow('稳定身份')
+    expect(state.db!.prepare('SELECT id FROM "退休工资" WHERE sync_uid=?').get('retired-target')).toEqual({ id: 99 })
+    expect(state.db!.prepare('SELECT COUNT(*) n FROM "在职工资"').get()!.n).toBe(0)
   })
 })
