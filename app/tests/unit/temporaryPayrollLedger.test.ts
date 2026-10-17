@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   unitCode: 'TEST-TEMP',
   activeIds: new Set<string>(),
   workbookReads: 0,
+  activeMonth: 9,
   activeError: '', beforeStatement: undefined as ((sql: string) => void) | undefined
 }))
 vi.mock('../../src/main/db/connection', () => ({
@@ -39,7 +40,7 @@ vi.mock('../../src/main/services/historySalary', () => ({
 vi.mock('../../src/main/services/localSalaryCycle', () => ({
   resolveCurrentSalaryPeriod: async () => {
     if (state.activeError) throw new Error(state.activeError)
-    return { year: 2026, month: 9 }
+    return { year: 2026, month: state.activeMonth }
   }
 }))
 vi.mock('../../src/main/services/monthly-payroll/integratedPayroll', () => ({
@@ -62,6 +63,7 @@ vi.mock('../../src/main/services/readExternalWorkbook', () => ({
   }
 }))
 
+import { ensureHistorySalarySchema } from '../../src/main/db/historySalarySchema'
 import { ensureTemporaryPayrollSchema } from '../../src/main/db/temporaryPayrollSchema'
 import {
   getTemporaryPayrollLedger,
@@ -115,19 +117,21 @@ beforeEach(async () => {
   state.workbooks.clear()
   state.workbookReads = 0
   state.activeError = ''
+  state.activeMonth = 9
   state.beforeStatement = undefined
+  await ensureHistorySalarySchema(state.db as never)
   await ensureTemporaryPayrollSchema(state.db as never)
 })
 afterEach(() => state.db?.close())
 
 describe('临时工资月度台账：版本保存与独立核算', () => {
-  it('新建独立历史月份的空草稿，不要求先有本月三张工资表', async () => {
+  it('R-GZ-20261017-WF: 历史月份只读，不在旧月份新建或覆盖台账', async () => {
     const empty = await getTemporaryPayrollLedger({ period: '2024-01' })
-    expect(empty).toMatchObject({ importVersion: 0, isCurrent: true, status: 'draft', rows: [], readOnlyReason: '' })
-    const saved = await saveTemporaryPayrollLedger({ ...input([]), period: '2024-01' })
-    expect(saved).toMatchObject({ importVersion: 1, rows: [], hasManualEdits: true, funding: emptyTemporaryPayrollFunding() })
-    expect((await listTemporaryPayrollLedgerPeriods()).map((item) => item.period)).toEqual(['2024-01'])
-    expect(state.db!.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('事业在职','事业退休','事业其他','历史工资信息表')").all()).toEqual([])
+    expect(empty).toMatchObject({ importVersion: 0, isCurrent: true, status: 'draft', rows: [] })
+    expect(empty.readOnlyReason).toContain('历史月份只读')
+    await expect(saveTemporaryPayrollLedger({ ...input([]), period: '2024-01' })).rejects.toThrow('当前工资月份')
+    expect(await listTemporaryPayrollLedgerPeriods()).toEqual([])
+    expect((await getTemporaryPayrollLedger({})).period).toBe('2026-09')
   })
 
   it('完整单位七项单独汇总，既有个人应发/代扣/实发不随单位部分变化', async () => {
@@ -225,18 +229,37 @@ describe('临时工资月度台账：版本保存与独立核算', () => {
     expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_periods').get()).toMatchObject({ n: 0 })
   })
 
-  it('三表为空时仍按同单位同月历史身份防重复，其他读取错误不能忽略', async () => {
-    state.activeError = '三张工资表里没有数据，无法判断当前月份。'
-    state.db!.exec(`CREATE TABLE history_salary_periods (id INTEGER PRIMARY KEY,unit_key TEXT,year INTEGER,month INTEGER);
-      CREATE TABLE history_salary_records (period_id INTEGER,id_card TEXT,name TEXT,salary_type_id TEXT);
-      INSERT INTO history_salary_periods VALUES (1,'TEST-TEMP|虚构临时工资单位',2026,9),(2,'OTHER|虚构外单位',2026,9);
-      INSERT INTO history_salary_records VALUES (2,'TEMP-001','外单位同号','local-active')`)
+  it('R-GZ-20261017-WF: 三表为空或读取错误时停止当前写入，历史只读仍保留', async () => {
     await saveTemporaryPayrollLedger(input())
-    state.db!.exec("INSERT INTO history_salary_records VALUES (1,'TEMP-001','同单位在职','local-active')")
-    await expect(saveTemporaryPayrollLedger(input([row()], 1))).rejects.toThrow('重叠')
+    state.activeError = '三张工资表里没有数据，无法判断当前月份。'
+    await expect(saveTemporaryPayrollLedger(input([row()], 1))).rejects.toThrow('无法判断当前月份')
+    await expect(getTemporaryPayrollLedger({})).rejects.toThrow('无法判断当前月份')
+    const old = await getTemporaryPayrollLedger({ period: '2026-09' })
+    expect(old.importVersion).toBe(1)
+    expect(old.readOnlyReason).toContain('历史月份只读')
     state.activeError = 'SQL读取失败'
     await expect(saveTemporaryPayrollLedger(input([row()], 1))).rejects.toThrow('SQL读取失败')
-    expect((await getTemporaryPayrollLedger({ period: '2026-09' })).importVersion).toBe(1)
+    const readable = await getTemporaryPayrollLedger({ period: '2026-09', version: 1 })
+    expect(readable.rows).toHaveLength(1)
+    expect(readable.readOnlyReason).toContain('SQL读取失败')
+    expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_periods').get()).toMatchObject({ n: 1 })
+  })
+
+  it('R-GZ-20261017-WF: 半完成月结封存后，保存与导入均拒绝，不依赖临时archived状态', async () => {
+    await saveTemporaryPayrollLedger(input())
+    state.db!.prepare("INSERT INTO history_salary_periods(unit_key,year,month,row_count,salary_categories,sealed) VALUES(?,2026,9,0,'[]',1)")
+      .run('TEST-TEMP|虚构临时工资单位')
+    await expect(saveTemporaryPayrollLedger(input([row()], 1))).rejects.toThrow('封存')
+    workbook()
+    const preview = await previewTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')
+    expect(preview.blockers.join()).toContain('封存')
+    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')).rejects.toThrow('封存')
+    const book = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(declarationFixture.rows as unknown[][]), '申报')
+    state.workbooks.set('/virtual/sealed-declaration.xlsx', book)
+    await expect(runTemporaryPayrollReconcile('2026-09', '/virtual/sealed-declaration.xlsx')).rejects.toThrow('封存')
+    expect((await getTemporaryPayrollLedger({})).readOnlyReason).toContain('封存')
+    expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_periods').get()).toMatchObject({ n: 1 })
   })
 
   it('事务内重新检查期间版本、单位及开关，失败后旧行和输出一起回滚', async () => {
@@ -250,6 +273,18 @@ describe('临时工资月度台账：版本保存与独立核算', () => {
     state.enabled = true
     expect((await getTemporaryPayrollLedger({ period: '2026-09' })).rows[0].name).toBe('虚构甲')
     expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_periods').get()).toMatchObject({ n: 1 })
+  })
+
+  it('R-GZ-20261017-WF: 进入事务时正式工资月份已变化，旧页面不能继续保存', async () => {
+    await saveTemporaryPayrollLedger(input())
+    state.beforeStatement = (sql) => {
+      if (sql !== 'BEGIN IMMEDIATE') return
+      state.beforeStatement = undefined
+      state.activeMonth = 10
+    }
+    await expect(saveTemporaryPayrollLedger(input([row({ name: '不得写入新月' })], 1))).rejects.toThrow('当前工资月份')
+    expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_periods').get()).toMatchObject({ n: 1 })
+    expect((await getTemporaryPayrollLedger({ period: '2026-09', version: 1 })).rows[0].name).toBe('虚构甲')
   })
 
   it('新版本插入失败时回滚旧版本 current 和输出状态，不留下半月明细', async () => {

@@ -93,8 +93,9 @@ import {
 const request = { period: '2026-10', version: 1 }
 const count = (table: string): number => Number((state.db!.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count)
 const seed = async () => {
-  // 虚构空的三张表与历史库，让实际保存入口完成跨类别身份检查。
+  // 虚构三张表与历史库；退休表的一行确定当前工资期间，不引入在职身份。
   for (const name of ['在职工资', '退休工资', '其他工资']) state.db!.exec(`CREATE TABLE "${name}" ("业务年度" INTEGER,"月份" INTEGER)`)
+  state.db!.exec('INSERT INTO "退休工资" ("业务年度","月份") VALUES (2026,10)')
   await ensureHistorySalarySchema(state.db as never)
   const fixture = temporaryPayrollOutputFixture()
   return saveTemporaryPayrollLedger({ period: fixture.period, expectedVersion: 0, rows: fixture.rows, funding: fixture.funding })

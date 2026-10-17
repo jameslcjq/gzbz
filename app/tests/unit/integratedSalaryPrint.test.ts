@@ -59,3 +59,15 @@ describe('本地权威工资打印', () => {
     expect(salaryWorkbookSheetCandidates('退休工资')).toEqual(['退休工资'])
   })
 })
+
+it('临时工资历史不会被未知类别回退混入正式三张工资打印', async () => {
+  state.periods = [{ year: 2026, month: 9, sealed: true, rowCount: 2 }]
+  state.records = [record(), { ...record('local-temporary'), name: '临时人员', salaryCategory: '临时工资' }]
+  for (const name of ['在职工资', '退休工资', '其他工资'] as const) {
+    expect(historyPrintRows([state.records[1]], name)).toEqual([])
+  }
+  const sheets = await loadIntegratedSalaryPrintSheets({ year: 2026, month: 9 })
+  expect(sheets).toHaveLength(1)
+  expect(sheets[0].rows[2]).toEqual([1, '历史人员', 1234, 1234])
+  expect(sheets[0].rows[3]).toEqual(['合计', '', 1234, 1234])
+})

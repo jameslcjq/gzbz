@@ -1,3 +1,4 @@
+import { advanceTemporaryMonthClose, assertTemporaryMonthCloseCanReverse, readTemporaryMonthCloseReceipt } from '../temporary-payroll/temporaryPayrollMonthClose'
 import { preserveInsuranceResults, assertInsuranceResultDeletable, refreshInsuranceBackpaySnapshot } from '../insuranceFinalResults'
 import { readExternalWorkbook } from '../readExternalWorkbook'
 import { withPayrollImportQueue } from '../payrollImportQueue'
@@ -444,7 +445,7 @@ function parseReconciliationLite(value: unknown): MonthlyPayrollReconciliationRe
 }
 
 export async function archiveMonthlyPayrollRun(id: number): Promise<MonthlyPayrollArchiveResult> {
-  return withPayrollImportQueue(() => archiveMonthlyPayrollRunExclusive(id))
+  return withPayrollImportQueue(() => withExclusiveBusinessOperation('工资月结', () => archiveMonthlyPayrollRunExclusive(id)))
 }
 
 async function archiveMonthlyPayrollRunExclusive(id: number): Promise<MonthlyPayrollArchiveResult> {
@@ -504,6 +505,11 @@ async function archiveMonthlyPayrollRunExclusive(id: number): Promise<MonthlyPay
     closingPeriod,
     worksheetPeriodDecision === 'to'
   )
+  const temporaryMonthClose = await readTemporaryMonthCloseReceipt(closingPeriod)
+  await assertTemporaryMonthCloseCanReverse(closingPeriod)
+  if (worksheetPeriodDecision === 'to' && temporaryMonthClose && !temporaryMonthClose.advanced) {
+    throw new Error('正式工资已推进但临时工资缺少同一事务的结转留痕，不能继续月结。')
+  }
   const archiveDir = monthlyPayrollArchiveDir(finalRun)
   mkdirSync(archiveDir, { recursive: true })
   const archiveDate = dateStamp()
@@ -526,6 +532,7 @@ async function archiveMonthlyPayrollRunExclusive(id: number): Promise<MonthlyPay
       year: finalRun.year,
       month: finalRun.month,
       archiveDir,
+      temporaryMonthClose,
       automaticHistory: {
         enabled: automaticHistory.enabled,
         created: automaticHistory.created,
@@ -632,6 +639,7 @@ async function archiveMonthlyPayrollRunExclusive(id: number): Promise<MonthlyPay
     try {
       await clearMonthCloseAdjustmentFields(database, operationBatchId)
       periodAdvance = await advanceMonthCloseWorksheetPeriods(database, operationBatchId, closingPeriod)
+      await advanceTemporaryMonthClose(closingPeriod, operationBatchId)
       await run(database, 'COMMIT')
     } catch (error) {
       await run(database, 'ROLLBACK').catch(() => undefined)
@@ -780,7 +788,7 @@ async function cancelMonthlyPayrollMonthCloseExclusive(id: number): Promise<Mont
     await restoreMonthlyPayrollSourceFiles(monthRunList, completedArchiveMoves, true)
     if (archiveBatchManagesAutomaticHistory(archiveBatch)) {
       const { removeAutomaticMonthCloseHistory } = await import('../localSalarySnapshot')
-      await removeAutomaticMonthCloseHistory({ year: targetRun.year, month: targetRun.month })
+      await removeAutomaticMonthCloseHistory({ year: targetRun.year, month: targetRun.month }, operationBatchId)
     }
 
     await run(
@@ -820,9 +828,10 @@ async function cancelIncompleteMonthClose(database: Awaited<ReturnType<typeof ge
   const period = { year: target.year, month: target.month }
   const assertRecoverable = async () => {
     const archived = await all(database, 'SELECT id FROM monthly_payroll_runs WHERE year=? AND month=? AND archived_at IS NOT NULL', [target.year, target.month])
-    if (archived.length || assertMonthCloseWorksheetState(await inspectMonthCloseWorksheetPeriods(database, period), period) !== 'from') {
-      throw new Error('该月已经完成或工资已推进，不能按未完成月结撤销。')
-    }
+    if (archived.length) throw new Error('该月已经完成，不能按未完成月结撤销。')
+    const decision = assertMonthCloseWorksheetState(await inspectMonthCloseWorksheetPeriods(database, period), period)
+    if (decision === 'to') await assertMonthCloseCanBeReversed(database, target.year, target.month)
+    await assertTemporaryMonthCloseCanReverse(period)
     if (!await hasAutomaticMonthCloseReceipt(period)) throw new Error('缺少本机未完成月结的可靠留痕，请保留备份交维护核对，不能自动删除历史。')
   }
   await assertRecoverable()
@@ -836,6 +845,10 @@ async function cancelIncompleteMonthClose(database: Awaited<ReturnType<typeof ge
     await logRecordSnapshots(database, { batchId, tableName: 'monthly_payroll_runs', action: 'cancel-archive', rows: monthRows })
     // 保留归档原件；复制失败时历史及恢复留痕均保持不变，可重试。
     await restoreMonthlyPayrollSourceFiles(monthRows.map(mapRunRow), moves, true)
+    if (assertMonthCloseWorksheetState(await inspectMonthCloseWorksheetPeriods(database, period), period) === 'to') {
+      await restoreMonthCloseWorksheetPeriods(database, batchId, target.year, target.month)
+      await restoreMonthCloseAdjustmentFields(database, batchId, target.year, target.month)
+    }
     await removeAutomaticMonthCloseHistory(period, batchId)
     await run(database, 'UPDATE monthly_payroll_runs SET is_outdated=1 WHERE year=? AND month=?', [target.year, target.month])
     await run(database, 'COMMIT')
@@ -1859,6 +1872,7 @@ function assertMonthCloseWorksheetState(
 async function assertMonthCloseCanBeReversed(
   database: Awaited<ReturnType<typeof getDatabase>>, year: number, month: number
 ): Promise<void> {
+  await assertTemporaryMonthCloseCanReverse({ year, month })
   const batch = await latestArchiveOperationBatch(database, year, month)
   if (!batch) throw new Error('缺少月结操作记录，不能安全反月结。')
   const logs = await all<{ worksheetName: string; beforeValues: string; afterValues: string }>(database,

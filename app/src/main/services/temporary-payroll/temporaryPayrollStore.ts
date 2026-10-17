@@ -6,6 +6,8 @@ import { readUnitSettings } from '../unitSettings'
 import { parseTemporaryPayrollWorkbook } from './temporaryPayrollWorkbook'
 import { withBusinessOperation, withExclusiveBusinessOperation } from '../businessOperationGate'
 import {
+  assertTemporaryPayrollPeriodWritable,
+  currentTemporaryPayrollPeriod,
   normalizeTemporaryPayrollLedgerRows,
   persistTemporaryPayrollLedgerVersion,
   readTemporaryPayrollActivePeople,
@@ -136,7 +138,14 @@ async function previewTemporaryPayrollImportUnlocked(
   await ensureSchema()
   const parsed = parsedOverride ?? await parseTemporaryPayrollWorkbook(filePath)
   const blockers: string[] = []
-  const period = resolveImportPeriod(parsed, fallbackPeriod, blockers)
+  const currentPeriod = await currentTemporaryPayrollPeriod()
+  const period = resolveImportPeriod(parsed, fallbackPeriod ?? currentPeriod, blockers)
+  if (period) {
+    try { await assertTemporaryPayrollPeriodWritable(period) } catch (error) {
+      if (!(error instanceof Error)) throw error
+      blockers.push(error.message)
+    }
+  }
 
   const warnings: string[] = []
 
@@ -468,6 +477,7 @@ export async function readTemporaryPayrollTotals(period: string): Promise<{
 
 export async function setTemporaryPayrollStatus(period: string, status: TemporaryPayrollStatus): Promise<void> {
   await ensureSchema()
+  await assertTemporaryPayrollPeriodWritable(period)
   const { unitKey } = await currentUnitKey()
   const { year, month } = splitPeriod(period)
   const database = await getDatabase()

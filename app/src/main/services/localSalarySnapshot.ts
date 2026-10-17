@@ -30,6 +30,7 @@ import type {
 import type { HistorySalarySnapshotRecord } from './historySalarySnapshot'
 import { computeLocalReconcileFingerprint } from '../../shared/localReconcileState'
 import { logRecordSnapshots } from './operationLog'
+import { assertTemporaryMonthCloseCanReverse, collectTemporaryMonthCloseSnapshot, currentTemporaryMonthCloseHistoryRecords, reverseTemporaryMonthClose } from './temporary-payroll/temporaryPayrollMonthClose'
 
 type Row = Record<string, unknown>
 
@@ -176,6 +177,8 @@ export async function saveAutomaticMonthCloseHistory(
           `三张工资表中没有 ${period.year}年${period.month}月 的数据，不能确认已保存的历史工资与当前数据一致。`
         )
       }
+      // Only new-format histories include temporary rows. Legacy sealed months stay unchanged.
+      current.records.push(...await currentTemporaryMonthCloseHistoryRecords(period))
       const storedFingerprint = await readStoredSnapshotFingerprint(stored.id)
       const currentFingerprint = snapshotFingerprint(current.records)
       if (storedFingerprint !== currentFingerprint) {
@@ -217,10 +220,15 @@ export async function saveAutomaticMonthCloseHistory(
       `三张工资表中没有 ${period.year}年${period.month}月 的数据，无法自动结转到历史工资信息表。`
     )
   }
+  const temporary = await collectTemporaryMonthCloseSnapshot(period)
+  records.push(...temporary.records)
+  fieldConfigs.push(temporary.fieldConfig)
+  perWorksheet.push({ worksheetName: '临时工资', rowCount: temporary.records.length })
   const database = await getDatabase()
   await savePeriod(unitKey, period, records, fieldConfigs, 'local', true, {
     // 与历史本身同一事务提交，连归档目录创建失败也有可靠恢复凭据。
     onSaved: async periodId => {
+      await assertTemporaryMonthCloseCanReverse(period)
       await run(database, 'INSERT OR REPLACE INTO app_settings(key,value) VALUES (?,?)', [
         monthCloseReceiptKey(period), JSON.stringify({ unitKey, periodId, fingerprint: snapshotFingerprint(records) })
       ])
@@ -271,6 +279,7 @@ export async function removeAutomaticMonthCloseHistory(
           rows: await all(database, `SELECT * FROM ${tableName} WHERE ${where}=?`, [stored.id]) })
       }
     }
+    await reverseTemporaryMonthClose(period, recoveryBatchId)
     await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [stored.id])
     await run(database, 'DELETE FROM history_salary_periods WHERE id = ?', [stored.id])
     await run(database, 'DELETE FROM app_settings WHERE key=?', [monthCloseReceiptKey(period)])

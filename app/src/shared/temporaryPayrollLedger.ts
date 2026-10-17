@@ -121,7 +121,8 @@ export interface TemporaryPayrollLedger {
 }
 
 export interface GetTemporaryPayrollLedgerInput {
-  period: string
+  /** 省略时由后台解析当前正式工资期间；显式期间保留给历史查看与输出。 */
+  period?: string
   /** 省略时读当前版本；明确指定旧版本时只读。 */
   version?: number
 }

@@ -81,6 +81,24 @@ export function splitTemporaryPayrollPeriod(period: string): { year: number; mon
   return { year: Number(match[1]), month: Number(match[2]) }
 }
 
+/** 当前工作台使用正式工资业务期间；不以电脑自然月推断。 */
+export async function currentTemporaryPayrollPeriod(): Promise<string> {
+  const period = await resolveCurrentSalaryPeriod()
+  return `${period.year}-${String(period.month).padStart(2, '0')}`
+}
+
+/** 在保存事务内再次调用，拒绝旧页面、旧月份和半完成月结后的写入。 */
+export async function assertTemporaryPayrollPeriodWritable(period: string): Promise<void> {
+  const { year, month } = splitTemporaryPayrollPeriod(period)
+  const current = await currentTemporaryPayrollPeriod()
+  if (period !== current) throw new Error(`临时工资只能修改当前工资月份 ${current}，请重新读取。`)
+  const unit = await readTemporaryPayrollUnitContext()
+  const history = await get<{ sealed: number }>(await getDatabase(),
+    'SELECT sealed FROM history_salary_periods WHERE unit_key=? AND year=? AND month=?',
+    [unit.unitKey, year, month])
+  if (Number(history?.sealed) === 1) throw new Error('当前月份已封存，不能修改临时工资；请先完成或撤销月结。')
+}
+
 export async function readTemporaryPayrollUnitContext(): Promise<TemporaryPayrollUnitContext> {
   const unit = await readUnitSettings()
   return {
@@ -269,6 +287,7 @@ export async function persistTemporaryPayrollLedgerVersion(input: {
   try {
     const unit = await readTemporaryPayrollUnitContext()
     if (unit.unitKey !== input.unit.unitKey) throw new Error('当前单位已变化，请刷新临时工资台账后重试')
+    await assertTemporaryPayrollPeriodWritable(input.period)
     const current = await readTemporaryPayrollStoredPeriod(unit.unitKey, input.period)
     assertWritable(unit, current, input.expectedVersion)
     if (input.versionSource === 'import' && Number(current?.has_manual_edits) === 1 && !input.confirmReplaceManualEdits) {
@@ -306,7 +325,7 @@ export async function persistTemporaryPayrollLedgerVersion(input: {
   }
 }
 
-async function insertTemporaryPayrollLedgerRow(periodId: number, row: TemporaryPayrollLedgerRow): Promise<void> {
+export async function insertTemporaryPayrollLedgerRow(periodId: number, row: TemporaryPayrollLedgerRow): Promise<void> {
   const values: Array<[string, unknown]> = [
     ['period_id', periodId], ['row_index', row.rowIndex], ['name', row.name], ['id_card', row.idCard],
     ['remark', row.remark], ['amount_sources_json', JSON.stringify(row.amountSources)],
@@ -326,6 +345,7 @@ export async function saveTemporaryPayrollLedger(input: SaveTemporaryPayrollLedg
   return withExclusiveBusinessOperation('保存临时工资台账', async () => {
     await ensureTemporaryPayrollSchema(await getDatabase())
     splitTemporaryPayrollPeriod(input.period)
+    await assertTemporaryPayrollPeriodWritable(input.period)
     const unit = await readTemporaryPayrollUnitContext()
     const current = await readTemporaryPayrollStoredPeriod(unit.unitKey, input.period)
     assertWritable(unit, current, input.expectedVersion)
@@ -367,12 +387,14 @@ export async function listTemporaryPayrollLedgerPeriods(): Promise<TemporaryPayr
 }
 
 export async function getTemporaryPayrollLedger(input: GetTemporaryPayrollLedgerInput): Promise<TemporaryPayrollLedger> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('临时工资读取参数无效')
   return withBusinessOperation(async () => {
     await ensureTemporaryPayrollSchema(await getDatabase())
-    const { year, month } = splitTemporaryPayrollPeriod(input.period)
+    const period = input.period === undefined ? await currentTemporaryPayrollPeriod() : input.period
+    const { year, month } = splitTemporaryPayrollPeriod(period)
     const unit = await readTemporaryPayrollUnitContext()
-    const record = await readTemporaryPayrollStoredPeriod(unit.unitKey, input.period, input.version)
-    if (!record && input.version !== undefined) throw new Error(`${input.period} 的临时工资第 ${input.version} 版不存在`)
+    const record = await readTemporaryPayrollStoredPeriod(unit.unitKey, period, input.version)
+    if (!record && input.version !== undefined) throw new Error(`${period} 的临时工资第 ${input.version} 版不存在`)
     const rows = record ? await readTemporaryPayrollLedgerRows(record.id) : []
     const versions = await all<Stored>(await getDatabase(),
       'SELECT * FROM temporary_payroll_periods WHERE unit_key=? AND year=? AND month=? ORDER BY import_version DESC', [unit.unitKey, year, month])
@@ -380,15 +402,23 @@ export async function getTemporaryPayrollLedger(input: GetTemporaryPayrollLedger
       'SELECT checked_at,result_json FROM temporary_payroll_reconciliations WHERE period_id=? ORDER BY id DESC LIMIT 1', [record.id]) : undefined
     const report = reconciliation ? json(reconciliation.result_json, '临时工资核对快照') : {}
     const hasReport = Object.keys(report).length > 0
-    if (hasReport && (report.period !== input.period || typeof report.passed !== 'boolean' || !Array.isArray(report.blockers) ||
+    if (hasReport && (report.period !== period || typeof report.passed !== 'boolean' || !Array.isArray(report.blockers) ||
       (report.importVersion !== undefined && report.importVersion !== record?.import_version))) {
       throw new Error('临时工资核对快照格式或版本无效，请核实数据后重试')
     }
+    let currentPeriod: string | undefined
+    let currentPeriodError = ''
+    try { currentPeriod = await currentTemporaryPayrollPeriod() } catch (error) {
+      // 显式历史查询仍可读取，但明确显示只读原因；当前工作台的首次解析在上方严格抛错。
+      currentPeriodError = error instanceof Error ? error.message : '无法读取当前工资期间'
+    }
+    const history = await get<{ sealed: number }>(await getDatabase(),
+      'SELECT sealed FROM history_salary_periods WHERE unit_key=? AND year=? AND month=?', [unit.unitKey, year, month])
     const isCurrent = !record || Number(record.is_current) === 1
-    const readOnlyReason = !isCurrent ? '历史版本只读，请选择当前版本编辑' : record?.status === 'archived'
+    const readOnlyReason = currentPeriodError ? '历史月份只读；无法确认当前工资期间：' + currentPeriodError : period !== currentPeriod ? '历史月份只读；当前工作台跟随正式工资月份。' : Number(history?.sealed) === 1 ? '本月已封存，不能编辑' : !isCurrent ? '历史版本只读，请选择当前版本编辑' : record?.status === 'archived'
       ? '本月已归档，不能编辑' : !unit.enabled ? '临时人员工资功能已停用，历史仍可查看' : ''
     return {
-      period: input.period, unitName: text(record?.unit_name) || unit.unitName, importVersion: record?.import_version ?? 0,
+      period, unitName: text(record?.unit_name) || unit.unitName, importVersion: record?.import_version ?? 0,
       isCurrent, readOnlyReason, hasManualEdits: Number(record?.has_manual_edits) === 1,
       versionSource: record?.version_source === 'manual' ? 'manual' : 'import', status: record?.status ?? 'draft',
       sourceFileName: text(record?.source_file_name), sourceContentHash: text(record?.source_content_hash),

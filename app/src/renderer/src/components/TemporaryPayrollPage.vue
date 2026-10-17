@@ -8,7 +8,6 @@ import { getRecommendedReportPrintProfile, getReportPrintProfile, normalizeRepor
 import { saveMonthlyPrintSettingsPatch } from '../printing/printSettings'
 import type {
   TemporaryPayrollLedger,
-  TemporaryPayrollLedgerPeriod,
   TemporaryPayrollLedgerRowInput
 } from '@shared/temporaryPayrollLedger'
 import type { TemporaryPayrollReportRequest } from '@shared/temporaryPayrollReport'
@@ -52,10 +51,7 @@ const props = withDefaults(defineProps<{
 }>(), { importWatcher: null, active: true, canEdit: true, canExport: true, refreshKey: 0 })
 const emit = defineEmits<{ (event: 'changed'): void }>()
 
-const now = new Date()
-const selectedPeriod = ref(now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0'))
-const selectedVersion = ref<number | 'current'>('current')
-const periods = ref<TemporaryPayrollLedgerPeriod[]>([])
+const selectedPeriod = ref('')
 const ledger = ref<TemporaryPayrollLedger | null>(null)
 const draft = ref(createTemporaryPayrollDraft())
 const savedSignature = ref(temporaryPayrollDraftSignature(draft.value))
@@ -125,7 +121,7 @@ const importFileName = computed(() => props.importWatcher?.monthlyPayroll?.tempo
 const savedRowsByIndex = computed(() => new Map((ledger.value?.rows ?? []).map((row) => [row.rowIndex, row])))
 const versionLabel = computed(() => ledger.value?.importVersion
   ? '第 ' + ledger.value.importVersion + ' 版' + (ledger.value.isCurrent ? ' · 当前版本' : ' · 历史版本')
-  : '尚未保存')
+  : '')
 const outputEnabled = computed(() => Boolean(ledger.value?.importVersion) && !hasUnsavedChanges.value &&
   !loading.value && !saving.value && !importing.value && !outputBusy.value)
 const editorTotals = computed(() => editorRow.value ? computeTemporaryPayrollLedgerRowTotals(editorRow.value) : null)
@@ -150,23 +146,13 @@ function installLedger(value: TemporaryPayrollLedger): void {
 
 async function loadMonth(): Promise<void> {
   const sequence = ++loadSequence
-  const period = selectedPeriod.value
-  const version = selectedVersion.value
   loading.value = true
   loadError.value = ''
   try {
-    const [nextPeriods, nextLedger] = await Promise.all([
-      window.salaryApi.listTemporaryPayrollLedgerPeriods(),
-      window.salaryApi.getTemporaryPayrollLedger({
-        period,
-        ...(version === 'current' ? {} : { version })
-      })
-    ])
-    if (sequence !== loadSequence || period !== selectedPeriod.value || version !== selectedVersion.value) return
-    if (nextLedger.period !== period || (version !== 'current' && nextLedger.importVersion !== version)) {
-      throw new Error('读取的月份或版本不一致，请重新读取。')
-    }
-    periods.value = nextPeriods
+    const nextLedger = await window.salaryApi.getTemporaryPayrollLedger({})
+    if (sequence !== loadSequence) return
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(nextLedger.period)) throw new Error('读取的当前工资月份无效，请重新读取。')
+    selectedPeriod.value = nextLedger.period
     installLedger(nextLedger)
   } catch (error) {
     if (sequence === loadSequence) loadError.value = errorMessage(error, '读取临时工资失败')
@@ -209,27 +195,6 @@ async function confirmLeave(action = '离开'): Promise<boolean> {
 }
 
 defineExpose({ confirmLeave, hasUnsavedChanges })
-
-async function changePeriod(value: string | null): Promise<void> {
-  if (!value || !/^\d{4}-(0[1-9]|1[0-2])$/.test(value) || value === selectedPeriod.value) return
-  if (!(await confirmLeave('切换月份'))) return
-  selectedPeriod.value = value
-  selectedVersion.value = 'current'
-  keyword.value = ''
-  ledger.value = null
-  draft.value = createTemporaryPayrollDraft()
-  savedSignature.value = temporaryPayrollDraftSignature(draft.value)
-  await loadMonth()
-}
-
-async function changeVersion(value: number | 'current'): Promise<void> {
-  if (value === selectedVersion.value || !(await confirmLeave('切换版本'))) return
-  selectedVersion.value = value
-  ledger.value = null
-  draft.value = createTemporaryPayrollDraft()
-  savedSignature.value = temporaryPayrollDraftSignature(draft.value)
-  await loadMonth()
-}
 
 async function refreshMonth(): Promise<void> {
   if (!(await confirmLeave('重新读取'))) return
@@ -376,16 +341,11 @@ async function confirmSave(): Promise<void> {
       },
       remark: draft.value.remark
     })
-    selectedVersion.value = 'current'
     installLedger(next)
     savePreviewVisible.value = false
     emit('changed')
     ElMessage.success('已保存 ' + next.period + ' 第 ' + next.importVersion + ' 版临时工资，旧版本保留。')
-    try {
-      periods.value = await window.salaryApi.listTemporaryPayrollLedgerPeriods()
-    } catch (error) {
-      loadError.value = '工资已保存，月份列表刷新失败：' + errorMessage(error, '请稍后重新读取')
-    }
+
   } catch (error) {
     saveError.value = '保存未完成，您的编辑已保留。' + errorMessage(error, '请核对后重试。')
   } finally {
@@ -421,7 +381,6 @@ async function importWorkbook(): Promise<void> {
       sourceContentHash: preview.sourceContentHash,
       confirmReplaceManualEdits: preview.hasManualEdits
     })
-    selectedVersion.value = 'current'
     emit('changed')
     ElMessage.success('已导入 ' + result.period + ' 第 ' + result.importVersion + ' 版临时工资。')
     await loadMonth()
@@ -590,31 +549,7 @@ async function openExport(): Promise<void> {
     <header class="ledger-header">
       <div>
         <h2>临时工资 <el-tag v-if="dirty" type="warning" size="small">有未保存修改</el-tag></h2>
-        <p>{{ ledger?.unitName || '按月管理临时人员工资' }}<span v-if="ledger"> · {{ versionLabel }}</span></p>
-      </div>
-      <div class="ledger-period-controls">
-        <label>工资月份</label>
-        <el-date-picker
-          :model-value="selectedPeriod" type="month" value-format="YYYY-MM" format="YYYY年MM月"
-          :clearable="false" :disabled="mutating" data-testid="ledger-month"
-          @update:model-value="changePeriod"
-        />
-        <el-select
-          :model-value="selectedPeriod" placeholder="已保存月份" :disabled="mutating"
-          class="saved-period-select" data-testid="ledger-saved-month" @change="changePeriod"
-        >
-          <el-option v-for="period in periods" :key="period.period" :label="period.period + ' · ' + period.peopleCount + '人'" :value="period.period" />
-        </el-select>
-        <el-select
-          :model-value="selectedVersion" :disabled="mutating || !ledger" data-testid="ledger-version"
-          @change="changeVersion"
-        >
-          <el-option label="当前版本" value="current" />
-          <el-option
-            v-for="version in ledger?.versions ?? []" :key="version.importVersion" :value="version.importVersion"
-            :label="'第 ' + version.importVersion + ' 版 · ' + (version.versionSource === 'manual' ? '人工维护' : '工资表导入') + (version.isCurrent ? '（当前）' : '')"
-          />
-        </el-select>
+        <p v-if="selectedPeriod" data-testid="ledger-current-period">当前工资月份：{{ selectedPeriod }}</p>
       </div>
     </header>
 
@@ -629,7 +564,7 @@ async function openExport(): Promise<void> {
     <div class="ledger-toolbar">
       <el-input v-model="keyword" :prefix-icon="Search" clearable placeholder="搜索姓名、证件号码、部门或账号" data-testid="ledger-search" />
       <el-button :icon="Plus" :disabled="!editable" data-testid="ledger-add" @click="openEditor()">新增人员</el-button>
-      <el-button type="primary" :disabled="!editable || editorVisible || (!dirty && ledger?.importVersion !== 0)" data-testid="ledger-save" @click="beginSave">保存本月</el-button>
+      <el-button type="primary" :disabled="!editable || editorVisible || (!dirty && ledger?.importVersion !== 0)" data-testid="ledger-save" @click="beginSave">保存当前工资</el-button>
       <el-button :icon="Refresh" :loading="loading" :disabled="mutating" data-testid="ledger-refresh" @click="refreshMonth">重新读取</el-button>
       <el-button :icon="Upload" :loading="importing" :disabled="!editable || !importFileName" data-testid="ledger-import" @click="importWorkbook">导入工资表</el-button>
       <el-button :icon="Printer" :disabled="!outputEnabled" data-testid="ledger-preview" @click="openPreview">预览与输出</el-button>
@@ -723,7 +658,7 @@ async function openExport(): Promise<void> {
         <p>{{ ledger.lastReconciliation.note }}</p>
         <p v-if="ledger.lastReconciliation.report.ledgerAmounts">{{ ledger.lastReconciliation.report.ledgerAmounts.note }}</p>
         <ul v-if="ledger.lastReconciliation.report.blockers.length"><li v-for="reason in ledger.lastReconciliation.report.blockers" :key="reason">{{ reason }}</li></ul>
-        <p>临时人员核对结果继续在工资报账中展示，不影响在职、退休、其他工资的月结。</p>
+        <p>临时工资随统一工资月结封存；历史及旧版本保留，资金与单位承担分别保存。</p>
       </el-collapse-item>
     </el-collapse>
 

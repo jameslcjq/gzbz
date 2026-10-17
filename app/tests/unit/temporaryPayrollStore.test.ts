@@ -61,6 +61,7 @@ vi.mock('../../src/main/services/readExternalWorkbook', () => ({
   }
 }))
 
+import { ensureHistorySalarySchema } from '../../src/main/db/historySalarySchema'
 import { ensureTemporaryPayrollSchema } from '../../src/main/db/temporaryPayrollSchema'
 import {
   commitTemporaryPayrollImport,
@@ -197,6 +198,7 @@ beforeEach(async () => {
     INSERT INTO app_settings (key, value) VALUES ('monthly-payroll', '{"dataSourceMode":"integrated","taxField":"补扣工资"}')`)
   state.workbooks.clear()
   state.workbookReads = 0
+  await ensureHistorySalarySchema(state.db as never)
   await ensureTemporaryPayrollSchema(state.db as never)
   registerWorkbook('/declaration.xls', declarationRows, 'Sheet1')
 })
@@ -290,11 +292,14 @@ describe('临时人员工资表导入', () => {
     await expect(commitTemporaryPayrollImport('/t1.xlsx')).rejects.toThrow('不通过校验')
   })
 
-  it('所属月份没填就不让导入', async () => {
+  it('R-GZ-20261017-WF: 来源未填期间时使用正式工资当前期，不取电脑月份', async () => {
     seedActiveFrom241(241)
     registerWorkbook('/t1.xlsx', templateWith('', 临时五人[0]), '临时人员工资')
     const preview = await previewTemporaryPayrollImport('/t1.xlsx')
-    expect(preview.blockers.join()).toContain('所属月份')
+    expect(preview.period).toBe('2026-09')
+    expect(preview.blockers).toEqual([])
+    const result = await commitTemporaryPayrollImport('/t1.xlsx')
+    expect(result.period).toBe('2026-09')
   })
 
   it('原始文件的绝对路径只进本机表，业务表里没有它', async () => {

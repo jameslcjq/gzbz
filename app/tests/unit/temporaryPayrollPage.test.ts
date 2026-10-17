@@ -37,11 +37,13 @@ let root: HostNode
 let page: { confirmLeave(): Promise<boolean>; hasUnsavedChanges: boolean }
 let pageProps: { active: boolean; canEdit: boolean; canExport: boolean; refreshKey: number; importWatcher: ImportWatcherStatus | null }
 
+let serverPeriod = '2026-10'
+
 function apiDouble() {
   return {
     listTemporaryPayrollLedgerPeriods: vi.fn(async () => []),
     getTemporaryPayrollLedger: vi.fn(async (request: GetTemporaryPayrollLedgerInput) => temporaryLedger(
-      request.period, [temporaryLedgerRow()],
+      request.period ?? serverPeriod, [temporaryLedgerRow()],
       request.version === 1 ? { importVersion: 1, isCurrent: false, readOnlyReason: '保留的旧版本，只读。' } : {}
     )),
     saveTemporaryPayrollLedger: vi.fn(async (request: SaveTemporaryPayrollLedgerInput) => temporaryLedger(
@@ -177,6 +179,7 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  serverPeriod = '2026-10'
   api = apiDouble()
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-10-17T10:00:00Z'))
@@ -243,9 +246,34 @@ async function editBasicSalary(amount: number): Promise<void> {
 }
 
 describe('临时工资页面实际挂载交互', () => {
+  it('R-GZ-20261017-WF: 使用正式工资期间而不是电脑自然月，并移除手工月份/版本控件', async () => {
+    serverPeriod = '2026-08'
+    await mountPage()
+    expect(api.getTemporaryPayrollLedger).toHaveBeenCalledWith({})
+    expect(textOf(byTestId('ledger-current-period'))).toContain('2026-08')
+    for (const id of ['ledger-month', 'ledger-saved-month', 'ledger-version']) {
+      expect(nodes().some(entry => entry.props['data-testid'] === id)).toBe(false)
+    }
+    expect(textOf(byTestId('ledger-save'))).toContain('保存当前工资')
+    expect(textOf()).not.toContain('尚未保存')
+    await editBasicSalary(1200)
+    await action('ledger-save')
+    await action('ledger-confirm-save')
+    expect(api.saveTemporaryPayrollLedger.mock.calls[0][0].period).toBe('2026-08')
+  })
+
+  it('R-GZ-20261017-WF: 无法确定正式工资月份时显示错误，不使用自然月创建空台账', async () => {
+    api.getTemporaryPayrollLedger.mockRejectedValueOnce(new Error('三张工资表里没有数据，无法判断当前月份。'))
+    await mountPage()
+    expect(nodes().some(entry => String(entry.props.title).includes('无法判断当前月份'))).toBe(true)
+    expect(byTestId('ledger-save').props.disabled).toBe(true)
+    expect(api.saveTemporaryPayrollLedger).not.toHaveBeenCalled()
+  })
+
   it('读取当前月、分组展示单位七项，完整全月合计不减单位承担', async () => {
     await mountPage()
-    expect(api.getTemporaryPayrollLedger).toHaveBeenCalledWith({ period: '2026-10' })
+    expect(api.getTemporaryPayrollLedger).toHaveBeenCalledWith({})
+    expect(textOf(byTestId('ledger-current-period'))).toContain('2026-10')
     const headers = nodes().filter((candidate) => candidate.type === 'el-table-column').map((candidate) => candidate.props.label)
     for (const label of ['工资收入', '个人代扣', '实发工资', '养老单位', '基本医疗单位', '大额医疗单位', '失业单位', '工伤单位', '生育单位', '公积金单位', '单位承担合计']) expect(headers).toContain(label)
     const totals = textOf(byTestId('ledger-month-totals'))
@@ -306,36 +334,41 @@ describe('临时工资页面实际挂载交互', () => {
     expect(textOf(byTestId('ledger-month-totals'))).toContain('1,300.00')
   })
 
-  it('换月先确认未保存内容，取消后仍停留原月；确认后才读取新月', async () => {
+  it('R-GZ-20261017-WF: 重新读取先确认未保存内容，取消保留，确认后跟随服务端当前月份', async () => {
     await mountPage()
     await editBasicSalary(1500)
     messageBox.confirm.mockRejectedValueOnce('cancel')
-    await action('ledger-month', 'onUpdate:modelValue', '2026-11')
-    expect(byTestId('ledger-month').props.modelValue).toBe('2026-10')
+    serverPeriod = '2026-11'
+    await action('ledger-refresh')
+    expect(textOf(byTestId('ledger-current-period'))).toContain('2026-10')
     expect(api.getTemporaryPayrollLedger).toHaveBeenCalledTimes(1)
-    await action('ledger-month', 'onUpdate:modelValue', '2026-11')
-    expect(api.getTemporaryPayrollLedger).toHaveBeenLastCalledWith({ period: '2026-11' })
+    serverPeriod = '2026-11'
+    await action('ledger-refresh')
+    expect(api.getTemporaryPayrollLedger).toHaveBeenLastCalledWith({})
+    expect(textOf(byTestId('ledger-current-period'))).toContain('2026-11')
     expect(page.hasUnsavedChanges).toBe(false)
   })
 
-  it('快速切换月份，较早请求迟到不会把旧月行覆盖到新月', async () => {
+  it('R-GZ-20261017-WF: 快速刷新当前工资，较早请求迟到不能覆盖新月', async () => {
     await mountPage()
     let resolveNovember!: (value: ReturnType<typeof temporaryLedger>) => void
-    api.getTemporaryPayrollLedger.mockImplementation((request) => request.period === '2026-11'
+    api.getTemporaryPayrollLedger.mockImplementation((request) => serverPeriod === '2026-11'
       ? new Promise((resolveValue) => { resolveNovember = resolveValue })
-      : Promise.resolve(temporaryLedger(request.period, [temporaryLedgerRow({ name: '十二月虚构人员' })])))
-    const pending = invoke('ledger-month', 'onUpdate:modelValue', '2026-11')
+      : Promise.resolve(temporaryLedger(request.period ?? serverPeriod, [temporaryLedgerRow({ name: '十二月虚构人员' })])))
+    serverPeriod = '2026-11'
+    const pending = invoke('ledger-refresh', 'onClick')
     await settle()
-    await action('ledger-month', 'onUpdate:modelValue', '2026-12')
+    serverPeriod = '2026-12'
+    await action('ledger-refresh')
     resolveNovember(temporaryLedger('2026-11', [temporaryLedgerRow({ name: '十一月迟到人员' })]))
     await pending
     await settle()
-    expect(byTestId('ledger-month').props.modelValue).toBe('2026-12')
+    expect(textOf(byTestId('ledger-current-period'))).toContain('2026-12')
     expect((byTestId('ledger-table').props.data as { name: string }[]).map((row) => row.name)).toEqual(['十二月虚构人员'])
   })
 
   it('搜索只改展示与筛选合计，不改全月或输出范围', async () => {
-    api.getTemporaryPayrollLedger.mockImplementation(async (request) => temporaryLedger(request.period, [
+    api.getTemporaryPayrollLedger.mockImplementation(async (request) => temporaryLedger(request.period ?? serverPeriod, [
       temporaryLedgerRow(), temporaryLedgerRow({ rowIndex: 2, name: '虚构人员乙', idCard: 'TEST-2', department: '另一部门' })
     ]))
     await mountPage()
@@ -348,9 +381,11 @@ describe('临时工资页面实际挂载交互', () => {
     expect(textOf(byTestId('ledger-output-dialog'))).toContain('搜索不会缩减全月输出')
   })
 
-  it('旧版本只读，允许明确重出所选旧版本而不冒充当前版本', async () => {
+  it('服务端只读快照仍保留查看与输出保护，不冒充当前版本', async () => {
+    api.getTemporaryPayrollLedger.mockResolvedValueOnce(temporaryLedger(serverPeriod, [temporaryLedgerRow()], {
+      importVersion: 1, isCurrent: false, readOnlyReason: '保留的旧版本，只读。'
+    }))
     await mountPage()
-    await action('ledger-version', 'onChange', 1)
     expect(byTestId('ledger-add').props.disabled).toBe(true)
     expect(byTestId('ledger-save').props.disabled).toBe(true)
     expect(byTestId('ledger-import').props.disabled).toBe(true)
@@ -410,7 +445,8 @@ describe('临时工资页面实际挂载交互', () => {
     await action('ledger-preview')
     expect(byTestId('ledger-print-frame').props.srcdoc).toContain('2026-10')
     await action('ledger-output-dialog', 'onUpdate:modelValue', false)
-    await action('ledger-month', 'onUpdate:modelValue', '2026-11')
+    serverPeriod = '2026-11'
+    await action('ledger-refresh')
     const savedSettings = await api.getMonthlyPayrollPrintSettings()
     let releaseSettings!: (value: typeof savedSettings) => void
     api.getMonthlyPayrollPrintSettings.mockImplementationOnce(() => new Promise((resolveValue) => {
@@ -457,7 +493,8 @@ describe('临时工资页面实际挂载交互', () => {
     const previousOpening = invoke('ledger-preview', 'onClick')
     await settle()
     await action('ledger-output-dialog', 'onUpdate:modelValue', false)
-    await action('ledger-month', 'onUpdate:modelValue', '2026-11')
+    serverPeriod = '2026-11'
+    await action('ledger-refresh')
     const currentProfile = { scalePercent: 92.5, fontFamily: '虚构当前中文字体', offsetXmm: 2, offsetYmm: 1 }
     api.getMonthlyPayrollPrintSettings.mockResolvedValueOnce({
       ...savedSettings,
@@ -558,7 +595,7 @@ describe('临时工资页面实际挂载交互', () => {
   })
 
   it('未保存的空月以expectedVersion 0首次保存，输出须等保存完成', async () => {
-    api.getTemporaryPayrollLedger.mockImplementation(async (request) => temporaryLedger(request.period, [], {
+    api.getTemporaryPayrollLedger.mockImplementation(async (request) => temporaryLedger(request.period ?? serverPeriod, [], {
       importVersion: 0, hasManualEdits: false, versions: [], sourceFileName: '', sourceContentHash: ''
     }))
     await mountPage()

@@ -14,6 +14,7 @@ type Row = Record<string, unknown>
 
 export function historyPrintRows(records: HistorySalaryRecord[], name: SheetName): Row[] {
   return records.flatMap((record) => {
+    if (record.salaryTypeId === 'local-temporary') return []
     const values: Row = { ...record.values }
     for (const column of record.fieldColumns) {
       const value = record.values[column.code] ?? record.rawValues[column.code] ?? record.values[column.name]

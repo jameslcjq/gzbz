@@ -1,3 +1,7 @@
+import temporaryCloseFixture from '../fixtures/temporary-month-close.json'
+import { ensureTemporaryPayrollSchema } from '../../src/main/db/temporaryPayrollSchema'
+import { insertTemporaryPayrollLedgerRow, normalizeTemporaryPayrollLedgerRows, withTemporaryPayrollAmountSources, readTemporaryPayrollLedgerRows } from '../../src/main/services/temporary-payroll/temporaryPayrollLedgerService'
+import { saveAutomaticMonthCloseHistory } from '../../src/main/services/localSalarySnapshot'
 import { integratedActivePayFields, integratedActiveInsuranceFields } from '../../src/main/services/monthly-payroll/integratedPayrollRules'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -514,4 +518,170 @@ it('final insurance result survives an attempted ordinary delete with SQLite rol
   await expect(deleteMonthlyPayrollRun(1)).rejects.toThrow('不能普通删除')
   expect(runRow().report_snapshot).toBe(before)
   expect(state.db!.prepare("SELECT count(*) n FROM operation_batches WHERE kind='monthly-payroll.delete-run'").get()!.n).toBe(0)
+})
+
+
+// R-GZ-20261017-TEMP-CLOSE: exercise the real archive/cancel entry points and SQLite.
+async function seedTemporaryClose(month = 8): Promise<number> {
+  await ensureTemporaryPayrollSchema(state.db as never)
+  const normalized = normalizeTemporaryPayrollLedgerRows([temporaryCloseFixture])
+  const ledgerRows = withTemporaryPayrollAmountSources(normalized, 'manual')
+  const inserted = state.db!.prepare(`INSERT INTO temporary_payroll_periods
+    (unit_key,unit_code,unit_name,year,month,import_version,is_current,status,funding_json)
+    VALUES ('u|测试学校','u','测试学校',2026,?,1,1,'draft',?)`).run(month, JSON.stringify({ salary: { budgetProject: '虚构项目', fundNature: '测试资金', paymentChannel: '银行' } }))
+  const id = Number(inserted.lastInsertRowid)
+  for (const row of ledgerRows) await insertTemporaryPayrollLedgerRow(id, row)
+  return id
+}
+const temporaryPeriods = () => state.db!.prepare('SELECT * FROM temporary_payroll_periods ORDER BY year,month,import_version').all() as any[]
+
+describe('临时工资统一月结生命周期', () => {
+  it('完整历史保留未知、来源、单位金额与资金，结转只重置补发补扣且可完整反月结', async () => {
+    const sourceId = await seedTemporaryClose()
+    const sourceRows = await readTemporaryPayrollLedgerRows(sourceId)
+    const result = await archiveMonthlyPayrollRun(1)
+    expect(historyCount()).toBe(4)
+    const historical = state.db!.prepare("SELECT values_json FROM history_salary_records WHERE salary_type_id='local-temporary'").get()!
+    const values = JSON.parse(String(historical.values_json))
+    const complete = JSON.parse(values['临时工资完整快照'])
+    expect(complete.row).toEqual(sourceRows[0])
+    expect(complete.period.funding_json).toContain('虚构项目')
+    expect(values['单位承担合计']).toBeNull()
+    expect(values['employerInsurance.medical-large']).toBeNull()
+    expect(temporaryPeriods().map(p => [p.month, p.status])).toEqual([[8, 'archived'], [9, 'draft']])
+    const next = temporaryPeriods()[1], nextRows = await readTemporaryPayrollLedgerRows(next.id)
+    expect(nextRows[0]).toMatchObject({ earnings: { basicSalary: 1000, backPay: 0 }, otherDeductions: { personalTax: 20, backDeduction: 0 },
+      employerInsurance: { 'medical-large': null }, coverage: { medical: null, maternity: false },
+      amountSources: { 'employerInsurance.medical-large': 'missing' }, totals: { grossPay: 1000, deductionTotal: 100, netPay: 900 } })
+    expect(next.funding_json).toBe(temporaryPeriods()[0].funding_json)
+    await archiveMonthlyPayrollRun(1)
+    expect(temporaryPeriods()).toHaveLength(2)
+    expect(result.files.every(existsSync)).toBe(true)
+    await cancelMonthlyPayrollMonthClose(1)
+    expect(temporaryPeriods()).toHaveLength(1)
+    expect(temporaryPeriods()[0].status).toBe('draft')
+    expect(await readTemporaryPayrollLedgerRows(sourceId)).toEqual(sourceRows)
+    expect(historyCount()).toBe(0)
+  })
+  it('预先存在的下月版本在封存及移动文件之前阻断，绝不覆盖', async () => {
+    await seedTemporaryClose(); await seedTemporaryClose(9)
+    const before = temporaryPeriods(), original = runRow().source_salary_path
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('下月已有')
+    expect(temporaryPeriods()).toEqual(before); expect(historyCount()).toBe(0); expect(existsSync(original)).toBe(true)
+  })
+  it.each(['funding', 'employer', 'source'])('封存后 %s 变化会阻止重试并保留旧历史', async change => {
+    await seedTemporaryClose()
+    state.failLog = 2
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('模拟文件日志失败')
+    const history = state.db!.prepare('SELECT * FROM history_salary_records').all()
+    if (change === 'funding') state.db!.exec("UPDATE temporary_payroll_periods SET funding_json='{}'")
+    if (change === 'employer') state.db!.exec('UPDATE temporary_payroll_records SET pension_employer=999')
+    if (change === 'source') state.db!.exec("UPDATE temporary_payroll_records SET amount_sources_json='{}'")
+    state.failLog = 0
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('临时工资源版本或内容已变化')
+    expect(state.db!.prepare('SELECT * FROM history_salary_records').all()).toEqual(history)
+    expect(Number(rows()[0].月份)).toBe(8)
+  })
+  it('临时下月写入失败回滚整个推进事务，重试只生成一次', async () => {
+    await seedTemporaryClose()
+    state.db!.exec(`CREATE TRIGGER fail_temp_next BEFORE INSERT ON temporary_payroll_records
+      WHEN (SELECT month FROM temporary_payroll_periods WHERE id=NEW.period_id)=9
+      BEGIN SELECT RAISE(ABORT, '模拟临时结转失败'); END;`)
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('模拟临时结转失败')
+    expect(Number(rows()[0].月份)).toBe(8); expect(temporaryPeriods()).toHaveLength(1)
+    expect(temporaryPeriods()[0].status).toBe('draft'); expect(historyCount()).toBe(4)
+    state.db!.exec('DROP TRIGGER fail_temp_next')
+    await archiveMonthlyPayrollRun(1)
+    expect(Number(rows()[0].月份)).toBe(9); expect(temporaryPeriods()).toHaveLength(2)
+  })
+  it.each(['retry', 'cancel'])('推进后最终归档保存失败，可安全 %s', async action => {
+    await seedTemporaryClose()
+    state.db!.exec(`CREATE TRIGGER fail_final_archive BEFORE UPDATE OF archived_at ON monthly_payroll_runs
+      WHEN NEW.archived_at IS NOT NULL BEGIN SELECT RAISE(ABORT, '模拟归档保存失败'); END;`)
+    await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('模拟归档保存失败')
+    expect(Number(rows()[0].月份)).toBe(9); expect(temporaryPeriods()).toHaveLength(2)
+    state.db!.exec('DROP TRIGGER fail_final_archive')
+    if (action === 'retry') {
+      await archiveMonthlyPayrollRun(1); expect(temporaryPeriods()).toHaveLength(2); expect(historyCount()).toBe(4)
+    } else {
+      await cancelMonthlyPayrollMonthClose(1); expect(temporaryPeriods()).toHaveLength(1)
+      expect(Number(rows()[0].月份)).toBe(8); expect(historyCount()).toBe(0)
+    }
+  })
+  it.each(['amount', 'payment', 'version', 'output', 'reconciliation'])('下月 %s 变化拒绝反月结且不丢失历史或归档', async change => {
+    await seedTemporaryClose(); const result = await archiveMonthlyPayrollRun(1)
+    const next = temporaryPeriods()[1]
+    if (change === 'amount') state.db!.prepare('UPDATE temporary_payroll_records SET basic_salary=999 WHERE period_id=?').run(next.id)
+    if (change === 'payment') state.db!.prepare("UPDATE temporary_payroll_periods SET salary_payment_status='paid' WHERE id=?").run(next.id)
+    if (change === 'version') state.db!.exec("INSERT INTO temporary_payroll_periods (unit_key,year,month,import_version,is_current) VALUES ('u|测试学校',2026,9,2,0)")
+    if (change === 'output') state.db!.prepare("INSERT INTO temporary_payroll_outputs(period_id,kind) VALUES (?,'excel')").run(next.id)
+    if (change === 'reconciliation') state.db!.prepare('INSERT INTO temporary_payroll_reconciliations(period_id) VALUES (?)').run(next.id)
+    const before = temporaryPeriods()
+    await expect(cancelMonthlyPayrollMonthClose(1)).rejects.toThrow('不能反月结')
+    expect(temporaryPeriods()).toEqual(before); expect(historyCount()).toBe(4); expect(result.files.every(existsSync)).toBe(true)
+  })
+  it('恢复失败连同临时撤销一起回滚，重试可还原', async () => {
+    const sourceId = await seedTemporaryClose(); await archiveMonthlyPayrollRun(1)
+    state.failCancelSave = true
+    await expect(cancelMonthlyPayrollMonthClose(1)).rejects.toThrow('模拟解除月结保存失败')
+    expect(temporaryPeriods()).toHaveLength(2); expect(temporaryPeriods()[0].status).toBe('archived'); expect(historyCount()).toBe(4)
+    state.failCancelSave = false
+    await cancelMonthlyPayrollMonthClose(1)
+    expect(temporaryPeriods()).toHaveLength(1); expect((await readTemporaryPayrollLedgerRows(sourceId))[0].earnings.backPay).toBe(100)
+  })
+  it('旧半完成历史缺少临时标记时继续旧流程，不补写临时或建立下月', async () => {
+    await saveAutomaticMonthCloseHistory({ year: 2026, month: 8 })
+    const saved = state.db!.prepare('SELECT id,field_configs_json FROM history_salary_periods').get()!
+    const configs = JSON.parse(String(saved.field_configs_json)).filter((c: any) => c.salaryTypeId !== 'local-temporary')
+    state.db!.prepare('UPDATE history_salary_periods SET field_configs_json=? WHERE id=?').run(JSON.stringify(configs), saved.id)
+    await seedTemporaryClose()
+    await archiveMonthlyPayrollRun(1)
+    expect(historyCount()).toBe(3); expect(temporaryPeriods()).toHaveLength(1); expect(temporaryPeriods()[0].status).toBe('draft')
+  })
+  it('临时记录跨机本地整数 ID 改变不影响版本和内容校验', async () => {
+    await seedTemporaryClose(); await archiveMonthlyPayrollRun(1)
+    state.db!.exec('PRAGMA foreign_keys=OFF; UPDATE temporary_payroll_records SET period_id=period_id+1000; UPDATE temporary_payroll_periods SET id=id+1000; PRAGMA foreign_keys=ON;')
+    await cancelMonthlyPayrollMonthClose(1)
+    expect(temporaryPeriods()).toHaveLength(1); expect(temporaryPeriods()[0].id).toBeGreaterThan(1000); expect(historyCount()).toBe(0)
+  })
+})
+
+
+it('临时历史独立类别不会与在职历史补入的通用类别形成歧义或被替换', async () => {
+  const period = { year: 2025, month: 12 }, unitKey = 'u|测试学校'
+  const temporary = { ...period, salaryTypeId: 'local-temporary', salaryCategory: '临时工资', batchId: '1', batchName: '临时工资',
+    unitCode: 'u', unitName: '测试学校', name: temporaryCloseFixture.name, idCard: temporaryCloseFixture.idCard,
+    values: { 工资类别名称: '临时工资' }, rawValues: {} }
+  await savePeriod(unitKey, period, [temporary], [{ salaryTypeId: 'local-temporary', salaryCategory: '临时工资', columns: [] }], 'integrated')
+  await savePeriod(unitKey, period, [{ ...temporary, salaryTypeId: 'file-active', salaryCategory: '在职工资', idCard: 'FICTIONAL-ACTIVE', values: { 工资类别名称: '在职工资' } }],
+    [{ salaryTypeId: 'file-active', salaryCategory: '在职工资', columns: [] }], 'integrated', false, { replaceSalaryTypeIds: ['file-active'] })
+  expect(state.db!.prepare('SELECT salary_type_id FROM history_salary_records ORDER BY id').all()).toEqual([
+    { salary_type_id: 'local-temporary' }, { salary_type_id: 'file-active' }
+  ])
+})
+
+it('十二月临时工资与正式工资同一次推进到次年一月', async () => {
+  for (const name of names) state.db!.exec('UPDATE "' + name + '" SET "月份"=12')
+  state.db!.exec('UPDATE monthly_payroll_runs SET month=12')
+  await seedTemporaryClose(12)
+  await archiveMonthlyPayrollRun(1)
+  expect(temporaryPeriods().map(p => [p.year, p.month])).toEqual([[2026, 12], [2027, 1]])
+  await cancelMonthlyPayrollMonthClose(1)
+  expect(temporaryPeriods().map(p => [p.year, p.month])).toEqual([[2026, 12]])
+})
+
+
+it('允许无证件号码的临时人员完整封存，正式打印仍能通过完整性检查', async () => {
+  const sourceId = await seedTemporaryClose()
+  state.db!.prepare("UPDATE temporary_payroll_records SET id_card='' WHERE period_id=?").run(sourceId)
+  await archiveMonthlyPayrollRun(1)
+  const { listHistorySalaryRecords } = await import('../../src/main/services/historySalary')
+  const historical = await listHistorySalaryRecords({ year: 2026, month: 8 })
+  expect(historical).toHaveLength(4)
+  expect(state.db!.prepare('SELECT raw_complete,valid_row_count,row_count FROM history_salary_periods').get()).toMatchObject({ raw_complete: 1, valid_row_count: 4, row_count: 4 })
+  expect(historical.find(record => record.salaryTypeId === 'local-temporary')).toMatchObject({ name: temporaryCloseFixture.name, idCard: '' })
+  const { loadIntegratedSalaryPrintSheets } = await import('../../src/main/services/monthly-payroll/integratedSalaryPrint')
+  const sheets = await loadIntegratedSalaryPrintSheets({ year: 2026, month: 8 })
+  expect(sheets.map(sheet => sheet.name)).toEqual(['在职工资', '退休工资', '其他工资'])
+  expect(JSON.stringify(sheets)).not.toContain(temporaryCloseFixture.name)
 })

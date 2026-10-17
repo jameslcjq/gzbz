@@ -94,7 +94,7 @@ export async function listHistorySalaryRecords(period: HistorySalaryPeriod): Pro
      FROM history_salary_records r
      JOIN history_salary_periods p ON p.id = r.period_id
      WHERE p.unit_key = ? AND p.year = ? AND p.month = ?
-       AND TRIM(r.name) <> '' AND TRIM(r.id_card) <> ''
+       AND TRIM(r.name) <> '' AND (TRIM(r.id_card) <> '' OR r.salary_type_id = 'local-temporary')
      ORDER BY r.salary_category, r.name, r.id_card, r.id`,
     [historyUnitKey(unit.unitImportCode, unit.unitFullName), period.year, period.month]
   )
@@ -299,19 +299,21 @@ export async function assertHistoryPeriodsWritable(
 function normalizeHistoryBusinessCategory(value: unknown): string {
   const category = text(value).replace(/\s+/g, '').replace(/^\[\d+\]/, '').replace(/^\d{3}(?=\D)/, '')
   if (!category || /^\d+$/.test(category)) return ''
-  return ['在职工资', '退休工资', '其他工资'].includes(category) ? category.slice(0, -2) : category
+  return ['在职工资', '退休工资', '其他工资', '临时工资'].includes(category) ? category.slice(0, -2) : category
 }
 
 function historyBusinessCategory(
   record: Pick<HistorySalarySnapshotRecord, 'salaryTypeId' | 'salaryCategory' | 'values' | 'rawValues'>,
   configs: HistorySalaryFieldConfig[]
 ): string {
+  if (record.salaryTypeId === 'local-temporary') return '临时'
   return normalizeHistoryBusinessCategory(record.values['工资类别名称']) ||
     normalizeHistoryBusinessCategory(resolveHistorySalaryCategoryLabel(record.salaryCategory, record.rawValues)) ||
     normalizeHistoryBusinessCategory(configs.find(config => config.salaryTypeId === record.salaryTypeId)?.salaryCategory)
 }
 
 function historyCategoryGroup(category: string): string {
+  if (/临时/.test(category)) return '临时'
   return /其他|遗属|遗补/.test(category) ? '其他' : isRetireeSalaryCategory(category) ? '退休' : '在职'
 }
 
@@ -396,7 +398,7 @@ export async function savePeriod(
       ]
     }
     const salaryCategories = Array.from(new Set(records.map((record) => record.salaryCategory).filter(Boolean)))
-    const validRowCount = records.filter((record) => record.name && record.idCard).length
+    const validRowCount = records.filter((record) => record.name && (record.idCard || record.salaryTypeId === 'local-temporary')).length
     if (periodId) {
       if (partialReplace) {
         const remove = database.prepare('DELETE FROM history_salary_records WHERE period_id = ? AND id = ?')
@@ -464,7 +466,7 @@ export async function savePeriod(
       }>(
         database,
         `SELECT COUNT(*) AS row_count,
-                SUM(CASE WHEN TRIM(name) <> '' AND TRIM(id_card) <> '' THEN 1 ELSE 0 END) AS valid_row_count
+                SUM(CASE WHEN TRIM(name) <> '' AND (TRIM(id_card) <> '' OR salary_type_id = 'local-temporary') THEN 1 ELSE 0 END) AS valid_row_count
          FROM history_salary_records WHERE period_id = ?`,
         [periodId]
       )

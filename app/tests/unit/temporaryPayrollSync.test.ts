@@ -31,6 +31,7 @@ vi.mock('../../src/main/reimbursement/services/mobileSyncServer', () => ({
   pauseMobileSyncServerForDatabaseWork: async () => async () => {}
 }))
 
+import { ensureHistorySalarySchema } from '../../src/main/db/historySalarySchema'
 import { ensureTemporaryPayrollSchema } from '../../src/main/db/temporaryPayrollSchema'
 import { ensureSyncSchema } from '../../src/main/services/sync/syncSchema'
 import { ensureSyncTableRegistry } from '../../src/main/services/sync/syncRegistryStore'
@@ -49,6 +50,7 @@ const period = '2026-10'
 async function open(node: string): Promise<DatabaseSync> {
   const db = new DatabaseSync(':memory:')
   db.exec('PRAGMA foreign_keys=ON; CREATE TABLE app_settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT)')
+  await ensureHistorySalarySchema(db as never)
   await ensureTemporaryPayrollSchema(db as never)
   await ensureSyncTableRegistry(db as never, { strict: true })
   await ensureSyncSchema(db as never)

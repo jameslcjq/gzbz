@@ -3,7 +3,7 @@ import { ensureTemporaryPayrollSchema } from '../../db/temporaryPayrollSchema'
 import { loadActiveSideTotals, type ActiveSideTotals } from './activeSideTotals'
 import { parseDeclarationWorkbook, type DeclarationParseRow } from './declarationWorkbook'
 import { readTemporaryPayrollTotals } from './temporaryPayrollStore'
-import { readTemporaryPayrollStoredPeriod, readTemporaryPayrollUnitContext } from './temporaryPayrollLedgerService'
+import { assertTemporaryPayrollPeriodWritable, readTemporaryPayrollStoredPeriod, readTemporaryPayrollUnitContext } from './temporaryPayrollLedgerService'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { readUnitSettings } from '../unitSettings'
 import {
@@ -239,6 +239,7 @@ async function runTemporaryPayrollReconcileUnlocked(
     const database = await getDatabase()
     await run(database, 'BEGIN IMMEDIATE')
     try {
+      await assertTemporaryPayrollPeriodWritable(period)
       const currentUnit = await readTemporaryPayrollUnitContext()
       if (currentUnit.unitKey !== originalUnit.unitKey || currentUnit.unitKey !== temporary.unitKey) {
         throw new Error('核对期间单位已变化，请重新核对')
