@@ -576,7 +576,8 @@ async function runGov5Tech(): Promise<StatReportResult> {
         indent: 1,
         filter: [
           postCategoryFilter('专业技术人员'),
-          { field: '职称', op: 'contains', values: item.values }
+          // 钻取沿用本次统计真正入组的记录，保留类别优先级和既有身份去重。
+          { field: 'id', op: 'eq', values: subset.map((candidate) => String(candidate.id)) }
         ],
         filterDesc: `专业技术人员，职称包含：${item.values.join('、')}`
       })
@@ -590,7 +591,10 @@ async function runGov5Tech(): Promise<StatReportResult> {
     reportRows.push(
       row('其他/未识别', makeGovMetrics(other), {
         indent: 1,
-        filter: [postCategoryFilter('专业技术人员')],
+        filter: [
+          postCategoryFilter('专业技术人员'),
+          { field: 'id', op: 'eq', values: other.map((candidate) => String(candidate.id)) }
+        ],
         filterDesc: '专业技术人员中未归入上述职称类别'
       })
     )
