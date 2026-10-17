@@ -63,6 +63,16 @@
 - **防护**：仅在打印媒体下隐藏状态提示区，屏幕提示保留。`monthlyPayrollPrintVisibility.test.ts` 使用实际组件样式及提示区结构，通过 Electron Chromium 生成凭证和报表 PDF，断言提示不进入 PDF、正式标题和金额仍保留，并检查屏幕提示可见；修复前测试因 PDF 含提示失败，修复后通过。
 - **验证边界**：测试使用虚构数据及临时目录，不连接生产库；真实打印机的纸张、驱动和套打位置仍需现场确认。
 
+## CI 验收未决项
+
+### Windows Electron 安全回归拒绝测试主窗口（2026-10-17 复核，未修复）
+
+- **现象与位置**：`test:electron-security` 的独立 harness 调用 `app:get-version` 时，`assertTrustedIpcSender` 报“该接口只允许可信主窗口的主页面调用”；该步骤退出 1，后续同步服务 HTTP 回归被跳过。
+- **级别与范围**：P2，Windows 自动验收未通过；现有证据不能推定生产权限绕过或资金数据错误。本地隔离检查通过不替代 Windows 验收。
+- **已确认的边界**：改动前 `3ed36d9`（2.6.51）CI run 39006771178 attempt 3 和打印源码 `4ce0132`（2.6.53）CI run 39030762767 均出现同一失败；相关 guard、主窗口信任登记、harness、runner 和 workflow 未修改，新字体/打印设置服务不在 harness 依赖链中。
+- **原因与建议**：具体失败条件未定位；应在 Windows 独立检查窗口对象、主 frame 身份与页面 URL 比较结果，保留可信窗口保护和原断言，不先归为误报或放宽权限。本轮仅记录。
+- **相关**：[打印实施与 CI 记录](print-settings-implementation.md#github-ci-最终源码复核)、`app/scripts/electron-security-harness.ts`、`app/src/main/ipc/ipcGuard.ts`。
+
 ## 数据安全类
 
 ### 一次"重新同步本月"会覆盖本地主本

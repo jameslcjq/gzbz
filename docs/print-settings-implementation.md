@@ -106,6 +106,15 @@
 
 完整单元测试两项既有失败：`monthlyPayrollPrintVisibility.test.ts` 在原始 Linux/root 环境不能启动无 `--no-sandbox` 参数的 Electron；`reimbursementImportPaths.test.ts` 的 Windows 字面路径断言与 Linux 解析不同。原可见性测试还在隔离桌面中复核过，能启动并生成 PDF，但其旧 `pdf-parse` 报 `Illegal character` / `bad XRef entry`，该项仍记失败；未修改测试、降级断言或升级依赖使其变绿。新的纸面检查使用实际 Chromium PDF 与 Poppler/像素核对，不代替这项原测试的状态。
 
+### GitHub CI 最终源码复核
+
+打印源码提交 `4ce0132eda500d99f079ef6c3d2f9f3e31142075` 的 [CI run 39030762767](https://github.com/jameslcjq/gzbz/actions/runs/39030762767) 已完成，整体仍为失败。本节是该源码的验证补记，后续文档提交不改变被测源码。
+
+- Windows：月结完整流程、两机同步完整流程和桌面源码构建通过；此前 PR #11 的完整同步超时在这次没有重现，原超时原因仍未定位，不能据此宣称已修复。
+- Windows：Electron 安全回归在 `app:get-version` 的 `assertTrustedIpcSender` 报“该接口只允许可信主窗口的主页面调用”，后续同步服务 HTTP 回归被跳过。本地隔离测试通过不能替代这项 Windows 验收。
+- 改动前 `3ed36d9`（2.6.51）的 [CI run 39006771178，attempt 3](https://github.com/jameslcjq/gzbz/actions/runs/39006771178/attempts/3) 已出现相同安全回归失败。相关 guard、主窗口信任登记、安全 harness、runner 和 workflow 在 `3ed36d9`、`25a5f87` 与本轮源码之间完全相同；字体/打印设置服务不在该 harness 的依赖链中。因此已确认失败早于打印改动，具体断言分支的失败原因仍待在 Windows 定位，不归为已确认的打印回归或误报。
+- Ubuntu：类型检查通过；单元测试 1,438 通过、上述两项既有失败。注入脚本检查因前置测试失败被跳过；本地独立执行的 26 项检查通过。
+
 ### 纸面样本结果
 
 | 虚构样本 | 纸型与比例 | 预览 / 直接 PDF |
@@ -132,6 +141,7 @@
 
 - Windows 的真实字体枚举、驱动、非打印边距和针式进纸误差未实机验证；屏幕缩放也不代表用尺量屏幕会等于纸张的物理尺寸。
 - 当前环境缺 Wine，不能把源码构建或未完成的 Windows 产物称为已验收安装包。
-- PR #11 先前的 Windows 完整同步超时仍未定位；本次不改同步 harness、断言或时限，也不以打印验证替代同步验证。
+- PR #11 先前的 Windows 完整同步超时仍未定位；最终源码 CI 的完整同步已通过，本次不改同步 harness、断言或时限，也不以单次通过认定原超时已修复。
+- Windows Electron 安全回归在改动前和当前源码均因可信主窗口断言失败；HTTP 回归随之被跳过。相关代码未变，根因未定位，整体 CI 未全绿。
 - 本次未改变既有业务资金计算、正式财政科目映射或临时工资与混合社保付款的后续业务边界。
 - 已无新增阻断性的打印代码问题；上述平台、原测试和既有 CI 限制保留，不宣称整个仓库所有历史问题都已解决。
