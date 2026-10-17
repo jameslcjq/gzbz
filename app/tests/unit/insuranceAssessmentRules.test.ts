@@ -5,7 +5,7 @@ import type { AssessmentInput, InsuranceKind } from '../../src/shared/insuranceA
 const id='110101199001010011'
 function sample(medicalMode: 'included'|'excluded'|'separate'='excluded'){
   const kinds:InsuranceKind[]=['pension-established','annuity','medical','unemployment',...(medicalMode==='separate'?['major-medical' as const]:[])]
-  const input:AssessmentInput={files:kinds.map(kind=>({path:kind,kind,medicalMode})),employment:'established',batchCode:'',excludedIds:[],action:'normal',historyMonths:[],priorHandlingVerified:false}
+  const input:AssessmentInput={mode:'manual',files:kinds.map(kind=>({path:kind,kind,medicalMode})),employment:'established',batchCode:'',excludedIds:[],action:'normal',historyMonths:[],priorHandlingVerified:false}
   const bytes=new Map(kinds.map(kind=>{
     const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['姓名','证件号码','个人应缴费额','费款所属期起','费款所属期止','单位名称'],['虚构人员',id,kind==='major-medical'?5:10,'2026-10','2026-10','虚构学校']]),'明细')
     return [kind,XLSX.write(book,{bookType:'xlsx',type:'buffer'}) as Buffer]

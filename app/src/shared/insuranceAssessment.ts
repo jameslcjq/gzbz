@@ -1,8 +1,10 @@
 export type InsuranceKind = 'pension-established' | 'pension-employee' | 'annuity' | 'medical' | 'unemployment' | 'major-medical'
 export type InsuranceField = '养老保险缴费' | '职业年金缴费' | '医疗保险' | '失业保险'
 export type AssessmentInput = {
-  files: Array<{ path: string; kind: InsuranceKind; medicalMode?: 'included' | 'excluded' | 'separate' }>
-  employment: 'established' | 'employee' | 'temporary'
+  files: Array<{ path: string; kind?: InsuranceKind; medicalMode?: 'included' | 'excluded' | 'separate' }>
+  mode?: 'auto' | 'manual'
+  batchSelections?: Record<string, string>
+  employment?: 'established' | 'employee' | 'temporary'
   batchCode: string
   excludedIds: string[]
   action: 'normal' | 'arrears' | 'both'
@@ -19,7 +21,16 @@ export type InsuranceFinalResult = {
 export type AssessmentPreview = {
   previewId: string; version: number; unitName: string; executionMonth: string
   rows: AssessmentRow[]; blockers: string[]; warnings: string[]
+  files?: AssessmentFileDiagnostic[]
+  persons?: AssessmentPersonDiagnostic[]
+  missingKinds?: InsuranceKind[]
+  batchChoices?: Array<{ idCard: string; name: string; batches: string[] }>
+  arrearsSummary?: AssessmentArrearsSummary[]
   reviewPath?: string; canApply: boolean; applied: boolean; message?: string
 }
 export type AssessmentToken = { previewId: string; version: number }
 export type InsuranceResultAction = { key: string; action: 'execute' | 'cancel'; evidence: string }
+
+export type AssessmentFileDiagnostic = { path: string; kinds: InsuranceKind[]; issues: string[] }
+export type AssessmentPersonDiagnostic = { idCard: string; name: string; month: string; employment: 'established' | 'employee' | 'temporary' | 'unresolved'; missingKinds: InsuranceKind[]; issues: string[]; excluded: boolean }
+export type AssessmentArrearsSummary = { idCard: string; name: string; net: number; arrears: number; refund: number }

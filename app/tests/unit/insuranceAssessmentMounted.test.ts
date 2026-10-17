@@ -75,6 +75,7 @@ it('scope changes discard in-flight assessment preview',async()=>{
   const {root,api,p}=await mount();let finish!:(p:unknown)=>void
   api.previewInsuranceAssessment.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}) as any)
   const pending=find(root,'计算预览（不写入）').props.onClick();await tick()
-  all(root).find(n=>n.type==='el-input')!.props['onUpdate:modelValue']('002');await tick();finish(p);await pending;await tick()
+  const action = all(root).find(n => n.type === 'el-select' && n.props.modelValue === 'normal')!
+  action.props['onUpdate:modelValue']('both');await tick();finish(p);await pending;await tick()
   expect(all(root).some(n=>n.type==='el-button'&&text(n)==='生成核对表（不修改工资）')).toBe(false)
 })

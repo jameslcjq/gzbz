@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
 
-/** Inspection only: preserve evidence, never infer scheme, personal contribution or identity. */
+/** Read-only inspection: preserve source evidence; interpretation stays in assessment rules. */
 const aliases = {
   name: ['姓名', '人员姓名'],
   identity: ['证件号码', '身份证号', '身份证号码'],
@@ -14,7 +14,8 @@ const aliases = {
   periodStart: ['费款所属期起'],
   periodEnd: ['费款所属期止'],
   item: ['征收项目', '险种'],
-  category: ['征收品目']
+  category: ['征收品目'],
+  medicalInclusion: ['医疗包含方式', '基本医疗是否包含大额医疗', '医疗是否包含大病']
 } as const
 type Field = keyof typeof aliases
 export type InsuranceRawCell = { column: number; value: string | number | boolean | null; type: string; formula?: string }
