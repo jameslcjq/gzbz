@@ -11,6 +11,7 @@ export const RENDERER_SETTING_KEYS = new Set([
   'reimbursement.print.reportScale',
   'reimbursement.print.reportSideMargin',
   'reimbursement.print.showA4Frame',
+  'reimbursement.print.layoutProfiles',
   // 差旅四种单据的套打版面（纸张尺寸 + 偏移），一条 JSON
   'reimbursement.print.travel.layout',
   // 差旅单据用哪台打印机。加版面那次漏了这一条，于是「保存差旅打印机失败：

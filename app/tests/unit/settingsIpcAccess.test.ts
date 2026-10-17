@@ -23,6 +23,13 @@ describe('通用设置 IPC 的访问边界', () => {
     expect((await invoke('set', 'reimbursement.print.reportPrinterName', '打印机')).success).toBe(true)
     expect(state.setSetting).toHaveBeenCalledWith('reimbursement.print.reportPrinterName', '打印机')
   })
+  it('R-PRINT-20261017-01 报账字体和版面配置只开放专用本机打印键', async () => {
+    const value = JSON.stringify({ profiles: { fictional: { fontFamily: '虚构字体', scalePercent: 95.2 } } })
+    expect((await invoke('set', 'reimbursement.print.layoutProfiles', value)).success).toBe(true)
+    expect(state.setSetting).toHaveBeenCalledWith('reimbursement.print.layoutProfiles', value)
+    expect((await invoke('get', 'reimbursement.print.layoutProfiles')).success).toBe(true)
+    expect((await invoke('set', 'reimbursement.print.secretFontCommand', 'bad')).success).toBe(false)
+  })
   it.each(['mobile.sync.desktopToken', 'mobile.sync.nodePath', 'mobile.sync.serverUrl', 'unit', 'unknown', '__proto__'])('拒绝读取和覆盖内部配置 %s', async (key) => {
     expect((await invoke('get', key)).success).toBe(false)
     expect((await invoke('set', key, 'malicious')).success).toBe(false)

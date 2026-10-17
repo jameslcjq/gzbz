@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx'
 import { readExternalWorkbook } from '../readExternalWorkbook'
 import { normalizeHeader, normalizeIdCard, num, text } from '../monthly-payroll/monthlyPayrollUtils'
 import type { CellValue } from '../monthly-payroll/monthlyPayrollTypes'
+import type { TemporaryPayrollAmountSources } from '../../../shared/temporaryPayrollLedger'
 import {
   roundCent,
   validateTemporaryPayrollRow,
@@ -23,8 +24,8 @@ import {
  *   - 合计行在列名行**上面**，不会混进数据；
  *   - 预留空行必须整行跳过，否则 100 个空人会进库，人数关卡当场挂掉。
  *
- * 单位承担八列按定稿允许留空（外部核算方可能只给得出合计），留空即为 0，
- * 由核对关卡去发现来源缺失，解析这层不替业务做判断。
+ * 金额缺失沿用原核对小计的 0 存储，但同时逐格保存 missing/imported，台账读取为
+ * 空白或明确金额；单位七项和个人实发分别核算，不把缺失推算成已核定金额。
  */
 
 /** 列名 → 工资收入字段。 */
@@ -101,7 +102,12 @@ export interface TemporaryPayrollWorkbookResult {
   /** 每人各险种缴费基数；只留存，不参与计算。 */
   basesByRow: Array<Partial<Record<CoverageFlagKey, number>>>
   /** 每人的部门与银行账号，下发模板要按这个回填。 */
-  profilesByRow: Array<{ department: string; bankAccount: string }>
+  profilesByRow: Array<{
+    department: string; bankAccount: string; jobTitle?: string; businessType?: string;
+    bankName?: string; taxIncomeCategory?: string
+  }>
+  /** 明确填写 0 与未提供列/空白格分别标记；可选仅兼容既有解析测试替身。 */
+  amountSourcesByRow?: TemporaryPayrollAmountSources[]
   /** 模板里有没有六个参保开关。没有时参保人数口径降级，见 `isInsured`。 */
   hasCoverageFlags: boolean
   /** 跳过的空白预留行数，用于导入预览如实说明。 */
@@ -159,6 +165,12 @@ export function parseTemporaryPayrollSheet(
   // 合计行的「合　计」写在序号列，不在姓名列。
   const totalMarkerIndex = column('序号')
   const bankAccountIndex = column('银行账号')
+  const profileIndexes = [
+    ['jobTitle', column('岗位', '职务', '岗位名称')],
+    ['businessType', column('业务类别', '人员类别')],
+    ['bankName', column('开户银行', '银行名称')],
+    ['taxIncomeCategory', column('所得项目', '个税所得类别')]
+  ] as const
 
   const title = rows
     .slice(0, headerIndex)
@@ -167,7 +179,8 @@ export function parseTemporaryPayrollSheet(
 
   const parsed: TemporaryPayrollRow[] = []
   const bases: Array<Partial<Record<CoverageFlagKey, number>>> = []
-  const profiles: Array<{ department: string; bankAccount: string }> = []
+  const profiles: TemporaryPayrollWorkbookResult['profilesByRow'] = []
+  const amountSourcesByRow: TemporaryPayrollAmountSources[] = []
   const issues: TemporaryPayrollIssue[] = []
   let skippedBlankRows = 0
 
@@ -225,6 +238,20 @@ export function parseTemporaryPayrollSheet(
     // 姓名列直接写着合计的也不能当人处理。
     if (/合\s*计|小\s*计|总\s*计/.test(name)) continue
 
+    const amountSources: TemporaryPayrollAmountSources = {}
+    for (const [group, indexes] of [
+      ['earnings', earningIndexes], ['personalInsurance', personalIndexes],
+      ['employerInsurance', employerIndexes], ['otherDeductions', otherIndexes], ['bases', baseIndexes]
+    ] as const) {
+      for (const [at, key] of indexes) {
+        const supplied = at >= 0 && hasValue(row[at])
+        amountSources[`${group}.${key}`] = supplied ? 'imported' : 'missing'
+        if (supplied && !Number.isFinite(Number(text(row[at]).replace(/,/g, '')))) {
+          issues.push({ rowIndex: index + 1, code: 'invalid-amount', message: `${group}.${key} 不是有效金额，请填数字或留空` })
+        }
+      }
+    }
+
     const coverage: Partial<Record<CoverageFlagKey, boolean>> = {}
     for (const [at, flag] of coverageIndexes) {
       if (at < 0) continue
@@ -235,7 +262,7 @@ export function parseTemporaryPayrollSheet(
     for (const [at, flag] of baseIndexes) {
       if (at < 0) continue
       const value = roundCent(num(row[at]))
-      if (value !== 0) base[flag] = value
+      if (hasValue(row[at])) base[flag] = value
     }
 
     const record: TemporaryPayrollRow = {
@@ -258,11 +285,13 @@ export function parseTemporaryPayrollSheet(
     }
     profiles.push({
       department: departmentIndex >= 0 ? text(row[departmentIndex]) : '',
-      bankAccount: bankAccountIndex >= 0 ? text(row[bankAccountIndex]) : ''
+      bankAccount: bankAccountIndex >= 0 ? text(row[bankAccountIndex]) : '',
+      ...Object.fromEntries(profileIndexes.filter(([, at]) => at >= 0).map(([key, at]) => [key, text(row[at])]))
     })
 
     parsed.push(record)
     bases.push(base)
+    amountSourcesByRow.push(amountSources)
     issues.push(...validateTemporaryPayrollRow(record))
   }
 
@@ -276,6 +305,7 @@ export function parseTemporaryPayrollSheet(
     rows: parsed,
     basesByRow: bases,
     profilesByRow: profiles,
+    amountSourcesByRow,
     /** 模板没有参保开关时，参保人数只能退回「金额非零」判断，界面要如实标注这处降级。 */
     hasCoverageFlags: coverageIndexes.some(([at]) => at >= 0),
     skippedBlankRows,

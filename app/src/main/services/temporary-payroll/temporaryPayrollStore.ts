@@ -1,20 +1,32 @@
-import { all, get, getDatabase, run, runWithLastId } from '../../db/connection'
+import { createHash } from 'node:crypto'
+import { all, get, getDatabase, run } from '../../db/connection'
 import { ensureTemporaryPayrollSchema } from '../../db/temporaryPayrollSchema'
 import { historyUnitKey } from '../historySalary'
 import { readUnitSettings } from '../unitSettings'
-import { loadActiveSideTotals } from './activeSideTotals'
 import { parseTemporaryPayrollWorkbook } from './temporaryPayrollWorkbook'
+import { withBusinessOperation, withExclusiveBusinessOperation } from '../businessOperationGate'
 import {
-  computeTemporaryPayrollRowTotals,
+  normalizeTemporaryPayrollLedgerRows,
+  persistTemporaryPayrollLedgerVersion,
+  readTemporaryPayrollActivePeople,
+  readTemporaryPayrollLedgerRows,
+  readTemporaryPayrollUnitContext,
+  splitTemporaryPayrollPeriod,
+  withTemporaryPayrollAmountSources
+} from './temporaryPayrollLedgerService'
+import type {
+  TemporaryPayrollImportOptions,
+  TemporaryPayrollImportPersonDifference,
+  TemporaryPayrollLedgerRowInput
+} from '../../../shared/temporaryPayrollLedger'
+import {
   findDuplicatePeople,
   findOverlapWithActive,
   summarizeTemporaryPayroll,
-  type CoverageFlagKey,
   type InsuranceItemKey,
   type TemporaryPayrollImportPreview,
   type TemporaryPayrollImportResult,
   type TemporaryPayrollPeriodSummary,
-  type TemporaryPayrollRow,
   type TemporaryPayrollStatus
 } from '../../../shared/temporaryPayroll'
 
@@ -30,8 +42,8 @@ export type {
  *
  * **整月替换，保留版本。** 同一个月再次导入时，新建一个 `import_version`，把旧版本的
  * `is_current` 清掉，旧明细原样留着。这与三张工资表的「非空只增不改」正好相反，是故意的：
- * 三张表是本地主本、人工直接在上面改，覆盖会毁掉手工调整；临时表是外部核定结果的导入件，
- * 本地不改它，所以整月替换才对。不要「统一」这两条规则。
+ * 临时工资现在允许人工编辑；重导人工版本必须绑定预览的内容及版本，并明确确认整月替换。
+ * 修改与导入都形成新版本，原记录及付款事实继续保留，不改变三张工资表的导入规则。
  */
 
 function periodText(year: number, month: number): string {
@@ -39,9 +51,7 @@ function periodText(year: number, month: number): string {
 }
 
 function splitPeriod(period: string): { year: number; month: number } {
-  const matched = /^(\d{4})-(\d{2})$/.exec(period)
-  if (!matched) throw new Error(`月份格式应为 YYYY-MM：${period}`)
-  return { year: Number(matched[1]), month: Number(matched[2]) }
+  return splitTemporaryPayrollPeriod(period)
 }
 
 async function currentUnitKey(): Promise<{ unitKey: string; unitCode: string; unitName: string }> {
@@ -61,12 +71,12 @@ async function ensureSchema(): Promise<void> {
 async function findCurrentPeriodRow(
   unitKey: string,
   period: string
-): Promise<{ id: number; import_version: number; status: string; has_coverage_flags: number } | undefined> {
+): Promise<{ id: number; import_version: number; status: string; has_coverage_flags: number; has_manual_edits: number } | undefined> {
   const { year, month } = splitPeriod(period)
   const database = await getDatabase()
-  return await get<{ id: number; import_version: number; status: string; has_coverage_flags: number }>(
+  return await get<{ id: number; import_version: number; status: string; has_coverage_flags: number; has_manual_edits: number }>(
     database,
-    `SELECT id, import_version, status, has_coverage_flags FROM temporary_payroll_periods
+    `SELECT id, import_version, status, has_coverage_flags, has_manual_edits FROM temporary_payroll_periods
      WHERE unit_key = ? AND year = ? AND month = ? AND is_current = 1`,
     [unitKey, year, month]
   )
@@ -115,6 +125,14 @@ export async function previewTemporaryPayrollImport(
   fallbackPeriod?: string,
   parsedOverride?: Awaited<ReturnType<typeof parseTemporaryPayrollWorkbook>>
 ): Promise<TemporaryPayrollImportPreview> {
+  return withBusinessOperation(() => previewTemporaryPayrollImportUnlocked(filePath, fallbackPeriod, parsedOverride))
+}
+
+async function previewTemporaryPayrollImportUnlocked(
+  filePath: string,
+  fallbackPeriod?: string,
+  parsedOverride?: Awaited<ReturnType<typeof parseTemporaryPayrollWorkbook>>
+): Promise<TemporaryPayrollImportPreview> {
   await ensureSchema()
   const parsed = parsedOverride ?? await parseTemporaryPayrollWorkbook(filePath)
   const blockers: string[] = []
@@ -132,7 +150,8 @@ export async function previewTemporaryPayrollImport(
   // 与当月在职人员身份重叠：同一个人两边都算会让金额重复计入。
   let overlap: ReturnType<typeof findOverlapWithActive> = []
   if (period) {
-    const active = await loadActiveSideTotals(period)
+    splitTemporaryPayrollPeriod(period)
+    const active = await readTemporaryPayrollActivePeople(period)
     overlap = findOverlapWithActive(parsed.rows, active.idCards, active.names)
     for (const item of overlap) {
       if (item.byName) {
@@ -152,8 +171,19 @@ export async function previewTemporaryPayrollImport(
 
   const { unitKey } = await currentUnitKey()
   const existing = period ? await findCurrentPeriodRow(unitKey, period) : undefined
+  const unit = await readTemporaryPayrollUnitContext()
+  if (!unit.enabled) blockers.push('临时人员工资功能已停用，请先在单位设置中启用')
+  if (existing?.status === 'archived') blockers.push(`${period} 已归档，不能再导入；请先撤销归档`)
   const existingPeople = existing ? await readPeopleOfPeriod(existing.id) : []
   const incomingPeople = parsed.rows.map((row) => `${row.name}|${row.idCard}`)
+  const incomingRows = importedLedgerRows(parsed)
+  const oldRows = existing ? await readTemporaryPayrollLedgerRows(existing.id) : []
+  const sourceContentHash = createHash('sha256').update(JSON.stringify({
+    period, unitName: parsed.unitName, preparedBy: parsed.preparedBy, reviewedBy: parsed.reviewedBy,
+    rows: incomingRows, issues: parsed.issues
+  })).digest('hex')
+  const hasManualEdits = Number(existing?.has_manual_edits) === 1
+  if (hasManualEdits) warnings.push('本月含人工修改；确认整月替换后，旧人工版本保留在历史中，新版以本次导入为准')
 
   const summary = summarizeTemporaryPayroll(parsed.rows)
   if (summary.rowsWithoutIdCard > 0) {
@@ -167,6 +197,9 @@ export async function previewTemporaryPayrollImport(
     unitName: parsed.unitName,
     preparedBy: parsed.preparedBy,
     existingVersion: existing?.import_version ?? 0,
+    hasManualEdits,
+    sourceContentHash,
+    personDifferences: temporaryPayrollPersonDifferences(oldRows, incomingRows),
     existingPeopleCount: existingPeople.length,
     rowCount: summary.rowCount,
     peopleCount: summary.peopleCount,
@@ -188,92 +221,78 @@ export async function previewTemporaryPayrollImport(
 /** 整月替换导入。已归档的月份不允许再导入。 */
 export async function commitTemporaryPayrollImport(
   filePath: string,
-  fallbackPeriod?: string
+  fallbackPeriod?: string,
+  options?: TemporaryPayrollImportOptions
 ): Promise<TemporaryPayrollImportResult> {
-  const parsed = await parseTemporaryPayrollWorkbook(filePath)
-  const preview = await previewTemporaryPayrollImport(filePath, fallbackPeriod, parsed)
-  if (preview.blockers.length) {
-    throw new Error(`临时人员工资表不能导入：${preview.blockers.join('；')}`)
-  }
-
-  const { unitKey, unitCode, unitName } = await currentUnitKey()
-  const { year, month } = splitPeriod(preview.period)
-  const database = await getDatabase()
-
-  const existing = await findCurrentPeriodRow(unitKey, preview.period)
-  if (existing?.status === 'archived') {
-    throw new Error(`${preview.period} 已归档，不能再导入；要改动请先撤销归档`)
-  }
-
-  const summary = summarizeTemporaryPayroll(parsed.rows)
-  const nextVersionRow = await get<{ next: number }>(
-    database,
-    `SELECT COALESCE(MAX(import_version), 0) + 1 AS next FROM temporary_payroll_periods
-     WHERE unit_key = ? AND year = ? AND month = ?`,
-    [unitKey, year, month]
-  )
-  const importVersion = nextVersionRow?.next ?? 1
-
-  await run(database, 'BEGIN IMMEDIATE')
-  try {
-    // 先让旧版本退位，部分唯一索引不允许同月存在两条 is_current。
-    await run(
-      database,
-      `UPDATE temporary_payroll_periods SET is_current = 0, updated_at = CURRENT_TIMESTAMP
-       WHERE unit_key = ? AND year = ? AND month = ? AND is_current = 1`,
-      [unitKey, year, month]
-    )
-    const inserted = await runWithLastId(
-      database,
-      `INSERT INTO temporary_payroll_periods
-         (unit_key, unit_code, unit_name, year, month, import_version, is_current, status,
-          source_file_name, row_count, people_count, gross_pay, deduction_total, net_pay,
-          employer_total, personal_tax, has_coverage_flags)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        unitKey,
-        unitCode,
-        unitName,
-        year,
-        month,
-        importVersion,
-        basename(filePath),
-        summary.rowCount,
-        summary.peopleCount,
-        summary.grossPay,
-        summary.deductionTotal,
-        summary.netPay,
-        summary.employerTotal,
-        summary.personalTax,
-        parsed.hasCoverageFlags ? 1 : 0
-      ]
-    )
-    for (const [index, row] of parsed.rows.entries()) {
-      await insertRecord(
-        inserted.lastId,
-        row,
-        parsed.basesByRow[index] ?? {},
-        parsed.profilesByRow[index] ?? { department: '', bankAccount: '' }
-      )
+  return withExclusiveBusinessOperation('导入临时工资台账', async () => {
+    const unit = await readTemporaryPayrollUnitContext()
+    const parsed = await parseTemporaryPayrollWorkbook(filePath)
+    const preview = await previewTemporaryPayrollImport(filePath, fallbackPeriod, parsed)
+    if (preview.blockers.length) throw new Error(`临时人员工资表不能导入：${preview.blockers.join('；')}`)
+    if (options && (!Number.isSafeInteger(options.expectedVersion) || options.expectedVersion < 0 || options.expectedVersion !== preview.existingVersion)) {
+      throw new Error('临时工资版本已变化，请刷新并重新预览后导入')
     }
-    // 原始文件的绝对路径只留本机，不随业务数据包过机器。
-    await run(
-      database,
-      'INSERT INTO temporary_payroll_local_files (period_id, role, absolute_path) VALUES (?, ?, ?)',
-      [inserted.lastId, 'source', filePath]
-    )
-    await run(database, 'COMMIT')
+    if (options && options.sourceContentHash !== preview.sourceContentHash) throw new Error('临时工资导入内容已变化，请重新预览并确认')
+    const confirmedManual = Boolean(options && options.confirmReplaceManualEdits === true)
+    if (preview.hasManualEdits && !confirmedManual) throw new Error('本月含人工修改，请先预览差异并明确确认整月替换')
+    const rows = withTemporaryPayrollAmountSources(normalizeTemporaryPayrollLedgerRows(importedLedgerRows(parsed)), 'imported')
+    const saved = await persistTemporaryPayrollLedgerVersion({
+      period: preview.period, expectedVersion: options?.expectedVersion ?? preview.existingVersion, unit,
+      rows, versionSource: 'import', hasManualEdits: false, sourceFileName: basename(filePath),
+      sourceContentHash: preview.sourceContentHash, sourceFilePath: filePath, confirmReplaceManualEdits: confirmedManual
+    })
     return {
       period: preview.period,
-      importVersion,
-      rowCount: summary.rowCount,
-      peopleCount: summary.peopleCount,
-      replacedVersion: existing?.import_version ?? 0
+      importVersion: saved.importVersion,
+      rowCount: preview.rowCount,
+      peopleCount: preview.peopleCount,
+      replacedVersion: saved.replacedVersion
     }
-  } catch (error) {
-    await run(database, 'ROLLBACK')
-    throw error
+  })
+}
+
+function importedLedgerRows(parsed: Awaited<ReturnType<typeof parseTemporaryPayrollWorkbook>>): TemporaryPayrollLedgerRowInput[] {
+  return parsed.rows.map((row, index) => {
+    const profile = parsed.profilesByRow[index] ?? { department: '', bankAccount: '' }
+    const sources = parsed.amountSourcesByRow?.[index]
+    const amounts = (group: string, value: Record<string, number | undefined>): Record<string, number | null> =>
+      Object.fromEntries(Object.entries(value).map(([key, amount]) => [key, sources?.[`${group}.${key}`] === 'missing' ? null : amount ?? null]))
+    return {
+      rowIndex: row.rowIndex, name: row.name, idCard: row.idCard,
+      department: profile.department, bankAccount: profile.bankAccount, jobTitle: profile.jobTitle ?? '',
+      businessType: profile.businessType ?? '', bankName: profile.bankName ?? '', taxIncomeCategory: profile.taxIncomeCategory ?? '',
+      earnings: amounts('earnings', row.earnings), personalInsurance: amounts('personalInsurance', row.personalInsurance),
+      employerInsurance: amounts('employerInsurance', row.employerInsurance), otherDeductions: amounts('otherDeductions', row.otherDeductions),
+      bases: amounts('bases', parsed.basesByRow[index] ?? {}), coverage: row.coverage, remark: row.remark ?? ''
+    }
+  })
+}
+
+function temporaryPayrollPersonDifferences(previous: TemporaryPayrollLedgerRowInput[], incoming: TemporaryPayrollLedgerRowInput[]): TemporaryPayrollImportPersonDifference[] {
+  type Value = string | number | boolean | null
+  const flatten = (row: TemporaryPayrollLedgerRowInput): Record<string, Value> => {
+    const values: Record<string, Value> = {}
+    for (const [key, value] of Object.entries(row)) {
+      if (key === 'rowIndex' || key === 'amountSources' || key === 'totals') continue
+      if (value && typeof value === 'object') for (const [field, amount] of Object.entries(value)) values[`${key}.${field}`] = amount as Value ?? null
+      else values[key] = value as Value ?? null
+    }
+    return values
   }
+  const identify = (row: TemporaryPayrollLedgerRowInput): string => row.idCard ? `id:${row.idCard}` : `name:${row.name}`
+  const old = new Map(previous.map((row) => [identify(row), row]))
+  const result: TemporaryPayrollImportPersonDifference[] = []
+  for (const row of incoming) {
+    const before = old.get(identify(row))
+    const a = before ? flatten(before) : {}
+    const b = flatten(row)
+    const changes = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((key) => (a[key] ?? null) !== (b[key] ?? null))
+      .map((field) => ({ field, before: a[field] ?? null, after: b[field] ?? null }))
+    if (!before || changes.length) result.push({ name: row.name, idCard: row.idCard, kind: before ? 'changed' : 'added', changes })
+    old.delete(identify(row))
+  }
+  for (const row of old.values()) result.push({ name: row.name, idCard: row.idCard, kind: 'removed', changes: Object.entries(flatten(row)).map(([field, before]) => ({ field, before, after: null })) })
+  return result
 }
 
 const PERSONAL_COLUMN: ReadonlyArray<[string, InsuranceItemKey]> = [
@@ -293,76 +312,6 @@ const EMPLOYER_COLUMN: ReadonlyArray<[string, InsuranceItemKey]> = [
   ['maternity_employer', 'maternity'],
   ['housing_employer', 'housing']
 ]
-
-const COVERAGE_COLUMN: ReadonlyArray<[string, CoverageFlagKey]> = [
-  ['coverage_pension', 'pension'],
-  ['coverage_medical', 'medical'],
-  ['coverage_unemployment', 'unemployment'],
-  ['coverage_injury', 'injury'],
-  ['coverage_maternity', 'maternity'],
-  ['coverage_housing', 'housing']
-]
-
-const coverageKnownMask = (row: TemporaryPayrollRow): number =>
-  COVERAGE_COLUMN.reduce(
-    (mask, [, key], index) => row.coverage[key] === undefined ? mask : mask | (1 << index),
-    0
-  )
-
-const BASE_COLUMN: ReadonlyArray<[string, CoverageFlagKey]> = [
-  ['base_pension', 'pension'],
-  ['base_medical', 'medical'],
-  ['base_unemployment', 'unemployment'],
-  ['base_injury', 'injury'],
-  ['base_maternity', 'maternity'],
-  ['base_housing', 'housing']
-]
-
-async function insertRecord(
-  periodId: number,
-  row: TemporaryPayrollRow,
-  bases: Partial<Record<CoverageFlagKey, number>>,
-  profile: { department: string; bankAccount: string }
-): Promise<void> {
-  const database = await getDatabase()
-  const totals = computeTemporaryPayrollRowTotals(row)
-  const columns: Array<[string, unknown]> = [
-    ['period_id', periodId],
-    ['row_index', row.rowIndex],
-    ['name', row.name],
-    ['id_card', row.idCard],
-    ['department', profile.department],
-    ['bank_account', profile.bankAccount],
-    ['basic_salary', row.earnings.basicSalary ?? 0],
-    ['allowance', row.earnings.allowance ?? 0],
-    ['performance', row.earnings.performance ?? 0],
-    ['overtime', row.earnings.overtime ?? 0],
-    ['other_salary', row.earnings.otherSalary ?? 0],
-    ['back_pay', row.earnings.backPay ?? 0],
-    ['gross_pay', totals.grossPay],
-    ['personal_tax', row.otherDeductions.personalTax ?? 0],
-    ['attendance_deduction', row.otherDeductions.attendanceDeduction ?? 0],
-    ['back_deduction', row.otherDeductions.backDeduction ?? 0],
-    ['other_deduction', row.otherDeductions.otherDeduction ?? 0],
-    ['deduction_total', totals.deductionTotal],
-    ['net_pay', totals.netPay],
-    ['employer_total', totals.employerTotal],
-    // 应发为零但有单位缴费的人：离职当月「仅缴社保」，必须留有位置。
-    ['insurance_only', totals.grossPay === 0 && totals.employerTotal > 0 ? 1 : 0],
-    ['coverage_known_mask', coverageKnownMask(row)],
-    ['remark', row.remark ?? ''],
-    ...PERSONAL_COLUMN.map(([column, key]) => [column, row.personalInsurance[key] ?? 0] as [string, unknown]),
-    ...EMPLOYER_COLUMN.map(([column, key]) => [column, row.employerInsurance[key] ?? 0] as [string, unknown]),
-    ...COVERAGE_COLUMN.map(([column, key]) => [column, row.coverage[key] ? 1 : 0] as [string, unknown]),
-    ...BASE_COLUMN.map(([column, key]) => [column, bases[key] ?? 0] as [string, unknown])
-  ]
-  await run(
-    database,
-    `INSERT INTO temporary_payroll_records (${columns.map(([name]) => name).join(', ')})
-     VALUES (${columns.map(() => '?').join(', ')})`,
-    columns.map(([, value]) => value)
-  )
-}
 
 export async function listTemporaryPayrollPeriods(): Promise<TemporaryPayrollPeriodSummary[]> {
   await ensureSchema()
@@ -406,11 +355,18 @@ export async function listTemporaryPayrollPeriods(): Promise<TemporaryPayrollPer
 export async function readTemporaryPayrollTotals(period: string): Promise<{
   found: boolean
   periodId: number
+  importVersion: number
+  unitKey: string
   personal: Partial<Record<InsuranceItemKey, number>>
   employer: Partial<Record<InsuranceItemKey, number>>
   headcount: Partial<Record<InsuranceItemKey, number>>
   personalTax: number
+  personalTaxComplete: boolean
   peopleCount: number
+  largeMedicalPersonalComplete: boolean
+  largeMedicalEmployerComplete: boolean
+  largeMedicalPersonalHasValues: boolean
+  largeMedicalEmployerHasValues: boolean
 }> {
   await ensureSchema()
   const { unitKey } = await currentUnitKey()
@@ -418,11 +374,18 @@ export async function readTemporaryPayrollTotals(period: string): Promise<{
   const empty = {
     found: false,
     periodId: 0,
+    importVersion: 0,
+    unitKey,
     personal: {},
     employer: {},
     headcount: {},
     personalTax: 0,
-    peopleCount: 0
+    personalTaxComplete: false,
+    peopleCount: 0,
+    largeMedicalPersonalComplete: false,
+    largeMedicalEmployerComplete: false,
+    largeMedicalPersonalHasValues: false,
+    largeMedicalEmployerHasValues: false
   }
   if (!existing) return empty
 
@@ -484,14 +447,22 @@ export async function readTemporaryPayrollTotals(period: string): Promise<{
 
   const people = new Set(rows.map(identityOf))
   people.delete('')
+  const ledgerRows = await readTemporaryPayrollLedgerRows(existing.id)
   return {
     found: true,
     periodId: existing.id,
+    importVersion: existing.import_version,
+    unitKey,
     personal,
     employer,
     headcount,
     personalTax: sum('personal_tax'),
-    peopleCount: people.size
+    personalTaxComplete: ledgerRows.every((row) => row.otherDeductions.personalTax != null),
+    peopleCount: people.size,
+    largeMedicalPersonalComplete: ledgerRows.every((row) => row.personalInsurance['medical-large'] != null),
+    largeMedicalEmployerComplete: ledgerRows.every((row) => row.employerInsurance['medical-large'] != null),
+    largeMedicalPersonalHasValues: ledgerRows.some((row) => row.personalInsurance['medical-large'] != null),
+    largeMedicalEmployerHasValues: ledgerRows.some((row) => row.employerInsurance['medical-large'] != null)
   }
 }
 

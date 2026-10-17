@@ -39,6 +39,68 @@ const extraSheet = {
 }
 
 describe('工资表 HTML 纸张模式', () => {
+  // R-PRINT-20261017-01：工资、附加报表和预览共用用户明确选择的最终排版参数。
+  it('将小数缩放、字体和毫米偏移应用到工资表自身，不丢失表体', async () => {
+    const options = {
+      paper: 'small' as const,
+      printProfiles: { salary: { scalePercent: 90.5, fontFamily: '虚构中文字体', offsetXmm: 3.2, offsetYmm: 1.1 } },
+      salarySheets: [{ ...extraSheet, name: '在职工资' }]
+    }
+    const html = await buildSalaryPrintHtml('', options)
+    expect(html).toContain('data-sheet-name="在职工资"')
+    expect(html).toContain('data-print-kind="salary"')
+    expect(html).toContain('--print-scale:0.905')
+    expect(html).toContain('--print-offset-x:3.2mm')
+    expect(html).toContain('--print-offset-y:1.1mm')
+    expect(html).toContain('data-print-font="' + encodeURIComponent('虚构中文字体') + '"')
+    expect(html).toContain('张三</td>')
+    expect(html).toContain('class="num">100</td>')
+  })
+
+  it('同一文档分别使用公办和遗属字体、比例，退休与其他本地工资仍属于salary', async () => {
+    const options = {
+      paper: 'a4' as const,
+      printProfiles: {
+        salary: { scalePercent: 101.2, fontFamily: '虚构甲字体', offsetXmm: 0, offsetYmm: 0 },
+        survivor: { scalePercent: 88.7, fontFamily: '虚构乙字体', offsetXmm: 1, offsetYmm: -2 }
+      },
+      salarySheets: ['公办在职', '遗属补助', '退休工资', '其他工资'].map((name) => ({ ...extraSheet, name }))
+    }
+    const html = await buildSalaryPrintHtml('', options)
+    expect(html.match(/data-print-kind="salary"/g)).toHaveLength(3)
+    expect(html.match(/data-print-kind="survivor"/g)).toHaveLength(1)
+    expect(html.match(/--print-scale:1\.012/g)).toHaveLength(3)
+    expect(html.match(/--print-scale:0\.887/g)).toHaveLength(1)
+  })
+
+  it('附加报表使用各自设计宽度和最终比例，避免把88.3%再乘一遍', async () => {
+    const options = {
+      paper: 'small' as const,
+      printProfiles: {},
+      extraSheets: ['自动生成', '五险一金', '工资汇总', '退休房补'].map((name) => ({ ...extraSheet, name }))
+    }
+    const html = await buildSalaryPrintHtml('', options)
+    expect(html).toContain('data-print-design-width-mm="206"')
+    expect(html).toContain('data-print-design-width-mm="182"')
+    expect(html.match(/data-print-design-width-mm="200"/g)).toHaveLength(2)
+    expect(html.match(/--print-scale:0\.883/g)).toHaveLength(1)
+    expect(html.match(/--print-scale:0\.91/g)).toHaveLength(2)
+    expect(html).toContain('data-print-paper="small"')
+  })
+
+  it('字体名不能闭合style元素或插入HTML', async () => {
+    const fontFamily = '虚构</style><img src=x onerror=alert(1)>字体'
+    const options = {
+      paper: 'a4' as const,
+      printProfiles: { salary: { scalePercent: 100, fontFamily, offsetXmm: 0, offsetYmm: 0 } },
+      salarySheets: [{ ...extraSheet, name: '在职工资' }]
+    }
+    const html = await buildSalaryPrintHtml('', options)
+    expect(html).not.toContain('<img src=x')
+    expect(html.match(/<\/style>/g)).toHaveLength(1)
+    expect(html).toContain('data-print-font="' + encodeURIComponent(fontFamily) + '"')
+  })
+
   it('尾部个税列在源表为空时仍保留打印覆盖值', async () => {
     const book = XLSX.utils.book_new()
     const sheet = XLSX.utils.aoa_to_sheet([['序号', '姓名', '身份证号'], [1, '测试', 'ID-1']])
@@ -72,8 +134,8 @@ describe('工资表 HTML 纸张模式', () => {
     expect(html).not.toContain('style="zoom:')
   })
 
-  it('界面名称保持为 210*130 和 A4', () => {
-    expect(SALARY_PRINT_PAPER_LABELS).toEqual({ small: '210*130', a4: 'A4' })
+  it('界面明确两种模式都使用A4供纸，裁剪版的内容高为130毫米', () => {
+    expect(SALARY_PRINT_PAPER_LABELS).toEqual({ small: 'A4 裁剪版（210×130）', a4: 'A4 整页' })
   })
 
   it('原始个税文件已搬走时回退到月结归档副本，不存在则跳过', () => {

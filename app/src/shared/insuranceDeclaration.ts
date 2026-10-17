@@ -451,6 +451,16 @@ export function isReconcilePassed(result: ReconcileResult): boolean {
 
 export interface TemporaryPayrollReconcileReport {
   period: string
+  /** 本次核对所用临时工资版本；旧快照可能没有此字段。 */
+  importVersion?: number
+  /** 台账保存值与核对推算分开列出；推算不写回个人工资或单位承担明细。 */
+  ledgerAmounts?: {
+    largeMedicalPersonal: number
+    largeMedicalEmployer: number
+    largeMedicalPersonalComplete: boolean
+    largeMedicalEmployerComplete: boolean
+    note: string
+  }
   passed: boolean
   /** 阻断原因，按发现顺序排列；空数组表示放行。 */
   blockers: string[]
@@ -466,7 +476,13 @@ export interface TemporaryPayrollReconcileReport {
   declarationPeriods: string[]
   /** 公积金不在社保申报文件里，这里只把两边合计摆出来并说明缺什么依据。 */
   housing: { activePersonal: number; temporaryPersonal: number; temporaryEmployer: number; note: string }
-  tax: { activePersonalTax: number | null; temporaryPersonalTax: number; note?: string }
+  tax: {
+    activePersonalTax: number | null
+    temporaryPersonalTax: number
+    /** false 时临时个税仅为已填小计；旧快照可能没有完整性记录。 */
+    temporaryPersonalTaxComplete?: boolean
+    note?: string
+  }
   /** 大额医疗互助：临时侧金额是填的还是按标准推的，以及标准与申报是否对得上。 */
   largeMedical: LargeMedicalDerivation
 }

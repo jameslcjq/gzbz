@@ -18,6 +18,7 @@ import type {
 import { PAYROLL_SUMMARY_SHEET_NAME } from '../../../shared/reportSheetNames'
 import { readUnitSettings } from '../unitSettings'
 import { readMonthlyPayrollPrintSettings } from '../printSettings'
+import { getReportPrintProfile } from '../../../shared/reportPrintSettings'
 import { appendMainLog } from '../mainLog'
 import {
   loadIntegratedActiveAggregates,
@@ -1575,11 +1576,16 @@ async function getGeneratedSalaryPrintSummary(
   if ((!input.salaryWorkbookPath && input.dataSourceMode !== 'integrated') || input.processScope === 'social') return null
   try {
     const printSettings = await readMonthlyPayrollPrintSettings()
+    const paper = normalizeSalaryPrintPaper(printSettings.salaryPaper)
     return await getCachedSalaryPrintSummary({
       salaryWorkbookPath: input.salaryWorkbookPath ?? '',
       integratedPeriod: input.dataSourceMode === 'integrated' ? { year: Number(input.year), month: Number(input.month) } : undefined,
       taxWorkbookPath: input.taxWorkbookPath,
-      paper: normalizeSalaryPrintPaper(printSettings.salaryPaper)
+      paper,
+      printProfiles: {
+        salary: getReportPrintProfile(printSettings, 'salary', paper),
+        survivor: getReportPrintProfile(printSettings, 'survivor', paper)
+      }
     })
   } catch (error) {
     console.warn('生成报表时统计工资表页数失败：', error)
@@ -1602,14 +1608,16 @@ async function countRetiredHousingPrintPages(sheets: MonthlyPayrollReportSheet[]
   if (sheet.rows.length === 0) return 0
   try {
     const printSettings = await readMonthlyPayrollPrintSettings()
+    const paper = normalizeSalaryPrintPaper(printSettings.salaryPaper)
     return await countReportSheetPrintPages(
       {
-        name: sheet.name,
+        name: RETIRED_HOUSING_REPORT_SHEET_NAME,
         rows: sheet.rows,
         merges: sheet.merges,
         columnWidths: sheet.columnWidths
       },
-      normalizeSalaryPrintPaper(printSettings.salaryPaper)
+      paper,
+      { 'retired-housing': getReportPrintProfile(printSettings, 'retired-housing', paper) }
     )
   } catch (error) {
     console.warn('按实际渲染统计退休房补页数失败，退回行数估算：', error)

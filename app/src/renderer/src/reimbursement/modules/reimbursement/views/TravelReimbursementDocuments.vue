@@ -1210,6 +1210,9 @@ onMounted(async () => {
   color: #000;
   page-break-after: always;
   box-sizing: border-box;
+  /* 所有单据使用同一字体和换行规则，不能只作用于批量中的最后一张。 */
+  white-space: nowrap;
+  font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif;
 }
 
 /* 最后一张之后不要再断页，否则会多吐一张空白单据。
@@ -1219,14 +1222,6 @@ onMounted(async () => {
    .print-page 一直漏了。 */
 .travel-print-root :deep(.print-page:last-child) {
   page-break-after: auto;
-  /* 印刷好的单据：**整页不允许换行**。放在页根上，
-     表格外的注释行、签字行这些 div 也一并管住。 */
-  white-space: nowrap;
-  /* 打印字体与 E:\打印 项目的 AppFontPolicy（微软雅黑常规）以及网页端针打
-     print-plq.css 保持同一口径。原来用宋体：笔画细，套打到印刷好的单据上发虚、
-     针打尤其明显。字号一概不动 —— 格子是印死的，字号一改就可能顶出格。
-     （变量不能挂 :root：本文件是 scoped style，:root 会被编译成 :root[data-v-x]。） */
-  font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif;
 }
 
 /* ----- 出差审批单：一页上下两联 ----- */

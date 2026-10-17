@@ -10,9 +10,12 @@ import { exportSalaryWorkbookPdf, getSalaryHtmlPrintPageSummary, getSalaryWorkbo
 import { listMonthlyPayrollSourceVersions, setMonthlyPayrollSourceVersionCurrent } from '../../services/monthly-payroll/monthlyPayrollSources'
 import { readMonthlyPayrollPrintSettings, writeMonthlyPayrollPrintSettings } from '../../services/printSettings'
 import { normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
+import { listSystemPrintFonts } from '../../services/systemPrintFonts'
+import { getReportPrintProfile } from '../../../shared/reportPrintSettings'
 
 // 打印、打印设置与月度工资 runs 管理（从 appApi.ts 抽出）
 export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
+  ipcMain.handle('print:list-system-fonts', (_event, forceRefresh?: boolean) => listSystemPrintFonts(forceRefresh === true))
   ipcMain.handle(
     'print:list-printers',
     async (event: IpcMainInvokeEvent): Promise<PrinterSummary[]> => {
@@ -33,7 +36,7 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
 
   ipcMain.handle(
     'monthly-payroll:print-settings:set',
-    (_event, settings: MonthlyPayrollPrintSettings): Promise<MonthlyPayrollPrintSettings> =>
+    (_event, settings: Partial<MonthlyPayrollPrintSettings>): Promise<MonthlyPayrollPrintSettings> =>
       writeMonthlyPayrollPrintSettings(settings)
   )
 
@@ -72,10 +75,15 @@ export function registerPrintAndRunsIpc(ipcMain: Pick<IpcMain, 'handle'>): void 
     async (_event, payload: { salaryWorkbookPath?: string; taxWorkbookPath?: string }): Promise<void> => {
       if (!payload?.salaryWorkbookPath) return
       const printSettings = await readMonthlyPayrollPrintSettings()
+      const paper = normalizeSalaryPrintPaper(printSettings.salaryPaper)
       void prewarmSalaryPrintSummary({
         salaryWorkbookPath: payload.salaryWorkbookPath,
         taxWorkbookPath: payload.taxWorkbookPath,
-        paper: normalizeSalaryPrintPaper(printSettings.salaryPaper)
+        paper,
+        printProfiles: {
+          salary: getReportPrintProfile(printSettings, 'salary', paper),
+          survivor: getReportPrintProfile(printSettings, 'survivor', paper)
+        }
       })
     }
   )

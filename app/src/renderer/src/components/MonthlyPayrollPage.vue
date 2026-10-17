@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, firstVisibleSheetName, formatMoney, historySocialTaxTotal, insertSalaryWebTabsBeforeRetiredHousing, isReportPrintSheet, isSalaryWebSheetName, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, salaryPrintPageNumbersToRanges, salaryWorkbookSheetCandidates, shouldApplySalaryPreviewResponse, shouldApplyVoucherPageSummary, sourceKindText, splitAutomaticReportSheet } from './monthlyPayrollPageHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Clock, Document, DocumentChecked, Download, FolderOpened, Printer, Refresh, VideoPlay } from '@element-plus/icons-vue'
@@ -8,6 +8,7 @@ import { PAYROLL_SUMMARY_SHEET_NAME, isPayrollSummarySheetName, payrollSummaryDi
 import { pushInProgress, type PushStep } from '../integration/insurancePushQueue'
 import type { TemporaryPayrollImportResult } from '../../../shared/temporaryPayroll'
 import type { TemporaryPayrollReconcileReport } from '../../../shared/insuranceDeclaration'
+import { buildTemporaryPayrollImportConfirmation } from '../temporary-payroll/temporaryPayrollPresentation'
 import {
   appendInsurancePushStep,
   appendSalaryPushSteps,
@@ -27,6 +28,11 @@ import {
 } from '../integration/monthlyRunLifecycle'
 import { buildMonthlyPayrollGuidance } from './monthlyPayrollGuidance'
 import PageTipsButton from './PageTipsButton.vue'
+import SystemPrintFontSelect from './SystemPrintFontSelect.vue'
+import { getRecommendedReportPrintProfile, getReportPrintProfile, getVoucherPrintProfile, reportFontCss, reportPrintKindForSheet, withReportPrintProfile, withVoucherPrintProfile, type ReportPrintProfile, type VoucherPrintProfile } from '@shared/reportPrintSettings'
+import { saveMonthlyPrintSettingsPatch, saveReportPrintProfile, saveVoucherPrintProfile } from '../printing/printSettings'
+import { ensurePrintFontAvailable } from '../printing/systemPrintFonts'
+import { monthlyReportPrintProfiles } from '../monthly-payroll/reportPrintRequests'
 import {
   cachedMonthlyPayrollPrintersFallback,
   loadCachedMonthlyPayrollPrintOptions,
@@ -142,6 +148,8 @@ const salaryPreviewHtml = ref('')
 const salaryPreviewLoading = ref(false)
 const salaryPreviewError = ref('')
 let salaryPreviewRequestId = 0
+let salaryPreviewTimer: ReturnType<typeof setTimeout> | undefined
+let printSettingsSaveId = 0
 const payrollSettings = reactive<MonthlyPayrollSettings>({
   taxField: '补扣工资',
   dataSourceMode: 'salary-workbook',
@@ -166,6 +174,9 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (currentDateTimer) clearInterval(currentDateTimer)
+  if (salaryPreviewTimer) clearTimeout(salaryPreviewTimer)
+  salaryPreviewRequestId += 1
+  voucherPageSummaryRequestId += 1
 })
 
 watch(
@@ -190,6 +201,7 @@ watch(pushInProgress, (current, previous) => {
 function applyPrintOptions(nextPrinters: PrinterSummary[], settings: MonthlyPayrollPrintSettings) {
   printers.value = nextPrinters
   printSettings.value = {
+    ...settings,
     reportPrinterName: settings.reportPrinterName || nextPrinters.find((item: PrinterSummary) => item.isDefault)?.name || '',
     reportOffsetX: Number(settings.reportOffsetX ?? 3),
     reportScale: normalizeReportScale(settings.reportScale),
@@ -208,27 +220,85 @@ function normalizeReportScale(value: unknown): number {
 }
 
 async function loadPrintOptions() {
-  const options = await loadCachedMonthlyPayrollPrintOptions(() =>
-    Promise.all([
-      window.salaryApi.listPrinters(),
-      window.salaryApi.getMonthlyPayrollPrintSettings()
-    ]).then(([nextPrinters, settings]) => ({
-      printers: nextPrinters,
-      settings
-    }))
-  )
-  applyPrintOptions(options.printers, options.settings)
+  const saveIdAtStart = printSettingsSaveId
+  try {
+    const options = await loadCachedMonthlyPayrollPrintOptions(() =>
+      Promise.all([
+        window.salaryApi.listPrinters().catch(() => [] as PrinterSummary[]),
+        window.salaryApi.getMonthlyPayrollPrintSettings()
+      ]).then(([nextPrinters, settings]) => ({ printers: nextPrinters, settings }))
+    )
+    if (saveIdAtStart === printSettingsSaveId) applyPrintOptions(options.printers, options.settings)
+  } catch (error) {
+    if (saveIdAtStart === printSettingsSaveId) ElMessage.error(cleanRemoteErrorMessage(error, '读取本机打印设置失败，请重试'))
+  }
 }
 
-async function savePrintSettings() {
-  const settings = await window.salaryApi.setMonthlyPayrollPrintSettings({
-    ...printSettings.value
-  })
+async function savePrintSettings(): Promise<void> {
+  const requestId = ++printSettingsSaveId
+  try {
+    const settings = await saveMonthlyPrintSettingsPatch({
+      reportPrinterName: printSettings.value.reportPrinterName,
+      voucherPrinterName: printSettings.value.voucherPrinterName,
+      salaryPaper: normalizeSalaryPrintPaper(printSettings.value.salaryPaper)
+    })
+    if (requestId !== printSettingsSaveId) return
+    acceptSavedPrintSettings(settings)
+  } catch (error) {
+    ElMessage.error(cleanRemoteErrorMessage(error, '打印设置未保存，请重试'))
+  }
+}
+
+function acceptSavedPrintSettings(settings: MonthlyPayrollPrintSettings): void {
   const options = updateCachedMonthlyPayrollPrintOptions({
-    printers: cachedMonthlyPayrollPrintersFallback(printers.value),
-    settings
+    printers: cachedMonthlyPayrollPrintersFallback(printers.value), settings
   })
   applyPrintOptions(options.printers, settings)
+}
+
+const reportPrintProfile = computed(() => getReportPrintProfile(
+  printSettings.value, reportPrintKindForSheet(activeReportSheet.value),
+  normalizeSalaryPrintPaper(printSettings.value.salaryPaper)
+))
+const allReportPrintProfiles = computed(() => monthlyReportPrintProfiles(
+  printSettings.value, normalizeSalaryPrintPaper(printSettings.value.salaryPaper)
+))
+const voucherPrintProfile = computed(() => getVoucherPrintProfile(printSettings.value, 'salary'))
+
+async function updateCurrentReportProfile(patch: Partial<ReportPrintProfile>): Promise<void> {
+  if (Object.values(patch).some((value) => typeof value === 'number' && !Number.isFinite(value))) return
+  const requestId = ++printSettingsSaveId
+  const original = printSettings.value
+  const kind = reportPrintKindForSheet(activeReportSheet.value)
+  const paper = normalizeSalaryPrintPaper(original.salaryPaper)
+  const profile = { ...getReportPrintProfile(original, kind, paper), ...patch }
+  printSettings.value = withReportPrintProfile(original, kind, paper, profile)
+  try {
+    const saved = await saveReportPrintProfile(original, kind, paper, profile)
+    if (requestId === printSettingsSaveId) acceptSavedPrintSettings(saved)
+  } catch (error) {
+    ElMessage.error(cleanRemoteErrorMessage(error, '本次排版已预览，但设置未保存，请重试'))
+  }
+}
+
+async function restoreRecommendedReportProfile(): Promise<void> {
+  await updateCurrentReportProfile(getRecommendedReportPrintProfile(
+    reportPrintKindForSheet(activeReportSheet.value), normalizeSalaryPrintPaper(printSettings.value.salaryPaper)
+  ))
+}
+
+async function updateCurrentVoucherProfile(patch: Partial<VoucherPrintProfile>): Promise<void> {
+  if (Object.values(patch).some((value) => typeof value === 'number' && !Number.isFinite(value))) return
+  const requestId = ++printSettingsSaveId
+  const original = printSettings.value
+  const profile = { ...getVoucherPrintProfile(original, 'salary'), ...patch }
+  printSettings.value = withVoucherPrintProfile(original, 'salary', profile)
+  try {
+    const saved = await saveVoucherPrintProfile(original, 'salary', profile)
+    if (requestId === printSettingsSaveId) acceptSavedPrintSettings(saved)
+  } catch (error) {
+    ElMessage.error(cleanRemoteErrorMessage(error, '凭证设置未保存，请重试'))
+  }
 }
 
 async function openWatchFolder(): Promise<void> {
@@ -521,12 +591,23 @@ const detected = computed(() => props.importWatcher?.monthlyPayroll)
 
 // 临时人员不是所有单位都有。开关在单位信息里，关闭时这条链路整个不出现。
 const hasTemporaryStaff = ref(false)
+let temporaryOptionRequestId = 0
 async function loadTemporaryStaffOption(): Promise<void> {
+  const requestId = ++temporaryOptionRequestId
+  ++temporaryStateRequestId
+  ++temporaryReconcileRequestId
+  temporaryReconciling.value = false
   try {
     const settings = await window.salaryApi.getUnitSettings()
+    if (requestId !== temporaryOptionRequestId) return
     hasTemporaryStaff.value = Boolean(settings.hasTemporaryStaff)
-  } catch {
+    await refreshTemporaryPayrollState()
+  } catch (error) {
+    if (requestId !== temporaryOptionRequestId) return
     hasTemporaryStaff.value = false
+    temporaryImported.value = null
+    temporaryReconcile.value = null
+    ElMessage.error(cleanRemoteErrorMessage(error, '临时人员设置读取失败'))
   }
 }
 const temporaryPayrollSourcePath = computed(() => detected.value?.temporaryPayrollWorkbookPath ?? '')
@@ -535,29 +616,85 @@ const temporaryImporting = ref(false)
 const temporaryReconciling = ref(false)
 const temporaryImported = ref<TemporaryPayrollImportResult | null>(null)
 const temporaryReconcile = ref<TemporaryPayrollReconcileReport | null>(null)
+let temporaryStateRequestId = 0
+let temporaryReconcileRequestId = 0
 
-/** 导入临时人员工资表：先预览，有阻断问题就停下并逐条说明，通过后整月替换并立即核对。 */
+/** 已保存月份可直接核对，切页/重启后不再要求重导一份 Excel。 */
+async function refreshTemporaryPayrollState(): Promise<void> {
+  const requestId = ++temporaryStateRequestId
+  ++temporaryReconcileRequestId
+  temporaryReconciling.value = false
+  const period = selectedPeriodText.value
+  if (!hasTemporaryStaff.value) {
+    temporaryImported.value = null
+    temporaryReconcile.value = null
+    return
+  }
+  try {
+    const ledger = await window.salaryApi.getTemporaryPayrollLedger({ period })
+    if (requestId !== temporaryStateRequestId || period !== selectedPeriodText.value || !hasTemporaryStaff.value) return
+    temporaryImported.value = ledger.importVersion > 0 ? {
+      period: ledger.period,
+      importVersion: ledger.importVersion,
+      rowCount: ledger.totals.rowCount,
+      peopleCount: ledger.totals.peopleCount,
+      replacedVersion: 0
+    } : null
+    temporaryReconcile.value = ledger.lastReconciliation?.report ?? null
+  } catch (error) {
+    if (requestId !== temporaryStateRequestId || period !== selectedPeriodText.value) return
+    temporaryImported.value = null
+    temporaryReconcile.value = null
+    ElMessage.error(cleanRemoteErrorMessage(error, '本月临时工资读取失败'))
+  }
+}
+
+/** 预览人员和金额变化，绑定确认过的文件内容/目标版本后保存；旧版始终保留。 */
 async function importTemporaryPayroll(): Promise<void> {
   const fileName = temporaryPayrollFileName.value
+  const period = selectedPeriodText.value
   if (!fileName) return
   temporaryImporting.value = true
   try {
     // 模板没有「所属月份」格位，期间以界面当前选中的月份为准。
-    const preview = await window.salaryApi.previewTemporaryPayrollImport(fileName, selectedPeriodText.value)
+    const preview = await window.salaryApi.previewTemporaryPayrollImport(fileName, period)
+    if (period !== selectedPeriodText.value || fileName !== temporaryPayrollFileName.value || !hasTemporaryStaff.value) return
     if (preview.blockers.length) {
       temporaryReconcile.value = null
       ElMessage.error(`临时人员工资表不能导入：${preview.blockers[0]}`)
       return
     }
-    const imported = await window.salaryApi.commitTemporaryPayrollImport(fileName, selectedPeriodText.value)
-    temporaryImported.value = imported
+    try {
+      await ElMessageBox.confirm(
+        h('div', { style: { whiteSpace: 'pre-wrap', maxHeight: '55vh', overflow: 'auto' } },
+          buildTemporaryPayrollImportConfirmation(preview)),
+        preview.hasManualEdits ? '确认替换已人工修改的临时工资' : '确认保存临时工资',
+        { type: preview.hasManualEdits ? 'warning' : 'info', confirmButtonText: '确认保存，保留旧版', cancelButtonText: '取消', closeOnClickModal: false }
+      )
+    } catch (action) {
+      if (action === 'cancel' || action === 'close') return
+      throw action
+    }
+    if (period !== selectedPeriodText.value || fileName !== temporaryPayrollFileName.value || !hasTemporaryStaff.value) {
+      ElMessage.warning('月份或来源已改变，请重新预览后再导入')
+      return
+    }
+    const imported = await window.salaryApi.commitTemporaryPayrollImport(fileName, period, {
+      expectedVersion: preview.existingVersion,
+      sourceContentHash: preview.sourceContentHash,
+      confirmReplaceManualEdits: preview.hasManualEdits
+    })
+    if (period === selectedPeriodText.value) temporaryImported.value = imported
     const replaced = imported.replacedVersion
       ? `，替换了第 ${imported.replacedVersion} 版（旧版本保留）`
       : ''
     ElMessage.success(`已导入 ${imported.period} 临时人员 ${imported.peopleCount} 人${replaced}`)
     // 降级与同名风险不阻断导入，但必须让人看见——静默降级比拦住更危险。
     for (const warning of preview.warnings) ElMessage.warning({ message: warning, duration: 8000 })
-    await runTemporaryReconcile()
+    if (period === selectedPeriodText.value) {
+      await refreshTemporaryPayrollState()
+      await runTemporaryReconcile()
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '临时人员工资表导入失败')
   } finally {
@@ -571,14 +708,21 @@ async function runTemporaryReconcile(): Promise<void> {
   if (!hasTemporaryStaff.value || !declarationName) return
   const period = selectedPeriodText.value
   if (!period) return
+  const requestId = ++temporaryReconcileRequestId
+  ++temporaryStateRequestId
   temporaryReconciling.value = true
   try {
-    temporaryReconcile.value = await window.salaryApi.reconcileTemporaryPayroll(period, declarationName)
+    const result = await window.salaryApi.reconcileTemporaryPayroll(period, declarationName)
+    if (requestId === temporaryReconcileRequestId && period === selectedPeriodText.value && hasTemporaryStaff.value) {
+      temporaryReconcile.value = result
+    }
   } catch (error) {
-    temporaryReconcile.value = null
-    ElMessage.error(error instanceof Error ? error.message : '临时人员核对失败')
+    if (requestId === temporaryReconcileRequestId && period === selectedPeriodText.value) {
+      temporaryReconcile.value = null
+      ElMessage.error(error instanceof Error ? error.message : '临时人员核对失败')
+    }
   } finally {
-    temporaryReconciling.value = false
+    if (requestId === temporaryReconcileRequestId) temporaryReconciling.value = false
   }
 }
 
@@ -626,6 +770,9 @@ watch(selectedMonth, () => {
   // 换月份后上个月的核对结论不能留在屏幕上，否则容易被当成本月的。
   temporaryReconcile.value = null
   temporaryImported.value = null
+  ++temporaryReconcileRequestId
+  temporaryReconciling.value = false
+  void refreshTemporaryPayrollState()
 })
 const isSelectedMonthCurrent = computed(() => selectedMonthLabel.value === currentPeriodKey.value)
 const selectedMonthRuns = computed(() =>
@@ -819,13 +966,15 @@ const fileRows = computed(() => [
   ...(hasTemporaryStaff.value
     ? [{
         label: '临时人员工资表',
-        required: true,
+        required: !temporaryImported.value,
         name: detected.value?.temporaryPayrollWorkbookName ?? '',
         path: temporaryPayrollSourcePath.value,
-        hint: temporaryPayrollSourcePath.value
+        hint: temporaryImported.value
+          ? `本月已保存第 ${temporaryImported.value.importVersion} 版，直接使用数据库明细；更正时可重新导入`
+          : temporaryPayrollSourcePath.value
           ? '已检测到临时人员工资表，社保按两类人员分别拆分核对'
-          : '本单位有临时人员；缺这份表就拆不出在职金额，社保核对无法通过',
-        // 这张表是外部核定结果，要单独导入；导入即整月替换，旧版本保留。
+          : '可在工资数据 → 临时工资录入，或放入临时工资表后导入',
+        // 导入先显示差异并确认；人工修改不能被旧文件静默覆盖。
         actionLabel: '导入并核对',
         actionLoading: temporaryImporting.value || temporaryReconciling.value,
         action: importTemporaryPayroll
@@ -1230,7 +1379,7 @@ function currentPrintRequest(printerName: string, sheetName = activeSheet.value?
   }
   return {
     printerName,
-    scaleFactor: normalizeReportScale(printSettings.value.reportScale),
+    scaleFactor: 100,
     pageSize: { width: 210000, height: 297000 }
   }
 }
@@ -1320,8 +1469,13 @@ function installVoucherPrintPageStyle(): () => void {
 }
 
 async function printCurrentReport(): Promise<void> {
+  if (printing.value || salaryPdfExporting.value) return
   if (isSalaryWebPreviewActive.value) {
     await printSalaryWorkbookHtml(salaryWorkbookSheetCandidates(activeReportSheet.value))
+    return
+  }
+  if (isOrdinaryHtmlPreviewActive.value) {
+    await printOrdinaryReport(activeReportSheet.value)
     return
   }
   if (!activeSheet.value) return
@@ -1331,11 +1485,17 @@ async function printCurrentReport(): Promise<void> {
     return
   }
   printing.value = true
+  const sheetName = activeSheet.value.name
+  const contextKey = printContextKey()
   try {
-    if (isVoucherPrintSheet(activeSheet.value.name)) {
-      await refreshVoucherPrintTotalPages()
+    if (isVoucherPrintSheet(sheetName)) {
+      await ensurePrintFontAvailable(voucherPrintProfile.value.fontFamily)
+      await document.fonts.ready
+      if (!await refreshVoucherPrintTotalPages()) throw new Error('附件页数计算期间排版已变化，请重新打印')
     }
-    await printCurrentViewForSheet(printerName)
+    assertPrintContext(contextKey)
+    if (activeSheet.value?.name !== sheetName) throw new Error('当前报表已切换，请重新打印')
+    await printCurrentViewForSheet(printerName, sheetName)
     ElMessage.success('已发送到打印机')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '打印失败')
@@ -1345,6 +1505,8 @@ async function printCurrentReport(): Promise<void> {
 }
 
 function reportSheetForDisplay(sheet: MonthlyPayrollReportSheet): MonthlyPayrollReportSheet {
+  // 历史快照的这个旧名指退休房补；一体化的“退休工资”动态页不经过此函数。
+  if (isRetiredHousingSheetName(sheet.name)) return { ...sheet, name: '退休房补' }
   if (!isPayrollSummarySheetName(sheet.name)) return sheet
   return {
     ...sheet,
@@ -1478,7 +1640,8 @@ const canPrintAll = computed(() => {
 })
 
 async function printAllReports(): Promise<void> {
-  const targets = availablePrintAllSheets.value
+  if (printing.value || salaryPdfExporting.value) return
+  const targets = [...availablePrintAllSheets.value]
   const htmlPaths = resolveSalaryPrintPaths()
   if (targets.length === 0 && !htmlPaths) {
     ElMessage.warning('没有可打印的报表')
@@ -1496,31 +1659,38 @@ async function printAllReports(): Promise<void> {
     return
   }
   printing.value = true
+  const contextKey = printContextKey()
+  const reportPrinterName = printSettings.value.reportPrinterName
+  const voucherPrinterName = printSettings.value.voucherPrinterName
+  const paper = normalizeSalaryPrintPaper(printSettings.value.salaryPaper)
+  const printProfiles = allReportPrintProfiles.value
   try {
     let count = 0
-    if (needsVoucher) {
-      await refreshVoucherPrintTotalPages()
-    }
-    // 工资表 / 遗补走 HTML；普通报表继续走原来的网页逐表打印，保留横向偏移和缩放校准。
-    // 工资表纸张不依赖驱动自定义纸型。
+    // 普通报表与工资表使用同一 HTML 排版服务；凭证按固定物理纸型套打。
     // 注意用 resolveSalaryPrintPaths（带归档回退），历史报表下 salarySourcePath 为空时也能取到工资表。
     if (htmlPaths) {
       await window.salaryApi.printSalaryWorkbookHtml({
         ...htmlPaths,
         extraSheets: [],
-        paper: normalizeSalaryPrintPaper(printSettings.value.salaryPaper),
-        printerName: printSettings.value.reportPrinterName
+        paper, printProfiles, printerName: reportPrinterName
       })
       count += 1
     }
     for (const name of targets) {
-      activeReportSheet.value = name
-      await nextTick()
-      await new Promise((resolve) => setTimeout(resolve, 120))
-      const printerName = isVoucherPrintSheet(name)
-        ? printSettings.value.voucherPrinterName
-        : printSettings.value.reportPrinterName
-      await printCurrentViewForSheet(printerName, name)
+      assertPrintContext(contextKey)
+      if (isVoucherPrintSheet(name)) {
+        activeReportSheet.value = name
+        await nextTick()
+        await ensurePrintFontAvailable(voucherPrintProfile.value.fontFamily)
+        await document.fonts.ready
+        // 激活凭证之后再等待计页，避免切换页面的后台刷新清空刚算好的附件数。
+        if (!await refreshVoucherPrintTotalPages()) throw new Error('附件页数计算期间排版已变化，请重新打印')
+        assertPrintContext(contextKey)
+        if (activeReportSheet.value !== name) throw new Error('当前报表已切换，请重新打印')
+        await printCurrentViewForSheet(voucherPrinterName, name)
+      } else {
+        await sendOrdinaryReportToPrinter(name)
+      }
       count += 1
     }
     ElMessage.success(`已发送 ${count} 项到打印机`)
@@ -1589,7 +1759,7 @@ function salaryCompanionSheets(names: readonly string[] = HTML_PRINT_COMPANION_S
     const pages = name === '自动生成' ? splitAutomaticReportSheet(sheet) : [sheet]
     for (const page of pages) {
       result.push(cloneSalaryPrintExtraSheet({
-        name: page.name,
+        name: name === '退休房补' ? '退休房补' : page.name,
         rows: page.rows,
         merges: page.merges,
         columnWidths: page.columnWidths
@@ -1600,58 +1770,98 @@ function salaryCompanionSheets(names: readonly string[] = HTML_PRINT_COMPANION_S
 }
 
 const isSalaryWebPreviewActive = computed(() => isSalaryWebSheetName(activeReportSheet.value))
+const isOrdinaryHtmlPreviewActive = computed(() => !isSalaryWebPreviewActive.value && isReportPrintSheet(activeReportSheet.value))
+const isHtmlReportPreviewActive = computed(() => isSalaryWebPreviewActive.value || isOrdinaryHtmlPreviewActive.value)
+
+function ordinaryReportRequest(sheetName: string) {
+  const extraSheets = salaryCompanionSheets([sheetName])
+  if (!extraSheets.length) throw new Error('当前报表没有可打印的内容')
+  return {
+    salaryWorkbookPath: '', extraSheetsOnly: true, extraSheets,
+    paper: normalizeSalaryPrintPaper(printSettings.value.salaryPaper),
+    printProfiles: allReportPrintProfiles.value
+  }
+}
+
+async function sendOrdinaryReportToPrinter(sheetName: string): Promise<void> {
+  const request = ordinaryReportRequest(sheetName)
+  const printerName = printSettings.value.reportPrinterName
+  const pageRangeText = printPageRangeText.value
+  let pageRanges: Array<{ from: number; to: number }> | undefined
+  if (pageRangeText.trim()) {
+    const summary = await window.salaryApi.getSalaryWorkbookPrintPageSummary(request)
+    const selection = parsePrintPageSelection(pageRangeText, summary.totalPages)
+    if (!selection.ok) throw new Error(selection.message)
+    pageRanges = salaryPrintPageNumbersToRanges(selection.pages)
+  }
+  await window.salaryApi.printSalaryWorkbookHtml({ ...request,
+    printerName, pageRanges })
+}
+
+async function printOrdinaryReport(sheetName: string): Promise<void> {
+  if (printing.value || salaryPdfExporting.value) return
+  if (!printSettings.value.reportPrinterName) {
+    ElMessage.warning('请先选择报表打印机')
+    return
+  }
+  printing.value = true
+  try {
+    await sendOrdinaryReportToPrinter(sheetName)
+    ElMessage.success('报表已发送到打印机')
+  } catch (error) {
+    ElMessage.error(cleanRemoteErrorMessage(error, '报表打印失败'))
+  } finally {
+    printing.value = false
+  }
+}
 
 async function loadSalaryWorkbookHtml(): Promise<void> {
   const requestId = ++salaryPreviewRequestId
   const paths = resolveSalaryPrintPaths()
-  if (!paths) {
+  if (!isOrdinaryHtmlPreviewActive.value && !paths) {
     salaryPreviewHtml.value = ''
     salaryPreviewError.value = '没有可预览的工资表源文件'
     return
   }
   salaryPreviewLoading.value = true
   salaryPreviewError.value = ''
-  const paper = normalizeSalaryPrintPaper(printSettings.value.salaryPaper)
-  const onlySheetCandidates = salaryWorkbookSheetCandidates(activeReportSheet.value)
+  salaryPreviewHtml.value = ''
   try {
-    const html = await window.salaryApi.getSalaryWorkbookHtml({
-      integratedPeriod: paths.integratedPeriod,
-      salaryWorkbookPath: paths.salaryWorkbookPath,
-      salaryWorkbookFallbackPaths: paths.salaryWorkbookFallbackPaths,
-      taxWorkbookPath: paths.taxWorkbookPath,
-      taxWorkbookFallbackPaths: paths.taxWorkbookFallbackPaths,
-      paper,
-      onlySheetCandidates
-    })
+    if (!isOrdinaryHtmlPreviewActive.value && !paths) throw new Error('没有可预览的工资表源文件')
+    const request = isOrdinaryHtmlPreviewActive.value
+      ? ordinaryReportRequest(activeReportSheet.value)
+      : {
+          salaryWorkbookPath: paths?.salaryWorkbookPath ?? '', ...paths, extraSheets: [],
+          paper: normalizeSalaryPrintPaper(printSettings.value.salaryPaper),
+          printProfiles: allReportPrintProfiles.value,
+          onlySheetCandidates: salaryWorkbookSheetCandidates(activeReportSheet.value)
+        }
+    const html = await window.salaryApi.getSalaryWorkbookHtml(request)
     if (!shouldApplySalaryPreviewResponse(requestId, salaryPreviewRequestId)) return
     salaryPreviewHtml.value = html
   } catch (error) {
     if (!shouldApplySalaryPreviewResponse(requestId, salaryPreviewRequestId)) return
     salaryPreviewHtml.value = ''
-    salaryPreviewError.value = cleanRemoteErrorMessage(error, '网页版工资表加载失败')
+    salaryPreviewError.value = cleanRemoteErrorMessage(error, '打印预览加载失败')
   } finally {
-    if (shouldApplySalaryPreviewResponse(requestId, salaryPreviewRequestId)) {
-      salaryPreviewLoading.value = false
-    }
+    if (shouldApplySalaryPreviewResponse(requestId, salaryPreviewRequestId)) salaryPreviewLoading.value = false
   }
 }
 
 watch(
   () => [
-    activeReportSheet.value,
-    salarySourcePath.value,
-    selectedHistoryRun.value?.sourceSalaryPath,
-    selectedHistoryRun.value?.sourceTaxPath,
-    selectedPeriod.value.year,
-    selectedPeriod.value.month,
-    salaryPrintMode.value,
-    printSettings.value.salaryPaper
+    activeReportSheet.value, salarySourcePath.value,
+    selectedHistoryRun.value?.sourceSalaryPath, selectedHistoryRun.value?.sourceTaxPath,
+    selectedPeriod.value.year, selectedPeriod.value.month, salaryPrintMode.value,
+    printSettings.value.salaryPaper, JSON.stringify(allReportPrintProfiles.value), report.value
   ] as const,
-  ([activeSheetName]) => {
-    if (isSalaryWebSheetName(activeSheetName)) {
-      void loadSalaryWorkbookHtml()
+  () => {
+    if (salaryPreviewTimer) clearTimeout(salaryPreviewTimer)
+    salaryPreviewRequestId += 1
+    if (isHtmlReportPreviewActive.value) {
+      salaryPreviewLoading.value = true
+      salaryPreviewTimer = setTimeout(() => { void loadSalaryWorkbookHtml() }, 120)
     } else {
-      salaryPreviewRequestId += 1
       salaryPreviewLoading.value = false
     }
   }
@@ -1659,6 +1869,7 @@ watch(
 
 // 工资表 HTML 打印（不依赖驱动自定义纸；纸张 A4 / 210×130 见打印设置）。
 async function printSalaryWorkbookHtml(onlySheetCandidates?: string[]): Promise<void> {
+  if (printing.value || salaryPdfExporting.value) return
   const paths = resolveSalaryPrintPaths()
   if (!paths) {
     ElMessage.warning('没有可打印的工资表源文件')
@@ -1671,8 +1882,11 @@ async function printSalaryWorkbookHtml(onlySheetCandidates?: string[]): Promise<
   printing.value = true
   try {
     const paper = normalizeSalaryPrintPaper(printSettings.value.salaryPaper)
+    const printProfiles = allReportPrintProfiles.value
+    const printerName = printSettings.value.reportPrinterName
+    const pageRangeText = printPageRangeText.value
     let pageRanges: Array<{ from: number; to: number }> | undefined
-    if (onlySheetCandidates && printPageRangeText.value.trim()) {
+    if (onlySheetCandidates && pageRangeText.trim()) {
       const summary = await window.salaryApi.getSalaryWorkbookPrintPageSummary({
         integratedPeriod: paths.integratedPeriod,
         salaryWorkbookPath: paths.salaryWorkbookPath,
@@ -1680,19 +1894,21 @@ async function printSalaryWorkbookHtml(onlySheetCandidates?: string[]): Promise<
         taxWorkbookPath: paths.taxWorkbookPath,
         taxWorkbookFallbackPaths: paths.taxWorkbookFallbackPaths,
         paper,
+        printProfiles,
         extraSheets: [],
         onlySheetCandidates
       })
-      const selection = parsePrintPageSelection(printPageRangeText.value, summary.totalPages)
+      const selection = parsePrintPageSelection(pageRangeText, summary.totalPages)
       if (!selection.ok) throw new Error(selection.message)
       pageRanges = salaryPrintPageNumbersToRanges(selection.pages)
     }
     await window.salaryApi.printSalaryWorkbookHtml({
       ...paths,
       paper,
+      printProfiles,
       extraSheets: onlySheetCandidates ? [] : paths.extraSheets,
       onlySheetCandidates,
-      printerName: printSettings.value.reportPrinterName,
+      printerName,
       pageRanges
     })
     ElMessage.success('工资表已发送到打印机')
@@ -1737,6 +1953,7 @@ async function openSourceSalaryWorkbook(): Promise<void> {
 
 // 工资表导出 PDF（落「数据输出」）。
 async function exportSalaryWorkbookPdf(): Promise<void> {
+  if (printing.value || salaryPdfExporting.value) return
   const paths = resolveSalaryPrintPaths()
   if (!paths) {
     ElMessage.warning('没有可导出的工资表源文件')
@@ -1747,6 +1964,7 @@ async function exportSalaryWorkbookPdf(): Promise<void> {
     const result = await window.salaryApi.exportSalaryWorkbookPdf({
       ...paths,
       paper: normalizeSalaryPrintPaper(printSettings.value.salaryPaper),
+      printProfiles: allReportPrintProfiles.value,
       extraSheets: salaryCompanionSheets(PDF_EXPORT_REPORT_SHEETS),
       extraSheetsBeforeWorkbook: true
     })
@@ -1764,9 +1982,27 @@ type VoucherPrintPageSummaryItem = {
   note?: string
 }
 
-async function refreshVoucherPrintTotalPages(): Promise<void> {
+function printContextKey(): string {
+  return JSON.stringify({
+    report: report.value, paths: resolveSalaryPrintPaths(),
+    paper: printSettings.value.salaryPaper, profiles: allReportPrintProfiles.value,
+    voucher: voucherPrintProfile.value,
+    reportPrinter: printSettings.value.reportPrinterName,
+    voucherPrinter: printSettings.value.voucherPrinterName,
+    pageRange: printPageRangeText.value
+  })
+}
+
+function assertPrintContext(expected: string): void {
+  if (printContextKey() !== expected) throw new Error('打印期间月份、报表或排版已变化，请核对后重新打印')
+}
+
+async function refreshVoucherPrintTotalPages(): Promise<boolean> {
   const requestId = ++voucherPageSummaryRequestId
   const paper = normalizeSalaryPrintPaper(printSettings.value.salaryPaper)
+  const profileKey = JSON.stringify(allReportPrintProfiles.value)
+  const contextKey = printContextKey()
+  voucherPrintTotalPages.value = null
   voucherPrintTotalPagesLoading.value = true
   try {
     const summary = await buildVoucherPrintPageSummary(paper)
@@ -1775,9 +2011,10 @@ async function refreshVoucherPrintTotalPages(): Promise<void> {
       voucherPageSummaryRequestId,
       paper,
       normalizeSalaryPrintPaper(printSettings.value.salaryPaper)
-    )) return
+    ) || profileKey !== JSON.stringify(allReportPrintProfiles.value) || contextKey !== printContextKey()) return false
     voucherPrintTotalPages.value = summary.totalPages
     await nextTick()
+    return requestId === voucherPageSummaryRequestId && contextKey === printContextKey() && voucherPrintTotalPages.value !== null
   } finally {
     if (requestId === voucherPageSummaryRequestId) {
       voucherPrintTotalPagesLoading.value = false
@@ -1802,12 +2039,9 @@ async function buildVoucherPrintPageSummary(paper: SalaryPrintPaper): Promise<{
   const renderedRetiredHousingPages = salarySummary?.items
     .filter((item) => isRetiredHousingSheetName(item.label))
     .reduce((sum, item) => sum + item.pages, 0) ?? 0
-  const retiredHousingPages = renderedRetiredHousingPages > 0
-    ? renderedRetiredHousingPages
-    : getRetiredHousingPrintPageCount(paper)
   items.push({ label: '工资表', pages: salaryPages })
   items.push({ label: '遗补', pages: survivorPages })
-  items.push({ label: '退休教师房补', pages: retiredHousingPages })
+  items.push({ label: '退休教师房补', pages: renderedRetiredHousingPages })
   return {
     items,
     totalPages: items.reduce((sum, item) => sum + item.pages, 0)
@@ -1815,33 +2049,11 @@ async function buildVoucherPrintPageSummary(paper: SalaryPrintPaper): Promise<{
 }
 
 async function getSalaryPrintPageSummary(paper: SalaryPrintPaper): Promise<MonthlyPayrollSalaryPrintPageSummary | null> {
-  if (salaryPrintMode.value === 'integrated') {
-    const paths = resolveSalaryPrintPaths()
-    if (!paths) return null
-    return window.salaryApi.getSalaryWorkbookPrintPageSummary({ ...paths, paper,
-      extraSheets: salaryCompanionSheets(['退休房补']) })
-  }
-  const salaryWorkbookPath =
-    effectiveSourcePath('salary', detected.value?.salaryWorkbookPath) ||
-    selectedHistoryRun.value?.sourceSalaryPath ||
-    ''
-  if (!salaryWorkbookPath) return null
-  try {
-    return await window.salaryApi.getSalaryWorkbookPrintPageSummary({
-      salaryWorkbookPath,
-      salaryWorkbookFallbackPaths: getArchivedSalaryWorkbookPaths(selectedHistoryRun.value),
-      taxWorkbookPath:
-        effectiveSourcePath('tax', detected.value?.taxWorkbookPath) ||
-        selectedHistoryRun.value?.sourceTaxPath ||
-        undefined,
-      taxWorkbookFallbackPaths: getArchivedTaxWorkbookPaths(selectedHistoryRun.value),
-      paper,
-      extraSheets: salaryCompanionSheets(['退休房补'])
-    })
-  } catch (error) {
-    ElMessage.warning(cleanRemoteErrorMessage(error, '工资表页数统计失败'))
-    return null
-  }
+  const paths = resolveSalaryPrintPaths()
+  if (!paths) throw new Error('没有可统计附件页数的工资表源文件')
+  return window.salaryApi.getSalaryWorkbookPrintPageSummary({ ...paths, paper,
+    printProfiles: monthlyReportPrintProfiles(printSettings.value, paper),
+    extraSheets: salaryCompanionSheets(['退休房补']) })
 }
 
 function getArchivedSalaryWorkbookPaths(run: MonthlyPayrollRun | null): string[] {
@@ -1868,11 +2080,6 @@ function cleanRemoteErrorMessage(error: unknown, fallback: string): string {
     .trim() || fallback
 }
 
-function getRetiredHousingPrintPageCount(paper: SalaryPrintPaper): number {
-  const sheet = report.value?.sheets.find((item) => isRetiredHousingSheetName(item.name))
-  return sheet ? splitRetiredHousingSheet(sheet, paper).length : 0
-}
-
 const printButtonText = computed(() =>
   activeSheet.value?.name === '报销凭证' ? '打印报销凭证' : '打印当前视图'
 )
@@ -1881,38 +2088,16 @@ const currentPrinterLabel = computed(() =>
   isVoucherPrintSheet(activeSheet.value?.name) ? '票据打印机' : '报表打印机'
 )
 
-/**
- * 报销凭证套打字体候选。
- *
- * 选型的硬约束是笔画绝对宽度要大于打印机最小成像点（针打约 0.2mm），
- * 低于这个宽度的笔画整笔打不出来——就是"断笔画"，数字比汉字更早出现，
- * 因为数字的横画更短更细。所以宋体/仿宋这类横细竖粗的一律不列入，
- * 候选只收笔画等粗的黑体系；字重太轻（如雅黑 Light）同样会断，故按字重从轻到重排。
- */
-const voucherFontOptions = [
-  { label: '微软雅黑 Light（最细）', value: "'Microsoft YaHei Light', 'Microsoft YaHei', SimHei, sans-serif" },
-  { label: '等线 Light', value: "'DengXian Light', 'DengXian', 'Microsoft YaHei', sans-serif" },
-  { label: '等线', value: "'DengXian', 'Microsoft YaHei', SimHei, sans-serif" },
-  { label: '微软雅黑', value: "'Microsoft YaHei', 'Microsoft YaHei UI', SimHei, sans-serif" },
-  { label: '思源黑体 / 更纱黑体', value: "'Source Han Sans SC', 'Noto Sans CJK SC', 'Sarasa Gothic SC', 'Microsoft YaHei', sans-serif" },
-  { label: '黑体 SimHei（最重）', value: "SimHei, 'Microsoft YaHei', sans-serif" }
-]
-
-// 默认值＝实机试出来的组合：等线 + 1.1 倍。控件保留，换打印机时可现场重调。
-// 这两个默认值必须和 CSS 里 --voucher-print-font / --voucher-font-scale 的默认值一致。
-const voucherFont = ref(voucherFontOptions[2].value)
-const voucherFontScale = ref(1.1)
-
+// 套打保留物理纸张与字段坐标；本机实际字体、字号和偏移来自所选打印机的配置。
 const voucherPageStyle = computed(() => ({
-  '--voucher-offset-x': `${Number(printSettings.value.voucherOffsetX || 0)}mm`,
-  '--voucher-offset-y': `${Number(printSettings.value.voucherOffsetY || 0)}mm`,
-  '--voucher-print-font': voucherFont.value,
-  // 基准 12pt；调号是整体倍率，套打坐标不动，只有字大小跟着变。
-  '--voucher-font-scale': String(voucherFontScale.value)
+  '--voucher-offset-x': `${voucherPrintProfile.value.offsetXmm}mm`,
+  '--voucher-offset-y': `${voucherPrintProfile.value.offsetYmm}mm`,
+  '--voucher-print-font': reportFontCss(voucherPrintProfile.value.fontFamily, "'DengXian', 'Microsoft YaHei', SimHei, sans-serif"),
+  '--voucher-font-scale': String(voucherPrintProfile.value.fontScale)
 }))
 
 const reportPageStyle = computed(() => ({
-  '--report-offset-x': `${Number(printSettings.value.reportOffsetX || 0)}mm`
+  '--report-offset-x': `${reportPrintProfile.value.offsetXmm}mm`
 }))
 
 const activeSheet = computed(() =>
@@ -1925,11 +2110,17 @@ watch(
     detected.value?.salaryWorkbookPath,
     selectedHistoryRun.value?.sourceSalaryPath,
     printSettings.value.reportPrinterName,
-    printSettings.value.salaryPaper
+    printSettings.value.salaryPaper,
+    JSON.stringify(allReportPrintProfiles.value)
   ] as const,
   () => {
+    // 显式打印流程负责等待最新页数；切换凭证时不要再并行清空计数。
+    if (printing.value) return
     if (activeSheet.value?.name === '凭证' || isVoucherPrintSheet(activeSheet.value?.name)) {
-      void refreshVoucherPrintTotalPages()
+      voucherPrintTotalPages.value = null
+      void refreshVoucherPrintTotalPages().catch((error) => {
+        ElMessage.warning(cleanRemoteErrorMessage(error, '当前排版的附件页数计算失败，请调整后重试'))
+      })
     } else {
       voucherPageSummaryRequestId += 1
       voucherPrintTotalPagesLoading.value = false
@@ -1993,10 +2184,8 @@ function voucherPrintTotalPagesForRow(row: unknown[]): number | null {
       ? savedPages
       : INSURANCE_VOUCHER_ATTACHMENT_PAGES
   }
-  // 工资附件页数随 210*130 / A4 改变：优先使用当前纸张实时统计，失败时才退回快照值。
-  return voucherPrintTotalPages.value ?? (
-    Number.isFinite(savedPages) && savedPages > 0 ? savedPages : null
-  )
+  // 工资附件只显示当前排版的实际页数；未算完或失败时不显示历史快照旧值。
+  return voucherPrintTotalPages.value
 }
 
 function voucherUsagePrintText(row: unknown[]): string {
@@ -2072,6 +2261,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           <strong>月份视图</strong>
           <el-date-picker
             v-model="selectedMonth"
+            :disabled="printing || salaryPdfExporting"
             type="month"
             format="YYYY年MM月"
             value-format="YYYY-MM"
@@ -2138,6 +2328,14 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           {{ slot.path ? '已检测' : slot.required ? '缺少' : '未检测' }}
         </el-tag>
       </div>
+    </div>
+
+    <div v-if="hasTemporaryStaff && temporaryImported" class="source-version-panel temporary-ledger-status">
+      <strong>本月临时工资已保存</strong>
+      <span>{{ temporaryImported.period }} · 第 {{ temporaryImported.importVersion }} 版 · {{ temporaryImported.peopleCount }} 人</span>
+      <el-button size="small" text type="primary" :loading="temporaryReconciling" :disabled="!detected?.socialSecurityWorkbookName || temporaryImporting" @click="runTemporaryReconcile">
+        重新核对已保存工资
+      </el-button>
     </div>
 
     <div v-if="sourceVersions.length" class="source-version-panel">
@@ -2225,7 +2423,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
       :class="{ blocked: !temporaryReconcile.passed }"
     >
       <div class="result-title">
-        <strong>临时人员核对（{{ temporaryReconcile.period }}）</strong>
+        <strong>临时人员核对（{{ temporaryReconcile.period }}<template v-if="temporaryReconcile.importVersion"> · 第 {{ temporaryReconcile.importVersion }} 版</template>）</strong>
         <el-tag :type="temporaryReconcile.passed ? 'success' : 'warning'" effect="plain">
           {{ temporaryReconcile.passed ? '核对通过' : '待处理' }}
         </el-tag>
@@ -2290,11 +2488,11 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           ＋ 临时 {{ formatMoney(group.temporary) }}，差额 {{ formatMoney(group.difference) }}
         </p>
         <p :class="{ warning: temporaryReconcile.largeMedical.rateMatchesDeclaration === false }">
-          大额医疗互助：{{
+          大额医疗互助：{{ temporaryReconcile.ledgerAmounts?.note || (
             temporaryReconcile.largeMedical.source === 'derived'
               ? `临时侧按每人每月 ${temporaryReconcile.largeMedical.rate} 元 × ${temporaryReconcile.largeMedical.headcount} 人推算，个人与单位各 ${formatMoney(temporaryReconcile.largeMedical.derivedAmount)}`
               : '临时侧取工资表填报值'
-          }}<span v-if="temporaryReconcile.largeMedical.declaredUnitPrice !== undefined">
+          ) }}<span v-if="temporaryReconcile.largeMedical.declaredUnitPrice !== undefined">
             ；申报文件反算单价 {{ temporaryReconcile.largeMedical.declaredUnitPrice }} 元<span
               v-if="temporaryReconcile.largeMedical.rateMatchesDeclaration === false"
             >，与设置不一致，请先核实标准</span>
@@ -2303,12 +2501,12 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         <p>
           <template v-if="temporaryReconcile.tax.activePersonalTax !== null">
             个税：在职 {{ formatMoney(temporaryReconcile.tax.activePersonalTax) }}
-            ＋ 临时 {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}
+            ＋ 临时{{ temporaryReconcile.tax.temporaryPersonalTaxComplete === false ? '已填小计' : '' }} {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}
             ＝ {{ formatMoney(temporaryReconcile.tax.activePersonalTax + temporaryReconcile.tax.temporaryPersonalTax) }}
             （与个税申报文件比对）
           </template>
           <template v-else>
-            个税：在职金额待核实，临时 {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}。
+            个税：在职金额待核实，临时{{ temporaryReconcile.tax.temporaryPersonalTaxComplete === false ? '已填小计' : '' }} {{ formatMoney(temporaryReconcile.tax.temporaryPersonalTax) }}。
           </template>
           <span v-if="temporaryReconcile.tax.note">{{ temporaryReconcile.tax.note }}</span>
         </p>
@@ -2641,6 +2839,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
               <span>报表打印机</span>
               <el-select
                 v-model="printSettings.reportPrinterName"
+                :disabled="printing || salaryPdfExporting"
                 size="small"
                 filterable
                 placeholder="选择打印机"
@@ -2658,6 +2857,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
               <span>票据打印机</span>
               <el-select
                 v-model="printSettings.voucherPrinterName"
+                :disabled="printing || salaryPdfExporting"
                 size="small"
                 filterable
                 placeholder="选择打印机"
@@ -2675,105 +2875,64 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           <div v-if="activeSheet?.name === '报销凭证'" class="voucher-offset-controls">
             <label>
               <span>横向偏移 mm</span>
-              <el-input-number
-                v-model="printSettings.voucherOffsetX"
-                size="small"
-                :min="-30"
-                :max="30"
-                :step="0.5"
-                :precision="1"
-                controls-position="right"
-                @change="savePrintSettings"
-              />
+              <el-input-number :model-value="voucherPrintProfile.offsetXmm" :disabled="printing || salaryPdfExporting" size="small" :min="-30" :max="30" :step="0.5" :precision="1" controls-position="right"
+                @change="(value: number | undefined) => updateCurrentVoucherProfile({ offsetXmm: Number(value) })" />
             </label>
             <label>
               <span>纵向偏移 mm</span>
-              <el-input-number
-                v-model="printSettings.voucherOffsetY"
-                size="small"
-                :min="-30"
-                :max="30"
-                :step="0.5"
-                :precision="1"
-                controls-position="right"
-                @change="savePrintSettings"
-              />
+              <el-input-number :model-value="voucherPrintProfile.offsetYmm" :disabled="printing || salaryPdfExporting" size="small" :min="-30" :max="30" :step="0.5" :precision="1" controls-position="right"
+                @change="(value: number | undefined) => updateCurrentVoucherProfile({ offsetYmm: Number(value) })" />
             </label>
-            <label>
+            <label class="print-font-control">
               <span>套打字体</span>
-              <el-select v-model="voucherFont" size="small">
-                <el-option
-                  v-for="option in voucherFontOptions"
-                  :key="option.label"
-                  :label="option.label"
-                  :value="option.value"
-                />
-              </el-select>
+              <SystemPrintFontSelect :model-value="voucherPrintProfile.fontFamily" :disabled="printing"
+                @change="(fontFamily: string) => updateCurrentVoucherProfile({ fontFamily })" />
             </label>
             <label>
-              <span>字号倍率</span>
-              <el-input-number
-                v-model="voucherFontScale"
-                size="small"
-                :min="0.8"
-                :max="1.5"
-                :step="0.05"
-                :precision="2"
-                controls-position="right"
-              />
+              <span>字号倍率（纸张比例固定 100%）</span>
+              <el-input-number :model-value="voucherPrintProfile.fontScale" :disabled="printing || salaryPdfExporting" size="small" :min="0.8" :max="1.5" :step="0.05" :precision="2" controls-position="right"
+                @change="(value: number | undefined) => updateCurrentVoucherProfile({ fontScale: Number(value) })" />
             </label>
+            <small class="print-setting-hint">针式套打：230×132 毫米。字体、字号和偏移按当前票据打印机保存。</small>
           </div>
           <div v-else-if="activeSheet || isSalaryWebPreviewActive" class="report-offset-controls">
             <label>
-              <span>报表横向偏移 mm</span>
-              <el-input-number
-                v-model="printSettings.reportOffsetX"
-                size="small"
-                :min="-20"
-                :max="20"
-                :step="0.5"
-                :precision="1"
-                controls-position="right"
-                @change="savePrintSettings"
-              />
-            </label>
-            <label>
-              <span>报表缩放 %</span>
-              <el-input-number
-                v-model="printSettings.reportScale"
-                size="small"
-                :min="80"
-                :max="100"
-                :step="1"
-                :precision="0"
-                controls-position="right"
-                @change="savePrintSettings"
-              />
-            </label>
-            <label class="a4-debug-toggle">
-              <span>A4边框</span>
-              <el-switch v-model="showA4DebugBorder" size="small" />
-            </label>
-            <label v-if="hasSalaryPrintSource">
-              <span>工资表纸张</span>
-              <el-select
-                v-model="printSettings.salaryPaper"
-                size="small"
-                @change="savePrintSettings"
-              >
-                <el-option
-                  v-for="paper in SALARY_PRINT_PAPERS"
-                  :key="paper"
-                  :label="SALARY_PRINT_PAPER_LABELS[paper]"
-                  :value="paper"
-                />
+              <span>纸张规格</span>
+              <el-select v-model="printSettings.salaryPaper" size="small" :disabled="printing || salaryPdfExporting" @change="savePrintSettings">
+                <el-option v-for="paper in SALARY_PRINT_PAPERS" :key="paper" :label="SALARY_PRINT_PAPER_LABELS[paper]" :value="paper" />
               </el-select>
             </label>
+            <label>
+              <span>最终缩放 %</span>
+              <el-input-number :model-value="reportPrintProfile.scalePercent" size="small" :min="10" :max="200" :step="0.1" :precision="1" controls-position="right" :disabled="printing || salaryPdfExporting" data-testid="report-final-scale"
+                @change="(value: number | undefined) => updateCurrentReportProfile({ scalePercent: Number(value) })" />
+            </label>
+            <label>
+              <span>横向偏移 mm</span>
+              <el-input-number :model-value="reportPrintProfile.offsetXmm" size="small" :min="-20" :max="20" :step="0.5" :precision="1" controls-position="right" :disabled="printing || salaryPdfExporting"
+                @change="(value: number | undefined) => updateCurrentReportProfile({ offsetXmm: Number(value) })" />
+            </label>
+            <label>
+              <span>纵向偏移 mm</span>
+              <el-input-number :model-value="reportPrintProfile.offsetYmm" size="small" :min="-20" :max="20" :step="0.5" :precision="1" controls-position="right" :disabled="printing || salaryPdfExporting"
+                @change="(value: number | undefined) => updateCurrentReportProfile({ offsetYmm: Number(value) })" />
+            </label>
+            <label class="print-font-control">
+              <span>本机中文字体</span>
+              <SystemPrintFontSelect :model-value="reportPrintProfile.fontFamily" :disabled="printing || salaryPdfExporting"
+                @change="(fontFamily: string) => updateCurrentReportProfile({ fontFamily })" />
+            </label>
+            <div class="print-profile-actions">
+              <el-button size="small" :disabled="printing || salaryPdfExporting" @click="restoreRecommendedReportProfile">恢复推荐值</el-button>
+              <label class="a4-debug-toggle"><span>纸张边框</span><el-switch v-model="showA4DebugBorder" size="small" /></label>
+            </div>
+            <small class="print-setting-hint">{{ printSettings.salaryPaper === 'a4' ? 'A4 整页排版' : '使用 A4 纸，每页内容位于顶部 210×130 毫米裁剪区' }}。设置按本机打印机、当前报表和纸张分别保存。</small>
           </div>
           <label class="print-page-range">
             <span>打印页码</span>
             <el-input
               v-model="printPageRangeText"
+              :disabled="printing || salaryPdfExporting"
               size="small"
               clearable
               placeholder="全部，例如 1 或 1-2"
@@ -2791,7 +2950,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             <el-button
               :icon="Printer"
               :loading="printing"
-              :disabled="!isSalaryWebPreviewActive && (!activeSheet || (!isReportPrintSheet(activeSheet.name) && !isVoucherPrintSheet(activeSheet.name)))"
+              :disabled="printing || salaryPdfExporting || (isHtmlReportPreviewActive && (salaryPreviewLoading || !salaryPreviewHtml || Boolean(salaryPreviewError))) || (!isSalaryWebPreviewActive && (!activeSheet || (!isReportPrintSheet(activeSheet.name) && !isVoucherPrintSheet(activeSheet.name))))"
               @click="printCurrentReport"
             >
               {{ printButtonText }}
@@ -2800,7 +2959,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
               type="primary"
               :icon="Printer"
               :loading="printing"
-              :disabled="!canPrintAll"
+              :disabled="printing || salaryPdfExporting || !canPrintAll"
               @click="printAllReports"
             >
               全部打印
@@ -2808,7 +2967,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             <el-button
               :icon="Download"
               :loading="salaryPdfExporting"
-              :disabled="!hasSalaryPrintSource"
+              :disabled="printing || !hasSalaryPrintSource"
               @click="exportSalaryWorkbookPdf"
             >
               导出PDF
@@ -2840,11 +2999,12 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           :key="sheetName"
           :label="sheetName"
           :name="sheetName"
+          :disabled="printing || salaryPdfExporting"
         />
       </el-tabs>
 
-      <div v-if="isSalaryWebPreviewActive" class="salary-html-preview">
-        <div v-if="salaryPreviewLoading" class="salary-html-preview-state">正在加载网页版工资表…</div>
+      <div v-if="isHtmlReportPreviewActive" class="salary-html-preview" :class="{ 'show-paper-border': showA4DebugBorder }">
+        <div v-if="salaryPreviewLoading" class="salary-html-preview-state">正在按当前设置分页…</div>
         <el-alert
           v-else-if="salaryPreviewError"
           :title="salaryPreviewError"
@@ -2855,8 +3015,8 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         <iframe
           v-else-if="salaryPreviewHtml"
           class="salary-html-preview-frame"
-          title="网页版工资表"
-          sandbox="allow-scripts"
+          title="报表打印预览"
+          sandbox=""
           :srcdoc="salaryPreviewHtml"
         />
       </div>
@@ -3583,15 +3743,17 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 
 .report-offset-controls {
   display: grid;
-  grid-template-columns: 1fr 1fr auto minmax(120px, 0.7fr);
+  grid-template-columns: repeat(2, minmax(140px, 1fr));
   align-items: end;
   gap: 8px;
   width: 100%;
 }
 
-.a4-debug-toggle {
-  min-width: 88px;
-}
+.print-font-control, .print-setting-hint { grid-column: 1 / -1; }
+.print-setting-hint { line-height: 1.5; }
+.print-profile-actions { display: flex; align-items: center; gap: 14px; grid-column: 1 / -1; }
+.a4-debug-toggle { min-width: 88px; }
+.salary-html-preview.show-paper-border .salary-html-preview-frame { border: 1px dashed #777; }
 
 .a4-debug-toggle .el-switch {
   justify-self: start;
@@ -3976,17 +4138,8 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   background: #fff;
 }
 
-/*
- * 报销凭证打印字体，全表只有这一处定义（另外四处都写成 var）。
- *
- * 报销凭证打在预印单上，一般走针式打印机，最小成像点约 0.2mm。
- * 选字体的硬约束是"笔画等粗"：宋体那种横细竖粗的，细横低于最小点径会整笔打不出来，
- * 也就是之前遇到的缺笔画；等粗字体不会丢笔画，代价是看着偏重。
- * 现用微软雅黑（等粗、常规字重，没有任何 font-weight 声明，粗是字体本身的分量）。
- * 备选：'Microsoft YaHei Light'（字形不变、细一档，预印单坐标不用重调）、
- *      'DengXian'（等线，Win10 起自带，更清秀且略窄）。
- * 调试时 npm run dev 起开发版，改这一行存盘即时生效。
- */
+/* 套打默认字体仅作为模板回退；用户可在页面选择本机字体、字号和偏移。
+   纸张尺寸与坐标保持固定，实体效果按所选针式打印机校准。 */
 .voucher-stack,
 .voucher-page {
   --voucher-print-font: 'DengXian', 'Microsoft YaHei', SimHei, sans-serif;

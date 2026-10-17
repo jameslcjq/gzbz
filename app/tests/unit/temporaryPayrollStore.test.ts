@@ -42,6 +42,7 @@ vi.mock('../../src/main/services/unitSettings', () => ({
   readUnitSettings: async () => ({
     unitImportCode: '019124',
     unitFullName: '沭阳塘沟高级中学',
+    hasTemporaryStaff: true,
     largeMedicalMonthlyRate: unitState.largeMedicalMonthlyRate
   })
 }))
@@ -112,6 +113,14 @@ function withoutCoverageColumns(rows: unknown[][]): unknown[][] {
   copy[headerAt] = copy[headerAt].map((cell) =>
     String(cell ?? '').trim().startsWith('是否参加') ? null : cell
   )
+  return copy
+}
+
+/** 精简版确实没有大额医疗列；不能再用显式 0 模拟缺失来源。 */
+function withoutLargeMedicalColumns(rows: unknown[][]): unknown[][] {
+  const copy = rows.map((row) => [...row])
+  const headerAt = copy.findIndex((row) => row.some((cell) => String(cell ?? '').trim() === '证件号码'))
+  copy[headerAt] = copy[headerAt].map((cell) => /^(大额医疗个人|大额医疗单位)$/.test(String(cell ?? '').trim()) ? null : cell)
   return copy
 }
 
@@ -481,7 +490,7 @@ describe('月度核对关卡', () => {
     )
     await commitTemporaryPayrollImport('/t1.xlsx')
     const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
-    expect(report.tax).toEqual({ activePersonalTax: 163.53, temporaryPersonalTax: 61.1 })
+    expect(report.tax).toEqual({ activePersonalTax: 163.53, temporaryPersonalTax: 61.1, temporaryPersonalTaxComplete: true })
   })
 
   it.each([240, 241])('R-GZ-20261017-07: unavailable active tax does not change insurance checks for %s active staff', async count => {
@@ -504,8 +513,8 @@ describe('月度核对关卡', () => {
 
   it('大额医疗按「每人每月标准 × 参保人数」推算，并用申报文件反算校验', async () => {
     seedActiveFrom241(241)
-    // 模板已删掉大额医疗两列，这里模拟：临时表里这一项是 0。
-    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人.map((person) => ({ ...person, 大额医疗个人: 0, 大额医疗单位: 0 }))), '临时人员工资')
+    // 模板已删掉大额医疗两列，模拟真实缺列；明确填写的 0 现在必须原样保留。
+    registerWorkbook('/t1.xlsx', withoutLargeMedicalColumns(templateWith('2026-09', ...临时五人)), '临时人员工资')
     await commitTemporaryPayrollImport('/t1.xlsx')
 
     const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
@@ -526,7 +535,7 @@ describe('月度核对关卡', () => {
   it('标准与申报反算不一致时拦住，不按旧标准静默算错', async () => {
     unitState.largeMedicalMonthlyRate = 8
     seedActiveFrom241(241)
-    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人.map((person) => ({ ...person, 大额医疗个人: 0, 大额医疗单位: 0 }))), '临时人员工资')
+    registerWorkbook('/t1.xlsx', withoutLargeMedicalColumns(templateWith('2026-09', ...临时五人)), '临时人员工资')
     await commitTemporaryPayrollImport('/t1.xlsx')
 
     const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')

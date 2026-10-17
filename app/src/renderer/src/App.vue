@@ -27,6 +27,7 @@ const IntegratedPortalPage = defineAsyncComponent(() => import('./components/Int
 const AnnualAdjustmentPage = defineAsyncComponent(() => import('./components/AnnualAdjustmentPage.vue'))
 const TownshipAllowanceCheckPanel = defineAsyncComponent(() => import('./components/TownshipAllowanceCheckPanel.vue'))
 const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/MonthlyPayrollPage.vue'))
+const TemporaryPayrollPage = defineAsyncComponent(() => import('./components/TemporaryPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
 const HistorySalaryPage = defineAsyncComponent(() => import('./components/HistorySalaryPage.vue'))
 const PivotPage = defineAsyncComponent(() => import('./components/PivotPage.vue'))
@@ -144,6 +145,14 @@ const hasVisitedReimbursementModule = ref(activeModuleKey.value === 'reimburseme
 const showWorksheetGroup = computed(() => !nonWorksheetModuleKeys.has(activeModuleKey.value))
 const hasVisitedWorksheetGroup = ref(showWorksheetGroup.value)
 const selectedWorksheetId = ref('')
+const salaryDataSelection = ref<'worksheet' | 'temporary'>('worksheet')
+const hasTemporaryStaff = ref(false)
+const hasVisitedTemporaryPayroll = ref(false)
+const temporaryPayrollPageRef = ref<{
+  confirmLeave: () => Promise<boolean>
+  hasUnsavedChanges: boolean
+} | null>(null)
+let temporaryStaffLoadSequence = 0
 const worksheetRecords = ref<WorksheetRecordsResult | null>(null)
 const recordsLoading = ref(false)
 const search = ref('')
@@ -247,6 +256,56 @@ const activeModule = computed(
 )
 
 const isLicenseValid = computed(() => licenseStatus.value?.valid === true)
+const temporaryPayrollActive = computed(() =>
+  activeModuleKey.value === 'integrated' && salaryDataSelection.value === 'temporary' &&
+  hasTemporaryStaff.value && isLoggedIn.value && isLicenseValid.value
+)
+
+async function confirmTemporaryPayrollLeave(): Promise<boolean> {
+  if (!temporaryPayrollActive.value) return true
+  return (await temporaryPayrollPageRef.value?.confirmLeave()) !== false
+}
+
+async function selectModule(moduleKey: string): Promise<boolean> {
+  if (moduleKey === activeModuleKey.value) return true
+  if (temporaryPayrollActive.value && !(await confirmTemporaryPayrollLeave())) return false
+  salaryDataSelection.value = 'worksheet'
+  activeModuleKey.value = moduleKey
+  return true
+}
+
+async function selectWorksheet(worksheetId: string): Promise<void> {
+  if (temporaryPayrollActive.value && !(await confirmTemporaryPayrollLeave())) return
+  salaryDataSelection.value = 'worksheet'
+  if (selectedWorksheetId.value === worksheetId) {
+    await loadRecords()
+  } else {
+    selectedWorksheetId.value = worksheetId
+  }
+}
+
+function selectTemporaryPayroll(): void {
+  if (!hasTemporaryStaff.value || activeModuleKey.value !== 'integrated') return
+  hasVisitedTemporaryPayroll.value = true
+  salaryDataSelection.value = 'temporary'
+}
+
+async function loadTemporaryStaffOption(): Promise<void> {
+  const sequence = ++temporaryStaffLoadSequence
+  try {
+    const settings = await window.salaryApi.getUnitSettings()
+    if (sequence !== temporaryStaffLoadSequence || !isLoggedIn.value) return
+    const enabled = Boolean(settings.hasTemporaryStaff)
+    if (!enabled && temporaryPayrollActive.value && temporaryPayrollPageRef.value?.hasUnsavedChanges) {
+      ElMessage.warning('临时人员开关已关闭，未保存的编辑仍保留；重新开启后可以继续核对。')
+    }
+    hasTemporaryStaff.value = enabled
+    if (!enabled) salaryDataSelection.value = 'worksheet'
+  } catch (err) {
+    if (sequence !== temporaryStaffLoadSequence) return
+    ElMessage.error(err instanceof Error ? err.message : '读取临时人员设置失败')
+  }
+}
 
 function ensureActiveModuleAllowed() {
   const first = authorizedModules.value[0]
@@ -316,6 +375,9 @@ watch([payrollSubTab, payrollWorksheet], () => {
 })
 
 watch(activeModuleKey, () => {
+  if (activeModuleKey.value === 'integrated' && isLoggedIn.value) {
+    void loadTemporaryStaffOption()
+  }
   if (activeModuleKey.value === 'payroll') {
     hasVisitedPayrollModule.value = true
     ensurePayrollSubTabSelection()
@@ -410,7 +472,7 @@ async function loadSummary() {
 const sortState = ref<{ column: string; order: 'asc' | 'desc' } | null>(null)
 
 async function loadRecords() {
-  if (!isLicenseValid.value || !selectedWorksheetId.value) {
+  if (!isLicenseValid.value || !selectedWorksheetId.value || temporaryPayrollActive.value) {
     clearRecordsLoadingTimer()
     recordsLoading.value = false
     return
@@ -459,6 +521,12 @@ watchSyncDataRefresh(
     await loadRecords()
   },
   (err) => ElMessage.error(err instanceof Error ? err.message : '同步后刷新工作表失败')
+)
+
+watchSyncDataRefresh(
+  () => isLoggedIn.value && isLicenseValid.value,
+  loadTemporaryStaffOption,
+  (err) => ElMessage.error(err instanceof Error ? err.message : '同步后刷新临时人员设置失败')
 )
 
 function onSortChange(value: { column: string; order: 'asc' | 'desc' } | null) {
@@ -1208,6 +1276,10 @@ function clearSignedOutState() {
   workflows.value = []
   workflowNoticeLogs.value = []
   importWatcher.value = null
+  temporaryStaffLoadSequence += 1
+  hasTemporaryStaff.value = false
+  hasVisitedTemporaryPayroll.value = false
+  salaryDataSelection.value = 'worksheet'
 }
 
 function startBackgroundTimers() {
@@ -1231,6 +1303,7 @@ async function bootstrapSignedInApp() {
   ensureActiveModuleAllowed()
   startBackgroundTimers()
   await bootstrapLicense()
+  await loadTemporaryStaffOption()
   await loadSummary()
   await loadWorkflows()
   await refreshImportWatcher().then(() => promptPendingMasterSyncs())
@@ -1273,6 +1346,7 @@ async function handleLogin() {
 }
 
 async function handleLogout() {
+  if (!(await confirmTemporaryPayrollLeave())) return
   try {
     authSession.value = await window.salaryApi.authLogout()
   } catch {
@@ -1330,6 +1404,7 @@ async function onSettingsChanged() {
   await refreshImportWatcher()
   monthlyPayrollRefreshKey.value += 1
   await bootstrapLicense()
+  await loadTemporaryStaffOption()
   await loadRecords()
 }
 
@@ -1339,25 +1414,29 @@ async function openSettingsWorksheet(name: string) {
     ElMessage.error(`未找到工作表：${name}`)
     return
   }
+  if (!(await confirmTemporaryPayrollLeave())) return
+  salaryDataSelection.value = 'worksheet'
   activeModuleKey.value = 'lookups'
   selectedWorksheetId.value = worksheet.worksheetId
   settingsDialogVisible.value = false
 }
 
-function openSettings(initialTab = 'unit'): void {
+async function openSettings(initialTab = 'unit'): Promise<void> {
+  if (!(await confirmTemporaryPayrollLeave())) return
   settingsInitialTab.value = initialTab === 'automation' && !showInternalTools.value ? 'unit' : initialTab
   settingsDialogVisible.value = true
 }
 
-function openIntegrationModule(): void {
-  activeModuleKey.value = 'integration'
+async function openIntegrationModule(): Promise<boolean> {
+  if (!(await selectModule('integration'))) return false
   hasVisitedIntegrationModule.value = true
+  return true
 }
 
 async function resolveBudgetProjectCodesFromPortal(
   unit?: BudgetProjectCodeTargetUnit
 ): Promise<BudgetProjectCodeResult> {
-  openIntegrationModule()
+  if (!(await openIntegrationModule())) return { ok: false, message: '已取消切换到一体化系统。' }
   await nextTick()
   const page = integratedPortalPageRef.value
   if (!page) {
@@ -1367,7 +1446,7 @@ async function resolveBudgetProjectCodesFromPortal(
 }
 
 async function initializeIntegratedSalaryFromPortal(): Promise<void> {
-  openIntegrationModule()
+  if (!(await openIntegrationModule())) return
   await nextTick()
   const page = integratedPortalPageRef.value
   if (!page) {
@@ -1494,7 +1573,7 @@ onUnmounted(() => {
           :key="module.key"
           class="md-module-tab"
           :class="{ active: activeModuleKey === module.key }"
-          @click="activeModuleKey = module.key"
+          @click="selectModule(module.key)"
         >
           {{ module.label }}
         </button>
@@ -1747,13 +1826,21 @@ onUnmounted(() => {
               v-for="table in tablesInModule"
               :key="table.worksheetId"
               class="md-sidebar-item"
-              :class="{ active: selectedWorksheetId === table.worksheetId }"
-              @click="selectedWorksheetId = table.worksheetId"
+              :class="{ active: !temporaryPayrollActive && selectedWorksheetId === table.worksheetId }"
+              @click="selectWorksheet(table.worksheetId)"
             >
               <el-icon><Tickets /></el-icon>
               <span>{{ displayWorksheetName(table.name) }}</span>
             </div>
-            <div v-if="tablesInModule.length === 0" class="md-sidebar-empty">本模块暂无工作表</div>
+            <div
+              v-if="activeModuleKey === 'integrated' && hasTemporaryStaff"
+              class="md-sidebar-item" :class="{ active: temporaryPayrollActive }"
+              data-testid="temporary-payroll-navigation" @click="selectTemporaryPayroll"
+            >
+              <el-icon><Tickets /></el-icon>
+              <span>临时工资</span>
+            </div>
+            <div v-if="tablesInModule.length === 0 && !(activeModuleKey === 'integrated' && hasTemporaryStaff)" class="md-sidebar-empty">本模块暂无工作表</div>
           </div>
         </aside>
 
@@ -1767,8 +1854,19 @@ onUnmounted(() => {
             style="margin: 12px 16px"
           />
 
+          <TemporaryPayrollPage
+            v-if="hasVisitedTemporaryPayroll"
+            v-show="temporaryPayrollActive"
+            ref="temporaryPayrollPageRef"
+            :active="temporaryPayrollActive"
+            :can-edit="canUsePermission('payroll.edit')"
+            :can-export="canUsePermission('payroll.export')"
+            :import-watcher="importWatcher"
+            :refresh-key="monthlyPayrollRefreshKey"
+            @changed="monthlyPayrollRefreshKey += 1"
+          />
           <WorksheetView
-            v-if="selectedWorksheet"
+            v-if="selectedWorksheet && !temporaryPayrollActive"
             :worksheet="selectedWorksheet"
             :display-name="displayWorksheetName(selectedWorksheet.name)"
             :records="worksheetRecords"
@@ -1799,7 +1897,7 @@ onUnmounted(() => {
             @initialize-integrated-salary="initializeIntegratedSalaryFromPortal"
           />
 
-          <div v-else class="md-empty-main">
+          <div v-if="!selectedWorksheet && !temporaryPayrollActive" class="md-empty-main">
             <strong>选择左侧工作表</strong>
           </div>
         </main>
