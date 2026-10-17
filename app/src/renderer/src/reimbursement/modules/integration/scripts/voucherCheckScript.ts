@@ -321,9 +321,9 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     const direct = Number(value)
     if (Number.isFinite(direct) && direct >= 1 && direct <= 13) return direct
     const text = String(value == null ? '' : value)
-    const dateMatch = text.match(/(?:^|[^0-9])20\\d{2}[-/年](\\d{1,2})(?:[-/月]|$)/)
+    const dateMatch = text.match(/(?:^|[^0-9])20\d{2}[-/年](\d{1,2})(?:[-/月]|$)/)
     if (dateMatch) return Number(dateMatch[1])
-    const monthMatch = text.match(/(?:^|[^0-9])(\\d{1,2})\\s*月/)
+    const monthMatch = text.match(/(?:^|[^0-9])(\d{1,2})\s*月/)
     if (monthMatch) return Number(monthMatch[1])
     return 0
   }
