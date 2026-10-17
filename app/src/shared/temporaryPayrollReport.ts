@@ -1,3 +1,5 @@
+import type { ReportPrintProfile } from './reportPrintSettings'
+import type { SalaryPrintPaper } from './types'
 import type {
   TemporaryPayrollFunding,
   TemporaryPayrollLedgerReconciliation,
@@ -16,6 +18,10 @@ export interface TemporaryPayrollReportRequest {
   requireCurrent?: boolean
   /** 不指定时打开系统打印对话框；仅纸质打印使用。 */
   printerName?: string
+  /** a4 保持原 A4 横向；small 为 A4 竖向顶部 210×130 毫米裁剪区。 */
+  paper?: SalaryPrintPaper
+  /** 仅呈现参数，不进入业务金额快照或资金核算。 */
+  layout?: ReportPrintProfile
 }
 
 export interface TemporaryPayrollReportResult {

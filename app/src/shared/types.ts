@@ -895,7 +895,7 @@ export type PrinterSummary = {
 
 /**
  * 工资表及相关报表的打印纸张。选中哪种，所有相关表就按哪种排版。
- *   small  显示名 210*130；A4 页面仅使用顶部 130mm，兼容 A4 与 210×130 实体纸
+ *   small  A4 供纸、顶部 210×130mm 为裁剪内容区
  *   a4     A4 页面铺满
  * 两者页面宽度相同，所以字号、列宽、缩放完全一致，只是 A4 每页装的行更多。
  */
@@ -919,6 +919,20 @@ export type MonthlyPayrollPrintSettings = {
   voucherOffsetPresetVersion?: number
   /** 工资表 HTML 打印/导出 PDF 的纸张，默认 210×130。 */
   salaryPaper?: SalaryPrintPaper
+  /** 临时工资原默认 A4 横向；其当前纸张和打印机独立于在职工资报表。 */
+  temporaryPayrollPrinterName?: string
+  temporaryPayrollPaper?: SalaryPrintPaper
+  /** 本机打印配置版本；只迁移一次旧界面比例和模板比例的乘积。 */
+  printProfileVersion?: 1
+  /** 按打印机、报表、纸张保存的最终排版参数，不参加两机同步。 */
+  reportProfiles?: Record<string, import('./reportPrintSettings').ReportPrintProfile>
+  /** 针式套打只记字体、字号和毫米偏移，整张纸始终按 100% 输出。 */
+  voucherProfiles?: Record<string, import('./reportPrintSettings').VoucherPrintProfile>
+}
+
+export type SystemPrintFont = {
+  family: string
+  displayName: string
 }
 
 export type MonthlyPayrollSalaryPrintPageSummary = {

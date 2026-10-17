@@ -32,6 +32,7 @@ import type {
 } from '../../../shared/types'
 import { normalizeMonthlyPayrollTaxField } from './monthlyPayrollSettings'
 import { readMonthlyPayrollPrintSettings } from '../printSettings'
+import { getReportPrintProfile } from '../../../shared/reportPrintSettings'
 import { normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
 import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
 import { countReportSheetPrintPages } from './salaryHtmlPrintService'
@@ -1159,13 +1160,18 @@ async function buildSnapshotVoucherPageCounts(
   if (payrollRun.sourceSalaryPath || payrollRun.dataSourceMode === 'integrated') {
     try {
       const printSettings = await readMonthlyPayrollPrintSettings()
+      const paper = normalizeSalaryPrintPaper(printSettings.salaryPaper)
       const summary = await getCachedSalaryPrintSummary({
         salaryWorkbookPath: payrollRun.sourceSalaryPath ?? '',
         integratedPeriod: payrollRun.dataSourceMode === 'integrated' ? { year: payrollRun.year, month: payrollRun.month } : undefined,
         salaryWorkbookFallbackPaths: archivedSalaryWorkbookPaths(payrollRun),
         taxWorkbookPath: payrollRun.sourceTaxPath ?? undefined,
         taxWorkbookFallbackPaths: archivedTaxWorkbookPaths(payrollRun),
-        paper: normalizeSalaryPrintPaper(printSettings.salaryPaper)
+        paper,
+        printProfiles: {
+          salary: getReportPrintProfile(printSettings, 'salary', paper),
+          survivor: getReportPrintProfile(printSettings, 'survivor', paper)
+        }
       })
       salaryWorkbookPages = summary.items.filter((item) => ['工资表', '在职工资', '退休工资'].includes(item.label))
         .reduce((sum, item) => sum + item.pages, 0)
@@ -1208,14 +1214,16 @@ async function countRetiredHousingPrintPages(sheets: MonthlyPayrollReportSheet[]
   if (sheet.rows.length === 0) return 0
   try {
     const printSettings = await readMonthlyPayrollPrintSettings()
+    const paper = normalizeSalaryPrintPaper(printSettings.salaryPaper)
     return await countReportSheetPrintPages(
       {
-        name: sheet.name,
+        name: '退休房补',
         rows: sheet.rows,
         merges: sheet.merges,
         columnWidths: sheet.columnWidths
       },
-      normalizeSalaryPrintPaper(printSettings.salaryPaper)
+      paper,
+      { 'retired-housing': getReportPrintProfile(printSettings, 'retired-housing', paper) }
     )
   } catch (error) {
     console.warn('历史报表按实际渲染统计退休房补页数失败，退回行数估算：', error)

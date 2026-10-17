@@ -51,7 +51,7 @@ try {
   if (process.exitCode === 0) {
     const manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8'))
     const extractor = process.env.GZBZ_PDFTOTEXT_PATH || 'pdftotext'
-    for (const artifact of manifest.artifacts) {
+    for (const artifact of manifest.artifacts.flatMap((item) => item.previewPdfPath ? [item, { ...item, pdfPath: item.previewPdfPath }] : [item])) {
       const extracted = spawnSync(extractor, ['-raw', artifact.pdfPath, '-'], {
         encoding: 'utf8', windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024
       })

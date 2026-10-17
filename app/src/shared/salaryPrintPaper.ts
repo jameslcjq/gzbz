@@ -8,8 +8,8 @@ import type { SalaryPrintExtraSheet, SalaryPrintPaper } from './types'
 export const SALARY_PRINT_PAPERS: SalaryPrintPaper[] = ['small', 'a4']
 
 export const SALARY_PRINT_PAPER_LABELS: Record<SalaryPrintPaper, string> = {
-  small: '210*130',
-  a4: 'A4'
+  small: 'A4 裁剪版（210×130）',
+  a4: 'A4 整页'
 }
 
 /** 读设置时归一化：认不出的值一律回落到默认的 210*130 通用贴顶模式。 */

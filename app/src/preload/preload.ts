@@ -2,6 +2,7 @@ import type { AssessmentInput, AssessmentToken, AssessmentPreview, InsuranceFina
 import { contextBridge, ipcRenderer } from 'electron'
 import type { PortalFrameExecutionResult } from '../shared/portalAutomationInstall'
 import type { PayrollInstanceSummary } from '../shared/payrollInstance'
+import type { ReportPrintKind, ReportPrintProfile } from '../shared/reportPrintSettings'
 import type { TravelEditInput } from '../shared/travelLocalEdit'
 import type {
   TravelApplication,
@@ -65,6 +66,7 @@ import type {
   RecycleBinRestoreResult,
   PrintRequest,
   PrinterSummary,
+  SystemPrintFont,
   UnitSettings,
   UnitSettingsLockState,
   AnnualAdjustmentChooseFilesRequest,
@@ -471,6 +473,8 @@ const salaryApi = {
     taxWorkbookFallbackPaths?: string[]
     paper: SalaryPrintPaper
     extraSheets?: SalaryPrintExtraSheet[]
+    extraSheetsOnly?: boolean
+    printProfiles?: Partial<Record<ReportPrintKind, ReportPrintProfile>>
     onlySheetCandidates?: string[]
   }): Promise<MonthlyPayrollSalaryPrintPageSummary> =>
     ipcRenderer.invoke('monthly-payroll:salary-print-page-summary', request),
@@ -483,6 +487,8 @@ const salaryApi = {
     taxWorkbookFallbackPaths?: string[]
     paper: SalaryPrintPaper
     extraSheets?: SalaryPrintExtraSheet[]
+    extraSheetsOnly?: boolean
+    printProfiles?: Partial<Record<ReportPrintKind, ReportPrintProfile>>
     onlySheetCandidates?: string[]
     printerName?: string
     pageRanges?: Array<{ from: number; to: number }>
@@ -496,6 +502,8 @@ const salaryApi = {
     taxWorkbookFallbackPaths?: string[]
     paper: SalaryPrintPaper
     extraSheets?: SalaryPrintExtraSheet[]
+    extraSheetsOnly?: boolean
+    printProfiles?: Partial<Record<ReportPrintKind, ReportPrintProfile>>
     onlySheetCandidates?: string[]
   }): Promise<string> => ipcRenderer.invoke('monthly-payroll:get-salary-html', request),
   // 工资表导出 PDF（落「数据输出」，返回文件路径）。
@@ -507,6 +515,8 @@ const salaryApi = {
     taxWorkbookFallbackPaths?: string[]
     paper: SalaryPrintPaper
     extraSheets?: SalaryPrintExtraSheet[]
+    extraSheetsOnly?: boolean
+    printProfiles?: Partial<Record<ReportPrintKind, ReportPrintProfile>>
     extraSheetsBeforeWorkbook?: boolean
   }): Promise<{ pdfPath: string }> =>
     ipcRenderer.invoke('monthly-payroll:export-salary-pdf', request),
@@ -558,12 +568,13 @@ const salaryApi = {
     ipcRenderer.invoke('app-log:append', source, line),
   openPushLogFolder: (): Promise<string> => ipcRenderer.invoke('push-log:open-folder'),
   listPrinters: (): Promise<PrinterSummary[]> => ipcRenderer.invoke('print:list-printers'),
+  listSystemPrintFonts: (forceRefresh = false): Promise<SystemPrintFont[]> => ipcRenderer.invoke('print:list-system-fonts', forceRefresh),
   printCurrentView: (request?: PrintRequest): Promise<void> =>
     ipcRenderer.invoke('print:current-view', request ?? {}),
   getMonthlyPayrollPrintSettings: (): Promise<MonthlyPayrollPrintSettings> =>
     ipcRenderer.invoke('monthly-payroll:print-settings:get'),
   setMonthlyPayrollPrintSettings: (
-    settings: MonthlyPayrollPrintSettings
+    settings: Partial<MonthlyPayrollPrintSettings>
   ): Promise<MonthlyPayrollPrintSettings> =>
     ipcRenderer.invoke('monthly-payroll:print-settings:set', settings),
 

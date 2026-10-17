@@ -1,7 +1,7 @@
 /**
  * 工资表 HTML 打印 / 导出 PDF / 页数统计 · 主进程服务。
  *
- * 在一个沙箱化、无 JavaScript、隐藏的 BrowserWindow 里加载 salaryPrintHtml.ts
+ * 在一个沙箱化、禁止页面脚本、隐藏的 BrowserWindow 里加载 salaryPrintHtml.ts
  * 生成的 HTML，再用 Chromium 打印或 `printToPDF`。纸张尺寸由 HTML 的 `@page`
  * 决定（`preferCSSPageSize`），**不依赖打印机驱动里预定义的自定义纸型**。
  *
@@ -18,6 +18,7 @@ import { basename, join } from 'node:path'
 import { PDFDocument } from 'pdf-lib'
 import {
   buildSalaryPrintHtml,
+  SalaryPrintSheetNotFoundError,
   salaryPaperMicrons,
   SALARY_WORKBOOK_SHEET_CANDIDATES,
   type SalaryExtraSheet,
@@ -29,6 +30,9 @@ import type { MonthlyPayrollSalaryPrintPageSummary } from '../../../shared/types
 import { resolveExistingSalaryPrintSourcePath } from './salaryPrintSourcePaths'
 import { loadIntegratedSalaryPrintSheets } from './integratedSalaryPrint'
 import type { SalaryPeriod } from '../../../shared/salaryPeriod'
+import type { ReportPrintKind, ReportPrintProfile } from '../../../shared/reportPrintSettings'
+import { executeReportPrintPagination } from '../../../shared/reportPrintPagination'
+import { assertSystemPrintFontAvailable } from '../systemPrintFonts'
 
 export type SalaryHtmlRequest = {
   integratedPeriod?: SalaryPeriod
@@ -37,6 +41,9 @@ export type SalaryHtmlRequest = {
   taxWorkbookPath?: string
   taxWorkbookFallbackPaths?: string[]
   paper: SalaryPrintPaper
+  printProfiles?: Partial<Record<ReportPrintKind, ReportPrintProfile>>
+  /** 明确只输出附加报表；仅此模式允许没有工资源。 */
+  extraSheetsOnly?: boolean
   /** 跟在工资表之后一并输出的报表页（退休房补）。 */
   extraSheets?: SalaryExtraSheet[]
   /** 网页页签只显示其中一张；按顺序选择第一张实际存在的工作表。 */
@@ -65,6 +72,7 @@ export async function printSalaryWorkbookHtml(request: SalaryHtmlRequest): Promi
           silent: Boolean(deviceName),
           deviceName,
           printBackground: true,
+          scaleFactor: 100,
           margins: { marginType: 'none' },
           pageSize: salaryPaperMicrons(request.paper),
           pageRanges: request.pageRanges
@@ -80,7 +88,9 @@ export async function printSalaryWorkbookHtml(request: SalaryHtmlRequest): Promi
 
 /** 返回与打印、PDF 完全同源的网页版工资表，供报表页签内嵌显示。 */
 export async function getSalaryWorkbookHtml(request: SalaryHtmlRequest): Promise<string> {
-  return (await buildHtml({ ...request, screenPagination: true }))
+  const html = await buildHtml({ ...request, screenPagination: true })
+  if (!hasMeasuredLayout(html)) return html
+  return withPrintWindow(html, 'salary-preview', async (_win, measured) => measured!.html)
 }
 
 export async function exportSalaryWorkbookPdf(request: SalaryHtmlRequest): Promise<SalaryPdfExportResult> {
@@ -99,53 +109,56 @@ export async function exportSalaryWorkbookPdf(request: SalaryHtmlRequest): Promi
 export async function getSalaryHtmlPrintPageSummary(
   request: SalaryHtmlRequest
 ): Promise<MonthlyPayrollSalaryPrintPageSummary> {
-  if (request.integratedPeriod) {
+  const prepared: Array<{ label: string; sheetName: string; html: string }> = []
+  const printProfiles = request.extraSheetsOnly ? request.printProfiles ?? {} : request.printProfiles
+  if (request.extraSheetsOnly) {
+    if (!request.extraSheets?.length) throw new Error('没有可打印的报表内容')
+  } else if (request.integratedPeriod) {
     const sheets = await loadIntegratedSalaryPrintSheets(request.integratedPeriod)
-    const items: MonthlyPayrollSalaryPrintPageSummary['items'] = []
     for (const sheet of sheets) {
       if (request.onlySheetCandidates && !request.onlySheetCandidates.includes(sheet.name)) continue
-      const html = (await buildSalaryPrintHtml('', { paper: request.paper, salarySheets: [sheet] }))
-      items.push({ label: sheet.name, sheetName: sheet.name, pages: await countPages(html, 'salary-pages') })
+      const html = await buildSalaryPrintHtml('', { paper: request.paper, printProfiles, salarySheets: [sheet] })
+      prepared.push({ label: sheet.name, sheetName: sheet.name, html })
     }
-    for (const sheet of request.extraSheets ?? []) {
-      const html = (await buildSalaryPrintHtml('', { paper: request.paper, extraSheets: [sheet] }))
-      items.push({ label: sheet.name, sheetName: sheet.name, pages: await countPages(html, 'salary-pages') })
+  } else {
+    const workbookPath = resolveSalaryWorkbookPath(request)
+    if (!workbookPath || !existsSync(workbookPath)) {
+      // 旧业务读取历史附件数允许主文件缺失；正式排版请求必须明确报告缺源。
+      if (printProfiles === undefined) return { items: [], totalPages: 0 }
+      throw new Error(`工资表文件不存在，无法统计打印页数：${workbookPath || '未提供路径'}`)
     }
-    return { items, totalPages: items.reduce((sum, item) => sum + item.pages, 0) }
+    const taxWorkbookPath = resolveTaxWorkbookPath(request)
+    const taxByIdCard = taxWorkbookPath
+      ? await buildTaxByIdCardMap(workbookPath, taxWorkbookPath)
+      : undefined
+    const workbookSheetCandidates = request.onlySheetCandidates
+      ? [request.onlySheetCandidates]
+      : SALARY_WORKBOOK_SHEET_CANDIDATES
+    for (const sheetCandidates of workbookSheetCandidates) {
+      const canonicalSheetName = sheetCandidates[0]
+      let html: string
+      try {
+        html = await buildSalaryPrintHtml(workbookPath, {
+          paper: request.paper, printProfiles, taxByIdCard, onlySheetCandidates: [...sheetCandidates]
+        })
+      } catch (error) {
+        // 只有明确缺表才能跳过；解析、字体和排版错误不能伪装成零页。
+        if (error instanceof SalaryPrintSheetNotFoundError) continue
+        throw error
+      }
+      const label = canonicalSheetName === '公办在职' ? '工资表' : '遗补'
+      prepared.push({ label, sheetName: canonicalSheetName, html })
+    }
   }
-  const workbookPath = resolveSalaryWorkbookPath(request)
-  if (!workbookPath || !existsSync(workbookPath)) return { items: [], totalPages: 0 }
-  const taxWorkbookPath = resolveTaxWorkbookPath(request)
-  const taxByIdCard = taxWorkbookPath
-    ? await buildTaxByIdCardMap(workbookPath, taxWorkbookPath)
-    : undefined
-
-  const items: MonthlyPayrollSalaryPrintPageSummary['items'] = []
-  const workbookSheetCandidates = request.onlySheetCandidates
-    ? [request.onlySheetCandidates]
-    : SALARY_WORKBOOK_SHEET_CANDIDATES
-  for (const sheetCandidates of workbookSheetCandidates) {
-    const canonicalSheetName = sheetCandidates[0]
-    let html: string
-    try {
-      html = (await buildSalaryPrintHtml(workbookPath, {
-        paper: request.paper,
-        taxByIdCard,
-        onlySheetCandidates: [...sheetCandidates]
-      }))
-    } catch {
-      // 工作簿里没有这张表：跳过，不计页数。
-      continue
-    }
-    // 页数标签沿用 Excel 版口径：公办在职算「工资表」，其余算「遗补」。
-    const label = canonicalSheetName === '公办在职' ? '工资表' : '遗补'
-    items.push({ label, sheetName: canonicalSheetName, pages: await countPages(html, 'salary-pages') })
-  }
+  const extras: typeof prepared = []
   for (const extra of request.extraSheets ?? []) {
-    const html = (await buildSalaryPrintHtml('', { paper: request.paper, extraSheets: [extra] }))
-    items.push({ label: extra.name, sheetName: extra.name, pages: await countPages(html, 'salary-pages') })
+    const html = await buildSalaryPrintHtml('', { paper: request.paper, printProfiles, extraSheets: [extra] })
+    extras.push({ label: extra.name, sheetName: extra.name, html })
   }
-
+  const outputs = request.extraSheetsBeforeWorkbook ? [...extras, ...prepared] : [...prepared, ...extras]
+  await assertHtmlFontsAvailable(outputs.map((output) => output.html))
+  const items: MonthlyPayrollSalaryPrintPageSummary['items'] = []
+  for (const { html, ...item } of outputs) items.push({ ...item, pages: await countPages(html, 'salary-pages', true) })
   return { items, totalPages: items.reduce((sum, item) => sum + item.pages, 0) }
 }
 
@@ -155,18 +168,19 @@ export async function getSalaryHtmlPrintPageSummary(
  */
 export async function countReportSheetPrintPages(
   sheet: SalaryExtraSheet,
-  paper: SalaryPrintPaper
+  paper: SalaryPrintPaper,
+  printProfiles?: SalaryHtmlRequest['printProfiles']
 ): Promise<number> {
-  const html = (await buildSalaryPrintHtml('', { paper, extraSheets: [sheet] }))
+  const html = await buildSalaryPrintHtml('', { paper, printProfiles, extraSheets: [sheet] })
   return countPages(html, 'salary-pages')
 }
 
-async function countPages(html: string, prefix: string): Promise<number> {
+async function countPages(html: string, prefix: string, fontsValidated = false): Promise<number> {
   return withPrintWindow(html, prefix, async (win) => {
     const pdf = await renderPdf(win)
     const document = await PDFDocument.load(pdf)
     return document.getPageCount()
-  })
+  }, fontsValidated)
 }
 
 async function renderPdf(win: BrowserWindow): Promise<Buffer> {
@@ -174,6 +188,14 @@ async function renderPdf(win: BrowserWindow): Promise<Buffer> {
 }
 
 async function buildHtml(request: SalaryHtmlRequest): Promise<string> {
+  if (request.extraSheetsOnly) {
+    if (!request.extraSheets?.length) throw new Error('没有可打印的报表内容')
+    const html = await buildSalaryPrintHtml('', {
+      paper: request.paper, printProfiles: request.printProfiles ?? {}, extraSheets: request.extraSheets
+    })
+    assertHtmlSize(html)
+    return html
+  }
   if (request.integratedPeriod) {
     const salarySheets = await loadIntegratedSalaryPrintSheets(request.integratedPeriod)
     if (request.onlySheetCandidates && !salarySheets.some((sheet) => request.onlySheetCandidates!.includes(sheet.name))) {
@@ -181,7 +203,7 @@ async function buildHtml(request: SalaryHtmlRequest): Promise<string> {
     }
     const html = (await buildSalaryPrintHtml('', { ...request, salarySheets,
       title: `${request.integratedPeriod.year}年${request.integratedPeriod.month}月工资表` }))
-    if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) throw new Error('工资表打印内容过大')
+    assertHtmlSize(html)
     return html
   }
   const workbookPath = resolveSalaryWorkbookPath(request)
@@ -194,6 +216,7 @@ async function buildHtml(request: SalaryHtmlRequest): Promise<string> {
     : undefined
   const html = (await buildSalaryPrintHtml(workbookPath, {
     paper: request.paper,
+    printProfiles: request.printProfiles,
     taxByIdCard,
     extraSheets: request.extraSheets,
     onlySheetCandidates: request.onlySheetCandidates,
@@ -201,9 +224,7 @@ async function buildHtml(request: SalaryHtmlRequest): Promise<string> {
     screenPagination: request.screenPagination,
     title: `工资表 ${basename(workbookPath)}`
   }))
-  if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) {
-    throw new Error('工资表打印内容过大')
-  }
+  assertHtmlSize(html)
   return html
 }
 
@@ -269,14 +290,22 @@ function timestamp(): string {
 async function withPrintWindow<T>(
   html: string,
   prefix: string,
-  work: (win: BrowserWindow) => Promise<T>
+  work: (win: BrowserWindow, measured?: { html: string; pageCount: number }) => Promise<T>,
+  fontsValidated = false
 ): Promise<T> {
-  const win = createSalaryWindow()
-
+  assertHtmlSize(html)
+  const measuredLayout = hasMeasuredLayout(html)
+  if (!fontsValidated) await assertHtmlFontsAvailable([html])
+  const win = createSalaryWindow(measuredLayout)
   const tempFilePath = createTempHtmlPath(prefix)
-  writeFileSync(tempFilePath, html, 'utf8')
   try {
+    writeFileSync(tempFilePath, html, 'utf8')
     await win.loadFile(tempFilePath)
+    if (measuredLayout) {
+      const measured = await executeReportPrintPagination((script) => win.webContents.executeJavaScript(script))
+      assertHtmlSize(measured.html)
+      return await work(win, measured)
+    }
     await new Promise((resolve) => setTimeout(resolve, 150))
     return await work(win)
   } finally {
@@ -285,7 +314,7 @@ async function withPrintWindow<T>(
   }
 }
 
-function createSalaryWindow(): BrowserWindow {
+function createSalaryWindow(measuredLayout: boolean): BrowserWindow {
   const win = new BrowserWindow({
     show: false,
     width: 1200,
@@ -296,12 +325,31 @@ function createSalaryWindow(): BrowserWindow {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
-      javascript: false
+      // executeJavaScript 在 javascript:false 下也被 Chromium 禁止。
+      // 新排版仅启用受控主进程测量；文档 CSP script-src 'none' 禁止所有页面脚本。
+      javascript: measuredLayout
     }
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   return win
+}
+
+function hasMeasuredLayout(html: string): boolean {
+  return html.includes('data-print-layout="')
+}
+
+function assertHtmlSize(html: string): void {
+  if (Buffer.byteLength(html, 'utf8') > MAX_HTML_BYTES) throw new Error('工资表打印内容过大')
+}
+
+async function assertHtmlFontsAvailable(htmls: string[]): Promise<void> {
+  const fonts = new Set<string>()
+  for (const html of htmls) for (const match of html.matchAll(/data-print-font="([^"]*)"/g)) {
+    const font = decodeURIComponent(match[1]).trim()
+    if (font) fonts.add(font)
+  }
+  await Promise.all([...fonts].map((font) => assertSystemPrintFontAvailable(font)))
 }
 
 function createTempHtmlPath(prefix: string): string {

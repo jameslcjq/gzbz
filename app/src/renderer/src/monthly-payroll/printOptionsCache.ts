@@ -15,7 +15,9 @@ export async function loadCachedMonthlyPayrollPrintOptions(
 
   pendingMonthlyPayrollPrintOptions ??= loadOptions()
   try {
-    cachedMonthlyPayrollPrintOptions = await pendingMonthlyPayrollPrintOptions
+    const loaded = await pendingMonthlyPayrollPrintOptions
+    // 初始化 IPC 在途时，页面可能已经保存了更新的排版；迟到的旧快照不能覆盖它。
+    if (!cachedMonthlyPayrollPrintOptions) cachedMonthlyPayrollPrintOptions = loaded
     return cachedMonthlyPayrollPrintOptions
   } finally {
     pendingMonthlyPayrollPrintOptions = null

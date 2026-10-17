@@ -14,6 +14,9 @@ import {
   TEMPORARY_PAYROLL_PRINT_MARGIN_MM,
   type TemporaryPayrollRenderedReport
 } from './temporaryPayrollReport'
+import { normalizeReportPrintProfile } from '../../../shared/reportPrintSettings'
+import { executeReportPrintPagination } from '../../../shared/reportPrintPagination'
+import { assertSystemPrintFontAvailable } from '../systemPrintFonts'
 import type {
   TemporaryPayrollFileResult,
   TemporaryPayrollHtmlResult,
@@ -24,7 +27,7 @@ import type {
 } from '../../../shared/temporaryPayrollReport'
 
 type Format = 'excel' | 'pdf' | 'print'
-type Request = Required<Omit<TemporaryPayrollReportRequest, 'printerName'>> & { printerName?: string }
+type Request = Required<Omit<TemporaryPayrollReportRequest, 'printerName' | 'layout'>> & Pick<TemporaryPayrollReportRequest, 'printerName' | 'layout'>
 type Context = {
   request: Request
   periodId: number
@@ -42,11 +45,14 @@ function normalizeRequest(input: TemporaryPayrollReportRequest, excel = false): 
   if ((input.includeEmployer !== undefined && typeof input.includeEmployer !== 'boolean') ||
     (input.requireCurrent !== undefined && typeof input.requireCurrent !== 'boolean') ||
     (input.printerName !== undefined && typeof input.printerName !== 'string')) throw new Error('临时工资输出选项无效')
+  if (input.paper !== undefined && input.paper !== 'small' && input.paper !== 'a4') throw new Error('临时工资打印纸张无效')
   return {
     period: input.period, version: input.version,
     includeEmployer: input.includeEmployer ?? excel,
     requireCurrent: input.requireCurrent ?? true,
-    printerName: input.printerName?.trim() || undefined
+    printerName: input.printerName?.trim() || undefined,
+    paper: input.paper ?? 'a4',
+    layout: input.layout === undefined && input.paper === undefined ? undefined : normalizeReportPrintProfile(input.layout)
   }
 }
 
@@ -69,7 +75,7 @@ async function loadReport(request: Request): Promise<Context> {
     ? parseTemporaryPayrollReportSnapshot(saved.report_json, request.period, request.version)
     : parseTemporaryPayrollReportSnapshot(JSON.stringify(captureTemporaryPayrollReportSnapshot(ledger, new Date().toISOString())), request.period, request.version)
   const historical = !period.isCurrent
-  const report = buildTemporaryPayrollReport(snapshot, { includeEmployer: request.includeEmployer, historical })
+  const report = buildTemporaryPayrollReport(snapshot, { includeEmployer: request.includeEmployer, historical, paper: request.paper, layout: request.layout })
   if (Buffer.byteLength(report.html, 'utf8') > MAX_HTML_BYTES) throw new Error('临时工资打印内容超过 20MB，无法输出')
   return { request, periodId: period.id, historical, existingOutputId: saved?.id ?? 0, snapshot, report }
 }
@@ -86,7 +92,14 @@ function resultOf(context: Context, outputId: number): TemporaryPayrollReportRes
 export async function getTemporaryPayrollReportHtml(input: TemporaryPayrollReportRequest): Promise<TemporaryPayrollHtmlResult> {
   return withExclusiveBusinessOperation('预览临时工资', async () => {
     const context = await loadReport(normalizeRequest(input))
-    return { ...resultOf(context, context.existingOutputId), html: context.report.html }
+    if (context.request.layout) await assertSystemPrintFontAvailable(context.request.layout.fontFamily)
+    const html = context.request.layout
+      ? await withTemporaryPayrollPrintWindow(context.report.html, async (_win, rendered) => {
+          if (!rendered) throw new Error('临时工资分页结果缺失')
+          return rendered.html
+        }, true)
+      : context.report.html
+    return { ...resultOf(context, context.existingOutputId), html }
   })
 }
 
@@ -122,8 +135,9 @@ export async function exportTemporaryPayrollReportExcel(input: TemporaryPayrollR
 export async function exportTemporaryPayrollReportPdf(input: TemporaryPayrollReportRequest): Promise<TemporaryPayrollFileResult> {
   return withExclusiveBusinessOperation('导出临时工资 PDF', async () => {
     const context = await loadReport(normalizeRequest(input))
+    if (context.request.layout) await assertSystemPrintFontAvailable(context.request.layout.fontFamily)
     const data = await withTemporaryPayrollPrintWindow(context.report.html, (win) =>
-      win.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true }))
+      win.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true }), Boolean(context.request.layout))
     return saveFileOutput(context, 'pdf', data, 'pdf')
   })
 }
@@ -131,21 +145,22 @@ export async function exportTemporaryPayrollReportPdf(input: TemporaryPayrollRep
 export async function printTemporaryPayrollReport(input: TemporaryPayrollReportRequest): Promise<TemporaryPayrollPrintResult> {
   return withExclusiveBusinessOperation('打印临时工资', async () => {
     const context = await loadReport(normalizeRequest(input))
+    if (context.request.layout) await assertSystemPrintFontAvailable(context.request.layout.fontFamily)
     const cancelled = await withTemporaryPayrollPrintWindow(context.report.html, async (win) => {
       if (!context.request.printerName) win.showInactive()
       return new Promise<boolean>((resolve, reject) => {
         const margin = TEMPORARY_PAYROLL_PRINT_MARGIN_MM * 96 / 25.4
         win.webContents.print({
           silent: Boolean(context.request.printerName), deviceName: context.request.printerName,
-          printBackground: true, landscape: true, pageSize: 'A4',
-          margins: { marginType: 'custom', top: margin, bottom: margin, left: margin, right: margin }
+          printBackground: true, landscape: context.request.paper !== 'small', pageSize: 'A4', scaleFactor: 100,
+          margins: context.request.layout ? { marginType: 'none' } : { marginType: 'custom', top: margin, bottom: margin, left: margin, right: margin }
         }, (success, reason) => {
           if (success) resolve(false)
           else if (reason === 'Print job canceled') resolve(true)
           else reject(new Error(reason || '临时工资打印失败'))
         })
       })
-    })
+    }, Boolean(context.request.layout))
     if (cancelled) return { ...resultOf(context, 0), cancelled: true }
     try {
       return { ...resultOf(context, await recordOutput(context, 'print')), cancelled: false }
@@ -203,7 +218,8 @@ async function saveFileOutput(context: Context, format: Format, data: Buffer, ex
 }
 
 /** 本模块独立的静态 HTML 打印窗口，不改变正式三张工资表的排版与打印服务。 */
-async function withTemporaryPayrollPrintWindow<T>(html: string, work: (win: BrowserWindow) => Promise<T>): Promise<T> {
+type PaginatedReport = { html: string; pageCount: number }
+async function withTemporaryPayrollPrintWindow<T>(html: string, work: (win: BrowserWindow, rendered?: PaginatedReport) => Promise<T>, paginate = false): Promise<T> {
   const directory = mkdtempSync(join(app.getPath('temp'), 'gzbz-temporary-payroll-print-'))
   let win: BrowserWindow | undefined
   let value: T | undefined
@@ -215,7 +231,8 @@ async function withTemporaryPayrollPrintWindow<T>(html: string, work: (win: Brow
     win = new BrowserWindow({
       show: false, width: 1200, height: 800, backgroundColor: '#ffffff', paintWhenInitiallyHidden: true,
       webPreferences: {
-        sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false,
+        // 仅允许主进程执行受控分页；HTML 的 CSP script-src 'none' 禁止页面脚本。
+        sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: paginate,
         partition: `temporary-payroll-print-${Date.now()}-${Math.random().toString(16).slice(2)}`
       }
     })
@@ -223,7 +240,11 @@ async function withTemporaryPayrollPrintWindow<T>(html: string, work: (win: Brow
     win.webContents.on('will-navigate', (event) => event.preventDefault())
     win.webContents.on('will-redirect', (event) => event.preventDefault())
     await win.loadFile(htmlPath)
-    value = await work(win)
+    let rendered: PaginatedReport | undefined
+    if (paginate) {
+      rendered = await executeReportPrintPagination((script) => win!.webContents.executeJavaScript(script))
+    }
+    value = await work(win, rendered)
   } catch (error) { failed = true; failure = error }
   const cleanupErrors: unknown[] = []
   try { if (win && !win.isDestroyed()) win.destroy() } catch (error) { cleanupErrors.push(error) }

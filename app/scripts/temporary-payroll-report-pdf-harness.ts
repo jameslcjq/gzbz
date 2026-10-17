@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import { PDFDocument } from 'pdf-lib'
+import type { TemporaryPayrollReportRequest } from '../src/shared/temporaryPayrollReport'
+import type { SalaryPrintPaper } from '../src/shared/types'
 import { temporaryPayrollOutputFixture } from '../tests/fixtures/temporaryPayrollLedgerOutput'
 import {
   exportTemporaryPayrollReportPdf,
@@ -77,15 +79,24 @@ async function main(): Promise<void> {
   let exitCode = 0
   try {
     await app.whenReady()
-    const artifacts: Array<{ includeEmployer: boolean; htmlPath: string; pdfPath: string; pages: number }> = []
-    for (const includeEmployer of [false, true]) {
-      const request = { period: '2026-10', version: 1, includeEmployer }
+    const artifacts: Array<{ includeEmployer: boolean; htmlPath: string; pdfPath: string; pages: number; previewPdfPath?: string; paper?: SalaryPrintPaper; scalePercent?: number }> = []
+    const profileCheck = process.env.GZBZ_REPORT_PDF_PROFILE_CHECK === '1'
+    const cases: Array<{ includeEmployer: boolean; paper?: SalaryPrintPaper; scalePercent?: number }> = profileCheck
+      ? [{ includeEmployer: false, paper: 'a4', scalePercent: 100 }, { includeEmployer: true, paper: 'a4', scalePercent: 92.5 },
+          { includeEmployer: false, paper: 'small', scalePercent: 95.5 }, { includeEmployer: true, paper: 'small', scalePercent: 90.5 }]
+      : [{ includeEmployer: false }, { includeEmployer: true }]
+    for (const scenario of cases) {
+      const { includeEmployer } = scenario
+      const request: TemporaryPayrollReportRequest = { period: '2026-10', version: 1, includeEmployer,
+        ...(profileCheck ? { paper: scenario.paper, layout: { scalePercent: scenario.scalePercent!,
+          fontFamily: process.env.GZBZ_REPORT_PDF_FONT_FAMILY ?? '', offsetXmm: 0, offsetYmm: 0 } } : {}) }
+
       const preview = await getTemporaryPayrollReportHtml(request)
       assert.equal(storedOutputs.length, artifacts.length, '预览必须保持输出记录只读')
       assert.match(preview.html, /SALARY_LAST_ROW_80/)
       assert.match(preview.html, /1250397\.89/)
       assert.equal(preview.html.includes('单位承担合计'), includeEmployer)
-      const label = includeEmployer ? 'full' : 'personal'
+      const label = `${includeEmployer ? 'full' : 'personal'}${scenario.paper ? `-${scenario.paper}` : ''}`
       const htmlPath = join(root!, `${label}.html`)
       writeFileSync(htmlPath, preview.html, { flag: 'wx' })
       const result = await exportTemporaryPayrollReportPdf(request)
@@ -96,13 +107,30 @@ async function main(): Promise<void> {
       assert(document.getPageCount() >= 5, '五份表和全月明细应完整生成')
       for (const page of document.getPages()) {
         const size = page.getSize()
-        assert(Math.abs(size.width - 841.89) < 1.5 && Math.abs(size.height - 595.28) < 1.5, '所有页均应为 A4 横向')
+        const expected = scenario.paper === 'small' ? { width: 595.28, height: 841.89 } : { width: 841.89, height: 595.28 }
+        assert(Math.abs(size.width - expected.width) < 1.5 && Math.abs(size.height - expected.height) < 1.5, 'PDF 必须保留所选 A4 物理方向')
       }
       assert.equal(BrowserWindow.getAllWindows().length, 0, '输出结束必须销毁打印窗口')
       assert.deepEqual(readdirSync(tempRoot), [], '输出结束必须清理打印临时 HTML')
-      artifacts.push({ includeEmployer, htmlPath, pdfPath: result.filePath, pages: document.getPageCount() })
+      let previewPdfPath: string | undefined
+      if (profileCheck) {
+        const count = Number(preview.html.match(/data-preview-pages="(\d+)"/)?.[1])
+        assert.equal(count, document.getPageCount(), '实际分页预览与导出 PDF 页数必须相同')
+        assert(preview.html.includes('print-profile-ready'), '预览须返回已分页的静态 HTML')
+        assert(!preview.html.includes('<script'), '预览不需要启用脚本')
+        const previewWindow = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false } })
+        await previewWindow.loadFile(htmlPath)
+        const previewPdf = await previewWindow.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true })
+        previewWindow.destroy()
+        previewPdfPath = join(root!, `${label}-preview.pdf`)
+        writeFileSync(previewPdfPath, previewPdf)
+        const renderedPreview = await PDFDocument.load(previewPdf)
+        assert.equal(renderedPreview.getPageCount(), document.getPageCount(), '已显示的预览再次输出必须保持页数')
+      }
+      artifacts.push({ includeEmployer, htmlPath, pdfPath: result.filePath, pages: document.getPageCount(), previewPdfPath,
+        paper: scenario.paper, scalePercent: scenario.scalePercent })
     }
-    assert.equal(localPaths.length, 2)
+    assert.equal(localPaths.length, cases.length)
     for (const output of storedOutputs) {
       const snapshot = JSON.parse(output.report_json)
       assert.equal(snapshot.rows.length, 80)
@@ -115,7 +143,7 @@ async function main(): Promise<void> {
       salaryLastRowMarker: 'SALARY_LAST_ROW_80', artifacts }
     writeFileSync(join(root!, 'manifest.json'), JSON.stringify(manifest, null, 2), { flag: 'wx' })
     console.log(JSON.stringify(manifest, null, 2))
-    console.log('真实 Electron PDF 检查通过：指定版本、全月 80 行、A4 横向、两种单位列选项、窗口与临时 HTML 清理；文字与排版需继续检查 PDF。')
+    console.log('真实 Electron PDF 检查通过：指定版本、全月 80 行、两种单位列选项、窗口与临时 HTML 清理；profile 模式还检查 A4/裁剪版和预览与输出页数一致。')
   } catch (error) {
     exitCode = 1
     console.error(error)

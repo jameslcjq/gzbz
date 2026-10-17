@@ -6,6 +6,9 @@ import {
   type TemporaryPayrollLedgerRow
 } from '../../../shared/temporaryPayrollLedger'
 import type { TemporaryPayrollReportSnapshot } from '../../../shared/temporaryPayrollReport'
+import type { SalaryPrintPaper } from '../../../shared/types'
+import { normalizeReportPrintProfile, reportFontCss, type ReportPrintProfile } from '../../../shared/reportPrintSettings'
+import { REPORT_PRINT_PAGINATION_CSS, reportPrintPaginationAttributes, reportPrintPaginationStyle, type ReportPrintPaginationLayout } from '../../../shared/reportPrintPagination'
 
 export type TemporaryPayrollReportCell = string | number
 export interface TemporaryPayrollReportSheet {
@@ -267,7 +270,7 @@ function escapeHtml(value: unknown): string {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;')
 }
 
-function renderSheet(sheet: TemporaryPayrollReportSheet): string {
+function renderSheet(sheet: TemporaryPayrollReportSheet, layout?: ReportPrintPaginationLayout, fontFamily = '', meta = ''): string {
   const headers = sheet.rows[1]
   const groups: Array<{ group: string; span: number }> = []
   for (const group of sheet.groups) {
@@ -284,7 +287,8 @@ function renderSheet(sheet: TemporaryPayrollReportSheet): string {
       if (sheet.moneyColumns.includes(column) && typeof value === 'number') return textUnits(money(value)) + 1
       return Math.min(13, textUnits(String(value ?? '')))
     })), 0)
-  const font = Math.min(10, Math.max(5, (1046 - headers.length * 4) / Math.max(1, widthUnits)))
+  const availableWidthPx = layout ? layout.designWidthMm * 96 / 25.4 : 1046
+  const font = Math.min(10, Math.max(5, (availableWidthPx - headers.length * 4) / Math.max(1, widthUnits)))
   const body = sheet.rows.slice(2).map((row, index) => `<tr>${headers.map((_, column) => {
     const value = row[column] ?? ''
     const monetary = sheet.moneyColumns.includes(column) && typeof value === 'number'
@@ -292,13 +296,21 @@ function renderSheet(sheet: TemporaryPayrollReportSheet): string {
     const content = monetary ? money(value) : String(value)
     return `<td${monetary ? ' class="amount"' : ''}${source ? ` data-source="${source}" title="${SOURCE_LABELS[source]}"` : ''}${sheet.groups[column] === 'employer' ? ' data-group="employer"' : ''}>${escapeHtml(content)}${source === 'legacy' && monetary ? ' †' : ''}</td>`
   }).join('')}</tr>`).join('')
-  return `<section class="report-sheet"><h2>${escapeHtml(sheet.rows[0][0])}</h2><table style="font-size:${font.toFixed(2)}px"><thead>${groupHead}<tr>${headers.map((label, index) =>
-    `<th${sheet.groups[index] === 'employer' ? ' data-group="employer"' : ''}>${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>${sheet.notes.map((note) => `<p class="note">${escapeHtml(note)}</p>`).join('')}</section>`
+  const columnHead = `<tr>${headers.map((label, index) =>
+    `<th${sheet.groups[index] === 'employer' ? ' data-group="employer"' : ''}>${escapeHtml(label)}</th>`).join('')}</tr>`
+  if (layout) {
+    const title = `<tr class="report-title"><th colspan="${headers.length}"><h2>${escapeHtml(sheet.rows[0][0])}</h2>${meta ? `<div class="report-meta">${meta}</div>` : ''}</th></tr>`
+    const notes = `<tr class="report-notes"><td colspan="${headers.length}">${sheet.notes.map((note) => `<p class="note">${escapeHtml(note)}</p>`).join('')}</td></tr>`
+    const style = reportPrintPaginationStyle(layout) + (fontFamily ? `;font-family:${reportFontCss(fontFamily)}` : '')
+    return `<section class="report-sheet sheet" data-sheet-name="${escapeHtml(sheet.name)}" ${reportPrintPaginationAttributes(layout)} style="${escapeHtml(style)}"><div class="print-profile-content"><table class="grid" style="font-size:${font.toFixed(2)}px"><thead>${title}${groupHead}${columnHead}</thead><tbody>${body}${notes}</tbody></table></div></section>`
+  }
+  return `<section class="report-sheet"><h2>${escapeHtml(sheet.rows[0][0])}</h2><table style="font-size:${font.toFixed(2)}px"><thead>${groupHead}${columnHead}</thead><tbody>${body}</tbody></table>${sheet.notes.map((note) => `<p class="note">${escapeHtml(note)}</p>`).join('')}</section>`
+
 }
 
 export function buildTemporaryPayrollReport(
   snapshot: TemporaryPayrollReportSnapshot,
-  options: { includeEmployer: boolean; historical: boolean }
+  options: { includeEmployer: boolean; historical: boolean; paper?: SalaryPrintPaper; layout?: ReportPrintProfile }
 ): TemporaryPayrollRenderedReport {
   const selected = [...EARNINGS, ...PERSONAL, ...OTHER, ...(options.includeEmployer ? EMPLOYER : [])]
   const warnings: string[] = []
@@ -313,10 +325,22 @@ export function buildTemporaryPayrollReport(
   }
   const sheets = [payrollSheet(snapshot, options.includeEmployer), insuranceSheet(snapshot, options.includeEmployer),
     fundingSheet(snapshot, options.includeEmployer), profileSheet(snapshot), sourceSheet(snapshot, options.includeEmployer)]
+  const paper = options.paper === 'small' ? 'small' : 'a4'
+  const profile = options.layout ? normalizeReportPrintProfile(options.layout) : undefined
+  const pagination: ReportPrintPaginationLayout | undefined = profile ? {
+    pageWidthMm: paper === 'small' ? 210 : 297,
+    pageHeightMm: paper === 'small' ? 297 : 210,
+    contentHeightMm: paper === 'small' ? 130 : 210,
+    designWidthMm: (paper === 'small' ? 210 : 297) - TEMPORARY_PAYROLL_PRINT_MARGIN_MM * 2,
+    topMarginMm: TEMPORARY_PAYROLL_PRINT_MARGIN_MM,
+    bottomMarginMm: TEMPORARY_PAYROLL_PRINT_MARGIN_MM,
+    scalePercent: profile.scalePercent, offsetXmm: profile.offsetXmm, offsetYmm: profile.offsetYmm
+  } : undefined
+  const meta = `${escapeHtml(snapshot.unitName)} · ${escapeHtml(snapshot.period)} · 第 ${snapshot.version} 版 · ${options.historical ? '历史版本' : '当前版本'} · 全月 ${snapshot.rows.length} 行<br>${warnings.map(escapeHtml).join('；')}${snapshot.remark ? `<br>${escapeHtml(snapshot.remark)}` : ''}`
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
 <title>${escapeHtml(snapshot.unitName)} ${escapeHtml(snapshot.period)} 临时人员工资明细</title><style>
-@page { size: A4 landscape; margin: ${TEMPORARY_PAYROLL_PRINT_MARGIN_MM}mm; }
+@page { size: A4 ${paper === 'small' ? 'portrait' : 'landscape'}; margin: ${pagination ? '0' : `${TEMPORARY_PAYROLL_PRINT_MARGIN_MM}mm`}; }
 * { box-sizing: border-box; }
 body { margin: 0; color: #111; background: #fff; font-family: 'Noto Sans CJK SC','Microsoft YaHei','SimSun',sans-serif; }
 .report-meta { font-size: 11px; line-height: 1.7; margin: 0 0 8px; }
@@ -334,6 +358,15 @@ ${options.includeEmployer ? '[data-group="employer"] { background: #f3f6f7; }' :
 .note { margin: 6px 0; font-size: 10px; line-height: 1.5; }
 @media screen { body { min-width: 1120px; padding: 20px; } .report-sheet { margin: 16px auto 28px; max-width: 1320px; } }
 @media print { .report-meta { font-size: 9px; } }
-</style></head><body><div class="report-meta">${escapeHtml(snapshot.unitName)} · ${escapeHtml(snapshot.period)} · 第 ${snapshot.version} 版 · ${options.historical ? '历史版本' : '当前版本'} · 全月 ${snapshot.rows.length} 行<br>${warnings.map(escapeHtml).join('；')}${snapshot.remark ? `<br>${escapeHtml(snapshot.remark)}` : ''}</div>${sheets.map(renderSheet).join('')}</body></html>`
+${pagination ? `${REPORT_PRINT_PAGINATION_CSS}
+.report-title th, .report-notes td { border: none; background: #fff; }
+.report-title h2 { font-size: 12pt; line-height: 1.3; margin: 0 0 6pt; }
+.report-title .report-meta { font-size: 9pt; font-weight: 400; text-align: left; margin-bottom: 6pt; }
+.report-notes td { text-align: left; }
+.sheet[data-print-layout] { max-width: none; }
+.sheet[data-print-layout] td.amount { font-family: inherit; font-variant-numeric: tabular-nums; }
+@media screen { body { min-width: 0; } .report-sheet { margin: 0; } }
+` : ''}
+</style></head><body>${pagination ? '' : `<div class="report-meta">${meta}</div>`}${sheets.map((sheet, index) => renderSheet(sheet, pagination, profile?.fontFamily, index === 0 && pagination ? meta : '')).join('')}</body></html>`
   return { html, sheets, warnings }
 }

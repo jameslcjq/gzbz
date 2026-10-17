@@ -1,8 +1,10 @@
 import { statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { all, getDatabase, run } from '../../db/connection'
 import { getSalaryHtmlPrintPageSummary, type SalaryHtmlRequest } from './salaryHtmlPrintService'
 import type { MonthlyPayrollSalaryPrintPageSummary } from '../../../shared/types'
 import { appendMainLog } from '../mainLog'
+import { getRecommendedReportPrintProfile, normalizeReportPrintProfile, REPORT_PRINT_KINDS } from '../../../shared/reportPrintSettings'
 
 // 工资表打印页数统计走隐藏 Chromium + PDF 数页，是工资表模式生成的关键路径之一。
 // 这里做三级缓存：L1 内存 Map、L2 持久化（app_settings KV，重启后仍命中）、in-flight 单飞（同 key
@@ -17,26 +19,49 @@ const inFlight = new Map<string, Promise<MonthlyPayrollSalaryPrintPageSummary>>(
  * 升级后照样命中旧结果——改了统计口径却不动这个数，等于改了个寂寞。
  * 凡是会影响 HTML 分页的改动（页边距、缩放、重复标题行、纸张选择）都要 +1。
  *
- * v7：裁掉工作簿格式残留尾列，按正文内容分配列宽和纸面字号，重新统计分页。
+ * v8：使用最终比例、指定字体与偏移按真实DOM分页，缓存包含全部输出输入。
  */
-const PAGE_SUMMARY_RULE_VERSION = 'v7-html-content-width-font'
+const PAGE_SUMMARY_RULE_VERSION = 'v8-html-measured-print-profiles'
 
 export function salaryPrintSummaryCacheKey(
   salaryWorkbookPath: string | undefined,
-  paperKey: string | undefined
+  paperKey: string | undefined,
+  options: Partial<SalaryHtmlRequest> = {}
 ): string | null {
   if (!salaryWorkbookPath) return null
+  let source: ReturnType<typeof statSync>
   try {
-    const stat = statSync(salaryWorkbookPath)
-    return [
-      salaryWorkbookPath,
-      stat.size,
-      stat.mtimeMs,
-      paperKey ?? '',
-      PAGE_SUMMARY_RULE_VERSION
-    ].join('|')
+    source = statSync(salaryWorkbookPath)
   } catch {
     return null
+  }
+  const paper = paperKey === 'a4' ? 'a4' : 'small'
+  if (options.printProfiles !== undefined && (!options.printProfiles || typeof options.printProfiles !== 'object' || Array.isArray(options.printProfiles))) {
+    throw new Error('打印报表配置无效')
+  }
+  const profiles = options.printProfiles === undefined ? null : REPORT_PRINT_KINDS.map((kind) => [
+    kind, normalizeReportPrintProfile(options.printProfiles![kind], getRecommendedReportPrintProfile(kind, paper))
+  ])
+  const inputs = {
+    rule: PAGE_SUMMARY_RULE_VERSION, paper: paperKey ?? '',
+    source: [salaryWorkbookPath, source.size, source.mtimeMs],
+    salaryFallbacks: (options.salaryWorkbookFallbackPaths ?? []).map(fileIdentity),
+    tax: fileIdentity(options.taxWorkbookPath),
+    taxFallbacks: (options.taxWorkbookFallbackPaths ?? []).map(fileIdentity),
+    profiles, onlySheetCandidates: options.onlySheetCandidates ?? null,
+    extraSheets: options.extraSheets ?? [], extraSheetsOnly: Boolean(options.extraSheetsOnly),
+    extraSheetsBeforeWorkbook: Boolean(options.extraSheetsBeforeWorkbook)
+  }
+  return `${PAGE_SUMMARY_RULE_VERSION}|${createHash('sha256').update(JSON.stringify(inputs)).digest('hex')}`
+}
+
+function fileIdentity(path: string | undefined): unknown {
+  if (!path) return null
+  try {
+    const stat = statSync(path)
+    return [path, stat.size, stat.mtimeMs]
+  } catch {
+    return [path, 'missing']
   }
 }
 
@@ -74,7 +99,12 @@ export async function getCachedSalaryPrintSummary(
 ): Promise<MonthlyPayrollSalaryPrintPageSummary> {
   // 本地工资可随时编辑，不能复用按 Excel 文件时间戳保存的页数。
   if (request.integratedPeriod) return (await getSalaryHtmlPrintPageSummary(request))
-  const cacheKey = salaryPrintSummaryCacheKey(request.salaryWorkbookPath, request.paper)
+  // 用户选定的字体可能卸载，或同名字体被替换；文件mtime不能证明字体测量仍有效。
+  // 真实计页同时验证当前字体，禁止缓存绕过字体失败而把旧附件页数用于凭证。
+  if (request.printProfiles && Object.values(request.printProfiles).some((profile) => profile?.fontFamily?.trim())) {
+    return await getSalaryHtmlPrintPageSummary(request)
+  }
+  const cacheKey = salaryPrintSummaryCacheKey(request.salaryWorkbookPath, request.paper, request)
   // 无法定位主文件（如历史报表主源已归档，仅靠 fallback）→ 直接算、不缓存，保持原行为。
   if (!cacheKey) return (await getSalaryHtmlPrintPageSummary(request))
 

@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Edit, Plus, Printer, Refresh, Search, Upload } from '@element-plus/icons-vue'
-import type { ImportWatcherStatus, PrinterSummary } from '@shared/types'
+import type { ImportWatcherStatus, MonthlyPayrollPrintSettings, PrinterSummary, SalaryPrintPaper } from '@shared/types'
+import SystemPrintFontSelect from './SystemPrintFontSelect.vue'
+import { getRecommendedReportPrintProfile, getReportPrintProfile, normalizeReportPrintProfile, reportPrintProfileKey, type ReportPrintProfile } from '@shared/reportPrintSettings'
+import { saveMonthlyPrintSettingsPatch } from '../printing/printSettings'
 import type {
   TemporaryPayrollLedger,
   TemporaryPayrollLedgerPeriod,
@@ -81,6 +84,14 @@ const includeEmployerInOutput = ref(false)
 const outputBusy = ref(false)
 const printerName = ref('')
 const printers = ref<PrinterSummary[]>([])
+const outputPaper = ref<SalaryPrintPaper>('a4')
+const printPreferences = ref<Partial<MonthlyPayrollPrintSettings>>({})
+const printOptionsLoading = ref(false)
+const outputPrintProfile = computed(() => getReportPrintProfile(
+  printPreferences.value, 'temporary-payroll', outputPaper.value, printerName.value
+))
+let printPreferenceSaveId = 0
+let printOptionsSequence = 0
 const lastExportPath = ref('')
 let previewSequence = 0
 
@@ -431,6 +442,8 @@ function outputRequest(): TemporaryPayrollReportRequest | null {
     version: ledger.value.importVersion,
     includeEmployer: includeEmployerInOutput.value,
     requireCurrent: ledger.value.isCurrent,
+    paper: outputPaper.value,
+    layout: { ...outputPrintProfile.value },
     ...(printerName.value ? { printerName: printerName.value } : {})
   }
 }
@@ -458,29 +471,78 @@ async function refreshPreview(): Promise<void> {
 
 async function openPreview(): Promise<void> {
   if (!outputEnabled.value) return
+  const sequence = ++printOptionsSequence
   previewVisible.value = true
+  previewSequence += 1
+  previewHtml.value = ''
   previewWarnings.value = []
-  await refreshPreview()
+  printOptionsLoading.value = true
+  previewError.value = ''
   try {
-    printers.value = await window.salaryApi.listPrinters()
-  } catch {
-    // 未枚举到打印机仍可使用系统打印对话框；导出不依赖打印机列表。
-    printers.value = []
+    const [printerResult, settings] = await Promise.all([
+      window.salaryApi.listPrinters().then((value) => ({ value }), () => ({ value: [] as PrinterSummary[] })),
+      window.salaryApi.getMonthlyPayrollPrintSettings()
+    ])
+    if (sequence !== printOptionsSequence || !previewVisible.value) return
+    printers.value = printerResult.value
+    printPreferences.value = settings
+    printerName.value = settings.temporaryPayrollPrinterName ?? ''
+    outputPaper.value = settings.temporaryPayrollPaper === 'small' ? 'small' : 'a4'
+    await nextTick()
+    await refreshPreview()
+  } catch (error) {
+    if (sequence === printOptionsSequence) previewError.value = errorMessage(error, '读取本机打印设置失败，请关闭后重试')
+  } finally {
+    if (sequence === printOptionsSequence) printOptionsLoading.value = false
   }
 }
 
-watch(includeEmployerInOutput, () => {
-  if (previewVisible.value) void refreshPreview()
+async function saveTemporaryPrintSelection(): Promise<void> {
+  const sequence = ++printPreferenceSaveId
+  try {
+    const saved = await saveMonthlyPrintSettingsPatch({
+      temporaryPayrollPrinterName: printerName.value, temporaryPayrollPaper: outputPaper.value
+    })
+    if (sequence === printPreferenceSaveId) printPreferences.value = saved
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '临时工资打印设置未保存，请重试'))
+  }
+}
+
+async function updateTemporaryPrintProfile(patch: Partial<ReportPrintProfile>): Promise<void> {
+  if (Object.values(patch).some((value) => typeof value === 'number' && !Number.isFinite(value))) return
+  const sequence = ++printPreferenceSaveId
+  const profile = normalizeReportPrintProfile({ ...outputPrintProfile.value, ...patch })
+  const key = reportPrintProfileKey(printerName.value, 'temporary-payroll', outputPaper.value)
+  printPreferences.value = {
+    ...printPreferences.value, reportProfiles: { ...printPreferences.value.reportProfiles, [key]: profile }
+  }
+  try {
+    const saved = await saveMonthlyPrintSettingsPatch({
+      temporaryPayrollPrinterName: printerName.value, temporaryPayrollPaper: outputPaper.value,
+      reportProfiles: { [key]: profile }
+    })
+    if (sequence === printPreferenceSaveId) printPreferences.value = saved
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '本次排版已预览，但设置未保存，请重试'))
+  }
+}
+
+watch(() => [includeEmployerInOutput.value, outputPaper.value, printerName.value, JSON.stringify(outputPrintProfile.value)], () => {
+  if (previewVisible.value && !printOptionsLoading.value) void refreshPreview()
 })
 watch(previewVisible, (visible) => {
   if (!visible) {
     previewSequence += 1
+    printOptionsSequence += 1
+    printOptionsLoading.value = false
+    previewHtml.value = ''
     previewLoading.value = false
   }
 })
 
 async function exportReport(kind: 'excel' | 'pdf'): Promise<void> {
-  if (!props.canExport) return
+  if (!props.canExport || printOptionsLoading.value) return
   const request = outputRequest()
   if (!request || outputBusy.value || previewLoading.value) return
   outputBusy.value = true
@@ -498,7 +560,7 @@ async function exportReport(kind: 'excel' | 'pdf'): Promise<void> {
 }
 
 async function printReport(): Promise<void> {
-  if (!props.canExport) return
+  if (!props.canExport || printOptionsLoading.value) return
   const request = outputRequest()
   if (!request || outputBusy.value || previewLoading.value) return
   outputBusy.value = true
@@ -755,24 +817,38 @@ async function openExport(): Promise<void> {
     <el-dialog :model-value="previewVisible && active" title="临时工资预览与输出" width="min(1440px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!outputBusy" :show-close="!outputBusy" class="temporary-output-dialog" data-testid="ledger-output-dialog" @update:model-value="previewVisible = $event">
       <div class="output-toolbar">
         <strong>{{ selectedPeriod }} · {{ versionLabel }} · 全月工资</strong>
-        <el-checkbox v-model="includeEmployerInOutput" :disabled="outputBusy" data-testid="output-include-employer">输出包含单位承担</el-checkbox>
-        <el-select v-model="printerName" :disabled="outputBusy" placeholder="系统打印对话框">
+        <el-checkbox v-model="includeEmployerInOutput" :disabled="outputBusy || printOptionsLoading" data-testid="output-include-employer">输出包含单位承担</el-checkbox>
+        <el-select v-model="printerName" :disabled="outputBusy || printOptionsLoading" placeholder="系统打印对话框" @change="saveTemporaryPrintSelection">
           <el-option label="系统打印对话框" value="" />
           <el-option v-for="printer in printers" :key="printer.name" :label="printer.displayName || printer.name" :value="printer.name" />
         </el-select>
-        <el-button :disabled="!canExport || outputBusy || previewLoading || !previewHtml" data-testid="ledger-export-excel" @click="exportReport('excel')">导出 Excel</el-button>
-        <el-button :disabled="!canExport || outputBusy || previewLoading || !previewHtml" data-testid="ledger-export-pdf" @click="exportReport('pdf')">导出 PDF</el-button>
-        <el-button type="primary" :icon="Printer" :loading="outputBusy" :disabled="!canExport || previewLoading || !previewHtml" data-testid="ledger-print" @click="printReport">打印</el-button>
+        <el-button :disabled="!canExport || outputBusy || printOptionsLoading || previewLoading || !previewHtml" data-testid="ledger-export-excel" @click="exportReport('excel')">导出 Excel</el-button>
+        <el-button :disabled="!canExport || outputBusy || printOptionsLoading || previewLoading || !previewHtml" data-testid="ledger-export-pdf" @click="exportReport('pdf')">导出 PDF</el-button>
+        <el-button type="primary" :icon="Printer" :loading="outputBusy" :disabled="!canExport || printOptionsLoading || previewLoading || !previewHtml" data-testid="ledger-print" @click="printReport">打印</el-button>
+      </div>
+      <div class="output-print-settings">
+        <label><span>纸张规格</span><el-select v-model="outputPaper" size="small" :disabled="outputBusy || printOptionsLoading" data-testid="temporary-print-paper" @change="saveTemporaryPrintSelection">
+          <el-option value="a4" label="A4 整页（横向）" /><el-option value="small" label="A4 裁剪版（210×130）" />
+        </el-select></label>
+        <label><span>最终缩放 %</span><el-input-number :model-value="outputPrintProfile.scalePercent" size="small" :min="10" :max="200" :step="0.1" :precision="1" :disabled="outputBusy || printOptionsLoading" data-testid="temporary-print-scale"
+          @change="(value: number | undefined) => updateTemporaryPrintProfile({ scalePercent: Number(value) })" /></label>
+        <label><span>横向偏移 mm</span><el-input-number :model-value="outputPrintProfile.offsetXmm" size="small" :min="-20" :max="20" :step="0.5" :precision="1" :disabled="outputBusy || printOptionsLoading"
+          @change="(value: number | undefined) => updateTemporaryPrintProfile({ offsetXmm: Number(value) })" /></label>
+        <label><span>纵向偏移 mm</span><el-input-number :model-value="outputPrintProfile.offsetYmm" size="small" :min="-20" :max="20" :step="0.5" :precision="1" :disabled="outputBusy || printOptionsLoading"
+          @change="(value: number | undefined) => updateTemporaryPrintProfile({ offsetYmm: Number(value) })" /></label>
+        <label class="output-font-select"><span>本机中文字体</span><SystemPrintFontSelect :model-value="outputPrintProfile.fontFamily" :disabled="outputBusy || printOptionsLoading" data-testid="temporary-print-font"
+          @change="(fontFamily: string) => updateTemporaryPrintProfile({ fontFamily })" /></label>
+        <el-button size="small" :disabled="outputBusy || printOptionsLoading" @click="updateTemporaryPrintProfile(getRecommendedReportPrintProfile('temporary-payroll', outputPaper))">恢复推荐值</el-button>
       </div>
       <p class="output-note">预览、打印和导出均使用已保存的这个版本及当前列选项。搜索不会缩减全月输出。</p>
       <p v-if="!canExport" class="output-note">当前账号可以查看预览；导出或打印需要工资导出权限。</p>
       <el-alert v-if="previewError" :title="previewError" type="error" :closable="false" show-icon />
       <ul v-if="previewWarnings.length" class="output-warnings"><li v-for="warning in previewWarnings" :key="warning">{{ warning }}</li></ul>
-      <div v-loading="previewLoading" class="output-preview">
+      <div v-loading="printOptionsLoading || previewLoading" class="output-preview">
         <iframe v-if="previewHtml" :srcdoc="previewHtml" sandbox="" title="临时工资打印预览" data-testid="ledger-print-frame" />
-        <el-empty v-else :description="previewLoading ? '正在生成预览' : '暂无预览，可关闭后重试'" />
+        <el-empty v-else :description="printOptionsLoading || previewLoading ? '正在生成预览' : '暂无预览，可关闭后重试'" />
       </div>
-      <template #footer><el-button v-if="lastExportPath" @click="openExport">打开刚导出的文件</el-button><el-button :disabled="outputBusy" @click="previewVisible = false">关闭</el-button></template>
+      <template #footer><el-button v-if="lastExportPath" @click="openExport">打开刚导出的文件</el-button><el-button :disabled="outputBusy || printOptionsLoading" @click="previewVisible = false">关闭</el-button></template>
     </el-dialog>
   </section>
 </template>
@@ -783,6 +859,10 @@ async function openExport(): Promise<void> {
 .ledger-header h2 { margin: 0; font-size: 20px; }
 .ledger-header p { margin: 6px 0 0; font-size: 13px; color: var(--text-3); }
 .ledger-period-controls, .ledger-toolbar, .ledger-hint, .ledger-total-row, .output-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.output-print-settings { display: grid; grid-template-columns: repeat(4, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; align-items: end; }
+.output-print-settings label { display: grid; gap: 5px; font-size: 12px; }
+.output-print-settings .el-input-number { width: 100%; }
+.output-print-settings .output-font-select { grid-column: span 3; }
 .ledger-period-controls { font-size: 13px; }
 .ledger-period-controls .el-select { width: 200px; }
 .ledger-period-controls .saved-period-select { width: 172px; }

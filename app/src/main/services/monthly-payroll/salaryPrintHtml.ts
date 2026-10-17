@@ -20,6 +20,15 @@ import { readFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
 
 import type { SalaryPrintPaper } from '../../../shared/types'
+import {
+  getRecommendedReportPrintProfile, normalizeReportPrintProfile, reportFontCss, reportPrintKindForSheet,
+  type ReportPrintKind, type ReportPrintProfile
+} from '../../../shared/reportPrintSettings'
+import {
+  REPORT_PRINT_PAGINATION_CSS, reportPrintPaginationAttributes, reportPrintPaginationStyle,
+  type ReportPrintPaginationLayout
+} from '../../../shared/reportPrintPagination'
+import { MONTHLY_REPORT_PRINT_CSS } from '../../../shared/monthlyReportPrintStyles'
 
 export type { SalaryPrintPaper }
 
@@ -33,6 +42,8 @@ export type SalaryExtraSheet = {
 
 export type SalaryPrintHtmlOptions = {
   paper: SalaryPrintPaper
+  /** 页面已按打印机、报表种类和纸型解析的本机设置；不传时兼容旧HTML版式。 */
+  printProfiles?: Partial<Record<ReportPrintKind, ReportPrintProfile>>
   /** 主进程按报账月份读取的本地/历史工资表。 */
   salarySheets?: SalaryExtraSheet[]
   /** 按身份证号覆盖个税列显示；仅影响显示，不回写工作簿。 */
@@ -49,6 +60,9 @@ export type SalaryPrintHtmlOptions = {
   /** 网页预览时按打印内容高度拆成可见页面；打印/PDF 不启用。 */
   screenPagination?: boolean
 }
+
+/** 只有明确缺工作表才可被逐表统计跳过；解析、字体和排版失败必须报告。 */
+export class SalaryPrintSheetNotFoundError extends Error {}
 
 /** `公办在职` 个税列：第 25 列（0 基 24 = Y），与 Excel 回写口径一致。 */
 const ACTIVE_TAX_COL_INDEX = 24
@@ -149,7 +163,21 @@ function findDataStartRow(grid: Grid, headerStart: number): number {
   return Math.min(headerStart + 1, grid.cells.length)
 }
 
-function renderGrid(grid: Grid, paper: SalaryPrintPaper): string {
+function renderGrid(grid: Grid, paper: SalaryPrintPaper, sheetName: string, printProfiles?: SalaryPrintHtmlOptions['printProfiles']): string {
+  const kind = reportPrintKindForSheet(sheetName)
+  const profile = printProfiles === undefined
+    ? undefined
+    : normalizeReportPrintProfile(printProfiles[kind], getRecommendedReportPrintProfile(kind, paper))
+  const designWidthMm = profile && grid.widthMode === 'percent'
+    ? kind === 'automatic' ? 206 : kind === 'insurance' ? 182 : 200
+    : PAPER_CONTENT_WIDTH_MM[paper]
+  const layout: ReportPrintPaginationLayout | undefined = profile ? {
+    pageWidthMm: 210, pageHeightMm: 297, contentHeightMm: paper === 'small' ? 130 : 297,
+    designWidthMm, topMarginMm: ['automatic', 'insurance', 'summary'].includes(kind) ? 6 : TOP_MARGIN_MM,
+    bottomMarginMm: BOTTOM_MARGIN_MM,
+    ...profile,
+    maxBodyRowsPerPage: grid.maxBodyRowsPerPage
+  } : undefined
   const colCount = grid.colWidths.length
   const visibleCols: number[] = []
   for (let c = 0; c < colCount; c += 1) if (!grid.hiddenCols[c]) visibleCols.push(c)
@@ -186,7 +214,7 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper): string {
   const rowHtml = (r: number): string => {
     const rowClass =
       r < headerStart ? 'r-title' : r < dataStart ? 'r-head' : r === rowCount - 1 ? 'r-last' : 'r-data'
-    let html = `<tr class="${rowClass}">`
+    let html = `<tr class="${rowClass}"${profile ? ` data-source-row="${r}"` : ''}>`
     for (const c of visibleCols) {
       const key = `${r},${c}`
       if (covered.has(key)) continue
@@ -217,7 +245,8 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper): string {
   let thead = ''
   for (let r = 0; r < dataStart; r += 1) thead += rowHtml(r)
   const bodyRanges: Array<[number, number]> = []
-  const maxBodyRows = grid.maxBodyRowsPerPage
+  // 新排版由Chromium按实际字体测量；不能预先把跨25行的rowspan截断。
+  const maxBodyRows = profile ? undefined : grid.maxBodyRowsPerPage
   if (maxBodyRows && maxBodyRows > 0) {
     for (let start = dataStart; start < rowCount; start += maxBodyRows) {
       bodyRanges.push([start, Math.min(start + maxBodyRows, rowCount)])
@@ -233,6 +262,11 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper): string {
     return html
   }
   const sectionClass = grid.widthMode === 'px' ? 'sheet salary-workbook-sheet' : 'sheet'
+  const sectionHtml = (content: string): string => {
+    if (!profile || !layout) return `<section class="${sectionClass}">${content}</section>`
+    const fontStyle = profile.fontFamily ? `;--print-font:${reportFontCss(profile.fontFamily)}` : ''
+    return `<section class="${sectionClass}" data-sheet-name="${escapeHtml(sheetName)}" data-report-kind="${kind}" data-print-kind="${kind}" data-print-paper="${paper}" data-print-font="${encodeURIComponent(profile.fontFamily)}" ${reportPrintPaginationAttributes(layout)} style="${escapeHtml(reportPrintPaginationStyle(layout) + fontStyle)}"><div class="print-profile-content">${content}</div></section>`
+  }
 
   if (grid.widthMode === 'percent') {
     const total = visibleCols.reduce((sum, c) => sum + (grid.colWidths[c] || 1), 0)
@@ -243,11 +277,11 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper): string {
         .join('') +
       '</colgroup>'
     return bodyRanges
-      .map((range) => `<section class="${sectionClass}"><table class="grid" style="width:100%">${colgroup}<thead>${thead}</thead><tbody>${bodyHtml(range)}</tbody></table></section>`)
+      .map((range) => sectionHtml(`<table class="grid" style="width:100%">${colgroup}<thead>${thead}</thead><tbody>${bodyHtml(range)}</tbody></table>`))
       .join('')
   }
 
-  const availablePx = PAPER_CONTENT_WIDTH_MM[paper] * PX_PER_MM
+  const availablePx = designWidthMm * PX_PER_MM
   // Excel 列宽受工作簿默认字体影响，不能连同正文一起缩小。按实际正文所需宽度
   // 分配列宽；多级表头允许折行，金额仍完整单行显示。字号使用最终纸面像素。
   const textUnits = (text: string): number => Math.max(...text.split(/\r?\n/).map((line) =>
@@ -273,7 +307,7 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper): string {
   const colgroup =
     '<colgroup>' + widths.map((width) => `<col style="width:${width.toFixed(3)}px">`).join('') + '</colgroup>'
   return bodyRanges
-    .map((range) => `<section class="${sectionClass}"><div class="zoomer" style="--salary-font:${fontPx.toFixed(3)}px"><table class="grid" style="width:${availablePx}px">${colgroup}<thead>${thead}</thead><tbody>${bodyHtml(range)}</tbody></table></div></section>`)
+    .map((range) => sectionHtml(`<div class="zoomer" style="--salary-font:${fontPx.toFixed(3)}px"><table class="grid" style="width:${availablePx}px">${colgroup}<thead>${thead}</thead><tbody>${bodyHtml(range)}</tbody></table></div>`))
     .join('')
 }
 
@@ -519,6 +553,9 @@ function screenPaginationScript(paper: SalaryPrintPaper): string {
 }
 
 export async function buildSalaryPrintHtml(workbookPath: string, options: SalaryPrintHtmlOptions): Promise<string> {
+  if (options.printProfiles !== undefined && (!options.printProfiles || typeof options.printProfiles !== 'object' || Array.isArray(options.printProfiles))) {
+    throw new Error('打印报表配置无效')
+  }
   const workbookSections: string[] = []
   const extraSections: string[] = []
   for (const sheet of options.salarySheets ?? []) {
@@ -526,11 +563,12 @@ export async function buildSalaryPrintHtml(workbookPath: string, options: Salary
     const grid = buildExtraGrid(sheet)
     grid.widthMode = 'px'
     grid.maxBodyRowsPerPage = options.paper === 'small' ? 25 : undefined
-    workbookSections.push(renderGrid(grid, options.paper))
+    workbookSections.push(renderGrid(grid, options.paper, sheet.name, options.printProfiles))
   }
   if (workbookPath) {
     const workbook = (await readExternalWorkbook(workbookPath, { cellStyles: true }))
     const candidateSheet = options.onlySheetCandidates?.find((name) => Boolean(workbook.Sheets[name]))
+    if (options.onlySheetCandidates && !candidateSheet) throw new SalaryPrintSheetNotFoundError('工资表中没有所选工作表')
     const targets = options.onlySheet
       ? [options.onlySheet]
       : options.onlySheetCandidates
@@ -543,25 +581,26 @@ export async function buildSalaryPrintHtml(workbookPath: string, options: Salary
     for (const name of targets) {
       const grid = buildWorkbookGrid(workbook, name, options)
       if (!grid) continue
-      const html = renderGrid(grid, options.paper)
+      const html = renderGrid(grid, options.paper, name, options.printProfiles)
       if (html) workbookSections.push(html)
     }
   }
   for (const extra of options.extraSheets ?? []) {
-    const html = renderGrid(buildExtraGrid(extra), options.paper)
+    const html = renderGrid(buildExtraGrid(extra), options.paper, extra.name, options.printProfiles)
     if (html) extraSections.push(html)
   }
   const sections = options.extraSheetsBeforeWorkbook
     ? [...extraSections, ...workbookSections]
     : [...workbookSections, ...extraSections]
   if (sections.length === 0) {
-    throw new Error('没有可打印的内容（公办在职 / 遗补 / 退休房补）')
+    throw new SalaryPrintSheetNotFoundError('没有可打印的内容（公办在职 / 遗补 / 退休房补）')
   }
 
   return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="UTF-8">
+${options.printProfiles !== undefined ? '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src \'none\'; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">' : ''}
 <title>${escapeHtml(options.title || '工资表')}</title>
 <style>
   @page { size: ${PAGE_SIZE_CSS[options.paper]}; margin: ${PAGE_MARGIN_CSS[options.paper]}; }
@@ -592,12 +631,12 @@ export async function buildSalaryPrintHtml(workbookPath: string, options: Salary
   /* 表头只加粗，不加背景色。 */
   .r-head td { font-weight: bold; }
   .r-last td { white-space: pre; }
-  ${options.screenPagination ? screenPaginationCss(options.paper) : ''}
+  ${options.printProfiles !== undefined ? `${REPORT_PRINT_PAGINATION_CSS}\n${MONTHLY_REPORT_PRINT_CSS}\n.sheet[data-print-layout]:not([data-print-font=""]) .print-profile-content, .sheet[data-print-layout]:not([data-print-font=""]) .grid td { font-family: var(--print-font); }` : options.screenPagination ? screenPaginationCss(options.paper) : ''}
 </style>
 </head>
 <body>
 ${sections.join('\n')}
-${options.screenPagination ? screenPaginationScript(options.paper) : ''}
+${options.screenPagination && options.printProfiles === undefined ? screenPaginationScript(options.paper) : ''}
 </body>
 </html>`
 }
