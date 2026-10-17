@@ -97,7 +97,8 @@ beforeEach(() => {
     CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "姓名" TEXT, "证件号码" TEXT, "工资批次编码" TEXT, "业务年度" TEXT DEFAULT '2026', "月份" TEXT DEFAULT '10', "其他一" REAL, "备注一" TEXT, md_updated_at TEXT); ALTER TABLE "在职工资" ADD COLUMN sync_uid TEXT; CREATE TRIGGER "uid_在职工资" AFTER INSERT ON "在职工资" BEGIN UPDATE "在职工资" SET sync_uid='test-'||NEW.id WHERE id=NEW.id; END;
     CREATE TABLE "乡镇补贴" (id INTEGER PRIMARY KEY, "姓名" TEXT, "身份证号" TEXT, "新标准" REAL, "人员状态" TEXT, md_updated_at TEXT);
     CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
-    CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, sync_uid TEXT, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TRIGGER batch_uid AFTER INSERT ON operation_batches WHEN NEW.sync_uid IS NULL BEGIN UPDATE operation_batches SET sync_uid='test-batch-'||NEW.id WHERE id=NEW.id; END;
     CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT);
     CREATE TABLE monthly_payroll_runs (id INTEGER PRIMARY KEY, year INTEGER, month INTEGER, archived_at TEXT, is_outdated INTEGER DEFAULT 0, outdated_at TEXT, outdated_reason TEXT, salary_push_status TEXT DEFAULT 'success', insurance_push_status TEXT DEFAULT 'success', voucher_push_status TEXT DEFAULT 'success');
     INSERT INTO monthly_payroll_runs(id,year,month) VALUES(1,2026,10);
