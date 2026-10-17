@@ -1,6 +1,9 @@
 import { getDb } from '../db/client'
+import fs from 'node:fs'
 import { historicalInvoiceEntries, invoiceInstallments, withInvoiceProgress } from '../../../shared/invoiceInstallments'
 import { SOFT_DUP_KEY_COLUMNS, findSoftDuplicate, normalizeBlanksForInsert } from '../services/invoiceDedup'
+import { moveManagedFileToTrash } from '../services/invoiceTrash'
+import { normalizePath } from '../security/paths'
 
 const columnCache = new Map<string, Set<string>>()
 
@@ -72,9 +75,29 @@ function createInvoiceRepo() {
       return row ? withInvoiceProgress(row) : row
     },
     delete(id: number) {
-      const row = base.findById(id)
-      if (row && invoiceInstallments(row).some(entry => !entry.cancelled)) throw new Error('该发票已有报账记录，请先撤销相关批次')
-      return base.delete(id)
+      const moved: { original: string; trash: string | null } = { original: '', trash: null }
+      try {
+        return getDb().transaction(() => {
+          const row = base.findById(id) as { file_path?: string } | undefined
+          if (row && invoiceInstallments(row).some(entry => !entry.cancelled)) throw new Error('该发票已有报账记录，请先撤销相关批次')
+          moved.original = row?.file_path ? normalizePath(row.file_path) : ''
+          // R-GZ-20261014-44: reject the record operation before moving its file;
+          // a failed file move rolls the delete back, and a failed commit restores it.
+          base.delete(id)
+          if (moved.original) moved.trash = moveManagedFileToTrash(moved.original)
+        })()
+      } catch (error) {
+        if (moved.trash) {
+          try {
+            if (fs.existsSync(moved.original)) throw new Error('原附件路径已被占用，不能覆盖恢复')
+            fs.renameSync(moved.trash, moved.original)
+          } catch (restoreError) {
+            const message = (value: unknown) => value instanceof Error ? value.message : String(value)
+            throw new AggregateError([error, restoreError], `删除发票失败：${message(error)}；附件恢复失败：${message(restoreError)}。附件保留在：${moved.trash}`)
+          }
+        }
+        throw error
+      }
     },
     // 重写 insert：1) 空值规范化，让 UNIQUE 行为正确；2) 软挡查重，疑似重复打 dup_warning_id 标记。
     insert(data: any) {
