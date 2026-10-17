@@ -23,7 +23,7 @@ export async function assertIntegratedAutoImportPeriod(
   rows: Array<Record<string, unknown>>,
   splitConfig: SplitConfig | undefined
 ): Promise<PayrollPeriod> {
-  const filePeriods = collectDistinctPeriods(rows)
+  const filePeriods = collectDistinctPeriods(rows, worksheet.name)
 
   // 覆盖主表与分流目标表：文件期间必须不早于任一目标表已有的最新期间，避免旧文件把某张表倒退。
   const targetNames = new Set<string>(['在职工资', '退休工资', '其他工资', worksheet.name])
@@ -69,11 +69,14 @@ function maxPeriod(left: PayrollPeriod, right: PayrollPeriod): PayrollPeriod {
   return comparePayrollPeriod(left, right) >= 0 ? left : right
 }
 
-function collectDistinctPeriods(rows: Array<Record<string, unknown>>): PayrollPeriod[] {
+function collectDistinctPeriods(rows: Array<Record<string, unknown>>, worksheetName: string): PayrollPeriod[] {
   const seen = new Map<string, PayrollPeriod>()
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     const period = toPayrollPeriod(pickRowFieldValue(row, '业务年度'), pickRowFieldValue(row, '月份'))
-    if (period) seen.set(`${period.year}-${period.month}`, period)
+    if (!period) {
+      throw new Error(`${worksheetName} 自动入库已暂停：第 ${index + 1} 条业务数据的业务年度/月份为空或无效，不能由其他行代替确认期间。请核对后从导入预览人工确认。`)
+    }
+    seen.set(`${period.year}-${period.month}`, period)
   }
   return Array.from(seen.values())
 }

@@ -30,3 +30,27 @@ it('R-GZ-20261013-11: already mixed salary periods cannot silently accept more r
   state.db!.exec(`INSERT INTO "在职工资" VALUES ('2026','11'); INSERT INTO "退休工资" VALUES ('2026','10')`)
   await expect(check(11)).rejects.toThrow('多个月份')
 })
+
+it.each([
+  { 业务年度: 2026, 月份: '' },
+  { 业务年度: '', 月份: 10 },
+  { 业务年度: 2026, 月份: 0 },
+  { 业务年度: 2026, 月份: 13 },
+  { 业务年度: 2026, 月份: '未知' },
+  { 业务年度: 2026 }
+])('R-GZ-20261017-06: one valid row must not hide an invalid business period: %j', async (invalid) => {
+  const before = state.db!.prepare('SELECT * FROM "在职工资"').all()
+  await expect(assertIntegratedAutoImportPeriod(
+    state.db as any, sheets[0] as any, sheets as any,
+    [{ 姓名: '有效测试人员', 业务年度: 2026, 月份: 10 }, { 姓名: '待核实测试人员', ...invalid }],
+    undefined
+  )).rejects.toThrow(/第\s*2\s*条.*业务年度.*月份/)
+  expect(state.db!.prepare('SELECT * FROM "在职工资"').all()).toEqual(before)
+})
+
+it('R-GZ-20261017-06: header normalization and repeated valid periods remain supported', async () => {
+  await expect(assertIntegratedAutoImportPeriod(
+    state.db as any, sheets[0] as any, sheets as any,
+    [{ ' 业务 年度 ': '2026年', ' 月 份 ': '10月' }, { 业务年度: 2026, 月份: 10 }], undefined
+  )).resolves.toEqual({ year: 2026, month: 10 })
+})
