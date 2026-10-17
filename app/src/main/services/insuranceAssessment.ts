@@ -88,8 +88,12 @@ export async function previewInsuranceAssessment(input: AssessmentInput): Promis
         const standard = people.find(person => person.month === executionMonth)
         if (!standard) blockers.push(`${name} 缺执行工资期核定标准`)
         else {
-          const chosen = current.length === 1 ? current[0] : current.find(row => String(row.values['工资批次编码'] ?? '') === copy.batchCode)
-          if (!chosen || current.filter(row => String(row.values['工资批次编码'] ?? '') === copy.batchCode).length > 1) blockers.push(`${name} 需选择唯一扣款批次`)
+          const batchCode = String(copy.batchCode ?? '').trim()
+          const candidates = current.length === 1 ? current : batchCode
+            ? current.filter(row => String(row.values['工资批次编码'] ?? '').trim() === batchCode)
+            : []
+          const chosen = candidates.length === 1 ? candidates[0] : undefined
+          if (!chosen) blockers.push(`${name} 需选择唯一扣款批次`)
           else for (const field of insuranceFields) {
             const updates: Array<{rowId:number;value:number}> = []
             for (const row of current) {

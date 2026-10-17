@@ -111,6 +111,26 @@ it('normal preview/export is read-only; confirmation clears other batch and retr
   const repeat=await exportInsuranceAssessment(await previewInsuranceAssessment(input))
   expect(repeat.canApply).toBe(false)
 })
+it.each(['', '   '])('R-GZ-20261017-01: an unselected batch cannot select a blank-coded row (%j)', async batchCode => {
+  state.db!.prepare('UPDATE "在职工资" SET "工资批次编码"=? WHERE id=1').run(batchCode)
+  const before = values()
+  const preview = await previewInsuranceAssessment({ ...files(), batchCode })
+  const exported = await exportInsuranceAssessment(preview)
+
+  expect(preview.blockers).toContain('虚构人员 需选择唯一扣款批次')
+  expect(exported.canApply).toBe(false)
+  await expect(applyInsuranceAssessment(exported)).rejects.toThrow('先生成')
+  expect(values()).toEqual(before)
+})
+it('R-GZ-20261017-01: a single current row still selects automatically without a batch code', async () => {
+  state.db!.exec('DELETE FROM "在职工资" WHERE id=2')
+  state.db!.exec('UPDATE "在职工资" SET "工资批次编码"=\'\' WHERE id=1')
+  const exported = await exportInsuranceAssessment(await previewInsuranceAssessment({ ...files(), batchCode: '' }))
+
+  expect(exported.blockers).toEqual([])
+  await applyInsuranceAssessment(exported)
+  expect(Number(values()[0]['养老保险缴费'])).toBe(100)
+})
 it('history-only persists final result, produces negative expenditure, blocks duplicate schedule',async()=>{
   addHistory();const input={...files(['2026-09']),action:'arrears' as const,historyMonths:['2026-09'],priorHandlingVerified:true}
   const before=values(),p=await exportInsuranceAssessment(await previewInsuranceAssessment(input))
