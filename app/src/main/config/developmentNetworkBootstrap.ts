@@ -16,6 +16,7 @@ if (isIsolatedDevelopment()) {
   app.commandLine.appendSwitch('disable-background-networking')
   app.commandLine.appendSwitch('disable-quic')
   app.commandLine.appendSwitch('dns-prefetch-disable')
+  app.once('ready', () => app.configureHostResolver({ secureDnsMode: 'off', enableBuiltInResolver: false }))
   app.on('session-created', target => target.setSpellCheckerEnabled(false))
   app.on('web-contents-created', (_event, contents) => {
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electronPath from 'electron'
@@ -30,6 +30,7 @@ async function networkProbe() {
     assert.equal(app.commandLine.getSwitchValue('proxy-server'), 'http://gzbz-isolation-block.invalid:9')
     assert.equal(app.commandLine.hasSwitch('no-proxy-server'), false)
     assert.equal(app.commandLine.hasSwitch('proxy-pac-url'), false)
+    assert.equal(app.commandLine.getSwitchValue('host-resolver-rules'), 'MAP * ^NOTFOUND, EXCLUDE 127.0.0.1')
     await app.whenReady()
     const target = session.defaultSession
     target.setSpellCheckerEnabled(false)
@@ -41,6 +42,8 @@ async function networkProbe() {
       assert.equal(proxy, 'PROXY gzbz-isolation-block.invalid:9', 'Unexpected proxy for ' + url)
       assert.ok(!proxy.includes('DIRECT'))
     }
+    assert.ok((await target.resolveHost('127.0.0.1')).endpoints.length > 0)
+    await assert.rejects(() => target.resolveHost('localhost'))
     await assert.rejects(() => target.resolveHost('gzbz-isolation-block.invalid'))
     await assert.rejects(() => target.resolveHost('unresolved-network-smoke.invalid'))
     // No onBeforeRequest handler is installed: these assertions test Chromium transport itself.
@@ -79,6 +82,7 @@ async function listen(server, host) {
 }
 try {
   root = await mkdtemp(join(appRoot, '.development-network-test-'))
+  for (const name of ['profile', 'temp', 'logs', 'crash']) await mkdir(join(root, name), { recursive: true })
   const allowedPort = await listen(allowed, '127.0.0.1')
   const deniedPort = await listen(denied, '127.0.0.2')
   const base = 'http://127.0.0.1:' + allowedPort + '/'
@@ -89,11 +93,11 @@ try {
     stdin: { contents: "import './src/main/config/developmentNetworkBootstrap.ts';\nvoid (" + networkProbe.toString() + ")()\n", resolveDir: appRoot, loader: 'js' },
     outfile, bundle: true, platform: 'node', format: 'esm', target: 'node22', packages: 'external', logLevel: 'silent'
   })
-  const env = { ...process.env, VITE_DEV_SERVER_URL: base, GZBZ_NETWORK_SMOKE_ROOT: root, GZBZ_NETWORK_BLOCKED_URL: blocked }
+  const env = { ...process.env, TEMP: join(root, 'temp'), TMP: join(root, 'temp'), TMPDIR: join(root, 'temp'), VITE_DEV_SERVER_URL: base, GZBZ_NETWORK_SMOKE_ROOT: root, GZBZ_NETWORK_BLOCKED_URL: blocked }
   delete env.ELECTRON_RUN_AS_NODE
   const code = await new Promise((resolveExit, reject) => {
     // Conflicting inherited proxy flags must be neutralized by the real bootstrap.
-    const child = spawn(electronPath, [outfile, '--no-proxy-server', '--proxy-pac-url=http://invalid-pac.invalid/'], { cwd: appRoot, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(electronPath, [outfile, '--user-data-dir=' + join(root, 'profile'), '--no-proxy-server', '--proxy-pac-url=http://invalid-pac.invalid/'], { cwd: appRoot, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const timeout = setTimeout(() => { child.kill(); reject(new Error('Network smoke timeout')) }, 45000)
     child.stdout.on('data', bytes => process.stdout.write(bytes))
     child.stderr.on('data', bytes => process.stderr.write(bytes))
