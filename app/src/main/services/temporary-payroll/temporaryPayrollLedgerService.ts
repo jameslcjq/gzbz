@@ -176,7 +176,7 @@ export function normalizeTemporaryPayrollLedgerRows(values: unknown): TemporaryP
         target[key] = roundCent(value)
       }
     }
-    if (raw.preTaxNetPay != null && (typeof raw.preTaxNetPay !== 'number' || !Number.isFinite(raw.preTaxNetPay) || raw.preTaxNetPay < 0)) throw new Error('扣险后税前金额必须是非负数字')
+    if (raw.preTaxNetPay != null && (typeof raw.preTaxNetPay !== 'number' || !Number.isFinite(raw.preTaxNetPay) || raw.preTaxNetPay < 0 || raw.preTaxNetPay > Number.MAX_SAFE_INTEGER / 100)) throw new Error('扣险后税前金额必须是非负数字')
     if (raw.netHousingIncluded != null && typeof raw.netHousingIncluded !== 'boolean') throw new Error('公积金扣除口径无效')
     row.preTaxNetPay = raw.preTaxNetPay == null ? null : roundCent(raw.preTaxNetPay as number)
     row.netHousingIncluded = raw.netHousingIncluded == null ? null : raw.netHousingIncluded as boolean
@@ -246,6 +246,8 @@ export async function readTemporaryPayrollLedgerRows(periodId: number): Promise<
         target[key] = validSource === 'missing' || (validSource === 'legacy' && value === 0) ? null : roundCent(value)
       }
     }
+    if (record.pre_tax_net_pay != null && (typeof record.pre_tax_net_pay !== 'number' || !Number.isFinite(record.pre_tax_net_pay) || record.pre_tax_net_pay < 0 || record.pre_tax_net_pay > Number.MAX_SAFE_INTEGER / 100)) throw new Error('已存扣险后税前金额无效，请核查原记录')
+    if (record.net_housing_included != null && record.net_housing_included !== 0 && record.net_housing_included !== 1) throw new Error('已存公积金扣除口径无效，请核查原记录')
     row.preTaxNetPay = record.pre_tax_net_pay == null ? null : Number(record.pre_tax_net_pay)
     row.netHousingIncluded = record.net_housing_included == null ? null : Number(record.net_housing_included) === 1
     amountSources.preTaxNetPay = sources.preTaxNetPay as TemporaryPayrollAmountSource ?? (row.preTaxNetPay == null ? 'missing' : 'legacy')

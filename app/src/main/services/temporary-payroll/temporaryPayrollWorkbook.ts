@@ -2,7 +2,7 @@ import * as XLSX from 'xlsx'
 import { readExternalWorkbook } from '../readExternalWorkbook'
 import { normalizeHeader, normalizeIdCard, num, text } from '../monthly-payroll/monthlyPayrollUtils'
 import type { CellValue } from '../monthly-payroll/monthlyPayrollTypes'
-import type { TemporaryPayrollAmountSources } from '../../../shared/temporaryPayrollLedger'
+import { computeTemporaryPayrollLedgerRowTotals, type TemporaryPayrollAmountSources } from '../../../shared/temporaryPayrollLedger'
 import {
   roundCent,
   validateTemporaryPayrollRow,
@@ -116,7 +116,7 @@ export interface TemporaryPayrollWorkbookResult {
   issues: TemporaryPayrollIssue[]
 }
 
-export async function parseTemporaryPayrollWorkbook(filePath: string): Promise<TemporaryPayrollWorkbookResult> {
+export async function parseTemporaryPayrollWorkbook(filePath: string, options: { deferDeclaredTotals?: boolean } = {}): Promise<TemporaryPayrollWorkbookResult> {
   const workbook = await readExternalWorkbook(filePath, { cellDates: false, type: 'buffer' })
   const sheetName =
     workbook.SheetNames.find((name) => normalizeHeader(name).includes('临时人员工资')) ?? workbook.SheetNames[0]
@@ -124,7 +124,7 @@ export async function parseTemporaryPayrollWorkbook(filePath: string): Promise<T
   if (!sheet) throw new Error('临时人员工资表没有可读取的工作表')
   // 月份是个日期单元格，显示成 9/1/26 这类本地格式；要拿到底层序列值才能可靠还原，
   // 所以额外读一份未格式化的原值。
-  return parseTemporaryPayrollSheet(sheetToAoa(sheet), sheetToAoa(sheet, true))
+  return parseTemporaryPayrollSheet(sheetToAoa(sheet), sheetToAoa(sheet, true), options)
 }
 
 /**
@@ -135,7 +135,8 @@ export async function parseTemporaryPayrollWorkbook(filePath: string): Promise<T
  */
 export function parseTemporaryPayrollSheet(
   rows: CellValue[][],
-  rawRows?: CellValue[][]
+  rawRows?: CellValue[][],
+  options: { deferDeclaredTotals?: boolean } = {}
 ): TemporaryPayrollWorkbookResult {
   const headerIndex = findHeaderRow(rows, ['姓名', '证件号码'])
   if (headerIndex < 0) throw new Error('临时人员工资表缺少「姓名」或「证件号码」列名行')
@@ -202,7 +203,8 @@ export function parseTemporaryPayrollSheet(
     const otherDeductions: Partial<Record<TemporaryOtherDeductionField, number>> = {}
     for (const [at, field] of otherIndexes) if (at >= 0) otherDeductions[field] = roundCent(num(row[at]))
 
-    const anyAmount = [
+    const netValue = preTaxNetIndex >= 0 && hasValue(row[preTaxNetIndex]) ? Number(text(row[preTaxNetIndex]).replace(/,/g, '')) : null
+    const anyAmount = (preTaxNetIndex >= 0 && hasValue(row[preTaxNetIndex])) || [
       ...Object.values(earnings),
       ...Object.values(personalInsurance),
       ...Object.values(employerInsurance),
@@ -269,9 +271,8 @@ export function parseTemporaryPayrollSheet(
       if (hasValue(row[at])) base[flag] = value
     }
 
-    const netValue = preTaxNetIndex >= 0 && hasValue(row[preTaxNetIndex]) ? Number(text(row[preTaxNetIndex]).replace(/,/g, '')) : null
-    if (netValue != null && (!Number.isFinite(netValue) || netValue < 0)) issues.push({rowIndex:index+1,code:'invalid-amount',message:'本月实发数必须是非负数字'})
-    netAmountsByRow.push({preTaxNetPay: netValue, netHousingIncluded: netHousingIndex >= 0 ? parseYesNo(row[netHousingIndex]) ?? null : null})
+    if (netValue != null && (!Number.isFinite(netValue) || netValue < 0 || netValue > Number.MAX_SAFE_INTEGER / 100)) issues.push({rowIndex:index+1,code:'invalid-amount',message:'本月实发数必须是非负数字'})
+    netAmountsByRow.push({preTaxNetPay: netValue == null ? null : roundCent(netValue), netHousingIncluded: netHousingIndex >= 0 ? parseYesNo(row[netHousingIndex]) ?? null : null})
     const record: TemporaryPayrollRow = {
       // 行号按工作表实际行号（1 基），报错时用户能直接定位。
       rowIndex: index + 1,
@@ -299,7 +300,29 @@ export function parseTemporaryPayrollSheet(
     parsed.push(record)
     bases.push(base)
     amountSourcesByRow.push(amountSources)
-    issues.push(...validateTemporaryPayrollRow(record))
+    const validationRecord = options.deferDeclaredTotals
+      ? { ...record, declaredGrossPay: undefined, declaredDeductionTotal: undefined, declaredNetPay: undefined }
+      : netValue == null ? record : { ...record, declaredDeductionTotal: undefined, declaredNetPay: undefined }
+    issues.push(...validateTemporaryPayrollRow(validationRecord))
+    if (!options.deferDeclaredTotals && netValue != null && Number.isFinite(netValue) && netValue >= 0) {
+      const nullable = <K extends string>(group: string, values: Partial<Record<K, number>>): Partial<Record<K, number | null>> =>
+        Object.fromEntries(Object.entries(values).map(([key, value]) => [key, amountSources[group + '.' + key] === 'missing' ? null : value]))
+      const totals = computeTemporaryPayrollLedgerRowTotals({
+        ...record, department: '', jobTitle: '', businessType: '', bankName: '', bankAccount: '',
+        taxIncomeCategory: '', remark: record.remark ?? '', bases: base,
+        preTaxNetPay: roundCent(netValue), netHousingIncluded: netHousingIndex >= 0 ? parseYesNo(row[netHousingIndex]) ?? null : null,
+        earnings: nullable('earnings', earnings), personalInsurance: nullable('personalInsurance', personalInsurance),
+        employerInsurance: nullable('employerInsurance', employerInsurance), otherDeductions: nullable('otherDeductions', otherDeductions)
+      })
+      for (const [declared, key, code, label] of [
+        [record.declaredDeductionTotal, 'deductionTotal', 'deduction-total-mismatch', '代扣合计'],
+        [record.declaredNetPay, 'netPay', 'net-pay-mismatch', '实发工资']
+      ] as const) {
+        if (declared !== undefined && (!totals.complete[key] || Math.abs(declared - totals[key]) >= 0.005)) {
+          issues.push({ rowIndex: index + 1, code, message: label + '与扣五险后个税前口径不一致或口径待核查' })
+        }
+      }
+    }
   }
 
   return {

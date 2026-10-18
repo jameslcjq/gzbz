@@ -13,7 +13,7 @@ vi.mock('../../src/main/services/monthly-payroll/monthlyPayrollSettings',()=>({r
 vi.mock('../../src/main/services/monthly-payroll/monthlyPayrollIdentityAliases',()=>({readConfirmedIdentityAliasMap:async()=>new Map()}))
 vi.mock('../../src/main/services/monthly-payroll/salaryImportScope',()=>({rememberSalaryImportScope:async()=>{}}))
 vi.mock('../../src/main/services/monthly-payroll/invalidateWorksheetPayrollRuns',()=>({invalidateWorksheetPayrollRuns:async()=>state.db!.exec('UPDATE flags SET outdated=1')}))
-vi.mock('../../src/main/services/annualAdjustmentHelpers',()=>({readSocialBaseTargetSnapshot:async()=>({fingerprint:JSON.stringify([state.unit,state.sealed,state.db!.prepare('SELECT * FROM "在职工资" ORDER BY id').all()]),period:{year:2026,month:10},sealed:state.sealed})}))
+vi.mock('../../src/main/services/payrollWriteSnapshot',()=>({readSocialBaseTargetSnapshot:async()=>({fingerprint:JSON.stringify([state.unit,state.sealed,state.db!.prepare('SELECT * FROM "在职工资" ORDER BY id').all()]),period:{year:2026,month:10},sealed:state.sealed})}))
 import {applyTaxAndRecomputeIntegratedActive,PayrollWriteReviewRequired,payrollReviewSourceHash} from '../../src/main/services/monthly-payroll/integratedPayroll'
 import {integratedActivePayFields,integratedActiveInsuranceFields,integratedActiveExtraDeductionFields} from '../../src/main/services/monthly-payroll/integratedPayrollRules'
 import type {MonthlyPayrollWorkflowInput,PayrollWriteReview} from '../../src/shared/types'

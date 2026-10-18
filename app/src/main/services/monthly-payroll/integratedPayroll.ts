@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { readSocialBaseTargetSnapshot } from '../annualAdjustmentHelpers'
+import { readSocialBaseTargetSnapshot } from '../payrollWriteSnapshot'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { invalidateWorksheetPayrollRuns } from './invalidateWorksheetPayrollRuns'
 import type { MonthlyPayrollWorkflowInput, PayrollWriteReview, SocialBaseReviewRow } from '../../../shared/types'
 import { all, getDatabase, run } from '../../db/connection'
@@ -193,7 +194,22 @@ export async function applyTaxAndRecomputeIntegratedActive(
     recomputeBackpayInTaxCol?: boolean
   } = {},
   backpayDeductionByIdCard: Record<string, number> = {},
-  review?: { input: MonthlyPayrollWorkflowInput; sourceHash: string }
+  review?: { input: MonthlyPayrollWorkflowInput; sourceHash: string; activeWriteBackPlan?: IntegratedWriteBackPlan }
+): Promise<IntegratedActiveRecomputeResult> {
+  return withExclusiveBusinessOperation('确认工资差异', () => applyTaxAndRecomputeIntegratedActiveExclusive(taxByIdCard, options, backpayDeductionByIdCard, review))
+}
+
+async function applyTaxAndRecomputeIntegratedActiveExclusive(
+  taxByIdCard: Record<string, number>,
+  options: {
+    clearTaxWhenMissing?: boolean
+    preserveExistingTaxField?: boolean
+    // 工资表口径：补扣工资列 = 补发负数(backpayDeductionByIdCard) + 个税(文件)，每遍重算、幂等。
+    // 不传则保持原有税列口径(一体化数据源用)，避免改动整合模式行为。
+    recomputeBackpayInTaxCol?: boolean
+  } = {},
+  backpayDeductionByIdCard: Record<string, number> = {},
+  review?: { input: MonthlyPayrollWorkflowInput; sourceHash: string; activeWriteBackPlan?: IntegratedWriteBackPlan }
 ): Promise<IntegratedActiveRecomputeResult> {
   const settings = await readMonthlyPayrollSettings()
   const taxField = settings.taxField
@@ -222,6 +238,22 @@ export async function applyTaxAndRecomputeIntegratedActive(
   const database = await getDatabase()
 
   const rows = await all<Record<string, unknown>>(database, `SELECT * FROM ${table}`)
+  const originalById = new Map(rows.map(row => [num(row.id), { ...row }]))
+  const patchColumnsById = new Map<number, Set<string>>()
+  for (const change of review?.activeWriteBackPlan?.changes ?? []) {
+    if (change.worksheetName !== '在职工资') continue
+    const column = columns.find(item => item.field.name === change.fieldName)?.columnName
+    if (!column) throw new Error('确认计划字段不存在，请重新预览')
+    for (const update of change.updates) {
+      if (!Number.isFinite(update.value)) throw new Error('确认计划金额无效，请重新预览')
+      const row = rows.find(item => num(item.id) === update.rowId)
+      if (!row) throw new Error('确认计划工资行不存在，请重新预览')
+      row[column] = update.value
+      const fields = patchColumnsById.get(update.rowId) ?? new Set<string>()
+      fields.add(column)
+      patchColumnsById.set(update.rowId, fields)
+    }
+  }
   const latestByIdBatch = new Map<string, Record<string, unknown>>()
   for (const row of rows) {
     const idCard = normalizeIdCard(row[idCardCol])
@@ -231,6 +263,8 @@ export async function applyTaxAndRecomputeIntegratedActive(
     if (!previous || num(row.id) > num(previous.id)) latestByIdBatch.set(key, row)
   }
 
+  const currentIds = new Set([...latestByIdBatch.values()].map(row => num(row.id)))
+  if ([...patchColumnsById.keys()].some(id => !currentIds.has(id))) throw new Error('确认计划包含非当前有效工资行，请重新预览')
   const rowsByIdCard = new Map<string, Record<string, unknown>[]>()
   for (const row of latestByIdBatch.values()) {
     const idCard = normalizeIdCard(row[idCardCol])
@@ -249,8 +283,8 @@ export async function applyTaxAndRecomputeIntegratedActive(
   let actualPayTotal = 0
   const now = new Date().toISOString()
 
-  const externalWrite = !options.preserveExistingTaxField && (hasTaxOverrides || options.clearTaxWhenMissing || options.recomputeBackpayInTaxCol)
-  const statements: Array<{sql:string;params:unknown[];id:number}> = []
+  const externalWrite = Boolean(review?.activeWriteBackPlan?.changes.length) || (!options.preserveExistingTaxField && (hasTaxOverrides || options.clearTaxWhenMissing || options.recomputeBackpayInTaxCol))
+  const statements: Array<{sql:string;params:unknown[];id:number;worksheetName:string}> = []
   const reviewRows: SocialBaseReviewRow[] = []
   {
     // 业务口径(仅工资表数据源)：补扣工资 = 补发负数 + 当月个税(个税文件为权威)。
@@ -290,70 +324,103 @@ export async function applyTaxAndRecomputeIntegratedActive(
         const actual = roundMoney(payable - deduction)
         const payableRounded = roundMoney(payable)
 
-        const assignments = [
-          `${quoteIdentifier(taxCol)} = ?`,
-          ...(shouldRewriteTax ? [`${quoteIdentifier(inactiveTaxCol)} = ?`] : []),
-          `${quoteIdentifier(payableCol)} = ?`,
-          `${quoteIdentifier(deductionCol)} = ?`,
-          `${quoteIdentifier(withholdingCol)} = ?`,
-          `${quoteIdentifier(actualCol)} = ?`,
-          '"md_updated_at" = ?'
-        ].join(', ')
-        const params: unknown[] = [
-          taxAmount,
-          ...(shouldRewriteTax ? [0] : []),
-          payableRounded,
-          deduction,
-          0,
-          actual,
-          now,
-          row.id
-        ]
-
-        const proposed = new Map<string,number>([[taxCol,taxAmount],...(shouldRewriteTax ? [[inactiveTaxCol,0] as [string,number]] : []),[payableCol,payableRounded],[deductionCol,deduction],[withholdingCol,0],[actualCol,actual]])
+        const proposed = new Map<string, number>()
+        for (const column of patchColumnsById.get(num(row.id)) ?? []) proposed.set(column, num(row[column]))
+        for (const [column, value] of new Map<string, number>([[taxCol,taxAmount],...(shouldRewriteTax ? [[inactiveTaxCol,0] as [string,number]] : []),[payableCol,payableRounded],[deductionCol,deduction],[withholdingCol,0],[actualCol,actual]])) proposed.set(column, value)
+        const original = originalById.get(num(row.id))!
         let changed = false
         for (const [column,value] of proposed) {
-          if (num(row[column]) === value) continue
+          if (num(original[column]) === value) continue
           changed = true
-          reviewRows.push({name:text(row[columns.find(c=>c.field.name==='姓名')?.columnName ?? '']),idCard,batchCode:batchColumn?text(row[batchColumn]):'',fieldName:columns.find(c=>c.columnName===column)?.field.name ?? column,oldValue:num(row[column]),newValue:value,difference:roundMoney(value-num(row[column])),reason:value===0?'清零（含其他工资批次）':'个税或合计重算'})
+          reviewRows.push({name:text(original[columns.find(item=>item.field.name==='姓名')?.columnName ?? '']),idCard,batchCode:batchColumn?text(original[batchColumn]):'',fieldName:columns.find(item=>item.columnName===column)?.field.name ?? column,oldValue:num(original[column]),newValue:value,difference:roundMoney(value-num(original[column])),reason:value===0?'清零（含其他工资批次）':'工资、个税或合计重算'})
         }
-        if (changed) statements.push({sql: 'UPDATE '+table+' SET '+assignments+' WHERE "id" = ?',params,id:num(row.id)})
+        if (changed) {
+          const assignments = [...proposed.keys()].map(column => quoteIdentifier(column) + ' = ?').concat('"md_updated_at" = ?').join(', ')
+          statements.push({sql:'UPDATE '+table+' SET '+assignments+' WHERE "id" = ?',params:[...proposed.values(),now,row.id],id:num(row.id),worksheetName:'在职工资'})
+        }
 
         payableTotal = roundMoney(payableTotal + payableRounded)
         actualPayTotal = roundMoney(actualPayTotal + actual)
       }
     }
   }
-  if (statements.length) {
-    const target = externalWrite ? await readSocialBaseTargetSnapshot() : undefined
-    if (externalWrite && (!target?.period || target.sealed)) throw new Error('当前工资期为空或已封存，禁止回写')
-    if (externalWrite && !review) throw new Error('外部个税回写必须先预览确认，旧接口不能直接写入')
-    const request = reviewHash({taxByIdCard,options,backpayDeductionByIdCard,input:review?{...review.input,payrollReviewToken:undefined}:undefined})
-    const plan = reviewHash(statements.map(({sql,params,id})=>({sql,params:params.slice(0,-2),id})))
-    if (externalWrite && review) {
-      if (payrollReviewSourceHash(review.input)!==review.sourceHash) throw new Error('来源文件已变化，请重新预览')
-      const draft = review.input.payrollReviewToken ? taxReviewDrafts.get(review.input.payrollReviewToken) : undefined
-      if (review.input.payrollReviewToken && (!draft || draft.target!==target!.fingerprint || draft.source!==review.sourceHash || draft.request!==request || draft.plan!==plan)) throw new Error('来源、工资原值、单位、期间或预览已变化，请重新预览')
-      if (!draft) {
-        const token=randomUUID()
-        taxReviewDrafts.set(token,{target:target!.fingerprint,source:review.sourceHash,request,plan})
-        throw new PayrollWriteReviewRequired({token,rows:reviewRows,period:target!.period!.year+'-'+String(target!.period!.month).padStart(2,'0')})
-      }
+  // 同次工资来源的其他工资修改也参与预览，不能在已写个税后再弹第二次金额确认。
+  const otherGroups = new Map<string, Map<number, Map<string, number>>>()
+  for (const change of review?.activeWriteBackPlan?.changes ?? []) {
+    if (change.worksheetName === '在职工资') continue
+    if (change.worksheetName !== '其他工资' && change.worksheetName !== '退休工资') throw new Error('确认计划包含不支持的工资表')
+    const grouped = otherGroups.get(change.worksheetName) ?? new Map<number, Map<string, number>>()
+    for (const update of change.updates) {
+      if (!Number.isFinite(update.value)) throw new Error('确认计划金额无效')
+      const fields = grouped.get(update.rowId) ?? new Map<string, number>()
+      fields.set(change.fieldName, update.value); grouped.set(update.rowId, fields)
     }
+    otherGroups.set(change.worksheetName, grouped)
+  }
+  for (const [worksheetName, patches] of otherGroups) {
+    const targetWorksheet = getWorksheetByName(worksheetName)
+    const targetColumns = getWorksheetLocalColumns(targetWorksheet)
+    const targetTable = tableNameOf(targetWorksheet)
+    const targetRows = await all<Record<string, unknown>>(database, 'SELECT * FROM '+targetTable)
+    const col = (name: string) => targetColumns.find(item => item.field.name === name)?.columnName
+    for (const [id, fields] of patches) {
+      const original = targetRows.find(row => num(row.id) === id)
+      if (!original) throw new Error('确认计划工资行不存在，请重新预览')
+      const projected = { ...original }
+      const proposed = new Map<string, number>()
+      for (const [name, value] of fields) {
+        const column = col(name)
+        if (!column) throw new Error('确认计划字段不存在，请重新预览')
+        projected[column] = value; proposed.set(column, value)
+      }
+      const payable = roundMoney(integratedSimplePayFields.reduce((sum, name) => sum + num(projected[col(name) ?? '']), 0))
+      for (const [name,value] of [['应发工资小计',payable],['实发合计',roundMoney(payable-num(projected[col('代扣工资') ?? '']))]] as const) {
+        const column = col(name); if (column) proposed.set(column,value)
+      }
+      let changed = false
+      for (const [column,value] of proposed) {
+        if (num(original[column]) === value) continue
+        changed = true
+        reviewRows.push({name:text(original[col('姓名') ?? '']),idCard:text(original[col('证件号码') ?? '']),batchCode:text(original[col('工资批次编码') ?? '']),fieldName:worksheetName+' · '+(targetColumns.find(item=>item.columnName===column)?.field.name ?? column),oldValue:num(original[column]),newValue:value,difference:roundMoney(value-num(original[column])),reason:'工资来源与合计重算'})
+      }
+      if (changed) statements.push({sql:'UPDATE '+targetTable+' SET '+[...proposed.keys()].map(column=>quoteIdentifier(column)+' = ?').concat('"md_updated_at" = ?').join(', ')+' WHERE "id" = ?',params:[...proposed.values(),now,id],id,worksheetName})
+    }
+  }
+  const target = externalWrite || review?.input.payrollReviewToken ? await readSocialBaseTargetSnapshot() : undefined
+  if (externalWrite && (!target?.period || target.sealed)) throw new Error('当前工资期为空或已封存，禁止回写')
+  if (externalWrite && !review) throw new Error('外部个税回写必须先预览确认，旧接口不能直接写入')
+  const request = reviewHash({taxByIdCard,options,backpayDeductionByIdCard,activeWriteBackPlan:review?.activeWriteBackPlan,input:review?{...review.input,payrollReviewToken:undefined}:undefined})
+  const plan = reviewHash(statements.map(({sql,params,id,worksheetName})=>({sql,params:params.slice(0,-2),id,worksheetName})))
+  if (review && (externalWrite || review.input.payrollReviewToken)) {
+    if (payrollReviewSourceHash(review.input)!==review.sourceHash) throw new Error('来源文件已变化，请重新预览')
+    if (target?.period && (target.period.year !== review.input.year || target.period.month !== review.input.month)) throw new Error('工资期间已变化，请重新预览')
+    const draft = review.input.payrollReviewToken ? taxReviewDrafts.get(review.input.payrollReviewToken) : undefined
+    if (review.input.payrollReviewToken && (!draft || draft.target!==target?.fingerprint || draft.source!==review.sourceHash || draft.request!==request || draft.plan!==plan)) throw new Error('来源、工资原值、单位、期间或预览已变化，请重新预览')
+    if (!draft && statements.length) {
+      const token=randomUUID()
+      taxReviewDrafts.set(token,{target:target!.fingerprint,source:review.sourceHash,request,plan})
+      throw new PayrollWriteReviewRequired({token,rows:reviewRows,period:target!.period!.year+'-'+String(target!.period!.month).padStart(2,'0')})
+    }
+  }
+  if (statements.length) {
     await run(database,'SAVEPOINT recompute_active')
     try {
       if (externalWrite && review && ((await readSocialBaseTargetSnapshot()).fingerprint!==target!.fingerprint || payrollReviewSourceHash(review.input)!==review.sourceHash)) throw new Error('工资或文件已变化，请重新预览')
+      if (review?.activeWriteBackPlan?.changes.length && target?.period) await rememberSalaryImportScope(database,target.period,buildSalaryImportDiff(review.activeWriteBackPlan))
       for (const statement of statements) await run(database,statement.sql,statement.params)
-      await invalidateWorksheetPayrollRuns(database,worksheet,'"id" IN ('+statements.map(()=>'?').join(',')+')',statements.map(item=>item.id))
+      if (externalWrite) for (const worksheetName of new Set(statements.map(item=>item.worksheetName))) {
+        const ids = statements.filter(item=>item.worksheetName===worksheetName).map(item=>item.id)
+        await invalidateWorksheetPayrollRuns(database,getWorksheetByName(worksheetName),'"id" IN ('+ids.map(()=>'?').join(',')+')',ids)
+      }
       if (externalWrite && review && payrollReviewSourceHash(review.input)!==review.sourceHash) throw new Error('来源文件已变化，请重新预览')
       await run(database,'RELEASE SAVEPOINT recompute_active')
-      if (review?.input.payrollReviewToken) taxReviewDrafts.delete(review.input.payrollReviewToken)
     } catch(error) {
       await run(database,'ROLLBACK TO SAVEPOINT recompute_active')
       await run(database,'RELEASE SAVEPOINT recompute_active')
       throw error
     }
   }
+  if (review?.input.payrollReviewToken) taxReviewDrafts.delete(review.input.payrollReviewToken)
 
   return {
     rowCount: rowsByIdCard.size,
@@ -855,6 +922,7 @@ export function mergeIntegratedWriteBackPlans(...plans: IntegratedWriteBackPlan[
 }
 
 export async function applyIntegratedWriteBackPlan(plan: IntegratedWriteBackPlan, importPeriod?: SalaryPeriod): Promise<void> {
+  if (plan.changes.some(change => change.worksheetName === '在职工资' && [...integratedActiveInsuranceFields, '补扣工资', '当月个人所得税'].includes(change.fieldName))) throw new Error('保险、公积金和个税回写必须通过完整差异确认，旧接口不能直接写入')
   if (plan.changes.length === 0) return
   const worksheetCache = new Map<string, {
     table: string

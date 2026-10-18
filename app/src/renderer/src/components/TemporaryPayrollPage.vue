@@ -271,6 +271,10 @@ function applyEditor(): void {
       return
     }
   }
+  if (row.preTaxNetPay != null && (!Number.isFinite(row.preTaxNetPay) || row.preTaxNetPay < 0 || row.preTaxNetPay > Number.MAX_SAFE_INTEGER / 100)) {
+    ElMessage.warning('扣五险后个税前金额请填写有效的非负金额，未核实可以留空。')
+    return
+  }
   const next = cloneTemporaryPayrollRow(row)
   next.name = next.name.trim()
   if (editingRowIndex.value === null) draft.value.rows.push(next)
@@ -359,6 +363,7 @@ async function importWorkbook(): Promise<void> {
   const period = selectedPeriod.value
   importing.value = true
   try {
+    const inputSignature = temporaryPayrollDraftSignature(draft.value)
     const preview = await window.salaryApi.previewTemporaryPayrollImport(fileName, period)
     if (preview.blockers.length) {
       await ElMessageBox.alert(
@@ -376,6 +381,7 @@ async function importWorkbook(): Promise<void> {
         cancelButtonText: '取消', distinguishCancelAndClose: true
       }
     )
+    if (selectedPeriod.value !== period || importFileName.value !== fileName || temporaryPayrollDraftSignature(draft.value) !== inputSignature || editorDirty.value || incomingChanges.value) throw new Error('界面月份、来源或未保存内容已变化，请重新预览')
     const result = await window.salaryApi.commitTemporaryPayrollImport(fileName, period, {
       previewId: preview.previewId,
       expectedVersion: preview.existingVersion,

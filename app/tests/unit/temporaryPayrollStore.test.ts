@@ -232,14 +232,19 @@ describe('临时人员工资表导入', () => {
     registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
     await commitTemporaryPayrollImport('/t1.xlsx')
 
-    // 第二版少一个人：必须是替换，不能变成 5 + 4 = 9 人。
+    // 第二版少一个人：缺席者保留，已有四人不重复插入。
     registerWorkbook('/t2.xlsx', templateWith('2026-09', ...临时五人.slice(0, 4)), '临时人员工资')
     const second = await commitTemporaryPayrollImport('/t2.xlsx')
-    expect(second).toMatchObject({ importVersion: 2, peopleCount: 4, replacedVersion: 1 })
+    expect(second).toMatchObject({ importVersion: 2, peopleCount: 5, replacedVersion: 1 })
 
     const totals = await readTemporaryPayrollTotals('2026-09')
-    expect(totals.peopleCount).toBe(4)
-    expect(totals.personal['pension-enterprise']).toBe(1584.64)
+    expect(totals.peopleCount).toBe(5)
+    expect(totals.personal['pension-enterprise']).toBe(1980.8)
+
+    const retained = state.db!.prepare(
+      'SELECT name, pension_personal FROM temporary_payroll_records WHERE period_id=(SELECT id FROM temporary_payroll_periods WHERE is_current=1) AND id_card=?'
+    ).get(临时五人[4].证件号码)
+    expect(retained).toEqual({ name: '戊', pension_personal: 396.16 })
 
     // 旧版本原样留着，只是不再生效。
     const versions = state.db!
@@ -247,7 +252,7 @@ describe('临时人员工资表导入', () => {
       .all() as Array<{ import_version: number; is_current: number; people_count: number }>
     expect(versions).toEqual([
       { import_version: 1, is_current: 0, people_count: 5 },
-      { import_version: 2, is_current: 1, people_count: 4 }
+      { import_version: 2, is_current: 1, people_count: 5 }
     ])
     // 同月只能有一条生效版本，靠部分唯一索引兜着。
     expect(versions.filter((row) => row.is_current === 1)).toHaveLength(1)
@@ -331,7 +336,7 @@ describe('临时人员工资表导入', () => {
 
     const periods = await listTemporaryPayrollPeriods()
     expect(periods).toHaveLength(1)
-    expect(periods[0]).toMatchObject({ period: '2026-09', importVersion: 2, peopleCount: 3, status: 'draft' })
+    expect(periods[0]).toMatchObject({ period: '2026-09', importVersion: 2, peopleCount: 5, status: 'draft' })
   })
 })
 
@@ -614,11 +619,11 @@ describe('月度核对关卡', () => {
     expect(totals.headcount.injury).toBe(1)
   })
 
-  it('提交只读取并解析一次工作簿', async () => {
+  it('R-GZ-20261018-DIFF: 预览及确认各读取一次，确认重新检查来源', async () => {
     seedActiveFrom241(241)
     registerWorkbook('/t1.xlsx', templateWith('2026-09', 临时五人[0]), '临时人员工资')
     await commitTemporaryPayrollImport('/t1.xlsx')
-    expect(state.workbookReads).toBe(1)
+    expect(state.workbookReads).toBe(2)
   })
 
   it('没填证件号码的人照样算人——按姓名认，不能只统计非空证件号码', async () => {

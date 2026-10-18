@@ -31,6 +31,18 @@ vi.mock('../../src/main/reimbursement/services/mobileSyncServer', () => ({
   pauseMobileSyncServerForDatabaseWork: async () => async () => {}
 }))
 
+vi.mock('../../src/main/config/paths', () => ({
+  appDisplayName: 'temporary-ledger-sync-test',
+  getDataPath: (...segments: string[]) => ['virtual-sync-test', ...segments].join('/')
+}))
+vi.mock('../../src/main/services/backup', () => ({
+  getBackupFolder: () => { throw new Error('测试必须显式提供临时基线备份') }
+}))
+vi.mock('../../src/main/services/restoreMarker', () => ({
+  isSyncRebuildRequiredAfterRestore: () => false,
+  clearSyncRebuildRequiredAfterRestore: () => {}
+}))
+
 import { ensureHistorySalarySchema } from '../../src/main/db/historySalarySchema'
 import { ensureTemporaryPayrollSchema } from '../../src/main/db/temporaryPayrollSchema'
 import { ensureSyncSchema } from '../../src/main/services/sync/syncSchema'
@@ -148,6 +160,8 @@ describe('临时台账真实 SQLite + 加密同步包', () => {
     }
     expect(decodedChanges).toContain('amount_sources_json')
     expect(decodedChanges).toContain('funding_json')
+    expect(decodedChanges).toContain('pre_tax_net_pay')
+    expect(decodedChanges).toContain('net_housing_included')
     expect(decodedChanges).not.toContain('temporary_payroll_local_files')
     expect(decodedChanges).not.toContain('/fictional-machine-B/private')
     const received = await sync(a)
@@ -196,4 +210,48 @@ describe('临时台账真实 SQLite + 加密同步包', () => {
     expect((await ledger(b)).rows).toEqual([])
     expect(b.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   })
+})
+
+it('R-GZ-20261018-DIFF 新金额与公积金口径经真实首次和增量同步往返，null 与零不混淆', async () => {
+  const initial = { ...temporaryPayrollOutputFixture(), importVersion: 0 }
+  const first = await save(a, initial)
+  expect(first.rows[0]).toMatchObject({ preTaxNetPay: null, netHousingIncluded: null, totals: { netPay: 1030 } })
+  first.rows[1].preTaxNetPay = 0
+  first.rows[1].netHousingIncluded = false
+  await save(a, first)
+  a.exec("UPDATE temporary_payroll_periods SET salary_payment_status='paid',insurance_payment_status='paid',housing_payment_status='paid'")
+  await pair()
+  const copied = await ledger(b)
+  expect(copied).toEqual(await ledger(a))
+  expect(copied.rows[1]).toMatchObject({ preTaxNetPay: 0, netHousingIncluded: false, totals: { netPay: 0 } })
+  expect((await ledger(b, 1)).totals.netPay).toBe(1230)
+  expect(copied.totals.netPay).toBe(1030)
+  copied.rows[0].preTaxNetPay = 900.126
+  copied.rows[0].netHousingIncluded = false
+  copied.rows[1].netHousingIncluded = true
+  const changed = await save(b, copied)
+  expect(changed.rows[0]).toMatchObject({ preTaxNetPay: 900.13, totals: { deductionTotal: 72, netPay: 828.13 } })
+  expect((await sync(b)).failedPackages).toBe(0)
+  const received = await sync(a)
+  expect(received.failedPackages).toBe(0); expect(received.conflicts).toBe(0)
+  const result = await ledger(a)
+  expect(result).toEqual(await ledger(b))
+  expect(result).toMatchObject({ funding: initial.funding, salaryPaymentStatus: 'paid', insurancePaymentStatus: 'paid', housingPaymentStatus: 'paid', totals: { netPay: 828.13, employerTotal: 319 } })
+  expect(result.rows.map(row => row.employerInsurance)).toEqual(initial.rows.map(row => row.employerInsurance))
+  expect(a.prepare('SELECT pre_tax_net_pay,net_housing_included FROM temporary_payroll_records WHERE period_id=? ORDER BY row_index').all(currentId(a))).toEqual([
+    { pre_tax_net_pay: 900.13, net_housing_included: 0 }, { pre_tax_net_pay: 0, net_housing_included: 1 }
+  ])
+  for (const row of result.rows) { row.preTaxNetPay = null; row.netHousingIncluded = null }
+  await save(a, result)
+  expect((await sync(a)).failedPackages).toBe(0)
+  expect((await sync(b)).failedPackages).toBe(0)
+  const restored = await ledger(b)
+  expect(restored).toEqual(await ledger(a))
+  expect(restored.totals.netPay).toBe(1230)
+  expect(restored.rows.every(row => row.preTaxNetPay === null && row.netHousingIncluded === null)).toBe(true)
+  expect((await ledger(b, 3)).totals.netPay).toBe(828.13)
+  await sync(a); await sync(b)
+  expect((await sync(a)).sentChanges).toBe(0)
+  expect(a.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  expect(b.prepare('PRAGMA foreign_key_check').all()).toEqual([])
 })

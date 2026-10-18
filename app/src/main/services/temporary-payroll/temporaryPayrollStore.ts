@@ -145,7 +145,7 @@ async function previewTemporaryPayrollImportUnlocked(
 ): Promise<TemporaryPayrollImportPreview> {
   await ensureSchema()
   const sourceBytesHash = fileHash(filePath)
-  const parsed = parsedOverride ?? await parseTemporaryPayrollWorkbook(filePath)
+  const parsed = parsedOverride ?? await parseTemporaryPayrollWorkbook(filePath, { deferDeclaredTotals: true })
   if (fileHash(filePath) !== sourceBytesHash) throw new Error("来源文件读取期间变化，请重新预览")
   const blockers: string[] = []
   const currentPeriod = await currentTemporaryPayrollPeriod()
@@ -194,11 +194,25 @@ async function previewTemporaryPayrollImportUnlocked(
   if (!unit.enabled) blockers.push('临时人员工资功能已停用，请先在单位设置中启用')
   if (existing?.status === 'archived') blockers.push(`${period} 已归档，不能再导入；请先撤销归档`)
   const existingPeople = existing ? await readPeopleOfPeriod(existing.id) : []
-  const incomingPeople = parsed.rows.map((row) => `${row.name}|${row.idCard}`)
   const incomingRows = importedLedgerRows(parsed)
   const oldRows = existing ? await readTemporaryPayrollLedgerRows(existing.id) : []
   let mergedRows = incomingRows
-  try { mergedRows = mergeTemporaryPayrollImportRows(oldRows, incomingRows) } catch (error) { blockers.push(error instanceof Error ? error.message : String(error)) }
+  try { mergedRows = normalizeTemporaryPayrollLedgerRows(mergeTemporaryPayrollImportRows(oldRows, incomingRows)) } catch (error) { blockers.push(error instanceof Error ? error.message : String(error)) }
+  for (const source of parsed.rows) {
+    const merged = mergedRows.find(row => source.idCard ? row.idCard === source.idCard : !row.idCard && row.name === source.name)
+    if (!merged) continue
+    const totals = computeTemporaryPayrollLedgerRowTotals(merged)
+    for (const [declared, key, label] of [
+      [source.declaredGrossPay, 'grossPay', '应发合计'],
+      [source.declaredDeductionTotal, 'deductionTotal', '代扣合计'],
+      [source.declaredNetPay, 'netPay', '实发工资']
+    ] as const) {
+      if (declared !== undefined && (!totals.complete[key] || Math.abs(declared - totals[key]) >= 0.005)) {
+        blockers.push(source.name + '：' + label + '不通过校验，与增量合并后的金额不一致或仍有未核实项')
+        parsed.issues.push({ rowIndex: source.rowIndex, code: key === 'netPay' ? 'net-pay-mismatch' : key === 'grossPay' ? 'gross-pay-mismatch' : 'deduction-total-mismatch', message: label + '与增量合并后的金额不一致或仍有未核实项' })
+      }
+    }
+  }
   const sourceContentHash = createHash('sha256').update(JSON.stringify({
     period, unitName: parsed.unitName, preparedBy: parsed.preparedBy, reviewedBy: parsed.reviewedBy,
     rows: incomingRows, issues: parsed.issues, bytes: existsSync(filePath) ? createHash('sha256').update(readFileSync(filePath)).digest('hex') : null
@@ -211,7 +225,7 @@ async function previewTemporaryPayrollImportUnlocked(
     if (row.preTaxNetPay != null && !summarizeTemporaryPayrollLedger([row]).complete.netPay) warnings.push(row.name + '：到账待核查，请补齐个税/额外扣款及公积金扣除口径；不反推应发')
   }
   const previewId = randomUUID()
-  importDrafts.set(previewId, {path:filePath,period,unitKey,contentHash:sourceContentHash,fileHash:sourceBytesHash,targetHash:fingerprint({period:await readTemporaryPayrollStoredPeriod(unitKey,period),rows:oldRows}),version:existing?.import_version ?? 0,rows:mergedRows})
+  importDrafts.set(previewId, {path:filePath,period,unitKey,contentHash:sourceContentHash,fileHash:sourceBytesHash,targetHash:fingerprint({period:await readTemporaryPayrollStoredPeriod(unitKey,period),rows:oldRows}),version:existing?.import_version ?? 0,rows:structuredClone(mergedRows)})
   if (summary.rowsWithoutIdCard > 0) {
     warnings.push(
       `有 ${summary.rowsWithoutIdCard} 人没有填证件号码，本月只能按姓名认人：` +
@@ -236,7 +250,7 @@ async function previewTemporaryPayrollImportUnlocked(
     netPay: summary.netPay,
     employerTotal: summary.employerTotal,
     personalTax: summary.personalTax,
-    addedPeople: incomingPeople.filter((item) => !existingPeople.includes(item)),
+    addedPeople: temporaryPayrollPersonDifferences(oldRows, mergedRows).filter(item => item.kind === 'added').map(item => `${item.name}|${item.idCard}`),
     removedPeople: [],
     rowsWithoutIdCard: summary.rowsWithoutIdCard,
     warnings,
@@ -257,7 +271,7 @@ export async function commitTemporaryPayrollImport(
     const unit = await readTemporaryPayrollUnitContext()
     if (unit.unitKey !== draft.unitKey) throw new Error('单位已变化，请重新预览')
     if (fileHash(filePath) !== draft.fileHash) throw new Error("来源文件已变化，请重新预览")
-    const parsed = await parseTemporaryPayrollWorkbook(filePath)
+    const parsed = await parseTemporaryPayrollWorkbook(filePath, { deferDeclaredTotals: true })
     if (fileHash(filePath) !== draft.fileHash) throw new Error("来源文件读取期间变化，请重新预览")
     const preview = await previewTemporaryPayrollImport(filePath, fallbackPeriod, parsed)
     if (preview.blockers.length) throw new Error(`临时人员工资表不能导入：${preview.blockers.join('；')}`)

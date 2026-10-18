@@ -128,3 +128,16 @@ describe('临时工资台账：指定版本的全月输出', () => {
     expect(() => parseTemporaryPayrollReportSnapshot(JSON.stringify(source), '2026-10', 3)).toThrow('快照')
   })
 })
+
+it('R-GZ-20261018-DIFF 未知公积金扣除口径阻止所有输出，不相信保存的完整标记', () => {
+  const source = snapshot()
+  source.rows[0].preTaxNetPay = 900
+  source.rows[0].netHousingIncluded = null
+  source.rows[0].totals.complete.netPay = true
+  expect(() => buildTemporaryPayrollReport(source,{includeEmployer:true,historical:false})).toThrow('到账金额待核查')
+})
+it.each([{ preTaxNetPay: -1 }, { preTaxNetPay: Number.MAX_VALUE }, { netHousingIncluded: 2 }])('R-GZ-20261018-DIFF 损坏新增快照字段拒绝重出 %j', fields => {
+  const source = snapshot()
+  Object.assign(source.rows[0],fields)
+  expect(() => parseTemporaryPayrollReportSnapshot(JSON.stringify(source),source.period,source.version)).toThrow('快照无效')
+})

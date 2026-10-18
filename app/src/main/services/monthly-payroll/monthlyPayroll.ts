@@ -39,7 +39,6 @@ import {
   parseTaxWorkbook
 } from './monthlyPayrollParsers'
 import {
-  applyIntegratedWriteBackPlan,
   applyTaxAndRecomputeIntegratedActive,
   buildIntegratedActiveBackpayAdjustmentPlan,
   buildIntegratedActiveIdCardResolver,
@@ -59,7 +58,6 @@ import {
   survivorCompareFields,
   type CompareSummary,
   type IntegratedIdCardResolver,
-  type IntegratedActiveRecomputeResult
 } from './integratedPayroll'
 import { readMonthlyPayrollSettings } from './monthlyPayrollSettings'
 import {
@@ -189,7 +187,11 @@ const VOUCHER_ATTACHMENT_PAGES_COLUMN = '附件页数'
 const RETIRED_HOUSING_REPORT_SHEET_NAME = '退休房补'
 const LEGACY_RETIRED_HOUSING_REPORT_SHEET_NAME = '退休工资'
 
-export async function preprocessMonthlyPayroll(
+export async function preprocessMonthlyPayroll(payload?: { monthlyPayroll?: MonthlyPayrollWorkflowInput }): Promise<RuleResult> {
+  return withExclusiveBusinessOperation('预处理工资报账', () => preprocessMonthlyPayrollExclusive(payload))
+}
+
+async function preprocessMonthlyPayrollExclusive(
   payload?: { monthlyPayroll?: MonthlyPayrollWorkflowInput }
 ): Promise<RuleResult> {
   try {
@@ -241,18 +243,45 @@ export async function preprocessMonthlyPayroll(
           { clearTaxWhenMissing: !tax }
         )
       : undefined
-    // 先预览个税写入；此前仅解析和校验，不能注册来源、导入明细或重算其他表。
-    await applyTaxAndRecomputeIntegratedActive(taxByIdCard,
-      isIntegratedDataSource(input) ? {clearTaxWhenMissing:!tax} : {clearTaxWhenMissing:!tax,recomputeBackpayInTaxCol:true},
-      isIntegratedDataSource(input) ? {} : buildActiveBackpayDeductionMap(salary), {input,sourceHash})
-    input.payrollReviewToken = undefined
+    // 身份、来源和完整金额计划必须在业务写入前准备完成。
+    const identityFallbackOptions = { allowIdentityFallback: Boolean(input.confirmIdentityFallback) }
+    let preparedWriteBackPlan = mergeIntegratedWriteBackPlans()
+    if (!isIntegratedDataSource(input) && salary && input.processScope !== 'social') {
+      preparedWriteBackPlan = mergeIntegratedWriteBackPlans(
+        await buildIntegratedActiveWriteBackPlan(salary.activePeople, identityFallbackOptions),
+        await buildIntegratedActiveBackpayAdjustmentPlan(salary.activePeople, identityFallbackOptions),
+        await buildIntegratedOtherWriteBackPlan(salary.survivorPeople, identityFallbackOptions)
+      )
+    }
+    const blockedIdentityReviews = preparedWriteBackPlan.identityReviews.filter(review => !review.confirmable)
+    const confirmableIdentityReviews = preparedWriteBackPlan.identityReviews.filter(review => review.confirmable)
+    if (blockedIdentityReviews.length > 0 || (confirmableIdentityReviews.length > 0 && !input.confirmIdentityFallback)) {
+      const pendingPreview = buildMonthlyPayrollWriteBackPreview(preparedWriteBackPlan, {
+        requiresConfirmation: false,
+        requiresIdentityConfirmation: blockedIdentityReviews.length === 0 && confirmableIdentityReviews.length > 0,
+        applied: false
+      })
+      const warnings = blockedIdentityReviews.length > 0
+        ? ['发现 ' + blockedIdentityReviews.length + ' 条身份无法自动确认，请先修正后重新预处理。', ...pendingPreview.identityReviewExamples]
+        : ['发现 ' + confirmableIdentityReviews.length + ' 条姓名唯一匹配，需要人工确认身份后继续。', ...pendingPreview.identityReviewExamples]
+      const pending = okRule(workflowName, 0, ['身份确认前不会回写或更新本地工资数据。'], warnings)
+      pending.monthlyPayrollWriteBack = pendingPreview
+      return pending
+    }
+    if (input.processScope === 'social' && !socialSecurity) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: ['社保每月必办，请先放入社保未申报汇总文件。'] }
+    }
+    const confirmedActiveRecompute = await applyTaxAndRecomputeIntegratedActive(
+      taxByIdCard,
+      isIntegratedDataSource(input) ? { clearTaxWhenMissing: !tax } : { clearTaxWhenMissing: !tax, recomputeBackpayInTaxCol: true },
+      isIntegratedDataSource(input) ? {} : buildActiveBackpayDeductionMap(salary),
+      { input, sourceHash, activeWriteBackPlan: preparedWriteBackPlan }
+    )
+    const savedIdentityAliasCount = input.confirmIdentityFallback ? await saveConfirmedIdentityAliases(confirmableIdentityReviews) : 0
     await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax })
     const integratedOtherPaySummary = await recomputeIntegratedOtherLikeWorksheet('其他工资')
     const integratedRetiredPaySummary = await recomputeIntegratedOtherLikeWorksheet('退休工资')
-
-    if (!input.confirmWriteBack) {
-      await runDetailImports(input, salary)
-    }
+    if (!input.confirmWriteBack) await runDetailImports(input, salary)
 
     if (input.processScope === 'social') {
       if (!socialSecurity) {
@@ -268,7 +297,7 @@ export async function preprocessMonthlyPayroll(
         loadIntegratedActiveHousingFund()
       ])
       const activePaySummary = isIntegratedDataSource(input)
-        ? await applyTaxAndRecomputeIntegratedActive(taxByIdCard, { clearTaxWhenMissing: !tax }, {}, {input,sourceHash})
+        ? confirmedActiveRecompute
         : salary ? await summarizeIntegratedActive(taxByIdCard) : undefined
       const insuranceCheck = buildPersonalInsuranceCheck(
         socialSecurity,
@@ -304,8 +333,8 @@ export async function preprocessMonthlyPayroll(
     }
 
     if (isIntegratedDataSource(input)) {
-      const [integratedActiveRecompute, integratedPersonalInsurance, integratedActiveHousingFund] = await Promise.all([
-        applyTaxAndRecomputeIntegratedActive(taxByIdCard, { clearTaxWhenMissing: !tax }, {}, {input,sourceHash}),
+      const integratedActiveRecompute = confirmedActiveRecompute
+      const [integratedPersonalInsurance, integratedActiveHousingFund] = await Promise.all([
         loadIntegratedActivePersonalInsuranceTotals(),
         loadIntegratedActiveHousingFund()
       ])
@@ -389,117 +418,17 @@ export async function preprocessMonthlyPayroll(
         insuranceCheck.warnings
       )
     }
-    const identityFallbackOptions = { allowIdentityFallback: Boolean(input.confirmIdentityFallback) }
-    let activeFieldWriteBackPlan = await buildIntegratedActiveWriteBackPlan(
-      salary.activePeople,
-      identityFallbackOptions
+    const remainingWriteBackPlan = mergeIntegratedWriteBackPlans(
+      await buildIntegratedActiveWriteBackPlan(salary.activePeople, identityFallbackOptions),
+      await buildIntegratedActiveBackpayAdjustmentPlan(salary.activePeople, identityFallbackOptions),
+      await buildIntegratedOtherWriteBackPlan(salary.survivorPeople, identityFallbackOptions)
     )
-    let activeBackpayWriteBackPlan = await buildIntegratedActiveBackpayAdjustmentPlan(
-      salary.activePeople,
-      identityFallbackOptions
-    )
-    let activeWriteBackPlan = mergeIntegratedWriteBackPlans(
-      activeFieldWriteBackPlan,
-      activeBackpayWriteBackPlan
-    )
-    let survivorWriteBackPlan = await buildIntegratedOtherWriteBackPlan(
-      salary.survivorPeople,
-      identityFallbackOptions
-    )
-    let writeBackPlan = mergeIntegratedWriteBackPlans(activeWriteBackPlan, survivorWriteBackPlan)
-    const blockedIdentityReviews = writeBackPlan.identityReviews.filter((review) => !review.confirmable)
-    const confirmableIdentityReviews = writeBackPlan.identityReviews.filter((review) => review.confirmable)
-    const savedIdentityAliasCount = input.confirmIdentityFallback
-      ? await saveConfirmedIdentityAliases(confirmableIdentityReviews)
-      : 0
-    let writeBackPreview = buildMonthlyPayrollWriteBackPreview(writeBackPlan, {
-      requiresConfirmation: writeBackPlan.changes.length > 0 && !input.confirmWriteBack,
-      requiresIdentityConfirmation: confirmableIdentityReviews.length > 0 && !input.confirmIdentityFallback,
-      applied: false
-    })
-
-    if (blockedIdentityReviews.length > 0 || (confirmableIdentityReviews.length > 0 && !input.confirmIdentityFallback)) {
-      const pendingPreview = buildMonthlyPayrollWriteBackPreview(writeBackPlan, {
-        requiresConfirmation: false,
-        requiresIdentityConfirmation: blockedIdentityReviews.length === 0 && confirmableIdentityReviews.length > 0,
-        applied: false
-      })
-      const warnings = blockedIdentityReviews.length > 0
-        ? [
-            `发现 ${blockedIdentityReviews.length} 条工资表与本地工资数据身份无法自动确认，请先人工修正后再预处理。`,
-            ...pendingPreview.identityReviewExamples.map((item) => `身份待处理：${item}`)
-          ]
-        : [
-            `发现 ${confirmableIdentityReviews.length} 条工资表与本地工资数据身份证不一致，但姓名唯一匹配，需要人工确认后才允许继续。`,
-            ...pendingPreview.identityReviewExamples.map((item) => `身份待确认：${item}`)
-          ]
-      const result = okRule(
-        workflowName,
-        salary.activePeople.length + salary.survivorPeople.length + (socialSecurity?.rowCount ?? 0) + (tax?.rows.length ?? 0),
-        [
-          `身份核对：${pendingPreview.identityReviewCount} 条需人工处理，确认前不会回写或更新本地工资数据。`
-        ],
-        warnings
-      )
-      result.monthlyPayrollWriteBack = pendingPreview
-      return result
-    }
-
-    if (writeBackPlan.changes.length > 0 && !input.confirmWriteBack) {
-      const pendingPreview = buildMonthlyPayrollWriteBackPreview(writeBackPlan, {
-        requiresConfirmation: true,
-        requiresIdentityConfirmation: false,
-        applied: false
-      })
-      const result = okRule(
-        workflowName,
-        salary.activePeople.length + salary.survivorPeople.length + (socialSecurity?.rowCount ?? 0) + (tax?.rows.length ?? 0),
-        [
-          `发现工资表与本地工资数据有 ${writeBackPlan.changes.length} 项金额差异可自动回写，涉及 ${pendingPreview.personCount} 人`,
-          ...pendingPreview.examples.map((item) => `可回写：${item}`),
-          ...(writeBackPlan.manual.length > 0
-            ? [`另有 ${writeBackPlan.manual.length} 项差异需要人工判断，自动回写后会继续复核`]
-            : [])
-        ],
-        ['请确认是否将工资表中的可回写金额同步到本地工资数据；确认后系统会自动复核，仍有差异则停止生成报表。']
-      )
-      result.monthlyPayrollWriteBack = pendingPreview
-      return result
-    }
-
-    const recomputeIntegratedActiveFromSalary = (): Promise<IntegratedActiveRecomputeResult> =>
-      applyTaxAndRecomputeIntegratedActive(
-        taxByIdCard,
-        { clearTaxWhenMissing: !tax, recomputeBackpayInTaxCol: true },
-        buildActiveBackpayDeductionMap(salary), {input,sourceHash}
-      )
-
-    let integratedActiveRecompute: IntegratedActiveRecomputeResult
-    if (writeBackPlan.changes.length > 0 && input.confirmWriteBack) {
-      const appliedPlan = writeBackPlan
-      await applyIntegratedWriteBackPlan(writeBackPlan, targetDate)
-      integratedActiveRecompute = await recomputeIntegratedActiveFromSalary()
-      activeFieldWriteBackPlan = await buildIntegratedActiveWriteBackPlan(
-        salary.activePeople,
-        identityFallbackOptions
-      )
-      activeBackpayWriteBackPlan = await buildIntegratedActiveBackpayAdjustmentPlan(
-        salary.activePeople,
-        identityFallbackOptions
-      )
-      activeWriteBackPlan = mergeIntegratedWriteBackPlans(
-        activeFieldWriteBackPlan,
-        activeBackpayWriteBackPlan
-      )
-      survivorWriteBackPlan = await buildIntegratedOtherWriteBackPlan(
-        salary.survivorPeople,
-        identityFallbackOptions
-      )
-      writeBackPlan = mergeIntegratedWriteBackPlans(activeWriteBackPlan, survivorWriteBackPlan)
-      writeBackPreview = mergeAppliedWriteBackPreview(appliedPlan, writeBackPlan)
-    } else {
-      integratedActiveRecompute = await recomputeIntegratedActiveFromSalary()
-    }
+    const writeBackPreview = preparedWriteBackPlan.changes.length > 0
+      ? mergeAppliedWriteBackPreview(preparedWriteBackPlan, remainingWriteBackPlan)
+      : buildMonthlyPayrollWriteBackPreview(remainingWriteBackPlan, {
+          requiresConfirmation: false, requiresIdentityConfirmation: false, applied: false
+        })
+    const integratedActiveRecompute = confirmedActiveRecompute
 
     const [activeCompare, survivorCompare, integratedPersonalInsurance] = await Promise.all([
       comparePayrollPeople('公办在职', salary.activePeople, '在职工资', getActiveCompareFields(taxField), identityFallbackOptions),

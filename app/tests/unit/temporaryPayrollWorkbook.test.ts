@@ -251,3 +251,18 @@ describe('期间与是否参保的取值', () => {
     expect(parseYesNo('待定')).toBeUndefined()
   })
 })
+
+describe('R-GZ-20261018-DIFF 扣五险后税前口径', () => {
+  const headers = ['姓名','证件号码','本月实发数','本月实发数已扣公积金','养老个人','公积金个人','个税','考勤扣款','补扣工资','其他扣款','代扣合计','实发工资']
+  it.each([['是',10,890],['否',60,840]] as const)('公积金%s不重复扣五险', (included,deduction,net) => {
+    const parsed = parseTemporaryPayrollSheet([headers,['虚构净额','TEST-NET',900,included,80,50,10,0,0,0,deduction,net]])
+    expect(parsed.issues).toEqual([])
+    expect(parsed.netAmountsByRow?.[0]).toEqual({preTaxNetPay:900,netHousingIncluded:included==='是'})
+  })
+  it('明确未扣公积金时错误实发仍拒绝', () => {
+    expect(parseTemporaryPayrollSheet([headers,['虚构净额','TEST-NET',900,'否',80,50,10,0,0,0,60,890]]).issues.map(i=>i.code)).toContain('net-pay-mismatch')
+  })
+  it.each([900, '无效'])('净额独有的无姓名行不能丢失：%s', amount => {
+    expect(parseTemporaryPayrollSheet([['姓名','证件号码','本月实发数'],['','',amount]]).issues.map(i=>i.code)).toContain('missing-identity')
+  })
+})

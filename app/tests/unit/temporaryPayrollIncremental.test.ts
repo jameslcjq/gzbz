@@ -30,3 +30,9 @@ describe('R-GZ-20261018-DIFF 临时工资增量及扣险后金额',()=>{
   expect(computeTemporaryPayrollLedgerRowTotals(row('A',{preTaxNetPay:null})).netPay).toBe(910)
  })
 })
+
+it('R-GZ-20261018-DIFF 首次导入也拒绝有证件与无证件同名歧义和重复身份', () => {
+  expect(() => mergeTemporaryPayrollImportRows([], [row('A'),row('',{rowIndex:2})])).toThrow('身份')
+  expect(() => mergeTemporaryPayrollImportRows([], [row('A'),row('A',{rowIndex:2})])).toThrow('身份')
+  expect(mergeTemporaryPayrollImportRows([], [row('A'),row('B',{rowIndex:2})])).toHaveLength(2)
+})

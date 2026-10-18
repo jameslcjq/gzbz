@@ -254,10 +254,14 @@ export function summarizeTemporaryPayrollLedger(rows: readonly TemporaryPayrollL
 export function mergeTemporaryPayrollImportRows(previous: readonly TemporaryPayrollLedgerRowInput[], incoming: readonly TemporaryPayrollLedgerRowInput[]): TemporaryPayrollLedgerRowInput[] {
   const result = structuredClone([...previous])
   const used = new Set<number>()
+  const incomingIdentities = new Set<string>()
   let nextIndex = Math.max(0, ...previous.map(row => row.rowIndex)) + 1
   for (const row of incoming) {
+    const identity = row.idCard ? 'id:' + row.idCard : 'name:' + row.name
+    if (incomingIdentities.has(identity)) throw new Error('导入人员身份重复：' + row.name)
+    incomingIdentities.add(identity)
     const matches = previous.filter(old => row.idCard ? old.idCard === row.idCard : !old.idCard && old.name === row.name)
-    const ambiguousName = previous.some(old => old.name === row.name && old.idCard !== row.idCard && (!old.idCard || !row.idCard))
+    const ambiguousName = [...previous, ...incoming.filter(other => other !== row)].some(old => old.name === row.name && old.idCard !== row.idCard && (!old.idCard || !row.idCard))
     if (matches.length > 1 || ambiguousName) throw new Error('人员身份不明确：' + row.name + '，请补齐证件并核实重名后重新预览')
     const old = matches[0]
     if (old && used.has(old.rowIndex)) throw new Error('导入人员身份重复：' + row.name)

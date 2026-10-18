@@ -1,6 +1,7 @@
 import { roundCent, type InsuranceItemKey } from '../../../shared/temporaryPayroll'
 import {
   TEMPORARY_PAYROLL_COVERAGE_FIELDS,
+  computeTemporaryPayrollLedgerRowTotals,
   type TemporaryPayrollAmountSource,
   type TemporaryPayrollLedger,
   type TemporaryPayrollLedgerRow
@@ -118,6 +119,8 @@ export function parseTemporaryPayrollReportSnapshot(
       !object(row.bases) || !validTotals(row.totals) ||
       ['name', 'idCard', 'department', 'jobTitle', 'businessType', 'bankName', 'bankAccount', 'taxIncomeCategory', 'remark']
         .some((field) => typeof row[field] !== 'string')) return invalid()
+    if (row.preTaxNetPay != null && (typeof row.preTaxNetPay !== 'number' || !Number.isFinite(row.preTaxNetPay) || row.preTaxNetPay < 0 || row.preTaxNetPay > Number.MAX_SAFE_INTEGER / 100)) return invalid()
+    if (row.netHousingIncluded != null && typeof row.netHousingIncluded !== 'boolean') return invalid()
     for (const field of ALL_AMOUNTS) {
       const values = row[field.group]
       const source = row.amountSources[keyOf(field)]
@@ -315,6 +318,8 @@ export function buildTemporaryPayrollReport(
   snapshot: TemporaryPayrollReportSnapshot,
   options: { includeEmployer: boolean; historical: boolean; paper?: SalaryPrintPaper; layout?: ReportPrintProfile }
 ): TemporaryPayrollRenderedReport {
+  const blocked = snapshot.rows.filter(row => row.preTaxNetPay != null && !computeTemporaryPayrollLedgerRowTotals(row).complete.netPay)
+  if (blocked.length) throw new Error('临时工资到账金额待核查，不能输出：' + blocked.map(row => row.name).join('、') + '；请补齐个税、额外扣款及公积金扣除口径')
   const selected = [...EARNINGS, ...PERSONAL, ...OTHER, ...(options.includeEmployer ? EMPLOYER : [])]
   const warnings: string[] = []
   if (snapshot.rows.some((row) => selected.some((field) => sourceOf(row, field) === 'missing'))) {
