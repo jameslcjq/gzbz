@@ -62,6 +62,9 @@ jobs:
       - name: 重建原生模块到 Electron ABI
         run: npx --no-install electron-builder install-app-deps
 
+      - name: 开发版 Chromium 网络隔离
+        run: node scripts/run-development-network-test.mjs
+
       - name: 开发隔离真实 Electron 冒烟
         run: node scripts/run-development-isolation-test.mjs
 

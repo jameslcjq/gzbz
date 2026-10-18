@@ -1,3 +1,4 @@
+import './config/developmentNetworkBootstrap'
 import { isIsolatedDevelopment, assertDevelopmentExternalAction, assertDevelopmentFilePath, assertNoPathAliases } from './config/developmentIsolation'
 import { setSyncCaptureSuppressed } from './services/sync/syncCapture'
 import {
@@ -58,6 +59,7 @@ const isolatedDevelopment = isIsolatedDevelopment()
 
 function isolateRendererNetwork(target: Session): void {
   if (!isolatedDevelopment) return
+  target.setSpellCheckerEnabled(false)
   const configured = process.env.VITE_DEV_SERVER_URL
   const devUrl = configured ? new URL(configured) : null
   if (devUrl && !['localhost', '127.0.0.1', '[::1]'].includes(devUrl.hostname)) {
@@ -66,7 +68,7 @@ function isolateRendererNetwork(target: Session): void {
   target.webRequest.onBeforeRequest((details, callback) => {
     try {
       const url = new URL(details.url)
-      let localAsset = ['safe-file:', 'data:', 'blob:', 'devtools:'].includes(url.protocol)
+      let localAsset = ['safe-file:', 'data:', 'blob:'].includes(url.protocol)
       if (url.protocol === 'file:' && !url.hostname) {
         const file = fileURLToPath(url)
         try {
@@ -408,6 +410,8 @@ function createWindow(): void {
       additionalArguments: [`--payroll-instance-summary=${encodeURIComponent(JSON.stringify(payrollInstance))}`],
       contextIsolation: true,
       nodeIntegration: false,
+      spellcheck: !isolatedDevelopment,
+      devTools: !isolatedDevelopment,
       webviewTag: !isolatedDevelopment
     }
   })
@@ -429,7 +433,7 @@ function createWindow(): void {
     void mainWindow.loadFile(join(__dirname, '../dist/index.html'))
   }
 
-  if (isDev && process.env.PAYROLL_OPEN_DEVTOOLS === '1') {
+  if (!isolatedDevelopment && isDev && process.env.PAYROLL_OPEN_DEVTOOLS === '1') {
     mainWindow.webContents.openDevTools({ mode: 'detach' })
   }
 
