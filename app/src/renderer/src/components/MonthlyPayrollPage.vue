@@ -1168,8 +1168,8 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
     await ElMessageBox.confirm(h('div',{},[
       h('p',{},review.period+'：全部 '+review.rows.length+' 项差异。取消不会写入；包含其他批次清零和重算合计。'),
       h('div',{style:{maxHeight:'60vh',overflow:'auto'}},[h('table',{style:{borderCollapse:'collapse',width:'100%'}},[h('thead',{},[h('tr',{},headings.map(value=>h('th',{},value)))]),h('tbody',{},rows)])])
-    ]),'核对个税回写的完整差异',{confirmButtonText:'确认全部差异并写入',cancelButtonText:'取消',customClass:'payroll-full-diff-dialog',closeOnClickModal:false})
-  } catch { return {...result,warnings:['已取消，未写入个税差异']} }
+    ]),'核对工资回写的完整差异',{confirmButtonText:'确认全部差异并写入',cancelButtonText:'取消',customClass:'payroll-full-diff-dialog',closeOnClickModal:false})
+  } catch { return {...result,warnings:['已取消，未写入工资差异']} }
   if (JSON.stringify(currentPayload())!==inputSignature) throw new Error('界面工资期或来源选择已变化，请重新预览')
   return window.salaryApi.runWorkflow(name,{...payload,monthlyPayroll:{...payload.monthlyPayroll,payrollReviewToken:review.token}})
 }
