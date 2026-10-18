@@ -282,10 +282,13 @@ describe('临时工资页面实际挂载交互', () => {
     expect(totals).toContain('200.00')
   })
 
-  it('编辑完整档案/资金配置后预览再保存，提交已读版本并保留覆盖未知和银行前导零', async () => {
+  it('编辑完整档案后预览再保存，保留已存资金、覆盖未知和银行前导零', async () => {
+    // R-GZ-20261018-TEMP-UI: removed funding controls must not erase previously saved values.
+    const saved = temporaryLedger()
+    saved.funding.salary.fundNature = '虚构资金'
+    api.getTemporaryPayrollLedger.mockResolvedValue(saved)
     await mountPage()
     await editBasicSalary(1200)
-    await action('funding-salary-fundNature', 'onUpdate:modelValue', '虚构资金')
     await action('ledger-save')
     expect(textOf(byTestId('ledger-save-preview'))).toContain('基本工资')
     expect(textOf(byTestId('ledger-save-preview'))).toContain('1,200.00')

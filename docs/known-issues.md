@@ -539,3 +539,16 @@ syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayroll
 风险：用户选择的是时间淘汰，而非对端确认淘汰，未同步成功的包也可能消失；已删除包不可恢复。旧未确认变更通常仍在发送端同步日志，但不承诺一定可重发；必要时需要重建首次同步。首次包长期保留仍只是当时的快照，不取代持续全量备份。
 
 回归覆盖七天边界、拒收重名、首次包、目录链接、删除失败，以及真实双端 Electron 的首次导入留包、过期失败包删除、基线/增量/冲突/重试。
+
+
+## R-GZ-20261018-TEMP-UI 临时工资暂不提供资金归属填写
+
+用户要求等完整业务口径确定后，再决定是否移至系统设置或固定软件规则。因此暂时移除临时工资页面的“本月资金归属与付款渠道”填写区及其本月备注，不新增其他入口。保留最近核对信息、人员行备注、已有资金字段、历史与输出快照；编辑工资再次保存时必须原样携带已有资金信息，不能因界面撤下而清空。回归保留完整工资档案保存断言，改用已保存资金作为输入验证数据保全。不涉及数据库结构、同步、工资计算、输出科目或版本号变更。
+
+本次计划与实际均为3文件：TemporaryPayrollPage.vue、temporaryPayrollPage.test.ts、本维护说明。验证状态：部分验证。页面回归23通过；npm.cmd run typecheck通过；npm.cmd run test为1622通过、10项原有失败，失败名称与基线一致；git diff --check通过；变更前npm.cmd run build通过，变更后npm.cmd run dist -- --config.electronDist=node_modules/electron/dist --config.directories.output=release-temp-ui-verified退出0，包含类型检查、构建和实例1打包。真实界面/打印/生产安装未执行。
+
+验证包（2.6.53，版本未改，未安装）：E:\工资报账\app\release-temp-ui-verified\老九工资报账系统安装包-2.6.53.exe；时间 2026-10-18 20:15:32；字节 118385397；Authenticode NotSigned；SHA256 E0C4EE2761A8C821C647C127F3735B7111A0BCDCF5B97232B64048416AEB75C3。没有覆盖原release交付包，未提交/推送。
+
+四层回滚：代码仅撤销本次三个文件，基线main/09b11e7；数据没有删除、迁移或改写生产记录，无需数据回滚；配置没有变化；发布尚未安装，若今后正式发布后回滚，必须回退代码后用npm升更高版本，双机一致安装，不装回旧版本。无不可逆数据操作。剩余风险为原有10项测试失败及未执行真实界面验收；没有发现与本次直接相关的其他问题。
+
+2026-10-18 用户授权升小版、打包实例1、提交main并推送：通过 npm.cmd version 2.6.54 --no-git-tag-version 同步版本和lockfile；npm.cmd run dist -- --config.electronDist=node_modules/electron/dist退出0，包含类型检查及构建。本次只有升版，未重复运行刚已完成的页面23项和全量1622通过/10项存量失败回归；业务代码与上轮验证一致。安装包：E:\工资报账\app\release\老九工资报账系统安装包-2.6.54.exe；时间 2026-10-18 20:33:21；字节 118385516；Authenticode NotSigned；SHA256 4D5EA9B30FCE0996FFEFA255CCE95A6EC835FA16D5163BCBBEB31F57ABF5F7ED。未安装、未接触生产数据；正式回滚须用更高版本，不能装回旧版本号。

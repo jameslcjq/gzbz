@@ -646,21 +646,7 @@ async function openExport(): Promise<void> {
       </el-table>
     </div>
 
-    <el-collapse v-model="fundingExpanded" class="ledger-extra">
-      <el-collapse-item title="本月资金归属与付款渠道" name="funding">
-        <p>按已确认的业务依据填写；工资、社保、公积金各自保存。本页不会执行付款。</p>
-        <div class="funding-grid">
-          <section v-for="group in temporaryFundingGroups" :key="group.key">
-            <h3>{{ group.label }}</h3>
-            <el-form label-position="top" :disabled="!editable">
-              <el-form-item v-for="column in temporaryFundingColumns" :key="column.key" :label="column.label">
-                <el-input v-model="draft.funding[group.key][column.key]" :data-testid="'funding-' + group.key + '-' + column.key" placeholder="按本月实际依据填写" />
-              </el-form-item>
-            </el-form>
-          </section>
-        </div>
-        <el-input v-model="draft.remark" :disabled="!editable" type="textarea" :rows="2" placeholder="本月备注或资金归属说明" data-testid="ledger-remark" />
-      </el-collapse-item>
+    <el-collapse v-if="ledger?.lastReconciliation" v-model="fundingExpanded" class="ledger-extra">
       <el-collapse-item v-if="ledger?.lastReconciliation" title="本版本最近一次核对" name="reconciliation">
         <p>核对对应第 {{ ledger.lastReconciliation.importVersion }} 版 · {{ ledger.lastReconciliation.checkedAt }} · {{ ledger.lastReconciliation.report.passed ? '核对通过' : '待核对' }}</p>
         <p>{{ ledger.lastReconciliation.note }}</p>
@@ -837,9 +823,7 @@ async function openExport(): Promise<void> {
 .ledger-table-wrap :deep(.el-button) { padding: 5px; margin: 0; font-size: 12px; }
 .ledger-extra { flex: none; }
 .ledger-extra p { margin: 8px 0 12px; font-size: 13px; color: var(--text-3); }
-.funding-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
-.funding-grid h3, .editor-form h3 { font-size: 14px; margin: 10px 0; }
-.funding-grid .el-form-item { margin-bottom: 12px; }
+.editor-form h3 { font-size: 14px; margin: 10px 0; }
 .editor-form { max-height: 60vh; overflow-y: auto; padding: 0 8px 6px 0; }
 .editor-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 16px; }
 .editor-grid .el-input-number { width: 100%; }
@@ -860,7 +844,6 @@ async function openExport(): Promise<void> {
 .output-preview iframe { width: 100%; height: 100%; border: 0; background: white; }
 @media (max-width: 1000px) {
   .editor-grid, .coverage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .funding-grid { grid-template-columns: 1fr; gap: 8px; }
   .ledger-toolbar .el-checkbox { margin-left: 0; }
 }
 </style>
