@@ -1,3 +1,4 @@
+import { validateDevelopmentDatabase, assertDevelopmentDatabaseFile } from '../config/developmentIsolation'
 import { mkdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
@@ -58,8 +59,10 @@ async function initDatabase(): Promise<DatabaseConnection> {
   databasePath = getDataPath('salary-system.sqlite')
   await mkdir(dirname(databasePath), { recursive: true })
 
+  assertDevelopmentDatabaseFile(databasePath)
   const database = await openDatabase(databasePath)
   try {
+    validateDevelopmentDatabase(database)
     await exec(database, `
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;

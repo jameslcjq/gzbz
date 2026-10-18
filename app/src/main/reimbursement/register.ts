@@ -1,3 +1,4 @@
+import { assertDevelopmentIpc } from '../config/developmentIsolation'
 import { ipcMain } from 'electron'
 import { moduleFeatures } from '../../shared/moduleFeatures'
 import { writeAuditLog } from '../core/audit/auditLog'
@@ -25,6 +26,7 @@ function registerWithReimbursementPrefix(register: () => void): void {
     getIpcChannelPolicy(prefixedChannel)
     originalHandle.call(ipcMain, prefixedChannel, async (event, ...args) => {
       const policy = await assertIpcSecurity(event, prefixedChannel)
+      assertDevelopmentIpc(prefixedChannel, args)
       if (policy.audit) {
         writeAuditLog({ channel: prefixedChannel, module: policy.module, action: policy.action, args })
       }

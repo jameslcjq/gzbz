@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../config/developmentIsolation'
 import { session, type Session } from 'electron'
 import { portalPartitionPrefix } from '../config/paths'
 import { portalBaseUrl } from '../../shared/portalHost'
@@ -75,6 +76,7 @@ export async function resyncHistorySalaryPeriod(
 }
 
 async function loadHistorySalarySyncContext(): Promise<HistorySalarySyncContext> {
+  assertDevelopmentExternalAction('历史工资门户同步')
   const unit = await readUnitSettings()
   const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
   const existing = await listHistorySalaryPeriods()

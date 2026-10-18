@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath } from '../config/developmentIsolation'
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import type { OpenDialogOptions, SaveDialogOptions } from 'electron'
 import { assertTrustedIpcSender } from './ipcGuard'
@@ -99,6 +100,7 @@ export function registerLicenseIpc(): void {
       }
       const result = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options)
       if (result.canceled || !result.filePath) return ok({ canceled: true, request })
+      assertDevelopmentFilePath(result.filePath)
       await fs.writeFile(result.filePath, JSON.stringify(request, null, 2), 'utf-8')
       return ok({ canceled: false, filePath: result.filePath, request })
     } catch (error) {
@@ -119,6 +121,7 @@ export function registerLicenseIpc(): void {
       }
       const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
       if (result.canceled || !result.filePaths[0]) return ok({ canceled: true })
+      assertDevelopmentFilePath(result.filePaths[0])
       const raw = await fs.readFile(result.filePaths[0], 'utf-8')
       const status = await importOfflineLicenseText(raw)
       return ok({ canceled: false, filePath: result.filePaths[0], status })

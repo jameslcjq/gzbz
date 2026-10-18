@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../../config/developmentIsolation'
 import { app, dialog, safeStorage } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -56,6 +57,7 @@ export async function writeSyncLocalState(
 }
 
 export async function ensureLocalSyncNode(database: DatabaseConnection): Promise<SyncNodeRow> {
+  assertDevelopmentExternalAction('同步身份')
   const existing = await get<SyncNodeRow>(
     database,
     `SELECT node_id, role, sync_pair_id, display_name, key_ref
@@ -110,6 +112,7 @@ export async function storePairingKey(
   key: Buffer,
   keyRef: string = randomUUID()
 ): Promise<string> {
+  assertDevelopmentExternalAction('统一同步')
   if (!safeStorage.isEncryptionAvailable()) {
     throw new Error('当前系统保险柜不可用，无法安全保存同步配对密钥')
   }
@@ -141,6 +144,7 @@ function normalizeMediaRoot(selectedPath: string): string {
 export async function chooseUnifiedSyncMedia(
   database: DatabaseConnection
 ): Promise<UnifiedSyncStatus> {
+  assertDevelopmentExternalAction('统一同步')
   const result = await dialog.showOpenDialog({
     title: '选择摆渡盘或摆渡目录',
     properties: ['openDirectory', 'createDirectory'],
@@ -179,6 +183,7 @@ export async function getUnifiedSyncMediaFolder(
   database: DatabaseConnection,
   requireExisting = true
 ): Promise<string> {
+  assertDevelopmentExternalAction('统一同步')
   const row = await get<{ value: string | null }>(
     database,
     `SELECT value FROM app_settings WHERE key = ?`,
@@ -198,6 +203,7 @@ export async function getUnifiedSyncMediaFolder(
 export async function getLocalSyncIdentity(
   database: DatabaseConnection
 ): Promise<LocalSyncIdentity> {
+  assertDevelopmentExternalAction('统一同步')
   const self = await ensureLocalSyncNode(database)
   if (!self.sync_pair_id) throw new Error('尚未完成同步配对')
   return {
@@ -212,6 +218,7 @@ export async function getLocalSyncIdentity(
 export async function getUnifiedSyncStatus(
   database: DatabaseConnection
 ): Promise<UnifiedSyncStatus> {
+  assertDevelopmentExternalAction('统一同步')
   const self = await ensureLocalSyncNode(database)
   const peer = await getPeerSyncNode(database)
   const pairingStatus = await readSyncLocalState(database, 'pairing_status')

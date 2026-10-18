@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../../config/developmentIsolation'
 // 报账业务 · 差旅登记集成服务（主进程）。
 // 走「授权中心中转」：工资报账软件凭已有授权(license_key)向授权中心拉取本校差旅数据，
 // 授权中心再转发差旅系统(travel-web)。客户端无需配置额外令牌。
@@ -31,6 +32,7 @@ async function callCenter<T>(
   path: string,
   init: { method?: string; body?: Record<string, unknown> } = {}
 ): Promise<T> {
+  assertDevelopmentExternalAction('差旅远程服务')
   const licenseKey = requireLicenseKey()
   const url = `${centerBase()}${path}`
   let response: Response

@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath } from '../../config/developmentIsolation'
 import path from 'node:path'
 import {
   getDataRootDir,
@@ -7,7 +8,9 @@ import {
 } from '../paths'
 
 export function normalizePath(filePath: string): string {
-  return path.resolve(String(filePath || ''))
+  const resolved = path.resolve(String(filePath || ''))
+  assertDevelopmentFilePath(resolved)
+  return resolved
 }
 
 export function isInsideOrEqual(filePath: string, rootPath: string): boolean {

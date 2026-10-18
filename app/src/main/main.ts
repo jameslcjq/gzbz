@@ -1,3 +1,6 @@
+import './config/developmentNetworkBootstrap'
+import { isIsolatedDevelopment, assertDevelopmentExternalAction, assertDevelopmentFilePath, assertNoPathAliases } from './config/developmentIsolation'
+import { setSyncCaptureSuppressed } from './services/sync/syncCapture'
 import {
   app,
   BrowserWindow,
@@ -8,8 +11,8 @@ import {
   type DownloadItem
 } from 'electron'
 import { mkdirSync, existsSync, renameSync } from 'node:fs'
-import { basename, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { basename, join, resolve, relative, isAbsolute } from 'node:path'
+import { pathToFileURL, fileURLToPath } from 'node:url'
 import { trustMainWindow } from './ipc/ipcGuard'
 import { installWindowSecurity } from './security/windowSecurity'
 import { payrollInstance } from './config/paths'
@@ -52,6 +55,42 @@ import {
 } from './reimbursement/services/mobileSyncServer'
 
 const isDev = process.env.NODE_ENV === 'development'
+const isolatedDevelopment = isIsolatedDevelopment()
+
+function isolateRendererNetwork(target: Session): void {
+  if (!isolatedDevelopment) return
+  target.setSpellCheckerEnabled(false)
+  const configured = process.env.VITE_DEV_SERVER_URL
+  const devUrl = configured ? new URL(configured) : null
+  if (devUrl && !['localhost', '127.0.0.1', '[::1]'].includes(devUrl.hostname)) {
+    throw new Error('开发服务器必须运行于本机回环地址')
+  }
+  target.webRequest.onBeforeRequest((details, callback) => {
+    try {
+      const url = new URL(details.url)
+      let localAsset = ['safe-file:', 'data:', 'blob:'].includes(url.protocol)
+      if (url.protocol === 'file:' && !url.hostname) {
+        const file = fileURLToPath(url)
+        try {
+          assertDevelopmentFilePath(file)
+          localAsset = true
+        } catch {
+          const rendererRoot = resolve(__dirname, '../dist')
+          const child = relative(rendererRoot, file)
+          if (child && !child.startsWith('..') && !isAbsolute(child)) {
+            assertNoPathAliases(file)
+            localAsset = true
+          }
+        }
+      }
+      const sameDevServer = !!devUrl && url.hostname === devUrl.hostname && url.port === devUrl.port &&
+        ['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)
+      callback({ cancel: !localAsset && !sameDevServer })
+    } catch { callback({ cancel: true }) }
+  })
+  target.on('will-download', event => event.preventDefault())
+}
+if (isolatedDevelopment) app.on('session-created', isolateRendererNetwork)
 
 function getWindowIconPath(): string {
   return app.isPackaged
@@ -371,11 +410,17 @@ function createWindow(): void {
       additionalArguments: [`--payroll-instance-summary=${encodeURIComponent(JSON.stringify(payrollInstance))}`],
       contextIsolation: true,
       nodeIntegration: false,
-      webviewTag: true
+      spellcheck: !isolatedDevelopment,
+      devTools: !isolatedDevelopment,
+      webviewTag: !isolatedDevelopment
     }
   })
 
   mainWindowRef = mainWindow
+  if (isolatedDevelopment) {
+    mainWindow.on('page-title-updated', event => { event.preventDefault(); mainWindow.setTitle(appDisplayName) })
+    mainWindow.webContents.on('will-attach-webview', event => event.preventDefault())
+  }
   const page = isDev && process.env.VITE_DEV_SERVER_URL
     ? process.env.VITE_DEV_SERVER_URL : pathToFileURL(join(__dirname, '../dist/index.html')).href
   trustMainWindow(mainWindow.webContents, page)
@@ -388,7 +433,7 @@ function createWindow(): void {
     void mainWindow.loadFile(join(__dirname, '../dist/index.html'))
   }
 
-  if (isDev && process.env.PAYROLL_OPEN_DEVTOOLS === '1') {
+  if (!isolatedDevelopment && isDev && process.env.PAYROLL_OPEN_DEVTOOLS === '1') {
     mainWindow.webContents.openDevTools({ mode: 'detach' })
   }
 
@@ -524,7 +569,11 @@ app.whenReady().then(async () => {
     return
   }
 
-  if (await runScheduledRestoreAtStartup()) return
+  if (isolatedDevelopment && process.argv.some(arg => arg.startsWith('--gongzi-restore-file='))) {
+    assertDevelopmentExternalAction('启动恢复正式备份')
+  }
+  if (!isolatedDevelopment && await runScheduledRestoreAtStartup()) return
+  if (isolatedDevelopment) isolateRendererNetwork(session.defaultSession)
 
   installMainProcessLogging()
   appendMainLog('info', 'startup', `应用启动 ${appDisplayName} v${app.getVersion()}`)
@@ -579,7 +628,7 @@ app.whenReady().then(async () => {
   }
 
   createWindow()
-  if (mainWindowRef) registerExternalSiteSessions(mainWindowRef)
+  if (mainWindowRef && !isolatedDevelopment) registerExternalSiteSessions(mainWindowRef)
 
   // 同步表分类登记与校验（方案阶段 A）。放在报账迁移之后，确保系统表、工作表业务表、
   // 服务表与报账表都已建好，校验可覆盖全部实际存在的表。任何未登记业务表都属于
@@ -613,9 +662,13 @@ app.whenReady().then(async () => {
         `已为 ${schema.addedSyncUidTables.length} 张同步表补建 sync_uid 列`
       )
     }
-    await initializeUnifiedSyncRuntime(database)
-    // 已配对、首次同步完成的，打开程序后静默同步一次，之后按设置定时同步。
-    startAutoSync(() => mainWindowRef)
+    if (isolatedDevelopment) {
+      await setSyncCaptureSuppressed(database, true)
+    } else {
+      await initializeUnifiedSyncRuntime(database)
+      // 已配对、首次同步完成的，打开程序后静默同步一次，之后按设置定时同步。
+      startAutoSync(() => mainWindowRef)
+    }
   } catch (error) {
     appendMainLog('fatal', 'sync-runtime', '同步基础设施初始化失败，程序已停止', error)
     dialog.showErrorBox(
@@ -627,7 +680,7 @@ app.whenReady().then(async () => {
   }
 
   // 手机扫码同步是报账（发票）功能，仅在报账模块启用时启动。
-  if (moduleFeatures.reimbursement) {
+  if (moduleFeatures.reimbursement && !isolatedDevelopment) {
     startMobileSyncServer().catch((error) => {
       appendMainLog('warn', 'mobile-sync', '手机扫码同步服务启动失败', error)
       console.error('手机扫码同步服务启动失败', error)
@@ -636,7 +689,7 @@ app.whenReady().then(async () => {
     appendMainLog('info', 'mobile-sync', '跳过手机扫码同步服务（报账功能未启用）')
   }
 
-  startExcelImportWatcher().catch((error) => {
+  if (!isolatedDevelopment) startExcelImportWatcher().catch((error) => {
     console.error('Excel 导入监听启动失败', error)
   })
 

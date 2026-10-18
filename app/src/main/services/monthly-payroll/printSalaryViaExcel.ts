@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath } from '../../config/developmentIsolation'
 /**
  * 工资表 Excel 打印 · 对外接口。
  *
@@ -88,10 +89,12 @@ function resolveSalaryWorkbookPath(request: PrintSalaryViaExcelRequest): string 
     request.salaryWorkbookPath,
     ...(request.salaryWorkbookFallbackPaths ?? [])
   ].filter((item): item is string => Boolean(item))
+  for (const candidate of candidates) assertDevelopmentFilePath(candidate)
   return candidates.find((item) => existsSync(item)) ?? request.salaryWorkbookPath
 }
 
 function ensureFileExists(filePath: string, message: string): void {
+  assertDevelopmentFilePath(filePath)
   if (!filePath || !existsSync(filePath)) {
     throw new Error(`${message}：${filePath || '未提供路径'}`)
   }

@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../config/developmentIsolation'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { WorksheetMeta } from '../../shared/types'
@@ -24,6 +25,7 @@ export function readWorksheetMetadata(): WorksheetMeta[] {
 }
 
 export function writeWorksheetMetadata(worksheets: WorksheetMeta[]): void {
+  assertDevelopmentExternalAction('修改源码工作表元数据')
   writeFileSync(resolveMetadataPath(), JSON.stringify(worksheets, null, 2) + '\n', 'utf-8')
   metadataCache = worksheets
 }

@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath, assertDevelopmentExternalAction } from '../config/developmentIsolation'
 import { app, dialog } from 'electron'
 import { createHash } from 'node:crypto'
 import { createWriteStream, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
@@ -201,6 +202,7 @@ function normalRestartArguments(): string[] {
 }
 
 export async function scheduleFullBackupRestore(fileName?: string): Promise<null> {
+  assertDevelopmentExternalAction('恢复备份')
   let sourcePath: string | undefined
   if (fileName) sourcePath = resolveBackupPackagePath(fileName)
   else {
@@ -239,6 +241,7 @@ export async function runScheduledRestoreAtStartup(): Promise<boolean> {
 }
 
 export async function restoreFullBackup(fileName?: string, startupSourcePath?: string): Promise<FullBackupSummary | null> {
+  assertDevelopmentExternalAction('恢复备份')
   let sourcePath: string
   if (startupSourcePath) {
     sourcePath = startupSourcePath
@@ -460,6 +463,7 @@ export async function restoreSafetyBackupAfterFailedRestore(sourcePath: string):
 
 /** 仅由启动失败分支调用，此时业务窗口、监控和自动同步均尚未启动。 */
 export async function offerEmergencyRestore(reason: string): Promise<void> {
+  assertDevelopmentExternalAction('恢复备份')
   const choice = await dialog.showMessageBox({
     type: 'error', title: '需要恢复业务数据', message: reason,
     detail: '可选择当前格式全量备份（.ljgzbackup）。程序会先检查备份和授权，再原样留存当前文件；取消则退出，不开启业务。',
@@ -477,6 +481,7 @@ export async function offerEmergencyRestore(reason: string): Promise<void> {
 }
 
 export async function restoreEmergencyFullBackup(sourcePath: string): Promise<void> {
+  assertDevelopmentExternalAction('恢复备份')
   const temp = await mkdtemp(join(tmpdir(), 'gongzi-emergency-'))
   try {
     if ((await stat(sourcePath)).size > BUSINESS_BACKUP_ZIP_LIMITS.maxArchiveBytes) throw new Error('备份超过安全大小上限')
@@ -555,6 +560,7 @@ async function checkpointDatabase(): Promise<string> {
 }
 
 async function buildFullBackupPackage(destinationPath: string): Promise<FullBackupSummary> {
+  assertDevelopmentFilePath(destinationPath)
   await checkpointDatabase()
   const zip = new JSZip()
   const files: FullBackupFileEntry[] = []

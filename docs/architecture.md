@@ -26,7 +26,7 @@ E:\工资报账
 
 ## 实例路径
 
-实例识别在 `app/src/shared/payrollInstance.ts`。路径是固定业务路径，不从环境变量覆盖：
+实例识别在 `app/src/shared/payrollInstance.ts`。打包正式版路径是固定业务路径，不从环境变量覆盖。未打包 Windows 开发主进程必须配置独立 LOCALAPPDATA 副本；路径、会话、写入与外部业务限制见 [开发隔离](development-data-isolation.md)：
 
 | 实例 | 程序目录 | 数据目录 | 导入目录 |
 | --- | --- | --- | --- |

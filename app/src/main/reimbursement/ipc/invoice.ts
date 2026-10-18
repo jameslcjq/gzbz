@@ -1,3 +1,4 @@
+import { developmentCheckedPath } from '../../config/developmentIsolation'
 import { ipcMain, BrowserWindow, dialog } from 'electron'
 import fs from 'fs'
 import path from 'path'
@@ -49,7 +50,7 @@ function moveWatchFileToResultFolder(filePath: string, result: 'imported' | 'fai
   const targetDir = path.join(WATCH_DIR, result === 'imported' ? IMPORT_SUCCEEDED_DIR_NAME : IMPORT_FAILED_DIR_NAME)
   fs.mkdirSync(targetDir, { recursive: true })
   const destPath = uniquePath(targetDir, path.basename(safePath))
-  fs.renameSync(safePath, destPath)
+  fs.renameSync(developmentCheckedPath(safePath), developmentCheckedPath(destPath))
   return destPath
 }
 
@@ -255,7 +256,7 @@ export function setupInvoiceIpc() {
 
       const baseName = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`
       const destPath = path.join(subDir, baseName)
-      fs.copyFileSync(safeSourcePath, destPath)
+      fs.copyFileSync(developmentCheckedPath(safeSourcePath), developmentCheckedPath(destPath))
       return { success: true, data: destPath, hash }
     } catch (error: any) {
       return { success: false, error: error.message }
@@ -267,7 +268,7 @@ export function setupInvoiceIpc() {
     try {
       const safePath = assertUnderAnyRoot(filePath, [WATCH_DIR], '监控目录文件')
       if (fs.existsSync(safePath)) {
-        fs.unlinkSync(safePath)
+        fs.unlinkSync(developmentCheckedPath(safePath))
       }
       return { success: true }
     } catch (error: any) {
@@ -287,7 +288,7 @@ export function setupInvoiceIpc() {
       const ext = path.extname(safePath)
       const stem = path.basename(safePath, ext)
       const destPath = uniquePath(WATCH_DIR, `${stem}_${Date.now()}${ext}.duplicate`)
-      fs.renameSync(safePath, destPath)
+      fs.renameSync(developmentCheckedPath(safePath), developmentCheckedPath(destPath))
       return { success: true, data: destPath }
     } catch (error: any) {
       return { success: false, error: error.message }
@@ -377,7 +378,7 @@ export function setupInvoiceIpc() {
       const destPath = uniquePath(dir, newName)
       if (destPath === safePath) return { success: true, data: safePath, renamed: false }
 
-      fs.renameSync(safePath, destPath)
+      fs.renameSync(developmentCheckedPath(safePath), developmentCheckedPath(destPath))
       return { success: true, data: destPath, renamed: true }
     } catch (error: any) {
       return { success: false, error: error.message }
@@ -435,7 +436,7 @@ export function setupInvoiceIpc() {
       let oldFileMovedTo: string | null = null
       let copied = false
       try {
-        fs.copyFileSync(sourcePath, destPath, fs.constants.COPYFILE_EXCL)
+        fs.copyFileSync(developmentCheckedPath(sourcePath), developmentCheckedPath(destPath), fs.constants.COPYFILE_EXCL)
         copied = true
         const fileHash = await hashFile(destPath)
         // R-GZ-20261014-44：等待选文件/计算哈希期间记录可能变化；只更新最初看到的那条记录。
@@ -455,8 +456,8 @@ export function setupInvoiceIpc() {
       } catch (error) {
         // 数据库事务回滚后，把已移动的旧附件放回；补偿失败时保留所有副本并明确报出位置。
         try {
-          if (oldFileMovedTo && original.file_path) fs.renameSync(oldFileMovedTo, original.file_path)
-          if (copied && fs.existsSync(destPath)) fs.unlinkSync(destPath)
+          if (oldFileMovedTo && original.file_path) fs.renameSync(developmentCheckedPath(oldFileMovedTo), developmentCheckedPath(original.file_path))
+          if (copied && fs.existsSync(destPath)) fs.unlinkSync(developmentCheckedPath(destPath))
         } catch (recoveryError) {
           throw new Error(`附件保存失败，自动还原未完成。旧附件备份：${oldFileMovedTo || original.file_path || '无'}；新附件：${destPath}。${String(error)}；${String(recoveryError)}`)
         }

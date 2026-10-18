@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../config/developmentIsolation'
 import { readExternalWorkbook } from './readExternalWorkbook'
 import { shell } from 'electron'
 import { mkdirSync, readdirSync, renameSync, statSync } from 'node:fs'
@@ -76,6 +77,7 @@ export function getCachedImportFolder(): string {
 }
 
 export async function startExcelImportWatcher(_customFolderPath?: string): Promise<ImportWatcherStatus> {
+  assertDevelopmentExternalAction('自动导入监听')
   folderPath = resolveDefaultFolder()
 
   ensureImportFolders(folderPath)

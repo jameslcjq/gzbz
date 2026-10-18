@@ -1,3 +1,4 @@
+import { assertDevelopmentIpc } from '../config/developmentIsolation'
 import { ipcMain as electronIpcMain, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import { writeAuditLog } from '../core/audit/auditLog'
 import { assertPermission, type ModuleName, type PermissionId } from '../core/permissions/permissions'
@@ -34,6 +35,7 @@ async function assertLicenseForPolicy(channel: string, policy: IpcChannelPolicy)
 
 export async function assertIpcSecurity(event: IpcMainInvokeEvent, channel: string): Promise<IpcChannelPolicy> {
   assertTrustedIpcSender(event)
+  assertDevelopmentIpc(channel)
   const policy = getIpcChannelPolicy(channel)
   if (policy.module === 'payroll' && !moduleFeatures.payroll) throw new Error('工资模块已关闭')
   if (policy.module === 'reimbursement' && !moduleFeatures.reimbursement) throw new Error('报账模块已关闭')
@@ -49,6 +51,7 @@ export function createSecureIpcMain(base: Pick<IpcMain, 'handle'> = electronIpcM
       getIpcChannelPolicy(channel)
       base.handle(channel, async (event, ...args) => {
         const policy = await assertIpcSecurity(event, channel)
+        assertDevelopmentIpc(channel, args)
         if (policy.audit) writeAuditLog({ channel, module: policy.module, action: policy.action, args })
         try {
           const result = await withBusinessOperation(async () => listener(event, ...args))

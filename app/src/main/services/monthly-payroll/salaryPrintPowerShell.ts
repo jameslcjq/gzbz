@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../../config/developmentIsolation'
 /**
  * 工资表 Excel 打印 · PowerShell 运行时与打印机助手。
  *
@@ -13,6 +14,7 @@ export function psString(value: string): string {
 }
 
 export async function runPowerShellScript(script: string, errorPrefix: string): Promise<string> {
+  assertDevelopmentExternalAction('Excel / PowerShell 自动化（工作簿可能包含外部链接）')
   const encoded = Buffer.from(buildPowerShellPreamble() + script, 'utf16le').toString('base64')
   return new Promise<string>((resolve, reject) => {
     const child = spawn(

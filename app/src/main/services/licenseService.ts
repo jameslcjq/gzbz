@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../config/developmentIsolation'
 import { app, safeStorage } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -477,6 +478,7 @@ async function buildDevicePayload() {
 }
 
 async function getDevelopmentLicenseStatus(): Promise<LicenseStatus | null> {
+  // 保留项目既有的未打包开发授权；隔离不新增或扩大授权，正式版仍走商业校验。
   if (app.isPackaged) return null
   const device = await buildDevicePayload()
   return {
@@ -679,6 +681,7 @@ async function readOfflineLicenseStatus(restoreUnit?: RestoreUnit): Promise<Lice
 }
 
 function httpGet(url: string): Promise<any> {
+  assertDevelopmentExternalAction('在线授权请求')
   return new Promise((resolve, reject) => {
     const urlObj = new URL(url)
     const isHttps = urlObj.protocol === 'https:'
@@ -716,6 +719,7 @@ function httpGet(url: string): Promise<any> {
 }
 
 function httpPost(url: string, body: object): Promise<any> {
+  assertDevelopmentExternalAction('在线授权请求')
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(body)
     const urlObj = new URL(url)

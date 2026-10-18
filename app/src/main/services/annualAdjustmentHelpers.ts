@@ -1,8 +1,10 @@
+import { assertDevelopmentExternalAction, isIsolatedDevelopment, assertNoPathAliases } from '../config/developmentIsolation'
+import { assertDevelopmentFilePath, developmentCheckedPath } from '../config/developmentIsolation'
 import { readExternalWorkbook } from './readExternalWorkbook'
 import { app } from 'electron'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, lstatSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as XLSX from 'xlsx'
@@ -925,6 +927,7 @@ export async function writeSocialInsuranceBaseWorkbook(
 
 
 export function writeWorkbook(filePath: string, workbook: XLSX.WorkBook, fallbackBookType: 'xls' | 'xlsx'): void {
+  assertDevelopmentFilePath(filePath)
   const extension = extname(filePath).toLowerCase()
   const bookType = (extension === '.xlsx' ? 'xlsx' : extension === '.xls' ? 'xls' : fallbackBookType) as XLSX.BookType
   writeFileSync(filePath, XLSX.write(workbook, { bookType, type: 'buffer' }))
@@ -1032,7 +1035,9 @@ export function existsForRead(path: string): boolean {
 // 把已消费的导入文件（如 grxxlist.xls）归档到已导入目录，避免再次被识别。
 // 移动是 best-effort，失败不阻断主流程。
 export function archiveConsumedImportFile(filePath: string | undefined): string | undefined {
-  if (!filePath || !existsForRead(filePath)) return undefined
+  if (!filePath) return undefined
+  assertDevelopmentFilePath(filePath)
+  if (!existsForRead(filePath)) return undefined
   try {
     const ext = extname(filePath)
     const targetFolder = join(dirname(filePath), '已导入')
@@ -1047,6 +1052,19 @@ export function archiveConsumedImportFile(filePath: string | undefined): string 
 
 
 export function resolveBuiltinTemplatePath(fileName: string): string | undefined {
+  if (isIsolatedDevelopment()) {
+    if (!['正常工资薪金所得.xls', '参保职工列表模板.xlsx', 'grjcjsList.xls'].includes(fileName)) {
+      throw new Error('开发模式拒绝未知内置模板')
+    }
+    const target = getDataPath('内置模板', fileName)
+    if (existsForRead(target)) return target
+    const source = join(app.getAppPath(), 'public', 'templates', fileName)
+    assertNoPathAliases(source)
+    if (!lstatSync(source).isFile()) throw new Error('开发内置模板不可用')
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(source, target)
+    return target
+  }
   const targetDir = getDataPath('内置模板')
   mkdirSync(targetDir, { recursive: true })
   const target = join(targetDir, fileName)
@@ -1531,6 +1549,7 @@ export async function writeHousingDeclarationWorkbook(input: {
     `${safeFileStem(input.unitName || '公积金申报')}_公积金申报_${input.stamp}.xls`
   )
 
+  assertDevelopmentFilePath(workbookPath)
   if (canFillTemplateViaExcel(input.templateWorkbookPath)) {
     await fillTemplateViaExcel(
       (dataPath) =>
@@ -1592,6 +1611,8 @@ export async function writeAnnualValuesToSalaryWorkbook(input: {
   outputPath: string
   people: AnnualSourcePerson[]
 }): Promise<number> {
+  assertDevelopmentFilePath(input.salaryWorkbookPath)
+  assertDevelopmentFilePath(input.outputPath)
   const values: Record<string, Record<string, number>> = {}
   for (const person of input.people) {
     const entries = Object.entries(person.values).filter(([, value]) => value !== undefined && value !== null)
@@ -1599,7 +1620,7 @@ export async function writeAnnualValuesToSalaryWorkbook(input: {
     values[person.idCard] = Object.fromEntries(entries)
   }
   if (Object.keys(values).length === 0) {
-    if (input.salaryWorkbookPath !== input.outputPath) copyFileSync(input.salaryWorkbookPath, input.outputPath)
+    if (input.salaryWorkbookPath !== input.outputPath) copyFileSync(developmentCheckedPath(input.salaryWorkbookPath), developmentCheckedPath(input.outputPath))
     return 0
   }
 
@@ -1639,6 +1660,7 @@ export function buildWriteSalaryScript(input: {
   dataPath: string
 }): string {
   const salaryPath = psString(input.salaryWorkbookPath)
+  assertDevelopmentFilePath(input.outputPath)
   const outputPath = psString(input.outputPath)
   const dataPath = psString(input.dataPath)
   return `
@@ -1777,7 +1799,7 @@ try {
 
 
 export function canFillTemplateViaExcel(templateWorkbookPath: string | undefined): templateWorkbookPath is string {
-  return process.platform === 'win32' && Boolean(templateWorkbookPath) && existsForRead(templateWorkbookPath as string)
+  return !isIsolatedDevelopment() && process.platform === 'win32' && Boolean(templateWorkbookPath) && existsForRead(templateWorkbookPath as string)
 }
 
 
@@ -1809,6 +1831,7 @@ export function buildWritePersonalTaxTemplateScript(input: {
   dataPath: string
 }): string {
   const templatePath = psString(input.templateWorkbookPath)
+  assertDevelopmentFilePath(input.outputPath)
   const outputPath = psString(input.outputPath)
   const dataPath = psString(input.dataPath)
   return `
@@ -1915,6 +1938,7 @@ export function buildWriteSocialBaseTemplateScript(input: {
   dataPath: string
 }): string {
   const templatePath = psString(input.templateWorkbookPath)
+  assertDevelopmentFilePath(input.outputPath)
   const outputPath = psString(input.outputPath)
   const dataPath = psString(input.dataPath)
   return `
@@ -2000,6 +2024,7 @@ export function buildWriteHousingDeclarationTemplateScript(input: {
   dataPath: string
 }): string {
   const templatePath = psString(input.templateWorkbookPath)
+  assertDevelopmentFilePath(input.outputPath)
   const outputPath = psString(input.outputPath)
   const dataPath = psString(input.dataPath)
   return `
@@ -2084,6 +2109,7 @@ try {
 
 
 export async function runPowerShellScript(script: string, errorPrefix: string): Promise<string> {
+  assertDevelopmentExternalAction('Excel / PowerShell 自动化（工作簿可能包含外部链接）')
   const scriptDir = getDataPath('临时脚本')
   try {
     mkdirSync(scriptDir, { recursive: true })
@@ -2238,7 +2264,7 @@ export async function writeAnnualValuesBackToSalaryWorkbook(input: {
 }): Promise<{ salaryOutputPath: string; salaryBackupPath: string; salaryApplied: number }> {
   // 工资表备份沿用原文件名（放在输出目录，不与导入文件夹里的源文件冲突）
   const salaryBackupPath = getUniqueDataOutputPath(basename(input.salaryWorkbookPath))
-  copyFileSync(input.salaryWorkbookPath, salaryBackupPath)
+  copyFileSync(developmentCheckedPath(input.salaryWorkbookPath), developmentCheckedPath(salaryBackupPath))
   const salaryOutputPath = input.salaryWorkbookPath
   const salaryApplied = await writeAnnualValuesToSalaryWorkbook({
     salaryWorkbookPath: salaryBackupPath,
