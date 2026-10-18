@@ -1,3 +1,5 @@
+import { assertDevelopmentFilePath, getDevelopmentRoot, isIsolatedDevelopment, validateDevelopmentTree } from './developmentIsolation'
+import { buildDevelopmentSummary } from './developmentIsolationPolicy'
 import { app, shell } from 'electron'
 import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join, normalize } from 'node:path'
@@ -7,14 +9,8 @@ import {
   type PayrollInstanceId
 } from '../../shared/payrollInstance'
 
-// 目录口径固定：开发版、重装、覆盖安装都使用同一套业务目录，路径写死在
-// `shared/payrollInstance.ts`（实例1 `D:\laojiu\gzbz`，实例2 `D:\laojiu\gzbz2`）。
-//
-// 这里原先有一套「D 盘不可用就退到 C 盘或家目录」的盘符兜底，已经删掉：它会把数据劈成
-// 两份——D 盘临时不可用时在 C 盘新建空库，用户录了一天数据，D 盘回来后启动又切回旧库，
-// 那天的数据从此看不见，而且两边都「正常」。部署前本来就会人工确认 D 盘，兜底换来的
-// 是一个安静的数据分叉，不划算。现在 D 盘不可用就直接启动失败并说明原因。
-export const isDevelopmentDataMode = !app.isPackaged
+// 正式版仍使用固定业务目录；未打包开发版必须显式使用经本机验证的独立副本。
+export const isDevelopmentDataMode = isIsolatedDevelopment()
 
 const payrollInstanceId = resolvePayrollInstanceId({
   env: process.env,
@@ -42,12 +38,8 @@ function canCreateAndWrite(root: string): boolean {
   }
 }
 
-function resolveDataRoot(id: PayrollInstanceId): DataRootResolution {
-  const root = buildPayrollInstanceSummary({
-    id,
-    isDevelopment: isDevelopmentDataMode,
-    env: process.env
-  }).businessRoot
+function resolveDataRoot(_id: PayrollInstanceId): DataRootResolution {
+  const root = payrollInstance.businessRoot
 
   if (canCreateAndWrite(root)) return { root, reason: 'ok' }
 
@@ -61,18 +53,27 @@ function resolveDataRoot(id: PayrollInstanceId): DataRootResolution {
   }
 }
 
-const resolution = resolveDataRoot(payrollInstanceId)
-
-export const payrollInstance = buildPayrollInstanceSummary({
-  id: payrollInstanceId,
-  isDevelopment: isDevelopmentDataMode,
-  env: process.env
+const productionInstance = buildPayrollInstanceSummary({
+  id: payrollInstanceId, isDevelopment: false, env: process.env
 })
+export const payrollInstance = isDevelopmentDataMode
+  ? buildDevelopmentSummary(productionInstance, getDevelopmentRoot())
+  : productionInstance
+if (isDevelopmentDataMode) validateDevelopmentTree()
+const resolution = resolveDataRoot(payrollInstanceId)
 
 if (payrollInstance.userDataRoot && resolution.reason !== 'failed') {
   try {
     mkdirSync(payrollInstance.userDataRoot, { recursive: true })
     app.setPath('userData', payrollInstance.userDataRoot)
+    if (isDevelopmentDataMode) {
+      mkdirSync(payrollInstance.tempRoot, { recursive: true })
+      app.setPath('sessionData', payrollInstance.userDataRoot)
+      app.setPath('temp', payrollInstance.tempRoot)
+      process.env.TEMP = payrollInstance.tempRoot
+      process.env.TMP = payrollInstance.tempRoot
+      process.env.TMPDIR = payrollInstance.tempRoot
+    }
   } catch (error) {
     // 数据目录存在但不可写（权限被改、只读介质）也走同一条兜底路径。
     resolution.reason = 'failed'
@@ -116,6 +117,7 @@ const businessReadRoots = [
 ]
 
 export function assertInsideBusinessRoots(filePath: string, label = '文件'): void {
+  assertDevelopmentFilePath(filePath)
   const normalized = normalize(filePath || '').toLowerCase()
   const ok = businessReadRoots.some((root) => {
     const prefix = normalize(root).toLowerCase()
@@ -129,15 +131,15 @@ export function assertInsideBusinessRoots(filePath: string, label = '文件'): v
 }
 
 export function getDataPath(...segments: string[]): string {
-  return join(dataRoot, ...segments)
+  return checkedBusinessPath(join(dataRoot, ...segments))
 }
 
 export function getImportPath(...segments: string[]): string {
-  return join(importFolder, ...segments)
+  return checkedBusinessPath(join(importFolder, ...segments))
 }
 
 export function getBusinessImportPath(...segments: string[]): string {
-  return join(businessImportRoot, ...segments)
+  return checkedBusinessPath(join(businessImportRoot, ...segments))
 }
 
 export function outputMonthKey(year = new Date().getFullYear(), month = new Date().getMonth() + 1): string {
@@ -146,7 +148,7 @@ export function outputMonthKey(year = new Date().getFullYear(), month = new Date
 
 // 「数据输出」根：平铺放置。调用方应只传文件名，不传子目录。
 export function getDataOutputPath(...segments: string[]): string {
-  return join(dataOutputRoot, ...segments)
+  return checkedBusinessPath(join(dataOutputRoot, ...segments))
 }
 
 // 「数据输出」防撞：同名已存在时自动加 (2)/(3)… 序号，绝不覆盖。
@@ -154,7 +156,13 @@ export function getUniqueDataOutputPath(fileName: string): string {
   return uniquePath(join(dataOutputRoot, fileName))
 }
 
+function checkedBusinessPath(path: string): string {
+  assertDevelopmentFilePath(path)
+  return path
+}
+
 function uniquePath(fullPath: string): string {
+  assertDevelopmentFilePath(fullPath)
   if (!existsSync(fullPath)) return fullPath
   const dir = dirname(fullPath)
   const ext = extname(fullPath)
@@ -169,12 +177,12 @@ function uniquePath(fullPath: string): string {
 }
 
 export function getTempPath(...segments: string[]): string {
-  return join(tempRoot, ...segments)
+  return checkedBusinessPath(join(tempRoot, ...segments))
 }
 
 // 「工资数据」根：每月工资报账归档，保留 YYYY-MM 结构。
 export function getSalaryOutputPath(...segments: string[]): string {
-  return join(salaryOutputRoot, ...segments)
+  return checkedBusinessPath(join(salaryOutputRoot, ...segments))
 }
 
 export function getSalaryPeriodOutputPath(
@@ -182,7 +190,7 @@ export function getSalaryPeriodOutputPath(
   month: number,
   ...segments: string[]
 ): string {
-  return join(salaryOutputRoot, outputMonthKey(year, month), ...segments)
+  return checkedBusinessPath(join(salaryOutputRoot, outputMonthKey(year, month), ...segments))
 }
 
 // 按期间读取当月工资数据目录：新根不存在但旧根存在时回退到 legacy（历史文件不迁移）。
@@ -199,7 +207,7 @@ export function getMonthlyPayrollTempPath(
   month: number,
   ...segments: string[]
 ): string {
-  return join(tempRoot, '工资报账', outputMonthKey(year, month), ...segments)
+  return checkedBusinessPath(join(tempRoot, '工资报账', outputMonthKey(year, month), ...segments))
 }
 
 export function ensureBusinessFolders(): void {
@@ -217,11 +225,13 @@ export function ensureBusinessFolders(): void {
     tempRoot,
     automationDebugRoot
   ]) {
+    assertDevelopmentFilePath(folder)
     mkdirSync(folder, { recursive: true })
   }
 }
 
 export function ensureImportFolderDesktopShortcut(): void {
+  if (isDevelopmentDataMode) return
   ensureBusinessFolders()
   const desktop = app.getPath('desktop')
   mkdirSync(desktop, { recursive: true })

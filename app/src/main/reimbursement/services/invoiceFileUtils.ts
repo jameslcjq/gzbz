@@ -1,3 +1,4 @@
+import { developmentCheckedPath } from '../../config/developmentIsolation'
 // 发票文件归档相关的纯工具函数。IPC handler 和后台处理服务共用。
 
 import path from 'node:path'
@@ -101,7 +102,7 @@ export async function archiveAndRename(opts: {
     })
     const fallbackName = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`
     const destPath = uniquePath(subDir, businessName || fallbackName)
-    fs.copyFileSync(opts.sourcePath, destPath)
+    fs.copyFileSync(developmentCheckedPath(opts.sourcePath), developmentCheckedPath(destPath))
 
     return { success: true, hash, archivedPath: destPath }
   } catch (e: any) {
@@ -117,7 +118,7 @@ export function quarantineFile(filePath: string): string | null {
   const ext = path.extname(sourcePath)
   const stem = path.basename(sourcePath, ext)
   const destPath = uniquePath(WATCH_DIR, `${stem}_${Date.now()}${ext}.duplicate`)
-  fs.renameSync(sourcePath, destPath)
+  fs.renameSync(developmentCheckedPath(sourcePath), developmentCheckedPath(destPath))
   return destPath
 }
 
@@ -127,6 +128,6 @@ export function removeFromWatchDir(filePath: string): boolean {
   const sourcePath = normalizePath(filePath)
   if (!fs.existsSync(sourcePath)) return true
   if (!isInsideOrEqual(sourcePath, WATCH_DIR)) return false
-  fs.unlinkSync(sourcePath)
+  fs.unlinkSync(developmentCheckedPath(sourcePath))
   return true
 }

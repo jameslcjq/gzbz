@@ -1,3 +1,4 @@
+import { isIsolatedDevelopment } from '../../config/developmentIsolation'
 import { createHash } from 'node:crypto'
 import { all, exec, run, type DatabaseConnection } from '../../db/connection'
 import { quoteIdentifier } from '../../db/schema'
@@ -72,7 +73,7 @@ export async function setSyncCaptureSuppressed(
   database: DatabaseConnection,
   suppressed: boolean
 ): Promise<void> {
-  if (suppressed) {
+  if (suppressed || isIsolatedDevelopment()) {
     await run(
       database,
       `INSERT INTO sync_runtime_flags (key, value) VALUES ('suppress_capture', '1')

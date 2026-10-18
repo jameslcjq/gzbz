@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath } from '../../config/developmentIsolation'
 import { writeFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
 import type { MonthlyPayrollReportSheet } from '../../../shared/types'
@@ -13,6 +14,7 @@ export function writeWorkbook(
     const worksheet = XLSX.utils.aoa_to_sheet(data)
     XLSX.utils.book_append_sheet(workbook, worksheet, safeSheetName(sheet.name))
   }
+  assertDevelopmentFilePath(filePath)
   writeFileSync(filePath, XLSX.write(workbook, { bookType, type: 'buffer' }))
 }
 

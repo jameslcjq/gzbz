@@ -1,3 +1,4 @@
+import { developmentCheckedPath } from '../../config/developmentIsolation'
 import { getDb } from '../db/client'
 import fs from 'node:fs'
 import { historicalInvoiceEntries, invoiceInstallments, withInvoiceProgress } from '../../../shared/invoiceInstallments'
@@ -90,7 +91,7 @@ function createInvoiceRepo() {
         if (moved.trash) {
           try {
             if (fs.existsSync(moved.original)) throw new Error('原附件路径已被占用，不能覆盖恢复')
-            fs.renameSync(moved.trash, moved.original)
+            fs.renameSync(developmentCheckedPath(moved.trash), developmentCheckedPath(moved.original))
           } catch (restoreError) {
             const message = (value: unknown) => value instanceof Error ? value.message : String(value)
             throw new AggregateError([error, restoreError], `删除发票失败：${message(error)}；附件恢复失败：${message(restoreError)}。附件保留在：${moved.trash}`)

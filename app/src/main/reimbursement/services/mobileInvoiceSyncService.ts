@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction, isIsolatedDevelopment } from '../../config/developmentIsolation'
 import { remoteSyncToken } from './mobileSyncSecrets'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -64,6 +65,7 @@ function tenantIdFromUnitCode(unitCode: string): string {
 }
 
 function getConfig(): MobileSyncConfig {
+  assertDevelopmentExternalAction('手机远程收发')
   const tenantCode = getSetting('unit_code') || getSetting('mobile.sync.tenantCode') || ''
   const explicitTenantId = getSetting('mobile.sync.tenantId') || process.env.FPGL_DESKTOP_TENANT_ID || ''
   return {
@@ -307,6 +309,7 @@ let subjectPushTimer: NodeJS.Timeout | null = null
 // 科目增删改/导入后即时把最新科目推送到云端（防抖合并连续操作，失败静默）。
 // 这样手机扫码端不必等到下一次"同步扫码发票"就能看到最新科目。
 export function schedulePushAccountSubjects(delayMs = 1500): void {
+  if (isIsolatedDevelopment()) return
   if (subjectPushTimer) clearTimeout(subjectPushTimer)
   subjectPushTimer = setTimeout(() => {
     subjectPushTimer = null

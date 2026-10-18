@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath } from '../config/developmentIsolation'
 import { dialog } from 'electron'
 import { readFile, writeFile } from 'node:fs/promises'
 import {
@@ -57,6 +58,7 @@ export async function exportUnifiedRuleLibrary(): Promise<UnifiedRuleLibraryFile
   if (result.canceled || !result.filePath) {
     return { ok: false, canceled: true, reason: '用户取消' }
   }
+  assertDevelopmentFilePath(result.filePath)
   await writeFile(result.filePath, JSON.stringify(library, null, 2) + '\n', 'utf-8')
   return { ok: true, filePath: result.filePath, library }
 }

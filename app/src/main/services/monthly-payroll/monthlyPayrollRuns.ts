@@ -1,3 +1,4 @@
+import { developmentCheckedPath, assertDevelopmentFilePath } from '../../config/developmentIsolation'
 import { advanceTemporaryMonthClose, assertTemporaryMonthCloseCanReverse, readTemporaryMonthCloseReceipt } from '../temporary-payroll/temporaryPayrollMonthClose'
 import { preserveInsuranceResults, assertInsuranceResultDeletable, refreshInsuranceBackpaySnapshot } from '../insuranceFinalResults'
 import { readExternalWorkbook } from '../readExternalWorkbook'
@@ -295,7 +296,7 @@ async function appendSocialToMonthlyPayrollRun(
         filePath: oldPath,
         fileLabel: '生成文件'
       })
-      await unlink(oldPath)
+      await unlink(developmentCheckedPath(oldPath))
     } catch (error) {
       console.warn(`删除生成文件失败：${oldPath}`, error)
       await logFileOperation(database, {
@@ -511,7 +512,7 @@ async function archiveMonthlyPayrollRunExclusive(id: number): Promise<MonthlyPay
     throw new Error('正式工资已推进但临时工资缺少同一事务的结转留痕，不能继续月结。')
   }
   const archiveDir = monthlyPayrollArchiveDir(finalRun)
-  mkdirSync(archiveDir, { recursive: true })
+  mkdirSync(developmentCheckedPath(archiveDir), { recursive: true })
   const archiveDate = dateStamp()
   const monthRows = await all<Record<string, unknown>>(
     database,
@@ -1571,13 +1572,13 @@ export async function copyArchiveFileAndRemoveSource(
   targetPath: string,
   fileOps: { copyFile: typeof copyFile; unlink: typeof unlink } = { copyFile, unlink }
 ): Promise<void> {
-  await fileOps.copyFile(sourcePath, targetPath)
+  await fileOps.copyFile(developmentCheckedPath(sourcePath), developmentCheckedPath(targetPath))
   try {
-    await fileOps.unlink(sourcePath)
+    await fileOps.unlink(developmentCheckedPath(sourcePath))
   } catch (error) {
     // 复制只是 rename 失败后的降级方案；源文件没删成时，目标件不能成为无日志孤儿。
     try {
-      await fileOps.unlink(targetPath)
+      await fileOps.unlink(developmentCheckedPath(targetPath))
     } catch {
       // 保留原始删除源文件错误，它更能说明月结为何没有完成。
     }
@@ -1596,10 +1597,13 @@ export async function moveArchiveFile(
   completedTargetPath?: string | null
 ): Promise<string | null> {
   if (!sourcePath) return null
+  assertDevelopmentFilePath(sourcePath)
+  assertDevelopmentFilePath(targetDir)
+  if (completedTargetPath) assertDevelopmentFilePath(completedTargetPath)
   if (!existsSync(sourcePath)) {
     return completedTargetPath && existsSync(completedTargetPath) ? completedTargetPath : null
   }
-  mkdirSync(targetDir, { recursive: true })
+  mkdirSync(developmentCheckedPath(targetDir), { recursive: true })
   const targetPath = uniqueArchivePath(
     targetDir,
     buildMonthlyPayrollArchiveFileName(
@@ -1609,7 +1613,7 @@ export async function moveArchiveFile(
     )
   )
   try {
-    await rename(sourcePath, targetPath)
+    await rename(developmentCheckedPath(sourcePath), developmentCheckedPath(targetPath))
   } catch {
     await copyArchiveFileAndRemoveSource(sourcePath, targetPath)
   }
@@ -1625,11 +1629,11 @@ export async function moveArchiveFile(
   } catch (error) {
     // 记录没有写成就不允许留下“无记录的已搬文件”，尽力退回原位后再报错。
     try {
-      mkdirSync(dirname(sourcePath), { recursive: true })
-      await rename(targetPath, sourcePath)
+      mkdirSync(developmentCheckedPath(dirname(sourcePath)), { recursive: true })
+      await rename(developmentCheckedPath(targetPath), developmentCheckedPath(sourcePath))
     } catch {
-      await copyFile(targetPath, sourcePath)
-      await unlink(targetPath)
+      await copyFile(developmentCheckedPath(targetPath), developmentCheckedPath(sourcePath))
+      await unlink(developmentCheckedPath(targetPath))
     }
     throw error
   }
@@ -1700,7 +1704,7 @@ async function cleanupMonthlyPayrollGeneratedFiles(
             filePath,
             fileLabel: '生成文件'
           })
-          await unlink(filePath)
+          await unlink(developmentCheckedPath(filePath))
         } catch (error) {
           console.warn(`删除生成文件失败：${filePath}`, error)
           await logFileOperation(database, {
@@ -1722,7 +1726,7 @@ async function cleanupMonthlyPayrollGeneratedFiles(
           filePath: archivedPath,
           fileLabel: '归档副本'
         })
-        await unlink(archivedPath)
+        await unlink(developmentCheckedPath(archivedPath))
       } catch (error) {
         console.warn(`删除归档副本失败：${archivedPath}`, error)
         await logFileOperation(database, {
@@ -1739,7 +1743,7 @@ async function cleanupMonthlyPayrollGeneratedFiles(
       try {
         const remaining = await readdir(run.archiveDir)
         if (remaining.length === 0) {
-          await rmdir(run.archiveDir)
+          await rmdir(developmentCheckedPath(run.archiveDir))
         }
       } catch (error) {
         console.warn(`清理归档目录失败：${run.archiveDir}`, error)
@@ -2293,17 +2297,17 @@ export async function restoreCompletedArchiveMove(
   ) {
     return
   }
-  mkdirSync(dirname(move.sourcePath), { recursive: true })
+  mkdirSync(developmentCheckedPath(dirname(move.sourcePath)), { recursive: true })
   if (copyOnly) {
-    await copyFile(move.targetPath, move.sourcePath)
+    await copyFile(developmentCheckedPath(move.targetPath), developmentCheckedPath(move.sourcePath))
     restoredTargets.add(move.sourcePath)
     return
   }
   try {
-    await rename(move.targetPath, move.sourcePath)
+    await rename(developmentCheckedPath(move.targetPath), developmentCheckedPath(move.sourcePath))
   } catch {
-    await copyFile(move.targetPath, move.sourcePath)
-    await unlink(move.targetPath)
+    await copyFile(developmentCheckedPath(move.targetPath), developmentCheckedPath(move.sourcePath))
+    await unlink(developmentCheckedPath(move.targetPath))
   }
   restoredTargets.add(move.sourcePath)
 }
@@ -2322,7 +2326,7 @@ export async function cleanupPartiallyArchivedGeneratedFiles(
       filePath: move.targetPath,
       fileLabel: move.label
     })
-    await unlink(move.targetPath)
+    await unlink(developmentCheckedPath(move.targetPath))
   }
 }
 
@@ -2337,18 +2341,18 @@ async function restoreArchiveSourceFile(
   const archivedPath = findArchivedSourcePath(run, originalPath, label)
   if (!archivedPath || !existsSync(archivedPath)) return
 
-  mkdirSync(dirname(originalPath), { recursive: true })
+  mkdirSync(developmentCheckedPath(dirname(originalPath)), { recursive: true })
   const targetPath = uniqueArchivePath(dirname(originalPath), basename(originalPath))
   if (copyOnly) {
-    await copyFile(archivedPath, targetPath)
+    await copyFile(developmentCheckedPath(archivedPath), developmentCheckedPath(targetPath))
     restoredTargets.add(originalPath)
     return
   }
   try {
-    await rename(archivedPath, targetPath)
+    await rename(developmentCheckedPath(archivedPath), developmentCheckedPath(targetPath))
   } catch {
-    await copyFile(archivedPath, targetPath)
-    await unlink(archivedPath)
+    await copyFile(developmentCheckedPath(archivedPath), developmentCheckedPath(targetPath))
+    await unlink(developmentCheckedPath(archivedPath))
   }
   restoredTargets.add(originalPath)
 }

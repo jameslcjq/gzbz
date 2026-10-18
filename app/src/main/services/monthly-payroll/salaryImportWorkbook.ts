@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath } from '../../config/developmentIsolation'
 import { writeFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
 import { all, getDatabase } from '../../db/connection'
@@ -66,6 +67,7 @@ export function writeSalaryImportWorkbookSheets(
   for (const sheet of sheets) {
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(sheet.aoa), safeSheetName(sheet.name))
   }
+  assertDevelopmentFilePath(filePath)
   writeFileSync(filePath, XLSX.write(workbook, { bookType: 'xls', type: 'buffer' }))
   return Math.max(0, (sheets[0]?.aoa.length ?? 0) - 1)
 }

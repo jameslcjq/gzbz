@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../../config/developmentIsolation'
 import { app, dialog, safeStorage } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -56,6 +57,7 @@ export async function writeSyncLocalState(
 }
 
 export async function ensureLocalSyncNode(database: DatabaseConnection): Promise<SyncNodeRow> {
+  assertDevelopmentExternalAction('同步身份')
   const existing = await get<SyncNodeRow>(
     database,
     `SELECT node_id, role, sync_pair_id, display_name, key_ref

@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath } from '../../config/developmentIsolation'
 // File helpers without directory initialization at import time. Repositories and
 // attachment IPC share the existing trash naming and managed-root restrictions.
 import fs from 'node:fs'
@@ -26,6 +27,8 @@ export function moveManagedFileToTrash(filePath: string): string | null {
   const trashDir = path.join(getInvoiceArchiveDir(), '_trash', ym)
   if (!fs.existsSync(trashDir)) fs.mkdirSync(trashDir, { recursive: true })
   const destPath = uniquePath(trashDir, path.basename(safePath))
+  assertDevelopmentFilePath(safePath)
+  assertDevelopmentFilePath(destPath)
   fs.renameSync(safePath, destPath)
   return destPath
 }

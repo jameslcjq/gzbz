@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath } from '../config/developmentIsolation'
 import { dialog } from 'electron'
 import { writeFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
@@ -18,6 +19,7 @@ export async function exportPivotToExcel(
 
   if (dialogResult.canceled || !dialogResult.filePath) return null
 
+  assertDevelopmentFilePath(dialogResult.filePath)
   const aoa = buildAoa(result, config.name || '透视结果')
   const sheet = XLSX.utils.aoa_to_sheet(aoa)
   const workbook = XLSX.utils.book_new()

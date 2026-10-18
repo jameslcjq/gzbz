@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../../config/developmentIsolation'
 import { remoteSyncToken } from './mobileSyncSecrets'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import fs from 'node:fs'
@@ -113,6 +114,7 @@ function waitForHealth(url: string, timeoutMs = 6000): Promise<void> {
 }
 
 export async function startMobileSyncServer(): Promise<MobileSyncServerStatus> {
+  assertDevelopmentExternalAction('手机同步服务')
   if (serverProcess && !serverProcess.killed && serverProcess.exitCode === null) return normalizeStatus()
 
   const serverPath = getServerPath()

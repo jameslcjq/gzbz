@@ -1,3 +1,4 @@
+import { isIsolatedDevelopment } from '../../config/developmentIsolation'
 import { existsSync } from 'node:fs'
 import type { BrowserWindow } from 'electron'
 import { get, getDatabase, run } from '../../db/connection'
@@ -108,6 +109,7 @@ let pendingBusyRetry = false
 let lastNotifiedError = ''
 
 export function startAutoSync(getWindow: () => BrowserWindow | null): void {
+  if (isIsolatedDevelopment()) return
   if (started) return
   started = true
   setTimeout(() => void tick(getWindow, 'startup'), STARTUP_DELAY_MS)

@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../config/developmentIsolation'
 import { safeStorage } from 'electron'
 import { getDatabase, get, run } from '../db/connection'
 import {
@@ -61,6 +62,7 @@ export async function readExternalSiteCredentialsMeta(): Promise<ExternalSiteCre
 export async function readExternalSiteCredentialSecret(
   site: ExternalSiteKey
 ): Promise<{ code: string; username: string; password: string } | null> {
+  assertDevelopmentExternalAction('读取门户凭据')
   if (!isKnownSite(site)) return null
   const stored = await readStored(site)
   let password = ''
@@ -80,6 +82,7 @@ export async function readExternalSiteCredentialSecret(
 export async function writeExternalSiteCredential(
   input: ExternalSiteCredentialInput
 ): Promise<ExternalSiteCredentialMeta> {
+  assertDevelopmentExternalAction('保存门户凭据')
   if (!input || !isKnownSite(input.key)) throw new Error('未知的外部站点')
   const database = await getDatabase()
   const existing = await readStored(input.key)

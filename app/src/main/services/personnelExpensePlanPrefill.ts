@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath } from '../config/developmentIsolation'
 import { readExternalWorkbook } from './readExternalWorkbook'
 import { mkdirSync, readdirSync, renameSync, statSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
@@ -98,6 +99,8 @@ export async function readPersonnelExpensePlanPrefill(
 }
 
 function archivePersonnelExpensePlanWorkbook(folderPath: string, filePath: string): string | undefined {
+  assertDevelopmentFilePath(folderPath)
+  assertDevelopmentFilePath(filePath)
   try {
     const extension = extname(filePath)
     const stem = basename(filePath, extension)
