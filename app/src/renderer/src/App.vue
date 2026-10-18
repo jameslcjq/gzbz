@@ -1832,6 +1832,7 @@ onUnmounted(() => {
               <el-icon><Tickets /></el-icon>
               <span>{{ displayWorksheetName(table.name) }}</span>
             </div>
+            <div v-if="activeModuleKey === 'integrated' && hasTemporaryStaff" class="md-sidebar-spacer md-temporary-spacer" aria-hidden="true"></div>
             <div
               v-if="activeModuleKey === 'integrated' && hasTemporaryStaff"
               class="md-sidebar-item" :class="{ active: temporaryPayrollActive }"
@@ -2543,6 +2544,10 @@ onUnmounted(() => {
 
 .md-sidebar-spacer {
   height: 12px;
+}
+
+.md-temporary-spacer {
+  height: 38px;
 }
 
 .md-sidebar-item {

@@ -1,3 +1,4 @@
+import { assertPayrollOutputPersonnelScope } from '../temporary-payroll/temporaryStaffOutputScope'
 import { PayrollWriteReviewRequired, payrollReviewSourceHash } from './integratedPayroll'
 import { readFinalInsuranceResults, overlayInsuranceBackpay } from '../insuranceFinalResults'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
@@ -224,22 +225,24 @@ async function preprocessMonthlyPayrollExclusive(
     await assertIntegratedTablesMatchPeriod(targetDate)
 
     const sourceHash = payrollReviewSourceHash(input)
-    const [socialSecurity, tax] = await Promise.all([
+    const [socialSecurity, tax, rawSalary] = await Promise.all([
       input.socialSecurityWorkbookPath
         ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath)
         : Promise.resolve<SocialSecuritySummary | undefined>(undefined),
       input.taxWorkbookPath
         ? parseTaxWorkbook(input.taxWorkbookPath)
-        : Promise.resolve<TaxSummary | undefined>(undefined)
+        : Promise.resolve<TaxSummary | undefined>(undefined),
+      input.salaryWorkbookPath ? parseSalaryWorkbook(input.salaryWorkbookPath) : Promise.resolve<SalarySummary | undefined>(undefined)
     ])
     validateMonthlyPayrollSourcePeriods(targetDate, socialSecurity, tax)
+    await assertPayrollOutputPersonnelScope(`${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`, input.socialSecurityWorkbookPath, tax, isIntegratedDataSource(input) ? undefined : rawSalary)
     const taxByIdCard = buildTaxByIdCardFromSummary(tax)
     const monthlyPayrollSettings = await readMonthlyPayrollSettings()
     const taxField = monthlyPayrollSettings.taxField
 
-    const salary = input.salaryWorkbookPath
+    const salary = rawSalary
       ? applyTaxToSalarySummary(
-          await parseSalaryWorkbook(input.salaryWorkbookPath),
+          rawSalary,
           taxByIdCard,
           { clearTaxWhenMissing: !tax }
         )
@@ -584,6 +587,7 @@ async function generateMonthlyPayrollReportViewExclusive(
       : Promise.resolve<TaxSummary | undefined>(undefined)
   ])
   validateMonthlyPayrollSourcePeriods(targetDate, socialSecurity, tax)
+  await assertPayrollOutputPersonnelScope(`${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`, input.socialSecurityWorkbookPath, tax, isIntegratedDataSource(input) ? undefined : rawSalary)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   const taxField = monthlyPayrollSettings.taxField
   const dataSourceMode = normalizeMonthlyPayrollDataSourceMode(input.dataSourceMode)

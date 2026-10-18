@@ -1185,7 +1185,7 @@ function formatSize(bytes: number): string {
             <el-form-item>
               <el-checkbox v-model="unitForm.hasTemporaryStaff">本单位有临时人员</el-checkbox>
               <div class="unit-option-hint">
-                勾选后工资报账会多出临时人员工资表，社保按两类人员分别核对。
+                单位长期配置：勾选后启用临时人员工资、保险及月结业务；未勾选时不参与相关业务，已有数据保留。
               </div>
             </el-form-item>
             <el-form-item v-if="unitForm.hasTemporaryStaff" label="大额医疗每人每月">

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const state = vi.hoisted(() => ({ db: undefined as DatabaseSync | undefined, root: '', failLog: 0, logged: 0, failRecompute: false, failCancelSave: false, columns: [] as string[] }))
+const state = vi.hoisted(() => ({ db: undefined as DatabaseSync | undefined, root: '', hasTemporaryStaff: true, failLog: 0, logged: 0, failRecompute: false, failCancelSave: false, columns: [] as string[] }))
 const names = ['在职工资', '退休工资', '其他工资']
 vi.mock('../../src/main/db/connection', () => ({
   getDatabase: async () => state.db,
@@ -34,7 +34,7 @@ vi.mock('../../src/main/services/worksheetTable', () => ({
   getWorksheetByName: (name: string) => ({ name }), tableNameOf: (sheet: any) => `"${sheet.name}"`,
   findColumnByName: (_sheet: unknown, name: string) => name
 }))
-vi.mock('../../src/main/services/unitSettings', () => ({ readUnitSettings: async () => ({ unitImportCode: 'u', unitFullName: '测试学校' }) }))
+vi.mock('../../src/main/services/unitSettings', () => ({ readUnitSettings: async () => ({ unitImportCode: 'u', unitFullName: '测试学校', hasTemporaryStaff: state.hasTemporaryStaff }) }))
 vi.mock('../../src/main/config/paths', () => ({ getSalaryPeriodOutputPath: (...parts: any[]) => join(state.root, 'archive', ...parts.map(String)) }))
 vi.mock('../../src/main/services/mainLog', () => ({ appendMainLog: () => undefined }))
 vi.mock('../../src/main/services/monthly-payroll/integratedPayroll', async original => {
@@ -60,6 +60,7 @@ function historyCount() {
 function runRow() { return state.db!.prepare('SELECT * FROM monthly_payroll_runs WHERE id=1').get() as any }
 
 beforeEach(() => {
+  state.hasTemporaryStaff = true
   state.root = mkdtempSync(join(tmpdir(), 'payroll-real-cycle-'))
   state.db = new DatabaseSync(':memory:'); state.failLog = 0; state.logged = 0; state.failRecompute = false; state.failCancelSave = false
   state.columns = [...new Set(['业务年度', '月份', '姓名', '证件号码', '工资类别名称', '补扣工资', '当月个人所得税', '应发工资', '应发工资小计', '代扣工资', '代扣合计', '实发合计', ...integratedActivePayFields, ...integratedActiveInsuranceFields])]
@@ -741,4 +742,20 @@ it('允许无证件号码的临时人员完整封存，正式打印仍能通过�
   const sheets = await loadIntegratedSalaryPrintSheets({ year: 2026, month: 8 })
   expect(sheets.map(sheet => sheet.name)).toEqual(['在职工资', '退休工资', '其他工资'])
   expect(JSON.stringify(sheets)).not.toContain(temporaryCloseFixture.name)
+})
+
+// R-GZ-20261018-TEMP: dormant rows must not enter formal history or advance.
+it('disabled unit closes and reverses formal salary without changing old temporary data', async () => {
+  await seedTemporaryClose()
+  const before = temporaryPeriods()
+  const oldRows = state.db!.prepare('SELECT * FROM temporary_payroll_records').all()
+  state.hasTemporaryStaff = false
+  await archiveMonthlyPayrollRun(1)
+  expect(temporaryPeriods()).toEqual(before)
+  expect(state.db!.prepare('SELECT * FROM temporary_payroll_records').all()).toEqual(oldRows)
+  expect(historyCount()).toBe(3)
+  expect(Number(rows()[0].月份)).toBe(9)
+  await cancelMonthlyPayrollMonthClose(1)
+  expect(temporaryPeriods()).toEqual(before)
+  expect(Number(rows()[0].月份)).toBe(8)
 })

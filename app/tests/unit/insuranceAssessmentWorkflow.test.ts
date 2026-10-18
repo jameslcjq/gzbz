@@ -256,6 +256,7 @@ it('signed historical differences offset only within the same person',async()=>{
   expect(await listInsuranceFinalResults()).toEqual([])
 })
 it('explicit temporary identity exports separately without inserting formal salary',async()=>{
+  state.hasTemporaryStaff = true
   const input={...files(),employment:'temporary' as const};input.files[0].kind='pension-employee'
   const before=values(),p=await exportInsuranceAssessment(await previewInsuranceAssessment(input))
   expect(p.canApply).toBe(false);expect(values()).toEqual(before)
@@ -432,4 +433,11 @@ it('R-GZ-20261018-04: annual history still subtracts existing scheduled results 
   expect(preview.arrearsSummary?.[0].net).toBe(0)
   await exportInsuranceAssessment(preview)
   expect(await listInsuranceFinalResults()).toEqual(before)
+})
+
+it('R-GZ-20261018-TEMP: disabled unit cannot assess temporary insurance or change salary', async () => {
+  state.hasTemporaryStaff = false
+  const before = values()
+  await expect(previewInsuranceAssessment({ ...files(), employment: 'temporary' })).rejects.toThrow('未启用临时人员')
+  expect(values()).toEqual(before)
 })

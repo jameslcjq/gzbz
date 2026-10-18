@@ -221,9 +221,11 @@ export async function saveAutomaticMonthCloseHistory(
     )
   }
   const temporary = await collectTemporaryMonthCloseSnapshot(period)
-  records.push(...temporary.records)
-  fieldConfigs.push(temporary.fieldConfig)
-  perWorksheet.push({ worksheetName: '临时工资', rowCount: temporary.records.length })
+  if (temporary) {
+    records.push(...temporary.records)
+    fieldConfigs.push(temporary.fieldConfig)
+    perWorksheet.push({ worksheetName: '临时工资', rowCount: temporary.records.length })
+  }
   const database = await getDatabase()
   await savePeriod(unitKey, period, records, fieldConfigs, 'local', true, {
     // 与历史本身同一事务提交，连归档目录创建失败也有可靠恢复凭据。

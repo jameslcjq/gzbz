@@ -1,3 +1,4 @@
+import { readUnitSettings } from '../unitSettings'
 import { app, BrowserWindow } from 'electron'
 import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -61,6 +62,7 @@ function assertCurrent(request: Request, isCurrent: boolean): void {
 }
 
 async function loadReport(request: Request): Promise<Context> {
+  if ((await readUnitSettings()).hasTemporaryStaff !== true) throw new Error('本单位未启用临时人员，不能生成、导出或打印临时工资。')
   const ledger = await getTemporaryPayrollLedger({ period: request.period, version: request.version })
   if (ledger.period !== request.period || ledger.importVersion !== request.version) throw new Error('临时工资月份或版本发生变化，请刷新')
   assertCurrent(request, ledger.isCurrent)

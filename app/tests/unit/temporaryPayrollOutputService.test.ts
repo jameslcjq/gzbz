@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { temporaryPayrollOutputFixture } from '../fixtures/temporaryPayrollLedgerOutput'
 
 const state = vi.hoisted(() => ({
-  db: undefined as DatabaseSync | undefined, root: '',
+  db: undefined as DatabaseSync | undefined, root: '', enabled: true,
   windows: [] as Array<{ html: string; path: string; options: any; destroyed: boolean; printOptions?: any;
     events: Map<string, (event: { preventDefault(): void }) => void>; open?: () => { action: string } }>,
   cancelPrint: false, failPrint: false, failLoad: false, failCommit: false, failFileWrite: false, failFileCleanup: false,
@@ -35,7 +35,7 @@ vi.mock('../../src/main/config/paths', () => ({
 }))
 vi.mock('../../src/main/services/historySalary', () => ({ historyUnitKey: (code: string, name: string) => `${code}|${name}` }))
 vi.mock('../../src/main/services/unitSettings', () => ({
-  readUnitSettings: async () => ({ unitImportCode: 'FICTIONAL', unitFullName: '虚构学校', hasTemporaryStaff: true })
+  readUnitSettings: async () => ({ unitImportCode: 'FICTIONAL', unitFullName: '虚构学校', hasTemporaryStaff: state.enabled })
 }))
 vi.mock('../../src/main/services/temporary-payroll/activeSideTotals', () => ({
   loadActiveSideTotals: async () => ({ idCards: new Set<string>(), names: new Set<string>() })
@@ -102,6 +102,7 @@ const seed = async () => {
 }
 
 beforeEach(async () => {
+  state.enabled = true
   state.root = mkdtempSync(join(tmpdir(), 'gzbz-temporary-output-'))
   state.db = new DatabaseSync(':memory:')
   state.db.exec('PRAGMA foreign_keys=ON')
@@ -118,6 +119,16 @@ afterEach(() => {
 })
 
 describe('临时工资输出服务：实际台账服务、SQLite 与 XLSX，隔离打印设备', () => {
+  it('R-GZ-20261018-TEMP：停用时拒绝全部输出且保留已保存数据', async () => {
+    const before = state.db!.prepare('SELECT * FROM temporary_payroll_periods').all()
+    state.enabled = false
+    for (const output of [getTemporaryPayrollReportHtml, exportTemporaryPayrollReportExcel, exportTemporaryPayrollReportPdf, printTemporaryPayrollReport]) {
+      await expect(output(request)).rejects.toThrow('未启用临时人员')
+    }
+    expect(state.db!.prepare('SELECT * FROM temporary_payroll_periods').all()).toEqual(before)
+    expect(readdirSync(state.root)).toEqual([])
+  })
+
   it('预览只读指定版本全月数据，不创建快照或本机文件记录', async () => {
     const result = await getTemporaryPayrollReportHtml(request)
     expect(result.outputId).toBe(0)

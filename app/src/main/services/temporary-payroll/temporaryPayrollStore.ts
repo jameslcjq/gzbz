@@ -143,6 +143,7 @@ async function previewTemporaryPayrollImportUnlocked(
   fallbackPeriod?: string,
   parsedOverride?: Awaited<ReturnType<typeof parseTemporaryPayrollWorkbook>>
 ): Promise<TemporaryPayrollImportPreview> {
+  if ((await readUnitSettings()).hasTemporaryStaff !== true) throw new Error('本单位未启用临时人员，不能预览或导入临时工资。')
   await ensureSchema()
   const sourceBytesHash = fileHash(filePath)
   const parsed = parsedOverride ?? await parseTemporaryPayrollWorkbook(filePath, { deferDeclaredTotals: true })

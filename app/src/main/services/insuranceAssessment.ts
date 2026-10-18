@@ -27,7 +27,7 @@ async function assessmentContext(input: AssessmentInput, target: Snapshot, unit:
   const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
   const period = target.period ? monthOf(target.period.year, target.period.month) : ''
   // These low-level reads do not acquire a nested business lock or create any data.
-  const record = input.mode === 'auto' && period ? await readTemporaryPayrollStoredPeriod(unitKey, period) : undefined
+  const record = unit.hasTemporaryStaff === true && input.mode === 'auto' && period ? await readTemporaryPayrollStoredPeriod(unitKey, period) : undefined
   const temporaryPeople = record ? await readTemporaryPayrollLedgerRows(record.id) : []
   const medicalRate = input.mode === 'auto' ? unit.largeMedicalMonthlyRate : (unit.largeMedicalMonthlyRate ?? 5)
   if (typeof medicalRate !== 'number' || !Number.isFinite(medicalRate) || medicalRate < 0) throw new Error('单位大额医疗月标准缺失或无效')
@@ -90,6 +90,7 @@ export async function previewInsuranceAssessment(input: AssessmentInput): Promis
     copy.historyMonths = [...new Set(copy.historyMonths.map(assessmentMonth))].sort()
     const target = await readSocialBaseTargetSnapshot()
     const unit = await readUnitSettings()
+    if (unit.hasTemporaryStaff !== true && copy.employment === 'temporary') throw new Error('本单位未启用临时人员，不能核定临时人员保险。')
     const settings = await readMonthlyPayrollSettings()
     const unitKey = historyUnitKey(unit.unitImportCode,unit.unitFullName)
     const historical = await historyRows(unitKey)

@@ -2436,7 +2436,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
     </div>
 
     <div
-      v-if="temporaryReconcile"
+      v-if="hasTemporaryStaff && temporaryReconcile"
       class="result-panel temporary-reconcile"
       :class="{ blocked: !temporaryReconcile.passed }"
     >

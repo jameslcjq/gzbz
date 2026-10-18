@@ -50,9 +50,10 @@ async function assertNextAbsent(unitKey: string, period: HistorySalaryPeriod): P
 }
 export async function collectTemporaryMonthCloseSnapshot(period: HistorySalaryPeriod): Promise<{
   records: HistorySalarySnapshotRecord[]; fieldConfig: HistorySalaryFieldConfig; receipt: TemporaryMonthCloseReceipt
-}> {
-  await ensureTemporaryPayrollSchema(await getDatabase())
+} | undefined> {
   const unit = await readTemporaryPayrollUnitContext()
+  if (!unit.enabled) return undefined
+  await ensureTemporaryPayrollSchema(await getDatabase())
   const source = await readTemporaryPayrollStoredPeriod(unit.unitKey, label(period))
   if (source?.status === 'archived') throw new Error('临时工资已单独归档且缺少统一月结留痕，请先核对，不能自动接管。')
   await assertNextAbsent(unit.unitKey, period)

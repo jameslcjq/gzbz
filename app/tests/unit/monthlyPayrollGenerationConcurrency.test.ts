@@ -1,3 +1,5 @@
+// This fixture isolates concurrent edits; personnel scope is covered with real declaration parsing separately.
+vi.mock('../../src/main/services/temporary-payroll/temporaryStaffOutputScope', () => ({ assertPayrollOutputPersonnelScope: async () => undefined }))
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
