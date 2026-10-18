@@ -8,6 +8,7 @@ export type AssessmentInput = {
   batchCode: string
   excludedIds: string[]
   action: 'normal' | 'arrears' | 'both'
+  currentYearHistory?: boolean
   historyMonths: string[]
   priorHandlingVerified: boolean
 }
@@ -20,6 +21,7 @@ export type InsuranceFinalResult = {
 }
 export type AssessmentPreview = {
   previewId: string; version: number; unitName: string; executionMonth: string
+  normalBlockers?: string[]; historyBlockers?: string[]; historyMonths?: string[]
   rows: AssessmentRow[]; blockers: string[]; warnings: string[]
   files?: AssessmentFileDiagnostic[]
   persons?: AssessmentPersonDiagnostic[]

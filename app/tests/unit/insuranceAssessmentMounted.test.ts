@@ -54,7 +54,7 @@ async function mount(failExport=false){
     applyInsuranceAssessment:vi.fn(async()=>({...p,applied:true,message:'最终结果已保存'}))}
   vi.stubGlobal('window',{salaryApi:api})
   const root=node('root'),app=renderer.createApp(module.exports.default)
-  for(const name of ['el-form','el-form-item','el-button','el-checkbox','el-input','el-select','el-option','el-alert','el-table','el-table-column'])app.component(name,{inheritAttrs:false,setup:(_:unknown,ctx:any)=>()=>Vue.h(name,ctx.attrs,name==='el-table'?[]:ctx.slots.default?.())})
+  for(const name of ['el-checkbox-group','el-form','el-form-item','el-button','el-checkbox','el-input','el-select','el-option','el-alert','el-table','el-table-column'])app.component(name,{inheritAttrs:false,setup:(_:unknown,ctx:any)=>()=>Vue.h(name,ctx.attrs,name==='el-table'?[]:ctx.slots.default?.())})
   app.mount(root);pendingApps.push(app);await tick();return {root,api,p}
 }
 async function click(root:Node,label:string){const button=find(root,label);if(!button.props.disabled)await button.props.onClick();await tick()}
@@ -75,7 +75,34 @@ it('scope changes discard in-flight assessment preview',async()=>{
   const {root,api,p}=await mount();let finish!:(p:unknown)=>void
   api.previewInsuranceAssessment.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}) as any)
   const pending=find(root,'计算预览（不写入）').props.onClick();await tick()
-  const action = all(root).find(n => n.type === 'el-select' && n.props.modelValue === 'normal')!
-  action.props['onUpdate:modelValue']('both');await tick();finish(p);await pending;await tick()
+  await find(root,'选择核定文件（可多选）').props.onClick();await tick();finish(p);await pending;await tick()
   expect(all(root).some(n=>n.type==='el-button'&&text(n)==='生成核对表（不修改工资）')).toBe(false)
+})
+
+it('R-GZ-20261018-05: automatic combined annual scope hides the three obsolete controls',async()=>{
+ const {root,api}=await mount()
+ expect(all(root).filter(n=>n.type==='el-form-item').map(n=>n.props.label)).not.toContain('处理范围')
+ expect(all(root).filter(n=>n.type==='el-form-item').map(n=>n.props.label)).not.toContain('历史所属月份')
+ expect(text(root)).not.toContain('已逐月核实')
+ await click(root,'计算预览（不写入）')
+ expect(api.previewInsuranceAssessment).toHaveBeenCalledWith(expect.objectContaining({action:'both',currentYearHistory:true,priorHandlingVerified:false,historyMonths:[]}))
+})
+it('R-GZ-20261018-06: assessment mounts after the existing annual page content',async()=>{
+ const source=readFileSync(resolve('src/renderer/src/components/AnnualAdjustmentPage.vue'),'utf8')
+ const js=transformSync(compileScript(parse(source).descriptor,{id:'annual-order',inlineTemplate:true}).content,{loader:'ts',format:'cjs',target:'es2022'}).code
+ const loaded={exports:{} as any}
+ new Function('module','exports','require',js)(loaded,loaded.exports,(id:string)=>{
+  if(id==='vue')return Vue
+  if(id==='element-plus')return {ElMessage:messages}
+  if(id.endsWith('InsuranceAssessmentPanel.vue'))return {__esModule:true,default:{render:()=>Vue.h('assessment-marker')}}
+  if(id.endsWith('PageTipsButton.vue'))return {__esModule:true,default:{render:()=>null}}
+  return require(id)
+ })
+ vi.stubGlobal('window',{salaryApi:{readMonthlyPayrollSettings:vi.fn(async()=>({dataSourceMode:'integrated'}))}})
+ const root=node('root'),app=renderer.createApp(loaded.exports.default)
+ app.config.warnHandler=()=>{}
+ app.mount(root);pendingApps.push(app);await tick()
+ const section=all(root).find(n=>n.props.class==='annual-page')!
+ expect(section.children.filter(n=>n.type!=='#comment'&&n.type!=='#text').at(-1)?.type).toBe('assessment-marker')
+ expect(text(root)).toContain('个税导入文件')
 })

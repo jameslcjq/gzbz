@@ -44,6 +44,7 @@ function validateAssessmentInput(input: AssessmentInput) {
       (input.mode !== undefined && !['auto', 'manual'].includes(input.mode)) ||
       (input.mode !== 'auto' && !['established', 'employee', 'temporary'].includes(input.employment ?? '')) ||
       (input.employment !== undefined && !['established', 'employee', 'temporary'].includes(input.employment)) ||
+      (input.currentYearHistory !== undefined && typeof input.currentYearHistory !== 'boolean') ||
       typeof input.batchCode !== 'string' || typeof input.priorHandlingVerified !== 'boolean' ||
       input.historyMonths.some(month => typeof month !== 'string') || input.excludedIds.some(id => typeof id !== 'string' || !/^(\d{15}|\d{17}[\dX])$/.test(id.trim().toUpperCase()))) throw new Error('核定范围格式无效')
   if (input.files.some(file => !file || typeof file.path !== 'string' || !file.path.trim() ||
@@ -83,6 +84,7 @@ export async function previewInsuranceAssessment(input: AssessmentInput): Promis
     validateAssessmentInput(input)
     if (!input.files.length || input.files.length > 100 || drafts.size >= 100) throw new Error('请选择核定文件；会话最多100个预览')
     const copy = structuredClone(input)
+    if (copy.currentYearHistory) copy.action = 'both'
     copy.excludedIds = copy.excludedIds.map(id => id.trim().toUpperCase())
     copy.historyMonths = [...new Set(copy.historyMonths.map(assessmentMonth))].sort()
     const target = await readSocialBaseTargetSnapshot()
@@ -95,27 +97,42 @@ export async function previewInsuranceAssessment(input: AssessmentInput): Promis
     const bytes = new Map(copy.files.map(file => [file.path, readFileSync(file.path)]))
     const context = await assessmentContext(copy,target,unit)
     const parsed = parseAssessmentFiles(copy,bytes,unit.unitFullName,unit.unitImportCode,context.context)
-    const blockers = [...parsed.blockers]
+    const personIssues = new Set(parsed.persons.flatMap(person => person.issues.map(issue => person.name + ' ' + person.month + ': ' + issue)))
+    const sharedBlockers = parsed.blockers.filter(issue => !personIssues.has(issue))
+    const normalBlockers = [...sharedBlockers], historyBlockers = [...sharedBlockers]
+    const blockers = normalBlockers
     const executionMonth = target.period ? monthOf(target.period.year,target.period.month) : ''
     if (!executionMonth || !target.activeRows.length) blockers.push('当前工资期或在职工资为空')
     if (target.sealed) blockers.push('当前工资期已封存')
     if (settings.dataSourceMode !== 'integrated') blockers.push('工资表兼容模式只核对，不自动切换数据库模式')
     if (insuranceFields.some(field => !target.activeFields.includes(field))) blockers.push('当前工资缺四项扣款字段')
     const wantsArrears = copy.action !== 'normal'
-    if (wantsArrears && (!copy.priorHandlingVerified || !copy.historyMonths.length)) blockers.push('补扣需明确历史月份并核实既往VBS/人工办理结果')
-    if (wantsArrears && readLastBusinessRestoreAt()) blockers.push('检测到业务数据库恢复记录，补扣需先核实恢复后的最终结果，计算结果需人工复核')
-    if (copy.historyMonths.some(month => month >= executionMonth)) blockers.push('历史补扣月份必须早于执行工资期，当前未发工资不得重复补扣')
+    const inYear = (month: string) => Boolean(target.period) && month.startsWith(target.period!.year + '-') && month < executionMonth
+    const importedIds = new Set([...parsed.people, ...parsed.persons.filter(person => !person.excluded)].map(person => person.idCard))
+    if (copy.currentYearHistory) copy.historyMonths = [...new Set([
+      ...historical.filter(row => importedIds.has(row.id_card.trim().toUpperCase())).map(row => monthOf(row.year,row.month)),
+      ...parsed.people.map(person => person.month), ...parsed.persons.filter(person => !person.excluded).map(person => person.month)
+    ].filter(inYear))].sort()
+    for (const person of parsed.persons.filter(person => !person.excluded)) {
+      const messages = person.issues.map(issue => person.name + ' ' + person.month + ': ' + issue)
+      if (person.month === executionMonth) normalBlockers.push(...messages)
+      if (copy.historyMonths.includes(person.month)) historyBlockers.push(...messages)
+    }
+    if (!executionMonth) historyBlockers.push('当前工资期缺失，不能确定年度历史范围')
+    if (wantsArrears && !copy.currentYearHistory && !copy.historyMonths.length) historyBlockers.push('补扣需明确历史月份')
+    if (wantsArrears && readLastBusinessRestoreAt()) historyBlockers.push('检测到业务数据库恢复记录，补扣需先核实恢复后的最终结果，计算结果需人工复核')
+    if (copy.historyMonths.some(month => month >= executionMonth)) historyBlockers.push('历史补扣月份必须早于执行工资期，当前未发工资不得重复补扣')
     const changes: IntegratedChange[] = [], rows: AssessmentRow[] = []
     const batchChoices: NonNullable<AssessmentPreview['batchChoices']> = []
-    const ids = [...new Set(parsed.people.map(person => person.idCard))]
+    const ids = [...importedIds]
     for (const id of ids) {
       const current = target.activeRows.filter(row => idOf(row.values) === id)
       const people = parsed.people.filter(person => person.idCard === id)
-      const name = people[0].name
-      if (people.every(person => (person.employment ?? copy.employment) === 'temporary')) {
+      const name = people[0]?.name ?? parsed.persons.find(person => person.idCard === id)!.name
+      if ((people.length && people.every(person => (person.employment ?? copy.employment) === 'temporary')) || parsed.persons.some(person => person.idCard === id && person.employment === 'temporary')) {
         if (wantsArrears) {
           const issue = '临时人员历史补扣缺少受支持的历史扣款依据，本次未计算；不能按零额办理'
-          blockers.push(name + '：' + issue)
+          historyBlockers.push(name + '：' + issue)
           const diagnosticMonths = [...new Set([...people.map(person => person.month), ...copy.historyMonths])]
           for (const month of diagnosticMonths) {
             const diagnostic = parsed.persons.find(person => person.idCard === id && person.month === month)
@@ -129,9 +146,9 @@ export async function previewInsuranceAssessment(input: AssessmentInput): Promis
         }
         continue
       }
-      if (!current.length) { blockers.push(`${name} 不在当前正式工资中，不能自动判为临时人员或安排正式补发`); continue }
-      if (current.some(row => String(row.values['姓名']).trim() !== name)) { blockers.push(`${name} 证件与当前工资姓名不一致`); continue }
-      if (copy.action !== 'arrears') {
+      if (!current.length) blockers.push(`${name} 不在当前正式工资中，不能自动判为临时人员或安排正式补发`)
+      if (current.some(row => String(row.values['姓名']).trim() !== name)) { const issue = `${name} 证件与当前工资姓名不一致`; normalBlockers.push(issue); historyBlockers.push(issue); continue }
+      if (copy.action !== 'arrears' && current.length) {
         const standard = people.find(person => person.month === executionMonth)
         if (!standard) blockers.push(`${name} 缺执行工资期核定标准`)
         else {
@@ -156,10 +173,14 @@ export async function previewInsuranceAssessment(input: AssessmentInput): Promis
           }
         }
       }
-      if (wantsArrears) for (const month of copy.historyMonths) {
+      const personMonths = copy.currentYearHistory ? copy.historyMonths.filter(month =>
+        historical.some(row => row.id_card.trim().toUpperCase() === id && monthOf(row.year,row.month) === month) ||
+        people.some(person => person.month === month) || parsed.persons.some(person => person.idCard === id && person.month === month)) : copy.historyMonths
+      if (wantsArrears && copy.currentYearHistory && target.period && target.period.month > 1 && !personMonths.length) historyBlockers.push(name + ' 本年度此前无历史工资或核定月份依据，未计算历史补扣，不能视为零')
+      if (wantsArrears) for (const month of personMonths) {
         const standard = people.find(person => person.month === month)
         const old = historical.filter(row => row.id_card.trim().toUpperCase() === id && monthOf(row.year,row.month) === month)
-        if (!standard || !old.length || old.some(row => !row.raw_complete || row.name.trim() !== name)) { blockers.push(`${name} ${month} 缺完整历史工资或该月核定标准`); continue }
+        if (!standard || !old.length || old.some(row => !row.raw_complete || row.name.trim() !== name)) { historyBlockers.push(`${name} ${month} 缺完整历史工资或该月核定标准`); continue }
         for (const field of insuranceFields) {
           try {
             const oldValue = v7Money(old.reduce((sum,row) => sum + personalMoney(JSON.parse(row.values_json)[field]),0))
@@ -169,7 +190,7 @@ export async function previewInsuranceAssessment(input: AssessmentInput): Promis
             const consumed = priorDetails.reduce((sum,item) => sum+item.amount,0)
             const difference = v7Money(newValue-oldValue)
             rows.push({idCard:id,name,month,field,oldValue,newValue,difference,batchCode:'历史所有批次合计',historical:true,remaining:v7Money(difference-consumed)})
-          } catch { blockers.push(`${name} ${month} ${field}历史金额缺失或异常`) }
+          } catch { historyBlockers.push(`${name} ${month} ${field}历史金额缺失或异常`) }
         }
       }
     }
@@ -177,12 +198,12 @@ export async function previewInsuranceAssessment(input: AssessmentInput): Promis
     const arrearsSummary = ids.map(id => {
       const historicalRows = rows.filter(row => row.idCard === id && row.historical)
       const net = v7Money(historicalRows.reduce((sum,row) => sum + row.remaining,0))
-      return {idCard:id,name:parsed.people.find(person => person.idCard === id)!.name,net,arrears:Math.max(net,0),refund:Math.max(-net,0)}
+      return {idCard:id,name:(parsed.people.find(person => person.idCard === id) ?? parsed.persons.find(person => person.idCard === id))!.name,net,arrears:Math.max(net,0),refund:Math.max(-net,0)}
     }).filter(item => rows.some(row => row.idCard === item.idCard && row.historical))
-    const warnings = ['历史补扣仅计算每人净额和汇总，不写历史工资，不生成待执行补扣；后续由经办手动处理','同人逐月正负差额净额核对；应退单独显示，不跨人抵销','临时人员只核对个人金额，不写正式工资']
-    if (blockers.length) warnings.push('存在待核查项目，金额仅为已识别部分参考，不可作为完整办理依据')
+    const warnings = ['历史结果须与以前 VBS 或人工已扣款复核；系统无法证明外部处理情况，请勿重复办理','历史补扣仅计算每人净额和汇总，不写历史工资，不生成待执行补扣；后续由经办手动处理','同人逐月正负差额净额核对；应退单独显示，不跨人抵销','临时人员只核对个人金额，不写正式工资']
+    if (normalBlockers.length || historyBlockers.length) warnings.push('存在待核查项目，金额仅为已识别部分参考，不可作为完整办理依据')
     if (final.items.some(item => item.result.status === 'scheduled')) warnings.push('已有待执行补扣安排保留，仍会进入原补发文件负支出一；请核对后按原保护流程取消，勿与本次手动处理重复')
-    const preview: AssessmentPreview = {previewId,version:1,unitName:unit.unitFullName,executionMonth,rows,files:parsed.files,persons:parsed.persons,missingKinds:parsed.missingKinds,batchChoices,arrearsSummary,blockers:[...new Set(blockers)],warnings,canApply:false,applied:false}
+    const preview: AssessmentPreview = {previewId,version:1,unitName:unit.unitFullName,executionMonth,rows,files:parsed.files,persons:parsed.persons,missingKinds:parsed.missingKinds,batchChoices,arrearsSummary,normalBlockers:[...new Set(normalBlockers)],historyBlockers:[...new Set(historyBlockers)],historyMonths:copy.historyMonths,blockers:[...new Set([...normalBlockers,...historyBlockers])],warnings,canApply:false,applied:false}
     const draft: Draft = {input:copy,preview,target,sourceHashes:new Map([...bytes].map(([path,data])=>[path,hash(data)])),historyHash:hash(historical),finalHash:hash(final.rows),contextHash:context.fingerprint,changes}
     await assertCurrent(draft)
     drafts.set(previewId,draft)
@@ -201,8 +222,8 @@ export async function exportInsuranceAssessment(input: AssessmentToken): Promise
     const book=XLSX.utils.book_new()
     const rows=draft.preview.rows
     const summary = draft.preview.arrearsSummary ?? []
-    XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['调整编号',draft.preview.previewId],['预览版本',draft.preview.version],['单位',draft.preview.unitName],['执行期',draft.preview.executionMonth],['状态',draft.preview.blockers.length?'待核查：历史补扣未完整计算，金额仅为部分参考，缺失人员不计为零':'尚未写入工资数据库；历史补扣仅计算'],['规则','V7 Double/Int两位；医疗依据来源证据及单位配置'],[draft.preview.blockers.length?'已识别补扣参考（非完整合计）':'补扣总额',v7Money(summary.reduce((sum,row)=>sum+row.arrears,0))],[draft.preview.blockers.length?'已识别应退参考（非完整合计）':'应退总额',v7Money(summary.reduce((sum,row)=>sum+row.refund,0))],['办理方式','由经办手动处理，不新增补发安排']]),'说明')
-    XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([...(draft.preview.blockers.length?[['警示','历史补扣未完整计算；以下仅为已识别部分参考，不可作为完整办理依据；缺失人员不计为零']]:[]),['姓名','证件号码','个人净额','补扣总额','应退总额'],...summary.map(row=>[row.name,row.idCard,row.net,row.arrears,row.refund]),[draft.preview.blockers.length?'已识别部分参考（非完整合计）':'合计','','',v7Money(summary.reduce((sum,row)=>sum+row.arrears,0)),v7Money(summary.reduce((sum,row)=>sum+row.refund,0))]]),'每人补扣汇总')
+    XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['调整编号',draft.preview.previewId],['预览版本',draft.preview.version],['单位',draft.preview.unitName],['执行期',draft.preview.executionMonth],['状态',(draft.preview.historyBlockers ?? draft.preview.blockers).length?'待核查：历史补扣未完整计算，金额仅为部分参考，缺失人员不计为零':'尚未写入工资数据库；历史补扣仅计算'],['规则','V7 Double/Int两位；医疗依据来源证据及单位配置'],[(draft.preview.historyBlockers ?? draft.preview.blockers).length?'已识别补扣参考（非完整合计）':'补扣总额',v7Money(summary.reduce((sum,row)=>sum+row.arrears,0))],[(draft.preview.historyBlockers ?? draft.preview.blockers).length?'已识别应退参考（非完整合计）':'应退总额',v7Money(summary.reduce((sum,row)=>sum+row.refund,0))],['办理方式','由经办手动处理，不新增补发安排']]),'说明')
+    XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([...((draft.preview.historyBlockers ?? draft.preview.blockers).length?[['警示','历史补扣未完整计算；以下仅为已识别部分参考，不可作为完整办理依据；缺失人员不计为零']]:[]),['姓名','证件号码','个人净额','补扣总额','应退总额'],...summary.map(row=>[row.name,row.idCard,row.net,row.arrears,row.refund]),[(draft.preview.historyBlockers ?? draft.preview.blockers).length?'已识别部分参考（非完整合计）':'合计','','',v7Money(summary.reduce((sum,row)=>sum+row.arrears,0)),v7Money(summary.reduce((sum,row)=>sum+row.refund,0))]]),'每人补扣汇总')
     if(draft.preview.files?.length) XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['文件','识别险种','待核查'],...draft.preview.files.map(file=>[file.path,file.kinds.join('、'),file.issues.join('；')])]),'文件识别')
     if(draft.preview.persons?.length) XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['姓名','证件号码','月份','身份','缺少险种','待核查','显式排除'],...draft.preview.persons.map(person=>[person.name,person.idCard,person.month,person.employment,person.missingKinds.join('、'),person.issues.join('；'),person.excluded?'是':'否'])]),'人员核查')
     XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['姓名','证件号码','月份','险种','原已扣','核定','差额','已安排后剩余','批次','历史'],...rows.map(r=>[r.name,r.idCard,r.month,r.field,r.oldValue,r.newValue,r.difference,r.remaining,r.batchCode,r.historical?'是':'否'])]),'逐项核对')
@@ -211,7 +232,7 @@ export async function exportInsuranceAssessment(input: AssessmentToken): Promise
     try { XLSX.writeFile(book,temp); if(!XLSX.read(readFileSync(temp),{type:'buffer'}).SheetNames.length) throw new Error('核对文件校验失败'); if(existsSync(path))throw new Error('目标文件已存在'); renameSync(temp,path) } finally {if(existsSync(temp))unlinkSync(temp)}
     await assertCurrent(draft)
     draft.preview.reviewPath=path; draft.reviewHash=hash(readFileSync(path))
-    draft.preview.canApply=draft.input.action!=='arrears' && !draft.preview.blockers.length && Boolean(draft.changes.length)
+    draft.preview.canApply=draft.input.action!=='arrears' && !(draft.input.currentYearHistory ? draft.preview.normalBlockers ?? draft.preview.blockers : draft.preview.blockers).length && Boolean(draft.changes.length)
     return structuredClone(draft.preview)
   })
 }

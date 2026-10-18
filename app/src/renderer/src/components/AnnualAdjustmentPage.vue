@@ -279,7 +279,6 @@ async function openOutputFolder(path?: string): Promise<void> {
 
 <template>
   <section class="annual-page">
-    <InsuranceAssessmentPanel />
     <section class="annual-panel">
       <div class="panel-title-row">
         <h2>个税导入文件</h2>
@@ -449,6 +448,7 @@ async function openOutputFolder(path?: string): Promise<void> {
         </div>
       </div>
     </section>
+    <InsuranceAssessmentPanel />
   </section>
 </template>
 
