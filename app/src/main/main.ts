@@ -65,7 +65,7 @@ function isolateRendererNetwork(target: Session): void {
   }
   target.webRequest.onBeforeRequest((details, callback) => {
     const url = new URL(details.url)
-    const localAsset = ['file:', 'data:', 'blob:', 'devtools:'].includes(url.protocol)
+    const localAsset = ['file:', 'safe-file:', 'data:', 'blob:', 'devtools:'].includes(url.protocol)
     const sameDevServer = !!devUrl && url.hostname === devUrl.hostname && url.port === devUrl.port &&
       ['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)
     callback({ cancel: !localAsset && !sameDevServer })

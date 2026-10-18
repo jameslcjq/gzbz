@@ -1,9 +1,10 @@
+import { assertDevelopmentExternalAction, isIsolatedDevelopment, assertNoPathAliases } from '../config/developmentIsolation'
 import { assertDevelopmentFilePath, developmentCheckedPath } from '../config/developmentIsolation'
 import { readExternalWorkbook } from './readExternalWorkbook'
 import { app } from 'electron'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, lstatSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as XLSX from 'xlsx'
@@ -1051,6 +1052,19 @@ export function archiveConsumedImportFile(filePath: string | undefined): string 
 
 
 export function resolveBuiltinTemplatePath(fileName: string): string | undefined {
+  if (isIsolatedDevelopment()) {
+    if (!['正常工资薪金所得.xls', '参保职工列表模板.xlsx', 'grjcjsList.xls'].includes(fileName)) {
+      throw new Error('开发模式拒绝未知内置模板')
+    }
+    const target = getDataPath('内置模板', fileName)
+    if (existsForRead(target)) return target
+    const source = join(app.getAppPath(), 'public', 'templates', fileName)
+    assertNoPathAliases(source)
+    if (!lstatSync(source).isFile()) throw new Error('开发内置模板不可用')
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(source, target)
+    return target
+  }
   const targetDir = getDataPath('内置模板')
   mkdirSync(targetDir, { recursive: true })
   const target = join(targetDir, fileName)
@@ -1785,7 +1799,7 @@ try {
 
 
 export function canFillTemplateViaExcel(templateWorkbookPath: string | undefined): templateWorkbookPath is string {
-  return process.platform === 'win32' && Boolean(templateWorkbookPath) && existsForRead(templateWorkbookPath as string)
+  return !isIsolatedDevelopment() && process.platform === 'win32' && Boolean(templateWorkbookPath) && existsForRead(templateWorkbookPath as string)
 }
 
 
@@ -2095,6 +2109,7 @@ try {
 
 
 export async function runPowerShellScript(script: string, errorPrefix: string): Promise<string> {
+  assertDevelopmentExternalAction('Excel / PowerShell 自动化（工作簿可能包含外部链接）')
   const scriptDir = getDataPath('临时脚本')
   try {
     mkdirSync(scriptDir, { recursive: true })

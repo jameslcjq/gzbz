@@ -1,3 +1,4 @@
+import { assertDevelopmentFilePath } from '../config/developmentIsolation'
 import { Worker } from 'node:worker_threads'
 import { readFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -34,6 +35,7 @@ async function parseInWorker(input: { filePath?: string; buffer?: Buffer; excelj
 }
 
 export function readExternalWorkbook(filePath: string, options: XLSX.ParsingOptions = {}): Promise<XLSX.WorkBook> {
+  assertDevelopmentFilePath(filePath)
   assertExternalFileForRead(filePath, 'Excel 文件')
   return parseInWorker({ filePath }, options)
 }
@@ -45,6 +47,7 @@ export function readWorkbookBuffer(buffer: Buffer | Uint8Array | string, options
 }
 
 export async function loadExcelJsWorkbook(filePath: string, book: import('exceljs').Workbook): Promise<void> {
+  assertDevelopmentFilePath(filePath)
   assertExternalFileForRead(filePath, 'Excel 文件')
   book.model = await parseInWorker({ filePath, exceljs: true })
 }

@@ -1,3 +1,4 @@
+import { developmentCheckedPath } from '../config/developmentIsolation'
 import { buildFullActiveReviewRows } from './annualAdjustmentHelpers'
 import { dialog } from 'electron'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, renameSync, unlinkSync, existsSync } from 'node:fs'
@@ -121,7 +122,7 @@ const RULE_VERSION = 'annual-existing-04b5d71/session-v1'
 function fileFingerprint(paths: Array<string | undefined>, captured?: Map<string, Buffer>): string {
   const hash = createHash('sha256')
   for (const path of paths.filter((value): value is string => Boolean(value))) {
-    hash.update(JSON.stringify([path, createHash('sha256').update(captured?.get(path) ?? readFileSync(path)).digest('hex')]))
+    hash.update(JSON.stringify([path, createHash('sha256').update(captured?.get(path) ?? readFileSync(developmentCheckedPath(path))).digest('hex')]))
   }
   return hash.digest('hex')
 }
@@ -223,7 +224,7 @@ export async function previewSocialInsuranceBase(input: SocialBasePreviewInput):
     const fileBytes = new Map<string, Buffer>()
     for (const key of sourcePathKeys) {
       const path = normalized[key]
-      if (path && !fileBytes.has(path)) fileBytes.set(path, readFileSync(path))
+      if (path && !fileBytes.has(path)) fileBytes.set(path, readFileSync(developmentCheckedPath(path)))
     }
     const sourceHash = sourceFingerprint(normalized, fileBytes)
     const source = await withCapturedFiles(normalized, fileBytes, resolveSocialBaseSource)
@@ -299,7 +300,7 @@ async function stageWorkbook(path: string, writer: (temp: string) => Promise<voi
   const temp = path.slice(0, -extension.length) + '.' + randomUUID() + '.tmp' + extension
   try {
     await writer(temp)
-    const workbook = XLSX.read(readFileSync(temp), { type: 'buffer' })
+    const workbook = XLSX.read(readFileSync(developmentCheckedPath(temp)), { type: 'buffer' })
     if (!workbook.SheetNames.length) throw new Error('生成文件校验失败')
     if (existsSync(path)) throw new Error('输出文件已存在，请重新生成')
     renameSync(temp, path)

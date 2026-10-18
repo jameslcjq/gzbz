@@ -1,14 +1,24 @@
-import { app } from 'electron'
+import { createRequire } from 'node:module'
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { dirname, join, parse, resolve } from 'node:path'
 import type { Database } from 'better-sqlite3'
 import {
   DEVELOPMENT_FORMAT, DEVELOPMENT_MARKER, assertPathInsideDevelopmentRoot,
-  developmentChannelBlocked, inspectDevelopmentPaths, validateDevelopmentRoot
+  developmentChannelBlocked, inspectDevelopmentPaths, validateDevelopmentRoot, resolveDevelopmentRuntimeMode
 } from './developmentIsolationPolicy'
 
+/** Only Electron's main process owns business I/O. Node tests and parsing workers do not. */
 export function isIsolatedDevelopment(): boolean {
-  return app?.isPackaged === false
+  const processType = (process as NodeJS.Process & { type?: string }).type
+  if (processType !== 'browser') return false
+  const electron = createRequire(import.meta.url)('electron') as { app?: { isPackaged?: boolean } }
+  return resolveDevelopmentRuntimeMode(processType, electron.app?.isPackaged)
+}
+
+export function assertDevelopmentDatabaseFile(path: string): void {
+  if (!isIsolatedDevelopment()) return
+  assertDevelopmentFilePath(path)
+  if (!lstatSync(path).isFile()) throw new Error('开发副本缺少已准备的数据库文件，启动已停止')
 }
 
 /** No implicit development fallback to production. Packaged builds never read this override. */
@@ -22,18 +32,23 @@ export function getDevelopmentRoot(): string {
   )
   if (!existsSync(root)) throw new Error('开发数据目录尚未由本机准备，请先完成独立副本校验')
   assertNoPathAliases(root)
-  const marker = JSON.parse(readFileSync(join(root, DEVELOPMENT_MARKER), 'utf8'))
+  const markerPath = join(root, DEVELOPMENT_MARKER)
+  assertNoPathAliases(markerPath)
+  const marker = JSON.parse(readFileSync(markerPath, 'utf8'))
   if (marker?.format !== DEVELOPMENT_FORMAT || marker?.copyReady !== true) {
     throw new Error('开发数据副本缺少有效的本机准备标记')
   }
   return root
 }
 
-function assertNoPathAliases(candidate: string): void {
+export function assertNoPathAliases(candidate: string): void {
   let current = resolve(candidate)
   for (;;) {
-    if (existsSync(current)) {
-      const stat = lstatSync(current)
+    let stat: ReturnType<typeof lstatSync> | undefined
+    try { stat = lstatSync(current) } catch (error) {
+      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error
+    }
+    if (stat) {
       if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink > 1) ||
           realpathSync(current).toLowerCase() !== resolve(current).toLowerCase()) {
         throw new Error('开发目录存在链接、硬链接或路径别名，已拒绝访问')
@@ -88,6 +103,9 @@ export function validateDevelopmentDatabaseContents(database: Database, root: st
   const quote = (name: string) => '"' + name.replace(/"/g, '""') + '"'
   if (names.has('sync_nodes') && database.prepare('SELECT 1 FROM sync_nodes LIMIT 1').get()) {
     throw new Error('开发副本仍包含正式同步身份，启动已停止')
+  }
+  if (names.has('sync_local_state') && database.prepare('SELECT 1 FROM sync_local_state LIMIT 1').get()) {
+    throw new Error('开发副本仍包含同步接收状态，启动已停止')
   }
   if (names.has('sync_runtime_flags')) {
     const flag = database.prepare("SELECT value FROM sync_runtime_flags WHERE key='suppress_capture'").get() as {value?: string} | undefined

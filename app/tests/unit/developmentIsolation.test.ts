@@ -1,9 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
-vi.mock('electron', () => ({ app: { isPackaged: true } }))
 import {
   validateDevelopmentRoot, assertPathInsideDevelopmentRoot, buildDevelopmentSummary,
-  developmentChannelBlocked, inspectDevelopmentPaths
+  developmentChannelBlocked, inspectDevelopmentPaths, resolveDevelopmentRuntimeMode
 } from '../../src/main/config/developmentIsolationPolicy'
 import { validateDevelopmentDatabaseContents, isIsolatedDevelopment, assertDevelopmentExternalAction } from '../../src/main/config/developmentIsolation'
 import { buildPayrollInstanceSummary } from '../../src/shared/payrollInstance'
@@ -101,5 +100,21 @@ describe('R-GZ-DEV-20261018 copied database validation', () => {
         expect(String(error)).not.toContain('source.xls')
       }
     } finally { db.close() }
+  })
+})
+
+describe('R-GZ-DEV-20261018 runtime boundary', () => {
+  it('requires a known packaged state in Electron main only', () => {
+    expect(resolveDevelopmentRuntimeMode(undefined, undefined)).toBe(false)
+    expect(resolveDevelopmentRuntimeMode('worker', undefined)).toBe(false)
+    expect(resolveDevelopmentRuntimeMode('browser', true)).toBe(false)
+    expect(resolveDevelopmentRuntimeMode('browser', false)).toBe(true)
+    expect(() => resolveDevelopmentRuntimeMode('browser', undefined)).toThrow()
+    expect(() => resolveDevelopmentRuntimeMode('browser', 'false')).toThrow()
+  })
+  it('rejects relative traversal, object-key paths and nested encoded snapshots', () => {
+    for (const value of ['..\\\\outside.xls', { 'D:\\\\outside.xls': true }, JSON.stringify(JSON.stringify({ path: 'D:\\\\outside.xls' }))]) {
+      expect(() => inspectDevelopmentPaths(value, p => assertPathInsideDevelopmentRoot(root, p))).toThrow()
+    }
   })
 })

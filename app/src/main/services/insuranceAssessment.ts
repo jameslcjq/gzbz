@@ -1,3 +1,4 @@
+import { developmentCheckedPath } from '../config/developmentIsolation'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, mkdirSync, renameSync, existsSync, unlinkSync } from 'node:fs'
 import * as XLSX from 'xlsx'
@@ -68,8 +69,8 @@ function token(input: AssessmentToken): Draft {
   return draft
 }
 function assertSources(draft: Draft) {
-  for (const [path, fingerprint] of draft.sourceHashes) if (hash(readFileSync(path)) !== fingerprint) throw new Error('核定源文件已变化，请重新预览')
-  if (draft.preview.reviewPath && hash(readFileSync(draft.preview.reviewPath)) !== draft.reviewHash) throw new Error('核对表已变化，请重新生成预览')
+  for (const [path, fingerprint] of draft.sourceHashes) if (hash(readFileSync(developmentCheckedPath(path))) !== fingerprint) throw new Error('核定源文件已变化，请重新预览')
+  if (draft.preview.reviewPath && hash(readFileSync(developmentCheckedPath(draft.preview.reviewPath))) !== draft.reviewHash) throw new Error('核对表已变化，请重新生成预览')
 }
 async function assertCurrent(draft: Draft) {
   assertSources(draft)
@@ -94,7 +95,7 @@ export async function previewInsuranceAssessment(input: AssessmentInput): Promis
     const historical = await historyRows(unitKey)
     const final = await readFinalInsuranceResults(unit.unitFullName)
     if (final.items.some(item => item.result.unitKey !== unitKey)) throw new Error('同名单位最终补扣来源不一致，请核查单位代码')
-    const bytes = new Map(copy.files.map(file => [file.path, readFileSync(file.path)]))
+    const bytes = new Map(copy.files.map(file => [file.path, readFileSync(developmentCheckedPath(file.path))]))
     const context = await assessmentContext(copy,target,unit)
     const parsed = parseAssessmentFiles(copy,bytes,unit.unitFullName,unit.unitImportCode,context.context)
     const personIssues = new Set(parsed.persons.flatMap(person => person.issues.map(issue => person.name + ' ' + person.month + ': ' + issue)))
@@ -229,9 +230,9 @@ export async function exportInsuranceAssessment(input: AssessmentToken): Promise
     XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['姓名','证件号码','月份','险种','原已扣','核定','差额','已安排后剩余','批次','历史'],...rows.map(r=>[r.name,r.idCard,r.month,r.field,r.oldValue,r.newValue,r.difference,r.remaining,r.batchCode,r.historical?'是':'否'])]),'逐项核对')
     XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['异常与限制'],...draft.preview.blockers.map(s=>[s]),...draft.preview.warnings.map(s=>[s]),['排除人员'],...draft.input.excludedIds.map(s=>[s])]),'待核查')
     if(draft.input.employment==='temporary') XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([['临时人员','证件号码','月份','险种','个人核定额'],...rows.map(r=>[r.name,r.idCard,r.month,r.field,r.newValue])]),'临时人员单独核对')
-    try { XLSX.writeFile(book,temp); if(!XLSX.read(readFileSync(temp),{type:'buffer'}).SheetNames.length) throw new Error('核对文件校验失败'); if(existsSync(path))throw new Error('目标文件已存在'); renameSync(temp,path) } finally {if(existsSync(temp))unlinkSync(temp)}
+    try { XLSX.writeFile(book,temp); if(!XLSX.read(readFileSync(developmentCheckedPath(temp)),{type:'buffer'}).SheetNames.length) throw new Error('核对文件校验失败'); if(existsSync(path))throw new Error('目标文件已存在'); renameSync(temp,path) } finally {if(existsSync(temp))unlinkSync(temp)}
     await assertCurrent(draft)
-    draft.preview.reviewPath=path; draft.reviewHash=hash(readFileSync(path))
+    draft.preview.reviewPath=path; draft.reviewHash=hash(readFileSync(developmentCheckedPath(path)))
     draft.preview.canApply=draft.input.action!=='arrears' && !(draft.input.currentYearHistory ? draft.preview.normalBlockers ?? draft.preview.blockers : draft.preview.blockers).length && Boolean(draft.changes.length)
     return structuredClone(draft.preview)
   })

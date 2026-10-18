@@ -68,7 +68,7 @@ export function buildDevelopmentSummary(base: PayrollInstanceSummary, root: stri
 // These restrictions supplement, never replace, ordinary authentication and licensing.
 export function developmentChannelBlocked(channel: string): boolean {
   return /^(sync:|integration:|automation:|external-site|push-log:|travel-reimb:|reimbursement:mobileSync:|reimbursement:integration:)/.test(channel) ||
-    /^(history-salary:(sync-missing|resync-period)|import-watcher:(start|restart)|reimbursement:invoice:(startWatch|scanWatchDir)|backup:restore-full|system:wipe-all|worksheet:save-fields)$/.test(channel) ||
+    /^(history-salary:(sync-missing|resync-period)|import-watcher:(start|restart)|reimbursement:invoice:(startWatch|scanWatchDir)|backup:restore-full|system:wipe-all|worksheet:save-fields|app:open-path|salary-output:open-period-folder|reimbursement:export:openFile|reimbursement:invoice:openFile|reimbursement:reimbursement:openBatchReport|print:current-view|monthly-payroll:print-salary-html|reimbursement:print:currentView|temporary-payroll:print-report)$/.test(channel) ||
     /^(reimbursement:reimbursement:(prepareBatchImportPush|markBatchImportPushResult)|monthly-payroll:record-push-file-result)$/.test(channel)
 }
 
@@ -77,11 +77,12 @@ export function inspectDevelopmentPaths(value: unknown, check: (path: string) =>
   if (depth > 40) throw new Error('开发数据路径校验超过允许的嵌套深度')
   if (typeof value === 'string') {
     const text = value.trim()
+    if (/(^|[\\\\/])\.\.([\\\\/]|$)/.test(text)) throw new Error('开发模式拒绝相对上级路径')
     if (/^(?:[a-z]:|[\\/])/i.test(text)) {
       check(text)
     } else if (/^file:/i.test(text)) {
       throw new Error('开发模式不接受存储或传入 file URL，请使用独立目录中的本地路径')
-    } else if (text.startsWith('{') || text.startsWith('[')) {
+    } else if (text.startsWith('{') || text.startsWith('[') || text.startsWith('"')) {
       let parsed: unknown
       try { parsed = JSON.parse(text) } catch { return }
       inspectDevelopmentPaths(parsed, check, depth + 1)
@@ -91,6 +92,16 @@ export function inspectDevelopmentPaths(value: unknown, check: (path: string) =>
   if (Array.isArray(value)) {
     for (const item of value) inspectDevelopmentPaths(item, check, depth + 1)
   } else if (value && typeof value === 'object') {
-    for (const item of Object.values(value)) inspectDevelopmentPaths(item, check, depth + 1)
+    for (const [key, item] of Object.entries(value)) {
+      inspectDevelopmentPaths(key, check, depth + 1)
+      inspectDevelopmentPaths(item, check, depth + 1)
+    }
   }
+}
+
+/** Unknown state in a real Electron main process must never select production defaults. */
+export function resolveDevelopmentRuntimeMode(processType: string | undefined, isPackaged: unknown): boolean {
+  if (processType !== 'browser') return false
+  if (typeof isPackaged !== 'boolean') throw new Error('无法确认 Electron 打包状态，停止初始化')
+  return !isPackaged
 }

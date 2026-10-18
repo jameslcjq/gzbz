@@ -1,3 +1,4 @@
+import { developmentCheckedPath } from '../config/developmentIsolation'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
@@ -33,7 +34,7 @@ const fields = Object.keys(aliases) as Field[]
 export function inspectInsuranceAssessmentWorkbook(filePath: string, capturedBytes?: Buffer): {
   status: 'inspection-only'; sha256: string; sheets: InsuranceSheetInspection[]
 } {
-  const bytes = capturedBytes ?? readFileSync(filePath)
+  const bytes = capturedBytes ?? readFileSync(developmentCheckedPath(filePath))
   const workbook = XLSX.read(bytes, { type: 'buffer', cellFormula: true, cellDates: false })
   const sheets = workbook.SheetNames.map(sheetName => {
     const sheet = workbook.Sheets[sheetName]
