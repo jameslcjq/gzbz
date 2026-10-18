@@ -69,7 +69,9 @@ beforeEach(() => {
       source_salary_path TEXT, source_social_path TEXT, source_tax_path TEXT, insurance_import_path TEXT,
       salary_import_path TEXT, payroll_backpay_path TEXT, voucher_import_path TEXT, report_snapshot TEXT,
       retired_salary_import_path TEXT, retired_backpay_path TEXT, push_file_results TEXT,
-      archived_at TEXT, archive_dir TEXT, archive_manifest TEXT, is_outdated INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+      archived_at TEXT, archive_dir TEXT, archive_manifest TEXT, is_outdated INTEGER DEFAULT 0,
+      outdated_at TEXT, outdated_reason TEXT, insurance_push_status TEXT, voucher_push_status TEXT, salary_push_status TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE file_operation_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, action TEXT, file_path TEXT, target_path TEXT, file_label TEXT, existed INTEGER, file_size INTEGER, sha256 TEXT, error TEXT);
@@ -106,11 +108,23 @@ it('R-GZ-20261014-08: old tax settings still deduct the tax exactly once', async
   state.db!.prepare('INSERT INTO app_settings(key,value) VALUES (?,?)').run('monthly-payroll', JSON.stringify({ taxField: '当月个人所得税', dataSourceMode: 'integrated' }))
   state.db!.exec(`UPDATE "在职工资" SET "证件号码"='110101199001010011',"岗位工资"=1000,"补发工资"=0,"补扣工资"=77,"当月个人所得税"=88`)
   const { applyTaxAndRecomputeIntegratedActive } = await import('../../src/main/services/monthly-payroll/integratedPayroll')
-  const result = await applyTaxAndRecomputeIntegratedActive({ '110101199001010011': 100 })
+  const { PayrollWriteReviewRequired, payrollReviewSourceHash } = await import('../../src/main/services/monthly-payroll/integratedPayroll')
+  const taxWorkbookPath = join(state.root, 'input', 'synthetic-tax.txt')
+  writeFileSync(taxWorkbookPath, 'synthetic 100')
+  const input = { year: 2026, month: 8, taxWorkbookPath, dataSourceMode: 'integrated' as const }
+  const review = { input, sourceHash: payrollReviewSourceHash(input) }
+  const before = rows()
+  let token: string | undefined
+  try { await applyTaxAndRecomputeIntegratedActive({ '110101199001010011': 100 }, {}, {}, review) } catch(error) {
+    expect(error).toBeInstanceOf(PayrollWriteReviewRequired)
+    token = (error as PayrollWriteReviewRequired).preview.token
+  }
+  expect(token).toBeTruthy(); expect(rows()).toEqual(before)
+  const result = await applyTaxAndRecomputeIntegratedActive({ '110101199001010011': 100 }, {}, {}, { ...review, input: { ...input, payrollReviewToken: token } })
   expect(result.actualPayTotal).toBe(900)
   expect(Number(rows()[0].补扣工资)).toBe(100)
   expect(Number(rows()[0].当月个人所得税)).toBe(0)
-  expect((await applyTaxAndRecomputeIntegratedActive({ '110101199001010011': 100 })).actualPayTotal).toBe(900)
+  expect((await applyTaxAndRecomputeIntegratedActive({ '110101199001010011': 100 }, {}, {}, review)).actualPayTotal).toBe(900)
 })
 
 it('R-GZ-20261013-06: a failed month close releases the next operation', async () => {

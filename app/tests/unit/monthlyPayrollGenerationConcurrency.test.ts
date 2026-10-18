@@ -111,11 +111,15 @@ afterEach(() => {
 })
 
 it('R-GZ-20261017-04: the real workflow keeps the salary snapshot stable across asynchronous printing and first month close', async () => {
+  const reviewed = await generateMonthlyPayrollReports({ monthlyPayroll: input() })
+  expect(reviewed.payrollWriteReview?.rows.some(row => row.fieldName === '实发合计')).toBe(true)
+  expect(state.db!.prepare('SELECT COUNT(*) AS n FROM monthly_payroll_runs').get()!.n).toBe(0)
+  const confirmedInput = { ...input(), payrollReviewToken: reviewed.payrollWriteReview!.token }
   let release!: () => void
   const paused = new Promise<void>(resolve => { state.printStarted = resolve })
   state.printWait = new Promise<void>(resolve => { release = resolve })
   // IPC uses withBusinessOperation and appApi uses withSyncBusy before the workflow registry calls this service.
-  const generating = withBusinessOperation(() => withSyncBusy('工资生成', () => generateMonthlyPayrollReports({ monthlyPayroll: input() })))
+  const generating = withBusinessOperation(() => withSyncBusy('工资生成', () => generateMonthlyPayrollReports({ monthlyPayroll: confirmedInput })))
   await Promise.race([paused, generating.then(result => { throw new Error([...result.messages, ...result.warnings].join('；')) })])
   const edit = await withBusinessOperation(async () => {
     state.db!.exec('UPDATE "退休工资" SET "住房补贴"=200 WHERE id=1')

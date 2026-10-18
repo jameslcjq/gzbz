@@ -44,3 +44,68 @@ it.each(['unit','sealed','row','file'])('R-GZ-20261018-DIFF: %s变化拒绝旧�
 })
 it('R-GZ-20261018-DIFF: 中间写入失败整批回滚',async()=>{const p=await preview(),before=rows();state.fail=true;await expect(apply(p.token)).rejects.toThrow('第二行');expect(rows()).toEqual(before);expect(state.db!.prepare('SELECT outdated FROM flags').get()!.outdated).toBe(0)})
 it('R-GZ-20261018-DIFF: 无预览旧入口不能写外部税，纯月结重算仍可用',async()=>{const before=rows();await expect(applyTaxAndRecomputeIntegratedActive(taxes())).rejects.toThrow('预览');expect(rows()).toEqual(before);await applyTaxAndRecomputeIntegratedActive({});expect(rows()).toEqual(before)})
+
+it('R-GZ-20261018-DIFF 已使用 token 与现已无差异的过期确认均拒绝', async () => {
+  const first = await preview()
+  await apply(first.token)
+  const saved = rows()
+  await expect(apply(first.token)).rejects.toThrow(/变化|预览/)
+  expect(rows()).toEqual(saved)
+  state.db!.exec('UPDATE "在职工资" SET "补扣工资"=20 WHERE id=1')
+  const stale = await preview()
+  state.db!.exec('UPDATE "在职工资" SET "补扣工资"=100 WHERE id=1')
+  const matched = rows()
+  await expect(apply(stale.token)).rejects.toThrow(/变化|预览/)
+  expect(rows()).toEqual(matched)
+})
+it('R-GZ-20261018-DIFF 保险、公积金、个税与最终合计一次完整确认，预览零写入', async () => {
+  state.db!.exec('UPDATE "在职工资" SET "养老保险缴费"=30,"公积金"=10 WHERE id IN (1,2)')
+  const plan = { manual: [], identityReviews: [], changes: [
+    { worksheetName:'在职工资',idCard:'ID1',name:'虚构1',fieldName:'养老保险缴费',sourceValue:80,targetValue:60,batchCode:'001',reason:'核定',updates:[{rowId:1,value:80},{rowId:2,value:0}] },
+    { worksheetName:'在职工资',idCard:'ID1',name:'虚构1',fieldName:'公积金',sourceValue:50,targetValue:20,batchCode:'001',reason:'核定',updates:[{rowId:1,value:50},{rowId:2,value:0}] }
+  ]}
+  const write = (token?:string) => applyTaxAndRecomputeIntegratedActive(taxes(),{clearTaxWhenMissing:false},{},{input:{...input,payrollReviewToken:token},sourceHash:payrollReviewSourceHash(input),activeWriteBackPlan:plan})
+  const before = rows()
+  let review: PayrollWriteReview | undefined
+  try { await write() } catch(error) {
+    expect(error).toBeInstanceOf(PayrollWriteReviewRequired)
+    review = (error as PayrollWriteReviewRequired).preview
+  }
+  expect(review).toBeDefined()
+  expect(rows()).toEqual(before)
+  expect(review!.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({idCard:'ID1',batchCode:'002',fieldName:'养老保险缴费',oldValue:30,newValue:0}),
+    expect.objectContaining({idCard:'ID1',batchCode:'001',fieldName:'公积金',oldValue:10,newValue:50}),
+    expect.objectContaining({idCard:'ID1',batchCode:'001',fieldName:'实发合计',newValue:770})
+  ]))
+  await write(review!.token)
+  expect(state.db!.prepare('SELECT "养老保险缴费" AS insurance,"公积金" AS housing,"实发合计" AS net FROM "在职工资" WHERE id=1').get()).toEqual({insurance:'80',housing:'50',net:'770'})
+})
+it('R-GZ-20261018-DIFF 已有独立业务写入时低层确认入口拒绝并释放', async () => {
+  const { withBusinessOperation } = await import('../../src/main/services/businessOperationGate')
+  let release!: () => void
+  const busy = withBusinessOperation(() => new Promise<void>(resolve => { release = resolve }))
+  await expect(apply()).rejects.toThrow('其他业务操作')
+  release(); await busy
+  await expect(preview()).resolves.toHaveProperty('token')
+})
+
+it('R-GZ-20261018-DIFF 纯重算标志优先，不能用混合参数绕过个税确认', async () => {
+  const before=rows()
+  await applyTaxAndRecomputeIntegratedActive(taxes(),{preserveExistingTaxField:true,recomputeBackpayInTaxCol:true})
+  expect(rows()).toEqual(before)
+})
+it('R-GZ-20261018-DIFF 其他工资显式来源合计不会被旧分项覆盖', async () => {
+  state.fields.push('应发工资小计')
+  state.db!.exec('ALTER TABLE "在职工资" ADD COLUMN "应发工资小计" TEXT')
+  state.db!.exec('CREATE TABLE "其他工资"(id INTEGER PRIMARY KEY,'+state.fields.map(f=>'"'+f+'" TEXT').join(',')+',md_updated_at TEXT)')
+  state.db!.exec('INSERT INTO "其他工资"(id,"姓名","证件号码","工资批次编码","住房补贴","应发工资小计","实发合计") VALUES(1,\'虚构遗补\',\'OTHER1\',\'001\',100,100,100)')
+  const plan={manual:[],identityReviews:[],changes:['应发工资小计','实发合计'].map(fieldName=>({worksheetName:'其他工资',idCard:'OTHER1',name:'虚构遗补',fieldName,sourceValue:200,targetValue:100,batchCode:'001',reason:'来源',updates:[{rowId:1,value:200}]}))}
+  const write=(token?:string)=>applyTaxAndRecomputeIntegratedActive({}, {preserveExistingTaxField:true},{},{input:{...input,payrollReviewToken:token},sourceHash:payrollReviewSourceHash(input),activeWriteBackPlan:plan})
+  let review:PayrollWriteReview|undefined
+  try{await write()}catch(error){expect(error).toBeInstanceOf(PayrollWriteReviewRequired);review=(error as PayrollWriteReviewRequired).preview}
+  expect(review?.rows.filter(row=>row.idCard==='OTHER1')).toHaveLength(2)
+  expect(state.db!.prepare('SELECT "实发合计" AS net FROM "其他工资"').get()!.net).toBe('100')
+  await write(review!.token)
+  expect(state.db!.prepare('SELECT "实发合计" AS net FROM "其他工资"').get()!.net).toBe('200')
+})

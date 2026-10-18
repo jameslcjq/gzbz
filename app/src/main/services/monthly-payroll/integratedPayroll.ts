@@ -290,7 +290,7 @@ async function applyTaxAndRecomputeIntegratedActiveExclusive(
     // 业务口径(仅工资表数据源)：补扣工资 = 补发负数 + 当月个税(个税文件为权威)。
     // 因为“补扣工资”这一列同时被配置为个税列(taxField)，若按纯个税列处理，没有个税文件时会被
     // 清零、连补发负数一起丢掉(历史 bug)。这里按“补发负数 + 个税”每遍重算，幂等。
-    const recomputeBackpay = options.recomputeBackpayInTaxCol === true && taxDeductionCol === taxCol
+    const recomputeBackpay = !options.preserveExistingTaxField && options.recomputeBackpayInTaxCol === true && taxDeductionCol === taxCol
     for (const [idCard, personRows] of rowsByIdCard.entries()) {
       const overrideTax = taxByIdCard[idCard]
       if (overrideTax !== undefined) taxApplied += 1
@@ -375,7 +375,7 @@ async function applyTaxAndRecomputeIntegratedActiveExclusive(
       }
       const payable = roundMoney(integratedSimplePayFields.reduce((sum, name) => sum + num(projected[col(name) ?? '']), 0))
       for (const [name,value] of [['应发工资小计',payable],['实发合计',roundMoney(payable-num(projected[col('代扣工资') ?? '']))]] as const) {
-        const column = col(name); if (column) proposed.set(column,value)
+        const column = col(name); if (column && !fields.has(name)) proposed.set(column,value)
       }
       let changed = false
       for (const [column,value] of proposed) {
@@ -449,6 +449,11 @@ export async function summarizeIntegratedActive(
     payableTotal: roundMoney(rows.reduce((sum, row) => sum + num(row.values['应发工资']), 0)),
     actualPayTotal: roundMoney(rows.reduce((sum, row) => sum + num(row.values['实发合计']), 0))
   }
+}
+
+export async function summarizeIntegratedOtherLikeWorksheet(worksheetName: '其他工资' | '退休工资'): Promise<IntegratedSimplePaySummary> {
+  const rows = await loadIntegratedRows(worksheetName)
+  return { rowCount: rows.length, actualPayTotal: roundMoney(rows.reduce((sum,row) => sum + num(row.values['实发合计']),0)) }
 }
 
 export async function recomputeIntegratedOtherLikeWorksheet(

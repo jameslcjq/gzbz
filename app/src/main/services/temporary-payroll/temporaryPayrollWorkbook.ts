@@ -305,8 +305,11 @@ export function parseTemporaryPayrollSheet(
       : netValue == null ? record : { ...record, declaredDeductionTotal: undefined, declaredNetPay: undefined }
     issues.push(...validateTemporaryPayrollRow(validationRecord))
     if (!options.deferDeclaredTotals && netValue != null && Number.isFinite(netValue) && netValue >= 0) {
-      const nullable = <K extends string>(group: string, values: Partial<Record<K, number>>): Partial<Record<K, number | null>> =>
-        Object.fromEntries(Object.entries(values).map(([key, value]) => [key, amountSources[group + '.' + key] === 'missing' ? null : value]))
+      const nullable = <K extends string>(group: string, values: Partial<Record<K, number>>): Partial<Record<K, number | null>> => {
+        const result: Partial<Record<K, number | null>> = {}
+        for (const key in values) result[key] = amountSources[group + '.' + key] === 'missing' ? null : values[key]
+        return result
+      }
       const totals = computeTemporaryPayrollLedgerRowTotals({
         ...record, department: '', jobTitle: '', businessType: '', bankName: '', bankAccount: '',
         taxIncomeCategory: '', remark: record.remark ?? '', bases: base,

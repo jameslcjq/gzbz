@@ -55,6 +55,7 @@ import {
   mergeIntegratedWriteBackPlans,
   recomputeIntegratedOtherLikeWorksheet,
   summarizeIntegratedActive,
+  summarizeIntegratedOtherLikeWorksheet,
   survivorCompareFields,
   type CompareSummary,
   type IntegratedIdCardResolver,
@@ -279,7 +280,8 @@ async function preprocessMonthlyPayrollExclusive(
     )
     const savedIdentityAliasCount = input.confirmIdentityFallback ? await saveConfirmedIdentityAliases(confirmableIdentityReviews) : 0
     await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax })
-    const integratedOtherPaySummary = await recomputeIntegratedOtherLikeWorksheet('其他工资')
+    const integratedOtherPaySummary = preparedWriteBackPlan.changes.some(change => change.worksheetName === '其他工资')
+      ? await summarizeIntegratedOtherLikeWorksheet('其他工资') : await recomputeIntegratedOtherLikeWorksheet('其他工资')
     const integratedRetiredPaySummary = await recomputeIntegratedOtherLikeWorksheet('退休工资')
     if (!input.confirmWriteBack) await runDetailImports(input, salary)
 

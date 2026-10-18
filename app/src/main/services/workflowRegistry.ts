@@ -53,10 +53,18 @@ export async function runWorkflow(
     throw new Error(workflow.blockedReason || `${workflow.name} 规则未完成，暂不允许执行`)
   }
 
-  await clearWorkflowLookupFailures(workflow.name)
+  const database = await getDatabase()
+  const oldFailures = await all<{ id: number }>(database, 'SELECT id FROM lookup_failures WHERE workflow = ?', [workflow.name])
   await assertNoIdentityDuplicatesBeforeWorkflow(workflow.name)
   const result = await workflow.run(payload)
-  await ensureWorkflowFailureDetails(workflow.name, result)
+  if (!result.payrollWriteReview && !result.monthlyPayrollWriteBack?.requiresIdentityConfirmation) {
+    // 预览没有业务副作用；只清理执行前的旧错误，保留执行中新记录的错误。
+    for (let index = 0; index < oldFailures.length; index += 200) {
+      const ids = oldFailures.slice(index, index + 200).map(row => row.id)
+      await run(database, 'DELETE FROM lookup_failures WHERE id IN (' + ids.map(() => '?').join(',') + ')', ids)
+    }
+    await ensureWorkflowFailureDetails(workflow.name, result)
+  }
   return {
     workflowKey: workflow.key,
     workflowName: workflow.name,
