@@ -667,3 +667,92 @@ describe('月度核对关卡', () => {
     expect(report.blockers.join()).toContain('认不出险种')
   })
 })
+
+describe('R-GZ-20261018-DIFF 增量净额保存与确认', () => {
+  const period='2026-09'
+  const headers=['姓名','证件号码','基本工资','津贴补贴','绩效工资','加班延时补助','其他工资','补发工资','本月实发数','本月实发数已扣公积金','养老个人','基本医疗个人','大额医疗个人','失业个人','公积金个人','养老单位','基本医疗单位','大额医疗单位','失业单位','工伤单位','生育单位','公积金单位','个税','考勤扣款','补扣工资','其他扣款','实发工资']
+  type Person=Record<string,string|number|null>
+  function workbook(path:string, people:Person[]) {
+    registerWorkbook(path,[['所属月份',period],headers,...people.map(person=>headers.map(label=>person[label]??null))],'临时人员工资')
+  }
+  function complete(person:Person):Person {
+    return {...Object.fromEntries(headers.filter(label=>!['姓名','证件号码','本月实发数','本月实发数已扣公积金','实发工资'].includes(label)).map(label=>[label,0])),...person}
+  }
+  async function ledger(version?:number) {
+    const {getTemporaryPayrollLedger}=await import('../../src/main/services/temporary-payroll/temporaryPayrollLedgerService')
+    return getTemporaryPayrollLedger({period,version})
+  }
+  async function seed() {
+    seedActiveFrom241(241)
+    workbook('/diff-initial.xlsx',[
+      complete({姓名:'虚构甲',证件号码:'TEST-DIFF-A',本月实发数:1000,本月实发数已扣公积金:'否',公积金个人:50,个税:10,养老单位:160,实发工资:940}),
+      complete({姓名:'虚构无证乙',证件号码:'',本月实发数:200,本月实发数已扣公积金:'是',实发工资:200}),
+      complete({姓名:'虚构旧丙',证件号码:'TEST-DIFF-C',基本工资:300,实发工资:300})
+    ])
+    await commitTemporaryPayrollImport('/diff-initial.xlsx',period)
+  }
+  const options=(p:Awaited<ReturnType<typeof previewTemporaryPayrollImport>>)=>({previewId:p.previewId,expectedVersion:p.existingVersion,sourceContentHash:p.sourceContentHash,confirmReplaceManualEdits:true})
+  it('重排稳定身份、空白保留、零及false更新、缺席与旧版保留、token一次性',async()=>{
+    await seed()
+    const before=await ledger(),first=before.rows.find(r=>r.idCard==='TEST-DIFF-A')!,second=before.rows.find(r=>r.name==='虚构无证乙')!,legacy=before.rows.find(r=>r.idCard==='TEST-DIFF-C')!
+    expect(legacy).toMatchObject({preTaxNetPay:null,netHousingIncluded:null,totals:{netPay:300}})
+    workbook('/diff-update.xlsx',[
+      {姓名:'虚构无证乙',证件号码:'',本月实发数:0,本月实发数已扣公积金:'否',实发工资:0},
+      {姓名:'虚构甲',证件号码:'TEST-DIFF-A',个税:20,实发工资:930}
+    ])
+    const preview=await previewTemporaryPayrollImport('/diff-update.xlsx',period)
+    expect(preview.blockers).toEqual([]);expect(preview.issues).toEqual([])
+    expect(preview).toMatchObject({existingVersion:1,peopleCount:3,addedPeople:[],removedPeople:[],netPay:1230})
+    expect(preview.personDifferences).toEqual(expect.arrayContaining([
+      expect.objectContaining({idCard:'TEST-DIFF-A',kind:'changed',changes:expect.arrayContaining([
+        {field:'otherDeductions.personalTax',before:10,after:20},{field:'totals.netPay',before:940,after:930}
+      ])}),
+      expect.objectContaining({name:'虚构无证乙',kind:'changed',changes:expect.arrayContaining([
+        {field:'preTaxNetPay',before:200,after:0},{field:'netHousingIncluded',before:true,after:false}
+      ])})
+    ]))
+    await expect(commitRawTemporaryImport('/diff-update.xlsx',period,options(preview))).resolves.toMatchObject({importVersion:2,replacedVersion:1,peopleCount:3})
+    const after=await ledger()
+    expect(after.rows.find(r=>r.idCard==='TEST-DIFF-A')).toMatchObject({rowIndex:first.rowIndex,preTaxNetPay:1000,netHousingIncluded:false,personalInsurance:{housing:50},employerInsurance:{'pension-enterprise':160},otherDeductions:{personalTax:20},totals:{netPay:930,complete:{netPay:true}}})
+    expect(after.rows.find(r=>r.name==='虚构无证乙')).toMatchObject({rowIndex:second.rowIndex,preTaxNetPay:0,netHousingIncluded:false,totals:{netPay:0,complete:{netPay:true}}})
+    expect(after.rows.find(r=>r.idCard==='TEST-DIFF-C')).toEqual(legacy)
+    expect((await ledger(1)).rows).toEqual(before.rows)
+    await expect(commitRawTemporaryImport('/diff-update.xlsx',period,options(preview))).rejects.toThrow('旧预览或无预览不可提交')
+    expect((await ledger()).rows).toEqual(after.rows)
+    expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_periods').get()).toEqual({n:2})
+    expect(state.db!.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  })
+  it('部分来源声明必须按合并后核对，不能按传入零小计放行',async()=>{
+    await seed();const before=await ledger()
+    workbook('/diff-good.xlsx',[{姓名:'虚构甲',证件号码:'TEST-DIFF-A',实发工资:940}])
+    const good=await previewTemporaryPayrollImport('/diff-good.xlsx',period)
+    expect(good.blockers).toEqual([]);expect(good.issues).toEqual([]);expect(good.netPay).toBe(1440)
+    workbook('/diff-bad.xlsx',[{姓名:'虚构甲',证件号码:'TEST-DIFF-A',实发工资:0}])
+    const bad=await previewTemporaryPayrollImport('/diff-bad.xlsx',period)
+    expect(bad.issues.map(i=>i.code)).toContain('net-pay-mismatch')
+    await expect(commitRawTemporaryImport('/diff-bad.xlsx',period,options(bad))).rejects.toThrow('不通过校验')
+    expect((await ledger()).rows).toEqual(before.rows)
+    expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_periods').get()).toEqual({n:1})
+  })
+  it('同版本原值改变拒绝旧预览且不覆盖目标',async()=>{
+    await seed()
+    workbook('/diff-stale.xlsx',[{姓名:'虚构甲',证件号码:'TEST-DIFF-A',个税:20}])
+    const preview=await previewTemporaryPayrollImport('/diff-stale.xlsx',period)
+    expect(preview.blockers).toEqual([])
+    state.db!.prepare('UPDATE temporary_payroll_records SET pre_tax_net_pay=1001 WHERE id_card=?').run('TEST-DIFF-A')
+    const changed=await ledger()
+    expect(changed.importVersion).toBe(1)
+    await expect(commitRawTemporaryImport('/diff-stale.xlsx',period,options(preview))).rejects.toThrow('预览来源或目标工资已变化')
+    expect((await ledger()).rows).toEqual(changed.rows)
+    expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_periods').get()).toEqual({n:1})
+  })
+  it('不明确的非空公积金口径不能沿用旧确认值',async()=>{
+    await seed();const before=await ledger()
+    workbook('/diff-unknown.xlsx',[{姓名:'虚构甲',证件号码:'TEST-DIFF-A',本月实发数:950,本月实发数已扣公积金:'待定'}])
+    const preview=await previewTemporaryPayrollImport('/diff-unknown.xlsx',period)
+    expect(preview.issues.some(i=>i.message.includes('须明确填写是或否'))).toBe(true)
+    await expect(commitRawTemporaryImport('/diff-unknown.xlsx',period,options(preview))).rejects.toThrow('不通过校验')
+    expect((await ledger()).rows).toEqual(before.rows)
+    expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_periods').get()).toEqual({n:1})
+  })
+})

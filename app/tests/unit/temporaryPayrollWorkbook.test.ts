@@ -266,3 +266,12 @@ describe('R-GZ-20261018-DIFF 扣五险后税前口径', () => {
     expect(parseTemporaryPayrollSheet([['姓名','证件号码','本月实发数'],['','',amount]]).issues.map(i=>i.code)).toContain('missing-identity')
   })
 })
+
+it.each([false,true])('R-GZ-20261018-DIFF 非空但不明确的公积金口径拒绝，不冒充空白：%s', deferDeclaredTotals => {
+  const headers=['姓名','证件号码','本月实发数','本月实发数已扣公积金']
+  const bad=parseTemporaryPayrollSheet([headers,['虚构','TEST-UNKNOWN',900,'待定']], undefined, {deferDeclaredTotals})
+  expect(bad.issues.some(issue=>issue.message.includes('须明确填写是或否'))).toBe(true)
+  const blank=parseTemporaryPayrollSheet([headers,['虚构','TEST-UNKNOWN',900,'']], undefined, {deferDeclaredTotals})
+  expect(blank.issues).toEqual([])
+  expect(blank.netAmountsByRow?.[0].netHousingIncluded).toBeNull()
+})

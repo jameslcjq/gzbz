@@ -536,9 +536,9 @@ it('final insurance result survives an attempted ordinary delete with SQLite rol
 
 
 // R-GZ-20261017-TEMP-CLOSE: exercise the real archive/cancel entry points and SQLite.
-async function seedTemporaryClose(month = 8): Promise<number> {
+async function seedTemporaryClose(month = 8, overrides: Partial<import('../../src/shared/temporaryPayrollLedger').TemporaryPayrollLedgerRowInput> = {}): Promise<number> {
   await ensureTemporaryPayrollSchema(state.db as never)
-  const normalized = normalizeTemporaryPayrollLedgerRows([temporaryCloseFixture])
+  const normalized = normalizeTemporaryPayrollLedgerRows([{ ...temporaryCloseFixture, ...overrides }])
   const ledgerRows = withTemporaryPayrollAmountSources(normalized, 'manual')
   const inserted = state.db!.prepare(`INSERT INTO temporary_payroll_periods
     (unit_key,unit_code,unit_name,year,month,import_version,is_current,status,funding_json)
@@ -577,13 +577,54 @@ describe('临时工资统一月结生命周期', () => {
     expect(await readTemporaryPayrollLedgerRows(sourceId)).toEqual(sourceRows)
     expect(historyCount()).toBe(0)
   })
+
+  it.each([
+    { label: '已扣公积金', amount: 900, included: true, housing: 50, tax: 20, backDeduction: 30, sourceNet: 850, nextNet: 880 },
+    { label: '未扣公积金', amount: 900, included: false, housing: 50, tax: 20, backDeduction: 30, sourceNet: 800, nextNet: 830 },
+    { label: '明确零额', amount: 0, included: null, housing: 0, tax: 0, backDeduction: 0, sourceNet: 0, nextNet: 0 },
+    { label: '旧模式空值', amount: null, included: null, housing: 0, tax: 20, backDeduction: 30, sourceNet: 970, nextNet: 900 }
+  ])('R-GZ-20261018-DIFF: $label 净额口径完整封存、结转和反月结', async testCase => {
+    const sourceId = await seedTemporaryClose(8, {
+      preTaxNetPay: testCase.amount, netHousingIncluded: testCase.included,
+      personalInsurance: { ...temporaryCloseFixture.personalInsurance, housing: testCase.housing },
+      otherDeductions: { ...temporaryCloseFixture.otherDeductions, personalTax: testCase.tax, backDeduction: testCase.backDeduction }
+    })
+    const sourceRows = await readTemporaryPayrollLedgerRows(sourceId)
+    expect(sourceRows[0].totals.netPay).toBe(testCase.sourceNet)
+    const result = await archiveMonthlyPayrollRun(1)
+    const historical = state.db!.prepare("SELECT values_json FROM history_salary_records WHERE salary_type_id='local-temporary'").get()!
+    const values = JSON.parse(String(historical.values_json))
+    expect(values['扣五险后个税前金额']).toBe(testCase.amount)
+    expect(values['本月金额已扣公积金']).toBe(testCase.included)
+    expect(values['实发合计']).toBe(testCase.sourceNet)
+    expect(JSON.parse(values['临时工资完整快照']).row).toEqual(sourceRows[0])
+    const next = temporaryPeriods()[1]
+    const nextRows = await readTemporaryPayrollLedgerRows(next.id)
+    expect(nextRows[0]).toMatchObject({
+      preTaxNetPay: testCase.amount, netHousingIncluded: testCase.included,
+      earnings: { basicSalary: 1000, backPay: 0 },
+      otherDeductions: { personalTax: testCase.tax, backDeduction: 0 },
+      totals: { netPay: testCase.nextNet }
+    })
+    expect(nextRows[0].employerInsurance).toEqual(sourceRows[0].employerInsurance)
+    expect(nextRows[0].amountSources.preTaxNetPay).toBe(sourceRows[0].amountSources.preTaxNetPay)
+    expect(next.funding_json).toBe(temporaryPeriods()[0].funding_json)
+    expect(result.files.every(existsSync)).toBe(true)
+    await archiveMonthlyPayrollRun(1)
+    expect(temporaryPeriods()).toHaveLength(2)
+    await cancelMonthlyPayrollMonthClose(1)
+    expect(temporaryPeriods()).toHaveLength(1)
+    expect(temporaryPeriods()[0].status).toBe('draft')
+    expect(await readTemporaryPayrollLedgerRows(sourceId)).toEqual(sourceRows)
+    expect(historyCount()).toBe(0)
+  })
   it('预先存在的下月版本在封存及移动文件之前阻断，绝不覆盖', async () => {
     await seedTemporaryClose(); await seedTemporaryClose(9)
     const before = temporaryPeriods(), original = runRow().source_salary_path
     await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('下月已有')
     expect(temporaryPeriods()).toEqual(before); expect(historyCount()).toBe(0); expect(existsSync(original)).toBe(true)
   })
-  it.each(['funding', 'employer', 'source'])('封存后 %s 变化会阻止重试并保留旧历史', async change => {
+  it.each(['funding', 'employer', 'source', 'netAmount', 'netHousing'])('封存后 %s 变化会阻止重试并保留旧历史', async change => {
     await seedTemporaryClose()
     state.failLog = 2
     await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('模拟文件日志失败')
@@ -591,6 +632,8 @@ describe('临时工资统一月结生命周期', () => {
     if (change === 'funding') state.db!.exec("UPDATE temporary_payroll_periods SET funding_json='{}'")
     if (change === 'employer') state.db!.exec('UPDATE temporary_payroll_records SET pension_employer=999')
     if (change === 'source') state.db!.exec("UPDATE temporary_payroll_records SET amount_sources_json='{}'")
+    if (change === 'netAmount') state.db!.exec('UPDATE temporary_payroll_records SET pre_tax_net_pay=900')
+    if (change === 'netHousing') state.db!.exec('UPDATE temporary_payroll_records SET net_housing_included=0')
     state.failLog = 0
     await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('临时工资源版本或内容已变化')
     expect(state.db!.prepare('SELECT * FROM history_salary_records').all()).toEqual(history)

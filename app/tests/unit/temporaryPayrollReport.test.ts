@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { computeTemporaryPayrollLedgerRowTotals, summarizeTemporaryPayrollLedger } from '../../src/shared/temporaryPayrollLedger'
 import { temporaryPayrollOutputFixture } from '../fixtures/temporaryPayrollLedgerOutput'
 import {
   buildTemporaryPayrollReport,
@@ -140,4 +141,32 @@ it.each([{ preTaxNetPay: -1 }, { preTaxNetPay: Number.MAX_VALUE }, { netHousingI
   const source = snapshot()
   Object.assign(source.rows[0],fields)
   expect(() => parseTemporaryPayrollReportSnapshot(JSON.stringify(source),source.period,source.version)).toThrow('快照无效')
+})
+
+describe('R-GZ-20261018-DIFF 新口径输出不信任失配快照合计', () => {
+  function valid() {
+    const source=snapshot()
+    source.rows[0].preTaxNetPay=900.13
+    source.rows[0].netHousingIncluded=false
+    source.rows[0].totals=computeTemporaryPayrollLedgerRowTotals(source.rows[0])
+    source.totals=summarizeTemporaryPayrollLedger(source.rows)
+    return source
+  }
+  it.each([false,true])('一致快照按当前或历史模式原样输出：%s', historical => {
+    const source=valid()
+    const loaded=parseTemporaryPayrollReportSnapshot(JSON.stringify(source),source.period,source.version)
+    const before=JSON.stringify(loaded)
+    expect(buildTemporaryPayrollReport(loaded,{includeEmployer:true,historical}).html).toContain('828.13')
+    expect(JSON.stringify(loaded)).toBe(before)
+  })
+  it.each(['net','deduction','complete','aggregate'])('不一致%s拒绝而不重写历史', kind => {
+    const source=valid()
+    if(kind==='net')source.rows[0].totals.netPay+=1
+    if(kind==='deduction')source.rows[0].totals.deductionTotal+=1
+    if(kind==='complete')source.rows[0].totals.complete.netPay=false
+    if(kind==='aggregate')source.totals.netPay+=1
+    const before=JSON.stringify(source)
+    expect(()=>buildTemporaryPayrollReport(source,{includeEmployer:true,historical:true})).toThrow('不一致')
+    expect(JSON.stringify(source)).toBe(before)
+  })
 })

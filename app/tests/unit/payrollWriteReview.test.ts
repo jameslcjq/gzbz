@@ -79,7 +79,7 @@ it('R-GZ-20261018-DIFF 保险、公积金、个税与最终合计一次完整确
     expect.objectContaining({idCard:'ID1',batchCode:'001',fieldName:'实发合计',newValue:770})
   ]))
   await write(review!.token)
-  expect(state.db!.prepare('SELECT "养老保险缴费" AS insurance,"公积金" AS housing,"实发合计" AS net FROM "在职工资" WHERE id=1').get()).toEqual({insurance:'80',housing:'50',net:'770'})
+  expect(state.db!.prepare('SELECT CAST("养老保险缴费" AS REAL) AS insurance,CAST("公积金" AS REAL) AS housing,CAST("实发合计" AS REAL) AS net FROM "在职工资" WHERE id=1').get()).toEqual({insurance:80,housing:50,net:770})
 })
 it('R-GZ-20261018-DIFF 已有独立业务写入时低层确认入口拒绝并释放', async () => {
   const { withBusinessOperation } = await import('../../src/main/services/businessOperationGate')
@@ -107,5 +107,5 @@ it('R-GZ-20261018-DIFF 其他工资显式来源合计不会被旧分项覆盖', 
   expect(review?.rows.filter(row=>row.idCard==='OTHER1')).toHaveLength(2)
   expect(state.db!.prepare('SELECT "实发合计" AS net FROM "其他工资"').get()!.net).toBe('100')
   await write(review!.token)
-  expect(state.db!.prepare('SELECT "实发合计" AS net FROM "其他工资"').get()!.net).toBe('200')
+  expect(Number(state.db!.prepare('SELECT "实发合计" AS net FROM "其他工资"').get()!.net)).toBe(200)
 })

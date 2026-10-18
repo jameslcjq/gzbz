@@ -272,7 +272,11 @@ export function parseTemporaryPayrollSheet(
     }
 
     if (netValue != null && (!Number.isFinite(netValue) || netValue < 0 || netValue > Number.MAX_SAFE_INTEGER / 100)) issues.push({rowIndex:index+1,code:'invalid-amount',message:'本月实发数必须是非负数字'})
-    netAmountsByRow.push({preTaxNetPay: netValue == null ? null : roundCent(netValue), netHousingIncluded: netHousingIndex >= 0 ? parseYesNo(row[netHousingIndex]) ?? null : null})
+    const netHousingIncluded = netHousingIndex >= 0 ? parseYesNo(row[netHousingIndex]) : undefined
+    if (netHousingIndex >= 0 && hasValue(row[netHousingIndex]) && netHousingIncluded === undefined) {
+      issues.push({rowIndex:index+1,code:'invalid-amount',message:'本月实发数已扣公积金须明确填写是或否；空白保留原值，不能填写不明确口径'})
+    }
+    netAmountsByRow.push({preTaxNetPay: netValue == null ? null : roundCent(netValue), netHousingIncluded: netHousingIncluded ?? null})
     const record: TemporaryPayrollRow = {
       // 行号按工作表实际行号（1 基），报错时用户能直接定位。
       rowIndex: index + 1,
@@ -313,7 +317,7 @@ export function parseTemporaryPayrollSheet(
       const totals = computeTemporaryPayrollLedgerRowTotals({
         ...record, department: '', jobTitle: '', businessType: '', bankName: '', bankAccount: '',
         taxIncomeCategory: '', remark: record.remark ?? '', bases: base,
-        preTaxNetPay: roundCent(netValue), netHousingIncluded: netHousingIndex >= 0 ? parseYesNo(row[netHousingIndex]) ?? null : null,
+        preTaxNetPay: roundCent(netValue), netHousingIncluded: netHousingIncluded ?? null,
         earnings: nullable('earnings', earnings), personalInsurance: nullable('personalInsurance', personalInsurance),
         employerInsurance: nullable('employerInsurance', employerInsurance), otherDeductions: nullable('otherDeductions', otherDeductions)
       })

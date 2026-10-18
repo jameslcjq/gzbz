@@ -2,6 +2,7 @@ import { roundCent, type InsuranceItemKey } from '../../../shared/temporaryPayro
 import {
   TEMPORARY_PAYROLL_COVERAGE_FIELDS,
   computeTemporaryPayrollLedgerRowTotals,
+  summarizeTemporaryPayrollLedger,
   type TemporaryPayrollAmountSource,
   type TemporaryPayrollLedger,
   type TemporaryPayrollLedgerRow
@@ -320,6 +321,19 @@ export function buildTemporaryPayrollReport(
 ): TemporaryPayrollRenderedReport {
   const blocked = snapshot.rows.filter(row => row.preTaxNetPay != null && !computeTemporaryPayrollLedgerRowTotals(row).complete.netPay)
   if (blocked.length) throw new Error('临时工资到账金额待核查，不能输出：' + blocked.map(row => row.name).join('、') + '；请补齐个税、额外扣款及公积金扣除口径')
+  if (snapshot.rows.some(row => row.preTaxNetPay != null)) {
+    const totalKeys = ['grossPay','personalInsuranceTotal','otherDeductionTotal','deductionTotal','netPay','employerTotal','personalTax'] as const
+    const completeKeys = ['grossPay','deductionTotal','netPay','employerTotal','personalTax'] as const
+    const agrees = (stored: TemporaryPayrollLedgerRow['totals'], actual: TemporaryPayrollLedgerRow['totals']) =>
+      totalKeys.every(key => Number.isFinite(stored[key]) && Math.abs(stored[key] - actual[key]) < 0.005) &&
+      completeKeys.every(key => stored.complete[key] === actual.complete[key])
+    if (snapshot.rows.some(row => row.preTaxNetPay != null && !agrees(row.totals, computeTemporaryPayrollLedgerRowTotals(row)))) {
+      throw new Error('临时工资输出快照合计与明细不一致，不能重出')
+    }
+    if (!agrees(snapshot.totals, summarizeTemporaryPayrollLedger(snapshot.rows))) {
+      throw new Error('临时工资输出快照汇总与明细不一致，不能重出')
+    }
+  }
   const selected = [...EARNINGS, ...PERSONAL, ...OTHER, ...(options.includeEmployer ? EMPLOYER : [])]
   const warnings: string[] = []
   if (snapshot.rows.some((row) => selected.some((field) => sourceOf(row, field) === 'missing'))) {
