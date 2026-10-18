@@ -100,6 +100,8 @@ export interface TemporaryPayrollDraft {
 export function cloneTemporaryPayrollRow(row: TemporaryPayrollLedgerRowInput): TemporaryPayrollLedgerRowInput {
   return {
     rowIndex: row.rowIndex,
+    preTaxNetPay: row.preTaxNetPay ?? null,
+    netHousingIncluded: row.netHousingIncluded ?? null,
     name: row.name,
     idCard: row.idCard,
     department: row.department,
@@ -211,6 +213,8 @@ const fieldLabels = new Map<string, string>([
 ])
 
 export function temporaryPayrollFieldLabel(field: string): string {
+  if (field === 'preTaxNetPay') return '扣五险后个税前金额'
+  if (field === 'netHousingIncluded') return '本月金额已扣公积金'
   return fieldLabels.get(field) ?? field
 }
 
@@ -313,9 +317,9 @@ export function buildTemporaryPayrollImportConfirmation(preview: TemporaryPayrol
     ''
   ]
   if (preview.hasManualEdits) {
-    lines.push('本月已有人工修改。本次导入将整月替换当前内容，旧版本保留；新文件没有的人将从当前版本移除。')
+    lines.push('本月已有人工修改。本次增量更新，旧版本保留。请核对以下全部旧值与新值；只更新明确提供的不同值，空白及未出现人员保留。')
   } else if (preview.existingVersion > 0) {
-    lines.push('本次导入将整月替换当前第 ' + preview.existingVersion + ' 版，旧版本保留，不会累加工资。')
+    lines.push('本次导入将增量更新当前第 ' + preview.existingVersion + ' 版，旧版本保留，不会累加工资；未提供字段和未出现人员保留。')
   } else {
     lines.push('确认后保存为本月第一版工资。')
   }

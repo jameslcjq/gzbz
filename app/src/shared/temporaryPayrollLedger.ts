@@ -8,7 +8,7 @@ import type {
   TemporaryPayrollStatus,
   TemporaryPayrollSummary
 } from './temporaryPayroll'
-import { computeTemporaryPayrollRowTotals, summarizeTemporaryPayroll } from './temporaryPayroll'
+import { computeTemporaryPayrollRowTotals, summarizeTemporaryPayroll, roundCent } from './temporaryPayroll'
 import type { TemporaryPayrollReconcileReport } from './insuranceDeclaration'
 
 /** 金额来源由主进程生成；空白与明确填写的 0 分开保存。 */
@@ -29,6 +29,9 @@ export type TemporaryPayrollNullableAmounts<K extends string> = Partial<Record<K
 /** 全月提交；rowIndex 是本版本内稳定行标识，不能使用数据库自增 ID 跨机器识别。 */
 export interface TemporaryPayrollLedgerRowInput {
   rowIndex: number
+  /** 已扣个人五险、未扣个税；null保留旧算法。 */
+  preTaxNetPay?: number | null
+  netHousingIncluded?: boolean | null
   name: string
   idCard: string
   department: string
@@ -136,6 +139,7 @@ export interface SaveTemporaryPayrollLedgerInput {
 }
 
 export interface TemporaryPayrollImportOptions {
+  previewId?: string
   expectedVersion: number
   /** 解析内容的 SHA-256 指纹，不是原始文件字节的哈希。 */
   sourceContentHash: string
@@ -198,14 +202,23 @@ export function computeTemporaryPayrollLedgerRowTotals(row: TemporaryPayrollLedg
   const grossPay = complete(TEMPORARY_PAYROLL_EARNING_FIELDS, row.earnings)
   const deductionTotal = complete(TEMPORARY_PAYROLL_PERSONAL_ITEMS, row.personalInsurance) &&
     complete(TEMPORARY_PAYROLL_OTHER_DEDUCTION_FIELDS, row.otherDeductions)
+  const totals = computeTemporaryPayrollRowTotals(temporaryPayrollLedgerCalculationRow(row))
+  const netBasis = row.preTaxNetPay != null
+  const housing = row.personalInsurance.housing
+  const housingKnown = housing === 0 || (typeof housing === 'number' && typeof row.netHousingIncluded === 'boolean') || (housing == null && row.coverage.housing === false)
+  const extraHousing = housingKnown && row.netHousingIncluded === false ? housing ?? 0 : 0
+  if (netBasis) {
+    totals.deductionTotal = roundCent(totals.otherDeductionTotal + extraHousing)
+    totals.netPay = roundCent(row.preTaxNetPay! - totals.deductionTotal)
+  }
   return {
-    ...computeTemporaryPayrollRowTotals(temporaryPayrollLedgerCalculationRow(row)),
+    ...totals,
     personalTax: typeof row.otherDeductions.personalTax === 'number' && Number.isFinite(row.otherDeductions.personalTax)
       ? row.otherDeductions.personalTax : 0,
     complete: {
       grossPay,
-      deductionTotal,
-      netPay: grossPay && deductionTotal,
+      deductionTotal: netBasis ? housingKnown && complete(TEMPORARY_PAYROLL_OTHER_DEDUCTION_FIELDS, row.otherDeductions) : deductionTotal,
+      netPay: netBasis ? housingKnown && complete(TEMPORARY_PAYROLL_OTHER_DEDUCTION_FIELDS, row.otherDeductions) : grossPay && deductionTotal,
       employerTotal: complete(TEMPORARY_PAYROLL_EMPLOYER_ITEMS, row.employerInsurance),
       personalTax: complete(['personalTax'], row.otherDeductions)
     }
@@ -223,6 +236,8 @@ export function summarizeTemporaryPayrollLedger(rows: readonly TemporaryPayrollL
   ])
   return {
     ...summary,
+    deductionTotal: roundCent(totals.reduce((sum,row)=>sum+row.deductionTotal,0)),
+    netPay: roundCent(totals.reduce((sum, row) => sum + row.netPay, 0)),
     complete: {
       grossPay: totals.every((row) => row.complete.grossPay),
       deductionTotal: totals.every((row) => row.complete.deductionTotal),
@@ -233,4 +248,34 @@ export function summarizeTemporaryPayrollLedger(rows: readonly TemporaryPayrollL
     missingAmountCount: amountEntries.filter((value) => value == null).length,
     legacyAmountCount: rows.reduce((count, row) => count + Object.values((row as Partial<TemporaryPayrollLedgerRow>).amountSources ?? {}).filter((source) => source === 'legacy').length, 0)
   }
+}
+
+/** R-GZ-20261018-DIFF：只合并明确值；不删除缺席人员，不以表内行号改变身份。 */
+export function mergeTemporaryPayrollImportRows(previous: readonly TemporaryPayrollLedgerRowInput[], incoming: readonly TemporaryPayrollLedgerRowInput[]): TemporaryPayrollLedgerRowInput[] {
+  const result = structuredClone([...previous])
+  const used = new Set<number>()
+  let nextIndex = Math.max(0, ...previous.map(row => row.rowIndex)) + 1
+  for (const row of incoming) {
+    const matches = previous.filter(old => row.idCard ? old.idCard === row.idCard : !old.idCard && old.name === row.name)
+    const ambiguousName = previous.some(old => old.name === row.name && old.idCard !== row.idCard && (!old.idCard || !row.idCard))
+    if (matches.length > 1 || ambiguousName) throw new Error('人员身份不明确：' + row.name + '，请补齐证件并核实重名后重新预览')
+    const old = matches[0]
+    if (old && used.has(old.rowIndex)) throw new Error('导入人员身份重复：' + row.name)
+    if (old) used.add(old.rowIndex)
+    const merged = structuredClone(old ?? row)
+    merged.rowIndex = old?.rowIndex ?? nextIndex++
+    for (const key of ['name','idCard','department','jobTitle','businessType','bankName','bankAccount','taxIncomeCategory','remark'] as const) {
+      if (row[key]?.trim()) merged[key] = row[key]
+    }
+    for (const key of ['preTaxNetPay','netHousingIncluded'] as const) {
+      if (row[key] != null) Object.assign(merged, {[key]: row[key]})
+    }
+    for (const group of ['earnings','personalInsurance','employerInsurance','otherDeductions','coverage','bases'] as const) {
+      const supplied = Object.fromEntries(Object.entries(row[group]).filter(([,value]) => value != null))
+      Object.assign(merged, {[group]: {...old?.[group], ...supplied}})
+    }
+    if (old) result[result.findIndex(item => item.rowIndex === old.rowIndex)] = merged
+    else result.push(merged)
+  }
+  return result
 }

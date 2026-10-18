@@ -131,8 +131,9 @@ it('R-GZ-20261017-ANNUAL-A preview and new-file export never mutate payroll or s
 
 it('R-GZ-20261017-ANNUAL-A confirmed batch writes once, clears other batch and recomputes totals', async () => {
   const p = await preview(), output = await exportDraft(p)
-  expect(output.reviewRows.map(r => [r.batchCode, r.oldValue, r.newValue])).toEqual([['001', 10, 100], ['002', 10, 0]])
-  expect(output.reviewRows[1].reason).toContain('清零')
+  expect(output.reviewRows.filter(r=>r.fieldName==='养老保险缴费').map(r => [r.batchCode, r.oldValue, r.newValue])).toEqual([['001', 10, 100], ['002', 10, 0]])
+  expect(output.reviewRows.find(r=>r.batchCode==='002' && r.fieldName==='养老保险缴费')?.reason).toContain('清零')
+  expect(output.reviewRows.some(r=>r.fieldName==='实发合计')).toBe(true)
   await expect(applySocialInsuranceBase(p)).rejects.toThrow('失效')
   const applied = await applySocialInsuranceBase(output)
   expect(applied.status).toBe('applied')

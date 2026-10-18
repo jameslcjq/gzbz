@@ -503,6 +503,7 @@ export interface TemporaryPayrollPeriodSummary {
 }
 
 export interface TemporaryPayrollImportPreview {
+  previewId?: string
   period: string
   unitName: string
   preparedBy: string

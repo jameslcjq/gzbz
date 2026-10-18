@@ -1,4 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, existsSync } from 'node:fs'
+import { mergeTemporaryPayrollImportRows, summarizeTemporaryPayrollLedger, computeTemporaryPayrollLedgerRowTotals } from '../../../shared/temporaryPayrollLedger'
 import { all, get, getDatabase, run } from '../../db/connection'
 import { ensureTemporaryPayrollSchema } from '../../db/temporaryPayrollSchema'
 import { historyUnitKey } from '../historySalary'
@@ -12,6 +14,7 @@ import {
   persistTemporaryPayrollLedgerVersion,
   readTemporaryPayrollActivePeople,
   readTemporaryPayrollLedgerRows,
+  readTemporaryPayrollStoredPeriod,
   readTemporaryPayrollUnitContext,
   splitTemporaryPayrollPeriod,
   withTemporaryPayrollAmountSources
@@ -39,12 +42,17 @@ export type {
   TemporaryPayrollStatus
 }
 
+type ImportDraft = { path: string; period: string; unitKey: string; contentHash: string; fileHash: string | null; targetHash: string; version: number; rows: TemporaryPayrollLedgerRowInput[] }
+const fileHash = (path: string) => existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex') : null
+const importDrafts = new Map<string, ImportDraft>()
+const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
 /**
  * 临时人员月度工资表的落库。
  *
- * **整月替换，保留版本。** 同一个月再次导入时，新建一个 `import_version`，把旧版本的
- * `is_current` 清掉，旧明细原样留着。这与三张工资表的「非空只增不改」正好相反，是故意的：
- * 临时工资现在允许人工编辑；重导人工版本必须绑定预览的内容及版本，并明确确认整月替换。
+ * **增量更新，保留版本。** 同一个月再次导入时，新建一个 `import_version`，把旧版本的
+ * `is_current` 清掉，旧明细原样留着。新版本按明确提供字段合并，空白和缺席人员保留。
+ * 人工修改冲突必须展示旧新值，并绑定预览内容及版本确认。
  * 修改与导入都形成新版本，原记录及付款事实继续保留，不改变三张工资表的导入规则。
  */
 
@@ -136,7 +144,9 @@ async function previewTemporaryPayrollImportUnlocked(
   parsedOverride?: Awaited<ReturnType<typeof parseTemporaryPayrollWorkbook>>
 ): Promise<TemporaryPayrollImportPreview> {
   await ensureSchema()
+  const sourceBytesHash = fileHash(filePath)
   const parsed = parsedOverride ?? await parseTemporaryPayrollWorkbook(filePath)
+  if (fileHash(filePath) !== sourceBytesHash) throw new Error("来源文件读取期间变化，请重新预览")
   const blockers: string[] = []
   const currentPeriod = await currentTemporaryPayrollPeriod()
   const period = resolveImportPeriod(parsed, fallbackPeriod ?? currentPeriod, blockers)
@@ -152,7 +162,7 @@ async function previewTemporaryPayrollImportUnlocked(
   const duplicates = findDuplicatePeople(parsed.rows)
   for (const item of duplicates) {
     // 按姓名判定的重复可能是两个同名的人，不能直接当错误拦死，但必须让人去确认。
-    if (item.byName) warnings.push(`「${item.label}」在本月出现多次，且没有证件号码可区分，请确认是不是两个同名的人`)
+    if (item.byName) blockers.push(`「${item.label}」重名且缺少证件号码，无法确定身份，请补齐后重新预览`)
     else blockers.push(`同月证件号码重复：${item.label}`)
   }
 
@@ -187,14 +197,21 @@ async function previewTemporaryPayrollImportUnlocked(
   const incomingPeople = parsed.rows.map((row) => `${row.name}|${row.idCard}`)
   const incomingRows = importedLedgerRows(parsed)
   const oldRows = existing ? await readTemporaryPayrollLedgerRows(existing.id) : []
+  let mergedRows = incomingRows
+  try { mergedRows = mergeTemporaryPayrollImportRows(oldRows, incomingRows) } catch (error) { blockers.push(error instanceof Error ? error.message : String(error)) }
   const sourceContentHash = createHash('sha256').update(JSON.stringify({
     period, unitName: parsed.unitName, preparedBy: parsed.preparedBy, reviewedBy: parsed.reviewedBy,
-    rows: incomingRows, issues: parsed.issues
+    rows: incomingRows, issues: parsed.issues, bytes: existsSync(filePath) ? createHash('sha256').update(readFileSync(filePath)).digest('hex') : null
   })).digest('hex')
   const hasManualEdits = Number(existing?.has_manual_edits) === 1
-  if (hasManualEdits) warnings.push('本月含人工修改；确认整月替换后，旧人工版本保留在历史中，新版以本次导入为准')
+  if (hasManualEdits) warnings.push('本月含人工修改；以下列出全部旧值与新值，只有明确提供的不同值会更新，未提供字段保留。')
 
-  const summary = summarizeTemporaryPayroll(parsed.rows)
+  const summary = summarizeTemporaryPayrollLedger(mergedRows)
+  for (const row of mergedRows) {
+    if (row.preTaxNetPay != null && !summarizeTemporaryPayrollLedger([row]).complete.netPay) warnings.push(row.name + '：到账待核查，请补齐个税/额外扣款及公积金扣除口径；不反推应发')
+  }
+  const previewId = randomUUID()
+  importDrafts.set(previewId, {path:filePath,period,unitKey,contentHash:sourceContentHash,fileHash:sourceBytesHash,targetHash:fingerprint({period:await readTemporaryPayrollStoredPeriod(unitKey,period),rows:oldRows}),version:existing?.import_version ?? 0,rows:mergedRows})
   if (summary.rowsWithoutIdCard > 0) {
     warnings.push(
       `有 ${summary.rowsWithoutIdCard} 人没有填证件号码，本月只能按姓名认人：` +
@@ -202,13 +219,14 @@ async function previewTemporaryPayrollImportUnlocked(
     )
   }
   return {
+    previewId,
     period,
     unitName: parsed.unitName,
     preparedBy: parsed.preparedBy,
     existingVersion: existing?.import_version ?? 0,
     hasManualEdits,
     sourceContentHash,
-    personDifferences: temporaryPayrollPersonDifferences(oldRows, incomingRows),
+    personDifferences: temporaryPayrollPersonDifferences(oldRows, mergedRows),
     existingPeopleCount: existingPeople.length,
     rowCount: summary.rowCount,
     peopleCount: summary.peopleCount,
@@ -219,7 +237,7 @@ async function previewTemporaryPayrollImportUnlocked(
     employerTotal: summary.employerTotal,
     personalTax: summary.personalTax,
     addedPeople: incomingPeople.filter((item) => !existingPeople.includes(item)),
-    removedPeople: existingPeople.filter((item) => !incomingPeople.includes(item)),
+    removedPeople: [],
     rowsWithoutIdCard: summary.rowsWithoutIdCard,
     warnings,
     blockers,
@@ -227,15 +245,20 @@ async function previewTemporaryPayrollImportUnlocked(
   }
 }
 
-/** 整月替换导入。已归档的月份不允许再导入。 */
+/** 增量更新导入。已归档的月份不允许再导入。 */
 export async function commitTemporaryPayrollImport(
   filePath: string,
   fallbackPeriod?: string,
   options?: TemporaryPayrollImportOptions
 ): Promise<TemporaryPayrollImportResult> {
   return withExclusiveBusinessOperation('导入临时工资台账', async () => {
+    const draft = options?.previewId ? importDrafts.get(options.previewId) : undefined
+    if (!draft || draft.path !== filePath) throw new Error('请先预览完整差异并确认；旧预览或无预览不可提交')
     const unit = await readTemporaryPayrollUnitContext()
+    if (unit.unitKey !== draft.unitKey) throw new Error('单位已变化，请重新预览')
+    if (fileHash(filePath) !== draft.fileHash) throw new Error("来源文件已变化，请重新预览")
     const parsed = await parseTemporaryPayrollWorkbook(filePath)
+    if (fileHash(filePath) !== draft.fileHash) throw new Error("来源文件读取期间变化，请重新预览")
     const preview = await previewTemporaryPayrollImport(filePath, fallbackPeriod, parsed)
     if (preview.blockers.length) throw new Error(`临时人员工资表不能导入：${preview.blockers.join('；')}`)
     if (options && (!Number.isSafeInteger(options.expectedVersion) || options.expectedVersion < 0 || options.expectedVersion !== preview.existingVersion)) {
@@ -243,13 +266,24 @@ export async function commitTemporaryPayrollImport(
     }
     if (options && options.sourceContentHash !== preview.sourceContentHash) throw new Error('临时工资导入内容已变化，请重新预览并确认')
     const confirmedManual = Boolean(options && options.confirmReplaceManualEdits === true)
-    if (preview.hasManualEdits && !confirmedManual) throw new Error('本月含人工修改，请先预览差异并明确确认整月替换')
-    const rows = withTemporaryPayrollAmountSources(normalizeTemporaryPayrollLedgerRows(importedLedgerRows(parsed)), 'imported')
+    if (preview.hasManualEdits && !confirmedManual) throw new Error('本月含人工修改，请先预览差异并明确确认增量更新')
+    const current = await findCurrentPeriodRow(unit.unitKey, preview.period)
+    const oldRows = current ? await readTemporaryPayrollLedgerRows(current.id) : []
+    if (draft.period !== preview.period || draft.version !== preview.existingVersion || draft.contentHash !== preview.sourceContentHash || draft.targetHash !== fingerprint({period:await readTemporaryPayrollStoredPeriod(unit.unitKey,preview.period),rows:oldRows})) throw new Error('预览来源或目标工资已变化，请重新预览')
+    const rows = withTemporaryPayrollAmountSources(normalizeTemporaryPayrollLedgerRows(draft.rows), 'imported', oldRows)
     const saved = await persistTemporaryPayrollLedgerVersion({
       period: preview.period, expectedVersion: options?.expectedVersion ?? preview.existingVersion, unit,
-      rows, versionSource: 'import', hasManualEdits: false, sourceFileName: basename(filePath),
-      sourceContentHash: preview.sourceContentHash, sourceFilePath: filePath, confirmReplaceManualEdits: confirmedManual
+      rows, versionSource: 'import', hasManualEdits: rows.some(row => Object.values(row.amountSources).includes('manual')), sourceFileName: basename(filePath),
+      sourceContentHash: preview.sourceContentHash, sourceFilePath: filePath, confirmReplaceManualEdits: confirmedManual,
+      validatePreview: async () => {
+        const now = await findCurrentPeriodRow(unit.unitKey, preview.period)
+        const targetRows = now ? await readTemporaryPayrollLedgerRows(now.id) : []
+        if (fileHash(filePath) !== draft.fileHash) throw new Error("来源文件已变化，请重新预览")
+        if (fingerprint({period:await readTemporaryPayrollStoredPeriod(unit.unitKey,preview.period),rows:targetRows}) !== draft.targetHash) throw new Error("工资原值已变化，请重新预览")
+      },
+      validateSourceBeforeCommit: () => { if (fileHash(filePath) !== draft.fileHash) throw new Error("来源文件已变化，请重新预览") }
     })
+    importDrafts.delete(options!.previewId!)
     return {
       period: preview.period,
       importVersion: saved.importVersion,
@@ -267,6 +301,8 @@ function importedLedgerRows(parsed: Awaited<ReturnType<typeof parseTemporaryPayr
     const amounts = (group: string, value: Record<string, number | undefined>): Record<string, number | null> =>
       Object.fromEntries(Object.entries(value).map(([key, amount]) => [key, sources?.[`${group}.${key}`] === 'missing' ? null : amount ?? null]))
     return {
+      preTaxNetPay: parsed.netAmountsByRow?.[index]?.preTaxNetPay ?? null,
+      netHousingIncluded: parsed.netAmountsByRow?.[index]?.netHousingIncluded ?? null,
       rowIndex: row.rowIndex, name: row.name, idCard: row.idCard,
       department: profile.department, bankAccount: profile.bankAccount, jobTitle: profile.jobTitle ?? '',
       businessType: profile.businessType ?? '', bankName: profile.bankName ?? '', taxIncomeCategory: profile.taxIncomeCategory ?? '',
@@ -286,6 +322,8 @@ function temporaryPayrollPersonDifferences(previous: TemporaryPayrollLedgerRowIn
       if (value && typeof value === 'object') for (const [field, amount] of Object.entries(value)) values[`${key}.${field}`] = amount as Value ?? null
       else values[key] = value as Value ?? null
     }
+    const totals = computeTemporaryPayrollLedgerRowTotals(row)
+    for (const key of ['grossPay','deductionTotal','netPay','employerTotal','personalTax'] as const) values['totals.'+key] = totals.complete[key] ? totals[key] : null
     return values
   }
   const identify = (row: TemporaryPayrollLedgerRowInput): string => row.idCard ? `id:${row.idCard}` : `name:${row.name}`

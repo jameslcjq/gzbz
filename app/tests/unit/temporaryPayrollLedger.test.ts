@@ -124,6 +124,11 @@ beforeEach(async () => {
 })
 afterEach(() => state.db?.close())
 
+async function importConfirmed() {
+  const preview=await previewTemporaryPayrollImport('/virtual/payroll.xlsx','2026-09')
+  return commitTemporaryPayrollImport('/virtual/payroll.xlsx','2026-09',{previewId:preview.previewId,expectedVersion:preview.existingVersion,sourceContentHash:preview.sourceContentHash,confirmReplaceManualEdits:true})
+}
+
 describe('临时工资月度台账：版本保存与独立核算', () => {
   it('R-GZ-20261017-WF: 历史月份只读，不在旧月份新建或覆盖台账', async () => {
     const empty = await getTemporaryPayrollLedger({ period: '2024-01' })
@@ -253,7 +258,7 @@ describe('临时工资月度台账：版本保存与独立核算', () => {
     workbook()
     const preview = await previewTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')
     expect(preview.blockers.join()).toContain('封存')
-    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')).rejects.toThrow('封存')
+    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09', {previewId:preview.previewId,expectedVersion:preview.existingVersion,sourceContentHash:preview.sourceContentHash})).rejects.toThrow('封存')
     const book = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(declarationFixture.rows as unknown[][]), '申报')
     state.workbooks.set('/virtual/sealed-declaration.xlsx', book)
@@ -303,7 +308,7 @@ describe('临时工资月度台账：版本保存与独立核算', () => {
 
   it('只改备注或姓名保持未改金额原来源，不接受客户端伪造金额来源', async () => {
     workbook()
-    await commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')
+    await importConfirmed()
     const original = await getTemporaryPayrollLedger({ period: '2026-09' })
     const edited = { ...original.rows[0], name: '虚构姓名更正', remark: '仅改资料', amountSources: { 'earnings.basicSalary': 'manual' } }
     const next = await saveTemporaryPayrollLedger(input([edited], 1))
@@ -313,11 +318,11 @@ describe('临时工资月度台账：版本保存与独立核算', () => {
 })
 
 describe('临时工资导入：人工修改保护与预览绑定', () => {
-  it('保留无人工修改时旧两参导入，新来源保存显式 0 与空白', async () => {
+  it('R-GZ-20261018-DIFF: 明确预览确认，新来源保存显式 0 与空白', async () => {
     workbook()
-    const first = await commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')
+    const first = await importConfirmed()
     expect(first.importVersion).toBe(1)
-    expect(state.workbookReads).toBe(1)
+    expect(state.workbookReads).toBe(2)
     const ledger = await getTemporaryPayrollLedger({ period: '2026-09' })
     expect(ledger).toMatchObject({ hasManualEdits: false, versionSource: 'import' })
     expect(ledger.rows[0]).toMatchObject({
@@ -325,7 +330,7 @@ describe('临时工资导入：人工修改保护与预览绑定', () => {
       amountSources: { 'employerInsurance.medical-large': 'imported', 'personalInsurance.medical-basic': 'missing' }
     })
     expect(ledger.sourceContentHash).toMatch(/^[a-f0-9]{64}$/)
-    expect((await commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')).importVersion).toBe(2)
+    expect((await importConfirmed()).importVersion).toBe(2)
   })
 
   it('人工修改后旧调用不能覆盖，精确预览确认后新建版本并保留旧人工版本', async () => {
@@ -337,13 +342,13 @@ describe('临时工资导入：人工修改保护与预览绑定', () => {
     expect(preview.personDifferences).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'changed', idCard: 'TEMP-001', changes: expect.arrayContaining([{ field: 'earnings.basicSalary', before: 1000, after: 1400 }]) })
     ]))
-    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')).rejects.toThrow('人工')
-    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09', { expectedVersion: 1, sourceContentHash: preview.sourceContentHash })).rejects.toThrow('人工')
-    const result = await commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09', { expectedVersion: 1, sourceContentHash: preview.sourceContentHash, confirmReplaceManualEdits: true })
+    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')).rejects.toThrow('预览')
+    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09', { previewId: preview.previewId, expectedVersion: 1, sourceContentHash: preview.sourceContentHash })).rejects.toThrow('人工')
+    const result = await commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09', { previewId: preview.previewId, expectedVersion: 1, sourceContentHash: preview.sourceContentHash, confirmReplaceManualEdits: true })
     expect(result.importVersion).toBe(2)
     expect((await getTemporaryPayrollLedger({ period: '2026-09', version: 1 })).rows).toEqual(saved.rows)
     expect(await getTemporaryPayrollLedger({ period: '2026-09' })).toMatchObject({
-      hasManualEdits: false, funding: saved.funding, salaryPaymentStatus: 'paid', insurancePaymentStatus: 'paid', housingPaymentStatus: 'paid'
+      hasManualEdits: true, funding: saved.funding, salaryPaymentStatus: 'paid', insurancePaymentStatus: 'paid', housingPaymentStatus: 'paid'
     })
   })
 
@@ -351,10 +356,10 @@ describe('临时工资导入：人工修改保护与预览绑定', () => {
     workbook()
     const preview = await previewTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')
     workbook(1800)
-    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09', { expectedVersion: 0, sourceContentHash: preview.sourceContentHash })).rejects.toThrow(/内容|预览/)
+    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09', { previewId: preview.previewId, expectedVersion: 0, sourceContentHash: preview.sourceContentHash })).rejects.toThrow(/内容|预览/)
     workbook()
-    await commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09')
-    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09', { expectedVersion: 0, sourceContentHash: preview.sourceContentHash })).rejects.toThrow(/版本|刷新/)
+    await importConfirmed()
+    await expect(commitTemporaryPayrollImport('/virtual/payroll.xlsx', '2026-09', { previewId: preview.previewId, expectedVersion: 0, sourceContentHash: preview.sourceContentHash })).rejects.toThrow(/版本|刷新/)
     expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_periods').get()).toMatchObject({ n: 1 })
   })
 })
@@ -447,4 +452,17 @@ describe('临时工资核对：版本绑定和大额医疗观察值', () => {
     expect(state.db!.prepare('SELECT status FROM temporary_payroll_periods').get()).toMatchObject({ status: 'draft' })
     expect(state.db!.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_reconciliations').get()).toMatchObject({ n: 0 })
   })
+})
+
+// R-GZ-20261018-DIFF: 新净额列使用普通同步字段规则，旧行NULL不改变计算。
+it('净额及公积金口径持久化，旧版保持，普通同步列不会丢失',async()=>{
+ const saved=await saveTemporaryPayrollLedger(input([row({preTaxNetPay:900,netHousingIncluded:true})]))
+ expect(saved.rows[0].preTaxNetPay).toBe(900)
+ expect(saved.rows[0].netHousingIncluded).toBe(true)
+ const {isSynchronizedBusinessColumn}=await import('../../src/shared/sync/columnPolicy')
+ const columns=state.db!.prepare('PRAGMA table_info(temporary_payroll_records)').all()
+ for(const name of ['pre_tax_net_pay','net_housing_included']){
+  const col=columns.find(c=>c.name===name)!
+  expect(isSynchronizedBusinessColumn(col as never,{tableName:'temporary_payroll_records',hasFilePathColumns:false})).toBe(true)
+ }
 })

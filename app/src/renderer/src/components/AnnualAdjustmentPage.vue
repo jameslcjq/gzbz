@@ -420,6 +420,7 @@ async function openOutputFolder(path?: string): Promise<void> {
         </div>
         <el-table :data="applyResult.reviewRows" size="small" max-height="320">
           <el-table-column prop="name" label="姓名" />
+          <el-table-column prop="idCard" label="证件号码" />
           <el-table-column prop="fieldName" label="工资字段" />
           <el-table-column prop="batchCode" label="目标批次" />
           <el-table-column prop="oldValue" label="原值" />

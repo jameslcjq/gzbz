@@ -23,7 +23,10 @@ export type WorksheetMeta = {
   views?: Array<{ viewId?: string; name?: string }>
 }
 
+export type PayrollWriteReview = { token: string; rows: SocialBaseReviewRow[]; period: string }
+
 export type RuleResult = {
+  payrollWriteReview?: PayrollWriteReview
   ok: boolean
   affectedRows: number
   messages: string[]
@@ -46,6 +49,7 @@ export type MonthlyPayrollProcessScope = 'auto' | 'salary' | 'social' | 'salary-
 export type MonthlyPayrollDataSourceMode = 'integrated' | 'salary-workbook'
 
 export type MonthlyPayrollWorkflowInput = {
+  payrollReviewToken?: string
   salaryWorkbookPath?: string
   socialSecurityWorkbookPath?: string
   taxWorkbookPath?: string

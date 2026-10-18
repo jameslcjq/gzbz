@@ -2592,6 +2592,7 @@ export async function applyIntegratedPlan(
   persistFinalResults?: () => Promise<void>
 ): Promise<void> {
   if (plan.changes.length === 0 && !persistFinalResults) return
+  if (!validate || !validateFilesBeforeCommit) throw new Error("工资回写必须绑定有效预览和来源校验")
   const worksheet = getWorksheetByName('在职工资')
   const columns = getWorksheetLocalColumns(worksheet)
   const fieldColumns = new Map(columns.map((column) => [column.field.name, column.columnName]))
@@ -2740,4 +2741,28 @@ export function safeFileStem(value: string): string {
 
 export function psString(value: string): string {
   return "'" + value.replace(/'/g, "''") + "'"
+}
+
+/** 展示最终同一次事务的逐行字段差异，包括跨批次清零和全部重算合计。 */
+export function buildFullActiveReviewRows(target: Awaited<ReturnType<typeof readSocialBaseTargetSnapshot>>, changes: IntegratedChange[]): import('../../shared/types').SocialBaseReviewRow[] {
+  const worksheet = getWorksheetByName('在职工资')
+  const columns = getWorksheetLocalColumns(worksheet)
+  const result: import('../../shared/types').SocialBaseReviewRow[] = []
+  for (const row of target.activeRows) {
+    const affected = changes.filter(change => change.updates.some(update => update.rowId === row.id))
+    if (!affected.length) continue
+    const values = Object.fromEntries(columns.map(c => [c.columnName, row.values[c.field.name] as WorksheetRecordValue]))
+    for (const change of affected) {
+      const column = columns.find(c => c.field.name === change.fieldName)
+      if (!column) throw new Error('目标字段不存在，请重新预览')
+      values[column.columnName] = change.updates.find(update => update.rowId === row.id)!.value
+    }
+    applyIntegratedComputedFieldsToRows(worksheet, [values], '补扣工资')
+    for (const column of columns) {
+      const oldValue = num(row.values[column.field.name]), newValue = num(values[column.columnName])
+      if (oldValue === newValue) continue
+      result.push({name:String(row.values['姓名'] ?? affected[0].name),idCard:affected[0].idCard,batchCode:String(row.values['工资批次编码'] ?? ''),fieldName:column.field.name,oldValue,newValue,difference:roundMoney(newValue-oldValue),reason:newValue===0?'清零':'确认后写入（含重算合计）'})
+    }
+  }
+  return result
 }

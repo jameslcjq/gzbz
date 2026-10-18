@@ -1,3 +1,8 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { readSocialBaseTargetSnapshot } from '../annualAdjustmentHelpers'
+import { invalidateWorksheetPayrollRuns } from './invalidateWorksheetPayrollRuns'
+import type { MonthlyPayrollWorkflowInput, PayrollWriteReview, SocialBaseReviewRow } from '../../../shared/types'
 import { all, getDatabase, run } from '../../db/connection'
 import { rememberSalaryImportScope } from './salaryImportScope'
 import type { SalaryPeriod } from '../../../shared/salaryPeriod'
@@ -169,6 +174,15 @@ export type IntegratedActiveRecomputeResult = {
   actualPayTotal: number
 }
 
+export class PayrollWriteReviewRequired extends Error {
+  constructor(public preview: PayrollWriteReview) { super('请核对全部个税及工资合计差异后确认写入') }
+}
+const taxReviewDrafts = new Map<string, { target: string; source: string; request: string; plan: string }>()
+const reviewHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+export function payrollReviewSourceHash(input: MonthlyPayrollWorkflowInput): string {
+  return reviewHash([input.salaryWorkbookPath,input.taxWorkbookPath,input.socialSecurityWorkbookPath].filter(Boolean).map(path => [path,createHash('sha256').update(readFileSync(path!)).digest('hex')]))
+}
+
 export async function applyTaxAndRecomputeIntegratedActive(
   taxByIdCard: Record<string, number>,
   options: {
@@ -178,7 +192,8 @@ export async function applyTaxAndRecomputeIntegratedActive(
     // 不传则保持原有税列口径(一体化数据源用)，避免改动整合模式行为。
     recomputeBackpayInTaxCol?: boolean
   } = {},
-  backpayDeductionByIdCard: Record<string, number> = {}
+  backpayDeductionByIdCard: Record<string, number> = {},
+  review?: { input: MonthlyPayrollWorkflowInput; sourceHash: string }
 ): Promise<IntegratedActiveRecomputeResult> {
   const settings = await readMonthlyPayrollSettings()
   const taxField = settings.taxField
@@ -234,8 +249,10 @@ export async function applyTaxAndRecomputeIntegratedActive(
   let actualPayTotal = 0
   const now = new Date().toISOString()
 
-  await run(database, 'SAVEPOINT recompute_active')
-  try {
+  const externalWrite = !options.preserveExistingTaxField && (hasTaxOverrides || options.clearTaxWhenMissing || options.recomputeBackpayInTaxCol)
+  const statements: Array<{sql:string;params:unknown[];id:number}> = []
+  const reviewRows: SocialBaseReviewRow[] = []
+  {
     // 业务口径(仅工资表数据源)：补扣工资 = 补发负数 + 当月个税(个税文件为权威)。
     // 因为“补扣工资”这一列同时被配置为个税列(taxField)，若按纯个税列处理，没有个税文件时会被
     // 清零、连补发负数一起丢掉(历史 bug)。这里按“补发负数 + 个税”每遍重算，幂等。
@@ -293,23 +310,49 @@ export async function applyTaxAndRecomputeIntegratedActive(
           row.id
         ]
 
-        await run(
-          database,
-          `UPDATE ${table}
-             SET ${assignments}
-           WHERE "id" = ?`,
-          params
-        )
+        const proposed = new Map<string,number>([[taxCol,taxAmount],...(shouldRewriteTax ? [[inactiveTaxCol,0] as [string,number]] : []),[payableCol,payableRounded],[deductionCol,deduction],[withholdingCol,0],[actualCol,actual]])
+        let changed = false
+        for (const [column,value] of proposed) {
+          if (num(row[column]) === value) continue
+          changed = true
+          reviewRows.push({name:text(row[columns.find(c=>c.field.name==='姓名')?.columnName ?? '']),idCard,batchCode:batchColumn?text(row[batchColumn]):'',fieldName:columns.find(c=>c.columnName===column)?.field.name ?? column,oldValue:num(row[column]),newValue:value,difference:roundMoney(value-num(row[column])),reason:value===0?'清零（含其他工资批次）':'个税或合计重算'})
+        }
+        if (changed) statements.push({sql: 'UPDATE '+table+' SET '+assignments+' WHERE "id" = ?',params,id:num(row.id)})
 
         payableTotal = roundMoney(payableTotal + payableRounded)
         actualPayTotal = roundMoney(actualPayTotal + actual)
       }
     }
-    await run(database, 'RELEASE SAVEPOINT recompute_active')
-  } catch (error) {
-    await run(database, 'ROLLBACK TO SAVEPOINT recompute_active')
-    await run(database, 'RELEASE SAVEPOINT recompute_active')
-    throw error
+  }
+  if (statements.length) {
+    const target = externalWrite ? await readSocialBaseTargetSnapshot() : undefined
+    if (externalWrite && (!target?.period || target.sealed)) throw new Error('当前工资期为空或已封存，禁止回写')
+    if (externalWrite && !review) throw new Error('外部个税回写必须先预览确认，旧接口不能直接写入')
+    const request = reviewHash({taxByIdCard,options,backpayDeductionByIdCard,input:review?{...review.input,payrollReviewToken:undefined}:undefined})
+    const plan = reviewHash(statements.map(({sql,params,id})=>({sql,params:params.slice(0,-2),id})))
+    if (externalWrite && review) {
+      if (payrollReviewSourceHash(review.input)!==review.sourceHash) throw new Error('来源文件已变化，请重新预览')
+      const draft = review.input.payrollReviewToken ? taxReviewDrafts.get(review.input.payrollReviewToken) : undefined
+      if (review.input.payrollReviewToken && (!draft || draft.target!==target!.fingerprint || draft.source!==review.sourceHash || draft.request!==request || draft.plan!==plan)) throw new Error('来源、工资原值、单位、期间或预览已变化，请重新预览')
+      if (!draft) {
+        const token=randomUUID()
+        taxReviewDrafts.set(token,{target:target!.fingerprint,source:review.sourceHash,request,plan})
+        throw new PayrollWriteReviewRequired({token,rows:reviewRows,period:target!.period!.year+'-'+String(target!.period!.month).padStart(2,'0')})
+      }
+    }
+    await run(database,'SAVEPOINT recompute_active')
+    try {
+      if (externalWrite && review && ((await readSocialBaseTargetSnapshot()).fingerprint!==target!.fingerprint || payrollReviewSourceHash(review.input)!==review.sourceHash)) throw new Error('工资或文件已变化，请重新预览')
+      for (const statement of statements) await run(database,statement.sql,statement.params)
+      await invalidateWorksheetPayrollRuns(database,worksheet,'"id" IN ('+statements.map(()=>'?').join(',')+')',statements.map(item=>item.id))
+      if (externalWrite && review && payrollReviewSourceHash(review.input)!==review.sourceHash) throw new Error('来源文件已变化，请重新预览')
+      await run(database,'RELEASE SAVEPOINT recompute_active')
+      if (review?.input.payrollReviewToken) taxReviewDrafts.delete(review.input.payrollReviewToken)
+    } catch(error) {
+      await run(database,'ROLLBACK TO SAVEPOINT recompute_active')
+      await run(database,'RELEASE SAVEPOINT recompute_active')
+      throw error
+    }
   }
 
   return {

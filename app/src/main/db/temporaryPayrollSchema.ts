@@ -211,6 +211,8 @@ export async function ensureTemporaryPayrollSchema(database: DatabaseConnection)
     'CREATE INDEX IF NOT EXISTS idx_temporary_payroll_local_files_period ON temporary_payroll_local_files(period_id)'
   )
 
+  await ensureColumn(database, 'temporary_payroll_records', 'pre_tax_net_pay', 'REAL')
+  await ensureColumn(database, 'temporary_payroll_records', 'net_housing_included', 'INTEGER')
   await ensureColumn(database, 'temporary_payroll_records', 'insurance_only', 'INTEGER NOT NULL DEFAULT 0')
   await ensureColumn(database, 'temporary_payroll_periods', 'has_coverage_flags', 'INTEGER NOT NULL DEFAULT 0')
   await ensureColumn(database, 'temporary_payroll_periods', 'version_source', "TEXT NOT NULL DEFAULT 'import'")

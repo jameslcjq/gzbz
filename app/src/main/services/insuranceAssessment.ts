@@ -6,7 +6,7 @@ import { all, getDatabase, run } from '../db/connection'
 import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 import { readUnitSettings } from './unitSettings'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
-import { readSocialBaseTargetSnapshot, applyIntegratedPlan, type IntegratedChange } from './annualAdjustmentHelpers'
+import { buildFullActiveReviewRows, readSocialBaseTargetSnapshot, applyIntegratedPlan, type IntegratedChange } from './annualAdjustmentHelpers'
 import { withExclusiveBusinessOperation } from './businessOperationGate'
 import { insuranceFields, insuranceKinds, parseAssessmentFiles, assessmentMonth, personalMoney, v7Money, type AssessmentContext } from './insuranceAssessmentRules'
 import { readFinalInsuranceResults, parseInsuranceSnapshot } from './insuranceFinalResults'
@@ -203,7 +203,7 @@ export async function previewInsuranceAssessment(input: AssessmentInput): Promis
     const warnings = ['历史结果须与以前 VBS 或人工已扣款复核；系统无法证明外部处理情况，请勿重复办理','历史补扣仅计算每人净额和汇总，不写历史工资，不生成待执行补扣；后续由经办手动处理','同人逐月正负差额净额核对；应退单独显示，不跨人抵销','临时人员只核对个人金额，不写正式工资']
     if (normalBlockers.length || historyBlockers.length) warnings.push('存在待核查项目，金额仅为已识别部分参考，不可作为完整办理依据')
     if (final.items.some(item => item.result.status === 'scheduled')) warnings.push('已有待执行补扣安排保留，仍会进入原补发文件负支出一；请核对后按原保护流程取消，勿与本次手动处理重复')
-    const preview: AssessmentPreview = {previewId,version:1,unitName:unit.unitFullName,executionMonth,rows,files:parsed.files,persons:parsed.persons,missingKinds:parsed.missingKinds,batchChoices,arrearsSummary,normalBlockers:[...new Set(normalBlockers)],historyBlockers:[...new Set(historyBlockers)],historyMonths:copy.historyMonths,blockers:[...new Set([...normalBlockers,...historyBlockers])],warnings,canApply:false,applied:false}
+    const preview: AssessmentPreview = {writeRows:buildFullActiveReviewRows(target,changes),previewId,version:1,unitName:unit.unitFullName,executionMonth,rows,files:parsed.files,persons:parsed.persons,missingKinds:parsed.missingKinds,batchChoices,arrearsSummary,normalBlockers:[...new Set(normalBlockers)],historyBlockers:[...new Set(historyBlockers)],historyMonths:copy.historyMonths,blockers:[...new Set([...normalBlockers,...historyBlockers])],warnings,canApply:false,applied:false}
     const draft: Draft = {input:copy,preview,target,sourceHashes:new Map([...bytes].map(([path,data])=>[path,hash(data)])),historyHash:hash(historical),finalHash:hash(final.rows),contextHash:context.fingerprint,changes}
     await assertCurrent(draft)
     drafts.set(previewId,draft)

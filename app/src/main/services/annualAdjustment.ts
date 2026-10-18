@@ -1,3 +1,4 @@
+import { buildFullActiveReviewRows } from './annualAdjustmentHelpers'
 import { dialog } from 'electron'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, renameSync, unlinkSync, existsSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -261,18 +262,9 @@ export async function previewSocialInsuranceBase(input: SocialBasePreviewInput):
 }
 
 function buildReviewRows(draft: Draft): SocialBaseReviewRow[] {
-  return draft.changes.flatMap(change => change.updates.map(update => {
-    const row = draft.target.activeRows.find(item => item.id === update.rowId)
-    if (!row || !draft.target.activeFields.includes(change.fieldName)) throw new Error('目标工资行或字段已不存在，请重新预览')
-    const oldValue = num(row.values[change.fieldName])
-    return {
-      name: change.name, idCard: change.idCard, fieldName: change.fieldName,
-      batchCode: String(row.values['工资批次编码'] || '(无批次)'),
-      oldValue, newValue: update.value, difference: roundMoney(update.value - oldValue),
-      reason: update.value === 0 && oldValue !== 0 ? '本项扣款归入选定批次，本批次清零' : change.reason
-    }
-  }))
+  return buildFullActiveReviewRows(draft.target, draft.changes)
 }
+
 function writeReview(path: string, draft: Draft, rows: SocialBaseReviewRow[], blockers: string[]): void {
   const workbook = XLSX.utils.book_new()
   const period = draft.target.period

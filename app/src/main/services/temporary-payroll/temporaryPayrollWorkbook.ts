@@ -108,6 +108,7 @@ export interface TemporaryPayrollWorkbookResult {
   }>
   /** 明确填写 0 与未提供列/空白格分别标记；可选仅兼容既有解析测试替身。 */
   amountSourcesByRow?: TemporaryPayrollAmountSources[]
+  netAmountsByRow?: Array<{ preTaxNetPay: number | null; netHousingIncluded: boolean | null }>
   /** 模板里有没有六个参保开关。没有时参保人数口径降级，见 `isInsured`。 */
   hasCoverageFlags: boolean
   /** 跳过的空白预留行数，用于导入预览如实说明。 */
@@ -142,6 +143,9 @@ export function parseTemporaryPayrollSheet(
   const headers = resolveHeaders(rows, headerIndex)
   const column = (...candidates: string[]): number => findHeaderIndex(headers, candidates)
 
+  const preTaxNetIndex = column('本月实发数', '扣五险后个税前金额')
+  const netHousingIndex = column('本月实发数已扣公积金')
+  const netAmountsByRow: NonNullable<TemporaryPayrollWorkbookResult['netAmountsByRow']> = []
   const nameIndex = column('姓名')
   const idCardIndex = column('证件号码')
   const earningIndexes = EARNING_COLUMNS.map(([label, field]) => [column(label), field] as const)
@@ -153,7 +157,7 @@ export function parseTemporaryPayrollSheet(
 
   // 工资项按模板实际有哪些列读：精简版只有「基本工资 + 补发工资」，早期模板有六项。
   // 全部缺失才报错——一列工资都没有的表不是工资表。
-  if (earningIndexes.every(([at]) => at < 0)) {
+  if (preTaxNetIndex < 0 && earningIndexes.every(([at]) => at < 0)) {
     throw new Error(`临时人员工资表没有任何工资收入列（应至少有 ${EARNING_COLUMNS.map(([label]) => label).join(' / ')} 之一）`)
   }
 
@@ -265,6 +269,9 @@ export function parseTemporaryPayrollSheet(
       if (hasValue(row[at])) base[flag] = value
     }
 
+    const netValue = preTaxNetIndex >= 0 && hasValue(row[preTaxNetIndex]) ? Number(text(row[preTaxNetIndex]).replace(/,/g, '')) : null
+    if (netValue != null && (!Number.isFinite(netValue) || netValue < 0)) issues.push({rowIndex:index+1,code:'invalid-amount',message:'本月实发数必须是非负数字'})
+    netAmountsByRow.push({preTaxNetPay: netValue, netHousingIncluded: netHousingIndex >= 0 ? parseYesNo(row[netHousingIndex]) ?? null : null})
     const record: TemporaryPayrollRow = {
       // 行号按工作表实际行号（1 基），报错时用户能直接定位。
       rowIndex: index + 1,
@@ -306,6 +313,7 @@ export function parseTemporaryPayrollSheet(
     basesByRow: bases,
     profilesByRow: profiles,
     amountSourcesByRow,
+    netAmountsByRow,
     /** 模板没有参保开关时，参保人数只能退回「金额非零」判断，界面要如实标注这处降级。 */
     hasCoverageFlags: coverageIndexes.some(([at]) => at >= 0),
     skippedBlankRows,

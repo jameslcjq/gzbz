@@ -20,6 +20,7 @@ export type InsuranceFinalResult = {
   evidence: string; executedAt?: string; cancelledAt?: string
 }
 export type AssessmentPreview = {
+  writeRows?: import('./types').SocialBaseReviewRow[]
   previewId: string; version: number; unitName: string; executionMonth: string
   normalBlockers?: string[]; historyBlockers?: string[]; historyMonths?: string[]
   rows: AssessmentRow[]; blockers: string[]; warnings: string[]

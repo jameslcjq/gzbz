@@ -176,6 +176,10 @@ export function normalizeTemporaryPayrollLedgerRows(values: unknown): TemporaryP
         target[key] = roundCent(value)
       }
     }
+    if (raw.preTaxNetPay != null && (typeof raw.preTaxNetPay !== 'number' || !Number.isFinite(raw.preTaxNetPay) || raw.preTaxNetPay < 0)) throw new Error('扣险后税前金额必须是非负数字')
+    if (raw.netHousingIncluded != null && typeof raw.netHousingIncluded !== 'boolean') throw new Error('公积金扣除口径无效')
+    row.preTaxNetPay = raw.preTaxNetPay == null ? null : roundCent(raw.preTaxNetPay as number)
+    row.netHousingIncluded = raw.netHousingIncluded == null ? null : raw.netHousingIncluded as boolean
     const coverage = object(raw.coverage)
     for (const key of Object.keys(coverage)) {
       if (!TEMPORARY_PAYROLL_COVERAGE_FIELDS.includes(key as never)) throw new Error(`第 ${rowIndex} 行的参保项目无效：${key}`)
@@ -242,6 +246,9 @@ export async function readTemporaryPayrollLedgerRows(periodId: number): Promise<
         target[key] = validSource === 'missing' || (validSource === 'legacy' && value === 0) ? null : roundCent(value)
       }
     }
+    row.preTaxNetPay = record.pre_tax_net_pay == null ? null : Number(record.pre_tax_net_pay)
+    row.netHousingIncluded = record.net_housing_included == null ? null : Number(record.net_housing_included) === 1
+    amountSources.preTaxNetPay = sources.preTaxNetPay as TemporaryPayrollAmountSource ?? (row.preTaxNetPay == null ? 'missing' : 'legacy')
     for (const [bit, key] of TEMPORARY_PAYROLL_COVERAGE_FIELDS.entries()) {
       row.coverage[key] = Number(record.coverage_known_mask) & (1 << bit) ? Number(record[`coverage_${key}`]) === 1 : null
     }
@@ -263,6 +270,7 @@ export function withTemporaryPayrollAmountSources(
         amountSources[path] = old && value === oldValue ? old.amountSources[path] : value == null ? 'missing' : source
       }
     }
+    amountSources.preTaxNetPay = old && row.preTaxNetPay === old.preTaxNetPay ? old.amountSources.preTaxNetPay : row.preTaxNetPay == null ? 'missing' : source
     return { ...row, amountSources, totals: computeTemporaryPayrollLedgerRowTotals(row) }
   })
 }
@@ -279,7 +287,7 @@ export async function persistTemporaryPayrollLedgerVersion(input: {
   period: string; expectedVersion: number; unit: TemporaryPayrollUnitContext;
   rows: TemporaryPayrollLedgerRow[]; versionSource: TemporaryPayrollVersionSource; hasManualEdits: boolean;
   funding?: TemporaryPayrollFunding; remark?: string; sourceFileName?: string; sourceContentHash?: string;
-  sourceFilePath?: string; confirmReplaceManualEdits?: boolean
+  sourceFilePath?: string; confirmReplaceManualEdits?: boolean; validatePreview?: () => Promise<void>; validateSourceBeforeCommit?: () => void
 }): Promise<{ periodId: number; importVersion: number; replacedVersion: number }> {
   const { year, month } = splitTemporaryPayrollPeriod(input.period)
   const database = await getDatabase()
@@ -290,6 +298,7 @@ export async function persistTemporaryPayrollLedgerVersion(input: {
     await assertTemporaryPayrollPeriodWritable(input.period)
     const current = await readTemporaryPayrollStoredPeriod(unit.unitKey, input.period)
     assertWritable(unit, current, input.expectedVersion)
+    await input.validatePreview?.()
     if (input.versionSource === 'import' && Number(current?.has_manual_edits) === 1 && !input.confirmReplaceManualEdits) {
       throw new Error('本月含人工修改，必须重新预览差异并明确确认整月替换')
     }
@@ -317,6 +326,7 @@ export async function persistTemporaryPayrollLedgerVersion(input: {
     for (const row of input.rows) await insertTemporaryPayrollLedgerRow(inserted.lastId, row)
     if (input.sourceFilePath) await run(database,
       'INSERT INTO temporary_payroll_local_files (period_id,role,absolute_path) VALUES (?,?,?)', [inserted.lastId, 'source', input.sourceFilePath])
+    input.validateSourceBeforeCommit?.()
     await run(database, 'COMMIT')
     return { periodId: inserted.lastId, importVersion, replacedVersion: current?.import_version ?? 0 }
   } catch (error) {
@@ -327,6 +337,7 @@ export async function persistTemporaryPayrollLedgerVersion(input: {
 
 export async function insertTemporaryPayrollLedgerRow(periodId: number, row: TemporaryPayrollLedgerRow): Promise<void> {
   const values: Array<[string, unknown]> = [
+    ['pre_tax_net_pay', row.preTaxNetPay ?? null], ['net_housing_included', row.netHousingIncluded == null ? null : row.netHousingIncluded ? 1 : 0],
     ['period_id', periodId], ['row_index', row.rowIndex], ['name', row.name], ['id_card', row.idCard],
     ['remark', row.remark], ['amount_sources_json', JSON.stringify(row.amountSources)],
     ['gross_pay', row.totals.grossPay], ['deduction_total', row.totals.deductionTotal], ['net_pay', row.totals.netPay],

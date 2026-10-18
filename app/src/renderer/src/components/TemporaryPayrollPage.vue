@@ -369,14 +369,15 @@ async function importWorkbook(): Promise<void> {
     }
     await ElMessageBox.confirm(
       h('div', { style: { whiteSpace: 'pre-wrap', maxHeight: '55vh', overflow: 'auto' } }, buildTemporaryPayrollImportConfirmation(preview)),
-      preview.hasManualEdits ? '整月替换人工修改，请确认' : '确认临时工资导入',
+      preview.hasManualEdits ? '增量更新人工修改，请确认' : '确认临时工资导入',
       {
         type: preview.hasManualEdits ? 'warning' : 'info',
-        confirmButtonText: preview.existingVersion ? '整月替换，保留旧版' : '确认导入',
+        confirmButtonText: preview.existingVersion ? '增量更新，保留旧版' : '确认导入',
         cancelButtonText: '取消', distinguishCancelAndClose: true
       }
     )
     const result = await window.salaryApi.commitTemporaryPayrollImport(fileName, period, {
+      previewId: preview.previewId,
       expectedVersion: preview.existingVersion,
       sourceContentHash: preview.sourceContentHash,
       confirmReplaceManualEdits: preview.hasManualEdits
@@ -600,6 +601,7 @@ async function openExport(): Promise<void> {
         <el-table-column prop="idCard" label="证件号码" width="175" />
         <el-table-column prop="department" label="部门或年级" width="130" />
         <el-table-column prop="jobTitle" label="工作岗位" width="120" />
+        <el-table-column label="扣五险后个税前金额" width="170"><template #default="scope">{{scope.row.preTaxNetPay == null ? '按明细计算' : temporaryPayrollMoney(scope.row.preTaxNetPay)}}</template></el-table-column>
         <el-table-column label="工资收入">
           <el-table-column v-for="column in temporaryEarningColumns" :key="column.key" :label="column.label" width="116" align="right">
             <template #default="{ row }"><span :class="{ 'amount-unknown': temporaryPayrollAmount(row, column) === null }" :title="temporaryPayrollRowSourceLabel(row, column, savedRowsByIndex.get(row.rowIndex))">{{ temporaryPayrollMoney(temporaryPayrollAmount(row, column)) }}</span></template>
@@ -671,6 +673,15 @@ async function openExport(): Promise<void> {
               <el-input v-model="editorRow[column.key]" :data-testid="'person-' + column.key" :placeholder="column.key === 'idCard' ? '选填；未填时按姓名核对' : ''" />
             </el-form-item>
           </div>
+          <el-form-item label="扣五险后个税前金额">
+            <el-input-number :model-value="editorRow.preTaxNetPay ?? undefined" :min="0" :precision="2" :controls="false" @update:model-value="(value: number | undefined) => { if(editorRow) editorRow.preTaxNetPay = value ?? null }" />
+          </el-form-item>
+          <el-form-item v-if="editorRow.preTaxNetPay != null" label="该金额已扣公积金">
+            <el-select :model-value="editorRow.netHousingIncluded == null ? 'unknown' : editorRow.netHousingIncluded ? 'yes' : 'no'" @update:model-value="(value: string) => { if(editorRow) editorRow.netHousingIncluded = value === 'unknown' ? null : value === 'yes' }">
+              <el-option value="unknown" label="待核查"/><el-option value="yes" label="已扣，不再扣"/><el-option value="no" label="未扣，本次另扣"/>
+            </el-select>
+          </el-form-item>
+          <p v-if="editorRow.preTaxNetPay != null" class="editor-note">到账按此金额减个税及下列明确额外扣款；不再扣个人五险，不反推应发。公积金及额外扣款未核实时，到账仍为待核查。</p>
           <p class="editor-note">金额未核实可以留空；明确未发生请填 0。清空金额会恢复为“未填”。</p>
           <section v-for="group in [
             { key: 'earnings', title: '工资收入', columns: temporaryEarningColumns },

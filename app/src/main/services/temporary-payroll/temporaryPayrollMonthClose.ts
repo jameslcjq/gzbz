@@ -73,6 +73,8 @@ function temporaryHistoryRecords(period: HistorySalaryPeriod, source: Row | unde
       代扣合计: row.totals.complete.deductionTotal ? row.totals.deductionTotal : null,
       实发合计: row.totals.complete.netPay ? row.totals.netPay : null,
       单位承担合计: row.totals.complete.employerTotal ? row.totals.employerTotal : null,
+      扣五险后个税前金额: row.preTaxNetPay ?? null,
+      本月金额已扣公积金: row.netHousingIncluded ?? null,
       临时工资完整快照: canonicalTemporarySnapshot({ period: source ? portable(source) : null, row }) }
     for (const group of ['earnings', 'personalInsurance', 'employerInsurance', 'otherDeductions', 'bases', 'coverage'] as const) {
       for (const [key, value] of Object.entries(row[group])) values[`${group}.${key}`] = value

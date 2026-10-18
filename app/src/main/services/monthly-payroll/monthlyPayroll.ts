@@ -1,3 +1,4 @@
+import { PayrollWriteReviewRequired, payrollReviewSourceHash } from './integratedPayroll'
 import { readFinalInsuranceResults, overlayInsuranceBackpay } from '../insuranceFinalResults'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { mkdirSync } from 'node:fs'
@@ -219,6 +220,7 @@ export async function preprocessMonthlyPayroll(
     // 然后才在生成报表时被拦下 —— 用户看到的是「月份不一致」，被改坏的却是下月的钱。
     await assertIntegratedTablesMatchPeriod(targetDate)
 
+    const sourceHash = payrollReviewSourceHash(input)
     const [socialSecurity, tax] = await Promise.all([
       input.socialSecurityWorkbookPath
         ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath)
@@ -239,6 +241,11 @@ export async function preprocessMonthlyPayroll(
           { clearTaxWhenMissing: !tax }
         )
       : undefined
+    // 先预览个税写入；此前仅解析和校验，不能注册来源、导入明细或重算其他表。
+    await applyTaxAndRecomputeIntegratedActive(taxByIdCard,
+      isIntegratedDataSource(input) ? {clearTaxWhenMissing:!tax} : {clearTaxWhenMissing:!tax,recomputeBackpayInTaxCol:true},
+      isIntegratedDataSource(input) ? {} : buildActiveBackpayDeductionMap(salary), {input,sourceHash})
+    input.payrollReviewToken = undefined
     await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax })
     const integratedOtherPaySummary = await recomputeIntegratedOtherLikeWorksheet('其他工资')
     const integratedRetiredPaySummary = await recomputeIntegratedOtherLikeWorksheet('退休工资')
@@ -261,7 +268,7 @@ export async function preprocessMonthlyPayroll(
         loadIntegratedActiveHousingFund()
       ])
       const activePaySummary = isIntegratedDataSource(input)
-        ? await applyTaxAndRecomputeIntegratedActive(taxByIdCard, { clearTaxWhenMissing: !tax })
+        ? await applyTaxAndRecomputeIntegratedActive(taxByIdCard, { clearTaxWhenMissing: !tax }, {}, {input,sourceHash})
         : salary ? await summarizeIntegratedActive(taxByIdCard) : undefined
       const insuranceCheck = buildPersonalInsuranceCheck(
         socialSecurity,
@@ -298,7 +305,7 @@ export async function preprocessMonthlyPayroll(
 
     if (isIntegratedDataSource(input)) {
       const [integratedActiveRecompute, integratedPersonalInsurance, integratedActiveHousingFund] = await Promise.all([
-        applyTaxAndRecomputeIntegratedActive(taxByIdCard, { clearTaxWhenMissing: !tax }),
+        applyTaxAndRecomputeIntegratedActive(taxByIdCard, { clearTaxWhenMissing: !tax }, {}, {input,sourceHash}),
         loadIntegratedActivePersonalInsuranceTotals(),
         loadIntegratedActiveHousingFund()
       ])
@@ -464,7 +471,7 @@ export async function preprocessMonthlyPayroll(
       applyTaxAndRecomputeIntegratedActive(
         taxByIdCard,
         { clearTaxWhenMissing: !tax, recomputeBackpayInTaxCol: true },
-        buildActiveBackpayDeductionMap(salary)
+        buildActiveBackpayDeductionMap(salary), {input,sourceHash}
       )
 
     let integratedActiveRecompute: IntegratedActiveRecomputeResult
@@ -569,6 +576,7 @@ export async function preprocessMonthlyPayroll(
     result.messageTooltips = messageTooltips
     return result
   } catch (error) {
+    if (error instanceof PayrollWriteReviewRequired) return {ok:false,affectedRows:0,messages:[],warnings:[error.message],payrollWriteReview:error.preview}
     return failRule(workflowName, error)
   }
 }
@@ -606,6 +614,7 @@ export async function generateMonthlyPayrollReports(
     result.monthlyPayrollReport = report
     return result
   } catch (error) {
+    if (error instanceof PayrollWriteReviewRequired) return {ok:false,affectedRows:0,messages:[],warnings:[error.message],payrollWriteReview:error.preview}
     return failRule(generateWorkflowName, error)
   }
 }
@@ -631,6 +640,7 @@ async function generateMonthlyPayrollReportViewExclusive(
     throw new Error(`${targetDate.year}年${targetDate.month}月工资已月结，不能重新生成报表。请在历史报表中查看月结记录。`)
   }
 
+  const sourceHash = payrollReviewSourceHash(input)
   const [rawSalary, socialSecurity, tax] = await Promise.all([
     input.salaryWorkbookPath
       ? parseSalaryWorkbook(input.salaryWorkbookPath)
@@ -658,7 +668,7 @@ async function generateMonthlyPayrollReportViewExclusive(
     useIntegratedDataSource
       ? { clearTaxWhenMissing: !tax }
       : { clearTaxWhenMissing: !tax, recomputeBackpayInTaxCol: true },
-    useIntegratedDataSource ? {} : buildActiveBackpayDeductionMap(salary)
+    useIntegratedDataSource ? {} : buildActiveBackpayDeductionMap(salary), {input,sourceHash}
   )
   const integratedOtherPaySummary = await recomputeIntegratedOtherLikeWorksheet('其他工资')
   const integratedRetiredPaySummary = await recomputeIntegratedOtherLikeWorksheet('退休工资')

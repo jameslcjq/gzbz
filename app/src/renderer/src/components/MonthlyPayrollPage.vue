@@ -680,6 +680,7 @@ async function importTemporaryPayroll(): Promise<void> {
       return
     }
     const imported = await window.salaryApi.commitTemporaryPayrollImport(fileName, period, {
+      previewId: preview.previewId,
       expectedVersion: preview.existingVersion,
       sourceContentHash: preview.sourceContentHash,
       confirmReplaceManualEdits: preview.hasManualEdits
@@ -1156,6 +1157,23 @@ async function confirmMonthlyPayrollIdentityFallback(
   }
 }
 
+async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayload): Promise<WorkflowRunResult> {
+  const inputSignature = JSON.stringify(currentPayload())
+  const result = await window.salaryApi.runWorkflow(name, payload)
+  const review = result.payrollWriteReview
+  if (!review) return result
+  const headings = ['姓名','证件号码','工资批次','字段','原值','新值','说明']
+  const rows = review.rows.map(row => h('tr', {}, [row.name,row.idCard,row.batchCode,row.fieldName,row.oldValue,row.newValue,row.reason].map(value=>h('td',{style:{padding:'6px',border:'1px solid #ddd'}},String(value)))))
+  try {
+    await ElMessageBox.confirm(h('div',{},[
+      h('p',{},review.period+'：全部 '+review.rows.length+' 项差异。取消不会写入；包含其他批次清零和重算合计。'),
+      h('div',{style:{maxHeight:'60vh',overflow:'auto'}},[h('table',{style:{borderCollapse:'collapse',width:'100%'}},[h('thead',{},[h('tr',{},headings.map(value=>h('th',{},value)))]),h('tbody',{},rows)])])
+    ]),'核对个税回写的完整差异',{confirmButtonText:'确认全部差异并写入',cancelButtonText:'取消',customClass:'payroll-full-diff-dialog',closeOnClickModal:false})
+  } catch { return {...result,warnings:['已取消，未写入个税差异']} }
+  if (JSON.stringify(currentPayload())!==inputSignature) throw new Error('界面工资期或来源选择已变化，请重新预览')
+  return window.salaryApi.runWorkflow(name,{...payload,monthlyPayroll:{...payload.monthlyPayroll,payrollReviewToken:review.token}})
+}
+
 async function runPreprocess(): Promise<void> {
   if (!isSelectedMonthCurrent.value) {
     ElMessage.warning('工资报账只能处理当月业务，请切回当前月份')
@@ -1180,7 +1198,7 @@ async function runPreprocess(): Promise<void> {
   try {
     const payload = currentPayload()
     if (!payload) return
-    const next = await window.salaryApi.runWorkflow('monthly-payroll.preprocess', payload)
+    const next = await runReviewedPayrollWorkflow('monthly-payroll.preprocess', payload)
     result.value = next
     emit('workflowNotice', next)
     await refreshSourceVersions()
@@ -1193,7 +1211,7 @@ async function runPreprocess(): Promise<void> {
       }
       const identityPayload = currentPayload({ confirmIdentityFallback: true })
       if (!identityPayload) return
-      const identityResult = await window.salaryApi.runWorkflow(
+      const identityResult = await runReviewedPayrollWorkflow(
         'monthly-payroll.preprocess',
         identityPayload
       )
@@ -1212,7 +1230,7 @@ async function runPreprocess(): Promise<void> {
           confirmWriteBack: true
         })
         if (!confirmedPayload) return
-        const confirmedResult = await window.salaryApi.runWorkflow(
+        const confirmedResult = await runReviewedPayrollWorkflow(
           'monthly-payroll.preprocess',
           confirmedPayload
         )
@@ -1249,7 +1267,7 @@ async function runPreprocess(): Promise<void> {
       }
       const confirmedPayload = currentPayload({ confirmWriteBack: true })
       if (!confirmedPayload) return
-      const confirmedResult = await window.salaryApi.runWorkflow(
+      const confirmedResult = await runReviewedPayrollWorkflow(
         'monthly-payroll.preprocess',
         confirmedPayload
       )
@@ -1311,7 +1329,7 @@ async function runGenerate(writeBack?: MonthlyPayrollWriteBackPreview): Promise<
       salaryImportIdCards: writeBack?.salaryImportIdCards
     })
     if (!payload) return
-    const next = await window.salaryApi.runWorkflow('monthly-payroll.generate', payload)
+    const next = await runReviewedPayrollWorkflow('monthly-payroll.generate', payload)
     generateResult.value = next
     emit('workflowNotice', next)
     if (next.ok) {

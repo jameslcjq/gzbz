@@ -10,7 +10,7 @@ import templateFixture from '../fixtures/temporary-payroll-template-v1.json'
  *
  * 重点验证两条最容易被「顺手统一」掉的规则：
  *
- *   1. **整月替换并保留版本**（与三张工资表的「非空只增不改」相反，是故意的）；
+ *   1. **增量更新并保留版本**（与三张工资表的「非空只增不改」相反，是故意的）；
  *   2. **界面与后台走同一道关卡**——9 月那张差 61.10 的凭证，就是因为拦截只挂在界面上。
  */
 
@@ -64,7 +64,7 @@ vi.mock('../../src/main/services/readExternalWorkbook', () => ({
 import { ensureHistorySalarySchema } from '../../src/main/db/historySalarySchema'
 import { ensureTemporaryPayrollSchema } from '../../src/main/db/temporaryPayrollSchema'
 import {
-  commitTemporaryPayrollImport,
+  commitTemporaryPayrollImport as commitRawTemporaryImport,
   listTemporaryPayrollPeriods,
   previewTemporaryPayrollImport,
   readTemporaryPayrollTotals
@@ -73,6 +73,12 @@ import {
   assertTemporaryPayrollReconciled,
   runTemporaryPayrollReconcile
 } from '../../src/main/services/temporary-payroll/temporaryPayrollReconcileService'
+
+// 新契约：每次测试导入均先取得完整差异预览，再确认同一计划。
+async function commitTemporaryPayrollImport(path:string,period?:string) {
+ const p=await previewTemporaryPayrollImport(path,period)
+ return commitRawTemporaryImport(path,period,{previewId:p.previewId,expectedVersion:p.existingVersion,sourceContentHash:p.sourceContentHash,confirmReplaceManualEdits:true})
+}
 
 const templateRows = templateFixture.rows as unknown[][]
 const declarationRows = declarationFixture.rows as unknown[][]
@@ -221,7 +227,7 @@ describe('临时人员工资表导入', () => {
     expect(totals.headcount['pension-enterprise']).toBe(5)
   })
 
-  it('同月再导入：整月替换、旧版本保留，金额不累加', async () => {
+  it('同月再导入：增量更新、旧版本保留，金额不累加', async () => {
     seedActiveFrom241(241)
     registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
     await commitTemporaryPayrollImport('/t1.xlsx')
@@ -259,7 +265,7 @@ describe('临时人员工资表导入', () => {
     )
     const preview = await previewTemporaryPayrollImport('/t2.xlsx')
     expect(preview.addedPeople).toEqual(['新来|320000199001010061'])
-    expect(preview.removedPeople).toEqual(['戊|320000199001010053'])
+    expect(preview.removedPeople).toEqual([]) // 未出现的原人员保留
     expect(preview.existingVersion).toBe(1)
   })
 

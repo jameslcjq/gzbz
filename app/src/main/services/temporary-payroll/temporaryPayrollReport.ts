@@ -153,8 +153,10 @@ function sumFields(snapshot: TemporaryPayrollReportSnapshot, selected: readonly 
 }
 
 function payrollSheet(snapshot: TemporaryPayrollReportSnapshot, includeEmployer: boolean): TemporaryPayrollReportSheet {
-  type Column = { label: string; group: string; field?: AmountField; total?: 'grossPay' | 'deductionTotal' | 'netPay' | 'employerTotal' }
+  type Column = { label: string; group: string; netBasis?: boolean; field?: AmountField; total?: 'grossPay' | 'deductionTotal' | 'netPay' | 'employerTotal' }
+  const hasNetBasis = snapshot.rows.some(row=>row.preTaxNetPay != null)
   const columns: Column[] = [
+    ...(hasNetBasis ? [{label:'扣五险后个税前金额',group:'earnings',netBasis:true}] : []),
     ...EARNINGS.map((field) => ({ label: field.label, group: field.group, field })),
     { label: '应发合计', group: 'totals', total: 'grossPay' },
     ...[...PERSONAL, ...OTHER].map((field) => ({ label: field.label, group: field.group, field })),
@@ -170,19 +172,20 @@ function payrollSheet(snapshot: TemporaryPayrollReportSnapshot, includeEmployer:
     [`${snapshot.unitName} ${snapshot.period} 临时人员工资明细（第 ${snapshot.version} 版）`],
     ['序号', '姓名', ...columns.map((column) => column.label), '备注'],
     ...snapshot.rows.map((row, index) => [index + 1, row.name, ...columns.map((column, columnIndex) => {
+      if (column.netBasis) return row.preTaxNetPay ?? '按明细计算'
       if (column.field) {
         sources[`${index + 2}:${columnIndex + 2}`] = sourceOf(row, column.field)
         return amountCell(row, column.field)
       }
       return totalCell(row.totals[column.total!], row.totals.complete[column.total!])
     }), row.remark]),
-    ['合计', '', ...columns.map((column) => column.field ? sumFields(snapshot, [column.field]) :
+    ['合计', '', ...columns.map((column) => column.netBasis ? '按人员口径' : column.field ? sumFields(snapshot, [column.field]) :
       totalCell(snapshot.totals[column.total!], snapshot.totals.complete[column.total!])), '']
   ]
   return {
     name: '临时人员工资明细', rows, moneyColumns: columns.map((_, index) => index + 2),
     groups: ['identity', 'identity', ...columns.map((column) => column.group), 'remark'], sources,
-    notes: ['应发合计为工资收入之和；代扣合计为个人保险及其他个人代扣之和；实发工资＝应发合计－代扣合计。',
+    notes: [hasNetBasis ? '填写扣五险后个税前金额的人员：实发＝该金额－个税－明确额外扣款（公积金按是否已扣处理）；个人五险仅列示，不再扣除。应发不由净额反推。未填该金额的人员沿用明细算法。' : '应发合计为工资收入之和；代扣合计为个人保险及其他个人代扣之和；实发工资＝应发合计－代扣合计。',
       ...(includeEmployer ? ['单位承担独立列示，不从个人实发中扣减。'] : [])]
   }
 }

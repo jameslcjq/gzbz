@@ -1,0 +1,46 @@
+import {DatabaseSync} from 'node:sqlite'
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {beforeEach,afterEach,it,expect,vi} from 'vitest'
+const state=vi.hoisted(()=>({db:undefined as DatabaseSync|undefined,unit:'虚构单位',sealed:false,fail:false,root:'',fields:[] as string[]}))
+vi.mock('../../src/main/config/paths',()=>({getDataPath:()=>{throw Error('禁止访问业务路径')}}))
+vi.mock('../../src/main/services/restoreMarker',()=>({readLastBusinessRestoreAt:()=>null}))
+vi.mock('../../src/main/db/connection',()=>({getDatabase:async()=>state.db,all:async(_:unknown,sql:string,args:unknown[]=[])=>state.db!.prepare(sql).all(...args as []),run:async(_:unknown,sql:string,args:unknown[]=[])=>{if(state.fail&&sql.startsWith('UPDATE "在职工资"')&&args.at(-1)===2)throw Error('模拟第二行写入失败');state.db!.prepare(sql).run(...args as [])}}))
+vi.mock('../../src/main/db/schema',()=>({quoteIdentifier:(s:string)=>'"'+s+'"',getWorksheetLocalColumns:()=>state.fields.map(name=>({columnName:name,field:{name}}))}))
+vi.mock('../../src/main/services/worksheetTable',()=>({getWorksheetByName:(name:string)=>({name,fields:state.fields.map(name=>({name}))}),tableNameOf:(s:{name:string})=>'"'+s.name+'"',findColumnByName:(_:unknown,name:string)=>name}))
+vi.mock('../../src/main/services/monthly-payroll/monthlyPayrollSettings',()=>({readMonthlyPayrollSettings:async()=>({taxField:'补扣工资'}),inactiveMonthlyPayrollTaxField:()=> '当月个人所得税'}))
+vi.mock('../../src/main/services/monthly-payroll/monthlyPayrollIdentityAliases',()=>({readConfirmedIdentityAliasMap:async()=>new Map()}))
+vi.mock('../../src/main/services/monthly-payroll/salaryImportScope',()=>({rememberSalaryImportScope:async()=>{}}))
+vi.mock('../../src/main/services/monthly-payroll/invalidateWorksheetPayrollRuns',()=>({invalidateWorksheetPayrollRuns:async()=>state.db!.exec('UPDATE flags SET outdated=1')}))
+vi.mock('../../src/main/services/annualAdjustmentHelpers',()=>({readSocialBaseTargetSnapshot:async()=>({fingerprint:JSON.stringify([state.unit,state.sealed,state.db!.prepare('SELECT * FROM "在职工资" ORDER BY id').all()]),period:{year:2026,month:10},sealed:state.sealed})}))
+import {applyTaxAndRecomputeIntegratedActive,PayrollWriteReviewRequired,payrollReviewSourceHash} from '../../src/main/services/monthly-payroll/integratedPayroll'
+import {integratedActivePayFields,integratedActiveInsuranceFields,integratedActiveExtraDeductionFields} from '../../src/main/services/monthly-payroll/integratedPayrollRules'
+import type {MonthlyPayrollWorkflowInput,PayrollWriteReview} from '../../src/shared/types'
+let input:MonthlyPayrollWorkflowInput
+beforeEach(()=>{
+ state.db=new DatabaseSync(':memory:');state.unit='虚构单位';state.sealed=false;state.fail=false;state.root=mkdtempSync(join(tmpdir(),'payroll-review-test-'))
+ state.fields=[...new Set(['姓名','证件号码','工资批次编码',...integratedActivePayFields,...integratedActiveInsuranceFields,...integratedActiveExtraDeductionFields,'补扣工资','当月个人所得税','应发工资','代扣工资','代扣合计','实发合计'])]
+ state.db.exec('CREATE TABLE "在职工资"(id INTEGER PRIMARY KEY,'+state.fields.map(f=>'"'+f+'" TEXT').join(',')+',md_updated_at TEXT);CREATE TABLE flags(outdated INTEGER);INSERT INTO flags VALUES(0)')
+ for(let id=1;id<=60;id++)state.db.prepare('INSERT INTO "在职工资"(id,"姓名","证件号码","工资批次编码","岗位工资","补扣工资","应发工资","代扣工资","代扣合计","实发合计") VALUES(?,?,?,?,1000,20,1000,20,0,980)').run(id,'虚构'+Math.ceil(id/2),'ID'+Math.ceil(id/2),id%2?'001':'002')
+ const path=join(state.root,'tax.txt');writeFileSync(path,'synthetic source');input={year:2026,month:10,taxWorkbookPath:path,dataSourceMode:'integrated'}
+})
+afterEach(()=>{state.db?.close();rmSync(state.root,{recursive:true,force:true})})
+const taxes=()=>Object.fromEntries(Array.from({length:30},(_,i)=>['ID'+(i+1),100]))
+const rows=()=>state.db!.prepare('SELECT * FROM "在职工资" ORDER BY id').all()
+const apply=(token?:string)=>applyTaxAndRecomputeIntegratedActive(taxes(),{clearTaxWhenMissing:false},{},{input:{...input,payrollReviewToken:token},sourceHash:payrollReviewSourceHash(input)})
+async function preview():Promise<PayrollWriteReview>{try{await apply();throw Error('没有预览')}catch(e){expect(e).toBeInstanceOf(PayrollWriteReviewRequired);return (e as PayrollWriteReviewRequired).preview}}
+it('R-GZ-20261018-DIFF: 预览零写入，完整列出60行全部批次清零与合计，确认原子写入',async()=>{
+ const before=rows();const p=await preview();expect(rows()).toEqual(before)
+ expect(new Set(p.rows.map(r=>r.idCard+'|'+r.batchCode)).size).toBe(60)
+ expect(p.rows.some(r=>r.batchCode==='002'&&r.fieldName==='补扣工资'&&r.newValue===0)).toBe(true)
+ expect(p.rows.some(r=>r.fieldName==='实发合计')).toBe(true)
+ await apply(p.token);expect(Number(state.db!.prepare('SELECT "补扣工资" AS tax FROM "在职工资" WHERE id=1').get()!.tax)).toBe(100)
+ expect(state.db!.prepare('SELECT outdated FROM flags').get()!.outdated).toBe(1)
+})
+it.each(['unit','sealed','row','file'])('R-GZ-20261018-DIFF: %s变化拒绝旧确认且零写入',async kind=>{
+ const p=await preview();if(kind==='unit')state.unit='另一单位';if(kind==='sealed')state.sealed=true;if(kind==='row')state.db!.exec('UPDATE "在职工资" SET "岗位工资"=2000 WHERE id=1');if(kind==='file')writeFileSync(input.taxWorkbookPath!,'changed')
+ const before=rows();await expect(apply(p.token)).rejects.toThrow(/变化|封存/);expect(rows()).toEqual(before)
+})
+it('R-GZ-20261018-DIFF: 中间写入失败整批回滚',async()=>{const p=await preview(),before=rows();state.fail=true;await expect(apply(p.token)).rejects.toThrow('第二行');expect(rows()).toEqual(before);expect(state.db!.prepare('SELECT outdated FROM flags').get()!.outdated).toBe(0)})
+it('R-GZ-20261018-DIFF: 无预览旧入口不能写外部税，纯月结重算仍可用',async()=>{const before=rows();await expect(applyTaxAndRecomputeIntegratedActive(taxes())).rejects.toThrow('预览');expect(rows()).toEqual(before);await applyTaxAndRecomputeIntegratedActive({});expect(rows()).toEqual(before)})
