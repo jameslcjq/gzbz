@@ -72,6 +72,7 @@ export async function importUnifiedRuleLibrary(): Promise<UnifiedRuleLibraryFile
   if (result.canceled || !result.filePaths[0]) {
     return { ok: false, canceled: true, reason: '用户取消' }
   }
+  assertDevelopmentFilePath(result.filePaths[0])
   const raw = await readFile(result.filePaths[0], 'utf-8')
   const parsed = JSON.parse(raw)
   if (!isUnifiedRuleLibraryInput(parsed)) {

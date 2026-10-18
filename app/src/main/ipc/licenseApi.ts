@@ -121,6 +121,7 @@ export function registerLicenseIpc(): void {
       }
       const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
       if (result.canceled || !result.filePaths[0]) return ok({ canceled: true })
+      assertDevelopmentFilePath(result.filePaths[0])
       const raw = await fs.readFile(result.filePaths[0], 'utf-8')
       const status = await importOfflineLicenseText(raw)
       return ok({ canceled: false, filePath: result.filePaths[0], status })

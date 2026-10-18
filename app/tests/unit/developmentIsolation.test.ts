@@ -1,10 +1,13 @@
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, linkSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
 import {
   validateDevelopmentRoot, assertPathInsideDevelopmentRoot, buildDevelopmentSummary,
   developmentChannelBlocked, inspectDevelopmentPaths, resolveDevelopmentRuntimeMode
 } from '../../src/main/config/developmentIsolationPolicy'
-import { validateDevelopmentDatabaseContents, isIsolatedDevelopment, assertDevelopmentExternalAction } from '../../src/main/config/developmentIsolation'
+import { validateDevelopmentDatabaseContents, assertNoPathAliases, isIsolatedDevelopment, assertDevelopmentExternalAction } from '../../src/main/config/developmentIsolation'
 import { buildPayrollInstanceSummary } from '../../src/shared/payrollInstance'
 
 const home = 'C:\\Users\\synthetic\\AppData\\Local'
@@ -116,5 +119,31 @@ describe('R-GZ-DEV-20261018 runtime boundary', () => {
     for (const value of ['..\\\\outside.xls', { 'D:\\\\outside.xls': true }, JSON.stringify(JSON.stringify({ path: 'D:\\\\outside.xls' }))]) {
       expect(() => inspectDevelopmentPaths(value, p => assertPathInsideDevelopmentRoot(root, p))).toThrow()
     }
+  })
+})
+
+describe('R-GZ-DEV-20261018 filesystem aliases', () => {
+  it('rejects dangling junctions and hardlinks before any write probe', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'gzbz-isolation-test-'))
+    try {
+      const safe = join(directory, 'safe')
+      mkdirSync(safe)
+      expect(() => assertNoPathAliases(safe)).not.toThrow()
+      const dangling = join(safe, '.write-probe')
+      symlinkSync(join(directory, 'absent'), dangling, 'junction')
+      expect(() => assertNoPathAliases(dangling)).toThrow('路径别名')
+      const file = join(directory, 'synthetic.txt')
+      writeFileSync(file, 'synthetic')
+      const alias = join(safe, 'alias.txt')
+      linkSync(file, alias)
+      expect(() => assertNoPathAliases(alias)).toThrow('路径别名')
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  })
+  it('rejects copied sync receiver state', () => {
+    const db = new Database(':memory:')
+    try {
+      db.exec("CREATE TABLE sync_local_state(key TEXT,value TEXT); INSERT INTO sync_local_state VALUES('incomplete','synthetic')")
+      expect(() => validateDevelopmentDatabaseContents(db, root)).toThrow('同步接收状态')
+    } finally { db.close() }
   })
 })

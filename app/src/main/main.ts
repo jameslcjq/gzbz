@@ -1,4 +1,4 @@
-import { isIsolatedDevelopment, assertDevelopmentExternalAction } from './config/developmentIsolation'
+import { isIsolatedDevelopment, assertDevelopmentExternalAction, assertDevelopmentFilePath, assertNoPathAliases } from './config/developmentIsolation'
 import { setSyncCaptureSuppressed } from './services/sync/syncCapture'
 import {
   app,
@@ -10,8 +10,8 @@ import {
   type DownloadItem
 } from 'electron'
 import { mkdirSync, existsSync, renameSync } from 'node:fs'
-import { basename, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { basename, join, resolve, relative, isAbsolute } from 'node:path'
+import { pathToFileURL, fileURLToPath } from 'node:url'
 import { trustMainWindow } from './ipc/ipcGuard'
 import { installWindowSecurity } from './security/windowSecurity'
 import { payrollInstance } from './config/paths'
@@ -64,11 +64,27 @@ function isolateRendererNetwork(target: Session): void {
     throw new Error('开发服务器必须运行于本机回环地址')
   }
   target.webRequest.onBeforeRequest((details, callback) => {
-    const url = new URL(details.url)
-    const localAsset = ['file:', 'safe-file:', 'data:', 'blob:', 'devtools:'].includes(url.protocol)
-    const sameDevServer = !!devUrl && url.hostname === devUrl.hostname && url.port === devUrl.port &&
-      ['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)
-    callback({ cancel: !localAsset && !sameDevServer })
+    try {
+      const url = new URL(details.url)
+      let localAsset = ['safe-file:', 'data:', 'blob:', 'devtools:'].includes(url.protocol)
+      if (url.protocol === 'file:' && !url.hostname) {
+        const file = fileURLToPath(url)
+        try {
+          assertDevelopmentFilePath(file)
+          localAsset = true
+        } catch {
+          const rendererRoot = resolve(__dirname, '../dist')
+          const child = relative(rendererRoot, file)
+          if (child && !child.startsWith('..') && !isAbsolute(child)) {
+            assertNoPathAliases(file)
+            localAsset = true
+          }
+        }
+      }
+      const sameDevServer = !!devUrl && url.hostname === devUrl.hostname && url.port === devUrl.port &&
+        ['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)
+      callback({ cancel: !localAsset && !sameDevServer })
+    } catch { callback({ cancel: true }) }
   })
   target.on('will-download', event => event.preventDefault())
 }

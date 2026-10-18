@@ -112,7 +112,7 @@ export function validateDevelopmentDatabaseContents(database: Database, root: st
     if (flag?.value !== '1') throw new Error('开发副本未禁用同步采集，启动已停止')
   }
   if (names.has('app_settings') && database.prepare(
-    "SELECT 1 FROM app_settings WHERE key LIKE 'external-site-cred.%' OR key LIKE 'unified_sync_%' LIMIT 1"
+    "SELECT 1 FROM app_settings WHERE key LIKE 'external-site-cred.%' OR key LIKE 'unified_sync_%' OR key LIKE 'mobile.sync.%' LIMIT 1"
   ).get()) throw new Error('开发副本仍包含外部连接或同步配置，启动已停止')
   for (const { name } of tables) {
     for (const row of database.prepare('SELECT * FROM ' + quote(name)).iterate()) {

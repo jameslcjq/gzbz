@@ -68,7 +68,7 @@ export function buildDevelopmentSummary(base: PayrollInstanceSummary, root: stri
 // These restrictions supplement, never replace, ordinary authentication and licensing.
 export function developmentChannelBlocked(channel: string): boolean {
   return /^(sync:|integration:|automation:|external-site|push-log:|travel-reimb:|reimbursement:mobileSync:|reimbursement:integration:)/.test(channel) ||
-    /^(history-salary:(sync-missing|resync-period)|import-watcher:(start|restart)|reimbursement:invoice:(startWatch|scanWatchDir)|backup:restore-full|system:wipe-all|worksheet:save-fields|app:open-path|salary-output:open-period-folder|reimbursement:export:openFile|reimbursement:invoice:openFile|reimbursement:reimbursement:openBatchReport|print:current-view|monthly-payroll:print-salary-html|reimbursement:print:currentView|temporary-payroll:print-report)$/.test(channel) ||
+    /^(history-salary:(sync-missing|resync-period)|import-watcher:(start|restart|open-folder)|reimbursement:invoice:(startWatch|scanWatchDir)|backup:restore-full|system:wipe-all|worksheet:save-fields|app:open-path|salary-output:open-period-folder|reimbursement:export:openFile|reimbursement:invoice:openFile|reimbursement:reimbursement:openBatchReport|print:current-view|monthly-payroll:print-salary-html|reimbursement:print:currentView|temporary-payroll:print-report)$/.test(channel) ||
     /^(reimbursement:reimbursement:(prepareBatchImportPush|markBatchImportPushResult)|monthly-payroll:record-push-file-result)$/.test(channel)
 }
 

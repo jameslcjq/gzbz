@@ -1,4 +1,4 @@
-import { isIsolatedDevelopment } from '../config/developmentIsolation'
+import { isIsolatedDevelopment, assertDevelopmentExternalAction } from '../config/developmentIsolation'
 import { app, safeStorage } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -681,6 +681,7 @@ async function readOfflineLicenseStatus(restoreUnit?: RestoreUnit): Promise<Lice
 }
 
 function httpGet(url: string): Promise<any> {
+  assertDevelopmentExternalAction('在线授权请求')
   return new Promise((resolve, reject) => {
     const urlObj = new URL(url)
     const isHttps = urlObj.protocol === 'https:'
@@ -718,6 +719,7 @@ function httpGet(url: string): Promise<any> {
 }
 
 function httpPost(url: string, body: object): Promise<any> {
+  assertDevelopmentExternalAction('在线授权请求')
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(body)
     const urlObj = new URL(url)

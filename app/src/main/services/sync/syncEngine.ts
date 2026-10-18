@@ -1,3 +1,4 @@
+import { assertDevelopmentExternalAction } from '../../config/developmentIsolation'
 import { app, dialog } from 'electron'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { assertInitialSyncComplete, hasIncompleteInitialSync } from './syncBusinessGuard'
@@ -438,6 +439,7 @@ export async function applyIncomingChanges(
   registrations: SyncableTableRegistration[],
   sourceNodeId: string
 ): Promise<{ applied: number; skipped: number; conflicts: number }> {
+  assertDevelopmentExternalAction('统一同步')
   const byName = registrationMap(registrations)
   // 工资表落库不触发本地写路径上的失效钩子，期间与收到的报表在这里逐条收集，提交前统一判断一次。
   const salaryPeriods = new SyncSalaryPeriodCollector()
@@ -1158,6 +1160,7 @@ export async function createUnifiedSyncInitialPackage(
   database: DatabaseConnection,
   runtime: UnifiedSyncInitialRuntimeOverrides = {}
 ): Promise<SyncInitialActionResult> {
+  assertDevelopmentExternalAction('统一同步')
   return withExclusiveBusinessOperation('创建首次同步', async () => {
     const { pauseMobileSyncServerForDatabaseWork } = await import('../../reimbursement/services/mobileSyncServer')
     const resume = await pauseMobileSyncServerForDatabaseWork()
@@ -1265,6 +1268,7 @@ export async function importUnifiedSyncInitialPackage(
   database: DatabaseConnection,
   runtime: UnifiedSyncInitialRuntimeOverrides = {}
 ): Promise<SyncInitialActionResult> {
+  assertDevelopmentExternalAction('统一同步')
   return withExclusiveBusinessOperation('导入首次同步', () => importUnifiedSyncInitialPackageExclusive(database, runtime))
 }
 
@@ -1422,6 +1426,7 @@ export async function performUnifiedSync(
   database: DatabaseConnection,
   runtime: UnifiedSyncRuntimeOverrides = {}
 ): Promise<UnifiedSyncRunResult> {
+  assertDevelopmentExternalAction('统一同步')
   const startedAt = now()
   const runRow = await runWithLastId(
     database,
@@ -1601,6 +1606,7 @@ export async function performUnifiedSync(
 }
 
 export function runUnifiedSync(database: DatabaseConnection): Promise<UnifiedSyncRunResult> {
+  assertDevelopmentExternalAction('统一同步')
   if (isSyncRebuildRequiredAfterRestore()) {
     return Promise.reject(new Error('本机恢复过旧备份，必须先在两台电脑上重建首次同步，并人工选择数据完整的一端作为基准端'))
   }
@@ -1622,6 +1628,7 @@ export async function resetUnifiedSync(
   database: DatabaseConnection,
   runtime: { createRecoveryBackup?: () => Promise<string> } = {}
 ): Promise<UnifiedSyncStatus> {
+  assertDevelopmentExternalAction('统一同步')
   return withExclusiveBusinessOperation('备份并重建同步', async () => {
     const { pauseMobileSyncServerForDatabaseWork } = await import('../../reimbursement/services/mobileSyncServer')
     const resume = await pauseMobileSyncServerForDatabaseWork()
@@ -1692,6 +1699,7 @@ async function resetUnifiedSyncAfterBackup(
 export async function initializeUnifiedSyncRuntime(
   database: DatabaseConnection
 ): Promise<void> {
+  assertDevelopmentExternalAction('统一同步')
   await ensureSyncUidColumns(database)
   await ensureLocalSyncNode(database)
   await seedHistoryMonths(database)
@@ -1714,6 +1722,7 @@ export async function initializeUnifiedSyncRuntime(
 export async function listUnifiedSyncConflicts(
   database: DatabaseConnection
 ): Promise<UnifiedSyncConflict[]> {
+  assertDevelopmentExternalAction('统一同步')
   return withExclusiveBusinessOperation('核对同步冲突', () => listUnifiedSyncConflictsExclusive(database))
 }
 
@@ -1779,6 +1788,7 @@ export async function resolveUnifiedSyncConflict(
   conflictId: number,
   decision: 'keep-local' | 'take-peer'
 ): Promise<void> {
+  assertDevelopmentExternalAction('统一同步')
   const conflict = await get<{
     id: number
     table_name: string
