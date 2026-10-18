@@ -100,6 +100,9 @@ export function validateDevelopmentDatabase(database: Database): void {
 export function validateDevelopmentDatabaseContents(database: Database, root: string): void {
   const tables = database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as Array<{name: string}>
   const names = new Set(tables.map(table => table.name))
+  if (!['app_settings', 'sync_nodes', 'sync_local_state', 'sync_runtime_flags'].every(name => names.has(name))) {
+    throw new Error('开发副本缺少已准备的业务/同步控制表，启动已停止')
+  }
   const quote = (name: string) => '"' + name.replace(/"/g, '""') + '"'
   if (names.has('sync_nodes') && database.prepare('SELECT 1 FROM sync_nodes LIMIT 1').get()) {
     throw new Error('开发副本仍包含正式同步身份，启动已停止')

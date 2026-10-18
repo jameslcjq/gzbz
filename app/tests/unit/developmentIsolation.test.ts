@@ -65,7 +65,7 @@ describe('R-GZ-DEV-20261018 isolated development policy', () => {
 describe('R-GZ-DEV-20261018 copied database validation', () => {
   function fixture() {
     const db = new Database(':memory:')
-    db.exec("CREATE TABLE sync_nodes(node_id TEXT); CREATE TABLE sync_runtime_flags(key TEXT,value TEXT); INSERT INTO sync_runtime_flags VALUES('suppress_capture','1'); CREATE TABLE app_settings(key TEXT,value TEXT); CREATE TABLE payroll(path TEXT, snapshot TEXT)")
+    db.exec("CREATE TABLE sync_nodes(node_id TEXT); CREATE TABLE sync_local_state(key TEXT,value TEXT); CREATE TABLE sync_runtime_flags(key TEXT,value TEXT); INSERT INTO sync_runtime_flags VALUES('suppress_capture','1'); CREATE TABLE app_settings(key TEXT,value TEXT); CREATE TABLE payroll(path TEXT, snapshot TEXT)")
     return db
   }
   it('accepts only remapped synthetic paths without changing any rows', () => {
@@ -142,8 +142,14 @@ describe('R-GZ-DEV-20261018 filesystem aliases', () => {
   it('rejects copied sync receiver state', () => {
     const db = new Database(':memory:')
     try {
-      db.exec("CREATE TABLE sync_local_state(key TEXT,value TEXT); INSERT INTO sync_local_state VALUES('incomplete','synthetic')")
+      db.exec("CREATE TABLE app_settings(key TEXT,value TEXT); CREATE TABLE sync_nodes(node_id TEXT); CREATE TABLE sync_runtime_flags(key TEXT,value TEXT); INSERT INTO sync_runtime_flags VALUES('suppress_capture','1'); CREATE TABLE sync_local_state(key TEXT,value TEXT); INSERT INTO sync_local_state VALUES('incomplete','synthetic')")
       expect(() => validateDevelopmentDatabaseContents(db, root)).toThrow('同步接收状态')
     } finally { db.close() }
   })
+})
+
+it('R-GZ-DEV-20261018 rejects empty or unprepared SQLite copies', () => {
+  const db = new Database(':memory:')
+  try { expect(() => validateDevelopmentDatabaseContents(db, root)).toThrow('缺少已准备') }
+  finally { db.close() }
 })

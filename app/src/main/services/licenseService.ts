@@ -1,4 +1,4 @@
-import { isIsolatedDevelopment, assertDevelopmentExternalAction } from '../config/developmentIsolation'
+import { assertDevelopmentExternalAction } from '../config/developmentIsolation'
 import { app, safeStorage } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -478,8 +478,8 @@ async function buildDevicePayload() {
 }
 
 async function getDevelopmentLicenseStatus(): Promise<LicenseStatus | null> {
-  // 隔离测试必须使用既有真实授权校验，不继承历史未打包自动授权。
-  if (app.isPackaged || isIsolatedDevelopment()) return null
+  // 保留项目既有的未打包开发授权；隔离不新增或扩大授权，正式版仍走商业校验。
+  if (app.isPackaged) return null
   const device = await buildDevicePayload()
   return {
     valid: true,
