@@ -1,3 +1,4 @@
+import { cleanupExpiredSyncPackages } from './syncPackageRetention'
 import { assertDevelopmentExternalAction } from '../../config/developmentIsolation'
 import { app, dialog } from 'electron'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
@@ -1413,7 +1414,7 @@ async function importUnifiedSyncInitialPackageInternal(
   }
   await ensureSyncCaptureTriggers(database)
   await writeSyncLocalState(database, 'baseline_status', 'complete')
-  await unlink(filePath).catch(() => undefined)
+  // 首次同步包永久保留，导入成功后也不删除。
   return {
     ok: true,
     message: `首次同步完成，已恢复 ${appliedChunks} 个数据分块；以后使用“同步数据”进行增量同步。`,
@@ -1450,6 +1451,9 @@ export async function performUnifiedSync(
     const statusBefore = await getUnifiedSyncStatus(database)
     if (!statusBefore.paired) throw new Error('尚未完成两端配对，请先在同步窗口完成配对')
     const folder = runtime.mediaFolder ?? (await getUnifiedSyncMediaFolder(database))
+    const expired = await cleanupExpiredSyncPackages(folder)
+    result.deletedPackages += expired.deleted
+    result.warnings.push(...expired.warnings)
     const key = runtime.pairingKey ?? (await readPairingKey(database))
     const identity = await getLocalSyncIdentity(database)
     const peer = await getPeerSyncNode(database)
@@ -1568,7 +1572,8 @@ export async function performUnifiedSync(
       result.baselineChunksSent ? `生成基线 ${result.baselineChunksSent} 包` : '',
       result.baselineChunksReceived ? `接收基线 ${result.baselineChunksReceived} 包` : '',
       result.conflicts ? `冲突 ${result.conflicts} 条` : '',
-      result.failedPackages ? `失败包 ${result.failedPackages} 个` : ''
+      result.failedPackages ? `失败包 ${result.failedPackages} 个` : '',
+      result.deletedPackages ? `清理 ${result.deletedPackages} 个包` : ''
     ].filter(Boolean).join('，') || '没有需要同步的新数据'
     await run(
       database,

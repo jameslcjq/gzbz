@@ -5,9 +5,9 @@ import { saveInstallment, cancelInstallmentBatch } from '../src/main/reimburseme
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { app } from 'electron'
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3'
 import {
@@ -520,6 +520,8 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     assert.equal((await getUnifiedSyncStatus(receiver)).baselineStatus, 'failed')
     receiver.exec('DROP TRIGGER fail_history_chunk')
     const initialReceived = await importUnifiedSyncInitialPackage(receiver, importRuntime)
+    // R-GZ-20261018-SYNC-RETENTION: first synchronization package is retained after import.
+    assert.ok(existsSync(initialBuilt.filePath!))
     assert.doesNotThrow(() => assertInitialSyncComplete(receiver))
     assert.equal(initialReceived.status.baselineError, undefined)
     const historyRecord = receiver.prepare(`SELECT r.period_id,p.id,p.snapshot_source,p.sealed
@@ -530,7 +532,18 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     assert.equal(historyRecord.sealed, 1)
     assert.equal(initialReceived.status.paired, true)
     assert.equal(initialReceived.status.baselineStatus, 'complete')
-    assert.equal((await readdir(mediaFolder)).length, 0)
+    // User changed the contract: no ordinary packages remain, but the initial offer is permanent.
+    assert.deepEqual(await readdir(mediaFolder), [basename(initialBuilt.filePath!)])
+    const expiredPath = join(mediaFolder, '数据包-20000101-000099.zip')
+    await writeFile(expiredPath, 'unaccepted old package')
+    const oldTime = new Date(Date.now() - 9 * 24 * 60 * 60 * 1000)
+    await utimes(expiredPath, oldTime, oldTime)
+    await utimes(initialBuilt.filePath!, oldTime, oldTime)
+    const retentionRun = await performUnifiedSync(receiver, runtime)
+    assert.equal(retentionRun.failedPackages, 0, retentionRun.warnings.join(';'))
+    assert.ok(retentionRun.deletedPackages >= 1)
+    assert.equal(existsSync(expiredPath), false)
+    assert.ok(existsSync(initialBuilt.filePath!))
     assert.ok(existsSync(backupPath))
     assert.deepEqual(receiver.prepare(
       `SELECT business_key, amount, file_path FROM business_records`
@@ -838,7 +851,7 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     assert.equal((receiver.prepare(
       `SELECT sync_uid FROM business_records WHERE business_key = 'salary-202607'`
     ).get() as { sync_uid: string }).sync_uid, authorityUid)
-    assert.equal((await readdir(mediaFolder)).length, 0)
+    assert.deepEqual(await readdir(mediaFolder), [basename(rebuilt.filePath!)])
   } finally {
     authority.close()
     receiver.close()
