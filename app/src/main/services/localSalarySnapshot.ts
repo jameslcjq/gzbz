@@ -21,7 +21,8 @@ import { all, getDatabase, run } from '../db/connection'
 import { getWorksheetLocalColumns } from '../db/schema'
 import { readUnitSettings } from './unitSettings'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
-import { ensureHistorySalaryTables, historyUnitKey, savePeriod } from './historySalary'
+import { ensureHistorySalaryTables, historyUnitKey, savePeriod, refreshHistorySalaryPeriodSummary } from './historySalary'
+import { schoolHireCloseReceipts } from '../../shared/historySalary'
 import type {
   HistorySalaryFieldColumn,
   HistorySalaryFieldConfig,
@@ -119,7 +120,7 @@ async function readStoredSnapshotFingerprint(periodId: number): Promise<string> 
     database,
     `SELECT id_card, values_json
        FROM history_salary_records
-      WHERE period_id = ?`,
+      WHERE period_id = ? AND NOT(salary_type_id='local-temporary' AND batch_id LIKE 'schoolhire-close:%')`,
     [periodId]
   )
   return snapshotFingerprint(
@@ -275,15 +276,25 @@ export async function removeAutomaticMonthCloseHistory(
   const database = await getDatabase()
   await run(database, 'SAVEPOINT remove_month_history')
   try {
+    const configRows = await all<{field_configs_json: string}>(database, 'SELECT field_configs_json FROM history_salary_periods WHERE id=?', [stored.id])
+    const configs: HistorySalaryFieldConfig[] = JSON.parse(configRows[0].field_configs_json)
+    const keepSchoolHire = schoolHireCloseReceipts(configs).length > 0
     if (recoveryBatchId !== undefined) {
       for (const [tableName, where] of [['history_salary_periods', 'id'], ['history_salary_records', 'period_id']] as const) {
+        if (keepSchoolHire && tableName === 'history_salary_periods') continue
         await logRecordSnapshots(database, { batchId: recoveryBatchId, tableName, action: 'cancel-archive',
-          rows: await all(database, `SELECT * FROM ${tableName} WHERE ${where}=?`, [stored.id]) })
+          rows: await all(database, `SELECT * FROM ${tableName} WHERE ${where}=?${keepSchoolHire ? " AND NOT(salary_type_id='local-temporary' AND batch_id LIKE 'schoolhire-close:%')" : ''}`, [stored.id]) })
       }
     }
     await reverseTemporaryMonthClose(period, recoveryBatchId)
-    await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [stored.id])
-    await run(database, 'DELETE FROM history_salary_periods WHERE id = ?', [stored.id])
+    if (keepSchoolHire) {
+      await run(database, "DELETE FROM history_salary_records WHERE period_id=? AND NOT(salary_type_id='local-temporary' AND batch_id LIKE 'schoolhire-close:%')", [stored.id])
+      await run(database, "UPDATE history_salary_periods SET snapshot_source='integrated',sealed=0,field_configs_json=? WHERE id=?", [JSON.stringify(configs.filter(config => config.salaryTypeId === 'local-temporary')), stored.id])
+      await refreshHistorySalaryPeriodSummary(stored.id)
+    } else {
+      await run(database, 'DELETE FROM history_salary_records WHERE period_id = ?', [stored.id])
+      await run(database, 'DELETE FROM history_salary_periods WHERE id = ?', [stored.id])
+    }
     await run(database, 'DELETE FROM app_settings WHERE key=?', [monthCloseReceiptKey(period)])
     await run(database, 'RELEASE SAVEPOINT remove_month_history')
   } catch (error) {

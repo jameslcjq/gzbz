@@ -27,7 +27,7 @@ import {
   payrollInstance,
   salaryOutputRoot
 } from '../config/paths'
-import { closeDatabase, exec, getDatabase, getDatabasePath } from '../db/connection'
+import { closeDatabase, getDatabase, getDatabasePath } from '../db/connection'
 import { BUSINESS_BACKUP_ZIP_LIMITS, visitSafeZip } from '../security/safeZip'
 import { getCachedLicenseStatus, getEmergencyRestoreLicenseStatus } from './licenseService'
 import { inspectEmergencyRestoreDatabase } from './emergencyRestoreDatabase'
@@ -138,12 +138,11 @@ export function listFullBackups(): BackupSummary[] {
 }
 
 export async function createBackup(): Promise<BackupSummary> {
-  const source = await checkpointDatabase()
   const folder = getBackupFolder()
   const stamp = buildTimestamp()
   const fileName = `salary-system-${stamp}.sqlite`
   const filePath = join(folder, fileName)
-  await copyFile(source, filePath)
+  await withDatabaseSnapshot((snapshotPath) => copyFile(snapshotPath, filePath))
   const fileStat = await stat(filePath)
 
   return {
@@ -548,26 +547,35 @@ export async function restoreEmergencyFullBackup(sourcePath: string): Promise<vo
   }
 }
 
-async function checkpointDatabase(): Promise<string> {
+async function withDatabaseSnapshot<T>(consume: (snapshotPath: string) => Promise<T>): Promise<T> {
   const database = await getDatabase()
-  // SQLite 使用 WAL 时，新数据可能还在 -wal 文件中；复制或打包主库前先 checkpoint。
-  await exec(database, 'PRAGMA wal_checkpoint(TRUNCATE);')
   const source = getDatabasePath()
   if (!source || !existsSync(source)) {
     throw new Error('数据库尚未初始化，无法备份')
   }
-  return source
+  // R-GZ-20261020-BACKUP-WAL：读事务可能阻止 checkpoint，但不会让它抛错。
+  // 使用 SQLite backup API 获取含已提交 WAL 的一致性快照，绝不直接复制活动主库。
+  const directory = await mkdtemp(join(tmpdir(), 'gongzi-database-snapshot-'))
+  try {
+    const snapshotPath = join(directory, 'salary-system.sqlite')
+    assertDevelopmentFilePath(snapshotPath)
+    await database.backup(snapshotPath)
+    return await consume(snapshotPath)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 }
 
 async function buildFullBackupPackage(destinationPath: string): Promise<FullBackupSummary> {
   assertDevelopmentFilePath(destinationPath)
-  await checkpointDatabase()
+  const databaseSnapshot = await withDatabaseSnapshot((snapshotPath) => readFile(snapshotPath))
   const zip = new JSZip()
-  const files: FullBackupFileEntry[] = []
+  zip.file('data/salary-system.sqlite', databaseSnapshot)
+  const files: FullBackupFileEntry[] = [describeBackupBytes('data', 'salary-system.sqlite', databaseSnapshot)]
 
   files.push(
     ...(await appendFolderToZip(zip, 'data', dataRoot, {
-      excludeRootNames: DATA_ROOT_EXCLUDED_NAMES,
+      excludeRootNames: new Set([...DATA_ROOT_EXCLUDED_NAMES, 'salary-system.sqlite']),
       excludeFileNames: SQLITE_VOLATILE_FILES
     })),
     ...(await appendFolderToZip(zip, 'import', businessImportRoot)),

@@ -1,3 +1,4 @@
+import { insuranceArrearsTotal, emptyInsuranceArrears } from './payrollDeductionClassification'
 import type {
   IntegratedActiveAggregates,
   IntegratedSimpleAggregates,
@@ -79,7 +80,12 @@ export function buildSalarySummaryFromIntegratedAggregates(
       住房公积金: active.公积金,
       个税: active.个税,
       扣款补发: 0,
-      补扣工资: active.个税,
+      保险补缴: insuranceArrearsTotal(active.insuranceArrears ?? emptyInsuranceArrears()),
+      保险补缴养老: active.insuranceArrears?.pension ?? 0,
+      保险补缴年金: active.insuranceArrears?.annuity ?? 0,
+      保险补缴医疗: active.insuranceArrears?.medical ?? 0,
+      保险补缴失业: active.insuranceArrears?.unemployment ?? 0,
+      补扣工资: active.个税 + (insuranceArrearsTotal(active.insuranceArrears ?? emptyInsuranceArrears())),
       五险一金: active.五险一金合计,
       实发工资合计: active.实发合计
     },

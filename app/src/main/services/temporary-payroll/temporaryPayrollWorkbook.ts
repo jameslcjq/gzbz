@@ -109,6 +109,8 @@ export interface TemporaryPayrollWorkbookResult {
   /** 明确填写 0 与未提供列/空白格分别标记；可选仅兼容既有解析测试替身。 */
   amountSourcesByRow?: TemporaryPayrollAmountSources[]
   netAmountsByRow?: Array<{ preTaxNetPay: number | null; netHousingIncluded: boolean | null }>
+  /** v3收入是扣险后金额；缺税可保存为待核实，不能退回应发扣险算法。 */
+  compactNetBasis?: boolean
   /** 模板里有没有六个参保开关。没有时参保人数口径降级，见 `isInsured`。 */
   hasCoverageFlags: boolean
   /** 跳过的空白预留行数，用于导入预览如实说明。 */
@@ -144,6 +146,9 @@ export function parseTemporaryPayrollSheet(
   const headers = resolveHeaders(rows, headerIndex)
   const column = (...candidates: string[]): number => findHeaderIndex(headers, candidates)
 
+  const compactNetBasis = column('月份') >= 0 && column('实发合计') >= 0 && column('基本工资') >= 0 && column('其他工资') >= 0
+  const rowPeriodIndex = column('月份')
+  const rowPeriods = new Set<string>()
   const preTaxNetIndex = column('本月实发数', '扣五险后个税前金额')
   const netHousingIndex = column('本月实发数已扣公积金')
   const netAmountsByRow: NonNullable<TemporaryPayrollWorkbookResult['netAmountsByRow']> = []
@@ -164,7 +169,7 @@ export function parseTemporaryPayrollSheet(
 
   const grossIndex = column('应发合计')
   const deductionTotalIndex = column('代扣合计')
-  const netIndex = column('实发工资')
+  const netIndex = column('实发工资', '实发合计')
   const remarkIndex = column('备注及扣款说明', '备注')
   const departmentIndex = column('部门', '部门或年级')
   // 合计行的「合　计」写在序号列，不在姓名列。
@@ -203,7 +208,11 @@ export function parseTemporaryPayrollSheet(
     const otherDeductions: Partial<Record<TemporaryOtherDeductionField, number>> = {}
     for (const [at, field] of otherIndexes) if (at >= 0) otherDeductions[field] = roundCent(num(row[at]))
 
-    const netValue = preTaxNetIndex >= 0 && hasValue(row[preTaxNetIndex]) ? Number(text(row[preTaxNetIndex]).replace(/,/g, '')) : null
+    const compactWageColumns = [column('基本工资'), column('其他工资')]
+    const compactNet = compactNetBasis && compactWageColumns.some(at => hasValue(row[at]))
+      // 与 v3 的 SUM(基本工资:其他工资) 一致；原明细的 missing 标记仍保留。
+      ? compactWageColumns.filter(at => hasValue(row[at])).reduce((sum, at) => sum + Number(text(row[at]).replace(/,/g, '')), 0) : null
+    const netValue = compactNetBasis ? compactNet : preTaxNetIndex >= 0 && hasValue(row[preTaxNetIndex]) ? Number(text(row[preTaxNetIndex]).replace(/,/g, '')) : null
     const anyAmount = (preTaxNetIndex >= 0 && hasValue(row[preTaxNetIndex])) || [
       ...Object.values(earnings),
       ...Object.values(personalInsurance),
@@ -244,6 +253,12 @@ export function parseTemporaryPayrollSheet(
     // 姓名列直接写着合计的也不能当人处理。
     if (/合\s*计|小\s*计|总\s*计/.test(name)) continue
 
+    if (rowPeriodIndex >= 0) {
+      const rawPeriod = text(row[rowPeriodIndex])
+      const period = /^\d{6}$/.test(rawPeriod) ? parsePeriodText(rawPeriod) : ''
+      if (!period) throw new Error(`第 ${index + 1} 行所属月份应填写六位年月，如 202609`)
+      rowPeriods.add(period)
+    }
     const amountSources: TemporaryPayrollAmountSources = {}
     for (const [group, indexes] of [
       ['earnings', earningIndexes], ['personalInsurance', personalIndexes],
@@ -272,7 +287,13 @@ export function parseTemporaryPayrollSheet(
     }
 
     if (netValue != null && (!Number.isFinite(netValue) || netValue < 0 || netValue > Number.MAX_SAFE_INTEGER / 100)) issues.push({rowIndex:index+1,code:'invalid-amount',message:'本月实发数必须是非负数字'})
-    const netHousingIncluded = netHousingIndex >= 0 ? parseYesNo(row[netHousingIndex]) : undefined
+    if (compactNetBasis) {
+      for (const key of ['attendanceDeduction', 'backDeduction', 'otherDeduction'] as const) {
+        otherDeductions[key] = 0
+        amountSources['otherDeductions.' + key] = 'imported'
+      }
+    }
+    const netHousingIncluded = compactNetBasis ? true : netHousingIndex >= 0 ? parseYesNo(row[netHousingIndex]) : undefined
     if (netHousingIndex >= 0 && hasValue(row[netHousingIndex]) && netHousingIncluded === undefined) {
       issues.push({rowIndex:index+1,code:'invalid-amount',message:'本月实发数已扣公积金须明确填写是或否；空白保留原值，不能填写不明确口径'})
     }
@@ -289,7 +310,7 @@ export function parseTemporaryPayrollSheet(
       coverage,
       declaredGrossPay: grossIndex >= 0 && hasValue(row[grossIndex]) ? roundCent(num(row[grossIndex])) : undefined,
       declaredDeductionTotal:
-        deductionTotalIndex >= 0 && hasValue(row[deductionTotalIndex])
+        !compactNetBasis && deductionTotalIndex >= 0 && hasValue(row[deductionTotalIndex])
           ? roundCent(num(row[deductionTotalIndex]))
           : undefined,
       declaredNetPay: netIndex >= 0 && hasValue(row[netIndex]) ? roundCent(num(row[netIndex])) : undefined,
@@ -325,6 +346,7 @@ export function parseTemporaryPayrollSheet(
         [record.declaredDeductionTotal, 'deductionTotal', 'deduction-total-mismatch', '代扣合计'],
         [record.declaredNetPay, 'netPay', 'net-pay-mismatch', '实发工资']
       ] as const) {
+        if (compactNetBasis && key === 'netPay' && !totals.complete.netPay) continue
         if (declared !== undefined && (!totals.complete[key] || Math.abs(declared - totals[key]) >= 0.005)) {
           issues.push({ rowIndex: index + 1, code, message: label + '与扣五险后个税前口径不一致或口径待核查' })
         }
@@ -332,8 +354,13 @@ export function parseTemporaryPayrollSheet(
     }
   }
 
+  if (rowPeriods.size > 1) throw new Error('同一份校聘工资表包含多个所属月份，请按月分别导入')
+  const headerPeriod = resolveSheetPeriod(rows, rawRows, headerIndex)
+  const rowPeriod = [...rowPeriods][0]
+  if (headerPeriod && rowPeriod && headerPeriod !== rowPeriod) throw new Error('表头所属月份与人员行月份不一致')
   return {
-    period: resolveSheetPeriod(rows, rawRows, headerIndex),
+    period: rowPeriod || headerPeriod,
+    compactNetBasis,
     unitName: readLabeledValue(rows, headerIndex, ['单位名称']),
     preparedBy: readLabeledValue(rows, headerIndex, ['填表人']),
     reviewedBy: readLabeledValue(rows, headerIndex, ['复核人']),
@@ -444,6 +471,10 @@ function readLabeledValue(rows: CellValue[][], headerIndex: number, labels: read
 export function parsePeriodText(value: unknown): string {
   const raw = text(value)
   if (!raw) return ''
+  if (/^\d{6}$/.test(raw)) {
+    const year = Number(raw.slice(0, 4)), month = Number(raw.slice(4))
+    return year > 0 && month >= 1 && month <= 12 ? `${year}-${String(month).padStart(2, '0')}` : ''
+  }
   const matched = raw.match(/(\d{4})\s*[-/年.]\s*(\d{1,2})/)
   if (matched) {
     const month = Number(matched[2])

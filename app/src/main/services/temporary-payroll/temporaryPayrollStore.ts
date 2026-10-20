@@ -149,8 +149,8 @@ async function previewTemporaryPayrollImportUnlocked(
   const parsed = parsedOverride ?? await parseTemporaryPayrollWorkbook(filePath, { deferDeclaredTotals: true })
   if (fileHash(filePath) !== sourceBytesHash) throw new Error("来源文件读取期间变化，请重新预览")
   const blockers: string[] = []
-  const currentPeriod = await currentTemporaryPayrollPeriod()
-  const period = resolveImportPeriod(parsed, fallbackPeriod ?? currentPeriod, blockers)
+  const targetPeriod = fallbackPeriod ?? (parsed.period || await currentTemporaryPayrollPeriod())
+  const period = resolveImportPeriod(parsed, targetPeriod, blockers)
   if (period) {
     try { await assertTemporaryPayrollPeriodWritable(period) } catch (error) {
       if (!(error instanceof Error)) throw error
@@ -208,6 +208,10 @@ async function previewTemporaryPayrollImportUnlocked(
       [source.declaredDeductionTotal, 'deductionTotal', '代扣合计'],
       [source.declaredNetPay, 'netPay', '实发工资']
     ] as const) {
+      if (declared !== undefined && parsed.compactNetBasis && key === 'netPay' && merged.preTaxNetPay != null && !totals.complete.netPay) {
+        warnings.push(source.name + '：表内实发暂不能完整核实，已保留空白金额为待核实；当前实发仅为已填数据小计，不能正式输出')
+        continue
+      }
       if (declared !== undefined && (!totals.complete[key] || Math.abs(declared - totals[key]) >= 0.005)) {
         blockers.push(source.name + '：' + label + '不通过校验，与增量合并后的金额不一致或仍有未核实项')
         parsed.issues.push({ rowIndex: source.rowIndex, code: key === 'netPay' ? 'net-pay-mismatch' : key === 'grossPay' ? 'gross-pay-mismatch' : 'deduction-total-mismatch', message: label + '与增量合并后的金额不一致或仍有未核实项' })
@@ -314,9 +318,9 @@ function importedLedgerRows(parsed: Awaited<ReturnType<typeof parseTemporaryPayr
     const profile = parsed.profilesByRow[index] ?? { department: '', bankAccount: '' }
     const sources = parsed.amountSourcesByRow?.[index]
     const amounts = (group: string, value: Record<string, number | undefined>): Record<string, number | null> =>
-      Object.fromEntries(Object.entries(value).map(([key, amount]) => [key, sources?.[`${group}.${key}`] === 'missing' ? null : amount ?? null]))
+      Object.fromEntries(Object.entries(value).map(([key, amount]) => [key, sources?.[`${group}.${key}`] === 'missing' ? 0 : amount ?? 0]))
     return {
-      preTaxNetPay: parsed.netAmountsByRow?.[index]?.preTaxNetPay ?? null,
+      preTaxNetPay: parsed.netAmountsByRow?.[index]?.preTaxNetPay ?? (parsed.compactNetBasis ? 0 : null),
       netHousingIncluded: parsed.netAmountsByRow?.[index]?.netHousingIncluded ?? null,
       rowIndex: row.rowIndex, name: row.name, idCard: row.idCard,
       department: profile.department, bankAccount: profile.bankAccount, jobTitle: profile.jobTitle ?? '',

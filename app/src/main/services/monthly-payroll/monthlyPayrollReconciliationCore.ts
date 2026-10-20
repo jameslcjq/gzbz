@@ -3,6 +3,7 @@ import type {
   MonthlyPayrollReconciliationIssue,
   MonthlyPayrollReportSheet
 } from '../../../shared/types'
+import type { DeductionClassification } from './payrollDeductionClassification'
 import type { SalarySummary } from './monthlyPayrollTypes'
 import { activeBackpayAdjustmentTotals } from './salaryBackpayAdjustments'
 import { formatMoney, normalizeIdCard, num, roundMoney, text } from './monthlyPayrollUtils'
@@ -34,6 +35,7 @@ export function reconcileActiveBackpayPeople(input: {
   resolveIdCard?: ActiveBackpayIdCardResolver
   sheets: MonthlyPayrollReportSheet[]
   activeRows: ActiveBackpayRow[]
+  classifications?: DeductionClassification[]
 }): ActiveBackpayCheckResult {
   const checkName = '按人核对在职补发补扣'
   const checkKey = 'active-person-backpay'
@@ -42,12 +44,32 @@ export function reconcileActiveBackpayPeople(input: {
   const activeByName = buildActiveRowsByName(input.activeRows)
   const reportById = indexBackpaySheetRows(input.sheets)
 
+  const classifiedById = new Map<string, number>()
+  for (const entry of input.classifications ?? []) {
+    const id = normalizeIdCard(entry.idCard)
+    classifiedById.set(id, roundMoney((classifiedById.get(id) ?? 0) + entry.amount))
+  }
+  for (const [idCard, amount] of classifiedById) {
+    const reportRow = reportById.get(idCard)
+    pushDifferenceIssue(issues, { checkKey, checkName, category: '补发补扣', name: activeById.get(idCard)?.name,
+      idCard, fieldName: '保险补缴', sourceValue: amount, reportValue: reportRow ? roundMoney(-num(reportRow[23])) : 0 })
+  }
+  const rawRows = input.sheets.find(sheet => sheet.name === '补发工资')?.rows ?? []
+  const seenIds = new Set<string>()
+  for (const row of rawRows) {
+    const id = normalizeIdCard(row[0])
+    if (!id) continue
+    if (seenIds.has(id)) issues.push({ severity: 'error', checkKey, checkName, category: '补发补扣', idCard: id,
+      message: `补发工资存在重复人员：${text(row[2])}，请核对个税及保险补缴，已停止生成。` })
+    seenIds.add(id)
+  }
+
   if (!input.salary) {
     const checkedCount = input.dataSourceMode === 'integrated' ? reportById.size : 0
     for (const [idCard, reportRow] of reportById.entries()) {
       const dbRow = activeById.get(idCard)
       if (!dbRow) continue
-      const reportTotals = backpayReportTotals(reportRow)
+      const reportTotals = backpayReportTotals(reportRow, classifiedById.get(idCard) ?? 0)
       const dbIncrease = roundMoney(num(dbRow.values['补发工资']))
       const dbDeduction = roundMoney(num(dbRow.values['补扣工资']))
       pushDifferenceIssue(issues, {
@@ -91,14 +113,14 @@ export function reconcileActiveBackpayPeople(input: {
     const source = activeBackpayAdjustmentTotals(person)
     // 补扣口径：补发负数 + 当月个税(salary 已按个税文件 applyTaxToSalarySummary 写入 person)
     const sourceTax = roundMoney(num(person.values['当月个人所得税']))
-    const sourceDeduction = roundMoney(source.deductionTotal + sourceTax)
+    const sourceDeduction = roundMoney(source.deductionTotal + sourceTax + (classifiedById.get(idCard) ?? 0))
     if (!sourceIdCard || (source.increaseTotal === 0 && sourceDeduction === 0)) continue
     checkedCount += 1
     const dbRow = activeById.get(idCard) ??
       activeById.get(sourceIdCard) ??
       (input.allowIdentityFallback ? uniqueActiveRowByName(activeByName, person.name) : undefined)
     const reportRow = reportById.get(idCard) ?? reportById.get(sourceIdCard)
-    const reportTotals = reportRow ? backpayReportTotals(reportRow) : { increaseTotal: 0, deductionTotal: 0 }
+    const reportTotals = reportRow ? backpayReportTotals(reportRow, classifiedById.get(idCard) ?? 0) : { increaseTotal: 0, deductionTotal: 0 }
     if (!dbRow) {
       issues.push({
         severity: 'error',
@@ -202,10 +224,10 @@ function normalizePersonName(value: unknown): string {
   return text(value).replace(/\s+/g, '')
 }
 
-function backpayReportTotals(row: Array<string | number>): { increaseTotal: number; deductionTotal: number } {
+function backpayReportTotals(row: Array<string | number>, classifiedInsurance: number): { increaseTotal: number; deductionTotal: number } {
   return {
     increaseTotal: roundMoney(num(row[5]) + num(row[6])),
-    deductionTotal: roundMoney(Math.max(-num(row[7]), 0) + Math.max(-num(row[8]), 0) + Math.max(-num(row[9]), 0))
+    deductionTotal: roundMoney(Math.max(-num(row[7]), 0) + Math.max(-num(row[8]), 0) + Math.max(-num(row[9]), 0) + (classifiedInsurance ? Math.max(-num(row[23]), 0) : 0))
   }
 }
 

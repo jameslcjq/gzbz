@@ -933,6 +933,13 @@ async function recordSalaryImportFileResult(
 }
 
 async function markPushStatus(step: PushStep, status: MonthlyPayrollPushStatus): Promise<void> {
+  if (step.kind === 'voucher' && step.schoolHireOutputId) {
+    if (status !== 'queued' && status !== 'success' && status !== 'failed') throw new Error('校聘推送状态无效')
+    await window.salaryApi.setTemporaryPayrollVoucherPush({ outputId: step.schoolHireOutputId, attemptId: step.schoolHireAttemptId, status })
+    logPush(currentPushRunId, 'info', '状态回写', `校聘凭证 → ${status}（输出 ${step.schoolHireOutputId}）`)
+    return
+  }
+
   if (!('runId' in step) || !('pushTarget' in step) || !step.runId || !step.pushTarget) return
   const targetText =
     step.pushTarget === 'voucher' ? '凭证' : step.pushTarget === 'salary' ? '工资' : '保险'
@@ -1111,6 +1118,8 @@ async function processPushQueue(): Promise<void> {
   const runId = ++pushRunSeq
   currentPushRunId = runId
   liveTraceKeys.clear()
+  const schoolHireCompleted = new Set<number>()
+  const schoolHireSteps = pendingPushQueue.value.filter(step => step.kind === 'voucher' && step.schoolHireOutputId)
   try {
     const queuedSteps = pendingPushQueue.value.slice()
     const automation = queuedAutomation
@@ -1180,7 +1189,8 @@ async function processPushQueue(): Promise<void> {
       pushCurrentLabel.value = name
       try {
 	        const queuedStatus = pushStatusAggregation.start(step)
-	        if (queuedStatus) await markPushStatus(step, queuedStatus)
+	        if (step.kind === 'voucher' && step.schoolHireOutputId) await markPushStatus(step, 'queued')
+	        else if (queuedStatus) await markPushStatus(step, queuedStatus)
         if (step.kind === 'salary-system-import') {
           logPush(runId, 'info', '上传', `${name}：后台接口推送，无需跳转页面`, '后台接口')
         } else {
@@ -1204,7 +1214,7 @@ async function processPushQueue(): Promise<void> {
             break
           } catch (stepError) {
             // 补发上传结果不明时不重试：再传一次就可能补两份。
-            if (attempt >= MAX_STEP_ATTEMPTS || (stepError as { noRetry?: boolean }).noRetry) throw stepError
+            if ((step.kind === 'voucher' && step.schoolHireOutputId) || attempt >= MAX_STEP_ATTEMPTS || (stepError as { noRetry?: boolean }).noRetry) throw stepError
             const m = stepError instanceof Error ? stepError.message : String(stepError)
             logPush(
               runId,
@@ -1216,12 +1226,15 @@ async function processPushQueue(): Promise<void> {
           }
         }
 	        const successStatus = pushStatusAggregation.finish(step, true)
-	        if (successStatus) await markPushStatus(step, successStatus)
+	        if (step.kind === 'voucher' && step.schoolHireOutputId) { await markPushStatus(step, 'success'); schoolHireCompleted.add(step.schoolHireOutputId) }
+	        else if (successStatus) await markPushStatus(step, successStatus)
         logPush(runId, 'ok', '完成', `${name}：完成`)
         succeeded.push(name)
       } catch (error) {
 	        const failureStatus = pushStatusAggregation.finish(step, false)
-	        if (failureStatus) await markPushStatus(step, failureStatus)
+	        if (step.kind === 'voucher' && step.schoolHireOutputId) {
+              try { await markPushStatus(step, 'failed'); schoolHireCompleted.add(step.schoolHireOutputId) } catch (writeError) { logPush(runId, 'warn', '状态回写', String(writeError)) }
+            } else if (failureStatus) await markPushStatus(step, failureStatus)
         const msg = error instanceof Error ? error.message : String(error)
         failed.push({ name, msg })
         stoppedMessage = isFullAutomation ? `${name}：推送失败，流水线已停止：${msg}` : ''
@@ -1330,6 +1343,10 @@ async function processPushQueue(): Promise<void> {
       )
     }
   } finally {
+    for (const step of schoolHireSteps) {
+      if (step.kind === 'voucher' && step.schoolHireOutputId && schoolHireCompleted.has(step.schoolHireOutputId)) continue
+      try { await markPushStatus(step, 'failed') } catch (error) { logPush(runId, 'warn', '状态核实', String(error)) }
+    }
     processingPushQueue.value = false
     pushInProgress.value = false
     pendingPushAutomation.value = null

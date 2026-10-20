@@ -61,7 +61,10 @@ vi.mock('../../src/main/config/paths', () => ({
 vi.mock('../../src/main/db/connection', () => ({
   closeDatabase: async () => undefined,
   exec: async () => undefined,
-  getDatabase: async () => { if (faults.databaseBroken) throw new Error('当前库损坏'); return {} },
+  getDatabase: async () => {
+    if (faults.databaseBroken) throw new Error('当前库损坏')
+    return { backup: async (destination: string) => writeFileSync(destination, readFileSync(join(roots.dataRoot, 'salary-system.sqlite'))) }
+  },
   getDatabasePath: () => join(roots.dataRoot, 'salary-system.sqlite')
 }))
 

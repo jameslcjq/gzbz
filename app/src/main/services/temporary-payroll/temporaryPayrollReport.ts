@@ -1,3 +1,4 @@
+import { toChineseRmb } from '../monthly-payroll/voucherSheet'
 import { roundCent, type InsuranceItemKey } from '../../../shared/temporaryPayroll'
 import {
   TEMPORARY_PAYROLL_COVERAGE_FIELDS,
@@ -7,12 +8,24 @@ import {
   type TemporaryPayrollLedger,
   type TemporaryPayrollLedgerRow
 } from '../../../shared/temporaryPayrollLedger'
-import type { TemporaryPayrollReportSnapshot } from '../../../shared/temporaryPayrollReport'
-import type { SalaryPrintPaper } from '../../../shared/types'
+import type { TemporaryPayrollReportRequest, TemporaryPayrollReportSnapshot } from '../../../shared/temporaryPayrollReport'
+import type { SalaryPrintPaper, MonthlyPayrollReportSheet } from '../../../shared/types'
 import { normalizeReportPrintProfile, reportFontCss, type ReportPrintProfile } from '../../../shared/reportPrintSettings'
 import { REPORT_PRINT_PAGINATION_CSS, reportPrintPaginationAttributes, reportPrintPaginationStyle, type ReportPrintPaginationLayout } from '../../../shared/reportPrintPagination'
 
 export type TemporaryPayrollReportCell = string | number
+
+export function schoolHireReimbursementSheet(snapshot: TemporaryPayrollReportSnapshot, reportPeriod: string, unitCode: string): MonthlyPayrollReportSheet {
+  const figures = schoolHireSalaryFigures(snapshot)
+  const [year, month] = reportPeriod.split('-').map(Number)
+  return {
+    name: '报销凭证',
+    columns: ['项目', '报账单位', '报销金额', '未报销金额', '实际付款金额', '支付令', '同城转账', '支付方式', '用途', '大写金额', '年', '月', '日', '未报销大写', '附件页数'],
+    rows: [[ '校聘工资', snapshot.unitName, figures.grossTotal, figures.personalDeductionTotal, figures.totals.netPay,
+      unitCode, '', '转账支票', `发放${snapshot.period.replace('-', '')}校聘工资${snapshot.rows.length}人\n应发${figures.grossTotal.toFixed(2)}；个人代扣${figures.personalDeductionTotal.toFixed(2)}；实发${figures.totals.netPay.toFixed(2)}`,
+      toChineseRmb(figures.grossTotal), year, month, new Date(year, month, 0).getDate(), toChineseRmb(figures.personalDeductionTotal), 2 ]]
+  }
+}
 export interface TemporaryPayrollReportSheet {
   name: string
   /** 标题、表头、正文；Excel 与 HTML 共用同一个网格。 */
@@ -315,12 +328,75 @@ function renderSheet(sheet: TemporaryPayrollReportSheet, layout?: ReportPrintPag
 
 }
 
+/** 独立工资报账只列工资及个人代扣，不生成保险缴款或单位费用凭证。 */
+export function schoolHireSalaryFigures(source: TemporaryPayrollReportSnapshot) {
+  const rows = source.rows.map(original => {
+    const row = structuredClone(original)
+    for (const field of ALL_AMOUNTS) {
+      const amounts = row[field.group] as Record<string, number | null>
+      amounts[field.key] ??= 0
+    }
+    row.totals = computeTemporaryPayrollLedgerRowTotals(row)
+    if (!row.totals.complete.netPay) throw new Error('校聘工资计算口径未明确，不能生成报销凭证')
+    const personalDeduction = roundCent(row.totals.personalInsuranceTotal + row.totals.otherDeductionTotal)
+    // 台账中的扣险后基数和本次扣款保持原样；仅报表还原完整应发与个人代扣。
+    const grossPay = row.preTaxNetPay == null ? row.totals.grossPay : roundCent(row.totals.netPay + personalDeduction)
+    if (!Number.isFinite(grossPay) || !Number.isFinite(personalDeduction) ||
+      Math.abs(roundCent(grossPay - personalDeduction) - row.totals.netPay) >= 0.005) {
+      throw new Error('校聘工资应发、个人代扣与实发不一致，不能生成报表')
+    }
+    return { ...row, reportGrossPay: grossPay, reportPersonalDeduction: personalDeduction }
+  })
+  const totals = summarizeTemporaryPayrollLedger(rows)
+  const grossTotal = roundCent(rows.reduce((sum, row) => sum + row.reportGrossPay, 0))
+  const personalDeductionTotal = roundCent(rows.reduce((sum, row) => sum + row.reportPersonalDeduction, 0))
+  return { rows, totals, grossTotal, personalDeductionTotal }
+}
+
+function schoolHireSalarySheets(source: TemporaryPayrollReportSnapshot): TemporaryPayrollReportSheet[] {
+  const { rows, totals, grossTotal, personalDeductionTotal } = schoolHireSalaryFigures(source)
+  const hasAmount = (field: AmountField) => rows.some(row => (amountOf(row, field) ?? 0) !== 0)
+  // 精简零值扩展字段，但保留旧记录实际发生的金额，确保明细可核对合计。
+  const fields = [...EARNINGS.filter(field => ['basicSalary', 'otherSalary'].includes(field.key) || hasAmount(field)),
+    ...PERSONAL.filter(field => field.key !== 'medical-large' || hasAmount(field)),
+    ...OTHER.filter(field => field.key === 'personalTax' || hasAmount(field))]
+  const headers = ['序号', '姓名', '业务年度', '月份', '银行账号', '岗位', ...fields.map(field => field.label), '应发工资', '个人代扣', '实发工资']
+  const salary: TemporaryPayrollReportSheet = {
+    name: '校聘工资表',
+    rows: [[`${source.unitName} ${source.period.replace('-', '')} 校聘工资表`], headers,
+      ...rows.map((row, index) => [index + 1, row.name, Number(source.period.slice(0, 4)), source.period.replace('-', ''), row.bankAccount, row.jobTitle,
+        ...fields.map(field => amountOf(row, field) ?? 0), row.reportGrossPay, row.reportPersonalDeduction, row.totals.netPay]),
+      ['合计', '', '', '', '', '', ...fields.map(field => roundCent(rows.reduce((sum, row) => sum + (amountOf(row, field) ?? 0), 0))), grossTotal, personalDeductionTotal, totals.netPay]],
+    moneyColumns: headers.map((_, index) => index).filter(index => index >= 6), groups: [],
+    notes: ['应发工资－个人代扣＝实发工资。已扣个人五险和公积金的工资先加回已扣金额还原应发，再统一列示个人代扣，不重复减少实发。']
+  }
+  const voucher: TemporaryPayrollReportSheet = {
+    name: '校聘工资报销凭证',
+    rows: [[`${source.unitName} 校聘工资报销凭证`], ['摘要', '人数', '金额（元）'],
+      [`发放 ${source.period.replace('-', '')} 校聘工资`, rows.length, ''],
+      ['应发工资合计', '', grossTotal],
+      ['个人五险代扣', '', roundCent(totals.personalInsuranceTotal - (totals.personalByItem.housing ?? 0))],
+      ['个人公积金代扣', '', totals.personalByItem.housing ?? 0],
+      ['个人所得税代扣', '', totals.personalTax],
+      ['其他个人扣款', '', roundCent(totals.otherDeductionTotal - totals.personalTax)],
+      ['个人代扣合计', '', personalDeductionTotal],
+      ['实发工资合计', '', totals.netPay],
+      ['实际支付金额大写', '', toChineseRmb(totals.netPay)],
+      ['经办人：', '审核人：', '审批人：']],
+    moneyColumns: [2], groups: [],
+    notes: ['应发工资－个人代扣＝实发工资；各项个人代扣为代扣合计的明细，不重复相加。',
+      '个人五险、公积金加回应发后统一列示代扣，不重复减少实发。保险缴纳按实际缴款业务另行办理。']
+  }
+  return [salary, voucher]
+}
+
 export function buildTemporaryPayrollReport(
   snapshot: TemporaryPayrollReportSnapshot,
-  options: { includeEmployer: boolean; historical: boolean; paper?: SalaryPrintPaper; layout?: ReportPrintProfile }
+  options: { includeEmployer: boolean; historical: boolean; paper?: SalaryPrintPaper; layout?: ReportPrintProfile; document?: TemporaryPayrollReportRequest['document'] }
 ): TemporaryPayrollRenderedReport {
+  const salaryDocument = options.document !== undefined && options.document !== 'ledger'
   const blocked = snapshot.rows.filter(row => row.preTaxNetPay != null && !computeTemporaryPayrollLedgerRowTotals(row).complete.netPay)
-  if (blocked.length) throw new Error('临时工资到账金额待核查，不能输出：' + blocked.map(row => row.name).join('、') + '；请补齐个税、额外扣款及公积金扣除口径')
+  if (!salaryDocument && blocked.length) throw new Error('临时工资到账金额待核查，不能输出：' + blocked.map(row => row.name).join('、') + '；请补齐个税、额外扣款及公积金扣除口径')
   if (snapshot.rows.some(row => row.preTaxNetPay != null)) {
     const totalKeys = ['grossPay','personalInsuranceTotal','otherDeductionTotal','deductionTotal','netPay','employerTotal','personalTax'] as const
     const completeKeys = ['grossPay','deductionTotal','netPay','employerTotal','personalTax'] as const
@@ -336,17 +412,19 @@ export function buildTemporaryPayrollReport(
   }
   const selected = [...EARNINGS, ...PERSONAL, ...OTHER, ...(options.includeEmployer ? EMPLOYER : [])]
   const warnings: string[] = []
-  if (snapshot.rows.some((row) => selected.some((field) => sourceOf(row, field) === 'missing'))) {
+  if (!salaryDocument && snapshot.rows.some((row) => selected.some((field) => sourceOf(row, field) === 'missing'))) {
     warnings.push('存在待补金额，相关合计仅为已填小计。')
   }
   if (snapshot.rows.some((row) => selected.some((field) => sourceOf(row, field) === 'legacy'))) {
     warnings.push('存在旧数据来源未确认的金额，请结合原始依据核实。')
   }
-  if (Object.values(snapshot.funding).some((item) => !item.fundNature.trim() || !item.budgetProject.trim() || !item.paymentChannel.trim())) {
+  if (!salaryDocument && Object.values(snapshot.funding).some((item) => !item.fundNature.trim() || !item.budgetProject.trim() || !item.paymentChannel.trim())) {
     warnings.push('部分资金性质、预算项目或付款渠道待配置。')
   }
-  const sheets = [payrollSheet(snapshot, options.includeEmployer), insuranceSheet(snapshot, options.includeEmployer),
-    fundingSheet(snapshot, options.includeEmployer), profileSheet(snapshot), sourceSheet(snapshot, options.includeEmployer)]
+  const sheets = salaryDocument
+    ? schoolHireSalarySheets(snapshot).filter((_, index) => options.document === 'salary-package' || (options.document === 'salary-sheet' ? index === 0 : index === 1))
+    : [payrollSheet(snapshot, options.includeEmployer), insuranceSheet(snapshot, options.includeEmployer),
+      fundingSheet(snapshot, options.includeEmployer), profileSheet(snapshot), sourceSheet(snapshot, options.includeEmployer)]
   const paper = options.paper === 'small' ? 'small' : 'a4'
   const profile = options.layout ? normalizeReportPrintProfile(options.layout) : undefined
   const pagination: ReportPrintPaginationLayout | undefined = profile ? {

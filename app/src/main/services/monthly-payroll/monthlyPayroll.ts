@@ -1,4 +1,4 @@
-import { assertPayrollOutputPersonnelScope } from '../temporary-payroll/temporaryStaffOutputScope'
+import { assertPayrollOutputPersonnelScope, payrollTaxWarnings } from '../temporary-payroll/temporaryStaffOutputScope'
 import { PayrollWriteReviewRequired, payrollReviewSourceHash } from './integratedPayroll'
 import { readFinalInsuranceResults, overlayInsuranceBackpay } from '../insuranceFinalResults'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
@@ -87,6 +87,7 @@ import {
 } from './voucherSheet'
 import { sumSocialByCanonicalName } from './socialSecuritySummary'
 import { resolveInsuranceImportPayee } from './insuranceImportPayee'
+import { groupInsurancePaymentRows } from './insurancePaymentGrouping'
 import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
 import { countReportSheetPrintPages } from './salaryHtmlPrintService'
 import { normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
@@ -227,7 +228,7 @@ async function preprocessMonthlyPayrollExclusive(
     const sourceHash = payrollReviewSourceHash(input)
     const [socialSecurity, tax, rawSalary] = await Promise.all([
       input.socialSecurityWorkbookPath
-        ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath)
+        ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath, `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`)
         : Promise.resolve<SocialSecuritySummary | undefined>(undefined),
       input.taxWorkbookPath
         ? parseTaxWorkbook(input.taxWorkbookPath)
@@ -235,7 +236,7 @@ async function preprocessMonthlyPayrollExclusive(
       input.salaryWorkbookPath ? parseSalaryWorkbook(input.salaryWorkbookPath) : Promise.resolve<SalarySummary | undefined>(undefined)
     ])
     validateMonthlyPayrollSourcePeriods(targetDate, socialSecurity, tax)
-    await assertPayrollOutputPersonnelScope(`${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`, input.socialSecurityWorkbookPath, tax, isIntegratedDataSource(input) ? undefined : rawSalary)
+    await assertPayrollOutputPersonnelScope(`${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`, input.socialSecurityWorkbookPath, tax, isIntegratedDataSource(input) ? undefined : rawSalary, socialSecurity)
     const taxByIdCard = buildTaxByIdCardFromSummary(tax)
     const monthlyPayrollSettings = await readMonthlyPayrollSettings()
     const taxField = monthlyPayrollSettings.taxField
@@ -359,7 +360,7 @@ async function preprocessMonthlyPayrollExclusive(
           : '社保：未检测到社保文件，本次只生成工资阶段结果；补齐社保后重新点击工资报账即可生成最终结果，未补齐前不能月结',
         `住房公积金：按在职工资当前公积金合计 ${formatMoney(integratedActiveHousingFund)} 生成个人和单位公积金`,
         tax
-          ? `个税：读取 ${tax.rows.length} 人，总额 ${formatMoney(tax.totalTax)}，已写入在职工资「${taxField}」 ${integratedActiveRecompute.taxApplied} 人${integratedActiveRecompute.taxMissing ? `，库中缺失 ${integratedActiveRecompute.taxMissing} 人` : ''}`
+          ? `个税：读取 ${tax.rows.length} 人，总额 ${formatMoney(tax.totalTax)}，已写入在职工资「${taxField}」 ${integratedActiveRecompute.taxApplied} 人${tax.personnelScope ? `，匹配校聘 ${tax.personnelScope.school.length} 人` : integratedActiveRecompute.taxMissing ? `，库中缺失 ${integratedActiveRecompute.taxMissing} 人` : ''}`
           : '个税：未检测到个税文件，本次不报个税',
         ...insuranceCheck.messages
       ]
@@ -367,9 +368,7 @@ async function preprocessMonthlyPayrollExclusive(
         ...(tax?.missingIdCards.length
           ? [`个税表有 ${tax.missingIdCards.length} 行缺少身份证号，需要人工核对`]
           : []),
-        ...(integratedActiveRecompute.taxMissing > 0
-          ? [`个税表有 ${integratedActiveRecompute.taxMissing} 人在在职工资中找不到对应记录，未回写`]
-          : []),
+        ...payrollTaxWarnings(tax, integratedActiveRecompute.taxMissing),
         ...insuranceCheck.warnings
       ]
       const messages = warnings.length === 0
@@ -457,7 +456,7 @@ async function preprocessMonthlyPayrollExclusive(
         ? `社保：读取 ${socialSecurity.rowCount} 行，按征收品目汇总 ${Object.keys(socialSecurity.byItem).length} 类`
         : '社保：未检测到社保文件，本次只生成工资阶段结果；补齐社保后重新点击工资报账即可生成最终结果，未补齐前不能月结',
       tax
-        ? `个税：读取 ${tax.rows.length} 人，总额 ${formatMoney(tax.totalTax)}，已写入在职工资「${taxField}」 ${integratedActiveRecompute.taxApplied} 人${integratedActiveRecompute.taxMissing ? `，库中缺失 ${integratedActiveRecompute.taxMissing} 人` : ''}`
+        ? `个税：读取 ${tax.rows.length} 人，总额 ${formatMoney(tax.totalTax)}，已写入在职工资「${taxField}」 ${integratedActiveRecompute.taxApplied} 人${tax.personnelScope ? `，匹配校聘 ${tax.personnelScope.school.length} 人` : integratedActiveRecompute.taxMissing ? `，库中缺失 ${integratedActiveRecompute.taxMissing} 人` : ''}`
         : '个税：未检测到个税文件，本次跳过个税扣款和补发工资；如本单位无个税或个税另行代收，可继续不提供个税文件',
       ...(writeBackPreview.applied
         ? [`工资表金额差异已自动回写 ${writeBackPreview.syncableCount} 项，复核后${activeCompare.changed === 0 ? '在职工资已一致' : `仍有 ${activeCompare.changed} 人存在差异`}`]
@@ -481,9 +480,7 @@ async function preprocessMonthlyPayrollExclusive(
       ...(tax?.missingIdCards.length
         ? [`个税表有 ${tax.missingIdCards.length} 行缺少身份证号，需要人工核对`]
         : []),
-      ...(integratedActiveRecompute.taxMissing > 0
-        ? [`个税表有 ${integratedActiveRecompute.taxMissing} 人在在职工资中找不到对应记录，未回写`]
-        : []),
+      ...payrollTaxWarnings(tax, integratedActiveRecompute.taxMissing),
       ...(writeBackPreview.applied && activeCompare.changed > 0
         ? ['自动回写后工资表与在职工资仍有差异，请人工介入；本次不会自动生成报表']
         : []),
@@ -580,14 +577,14 @@ async function generateMonthlyPayrollReportViewExclusive(
       ? parseSalaryWorkbook(input.salaryWorkbookPath)
       : Promise.resolve<SalarySummary | undefined>(undefined),
     input.socialSecurityWorkbookPath
-      ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath)
+      ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath, `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`)
       : Promise.resolve<SocialSecuritySummary | undefined>(undefined),
     input.taxWorkbookPath
       ? parseTaxWorkbook(input.taxWorkbookPath)
       : Promise.resolve<TaxSummary | undefined>(undefined)
   ])
   validateMonthlyPayrollSourcePeriods(targetDate, socialSecurity, tax)
-  await assertPayrollOutputPersonnelScope(`${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`, input.socialSecurityWorkbookPath, tax, isIntegratedDataSource(input) ? undefined : rawSalary)
+  await assertPayrollOutputPersonnelScope(`${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`, input.socialSecurityWorkbookPath, tax, isIntegratedDataSource(input) ? undefined : rawSalary, socialSecurity)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   const taxField = monthlyPayrollSettings.taxField
   const dataSourceMode = normalizeMonthlyPayrollDataSourceMode(input.dataSourceMode)
@@ -1024,7 +1021,7 @@ function buildReportSheets(
     ? Object.entries(socialSecurity.byItem).map(([item, amount]) => [item, amount] as [string, number])
     : []
   const socialTotal = roundMoney(socialRows.reduce((sum, [, amount]) => sum + amount, 0))
-  const taxTotal = tax?.totalTax ?? 0
+  const taxTotal = roundMoney((tax?.totalTax ?? 0) - (tax?.schoolHireTax ?? 0))
   active['住房公积金'] = resolveHousingFund(salary, integratedActiveHousingFund)
   active['个税'] = tax ? taxTotal : 0
   const salaryTotal = num(active['应发工资合计'])
@@ -1087,7 +1084,8 @@ function buildReportSheets(
         salaryBudgetTotal + summaryTraffic + summarySurvivorTotal + summaryRetiredHousingTotal
       )
 
-  const insuranceVoucherTotal = roundMoney(socialTotal + activeTax + num(active['住房公积金']) * 2)
+  const insuranceTax = roundMoney(activeTax + (tax?.schoolHireTax ?? 0))
+  const insuranceVoucherTotal = roundMoney(socialTotal + insuranceTax + num(active['住房公积金']) * 2)
   const payrollMonth = `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`
   const today = new Date()
   const unitCode = text(unit.unitImportCode)
@@ -1113,7 +1111,7 @@ function buildReportSheets(
           integratedActive!.医疗保险 +
           integratedActive!.失业保险 +
           integratedActive!.公积金 +
-          integratedActive!.个税
+          integratedActive!.个税 + num(active['保险补缴'])
       )
     : activeWithholdingTotal
   const autoBasicActual = useIntegrated
@@ -1191,7 +1189,7 @@ function buildReportSheets(
         '失业\n保险',
         '住房\n公积金',
         '个税',
-        '合同代扣\n"五险"',
+        '保险\n补缴',
         '小计'
       ]
       // 0-1, 2-3, 4-5, 6-7, 8-9, 10, 11, 12
@@ -1208,7 +1206,7 @@ function buildReportSheets(
         num(active['失业保险']),
         num(active['住房公积金']),
         activeTax,
-        0,
+        num(active['保险补缴']),
         withholdingTotal
       ]
       const slots = [0, 2, 4, 6, 8, 10, 11, 12]
@@ -1250,7 +1248,7 @@ function buildReportSheets(
         ['', '', '', '', '', '代扣失业保险', '', autoUnemployment, '', '付工资', '', leftTotal],
         ['', '', '', '', '', '代扣住房公积金', '', autoHousingFund, '', '', '', ''],
         ['', '', '', '', '', '代扣个人所得税', '', autoActiveTax, '', '', '', ''],
-        ['', '', '', '', '', '代扣"合同教师保险"', '', 0, '', '', '', ''],
+        ['', '', '', '', '', '代扣保险补缴', '', num(active['保险补缴']), '', '', '', ''],
         ['', '', '', '', '', '付工资', '', leftTotal, '', '', '', ''],
         ['', '', '', '', '', '合计', middleBorrowTotal, middleBorrowTotal, '', '合计', leftTotal, leftTotal]
       ]
@@ -1285,7 +1283,7 @@ function buildReportSheets(
               unitCode,
               '',
               '转账支票',
-              buildInsuranceVoucherUsage(active, socialSecurity, activeTax, insuranceVoucherTotal),
+              buildInsuranceVoucherUsage(active, socialSecurity, insuranceTax, insuranceVoucherTotal),
               toChineseRmb(insuranceVoucherTotal),
               today.getFullYear(),
               today.getMonth() + 1,
@@ -1353,7 +1351,7 @@ function buildReportSheets(
         active,
         socialSecurity,
         activeTax: autoActiveTax,
-        insuranceTax: activeTax,
+        insuranceTax,
         actualPay: useIntegrated ? voucherActualPay : actualPay,
         basicActual: useIntegrated ? autoBasicActual : basicActual,
         teachingAge,
@@ -1406,11 +1404,11 @@ function buildReportSheets(
         ['工伤失业', roundMoney(insurancePersonalUnemployment + insuranceUnitUnemployment), '', '', '医保等（个人）', insurancePersonalMedical, ''],
         ['住房公积金（个人）', num(active['住房公积金']), '', '', '医保等（单位）', insuranceUnitMedical, ''],
         ['住房公积金（单位）', num(active['住房公积金']), '', '', '生育保险', insuranceMaternity, ''],
-        ['个税', activeTax, '', '', '工伤失业（个人）', insurancePersonalUnemployment, ''],
+        ['个税', insuranceTax, '', '', '工伤失业（个人）', insurancePersonalUnemployment, ''],
         ['补缴养老保险', 0, '', '', '工伤失业（单位）', insuranceUnitUnemployment, ''],
         ['补缴职业年金', 0, '', '', '住房公积金（个人）', num(active['住房公积金']), ''],
         ['补缴医保、工伤失业等', 0, '', '', '住房公积金（单位）', num(active['住房公积金']), ''],
-        ['付五险一金、个税等（零余额）', '', roundMoney(insuranceVoucherTotal), '', '个税', activeTax, ''],
+        ['付五险一金、个税等（零余额）', '', roundMoney(insuranceVoucherTotal), '', '个税', insuranceTax, ''],
         ['付补交各类保险等（9674银行存款）', '', 0, '', '补缴养老保险', 0, ''],
         ['', '', '', '', '补缴职业年金', 0, ''],
         ['', '', '', '', '补缴医保、工伤失业等', 0, ''],
@@ -1436,7 +1434,7 @@ function buildReportSheets(
         '确认不是政府采购项目支付'
       ],
       columnWidths: [12, 18, 14, 18, 28, 12, 22, 22, 22, 10, 10, 14, 22],
-      rows: buildInsuranceImportItems(socialSecurity, active, activeTax).map(([item, amount]) => {
+      rows: groupInsurancePaymentRows(buildInsuranceImportItems(socialSecurity, active, activeTax).map(([item, amount]) => {
         const payee = resolveInsuranceImportPayee(item, unit)
         const economicSubject = departmentEconomicSubjectForSocialItem(item)
         return [
@@ -1454,7 +1452,7 @@ function buildReportSheets(
           '',
           '是'
         ]
-      })
+      }), `${summaryUnitName}${summaryMonth}`)
     })
   }
 
@@ -1614,10 +1612,11 @@ function buildSocialOnlyReportSheets(
   active['住房公积金'] = salary
     ? resolveHousingFund(salary, integratedActiveHousingFund)
     : roundMoney(integratedActiveHousingFund)
-  const activeTax = tax?.totalTax ?? 0
+  const activeTax = roundMoney((tax?.totalTax ?? 0) - (tax?.schoolHireTax ?? 0))
   active['个税'] = activeTax
   const socialTotal = roundMoney(Object.values(socialSecurity.byItem).reduce((sum, amount) => sum + amount, 0))
-  const insuranceVoucherTotal = roundMoney(socialTotal + activeTax + num(active['住房公积金']) * 2)
+  const insuranceTax = roundMoney(activeTax + (tax?.schoolHireTax ?? 0))
+  const insuranceVoucherTotal = roundMoney(socialTotal + insuranceTax + num(active['住房公积金']) * 2)
   const survivorTotal = salary ? num(salary.survivor['合计']) : 0
   const retiredHousing = salary ? roundMoney(retired.payable || retired.housing) : 0
   const retiredActualPay = salary ? roundMoney(retired.actualPay || retiredHousing) : 0
@@ -1665,11 +1664,11 @@ function buildSocialOnlyReportSheets(
       ['工伤失业', roundMoney(insurancePersonalUnemployment + insuranceUnitUnemployment), '', '', '医保等（个人）', insurancePersonalMedical, ''],
       ['住房公积金（个人）', num(active['住房公积金']), '', '', '医保等（单位）', insuranceUnitMedical, ''],
       ['住房公积金（单位）', num(active['住房公积金']), '', '', '生育保险', insuranceMaternity, ''],
-      ['个税', activeTax, '', '', '工伤失业（个人）', insurancePersonalUnemployment, ''],
+      ['个税', insuranceTax, '', '', '工伤失业（个人）', insurancePersonalUnemployment, ''],
       ['补缴养老保险', 0, '', '', '工伤失业（单位）', insuranceUnitUnemployment, ''],
       ['补缴职业年金', 0, '', '', '住房公积金（个人）', num(active['住房公积金']), ''],
       ['补缴医保、工伤失业等', 0, '', '', '住房公积金（单位）', num(active['住房公积金']), ''],
-      ['付五险一金、个税等（零余额）', '', roundMoney(insuranceVoucherTotal), '', '个税', activeTax, ''],
+      ['付五险一金、个税等（零余额）', '', roundMoney(insuranceVoucherTotal), '', '个税', insuranceTax, ''],
       ['付补交各类保险等（9674银行存款）', '', 0, '', '补缴养老保险', 0, ''],
       ['', '', '', '', '补缴职业年金', 0, ''],
       ['', '', '', '', '补缴医保、工伤失业等', 0, ''],
@@ -1690,7 +1689,7 @@ function buildSocialOnlyReportSheets(
       unitCode,
       '',
       '转账支票',
-      buildInsuranceVoucherUsage(active, socialSecurity, activeTax, insuranceVoucherTotal),
+      buildInsuranceVoucherUsage(active, socialSecurity, insuranceTax, insuranceVoucherTotal),
       toChineseRmb(insuranceVoucherTotal),
       today.getFullYear(),
       today.getMonth() + 1,
@@ -1706,6 +1705,7 @@ function buildSocialOnlyReportSheets(
       active,
       socialSecurity,
       activeTax,
+      insuranceTax,
       actualPay,
       basicActual,
       teachingAge: salary ? num(active['教龄津贴']) : 0,
@@ -1741,7 +1741,7 @@ function buildSocialOnlyReportSheets(
       '确认不是政府采购项目支付'
     ],
     columnWidths: [12, 18, 14, 18, 28, 12, 22, 22, 22, 10, 10, 14, 22],
-    rows: buildInsuranceImportItems(socialSecurity, active, activeTax).map(([item, amount]) => {
+    rows: groupInsurancePaymentRows(buildInsuranceImportItems(socialSecurity, active, activeTax).map(([item, amount]) => {
       const payee = resolveInsuranceImportPayee(item, unit)
       const economicSubject = departmentEconomicSubjectForSocialItem(item)
       return [
@@ -1759,7 +1759,7 @@ function buildSocialOnlyReportSheets(
         '',
         '是'
       ]
-    })
+    }), `${summaryUnitName}${summaryMonth}`)
   }
 
   return [insuranceSheet, voucherPrintSheet, voucherSheet, insuranceImportSheet]
@@ -1831,21 +1831,27 @@ function buildInsuranceImportItems(
   activeTax: number
 ): Array<[string, number]> {
   const housingFund = num(active['住房公积金'])
-  const socialPersonal = socialPersonalInsuranceTotals(socialSecurity)
+  const regular = socialSecurity.schoolHire ? { ...socialSecurity, byItem: socialSecurity.schoolHire.regularByItem } : socialSecurity
+  const socialPersonal = socialPersonalInsuranceTotals(regular)
+  const schoolItems: Array<[string, number]> = socialSecurity.schoolHire ? [
+    ...Object.entries(socialSecurity.schoolHire.byItem).map(([item, amount]): [string, number] => [`校聘${item}`, amount]),
+    ['校聘个人所得税', socialSecurity.schoolHire.tax]
+  ] : []
   return [
     ['养老保险个人', socialPersonal.pension],
-    ['养老保险单位', sumSocialByCanonicalName(socialSecurity, '养老保险单位')],
+    ['养老保险单位', sumSocialByCanonicalName(regular, '养老保险单位')],
     ['职业年金个人', socialPersonal.annuity],
-    ['职业年金单位', sumSocialByCanonicalName(socialSecurity, '职业年金单位')],
+    ['职业年金单位', sumSocialByCanonicalName(regular, '职业年金单位')],
     ['医保个人', socialPersonal.medical],
-    ['医保单位', sumSocialByCanonicalName(socialSecurity, '医保单位')],
-    ['生育保险', sumSocialByCanonicalName(socialSecurity, '生育保险')],
+    ['医保单位', sumSocialByCanonicalName(regular, '医保单位')],
+    ['生育保险', sumSocialByCanonicalName(regular, '生育保险')],
     ['失业保险个人', socialPersonal.unemployment],
-    ['失业保险单位', sumSocialByCanonicalName(socialSecurity, '失业保险单位')],
-    ['工伤保险', sumSocialByCanonicalName(socialSecurity, '工伤保险')],
+    ['失业保险单位', sumSocialByCanonicalName(regular, '失业保险单位')],
+    ['工伤保险', sumSocialByCanonicalName(regular, '工伤保险')],
     ['住房公积金个人', housingFund],
     ['住房公积金单位', housingFund],
-    ['个人所得税', activeTax]
+    ['个人所得税', activeTax],
+    ...schoolItems
   ].filter(([, amount]) => num(amount) !== 0) as Array<[string, number]>
 }
 
@@ -1855,7 +1861,7 @@ function buildPersonalInsuranceCheck(
   integrated: PersonalInsuranceTotals
 ): { messages: string[]; warnings: string[] } {
   if (!socialSecurity) return { messages: [], warnings: [] }
-  const social = socialPersonalInsuranceTotals(socialSecurity)
+  const social = socialPersonalInsuranceTotals(socialSecurity.schoolHire ? { ...socialSecurity, byItem: socialSecurity.schoolHire.regularByItem } : socialSecurity)
   const salaryTotals = salary ? salaryPersonalInsuranceTotals(salary) : undefined
   const salaryDiffs = salaryTotals
     ? diffPersonalInsuranceTotals(social, salaryTotals, '工资表', { includeHousing: false })

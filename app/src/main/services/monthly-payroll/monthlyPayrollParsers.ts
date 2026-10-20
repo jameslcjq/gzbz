@@ -63,7 +63,7 @@ export async function parseSalaryWorkbook(filePath: string): Promise<SalarySumma
   }
 }
 
-export async function parseSocialSecurityWorkbook(filePath: string): Promise<SocialSecuritySummary> {
+export async function parseSocialSecurityWorkbook(filePath: string, targetPeriod?: string): Promise<SocialSecuritySummary> {
   const workbook = await readWorkbook(filePath)
   const sheet = workbook.Sheets[workbook.SheetNames[0]]
   if (!sheet) throw new Error('社保文件没有可读取的工作表')
@@ -109,6 +109,15 @@ export async function parseSocialSecurityWorkbook(filePath: string): Promise<Soc
     const row = rows[index]
     const item = itemIndexes.map((itemIndex) => text(row[itemIndex])).filter(Boolean).join(' ')
     if (!item) continue
+    if (targetPeriod) {
+      const start = parsePeriodMonth(periodStartIndex >= 0 ? mergedCellValue(sheet, rows, index, periodStartIndex) : periodIndex >= 0 ? mergedCellValue(sheet, rows, index, periodIndex) : undefined)
+      const end = parsePeriodMonth(periodEndIndex >= 0 ? mergedCellValue(sheet, rows, index, periodEndIndex) : periodIndex >= 0 ? mergedCellValue(sheet, rows, index, periodIndex) : undefined)
+      if (!start || !end) throw new Error(`社保第${index + 1}行「${item}」缺少有效所属期，无法确认是否属于${targetPeriod}`)
+      if (start > targetPeriod || end < targetPeriod) continue
+      if (start !== targetPeriod || end !== targetPeriod) throw new Error(`社保第${index + 1}行「${item}」跨期${start}至${end}，无法单独分离${targetPeriod}金额`)
+      const amount = text(row[amountIndex]).replace(/,/g, '')
+      if (!amount || !/^-?\d+(\.\d+)?$/.test(amount) || !Number.isFinite(Number(amount))) throw new Error(`社保第${index + 1}行「${item}」本期金额无效，请核实原始表格`)
+    }
     addPeriodRange(periods, {
       startValue: periodStartIndex >= 0 ? row[periodStartIndex] : periodIndex >= 0 ? row[periodIndex] : undefined,
       endValue: periodEndIndex >= 0 ? row[periodEndIndex] : periodIndex >= 0 ? row[periodIndex] : undefined

@@ -53,6 +53,10 @@ const props = defineProps<{
   workflows: WorkflowDefinition[]
   workflowRunningKey: string
   displayName?: string
+  /** 独立台账仅使用记录、搜索、分页及详情，写入由调用方处理。 */
+  simpleActions?: boolean
+  selectionActions?: boolean
+  readOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -259,7 +263,7 @@ const heroIdField = computed(() =>
   )
 )
 const heroUnitField = computed(() =>
-  props.worksheet.fields.find((f) => f.name === '单位全称' || f.name === '单位名称' || f.name.includes('单位'))
+  props.worksheet.fields.find((f) => f.name === '单位全称' || f.name === '单位名称' || (!props.simpleActions && f.name.includes('单位')))
 )
 
 function recordVal(record: WorksheetRecord, fieldId: string): string {
@@ -608,7 +612,7 @@ const virtualColumns = computed<VirtualTableColumn[]>(() => {
     }))
   ]
 
-  if (!selectedRecord.value) {
+  if (!selectedRecord.value && !props.readOnly) {
     columns.push({
       key: '__actions',
       dataKey: '__actions',
@@ -624,7 +628,7 @@ const virtualColumns = computed<VirtualTableColumn[]>(() => {
     })
   }
 
-  return columns
+  return props.simpleActions && !props.selectionActions ? columns.filter(column => column.key !== '__selection') : columns
 })
 
 function gotoPage(page: number) {
@@ -655,7 +659,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
       <div class="ws-title">
         <el-icon><ArrowUpBold /></el-icon>
         <h2>{{ worksheetTitle }}</h2>
-        <el-button text :icon="Setting" size="small" @click="emit('show-fields')">
+        <el-button v-if="!simpleActions" text :icon="Setting" size="small" @click="emit('show-fields')">
           字段结构
         </el-button>
       </div>
@@ -690,7 +694,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-button type="primary" :icon="Plus" @click="emit('create')">+ 记录</el-button>
+        <slot name="primary-actions"><el-button type="primary" :icon="Plus" :disabled="readOnly" @click="emit('create')">+ 记录</el-button></slot>
         <el-input
           v-model="localSearch"
           :prefix-icon="Search"
@@ -703,7 +707,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
     </header>
 
     <div class="ws-subbar">
-      <div class="ws-subbar-left">
+      <div v-if="!simpleActions || selectionActions" class="ws-subbar-left">
         <template v-if="showViewSwitcher">
           <el-button
             v-for="viewName in viewNames"
@@ -717,7 +721,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
           </el-button>
         </template>
         <el-button
-          v-if="selectedRows.length > 0"
+          v-if="selectedRows.length > 0 && !readOnly"
           size="small"
           type="danger"
           :icon="Delete"
@@ -726,7 +730,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
           删除选中（{{ selectedRows.length }}）
         </el-button>
         <el-popover
-          v-if="selectedRows.length > 0"
+          v-if="selectedRows.length > 0 && !simpleActions && !readOnly"
           v-model:visible="batchEditVisible"
           trigger="click"
           placement="bottom-start"
@@ -788,7 +792,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
           退休
         </el-button>
         <el-button
-          v-if="total > 0"
+          v-if="total > 0 && !readOnly"
           size="small"
           type="danger"
           plain
@@ -799,10 +803,10 @@ function workflowDisabled(workflow: WorkflowDefinition) {
         </el-button>
       </div>
       <div class="ws-subbar-right">
-        <el-button text :icon="Refresh" :loading="recordsLoading" @click="emit('refresh')">
+        <el-button v-if="!simpleActions" text :icon="Refresh" :loading="recordsLoading" @click="emit('refresh')">
           刷新
         </el-button>
-        <el-button text :icon="Download" @click="emit('export')">
+        <el-button v-if="!simpleActions" text :icon="Download" @click="emit('export')">
           导出
         </el-button>
         <span class="ws-pagination-info">
@@ -881,7 +885,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
                 <el-icon><Close /></el-icon>
               </button>
             </div>
-            <div class="ws-detail-toolbar">
+            <div v-if="!readOnly" class="ws-detail-toolbar">
               <el-button
                 v-if="isActiveSalaryWorksheet"
                 size="small"

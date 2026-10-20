@@ -1,21 +1,32 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const state = vi.hoisted(() => ({ tables: {} as Record<string, Record<string, unknown>[]>, periods: [] as any[], records: [] as any[], reads: [] as string[] }))
+const state = vi.hoisted(() => ({ tables: {} as Record<string, Record<string, unknown>[]>, periods: [] as any[], records: [] as any[], reads: [] as string[], fields: ['姓名', '岗位工资', '实发合计'] }))
 vi.mock('../../src/main/db/connection', () => ({ getDatabase: async () => ({}), all: async (_db: unknown, sql: string) => {
   const name = sql.match(/FROM "([^"]+)"/)![1]; state.reads.push(name); return state.tables[name] ?? []
 } }))
 vi.mock('../../src/main/services/historySalary', () => ({ listHistorySalaryPeriods: async () => state.periods, listHistorySalaryRecords: async () => state.records }))
 vi.mock('../../src/main/services/unitSettings', () => ({ readUnitSettings: async () => ({ unitFullName: '测试学校' }) }))
 vi.mock('../../src/main/services/worksheetTable', () => ({ getWorksheetByName: (name: string) => ({ name }), tableNameOf: (w: any) => `"${w.name}"` }))
-vi.mock('../../src/main/db/schema', () => ({ getWorksheetLocalColumns: () => ['姓名', '岗位工资', '实发合计'].map((name) => ({ columnName: name, field: { name, type: name === '姓名' ? '文本框' : '数值', controlType: name === '姓名' ? 2 : 6 } })) }))
+vi.mock('../../src/main/db/schema', () => ({ getWorksheetLocalColumns: () => state.fields.map((name) => ({ columnName: name, field: { name, type: name === '姓名' ? '文本框' : '数值', controlType: name === '姓名' ? 2 : 6 } })) }))
 import { loadIntegratedSalaryPrintSheets, historyPrintRows } from '../../src/main/services/monthly-payroll/integratedSalaryPrint'
 import { buildSalaryPrintHtml } from '../../src/main/services/monthly-payroll/salaryPrintHtml'
 import { insertSalaryWebTabsBeforeRetiredHousing, salaryWorkbookSheetCandidates } from '../../src/renderer/src/components/monthlyPayrollPageHelpers'
 
-beforeEach(() => { state.tables = {}; state.periods = []; state.records = []; state.reads = [] })
+beforeEach(() => { state.tables = {}; state.periods = []; state.records = []; state.reads = []; state.fields = ['姓名', '岗位工资', '实发合计'] })
 const row = (month: number, amount: number) => ({ 业务年度: 2026, 月份: month, 姓名: '测试人员', 岗位工资: amount, 实发合计: amount })
 const record = (salaryTypeId = 'local-active') => ({ salaryTypeId, salaryCategory: '事业', name: '历史人员', idCard: 'ID-1', values: { 岗位工资: 1234, 实发合计: 1234 }, rawValues: {}, fieldColumns: [] })
 
 describe('本地权威工资打印', () => {
+  it('R-PRINT-20261020-01 在职打印保留所有扣发及五险一金项目，空白按零显示', async () => {
+    const deductions = ['补扣工资', '当月个人所得税', '公积金', '养老保险缴费', '职业年金缴费', '医疗保险', '失业保险', '支出一', '支出二', '支出三', '代扣工资']
+    state.fields = ['姓名', '岗位工资', ...deductions, '代扣合计', '实发合计']
+    state.tables = { 在职工资: [{ ...row(10, 6157.25), 补扣工资: 95.31, 公积金: 100 }] }
+    const sheet = (await loadIntegratedSalaryPrintSheets({ year: 2026, month: 10 }))[0]
+    for (const name of deductions) expect(sheet.rows[1]).toContain(name)
+    expect(sheet.rows[2][sheet.rows[1].indexOf('公积金')]).toBe(100)
+    expect(sheet.rows[2][sheet.rows[1].indexOf('医疗保险')]).toBe(0)
+    expect(sheet.rows[2][sheet.rows[1].indexOf('补扣工资')]).toBe(95.31)
+    expect(sheet.rows[2][sheet.rows[1].indexOf('实发合计')]).toBe(6157.25)
+  })
   it('按所选月份读取三张表，空表跳过，金额与合计保持一致', async () => {
     state.tables = { 在职工资: [row(9, 5432)], 其他工资: [row(9, 1550)] }
     const sheets = await loadIntegratedSalaryPrintSheets({ year: 2026, month: 9 })

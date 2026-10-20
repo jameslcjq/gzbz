@@ -1,10 +1,12 @@
 import type { MonthlyPayrollReportSheet, UnitSettings } from '../../../shared/types'
 import { canonicalInsuranceItemName, sumSocialByCanonicalName } from './socialSecuritySummary'
 import { formatMoney, num, roundMoney } from './monthlyPayrollUtils'
+import type { SocialSecuritySummary } from './monthlyPayrollTypes'
 
 type VoucherSocialSecuritySummary = {
   byItem: Record<string, number>
   rowCount: number
+  schoolHire?: SocialSecuritySummary['schoolHire']
 }
 
 type VoucherInput = {
@@ -32,7 +34,7 @@ type VoucherInput = {
 }
 
 type VoucherEntry = {
-  voucherNo: '1' | '2'
+  voucherNo: '1' | '3'
   subjectCode: string
   subjectName: string
   debit?: number
@@ -81,8 +83,12 @@ export function buildVoucherSheet(
   input: VoucherInput,
   options: VoucherBuildOptions
 ): MonthlyPayrollReportSheet {
-  const { unit, today, active, socialSecurity, activeTax } = input
-  const insuranceTax = input.insuranceTax ?? activeTax
+  const { unit, today, active, activeTax } = input
+  const school = input.socialSecurity?.schoolHire
+  const socialSecurity = school ? { ...input.socialSecurity!, byItem: school.regularByItem } : input.socialSecurity
+  const schoolTotal = school ? roundMoney(school.personal + school.employer + school.tax) : 0
+  const insuranceTax = roundMoney((input.insuranceTax ?? activeTax) - (school?.tax ?? 0))
+  const regularInsuranceTotal = roundMoney(input.insuranceVoucherTotal - schoolTotal)
   const date = lastDayOfPayrollMonth(today)
   const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
   // 工资凭证无社保时仍要保留基础附件数；最终报销凭证页数会在 monthlyPayroll.ts 按实际打印页覆盖。
@@ -121,6 +127,10 @@ export function buildVoucherSheet(
     { voucherNo: '1', subjectCode: '2307', subjectName: '其他应付款', credit: num(active['失业保险']), summary: '代扣失业保险', partyCode: '997', partyName: '新四险' },
     { voucherNo: '1', subjectCode: '2307', subjectName: '其他应付款', credit: housingFund, summary: '代扣住房公积金', partyCode: '996', partyName: '扣住房公积金' },
     { voucherNo: '1', subjectCode: '2307', subjectName: '其他应付款', credit: activeTax, summary: '代扣个人所得税', partyCode: 994, partyName: '扣个人所得税' },
+    ...([['养老', '999', '新养老保险'], ['年金', '998', '新职业年金'], ['医疗', '997', '新四险'], ['失业', '997', '新四险']] as const).map(([kind, partyCode, partyName]): VoucherEntry => ({
+      voucherNo: '1', subjectCode: '2307', subjectName: '其他应付款', credit: num(active[`保险补缴${kind}`]),
+      summary: `代扣保险补缴（${kind}）`, partyCode, partyName
+    })).filter(entry => entry.credit !== 0),
     // 平行预算会计 (在职工资)
     { voucherNo: '1', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: input.basicActual, summary: '基本工资', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
     { voucherNo: '1', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: input.teachingAge, summary: '教龄津贴', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30102', econName: '津贴补贴', hasDifference: true },
@@ -138,44 +148,58 @@ export function buildVoucherSheet(
 
   if (options.includeInsuranceVoucher && socialSecurity) {
     entries.push(
-    // 凭证 2：五险一金缴纳
-    { voucherNo: '2', subjectCode: '2307', subjectName: '其他应付款', debit: insurancePersonalPension, summary: '养老保险（个人）', partyCode: '999', partyName: '新养老保险' },
-    { voucherNo: '2', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceUnitPension, summary: '养老保险（单位）', hasDifference: true },
-    { voucherNo: '2', subjectCode: '2307', subjectName: '其他应付款', debit: insurancePersonalAnnuity, summary: '职业年金（个人）', partyCode: '998', partyName: '新职业年金' },
-    { voucherNo: '2', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceUnitAnnuity, summary: '职业年金（单位）', hasDifference: true },
-    { voucherNo: '2', subjectCode: '2307', subjectName: '其他应付款', debit: insurancePersonalMedical, summary: '医保（个人）', partyCode: '997', partyName: '新四险' },
-    { voucherNo: '2', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceUnitMedical, summary: '医保（单位）', hasDifference: true },
-    { voucherNo: '2', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceMaternity, summary: '生育保险', hasDifference: true },
-    { voucherNo: '2', subjectCode: '2307', subjectName: '其他应付款', debit: insurancePersonalUnemployment, summary: '工伤失业（个人）', partyCode: '997', partyName: '新四险' },
-    { voucherNo: '2', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceUnitUnemployment, summary: '工伤失业(单位)', hasDifference: true },
-    { voucherNo: '2', subjectCode: '2307', subjectName: '其他应付款', debit: housingFund, summary: '住房公积金（个人）', partyCode: '996', partyName: '扣住房公积金' },
-    { voucherNo: '2', subjectCode: '500101', subjectName: '工资福利费用', debit: housingFund, summary: '住房公积金（单位）', hasDifference: true },
-    { voucherNo: '2', subjectCode: '2307', subjectName: '其他应付款', debit: insuranceTax, summary: '个人所得税', partyCode: 994, partyName: '扣个人所得税' },
-    { voucherNo: '2', subjectCode: '400101', subjectName: '一般公共预算财政拨款', credit: input.insuranceVoucherTotal, summary: '五险一金、个税等', hasDifference: true },
+    // 凭证 3：五险一金缴纳
+    { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: insurancePersonalPension, summary: '养老保险（个人）', partyCode: '999', partyName: '新养老保险' },
+    { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceUnitPension, summary: '养老保险（单位）', hasDifference: true },
+    { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: insurancePersonalAnnuity, summary: '职业年金（个人）', partyCode: '998', partyName: '新职业年金' },
+    { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceUnitAnnuity, summary: '职业年金（单位）', hasDifference: true },
+    { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: insurancePersonalMedical, summary: '医保（个人）', partyCode: '997', partyName: '新四险' },
+    { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceUnitMedical, summary: '医保（单位）', hasDifference: true },
+    { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceMaternity, summary: '生育保险', hasDifference: true },
+    { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: insurancePersonalUnemployment, summary: '工伤失业（个人）', partyCode: '997', partyName: '新四险' },
+    { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: insuranceUnitUnemployment, summary: '工伤失业(单位)', hasDifference: true },
+    { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: housingFund, summary: '住房公积金（个人）', partyCode: '996', partyName: '扣住房公积金' },
+    { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: housingFund, summary: '住房公积金（单位）', hasDifference: true },
+    { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: insuranceTax, summary: '个人所得税', partyCode: 994, partyName: '扣个人所得税' },
+    { voucherNo: '3', subjectCode: '400101', subjectName: '一般公共预算财政拨款', credit: regularInsuranceTotal, summary: '五险一金、个税等', hasDifference: true },
     // 平行预算会计
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insurancePersonalPension, summary: '养老保险（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceUnitPension, summary: '养老保险（单位）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30108', econName: '机关事业单位基本养老保险缴费', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insurancePersonalAnnuity, summary: '职业年金（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceUnitAnnuity, summary: '职业年金（单位）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30109', econName: '职业年金缴费', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insurancePersonalMedical, summary: '医保（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceUnitMedical, summary: '医保（单位）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30110', econName: '职工基本医疗保险缴费', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceMaternity, summary: '生育保险', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30110', econName: '职工基本医疗保险缴费', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insurancePersonalUnemployment, summary: '工伤失业（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceUnitUnemployment, summary: '工伤失业(单位)', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30112', econName: '其他社会保障缴费', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: housingFund, summary: '住房公积金（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: housingFund, summary: '住房公积金（单位）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30113', econName: '住房公积金', hasDifference: true },
-    { voucherNo: '2', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceTax, summary: '个人所得税', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
-    { voucherNo: '2', subjectCode: '60010101', subjectName: '财政拨款预算收入', credit: input.insuranceVoucherTotal, summary: '五险一金、个税等', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', hasDifference: true }
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insurancePersonalPension, summary: '养老保险（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceUnitPension, summary: '养老保险（单位）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30108', econName: '机关事业单位基本养老保险缴费', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insurancePersonalAnnuity, summary: '职业年金（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceUnitAnnuity, summary: '职业年金（单位）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30109', econName: '职业年金缴费', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insurancePersonalMedical, summary: '医保（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceUnitMedical, summary: '医保（单位）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30110', econName: '职工基本医疗保险缴费', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceMaternity, summary: '生育保险', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30110', econName: '职工基本医疗保险缴费', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insurancePersonalUnemployment, summary: '工伤失业（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceUnitUnemployment, summary: '工伤失业(单位)', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30112', econName: '其他社会保障缴费', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: housingFund, summary: '住房公积金（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: housingFund, summary: '住房公积金（单位）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30113', econName: '住房公积金', hasDifference: true },
+    { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceTax, summary: '个人所得税', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
+    { voucherNo: '3', subjectCode: '60010101', subjectName: '财政拨款预算收入', credit: regularInsuranceTotal, summary: '五险一金、个税等', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', hasDifference: true }
     )
   }
 
+  if (options.includeInsuranceVoucher && schoolTotal !== 0 && school) {
+    // 与用户提供的已入账凭证一致：校聘个人冲往来、单位另记费用，资金与在职分开。
+    if (unit.unitFullName !== '沭阳塘沟高级中学') throw new Error('本单位缺少经确认的校聘保险/个税凭证编码，已停止生成')
+    const summary = '缴校聘本期保险、个税'
+    const budget = { voucherNo: '3' as const, budgetCode: '321322220000100002079', budgetName: '其他对个人和家庭补助', functionCode: '2050204', functionName: '高中教育', fundCode: '2', fundName: '财政专户管理资金', hasDifference: true, summary }
+    entries.push(
+      { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: school.personal, partyCode: '001031', partyName: '校聘养老医疗工伤失业险', summary: '冲校聘个人保险代扣' },
+      { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: school.employer, summary: '缴校聘单位保险' },
+      { voucherNo: '3', subjectCode: '210207', subjectName: '应交个人所得税', debit: school.tax, summary: '缴校聘个税' },
+      { voucherNo: '3', subjectCode: '410102', subjectName: '其他事业收入', credit: schoolTotal, summary },
+      { ...budget, subjectCode: '7201010103', subjectName: '其他资金支出', debit: schoolTotal, econCode: '30199', econName: '其他工资福利支出' },
+      { ...budget, subjectCode: '61010202', subjectName: '非专项资金收入', credit: schoolTotal }
+    )
+  }
   const rows = entries.map((e) =>
     voucherRow(
       {
         ...e,
         attachmentCount:
           e.attachmentCount ??
-          (e.voucherNo === '2' ? INSURANCE_VOUCHER_ATTACHMENT_COUNT : salaryAttachmentCount)
+          (e.voucherNo === '3' ? INSURANCE_VOUCHER_ATTACHMENT_COUNT : salaryAttachmentCount)
       },
       dateStr
     )
@@ -214,6 +238,7 @@ function voucherRow(e: VoucherEntry, dateStr: string): Array<string | number> {
 }
 
 export function departmentEconomicSubjectForSocialItem(item: string): { code: string; name: string } {
+  if (item.startsWith('校聘')) return { code: '30199', name: '其他工资福利支出' }
   // 社保项目名称来自不同系统，先归一化再映射部门经济分类，避免医保/医疗/大额等别名漏配。
   const normalized = canonicalInsuranceItemName(item).replace(/\s+/g, '')
   const isPersonal = normalized.includes('个人')
@@ -281,7 +306,8 @@ export function buildSalaryVoucherUsage(
     ['交通补贴', num(active['交通补贴'])],
     ['教龄津贴', num(active['教龄津贴'])],
     ['住房补贴', num(active['住房补贴'])],
-    ['五险一金、个税', activeInsurance],
+    ['五险一金、个税', roundMoney(activeInsurance - num(active['保险补缴']))],
+    ['保险补缴', num(active['保险补缴'])],
     ['合计', total]
   ]
   return rows

@@ -47,6 +47,8 @@ export function resolveHistorySalaryCategoryLabel(
 }
 
 export type HistorySalaryPeriodSummary = HistorySalaryPeriod & {
+  /** 独立校聘月结可能归集在此报账月份，不能据此封存正式工资。 */
+  schoolHireClosed?: boolean
   rowCount: number
   validRowCount: number
   rawComplete: boolean
@@ -56,6 +58,29 @@ export type HistorySalaryPeriodSummary = HistorySalaryPeriod & {
   snapshotSource: HistorySalarySnapshotSource
   /** 已封存的月份只读，不接受任何写入 */
   sealed: boolean
+}
+
+export interface SchoolHireCloseReceipt {
+  version: 1
+  period: string
+  reportPeriod: string
+  ledgerVersion: number
+  sourceHash: string
+  nextPeriod: string
+  closedAt: string
+}
+
+export const SCHOOL_HIRE_HISTORY_BATCH_PREFIX = 'schoolhire-close:'
+/** 单独月结的留痕与旧统一月结留痕分开，旧格式不得自动解封或改写。 */
+export function schoolHireCloseReceipts(configs: HistorySalaryFieldConfig[]): SchoolHireCloseReceipt[] {
+  const value = configs.find(config => config.salaryTypeId === 'local-temporary')?.columns[0]?.raw?.schoolHireCloses
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.some(item => !item || item.version !== 1 ||
+    ![item.period, item.reportPeriod, item.nextPeriod].every(period => typeof period === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(period)) ||
+    !Number.isSafeInteger(item.ledgerVersion) || item.ledgerVersion < 1 || typeof item.sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(item.sourceHash) || typeof item.closedAt !== 'string')) {
+    throw new Error('校聘独立月结历史留痕损坏，不能自动处理')
+  }
+  return value
 }
 
 export type HistorySalaryFieldColumn = {

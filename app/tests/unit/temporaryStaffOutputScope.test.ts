@@ -3,12 +3,13 @@ import * as XLSX from 'xlsx'
 import fixture from '../fixtures/social-declaration-2026-09.json'
 const state = vi.hoisted(() => ({ load: vi.fn(async () => ({ headcount: 240, personal: {}, medicalPersonalMerged: 0, idCards: ['REGULAR'] })) }))
 vi.mock('../../src/main/services/temporary-payroll/activeSideTotals', () => ({ loadActiveSideTotals: state.load }))
+vi.mock('../../src/main/services/temporary-payroll/temporaryPayrollLedgerService', () => ({ readTemporaryPayrollUnitContext: async () => ({ enabled: false, unitKey: 'test' }), readTemporaryPayrollStoredPeriod: vi.fn(), readTemporaryPayrollLedgerRows: vi.fn() }))
 vi.mock('../../src/main/services/readExternalWorkbook', () => ({ readExternalWorkbook: async () => {
   const book = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(fixture.rows), '申报')
   return book
 } }))
-import { assertPayrollOutputPersonnelScope } from '../../src/main/services/temporary-payroll/temporaryStaffOutputScope'
+import { assertPayrollOutputPersonnelScope, classifyPayrollTax, payrollTaxWarnings } from '../../src/main/services/temporary-payroll/temporaryStaffOutputScope'
 describe('R-GZ-20261018-TEMP generator scope with real declaration parsing', () => {
   it('stops a mixed social workbook before output', async () => {
     await expect(assertPayrollOutputPersonnelScope('2026-09', '/fictional.xls', undefined)).rejects.toThrow('无法可靠')
@@ -33,4 +34,35 @@ it('R-GZ-20261018-TEMP: salary workbook mode keeps its own roster without readin
     { active: {}, survivor: {}, survivorPeople: [], activePeople: [{ idCard: 'WORKBOOK', name: '虚构', account: '', rowNumber: 1, values: {} }] }
   )).resolves.toBeUndefined()
   expect(state.load).not.toHaveBeenCalled()
+})
+
+describe('R-GZ-20261020 个税同时匹配在职和校聘', () => {
+  const person = { idCard: 'SCHOOL', name: '校聘甲', taxAmount: 61.1, rowNumber: 2 }
+  const ledger = (tax: number | null) => [{ idCard: person.idCard, name: person.name, otherDeductions: { personalTax: tax } }] as any
+  const source = () => ({ rows: [person], totalTax: 61.1, missingIdCards: [], periods: [] })
+  it('校聘已经扣过且申报相符，不提醒也不重复写在职', () => {
+    const tax = source() as any
+    tax.personnelScope = classifyPayrollTax(tax, ['REGULAR'], ledger(61.1), '2026-09')
+    expect(tax.personnelScope.regular).toEqual([])
+    expect(tax.personnelScope.school).toEqual([person])
+    expect(payrollTaxWarnings(tax, 1)).toEqual([])
+  })
+  it.each([0, 60, null])('校聘扣税%s与非零申报不符时仍拦截', amount => {
+    expect(() => classifyPayrollTax(source(), [], ledger(amount), '2026-09')).toThrow('校聘个税差异')
+  })
+  it('未匹配的零税人员仍具名提示；不因税额为0隐藏人员归属问题', () => {
+    const tax = source() as any
+    tax.rows.push({idCard:'UNKNOWN',name:'待核对乙',taxAmount:0,rowNumber:3})
+    tax.personnelScope=classifyPayrollTax(tax, [], ledger(61.1), '2026-09')
+    expect(payrollTaxWarnings(tax,2)).toEqual(['个税表有 1 人未匹配在职或校聘工资：待核对乙；请核对人员归属。'])
+  })
+  it('缺证件号不能凭同名自动认定，补齐正确证件号后才匹配', () => {
+    const tax={...source(), rows:[{...person,taxAmount:0}]}
+    const missing=ledger(0);missing[0].idCard=''
+    expect(classifyPayrollTax(tax,[],missing,'2026-09').unmatched).toHaveLength(1)
+    expect(classifyPayrollTax(tax,[],ledger(0),'2026-09').unmatched).toEqual([])
+  })
+  it('校聘已经扣税但申报漏人也要拦截，不能只检查申报中已有的人', () => {
+    expect(() => classifyPayrollTax({...source(),rows:[]}, [], ledger(61.1), '2026-09')).toThrow('无有效申报记录')
+  })
 })

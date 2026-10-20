@@ -37,6 +37,8 @@ vi.mock('../../src/main/db/connection', () => ({
     return { lastId: Number(result.lastInsertRowid), changes: result.changes }
   }
 }))
+const taxScope = vi.hoisted(() => ({ value: undefined as any }))
+vi.mock('../../src/main/services/temporary-payroll/temporaryStaffOutputScope', async importOriginal => { const actual=await importOriginal<typeof import('../../src/main/services/temporary-payroll/temporaryStaffOutputScope')>(); return {...actual,readSavedPayrollTaxScope:async()=>taxScope.value} })
 const unitState = vi.hoisted(() => ({ largeMedicalMonthlyRate: 5 }))
 vi.mock('../../src/main/services/unitSettings', () => ({
   readUnitSettings: async () => ({
@@ -131,6 +133,16 @@ function withoutLargeMedicalColumns(rows: unknown[][]): unknown[][] {
   return copy
 }
 
+// 旧版已导入的缺列样本，验证升级后核对兼容性；新版录入的空白金额按0保存。
+function restoreLegacyLargeMedicalMissing(): void {
+  for (const record of state.db!.prepare('SELECT id,amount_sources_json FROM temporary_payroll_records').all()) {
+    const sources = JSON.parse(String(record.amount_sources_json))
+    sources['personalInsurance.medical-large'] = 'missing'
+    sources['employerInsurance.medical-large'] = 'missing'
+    state.db!.prepare('UPDATE temporary_payroll_records SET amount_sources_json=? WHERE id=?').run(JSON.stringify(sources), record.id)
+  }
+}
+
 /** 9 月那 5 名临时人员：养老基数 24,760，医疗与失业基数 24,289。 */
 const 临时五人 = [
   { 姓名: '甲', 证件号码: '320000199001010011', 基本工资: 4000, 养老个人: 396.16, 基本医疗个人: 97.16, 大额医疗个人: 5, 失业个人: 24.29, 养老单位: 792.32, 基本医疗单位: 340.05, 大额医疗单位: 5, 失业单位: 24.29, 工伤单位: 19.43, 生育单位: 48.58, 是否参加养老保险: '是', 是否参加医疗保险: '是', 是否参加失业保险: '是', 是否参加工伤保险: '是', 是否参加生育保险: '是' },
@@ -197,10 +209,12 @@ function seedActiveFrom241(count: number): void {
 }
 
 beforeEach(async () => {
+  taxScope.value=undefined
   unitState.largeMedicalMonthlyRate = 5
   state.db = new DatabaseSync(':memory:')
   state.db.exec('PRAGMA foreign_keys = ON')
-  state.db.exec(`CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
+  state.db.exec(`CREATE TABLE operation_batches(id INTEGER PRIMARY KEY,kind TEXT,meta_json TEXT);
+    CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
     INSERT INTO app_settings (key, value) VALUES ('monthly-payroll', '{"dataSourceMode":"integrated","taxField":"补扣工资"}')`)
   state.workbooks.clear()
   state.workbookReads = 0
@@ -341,6 +355,23 @@ describe('临时人员工资表导入', () => {
 })
 
 describe('月度核对关卡', () => {
+  it('R-GZ-20261020 本期可独立核对时忽略明确属于其他月份的行，跨本期金额仍拦截', async () => {
+    seedActiveFrom241(241)
+    registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
+    await commitTemporaryPayrollImport('/t1.xlsx')
+    const rows=declarationRows.map(row=>[...row])
+    const headers=rows[0]
+    const start=headers.indexOf('费款所属期起'),end=headers.indexOf('费款所属期止')
+    expect(start).toBeGreaterThanOrEqual(0);expect(end).toBeGreaterThanOrEqual(0)
+    const old=[...rows[1]];old[start]='2026-08-01';old[end]='2026-08-31'
+    rows.push(old);registerWorkbook('/mixed.xls',rows,'申报')
+    const current=await runTemporaryPayrollReconcile('2026-09','/mixed.xls')
+    expect(current.passed).toBe(true);expect(current.blockers).toEqual([])
+    old[end]='2026-09-30';registerWorkbook('/mixed-cross.xls',[...declarationRows.map(row=>[...row]),old],'申报')
+    const cross=await runTemporaryPayrollReconcile('2026-09','/mixed-cross.xls')
+    expect(cross.passed).toBe(false);expect(cross.blockers.join()).toContain('无法分离')
+  })
+
   it('临时人员还没导入时，不能显示核对通过', async () => {
     seedActiveFrom241(241)
     const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
@@ -498,6 +529,7 @@ describe('月度核对关卡', () => {
   })
 
   it('个税两边合计分别列出——9 月漏掉的 61.10 就藏在这里', async () => {
+    taxScope.value={totalTax:224.63, personnelScope:{period:'2026-08',school:[{taxAmount:61.1}]}}
     seedActiveFrom241(241)
     registerWorkbook(
       '/t1.xlsx',
@@ -532,6 +564,7 @@ describe('月度核对关卡', () => {
     // 模板已删掉大额医疗两列，模拟真实缺列；明确填写的 0 现在必须原样保留。
     registerWorkbook('/t1.xlsx', withoutLargeMedicalColumns(templateWith('2026-09', ...临时五人)), '临时人员工资')
     await commitTemporaryPayrollImport('/t1.xlsx')
+    restoreLegacyLargeMedicalMissing()
 
     const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
     expect(report.largeMedical).toMatchObject({
@@ -553,6 +586,7 @@ describe('月度核对关卡', () => {
     seedActiveFrom241(241)
     registerWorkbook('/t1.xlsx', withoutLargeMedicalColumns(templateWith('2026-09', ...临时五人)), '临时人员工资')
     await commitTemporaryPayrollImport('/t1.xlsx')
+    restoreLegacyLargeMedicalMissing()
 
     const report = await runTemporaryPayrollReconcile('2026-09', '/declaration.xls')
     expect(report.largeMedical.rateMatchesDeclaration).toBe(false)
@@ -692,20 +726,20 @@ describe('R-GZ-20261018-DIFF 增量净额保存与确认', () => {
     await commitTemporaryPayrollImport('/diff-initial.xlsx',period)
   }
   const options=(p:Awaited<ReturnType<typeof previewTemporaryPayrollImport>>)=>({previewId:p.previewId,expectedVersion:p.existingVersion,sourceContentHash:p.sourceContentHash,confirmReplaceManualEdits:true})
-  it('重排稳定身份、空白保留、零及false更新、缺席与旧版保留、token一次性',async()=>{
+  it('重排稳定身份、金额空白归零、口径保留、缺席与旧版保留、token一次性',async()=>{
     await seed()
     const before=await ledger(),first=before.rows.find(r=>r.idCard==='TEST-DIFF-A')!,second=before.rows.find(r=>r.name==='虚构无证乙')!,legacy=before.rows.find(r=>r.idCard==='TEST-DIFF-C')!
     expect(legacy).toMatchObject({preTaxNetPay:null,netHousingIncluded:null,totals:{netPay:300}})
     workbook('/diff-update.xlsx',[
       {姓名:'虚构无证乙',证件号码:'',本月实发数:0,本月实发数已扣公积金:'否',实发工资:0},
-      {姓名:'虚构甲',证件号码:'TEST-DIFF-A',个税:20,实发工资:930}
+      {姓名:'虚构甲',证件号码:'TEST-DIFF-A',个税:20,实发工资:980}
     ])
     const preview=await previewTemporaryPayrollImport('/diff-update.xlsx',period)
     expect(preview.blockers).toEqual([]);expect(preview.issues).toEqual([])
-    expect(preview).toMatchObject({existingVersion:1,peopleCount:3,addedPeople:[],removedPeople:[],netPay:1230})
+    expect(preview).toMatchObject({existingVersion:1,peopleCount:3,addedPeople:[],removedPeople:[],netPay:1280})
     expect(preview.personDifferences).toEqual(expect.arrayContaining([
       expect.objectContaining({idCard:'TEST-DIFF-A',kind:'changed',changes:expect.arrayContaining([
-        {field:'otherDeductions.personalTax',before:10,after:20},{field:'totals.netPay',before:940,after:930}
+        {field:'otherDeductions.personalTax',before:10,after:20},{field:'totals.netPay',before:940,after:980}
       ])}),
       expect.objectContaining({name:'虚构无证乙',kind:'changed',changes:expect.arrayContaining([
         {field:'preTaxNetPay',before:200,after:0},{field:'netHousingIncluded',before:true,after:false}
@@ -713,7 +747,7 @@ describe('R-GZ-20261018-DIFF 增量净额保存与确认', () => {
     ]))
     await expect(commitRawTemporaryImport('/diff-update.xlsx',period,options(preview))).resolves.toMatchObject({importVersion:2,replacedVersion:1,peopleCount:3})
     const after=await ledger()
-    expect(after.rows.find(r=>r.idCard==='TEST-DIFF-A')).toMatchObject({rowIndex:first.rowIndex,preTaxNetPay:1000,netHousingIncluded:false,personalInsurance:{housing:50},employerInsurance:{'pension-enterprise':160},otherDeductions:{personalTax:20},totals:{netPay:930,complete:{netPay:true}}})
+    expect(after.rows.find(r=>r.idCard==='TEST-DIFF-A')).toMatchObject({rowIndex:first.rowIndex,preTaxNetPay:1000,netHousingIncluded:false,personalInsurance:{housing:0},employerInsurance:{'pension-enterprise':0},otherDeductions:{personalTax:20},totals:{netPay:980,complete:{netPay:true}}})
     expect(after.rows.find(r=>r.name==='虚构无证乙')).toMatchObject({rowIndex:second.rowIndex,preTaxNetPay:0,netHousingIncluded:false,totals:{netPay:0,complete:{netPay:true}}})
     expect(after.rows.find(r=>r.idCard==='TEST-DIFF-C')).toEqual(legacy)
     expect((await ledger(1)).rows).toEqual(before.rows)
@@ -724,10 +758,10 @@ describe('R-GZ-20261018-DIFF 增量净额保存与确认', () => {
   })
   it('部分来源声明必须按合并后核对，不能按传入零小计放行',async()=>{
     await seed();const before=await ledger()
-    workbook('/diff-good.xlsx',[{姓名:'虚构甲',证件号码:'TEST-DIFF-A',实发工资:940}])
+    registerWorkbook('/diff-good.xlsx', [['所属月份',period], ['姓名','证件号码','基本工资','实发工资'], ['虚构甲','TEST-DIFF-A',0,940]], '临时人员工资')
     const good=await previewTemporaryPayrollImport('/diff-good.xlsx',period)
     expect(good.blockers).toEqual([]);expect(good.issues).toEqual([]);expect(good.netPay).toBe(1440)
-    workbook('/diff-bad.xlsx',[{姓名:'虚构甲',证件号码:'TEST-DIFF-A',实发工资:0}])
+    registerWorkbook('/diff-bad.xlsx', [['所属月份',period], ['姓名','证件号码','基本工资','实发工资'], ['虚构甲','TEST-DIFF-A',0,0]], '临时人员工资')
     const bad=await previewTemporaryPayrollImport('/diff-bad.xlsx',period)
     expect(bad.issues.map(i=>i.code)).toContain('net-pay-mismatch')
     await expect(commitRawTemporaryImport('/diff-bad.xlsx',period,options(bad))).rejects.toThrow('不通过校验')

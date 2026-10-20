@@ -221,7 +221,7 @@ export async function inspectMonthlyPayrollSourcePeriods(
   const targetDate = assertCurrentPayrollPeriod(input)
   const [socialSecurity, tax] = await Promise.all([
     input.socialSecurityWorkbookPath
-      ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath)
+      ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath, periodKey(targetDate))
       : Promise.resolve<SocialSecuritySummary | undefined>(undefined),
     input.taxWorkbookPath
       ? parseTaxWorkbook(input.taxWorkbookPath)

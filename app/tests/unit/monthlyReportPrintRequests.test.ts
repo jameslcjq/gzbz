@@ -29,6 +29,36 @@ const settings = (): MonthlyPayrollPrintSettings => ({
 })
 
 describe('R-PRINT-20261017-01 月度报表真实请求与历史来源', () => {
+  it('R-SCHOOLHIRE-TABS-20261020 同行页签按选中校聘版本取数，切回正式报表不改月份和版本', async () => {
+    const item = { id: 8, period: '2026-09', reportPeriod: '2026-10', version: 2 }
+    const reportGroup = { value: 'regular' }
+    const activeReportSheet = { value: '自动生成' }
+    const schoolHireReportDocument = { value: 'salary-sheet' }
+    const selectedSchoolHireReport = { value: item }
+    const schoolHireReportHtml = { value: '' }
+    const getHtml = vi.fn(async (request: { document: string }) => ({ html: request.document, period: item.period, version: item.version, printSheet: { name: '校聘工资表', rows: [['虚构校聘']] } }))
+    const api = componentFunctions(['selectReportTab', 'viewSchoolHireReport'], {
+      reportGroup, activeReportSheet, selectedSchoolHireReport, schoolHireReportDocument, schoolHireReportHtml,
+      selectedReportTab: { get value() { return reportGroup.value === 'regular' ? activeReportSheet.value : schoolHireReportDocument.value === 'salary-sheet' ? '校聘工资表' : '校聘报销凭证' } },
+      printing: { value: false }, salaryPdfExporting: { value: false },
+      schoolHirePreviewSequence: 0, schoolHireReportLoading: { value: false }, schoolHireReportError: { value: '' },
+      selectedPeriodText: { value: '2026-10' }, schoolHirePrintSheet: { value: null }, salaryPreviewRequestId: 0,
+      salaryPreviewHtml: { value: '' }, salaryPreviewError: { value: '' }, loadSalaryWorkbookHtml: vi.fn(async () => {}),
+      window: { salaryApi: { getTemporaryPayrollReportHtml: getHtml } }, loadSchoolHireBundle: vi.fn(async () => {})
+    })
+    await api.selectReportTab('报销凭证')
+    expect(getHtml).not.toHaveBeenCalled()
+    expect(reportGroup.value).toBe('regular')
+    expect(activeReportSheet.value).toBe('报销凭证')
+    await api.selectReportTab('五险一金')
+    expect(reportGroup.value).toBe('regular')
+    expect(activeReportSheet.value).toBe('五险一金')
+    expect(selectedSchoolHireReport.value).toEqual(item)
+    await api.selectReportTab('校聘工资表')
+    expect(getHtml).toHaveBeenLastCalledWith(expect.objectContaining({ period: '2026-09', version: 2, document: 'salary-sheet' }))
+    expect(reportGroup.value).toBe('schoolhire')
+    expect(activeReportSheet.value).toBe('校聘工资表')
+  })
   it('同一个map保留各报表/字体/纸张独立设置，原最终比例不叠乘', () => {
     const configured = withReportPrintProfile(withReportPrintProfile(settings(), 'summary', 'small', {
       scalePercent: 95.2, fontFamily: '虚构宋体', offsetXmm: 4, offsetYmm: 1

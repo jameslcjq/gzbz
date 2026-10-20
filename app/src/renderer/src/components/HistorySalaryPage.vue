@@ -280,7 +280,7 @@ async function clearAllHistorySalary(): Promise<void> {
   // 「以后可重新从一体化同步」只对一体化回补的月份成立。月结封存的本地快照没有第二个
   // 来源：三张表早就前滚到下月了，删掉就是删掉。确认框必须把这个数单独点出来。
   const sealedLocalCount = periods.value.filter(
-    (period) => period.snapshotSource === 'local' && period.sealed
+    (period) => (period.snapshotSource === 'local' && period.sealed) || period.schoolHireClosed
   ).length
   const sealedLocalHint = sealedLocalCount
     ? `其中 ${sealedLocalCount} 个月是本地月结封存的工资档案，删除后无法从一体化同步回来。`

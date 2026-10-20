@@ -4,6 +4,10 @@
 
 ## 总体结构
 
+2026-10-20：校聘工资打印网格通过原temporary-payroll:report-html只读接口的可选printSheet字段传递，MonthlyPayrollPage调用公共工资HTML预览/打印/PDF接口（extraSheetsOnly）及salary打印配置。历史所属月份与版本固定，不从在职当前表取数；独立校聘窗口不再是工资报账页的打印入口。salaryPrintHtml复用工资表排版和金额居中样式，不改变其他报表分支。
+
+2026-10-20：`shared/payrollReportComposition.ts`只组合报表副本，保持在职1、校聘2、保险3及独立推送记录；`monthly-payroll/insurancePaymentGrouping.ts`只汇总支付行，逐险种核对及财务分录保持明细。校聘输出读取、删除和组合Excel导出集中在`temporaryPayrollOutputService.ts`，经受限IPC调用；独立月结对纯保险下月台账按唯一证件号合入新版本，并保留未由社保申报提供的公积金。
+
 ```text
 E:\工资报账
   app/
@@ -210,7 +214,8 @@ IPC 安全入口：
 | `app/src/shared/integratedSalaryImportMode.ts` | 三张工资表"空表全量、非空只增不改" |
 | `app/src/shared/historySalary.ts` | 已封存期间只读；`local` 期间不得被一体化同步覆盖 |
 | `app/src/main/services/localSalarySnapshot.ts` | 月结结转 |
-| `app/src/main/services/temporary-payroll/temporaryPayrollMonthClose.ts` | 临时工资独立历史快照、月结结转、源/下月指纹及反月结保护（待运行验证） |
+| `app/src/main/services/temporary-payroll/temporaryPayrollMonthClose.ts` | 旧统一月结快照及恢复留痕兼容，不自动接管独立校聘月结 |
+| `app/src/main/services/temporary-payroll/temporaryIndependentMonthCloseService.ts` | 校聘独立月结；源工资所属期封存并结转下月，历史归集报账期；与正式工资事务分开，已有下月或旧归档留痕冲突时停止 |
 | `app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts` | 月结推进、月结顺序 |
 | `app/src/main/services/localSalaryCycle.ts` | 三张表当前所在期间的唯一判断入口 |
 | `app/src/shared/localReconcileState.ts` | 月结重跑时的内容指纹比对 |

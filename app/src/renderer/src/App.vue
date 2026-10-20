@@ -297,13 +297,13 @@ async function loadTemporaryStaffOption(): Promise<void> {
     if (sequence !== temporaryStaffLoadSequence || !isLoggedIn.value) return
     const enabled = Boolean(settings.hasTemporaryStaff)
     if (!enabled && temporaryPayrollActive.value && temporaryPayrollPageRef.value?.hasUnsavedChanges) {
-      ElMessage.warning('临时人员开关已关闭，未保存的编辑仍保留；重新开启后可以继续核对。')
+      ElMessage.warning('校聘人员开关已关闭，未保存的编辑仍保留；重新开启后可以继续核对。')
     }
     hasTemporaryStaff.value = enabled
     if (!enabled) salaryDataSelection.value = 'worksheet'
   } catch (err) {
     if (sequence !== temporaryStaffLoadSequence) return
-    ElMessage.error(err instanceof Error ? err.message : '读取临时人员设置失败')
+    ElMessage.error(err instanceof Error ? err.message : '读取校聘人员设置失败')
   }
 }
 
@@ -526,7 +526,7 @@ watchSyncDataRefresh(
 watchSyncDataRefresh(
   () => isLoggedIn.value && isLicenseValid.value,
   loadTemporaryStaffOption,
-  (err) => ElMessage.error(err instanceof Error ? err.message : '同步后刷新临时人员设置失败')
+  (err) => ElMessage.error(err instanceof Error ? err.message : '同步后刷新校聘人员设置失败')
 )
 
 function onSortChange(value: { column: string; order: 'asc' | 'desc' } | null) {
@@ -1839,7 +1839,7 @@ onUnmounted(() => {
               data-testid="temporary-payroll-navigation" @click="selectTemporaryPayroll"
             >
               <el-icon><Tickets /></el-icon>
-              <span>临时工资</span>
+              <span>校聘工资</span>
             </div>
             <div v-if="tablesInModule.length === 0 && !(activeModuleKey === 'integrated' && hasTemporaryStaff)" class="md-sidebar-empty">本模块暂无工作表</div>
           </div>

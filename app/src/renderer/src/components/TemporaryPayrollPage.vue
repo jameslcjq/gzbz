@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Delete, Edit, Plus, Printer, Refresh, Search, Upload } from '@element-plus/icons-vue'
+import { Delete, Edit, Plus, Printer, Search, Upload } from '@element-plus/icons-vue'
 import type { ImportWatcherStatus, MonthlyPayrollPrintSettings, PrinterSummary, SalaryPrintPaper } from '@shared/types'
+import WorksheetView from './WorksheetView.vue'
+import type { WorksheetField, WorksheetRecord, WorksheetRecordsResult } from '@shared/types'
 import SystemPrintFontSelect from './SystemPrintFontSelect.vue'
 import { getRecommendedReportPrintProfile, getReportPrintProfile, normalizeReportPrintProfile, reportPrintProfileKey, type ReportPrintProfile } from '@shared/reportPrintSettings'
 import { saveMonthlyPrintSettingsPatch } from '../printing/printSettings'
@@ -10,11 +12,10 @@ import type {
   TemporaryPayrollLedger,
   TemporaryPayrollLedgerRowInput
 } from '@shared/temporaryPayrollLedger'
-import type { TemporaryPayrollReportRequest } from '@shared/temporaryPayrollReport'
-import type { CoverageFlagKey } from '@shared/temporaryPayroll'
+import type { TemporaryPayrollReportRequest, TemporaryPayrollTaxReview } from '@shared/temporaryPayrollReport'
+import type { CoverageFlagKey, TemporaryPayrollImportPreview } from '@shared/temporaryPayroll'
 import { watchSyncDataRefresh } from '../syncDataRefresh'
 import {
-  buildTemporaryPayrollImportConfirmation,
   cloneTemporaryPayrollRow,
   computeTemporaryPayrollLedgerRowTotals,
   createTemporaryPayrollDraft,
@@ -48,10 +49,40 @@ const props = withDefaults(defineProps<{
   canEdit?: boolean
   canExport?: boolean
   refreshKey?: number
-}>(), { importWatcher: null, active: true, canEdit: true, canExport: true, refreshKey: 0 })
-const emit = defineEmits<{ (event: 'changed'): void }>()
+  reportOnly?: boolean
+}>(), { importWatcher: null, active: true, canEdit: true, canExport: true, refreshKey: 0, reportOnly: false })
+const emit = defineEmits<{ (event: 'changed'): void; (event: 'output-created'): void }>()
+const reportingPeriod = ref<string>()
+const taxReview = ref<TemporaryPayrollTaxReview | null>(null)
+const taxReviewVisible = ref(false)
+// R-SCHOOLHIRE-CLONE-20261020：保留可跨IPC克隆的请求快照，不能把嵌套排版对象转成Proxy。
+const taxReviewRequest = shallowRef<TemporaryPayrollReportRequest | null>(null)
+const selectedTaxRows = ref<number[]>([])
+const confirmUnmatchedTax = ref(false)
+
+// 主界面按 v3 模板；其他历史字段只放入补充资料，保存时完整保留。
+const schoolHireEarningColumns = temporaryEarningColumns.filter(column => ['basicSalary', 'otherSalary'].includes(column.key))
+const schoolHirePersonalColumns = temporaryPersonalColumns.filter(column => column.key !== 'medical-large' &&
+  (column.group === 'personalInsurance' || column.key === 'personalTax'))
+const schoolHireEmployerColumns = temporaryEmployerColumns.filter(column => column.key !== 'medical-large')
+const schoolHireProfileColumns = temporaryProfileColumns.filter(column => ['name', 'idCard', 'bankAccount', 'jobTitle'].includes(column.key))
+const extraProfileColumns = temporaryProfileColumns.filter(column => !schoolHireProfileColumns.includes(column))
+const visibleAmountColumns = [...schoolHireEarningColumns, ...schoolHirePersonalColumns, ...schoolHireEmployerColumns]
+const extraAmountColumns = temporaryAmountColumns.filter(column => !visibleAmountColumns.includes(column))
+function withholdingText(row: TemporaryPayrollLedgerRowInput): string {
+  const values = schoolHirePersonalColumns.map(column => temporaryPayrollAmount(row, column))
+  const total = temporaryPersonalColumns.reduce((sum, column) => sum + (temporaryPayrollAmount(row, column) ?? 0), 0)
+  return temporaryPayrollTotalText(total, values.every(value => value !== null))
+}
 
 const selectedPeriod = ref('')
+const periodLedgers = ref<TemporaryPayrollLedger[]>([])
+const recordPage = ref(1)
+const recordPageSize = ref(100)
+const recordSort = ref<{ column: string; order: 'asc' | 'desc' } | null>(null)
+const editorPeriod = ref('')
+const outputDocument = ref<TemporaryPayrollReportRequest['document']>('salary-package')
+const requestedPeriod = ref('')
 const ledger = ref<TemporaryPayrollLedger | null>(null)
 const draft = ref(createTemporaryPayrollDraft())
 const savedSignature = ref(temporaryPayrollDraftSignature(draft.value))
@@ -97,7 +128,7 @@ const editorDirty = computed(() => editorVisible.value && editorRow.value !== nu
 const hasUnsavedChanges = computed(() => dirty.value || editorDirty.value)
 const mutating = computed(() => saving.value || importing.value || outputBusy.value)
 const readOnlyReason = computed(() => {
-  if (!props.canEdit) return '当前账号仅可查看临时工资。'
+  if (!props.canEdit) return '当前账号仅可查看校聘工资。'
   if (!ledger.value) return '请先读取月份。'
   return ledger.value.readOnlyReason || (!ledger.value.isCurrent ? '这是保留的旧版本，只能查看和输出。' : '')
 })
@@ -106,6 +137,10 @@ const filteredRows = computed(() => filterTemporaryPayrollRows(draft.value.rows,
 const allTotals = computed(() => summarizeTemporaryPayrollLedger(draft.value.rows))
 const filteredTotals = computed(() => summarizeTemporaryPayrollLedger(filteredRows.value))
 const originalTotals = computed(() => summarizeTemporaryPayrollLedger(ledger.value?.rows ?? []))
+const visibleMissingAmountCount = computed(() => draft.value.rows.reduce((sum, row) => sum + visibleAmountColumns.filter(column => temporaryPayrollAmount(row, column) === null).length, 0))
+const hasSupplementaryData = computed(() => draft.value.rows.some(row =>
+  extraAmountColumns.some(column => (temporaryPayrollAmount(row, column) ?? 0) !== 0) || extraProfileColumns.some(column => row[column.key] !== '')
+))
 const personChanges = computed(() => temporaryPayrollPersonChanges(ledger.value?.rows ?? [], draft.value.rows))
 const addedCount = computed(() => personChanges.value.filter((person) => person.kind === 'added').length)
 const removedCount = computed(() => personChanges.value.filter((person) => person.kind === 'removed').length)
@@ -117,7 +152,7 @@ const fundingChanges = computed(() => temporaryFundingGroups.flatMap((group) =>
     return before === after ? [] : [{ label: group.label + ' · ' + column.label, before, after }]
   })
 ))
-const importFileName = computed(() => props.importWatcher?.monthlyPayroll?.temporaryPayrollWorkbookName ?? '')
+const importFileName = ref('')
 const savedRowsByIndex = computed(() => new Map((ledger.value?.rows ?? []).map((row) => [row.rowIndex, row])))
 const versionLabel = computed(() => ledger.value?.importVersion
   ? '第 ' + ledger.value.importVersion + ' 版' + (ledger.value.isCurrent ? ' · 当前版本' : ' · 历史版本')
@@ -125,6 +160,126 @@ const versionLabel = computed(() => ledger.value?.importVersion
 const outputEnabled = computed(() => Boolean(ledger.value?.importVersion) && !hasUnsavedChanges.value &&
   !loading.value && !saving.value && !importing.value && !outputBusy.value)
 const editorTotals = computed(() => editorRow.value ? computeTemporaryPayrollLedgerRowTotals(editorRow.value) : null)
+
+// 表格只投影显示字段；保存仍使用完整台账，保留旧字段、资金与版本。
+function zeroAmounts(value: TemporaryPayrollLedgerRowInput): TemporaryPayrollLedgerRowInput {
+  const row = cloneTemporaryPayrollRow(value)
+  for (const column of temporaryAmountColumns) {
+    if (temporaryPayrollAmount(row, column) === null) setTemporaryPayrollAmount(row, column, 0)
+  }
+  return row
+}
+const schoolHireFields: WorksheetField[] = ['姓名', '证件号码', '银行账号', '业务年度', '月份', '岗位',
+  ...visibleAmountColumns.map(column => column.label), '代扣合计', '实发合计', '单位承担合计'].map((name, index) => ({
+    fieldId: `school-hire-${index}`, name, type: index >= 6 ? 'number' : 'text', controlType: index >= 6 ? 6 : 2
+  }))
+const schoolHireWorksheet = { name: '校聘工资', worksheetId: 'school-hire-ledger', fieldCount: schoolHireFields.length, viewCount: 0, fields: schoolHireFields }
+const recordIds = new Map<string, number>()
+const lastRowIndexes = new Map<string, number>()
+const recordEntries = computed(() => periodLedgers.value.filter(month => month.status !== 'archived').flatMap(month => month.rows.map(row => {
+  const key = `${month.period}:${row.rowIndex}`
+  if (!recordIds.has(key)) recordIds.set(key, recordIds.size + 1)
+  const value = zeroAmounts(row)
+  const totals = computeTemporaryPayrollLedgerRowTotals(value)
+  const record: WorksheetRecord = { id: recordIds.get(key)!, md_updated_at: month.versions.find(version => version.importVersion === month.importVersion)?.updatedAt ?? '', 姓名: row.name, 证件号码: row.idCard, 银行账号: row.bankAccount,
+    业务年度: Number(month.period.slice(0, 4)), 月份: month.period.replace('-', ''), 岗位: row.jobTitle,
+    ...Object.fromEntries(visibleAmountColumns.map(column => [column.label, temporaryPayrollAmount(value, column) ?? 0])),
+    代扣合计: Math.round(temporaryPersonalColumns.reduce((sum, column) => sum + (temporaryPayrollAmount(value, column) ?? 0), 0) * 100) / 100,
+    实发合计: totals.netPay, 单位承担合计: totals.employerTotal }
+  return { record, period: month.period, row }
+})))
+const schoolHireRecords = computed<WorksheetRecordsResult>(() => {
+  const query = keyword.value.trim().toLowerCase()
+  const rows = recordEntries.value.map(entry => entry.record).filter(record => !query || Object.values(record).some(value => String(value ?? '').toLowerCase().includes(query)))
+  const sort = recordSort.value
+  if (sort) rows.sort((a, b) => {
+    const left = a[sort.column], right = b[sort.column]
+    const result = typeof left === 'number' && typeof right === 'number' ? left - right : String(left ?? '').localeCompare(String(right ?? ''), 'zh-CN', { numeric: true })
+    return sort.order === 'asc' ? result : -result
+  })
+  const offset = (recordPage.value - 1) * recordPageSize.value
+  return { worksheetId: schoolHireWorksheet.worksheetId, worksheetName: '校聘工资', total: rows.length, limit: recordPageSize.value, offset, rows: rows.slice(offset, offset + recordPageSize.value) }
+})
+watch(keyword, () => { recordPage.value = 1 })
+async function openRecord(record: WorksheetRecord, remove = false): Promise<void> {
+  const entry = recordEntries.value.find(item => item.record.id === record.id)
+  if (!entry || !await confirmLeave('打开记录')) return
+  requestedPeriod.value = entry.period
+  await loadMonth()
+  if (loadError.value || selectedPeriod.value !== entry.period) return
+  const row = draft.value.rows.find(item => item.rowIndex === entry.row.rowIndex)
+  if (!row) { ElMessage.warning('记录已变化，请重新选择'); return }
+  if (remove) await removeRow(row)
+  else openEditor(row)
+}
+async function deleteRecords(ids?: number[]): Promise<void> {
+  if (!props.canEdit || mutating.value || loading.value || !await confirmLeave('移除记录')) return
+  const selected = ids ? recordEntries.value.filter(entry => ids.includes(Number(entry.record.id))) : recordEntries.value
+  if (!selected.length) return
+  const months = [...new Set(selected.map(entry => entry.period))].map(period => {
+    const month = periodLedgers.value.find(item => item.period === period)!
+    return { period, expectedVersion: month.importVersion, rowIndexes: selected.filter(entry => entry.period === period).map(entry => entry.row.rowIndex) }
+  })
+  if (months.some(item => periodLedgers.value.find(month => month.period === item.period)?.readOnlyReason)) {
+    ElMessage.warning('所选记录包含已归档月份，不能移除。请只选择可编辑月份。'); return
+  }
+  try {
+    await ElMessageBox.confirm(`${months.map(item => `${item.period.replace('-', '')}：${item.rowIndexes.length}行`).join('；')}。${ids ? '移除选中记录' : '清空校聘工资全表（包括搜索未显示的记录）'}，旧版本和已生成报表保留。`, ids ? '删除选中' : '清空本表', { type: 'warning', confirmButtonText: '确认移除', cancelButtonText: '取消' })
+    saving.value = true
+    await window.salaryApi.deleteTemporaryPayrollRecords({ months })
+    emit('changed')
+    await loadMonth()
+    ElMessage.success('已移除，旧版本保留。')
+  } catch (error) {
+    if (!dialogCancelled(error)) ElMessage.error(errorMessage(error, '移除校聘工资失败'))
+  } finally { saving.value = false }
+}
+async function openHistoricalReport(item: import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory): Promise<void> {
+  if (!await confirmLeave('查看历史报表')) return
+  try {
+    const historical = await window.salaryApi.getTemporaryPayrollLedger({ period: item.period, version: item.version })
+    installLedger(historical)
+    reportingPeriod.value = item.reportPeriod
+    outputDocument.value = item.document
+    await openPreview()
+  } catch (error) { ElMessage.error(errorMessage(error, '读取历史报表失败')) }
+}
+async function openSalaryReport(period: string, reportPeriod?: string): Promise<void> {
+  if (outputBusy.value || loading.value || taxReviewVisible.value) return
+  if (!await confirmLeave('打开校聘工资报账')) return
+  reportingPeriod.value = reportPeriod
+  requestedPeriod.value = period
+  await loadMonth()
+  if (loadError.value) { ElMessage.error(loadError.value); return }
+  outputDocument.value = 'salary-package'
+  if (!ledger.value?.rows.length) { ElMessage.warning(`${period.replace('-', '')} 尚未保存校聘工资`); return }
+  const request = outputRequest()
+  if (!request || !props.canExport || outputBusy.value) return
+  outputBusy.value = true
+  try {
+    taxReview.value = await window.salaryApi.previewTemporaryPayrollTax(request)
+    taxReviewRequest.value = request
+    selectedTaxRows.value = taxReview.value.differences.map(row => row.rowIndex)
+    confirmUnmatchedTax.value = false
+    taxReviewVisible.value = true
+  } catch (error) { ElMessage.error(errorMessage(error, '核对校聘个税失败')) }
+  finally { outputBusy.value = false }
+}
+async function confirmTaxAndGenerate(): Promise<void> {
+  if (!taxReview.value || !taxReviewRequest.value || outputBusy.value || taxReview.value.blockers.length) return
+  if ((taxReview.value.unmatched.length || taxReview.value.warnings.length) && !confirmUnmatchedTax.value) return
+  outputBusy.value = true
+  try {
+    await window.salaryApi.generateTemporaryPayrollAccounting({ ...taxReviewRequest.value,
+      taxReviewId: taxReview.value.reviewId, selectedTaxRowIndexes: [...selectedTaxRows.value], confirmUnmatched: confirmUnmatchedTax.value })
+    taxReviewVisible.value = false
+    await loadMonth()
+    emit('changed')
+    emit('output-created')
+    ElMessage.success('已生成校聘工资表、报销凭证和记账凭证。')
+  } catch (error) { ElMessage.error(errorMessage(error, '生成校聘工资报账失败')) }
+  finally { outputBusy.value = false }
+}
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
@@ -136,6 +291,8 @@ function dialogCancelled(error: unknown): boolean {
 
 function installLedger(value: TemporaryPayrollLedger): void {
   ledger.value = value
+  lastRowIndexes.set(value.period, Math.max(lastRowIndexes.get(value.period) ?? 0, ...value.rows.map(row => row.rowIndex)))
+  periodLedgers.value = [...periodLedgers.value.filter(month => month.period !== value.period), value].sort((a, b) => b.period.localeCompare(a.period))
   draft.value = createTemporaryPayrollDraft(value)
   savedSignature.value = temporaryPayrollDraftSignature(draft.value)
   saveError.value = ''
@@ -149,16 +306,36 @@ async function loadMonth(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const nextLedger = await window.salaryApi.getTemporaryPayrollLedger({})
+    const nextLedger = await window.salaryApi.getTemporaryPayrollLedger(requestedPeriod.value ? { period: requestedPeriod.value } : {})
     if (sequence !== loadSequence) return
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(nextLedger.period)) throw new Error('读取的当前工资月份无效，请重新读取。')
     selectedPeriod.value = nextLedger.period
+    requestedPeriod.value = nextLedger.period
     installLedger(nextLedger)
+    if (!props.reportOnly) {
+      const periods = await window.salaryApi.listTemporaryPayrollLedgerPeriods()
+      const others = await Promise.all(periods.filter(item => item.period !== nextLedger.period).map(item => window.salaryApi.getTemporaryPayrollLedger({ period: item.period })))
+      if (sequence !== loadSequence) return
+      periodLedgers.value = [nextLedger, ...others].sort((a, b) => b.period.localeCompare(a.period))
+    }
   } catch (error) {
-    if (sequence === loadSequence) loadError.value = errorMessage(error, '读取临时工资失败')
+    if (sequence === loadSequence) {
+      requestedPeriod.value = selectedPeriod.value
+      loadError.value = errorMessage(error, '读取校聘工资失败')
+    }
   } finally {
     if (sequence === loadSequence) loading.value = false
   }
+}
+
+async function changePayrollPeriod(value: string): Promise<void> {
+  const previous = selectedPeriod.value
+  if (!value || !/^\d{4}-(0[1-9]|1[0-2])$/.test(value) || !await confirmLeave('切换月份')) {
+    requestedPeriod.value = previous
+    return
+  }
+  requestedPeriod.value = value
+  await loadMonth()
 }
 
 function closePreviews(): void {
@@ -177,7 +354,7 @@ async function confirmLeave(action = '离开'): Promise<boolean> {
   if (hasUnsavedChanges.value) {
     try {
       await ElMessageBox.confirm(
-        '临时工资还有未保存的修改。' + action + '会放弃这些修改，已保存的工资不受影响。',
+        '校聘工资还有未保存的修改。' + action + '会放弃这些修改，已保存的工资不受影响。',
         action + '前请确认',
         { type: 'warning', confirmButtonText: '放弃修改并' + action, cancelButtonText: '继续编辑', distinguishCancelAndClose: true }
       )
@@ -194,7 +371,7 @@ async function confirmLeave(action = '离开'): Promise<boolean> {
   return true
 }
 
-defineExpose({ confirmLeave, hasUnsavedChanges })
+defineExpose({ confirmLeave, hasUnsavedChanges, openSalaryReport, openHistoricalReport })
 
 async function refreshMonth(): Promise<void> {
   if (!(await confirmLeave('重新读取'))) return
@@ -210,13 +387,13 @@ async function refreshAfterChange(): Promise<void> {
 }
 
 watchSyncDataRefresh(() => props.active, refreshAfterChange, (error) =>
-  ElMessage.error(errorMessage(error, '刷新临时工资失败'))
+  ElMessage.error(errorMessage(error, '刷新校聘工资失败'))
 )
 watch(() => props.refreshKey, () => {
   if (props.active) void refreshAfterChange()
 })
 onMounted(() => {
-  if (props.active) void loadMonth()
+  if (props.active && !props.reportOnly) void loadMonth()
   window.addEventListener('beforeunload', preventUnsavedClose)
 })
 onBeforeUnmount(() => {
@@ -233,10 +410,18 @@ function preventUnsavedClose(event: BeforeUnloadEvent): void {
 
 function openEditor(row?: TemporaryPayrollLedgerRowInput): void {
   if ((!row && !editable.value) || !ledger.value || mutating.value || loading.value) return
+  editorPeriod.value = selectedPeriod.value
   editingRowIndex.value = row?.rowIndex ?? null
   editorRow.value = row
-    ? cloneTemporaryPayrollRow(row)
+    ? zeroAmounts(row)
     : newTemporaryPayrollRow([...(ledger.value?.rows ?? []), ...draft.value.rows])
+  if (!row) {
+    editorRow.value.rowIndex = Math.max(editorRow.value.rowIndex, (lastRowIndexes.get(selectedPeriod.value) ?? 0) + 1)
+    editorRow.value.netHousingIncluded = true
+    editorRow.value.preTaxNetPay = 0
+    editorRow.value = zeroAmounts(editorRow.value)
+    for (const key of ['attendanceDeduction', 'backDeduction', 'otherDeduction'] as const) editorRow.value.otherDeductions[key] = 0
+  }
   editorOriginalSignature.value = JSON.stringify(editorRow.value)
   editorVisible.value = true
 }
@@ -257,7 +442,7 @@ async function closeEditor(done?: () => void): Promise<void> {
   done?.()
 }
 
-function applyEditor(): void {
+async function applyEditor(): Promise<void> {
   const row = editorRow.value
   if (!row || !editable.value) return
   if (!row.name.trim()) {
@@ -275,7 +460,22 @@ function applyEditor(): void {
     ElMessage.warning('扣五险后个税前金额请填写有效的非负金额，未核实可以留空。')
     return
   }
-  const next = cloneTemporaryPayrollRow(row)
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(editorPeriod.value)) { ElMessage.warning('请选择工资所属月份'); return }
+  if (editingRowIndex.value === null && editorPeriod.value !== selectedPeriod.value) {
+    loading.value = true
+    try {
+      const target = await window.salaryApi.getTemporaryPayrollLedger({ period: editorPeriod.value })
+      if (target.period !== editorPeriod.value || target.readOnlyReason || !target.isCurrent) { ElMessage.warning('目标月份不可编辑'); return }
+      installLedger(target)
+      selectedPeriod.value = requestedPeriod.value = target.period
+      row.rowIndex = Math.max(lastRowIndexes.get(target.period) ?? 0, ...target.rows.map(item => item.rowIndex)) + 1
+    } catch (error) {
+      saveError.value = '读取目标月份失败，编辑已保留。' + errorMessage(error, '请重试。')
+      return
+    } finally { loading.value = false }
+  }
+  const beforeRows = draft.value.rows.map(cloneTemporaryPayrollRow)
+  const next = zeroAmounts(row)
   next.name = next.name.trim()
   if (editingRowIndex.value === null) draft.value.rows.push(next)
   else {
@@ -286,27 +486,39 @@ function applyEditor(): void {
     }
     draft.value.rows[index] = next
   }
-  editorVisible.value = false
-  editorRow.value = null
   saveError.value = ''
+  if (await confirmSave()) {
+    editorVisible.value = false
+    editorRow.value = null
+  } else {
+    draft.value.rows = beforeRows
+  }
 }
 
 async function removeRow(row: TemporaryPayrollLedgerRowInput): Promise<void> {
   if (!editable.value) return
   try {
     await ElMessageBox.confirm(
-      '将从本月工资中移除“' + row.name + '”。保存前仍可重新读取放弃修改，已保存的旧版本会保留。',
+      '将从本月工资中移除“' + row.name + '”。确认后立即保存，已保存的旧版本会保留。',
       '移除人员',
       { type: 'warning', confirmButtonText: '移除', cancelButtonText: '取消', distinguishCancelAndClose: true }
     )
+    const beforeRows = draft.value.rows
     draft.value.rows = draft.value.rows.filter((item) => item.rowIndex !== row.rowIndex)
+    if (!await confirmSave()) draft.value.rows = beforeRows
   } catch (error) {
     if (!dialogCancelled(error)) ElMessage.error(errorMessage(error, '移除人员失败'))
   }
 }
 
 function setEditorAmount(column: TemporaryPayrollAmountColumn, value: number | null | undefined): void {
-  if (editorRow.value) setTemporaryPayrollAmount(editorRow.value, column, value)
+  if (!editorRow.value) return
+  setTemporaryPayrollAmount(editorRow.value, column, value ?? 0)
+  if (column.group === 'earnings' && ['basicSalary', 'otherSalary'].includes(column.key) && editorRow.value.netHousingIncluded === true &&
+      !temporaryEarningColumns.filter(item => !schoolHireEarningColumns.includes(item)).some(item => (temporaryPayrollAmount(editorRow.value!, item) ?? 0) !== 0)) {
+    const values = schoolHireEarningColumns.map(item => temporaryPayrollAmount(editorRow.value!, item)).filter((amount): amount is number => amount !== null)
+    editorRow.value.preTaxNetPay = values.length ? Math.round(values.reduce((sum, amount) => sum + amount, 0) * 100) / 100 : 0
+  }
 }
 
 function coverageValue(key: CoverageFlagKey): string {
@@ -328,9 +540,9 @@ function beginSave(): void {
   savePreviewVisible.value = true
 }
 
-async function confirmSave(): Promise<void> {
+async function confirmSave(): Promise<boolean> {
   const current = ledger.value
-  if (!current || !editable.value) return
+  if (!current || !editable.value) return false
   saving.value = true
   saveError.value = ''
   try {
@@ -348,51 +560,87 @@ async function confirmSave(): Promise<void> {
     installLedger(next)
     savePreviewVisible.value = false
     emit('changed')
-    ElMessage.success('已保存 ' + next.period + ' 第 ' + next.importVersion + ' 版临时工资，旧版本保留。')
+    ElMessage.success('已保存 ' + next.period + ' 第 ' + next.importVersion + ' 版校聘工资，旧版本保留。')
+    return true
 
   } catch (error) {
     saveError.value = '保存未完成，您的编辑已保留。' + errorMessage(error, '请核对后重试。')
+    return false
   } finally {
     saving.value = false
   }
 }
 
+function buildSchoolHireImportConfirmation(preview: TemporaryPayrollImportPreview): string {
+  const lines = [`${preview.period.replace('-', '')} 校聘工资：${preview.peopleCount} 人，${preview.rowCount} 行`,
+    `工资金额 ${temporaryPayrollMoney(preview.grossPay)}；本次扣款 ${temporaryPayrollMoney(preview.deductionTotal)}；实发 ${temporaryPayrollMoney(preview.netPay)}`,
+    `单位承担 ${temporaryPayrollMoney(preview.employerTotal)}；个税 ${temporaryPayrollMoney(preview.personalTax)}`,
+    preview.hasManualEdits ? '本月已有人工修改，请核对全部旧值与新值。' : '',
+    '本次按文件所属月份保存，空白金额按0；未提供的字段和未出现人员保留，旧版本保留。',
+    `新增人员：${preview.addedPeople.join('、') || '无'}`, `被移除人员：${preview.removedPeople.join('、') || '无'}`]
+  for (const person of preview.personDifferences) {
+    lines.push(`${{ added: '新增', changed: '修改', removed: '移除' }[person.kind]}：${person.name}`)
+    for (const change of person.changes) {
+      const isAmount = /^(earnings|personalInsurance|employerInsurance|otherDeductions|totals)\./.test(change.field)
+      const show = (value: typeof change.before) => isAmount && value == null ? '0.00' : temporaryPayrollValueText(value)
+      lines.push(`${temporaryPayrollFieldLabel(change.field)}：${show(change.before)} → ${show(change.after)}`)
+    }
+  }
+  if (preview.warnings.length) lines.push('请核对：', ...preview.warnings)
+  if (preview.blockers.length) lines.push('尚不能导入：', ...preview.blockers)
+  return lines.filter(Boolean).join('\n')
+}
+
 async function importWorkbook(): Promise<void> {
-  if (!editable.value || !importFileName.value || !(await confirmLeave('导入新工资表'))) return
-  const fileName = importFileName.value
+  if (!editable.value) return
   const period = selectedPeriod.value
+  importing.value = true
+  let selectedFile: { filePath: string; fileName: string } | undefined
+  try {
+    const files = await window.salaryApi.chooseAnnualAdjustmentFiles({ title: '选择校聘工资表', multi: false })
+    selectedFile = files?.[0]
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '选择校聘工资表失败'))
+    return
+  } finally {
+    importing.value = false
+  }
+  if (!selectedFile || selectedPeriod.value !== period || !props.active || !editable.value || !(await confirmLeave('导入新工资表'))) return
+  const fileName = selectedFile.filePath
+  importFileName.value = selectedFile.fileName
   importing.value = true
   try {
     const inputSignature = temporaryPayrollDraftSignature(draft.value)
-    const preview = await window.salaryApi.previewTemporaryPayrollImport(fileName, period)
+    const preview = await window.salaryApi.previewTemporaryPayrollImport(fileName)
     if (preview.blockers.length) {
       await ElMessageBox.alert(
-        h('div', { style: { whiteSpace: 'pre-wrap', maxHeight: '55vh', overflow: 'auto' } }, buildTemporaryPayrollImportConfirmation(preview)),
-        '临时工资尚不能导入', { type: 'error', confirmButtonText: '返回核对' }
+        h('div', { style: { whiteSpace: 'pre-wrap', maxHeight: '55vh', overflow: 'auto' } }, buildSchoolHireImportConfirmation(preview)),
+        '校聘工资尚不能导入', { type: 'error', confirmButtonText: '返回核对' }
       )
       return
     }
     await ElMessageBox.confirm(
-      h('div', { style: { whiteSpace: 'pre-wrap', maxHeight: '55vh', overflow: 'auto' } }, buildTemporaryPayrollImportConfirmation(preview)),
-      preview.hasManualEdits ? '增量更新人工修改，请确认' : '确认临时工资导入',
+      h('div', { style: { whiteSpace: 'pre-wrap', maxHeight: '55vh', overflow: 'auto' } }, buildSchoolHireImportConfirmation(preview)),
+      preview.hasManualEdits ? '增量更新人工修改，请确认' : '确认校聘工资导入',
       {
         type: preview.hasManualEdits ? 'warning' : 'info',
         confirmButtonText: preview.existingVersion ? '增量更新，保留旧版' : '确认导入',
         cancelButtonText: '取消', distinguishCancelAndClose: true
       }
     )
-    if (selectedPeriod.value !== period || importFileName.value !== fileName || temporaryPayrollDraftSignature(draft.value) !== inputSignature || editorDirty.value || incomingChanges.value) throw new Error('界面月份、来源或未保存内容已变化，请重新预览')
-    const result = await window.salaryApi.commitTemporaryPayrollImport(fileName, period, {
+    if (selectedPeriod.value !== period || temporaryPayrollDraftSignature(draft.value) !== inputSignature || editorDirty.value || incomingChanges.value) throw new Error('界面月份、来源或未保存内容已变化，请重新预览')
+    const result = await window.salaryApi.commitTemporaryPayrollImport(fileName, preview.period, {
       previewId: preview.previewId,
       expectedVersion: preview.existingVersion,
       sourceContentHash: preview.sourceContentHash,
       confirmReplaceManualEdits: preview.hasManualEdits
     })
     emit('changed')
-    ElMessage.success('已导入 ' + result.period + ' 第 ' + result.importVersion + ' 版临时工资。')
+    ElMessage.success('已导入 ' + result.period + ' 第 ' + result.importVersion + ' 版校聘工资。')
+    requestedPeriod.value = result.period
     await loadMonth()
   } catch (error) {
-    if (!dialogCancelled(error)) ElMessage.error(errorMessage(error, '临时工资导入失败'))
+    if (!dialogCancelled(error)) ElMessage.error(errorMessage(error, '校聘工资导入失败'))
   } finally {
     importing.value = false
   }
@@ -404,6 +652,7 @@ function outputRequest(): TemporaryPayrollReportRequest | null {
     return null
   }
   return {
+    ...(props.reportOnly ? { document: outputDocument.value, reportPeriod: reportingPeriod.value } : {}),
     period: ledger.value.period,
     version: ledger.value.importVersion,
     includeEmployer: includeEmployerInOutput.value,
@@ -471,7 +720,7 @@ async function saveTemporaryPrintSelection(): Promise<void> {
     })
     if (sequence === printPreferenceSaveId) printPreferences.value = saved
   } catch (error) {
-    ElMessage.error(errorMessage(error, '临时工资打印设置未保存，请重试'))
+    ElMessage.error(errorMessage(error, '校聘工资打印设置未保存，请重试'))
   }
 }
 
@@ -494,7 +743,7 @@ async function updateTemporaryPrintProfile(patch: Partial<ReportPrintProfile>): 
   }
 }
 
-watch(() => [includeEmployerInOutput.value, outputPaper.value, printerName.value, JSON.stringify(outputPrintProfile.value)], () => {
+watch(() => [outputDocument.value, includeEmployerInOutput.value, outputPaper.value, printerName.value, JSON.stringify(outputPrintProfile.value)], () => {
   if (previewVisible.value && !printOptionsLoading.value) void refreshPreview()
 })
 watch(previewVisible, (visible) => {
@@ -517,9 +766,10 @@ async function exportReport(kind: 'excel' | 'pdf'): Promise<void> {
       ? await window.salaryApi.exportTemporaryPayrollReportExcel(request)
       : await window.salaryApi.exportTemporaryPayrollReportPdf(request)
     lastExportPath.value = result.filePath
+    emit('output-created')
     ElMessage.success('已导出到数据输出文件夹。')
   } catch (error) {
-    ElMessage.error(errorMessage(error, '导出临时工资失败'))
+    ElMessage.error(errorMessage(error, '导出校聘工资失败'))
   } finally {
     outputBusy.value = false
   }
@@ -532,9 +782,9 @@ async function printReport(): Promise<void> {
   outputBusy.value = true
   try {
     const result = await window.salaryApi.printTemporaryPayrollReport(request)
-    if (!result.cancelled) ElMessage.success('临时工资已发送打印。')
+    if (!result.cancelled) { ElMessage.success('校聘工资已发送打印。'); emit('output-created') }
   } catch (error) {
-    ElMessage.error(errorMessage(error, '打印临时工资失败'))
+    ElMessage.error(errorMessage(error, '打印校聘工资失败'))
   } finally {
     outputBusy.value = false
   }
@@ -552,99 +802,24 @@ async function openExport(): Promise<void> {
 </script>
 
 <template>
-  <section class="temporary-payroll-page" data-testid="temporary-payroll-page">
-    <header class="ledger-header">
-      <div>
-        <h2>临时工资 <el-tag v-if="dirty" type="warning" size="small">有未保存修改</el-tag></h2>
-        <p v-if="selectedPeriod" data-testid="ledger-current-period">当前工资月份：{{ selectedPeriod }}</p>
-      </div>
-    </header>
-
+  <section class="temporary-payroll-page" :class="{ 'report-only': reportOnly }" data-testid="temporary-payroll-page">
+    <template v-if="!reportOnly">
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon />
-    <el-alert v-if="readOnlyReason && ledger" :title="readOnlyReason" type="info" :closable="false" show-icon />
-    <el-alert
-      v-if="incomingChanges" title="收到数据更新。当前编辑已保留，保存时会再次核对本月是否已经变化。"
-      type="warning" :closable="false" show-icon
-    />
-    <el-alert v-if="saveError && !savePreviewVisible" :title="saveError" type="error" :closable="false" show-icon />
-
-    <div class="ledger-toolbar">
-      <el-input v-model="keyword" :prefix-icon="Search" clearable placeholder="搜索姓名、证件号码、部门或账号" data-testid="ledger-search" />
-      <el-button :icon="Plus" :disabled="!editable" data-testid="ledger-add" @click="openEditor()">新增人员</el-button>
-      <el-button type="primary" :disabled="!editable || editorVisible || (!dirty && ledger?.importVersion !== 0)" data-testid="ledger-save" @click="beginSave">保存当前工资</el-button>
-      <el-button :icon="Refresh" :loading="loading" :disabled="mutating" data-testid="ledger-refresh" @click="refreshMonth">重新读取</el-button>
-      <el-button :icon="Upload" :loading="importing" :disabled="!editable || !importFileName" data-testid="ledger-import" @click="importWorkbook">导入工资表</el-button>
-      <el-button :icon="Printer" :disabled="!outputEnabled" data-testid="ledger-preview" @click="openPreview">预览与输出</el-button>
-      <el-checkbox v-model="showEmployer" data-testid="ledger-show-employer">展开单位承担</el-checkbox>
-    </div>
-    <div class="ledger-hint">
-      <span>空白金额显示“未填”；确认未发生的项目请填 0。单位承担不扣减个人实发。</span>
-      <span v-if="ledger">状态：{{ temporaryPayrollStatusLabel(ledger.status) }}</span>
-      <span v-if="importFileName" :title="importFileName">待导入：{{ importFileName }}</span>
-      <span v-else>导入文件请放入本机数据导入文件夹。</span>
-    </div>
-
-    <div class="ledger-total-row" data-testid="ledger-month-totals">
-      <strong>全月合计 · {{ allTotals.peopleCount }} 人 / {{ allTotals.rowCount }} 行</strong>
-      <span>应发 <b>{{ temporaryPayrollTotalText(allTotals.grossPay, allTotals.complete.grossPay) }}</b></span>
-      <span>个人代扣 <b>{{ temporaryPayrollTotalText(allTotals.deductionTotal, allTotals.complete.deductionTotal) }}</b></span>
-      <span>实发 <b>{{ temporaryPayrollTotalText(allTotals.netPay, allTotals.complete.netPay) }}</b></span>
-      <span>单位承担 <b>{{ temporaryPayrollTotalText(allTotals.employerTotal, allTotals.complete.employerTotal) }}</b></span>
-    </div>
-    <div v-if="keyword.trim()" class="ledger-total-row filtered" data-testid="ledger-filtered-totals">
-      <strong>当前筛选 · {{ filteredTotals.peopleCount }} 人 / {{ filteredRows.length }} 行</strong>
-      <span>应发 {{ temporaryPayrollTotalText(filteredTotals.grossPay, filteredTotals.complete.grossPay) }}</span>
-      <span>个人代扣 {{ temporaryPayrollTotalText(filteredTotals.deductionTotal, filteredTotals.complete.deductionTotal) }}</span>
-      <span>实发 {{ temporaryPayrollTotalText(filteredTotals.netPay, filteredTotals.complete.netPay) }}</span>
-      <span>单位承担 {{ temporaryPayrollTotalText(filteredTotals.employerTotal, filteredTotals.complete.employerTotal) }}</span>
-    </div>
-    <p v-if="allTotals.missingAmountCount" class="missing-amount-note">还有 {{ allTotals.missingAmountCount }} 个金额未填，相关合计仅为已填金额小计，可先保存后继续核实。</p>
-
-    <div class="ledger-table-wrap" v-loading="loading">
-      <el-table :data="filteredRows" row-key="rowIndex" border stripe height="100%" empty-text="本月暂无人员。可新增人员或导入本月工资表。" data-testid="ledger-table">
-        <el-table-column type="index" label="序号" width="58" fixed="left" />
-        <el-table-column prop="name" label="姓名" width="110" fixed="left" />
-        <el-table-column prop="idCard" label="证件号码" width="175" />
-        <el-table-column prop="department" label="部门或年级" width="130" />
-        <el-table-column prop="jobTitle" label="工作岗位" width="120" />
-        <el-table-column label="扣五险后个税前金额" width="170"><template #default="scope">{{scope.row.preTaxNetPay == null ? '按明细计算' : temporaryPayrollMoney(scope.row.preTaxNetPay)}}</template></el-table-column>
-        <el-table-column label="工资收入">
-          <el-table-column v-for="column in temporaryEarningColumns" :key="column.key" :label="column.label" width="116" align="right">
-            <template #default="{ row }"><span :class="{ 'amount-unknown': temporaryPayrollAmount(row, column) === null }" :title="temporaryPayrollRowSourceLabel(row, column, savedRowsByIndex.get(row.rowIndex))">{{ temporaryPayrollMoney(temporaryPayrollAmount(row, column)) }}</span></template>
-          </el-table-column>
-          <el-table-column label="应发合计" width="166" align="right">
-            <template #default="{ row }">{{ temporaryPayrollTotalText(computeTemporaryPayrollLedgerRowTotals(row).grossPay, computeTemporaryPayrollLedgerRowTotals(row).complete.grossPay) }}</template>
-          </el-table-column>
-        </el-table-column>
-        <el-table-column label="个人代扣">
-          <el-table-column v-for="column in temporaryPersonalColumns" :key="column.key" :label="column.label" width="120" align="right">
-            <template #default="{ row }"><span :class="{ 'amount-unknown': temporaryPayrollAmount(row, column) === null }" :title="temporaryPayrollRowSourceLabel(row, column, savedRowsByIndex.get(row.rowIndex))">{{ temporaryPayrollMoney(temporaryPayrollAmount(row, column)) }}</span></template>
-          </el-table-column>
-          <el-table-column label="代扣合计" width="166" align="right">
-            <template #default="{ row }">{{ temporaryPayrollTotalText(computeTemporaryPayrollLedgerRowTotals(row).deductionTotal, computeTemporaryPayrollLedgerRowTotals(row).complete.deductionTotal) }}</template>
-          </el-table-column>
-        </el-table-column>
-        <el-table-column label="实发工资" width="166" align="right">
-          <template #default="{ row }"><strong>{{ temporaryPayrollTotalText(computeTemporaryPayrollLedgerRowTotals(row).netPay, computeTemporaryPayrollLedgerRowTotals(row).complete.netPay) }}</strong></template>
-        </el-table-column>
-        <el-table-column v-if="showEmployer" label="单位承担（不扣个人实发）">
-          <el-table-column v-for="column in temporaryEmployerColumns" :key="column.key" :label="column.label" width="125" align="right">
-            <template #default="{ row }"><span :class="{ 'amount-unknown': temporaryPayrollAmount(row, column) === null }" :title="temporaryPayrollRowSourceLabel(row, column, savedRowsByIndex.get(row.rowIndex))">{{ temporaryPayrollMoney(temporaryPayrollAmount(row, column)) }}</span></template>
-          </el-table-column>
-          <el-table-column label="单位承担合计" width="166" align="right">
-            <template #default="{ row }">{{ temporaryPayrollTotalText(computeTemporaryPayrollLedgerRowTotals(row).employerTotal, computeTemporaryPayrollLedgerRowTotals(row).complete.employerTotal) }}</template>
-          </el-table-column>
-        </el-table-column>
-        <el-table-column prop="bankAccount" label="银行账号" width="180" />
-        <el-table-column prop="remark" label="备注" width="180" />
-        <el-table-column label="人员维护" width="132" fixed="right">
-          <template #default="{ row }">
-            <el-button text :icon="Edit" :disabled="mutating || loading" :data-testid="'ledger-edit-' + row.rowIndex" @click="openEditor(row)">{{ editable ? '编辑' : '详情' }}</el-button>
-            <el-button text type="danger" :icon="Delete" :disabled="!editable" :data-testid="'ledger-delete-' + row.rowIndex" @click="removeRow(row)">移除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </div>
+    <el-alert v-if="saveError" :title="saveError" type="error" :closable="false" show-icon />
+    <el-alert v-if="incomingChanges" title="收到数据更新，保存时会核对版本，请先完成当前编辑。" type="warning" :closable="false" />
+    <WorksheetView :worksheet="schoolHireWorksheet" :records="schoolHireRecords" :records-loading="loading"
+      :page="recordPage" :page-size="recordPageSize" :all-page-size="Math.max(100, recordEntries.length)"
+      :search="keyword" active-view="" :workflows="[]" workflow-running-key="" simple-actions selection-actions :read-only="!canEdit || mutating || !!readOnlyReason"
+      empty-hint="点击＋记录录入，或点击导入选择校聘工资表。" data-testid="schoolhire-records"
+      @edit="openRecord($event)" @delete="openRecord($event, true)"
+      @delete-many="deleteRecords($event)" @clear="deleteRecords()"
+      @search-change="keyword = $event" @page-change="recordPage = $event"
+      @page-size-change="recordPageSize = $event; recordPage = 1" @sort-change="recordSort = $event">
+      <template #primary-actions>
+        <el-button type="primary" :icon="Plus" :disabled="!editable" data-testid="ledger-add" @click="openEditor()">记录</el-button>
+        <el-button :icon="Upload" :loading="importing" :disabled="!editable" data-testid="ledger-import" @click="importWorkbook">导入</el-button>
+      </template>
+    </WorksheetView>
 
     <el-collapse v-if="ledger?.lastReconciliation" v-model="fundingExpanded" class="ledger-extra">
       <el-collapse-item v-if="ledger?.lastReconciliation" title="本版本最近一次核对" name="reconciliation">
@@ -652,19 +827,51 @@ async function openExport(): Promise<void> {
         <p>{{ ledger.lastReconciliation.note }}</p>
         <p v-if="ledger.lastReconciliation.report.ledgerAmounts">{{ ledger.lastReconciliation.report.ledgerAmounts.note }}</p>
         <ul v-if="ledger.lastReconciliation.report.blockers.length"><li v-for="reason in ledger.lastReconciliation.report.blockers" :key="reason">{{ reason }}</li></ul>
-        <p>临时工资随统一工资月结封存；历史及旧版本保留，资金与单位承担分别保存。</p>
+        <p>校聘工资按独立所属月份保存；历史及旧版本保留。</p>
       </el-collapse-item>
     </el-collapse>
 
     <el-dialog :model-value="editorVisible && active" :title="!editable ? '本月人员详情' : editingRowIndex === null ? '新增本月人员' : '编辑本月人员'" width="min(1080px, 94vw)" :close-on-click-modal="false" :before-close="closeEditor" data-testid="ledger-editor" @update:model-value="editorVisible = $event">
       <template v-if="editorRow">
         <el-form label-position="top" class="editor-form" :disabled="!editable" data-testid="ledger-editor-form">
+          <div class="editor-grid">
+            <el-form-item label="业务年度"><el-input :model-value="editorPeriod.slice(0, 4)" disabled /></el-form-item>
+            <el-form-item label="月份"><el-date-picker v-model="editorPeriod" type="month" format="YYYYMM" value-format="YYYY-MM" :clearable="false" :disabled="editingRowIndex !== null" data-testid="record-period" /></el-form-item>
+          </div>
           <h3>人员与发放信息</h3>
           <div class="editor-grid">
-            <el-form-item v-for="column in temporaryProfileColumns" :key="column.key" :label="column.label" :required="column.key === 'name'">
+            <el-form-item v-for="column in schoolHireProfileColumns" :key="column.key" :label="column.key === 'jobTitle' ? '岗位' : column.label" :required="column.key === 'name'">
               <el-input v-model="editorRow[column.key]" :data-testid="'person-' + column.key" :placeholder="column.key === 'idCard' ? '选填；未填时按姓名核对' : ''" />
             </el-form-item>
           </div>
+          <p class="editor-note">空白金额按 0 保存、计算和打印。</p>
+          <section v-for="group in [
+            { key: 'earnings', title: '工资收入', columns: schoolHireEarningColumns },
+            { key: 'personal', title: '个人代扣', columns: schoolHirePersonalColumns },
+            { key: 'employer', title: '单位承担', columns: schoolHireEmployerColumns }
+          ]" :key="group.key">
+            <h3>{{ group.title }}</h3>
+            <div class="editor-grid">
+              <el-form-item v-for="column in group.columns" :key="column.group + column.key" :label="column.label">
+                <el-input-number
+                  :model-value="temporaryPayrollAmount(editorRow, column) ?? undefined" :min="0" :precision="2"
+                  :controls="false" placeholder="0" :data-testid="'amount-' + column.group + '-' + column.key"
+                  @update:model-value="(value: number | undefined) => setEditorAmount(column, value)"
+                />
+              </el-form-item>
+            </div>
+          </section>
+          <el-collapse>
+            <el-collapse-item title="补充资料与旧字段（原数据保留）" name="legacy">
+              <div class="editor-grid">
+                <el-form-item v-for="column in extraProfileColumns" :key="column.key" :label="column.label">
+                  <el-input v-model="editorRow[column.key]" :data-testid="'person-' + column.key" />
+                </el-form-item>
+                <el-form-item v-for="column in extraAmountColumns" :key="column.group + column.key" :label="column.label">
+                  <el-input-number :model-value="temporaryPayrollAmount(editorRow, column) ?? undefined" :min="0" :precision="2" :controls="false" placeholder="0"
+                    :data-testid="'amount-' + column.group + '-' + column.key" @update:model-value="(value: number | undefined) => setEditorAmount(column, value)" />
+                </el-form-item>
+              </div>
           <el-form-item label="扣五险后个税前金额">
             <el-input-number :model-value="editorRow.preTaxNetPay ?? undefined" :min="0" :precision="2" :controls="false" @update:model-value="(value: number | undefined) => { if(editorRow) editorRow.preTaxNetPay = value ?? null }" />
           </el-form-item>
@@ -674,23 +881,6 @@ async function openExport(): Promise<void> {
             </el-select>
           </el-form-item>
           <p v-if="editorRow.preTaxNetPay != null" class="editor-note">到账按此金额减个税及下列明确额外扣款；不再扣个人五险，不反推应发。公积金及额外扣款未核实时，到账仍为待核查。</p>
-          <p class="editor-note">金额未核实可以留空；明确未发生请填 0。清空金额会恢复为“未填”。</p>
-          <section v-for="group in [
-            { key: 'earnings', title: '工资收入', columns: temporaryEarningColumns },
-            { key: 'personal', title: '个人代扣', columns: temporaryPersonalColumns },
-            { key: 'employer', title: '单位承担', columns: temporaryEmployerColumns }
-          ]" :key="group.key">
-            <h3>{{ group.title }}</h3>
-            <div class="editor-grid">
-              <el-form-item v-for="column in group.columns" :key="column.group + column.key" :label="column.label">
-                <el-input-number
-                  :model-value="temporaryPayrollAmount(editorRow, column) ?? undefined" :min="0" :precision="2"
-                  :controls="false" placeholder="未填" :data-testid="'amount-' + column.group + '-' + column.key"
-                  @update:model-value="(value: number | undefined) => setEditorAmount(column, value)"
-                />
-              </el-form-item>
-            </div>
-          </section>
           <h3>参保状态与基数</h3>
           <p class="editor-note">未注明、参保、未参保分别保留。基数只用于留存和差异诊断，不自动计算应缴金额。</p>
           <div class="coverage-grid">
@@ -703,17 +893,19 @@ async function openExport(): Promise<void> {
             </div>
           </div>
           <el-form-item label="备注"><el-input v-model="editorRow.remark" type="textarea" :rows="2" data-testid="person-remark" /></el-form-item>
+            </el-collapse-item>
+          </el-collapse>
         </el-form>
         <div v-if="editorTotals" class="editor-totals" data-testid="editor-totals">
           <span>应发 {{ temporaryPayrollTotalText(editorTotals.grossPay, editorTotals.complete.grossPay) }}</span>
-          <span>个人代扣 {{ temporaryPayrollTotalText(editorTotals.deductionTotal, editorTotals.complete.deductionTotal) }}</span>
+          <span>本次扣款 {{ temporaryPayrollTotalText(editorTotals.deductionTotal, editorTotals.complete.deductionTotal) }}</span>
           <strong>实发 {{ temporaryPayrollTotalText(editorTotals.netPay, editorTotals.complete.netPay) }}</strong>
           <span>单位承担 {{ temporaryPayrollTotalText(editorTotals.employerTotal, editorTotals.complete.employerTotal) }}</span>
         </div>
       </template>
       <template #footer>
         <el-button @click="closeEditor()">取消</el-button>
-        <el-button v-if="!readOnlyReason" type="primary" :disabled="!editable" data-testid="editor-apply" @click="applyEditor">加入本月修改</el-button>
+        <el-button v-if="!readOnlyReason" type="primary" :disabled="!editable" data-testid="editor-apply" @click="applyEditor">保存</el-button>
       </template>
     </el-dialog>
 
@@ -734,7 +926,7 @@ async function openExport(): Promise<void> {
           </tr>
         </tbody>
       </table>
-      <p v-if="allTotals.missingAmountCount" class="missing-amount-note">{{ allTotals.missingAmountCount }} 个金额仍未填写，本次保留为空，不会当作 0。</p>
+      <p v-if="allTotals.missingAmountCount" class="missing-amount-note">空白金额按 0 保存。</p>
       <div class="save-change-list">
         <section v-for="person in personChanges" :key="person.kind + person.rowIndex">
           <strong>{{ { added: '新增', removed: '移除', changed: '修改' }[person.kind] }}：{{ person.name }}<span v-if="person.idCard">（{{ person.idCard }}）</span></strong>
@@ -752,10 +944,40 @@ async function openExport(): Promise<void> {
       </template>
     </el-dialog>
 
-    <el-dialog :model-value="previewVisible && active" title="临时工资预览与输出" width="min(1440px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!outputBusy" :show-close="!outputBusy" class="temporary-output-dialog" data-testid="ledger-output-dialog" @update:model-value="previewVisible = $event">
+    </template>
+    <el-dialog :model-value="taxReviewVisible && active" title="校聘工资报账 · 个税核对" width="min(1000px, 94vw)" :close-on-click-modal="false" :close-on-press-escape="!outputBusy" :show-close="!outputBusy" data-testid="schoolhire-tax-review" @update:model-value="taxReviewVisible = $event">
+      <template v-if="taxReview">
+        <p>工资所属月份 {{ taxReview.period.replace('-', '') }} · 第{{ taxReview.version }}版；报账月份 {{ taxReview.reportPeriod.replace('-', '') }}</p>
+        <p>个税来源：{{ taxReview.sourceFileName || '未检测到' }}；已匹配 {{ taxReview.matchedCount }} 人。</p>
+        <el-alert v-for="text in taxReview.blockers" :key="text" :title="text" type="error" :closable="false" />
+        <el-alert v-for="text in taxReview.warnings" :key="text" :title="text" type="warning" :closable="false" />
+        <p>勾选本次确认调整的记录。仅修改个税，保存为新版本后生成；未勾选的保留原值。</p>
+        <el-checkbox-group v-model="selectedTaxRows" :disabled="outputBusy">
+          <div v-for="row in taxReview.differences" :key="row.rowIndex" style="padding:8px 0;border-bottom:1px solid #eee">
+            <el-checkbox :value="row.rowIndex">第{{ row.rowIndex }}行 {{ row.name }}：个税 {{ temporaryPayrollMoney(row.oldTax) }} → {{ temporaryPayrollMoney(row.newTax) }}；实发 {{ temporaryPayrollMoney(row.oldNet) }} → {{ temporaryPayrollMoney(row.newNet) }}</el-checkbox>
+          </div>
+        </el-checkbox-group>
+        <p v-if="!taxReview.differences.length && !taxReview.blockers.length">没有可调整的个税差异。</p>
+        <div v-if="taxReview.unmatched.length" style="max-height:220px;overflow:auto;margin:12px 0">
+          <strong>以下记录未匹配，保留原个税：</strong>
+          <div v-for="row in taxReview.unmatched" :key="row.rowIndex">第{{ row.rowIndex }}行 {{ row.name }}：{{ row.reason }}</div>
+        </div>
+        <el-checkbox v-if="taxReview.unmatched.length || taxReview.warnings.length" v-model="confirmUnmatchedTax" :disabled="outputBusy" data-testid="schoolhire-tax-ack">已核对以上提示，未匹配记录保留原个税继续生成</el-checkbox>
+      </template>
+      <template #footer>
+        <el-button :disabled="outputBusy" @click="taxReviewVisible = false">取消</el-button>
+        <el-button type="primary" :loading="outputBusy" :disabled="!taxReview || !!taxReview.blockers.length || (!!(taxReview.unmatched.length || taxReview.warnings.length) && !confirmUnmatchedTax)" data-testid="schoolhire-tax-confirm" @click="confirmTaxAndGenerate">{{ selectedTaxRows.length ? '确认调整，保存新版本并生成' : '保留原值并生成' }}</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog :model-value="previewVisible && active" title="校聘工资预览与输出" width="min(1440px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!outputBusy" :show-close="!outputBusy" class="temporary-output-dialog" data-testid="ledger-output-dialog" @update:model-value="previewVisible = $event">
       <div class="output-toolbar">
+        <el-select v-if="reportOnly" v-model="outputDocument" :disabled="outputBusy || printOptionsLoading" data-testid="schoolhire-document">
+          <el-option label="工资表和报销凭证" value="salary-package" />
+          <el-option label="只打印工资表" value="salary-sheet" />
+          <el-option label="只打印报销凭证" value="salary-voucher" />
+        </el-select>
         <strong>{{ selectedPeriod }} · {{ versionLabel }} · 全月工资</strong>
-        <el-checkbox v-model="includeEmployerInOutput" :disabled="outputBusy || printOptionsLoading" data-testid="output-include-employer">输出包含单位承担</el-checkbox>
+        <el-checkbox v-if="!reportOnly" v-model="includeEmployerInOutput" :disabled="outputBusy || printOptionsLoading" data-testid="output-include-employer">输出包含单位承担</el-checkbox>
         <el-select v-model="printerName" :disabled="outputBusy || printOptionsLoading" placeholder="系统打印对话框" @change="saveTemporaryPrintSelection">
           <el-option label="系统打印对话框" value="" />
           <el-option v-for="printer in printers" :key="printer.name" :label="printer.displayName || printer.name" :value="printer.name" />
@@ -783,7 +1005,7 @@ async function openExport(): Promise<void> {
       <el-alert v-if="previewError" :title="previewError" type="error" :closable="false" show-icon />
       <ul v-if="previewWarnings.length" class="output-warnings"><li v-for="warning in previewWarnings" :key="warning">{{ warning }}</li></ul>
       <div v-loading="printOptionsLoading || previewLoading" class="output-preview">
-        <iframe v-if="previewHtml" :srcdoc="previewHtml" sandbox="" title="临时工资打印预览" data-testid="ledger-print-frame" />
+        <iframe v-if="previewHtml" :srcdoc="previewHtml" sandbox="" title="校聘工资打印预览" data-testid="ledger-print-frame" />
         <el-empty v-else :description="printOptionsLoading || previewLoading ? '正在生成预览' : '暂无预览，可关闭后重试'" />
       </div>
       <template #footer><el-button v-if="lastExportPath" @click="openExport">打开刚导出的文件</el-button><el-button :disabled="outputBusy || printOptionsLoading" @click="previewVisible = false">关闭</el-button></template>
@@ -792,6 +1014,8 @@ async function openExport(): Promise<void> {
 </template>
 
 <style scoped>
+.temporary-payroll-page.report-only { display: contents; }
+.temporary-payroll-page :deep(.worksheet-view) { flex: 1; min-height: 0; }
 .temporary-payroll-page { display: flex; flex-direction: column; gap: 10px; min-height: 0; height: 100%; padding: 18px 20px 10px; overflow: auto; box-sizing: border-box; color: var(--text); }
 .ledger-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
 .ledger-header h2 { margin: 0; font-size: 20px; }

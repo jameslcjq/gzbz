@@ -195,6 +195,7 @@ export function isReportPrintSheet(name: string | undefined): boolean {
   return (
     name === '自动生成' ||
     name === '五险一金' ||
+    name === '校聘工资表' ||
     isPayrollSummarySheetName(name) ||
     isRetiredHousingSheetName(name)
   )

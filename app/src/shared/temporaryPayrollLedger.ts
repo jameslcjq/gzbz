@@ -205,7 +205,7 @@ export function computeTemporaryPayrollLedgerRowTotals(row: TemporaryPayrollLedg
   const totals = computeTemporaryPayrollRowTotals(temporaryPayrollLedgerCalculationRow(row))
   const netBasis = row.preTaxNetPay != null
   const housing = row.personalInsurance.housing
-  const housingKnown = housing === 0 || (typeof housing === 'number' && typeof row.netHousingIncluded === 'boolean') || (housing == null && row.coverage.housing === false)
+  const housingKnown = row.netHousingIncluded === true || housing === 0 || (typeof housing === 'number' && typeof row.netHousingIncluded === 'boolean') || (housing == null && row.coverage.housing === false)
   const extraHousing = housingKnown && row.netHousingIncluded === false ? housing ?? 0 : 0
   if (netBasis) {
     totals.deductionTotal = roundCent(totals.otherDeductionTotal + extraHousing)

@@ -24,7 +24,7 @@ vi.mock('../../src/main/db/connection', () => ({
 vi.mock('../../src/main/services/unitSettings', () => ({
   readUnitSettings: async () => ({ unitImportCode: 'TEST-SYNC', unitFullName: '虚构同步学校', hasTemporaryStaff: true })
 }))
-vi.mock('../../src/main/services/historySalary', () => ({ historyUnitKey: (code: string, name: string) => `${code}|${name}` }))
+vi.mock('../../src/main/services/historySalary', async original => ({ ...await original<typeof import('../../src/main/services/historySalary')>(), historyUnitKey: (code: string, name: string) => `${code}|${name}` }))
 vi.mock('../../src/main/services/localSalaryCycle', () => ({ resolveCurrentSalaryPeriod: async () => ({ year: 2026, month: 10 }) }))
 vi.mock('../../src/main/services/monthly-payroll/integratedPayroll', () => ({ loadIntegratedRows: async () => [] }))
 vi.mock('../../src/main/reimbursement/services/mobileSyncServer', () => ({
@@ -55,6 +55,10 @@ import {
 } from '../../src/main/services/sync/syncEngine'
 import { getTemporaryPayrollLedger, saveTemporaryPayrollLedger } from '../../src/main/services/temporary-payroll/temporaryPayrollLedgerService'
 import type { TemporaryPayrollLedger } from '../../src/shared/temporaryPayrollLedger'
+import { closeTemporaryPayrollMonth, mergeSchoolHireCarryForward } from '../../src/main/services/temporary-payroll/temporaryIndependentMonthCloseService'
+import { deleteTemporaryPayrollOutputs } from '../../src/main/services/temporary-payroll/temporaryPayrollOutputService'
+import { captureTemporaryPayrollReportSnapshot } from '../../src/main/services/temporary-payroll/temporaryPayrollReport'
+import { savePeriod } from '../../src/main/services/historySalary'
 
 let a: DatabaseSync, b: DatabaseSync, root: string, media: string
 const key = Buffer.alloc(32, 27) // 虚构测试密钥，不使用用户的配对凭据。
@@ -62,6 +66,8 @@ const period = '2026-10'
 async function open(node: string): Promise<DatabaseSync> {
   const db = new DatabaseSync(':memory:')
   db.exec('PRAGMA foreign_keys=ON; CREATE TABLE app_settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT)')
+  db.exec(`CREATE TABLE operation_batches(id INTEGER PRIMARY KEY,kind TEXT,target_type TEXT,target_name TEXT,reason TEXT,meta_json TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE record_change_logs(id INTEGER PRIMARY KEY,batch_id INTEGER REFERENCES operation_batches(id),table_name TEXT,worksheet_name TEXT,record_id INTEGER,action TEXT,before_values TEXT,after_values TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);`)
   await ensureHistorySalarySchema(db as never)
   await ensureTemporaryPayrollSchema(db as never)
   await ensureSyncTableRegistry(db as never, { strict: true })
@@ -73,9 +79,9 @@ async function open(node: string): Promise<DatabaseSync> {
 function rowInput(ledger: TemporaryPayrollLedger) {
   return { period, expectedVersion: ledger.importVersion, rows: ledger.rows, funding: ledger.funding, remark: ledger.remark }
 }
-async function ledger(db: DatabaseSync, version?: number): Promise<TemporaryPayrollLedger> {
+async function ledger(db: DatabaseSync, version?: number, selectedPeriod = period): Promise<TemporaryPayrollLedger> {
   state.db = db
-  return getTemporaryPayrollLedger({ period, version })
+  return getTemporaryPayrollLedger({ period: selectedPeriod, version })
 }
 async function save(db: DatabaseSync, value: TemporaryPayrollLedger): Promise<TemporaryPayrollLedger> {
   state.db = db
@@ -112,6 +118,75 @@ beforeEach(async () => {
 afterEach(async () => { a?.close(); b?.close(); await rm(root, { recursive: true, force: true }) })
 
 describe('临时台账真实 SQLite + 加密同步包', () => {
+  it('R-COMBINED-20261020 下月保险合入新工资版本并同步，公积金沿用、一次项清零，历史按报账月', async () => {
+    const initial = await save(a, { ...temporaryPayrollOutputFixture(), importVersion: 0 })
+    const insurance = structuredClone(initial.rows[0])
+    for (const group of [insurance.earnings, insurance.otherDeductions]) for (const key of Object.keys(group)) (group as Record<string, number>)[key] = 0
+    insurance.personalInsurance['medical-basic'] = 25
+    insurance.personalInsurance.housing = 0; insurance.employerInsurance.housing = 0; insurance.coverage.housing = false
+    insurance.bases.housing = null
+    const insuranceLedger = await saveTemporaryPayrollLedger({ period: '2026-11', expectedVersion: 0, rows: [insurance], funding: initial.funding })
+    const snapshot = captureTemporaryPayrollReportSnapshot(initial, '2026-10-20T00:00:00Z')
+    const inserted = a.prepare('INSERT INTO temporary_payroll_outputs(period_id,kind,report_json,voucher_json) VALUES(?,?,?,?)').run(
+      a.prepare('SELECT id FROM temporary_payroll_periods WHERE year=2026 AND month=10 AND is_current=1').get()!.id,
+      'ledger-excel', JSON.stringify({ ...snapshot, outputOptions: { document: 'salary-package', reportPeriod: '2026-11' } }), JSON.stringify({ accounting: true, pushStatus: 'pending' }))
+    await pair()
+    state.db = a
+    await closeTemporaryPayrollMonth({ outputId: Number(inserted.lastInsertRowid) })
+    const next = await ledger(a, undefined, '2026-11')
+    expect(next.importVersion).toBe(2)
+    expect(next.rows[0].personalInsurance).toMatchObject({ 'medical-basic': 25, housing: 50 })
+    expect(next.rows[0].employerInsurance.housing).toBe(75)
+    expect(next.rows[0].earnings).toMatchObject({ basicSalary: 1000, otherSalary: 20, backPay: 0 })
+    expect(Object.values(next.rows[0].otherDeductions).every(value => value === 0)).toBe(true)
+    expect((await ledger(a, 1, '2026-11')).rows[0].earnings.basicSalary).toBe(0)
+    expect(a.prepare('SELECT year,month FROM history_salary_periods').get()).toMatchObject({ year: 2026, month: 11 })
+    await sync(a); expect((await sync(b)).conflicts).toBe(0)
+    expect(await ledger(b, undefined, '2026-11')).toEqual(next)
+    const bad = structuredClone(next); bad.rows[0].idCard = 'UNKNOWN'
+    expect(() => mergeSchoolHireCarryForward(initial.rows, bad)).toThrow('已有工资')
+    const only = structuredClone(insuranceLedger); only.rows[0].idCard = 'UNKNOWN'
+    expect(() => mergeSchoolHireCarryForward(initial.rows, only)).toThrow('无法唯一匹配')
+  })
+  it('R-COMBINED-20261020 删除输出的审计和删除随增量同步，工资版本不删除', async () => {
+    const value = await save(a, { ...temporaryPayrollOutputFixture(), importVersion: 0 })
+    const snapshot = captureTemporaryPayrollReportSnapshot(value, '2026-10-20T00:00:00Z')
+    const inserted = a.prepare('INSERT INTO temporary_payroll_outputs(period_id,kind,report_json,voucher_json) VALUES(?,?,?,?)').run(currentId(a), 'ledger-excel', JSON.stringify({ ...snapshot, outputOptions: { document: 'salary-package', reportPeriod: '2026-11' } }), JSON.stringify({ accounting: true, pushStatus: 'pending' }))
+    await pair(); state.db = a
+    await deleteTemporaryPayrollOutputs({ outputId: Number(inserted.lastInsertRowid) })
+    expect((await sync(a)).conflicts).toBe(0); expect((await sync(b)).conflicts).toBe(0)
+    expect(b.prepare('SELECT COUNT(*) n FROM temporary_payroll_outputs').get()!.n).toBe(0)
+    expect((await ledger(b)).rows).toEqual(value.rows)
+    expect(b.prepare("SELECT COUNT(*) n FROM record_change_logs WHERE action='delete' AND table_name='temporary_payroll_outputs'").get()!.n).toBe(1)
+  })
+  it('R-SCHOOLHIRE-INDEPENDENT-CLOSE-20261019: 月结历史、下月和独立留痕首次/增量同步，另一端补正式历史不丢校聘', async () => {
+    await save(a, { ...temporaryPayrollOutputFixture(), importVersion: 0 })
+    async function close(db: DatabaseSync, period: string, reportPeriod: string) {
+      state.db = db
+      const current = await getTemporaryPayrollLedger({ period })
+      const snapshot = captureTemporaryPayrollReportSnapshot(current, '2026-10-19T00:00:00Z')
+      const parent = db.prepare('SELECT id FROM temporary_payroll_periods WHERE year=? AND month=? AND is_current=1').get(...period.split('-').map(Number))!
+      const inserted = db.prepare('INSERT INTO temporary_payroll_outputs(period_id,kind,report_json,voucher_json) VALUES(?,?,?,?)').run(parent.id, 'ledger-excel', JSON.stringify({ ...snapshot, outputOptions: { document: 'salary-package', reportPeriod } }), JSON.stringify({ accounting: true, pushStatus: 'pending' }))
+      return closeTemporaryPayrollMonth({ outputId: Number(inserted.lastInsertRowid) })
+    }
+    await close(a, '2026-10', '2026-11')
+    await pair()
+    expect((await ledger(b, undefined, '2026-10')).status).toBe('archived')
+    expect((await ledger(b, undefined, '2026-11')).rows.every(row => Object.values(row.otherDeductions).every(value => value === 0))).toBe(true)
+    expect(b.prepare('SELECT year,month FROM history_salary_periods').get()).toMatchObject({ year: 2026, month: 11 })
+    state.db = b
+    await savePeriod('TEST-SYNC|虚构同步学校', { year: 2026, month: 11 }, [{ year: 2026, month: 11, salaryTypeId: 'local-active', salaryCategory: '在职工资', batchId: '1', batchName: '工资', unitCode: 'TEST-SYNC', unitName: '虚构同步学校', name: '虚构在职甲', idCard: 'FICTIONAL-ACTIVE', values: { 姓名: '虚构在职甲', 应发工资: 100 }, rawValues: {} }], [], 'local', true)
+    expect((await sync(b)).conflicts).toBe(0); expect((await sync(a)).conflicts).toBe(0)
+    expect(a.prepare("SELECT COUNT(*) n FROM history_salary_records WHERE salary_type_id='local-temporary'").get()!.n).toBe(2)
+    expect(a.prepare("SELECT COUNT(*) n FROM history_salary_records WHERE salary_type_id='local-active'").get()!.n).toBe(1)
+    await close(a, '2026-11', '2026-12')
+    expect((await sync(a)).conflicts).toBe(0); expect((await sync(b)).conflicts).toBe(0)
+    expect((await ledger(b, undefined, '2026-11')).status).toBe('archived')
+    expect((await ledger(b, undefined, '2026-12')).status).toBe('draft')
+    expect(b.prepare('SELECT COUNT(*) n FROM history_salary_periods').get()!.n).toBe(2)
+    expect(b.prepare("SELECT COUNT(*) n FROM operation_batches WHERE kind='schoolhire.close-month'").get()!.n).toBe(2)
+    expect(b.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  })
   it('首次同步保留月度旧版、单位分项、来源和资金快照，机器文件路径留在本机', async () => {
     const first = { ...temporaryPayrollOutputFixture(), importVersion: 0 }
     first.rows[0].employerInsurance.maternity = null
@@ -119,6 +194,12 @@ describe('临时台账真实 SQLite + 加密同步包', () => {
     const changed = structuredClone(v1)
     changed.rows[0].earnings.basicSalary = 1100
     await save(a, changed)
+    // 升级前的缺失来源记录：首次同步仍需原样传递，不能改成新版保存的零值。
+    for (const old of a.prepare('SELECT id,amount_sources_json FROM temporary_payroll_records WHERE row_index=?').all(first.rows[0].rowIndex)) {
+      const sources = JSON.parse(String(old.amount_sources_json))
+      sources['employerInsurance.maternity'] = 'missing'
+      a.prepare('UPDATE temporary_payroll_records SET amount_sources_json=? WHERE id=?').run(JSON.stringify(sources), old.id)
+    }
     a.prepare('INSERT INTO temporary_payroll_local_files(period_id,role,absolute_path) VALUES(?,?,?)')
       .run(currentId(a), 'import', '/fictional-machine-A/private/工资来源.xlsx')
     await pair()
@@ -254,4 +335,17 @@ it('R-GZ-20261018-DIFF 新金额与公积金口径经真实首次和增量同步
   expect((await sync(a)).sentChanges).toBe(0)
   expect(a.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   expect(b.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+})
+
+it('R-SCHOOLHIRE-ACCOUNTING-20261019: 凭证状态随首次及增量同步，文件路径留在原机', async () => {
+  await save(a, { ...temporaryPayrollOutputFixture(), importVersion: 0 })
+  a.prepare("INSERT INTO temporary_payroll_outputs(period_id,kind,report_json,voucher_json,output_file_name) VALUES(?,'ledger-excel','{}',?,'凭证.xlsx')").run(currentId(a), JSON.stringify({ accounting: true, pushStatus: 'pending', fileHash: 'fictional-hash' }))
+  const id = Number(a.prepare('SELECT id FROM temporary_payroll_outputs').get()!.id)
+  a.prepare('INSERT INTO temporary_payroll_local_files(period_id,role,absolute_path) VALUES(?,?,?)').run(currentId(a), `output:${id}`, '/fictional-private/voucher.xlsx')
+  await pair()
+  expect(JSON.parse(String(b.prepare('SELECT voucher_json FROM temporary_payroll_outputs').get()!.voucher_json)).pushStatus).toBe('pending')
+  expect(b.prepare('SELECT COUNT(*) AS n FROM temporary_payroll_local_files').get()!.n).toBe(0)
+  a.prepare('UPDATE temporary_payroll_outputs SET voucher_json=? WHERE id=?').run(JSON.stringify({ accounting: true, pushStatus: 'success', attemptId: 'attempt', fileHash: 'fictional-hash' }), id)
+  await sync(a); await sync(b)
+  expect(JSON.parse(String(b.prepare('SELECT voucher_json FROM temporary_payroll_outputs').get()!.voucher_json)).pushStatus).toBe('success')
 })

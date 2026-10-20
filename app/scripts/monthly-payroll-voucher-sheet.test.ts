@@ -201,9 +201,9 @@ assert.ok(julyBudgetBasic)
 assert.equal(julyBudgetBasic[5], 160197.97)
 
 // 保险凭证：财务、预算两侧都等于含个税的保险报账金额
-assert.equal(sumRows((r) => isVoucher('2')(r) && isFinance(r), 5), julyInsuranceVoucherTotal)
-assert.equal(sumRows((r) => isVoucher('2')(r) && isFinance(r), 6), julyInsuranceVoucherTotal)
-assert.equal(sumRows((r) => isVoucher('2')(r) && isBudget(r), 5), julyInsuranceVoucherTotal)
+assert.equal(sumRows((r) => isVoucher('3')(r) && isFinance(r), 5), julyInsuranceVoucherTotal)
+assert.equal(sumRows((r) => isVoucher('3')(r) && isFinance(r), 6), julyInsuranceVoucherTotal)
+assert.equal(sumRows((r) => isVoucher('3')(r) && isBudget(r), 5), julyInsuranceVoucherTotal)
 
 // 报销凭证用途栏：明细相加必须等于合计
 const julyUsage = buildSalaryVoucherUsage(

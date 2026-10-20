@@ -12,7 +12,7 @@ import type {
   HistorySalaryRecordQuery,
   HistorySalarySnapshotSource
 } from '../../shared/historySalary'
-import { historyPeriodWriteRejection, resolveHistorySalaryCategoryLabel } from '../../shared/historySalary'
+import { historyPeriodWriteRejection, resolveHistorySalaryCategoryLabel, schoolHireCloseReceipts } from '../../shared/historySalary'
 import { isRetireeSalaryCategory } from '../../shared/retireeHousing'
 import { createOperationBatch, logRowsBeforeDelete } from './operationLog'
 import {
@@ -22,6 +22,7 @@ import {
 } from './historySalarySnapshot'
 
 type StoredPeriodRow = {
+  field_configs_json: string
   id: number
   year: number
   month: number
@@ -63,13 +64,14 @@ export async function listHistorySalaryPeriods(): Promise<HistorySalaryPeriodSum
   const rows = await all<StoredPeriodRow>(
     database,
     `SELECT id, year, month, row_count, valid_row_count, raw_complete, salary_categories, synced_at,
-            snapshot_source, sealed
+            snapshot_source, sealed, field_configs_json
      FROM history_salary_periods
      WHERE unit_key = ?
      ORDER BY year DESC, month DESC`,
     [historyUnitKey(unit.unitImportCode, unit.unitFullName)]
   )
   return rows.map((row) => ({
+    schoolHireClosed: schoolHireCloseReceipts(parseFieldConfigs(row.field_configs_json)).length > 0,
     year: row.year,
     month: row.month,
     rowCount: row.row_count,
@@ -206,7 +208,7 @@ export async function clearAllHistorySalary(): Promise<HistorySalaryClearResult>
   const sealedLocalCount = await all<{ total: number }>(
     database,
     `SELECT COUNT(*) AS total FROM history_salary_periods
-      WHERE snapshot_source = 'local' AND sealed = 1`
+      WHERE (snapshot_source = 'local' AND sealed = 1) OR field_configs_json LIKE '%"schoolHireCloses"%'`
   )
   const deletedPeriods = Number(periodCount[0]?.total ?? 0)
   const deletedRows = Number(recordCount[0]?.total ?? 0)
@@ -347,9 +349,11 @@ export async function savePeriod(
     const replaceSalaryTypeIds = Array.from(new Set(options.replaceSalaryTypeIds?.filter(Boolean) ?? []))
     const partialReplace = Boolean(periodId && replaceSalaryTypeIds.length > 0)
     const existingConfigs = periodRow[0] ? parseFieldConfigs(periodRow[0].field_configs_json) : []
+    const protectedSchoolHire = schoolHireCloseReceipts(existingConfigs).length > 0
+    if (protectedSchoolHire && (records.some(record => record.salaryTypeId === 'local-temporary' || /校聘|临时/.test(historyBusinessCategory(record, fieldConfigs))) || fieldConfigs.some(config => config.salaryTypeId === 'local-temporary' || /校聘|临时/.test(config.salaryCategory)))) throw new Error('独立校聘月结档案不能由普通历史导入或正式月结覆盖')
     let mergedFieldConfigs = fieldConfigs
     const replacedRecordIds: number[] = []
-    if (partialReplace) {
+    if (partialReplace || protectedSchoolHire) {
       // 门户用 saltype_id，文件用 file-工作表名；按真实工资类别替换，不能让两套技术 ID 并存。
       // 同一文件类型可能包含事业退休、行政退休等类别，未重导的类别及字段配置必须保留。
       const categories = new Set<string>()
@@ -370,6 +374,7 @@ export async function savePeriod(
       )
       const retainedTypeIds = new Set<string>()
       for (const record of existingRecords) {
+        if (protectedSchoolHire && record.salary_type_id === 'local-temporary') { retainedTypeIds.add(record.salary_type_id); continue }
         const category = historyBusinessCategory({
           salaryTypeId: record.salary_type_id, salaryCategory: record.salary_category,
           values: parseObject(record.values_json), rawValues: parseObject(record.raw_json)
@@ -382,7 +387,7 @@ export async function savePeriod(
         }
         // 旧档案可能只保存了技术编号；仅无法识别类别的旧行沿用显式按 type 替换的语义。
         // 已识别为其他业务类别的行，即使共用同一个 file-type，也不能连带删除。
-        if (categories.has(category) || (!category && replaceSalaryTypeIds.includes(record.salary_type_id))) replacedRecordIds.push(record.id)
+        if (!replaceSalaryTypeIds.length || categories.has(category) || (!category && replaceSalaryTypeIds.includes(record.salary_type_id))) replacedRecordIds.push(record.id)
         else retainedTypeIds.add(record.salary_type_id)
       }
       const incomingTypeIds = new Set(fieldConfigs.map(config => config.salaryTypeId))
@@ -400,7 +405,7 @@ export async function savePeriod(
     const salaryCategories = Array.from(new Set(records.map((record) => record.salaryCategory).filter(Boolean)))
     const validRowCount = records.filter((record) => record.name && (record.idCard || record.salaryTypeId === 'local-temporary')).length
     if (periodId) {
-      if (partialReplace) {
+      if (partialReplace || protectedSchoolHire) {
         const remove = database.prepare('DELETE FROM history_salary_records WHERE period_id = ? AND id = ?')
         for (const recordId of replacedRecordIds) remove.run(periodId, recordId)
       } else {
@@ -502,6 +507,16 @@ export async function savePeriod(
     await run(database, 'ROLLBACK')
     throw error
   }
+}
+
+/** 调用方持有事务；只更新展示汇总，不改变正式工资的来源或封存标记。 */
+export async function refreshHistorySalaryPeriodSummary(periodId: number): Promise<void> {
+  const db = await getDatabase()
+  const stats = await all<{ row_count: number; valid_row_count: number }>(db,
+    `SELECT COUNT(*) row_count,COALESCE(SUM(CASE WHEN TRIM(name)<>'' AND (TRIM(id_card)<>'' OR salary_type_id='local-temporary') THEN 1 ELSE 0 END),0) valid_row_count FROM history_salary_records WHERE period_id=?`, [periodId])
+  const categories = await all<{ salary_category: string }>(db, "SELECT DISTINCT salary_category FROM history_salary_records WHERE period_id=? AND TRIM(salary_category)<>'' ORDER BY salary_category", [periodId])
+  await run(db, 'UPDATE history_salary_periods SET row_count=?,valid_row_count=?,salary_categories=?,synced_at=CURRENT_TIMESTAMP WHERE id=?',
+    [stats[0].row_count, stats[0].valid_row_count, JSON.stringify(categories.map(row => row.salary_category)), periodId])
 }
 
 function numberValue(value: unknown): number | undefined {

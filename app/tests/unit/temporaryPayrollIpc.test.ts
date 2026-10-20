@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { transformSync } from 'esbuild'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { roleHasPermission } from '../../src/shared/permissions'
@@ -8,7 +10,7 @@ import type { SaveTemporaryPayrollLedgerInput } from '../../src/shared/temporary
 const state = vi.hoisted(() => ({
   roles: ['payroll-user'], licensed: true, initialized: true, logs: [] as string[],
   preview: vi.fn(), commit: vi.fn(), reconcile: vi.fn(), list: vi.fn(), get: vi.fn(), save: vi.fn(),
-  html: vi.fn(), excel: vi.fn(), pdf: vi.fn(), print: vi.fn()
+  generate: vi.fn(), push: vi.fn(), remove: vi.fn(), outputs: vi.fn(), html: vi.fn(), excel: vi.fn(), pdf: vi.fn(), print: vi.fn()
 }))
 vi.mock('electron', () => ({ ipcMain: {} }))
 vi.mock('../../src/main/config/paths', () => ({ getImportPath: () => '/fictional-instance/import' }))
@@ -30,11 +32,14 @@ vi.mock('../../src/main/services/temporary-payroll/temporaryPayrollStore', () =>
   previewTemporaryPayrollImport: state.preview, commitTemporaryPayrollImport: state.commit
 }))
 vi.mock('../../src/main/services/temporary-payroll/temporaryPayrollReconcileService', () => ({ runTemporaryPayrollReconcile: state.reconcile }))
+vi.mock('../../src/main/services/temporary-payroll/temporaryPayrollTaxReview', () => ({ previewTemporaryPayrollTax: state.preview, generateTemporaryPayrollAfterTaxReview: state.generate }))
+vi.mock('../../src/main/services/temporary-payroll/temporaryIndependentMonthCloseService', () => ({ closeTemporaryPayrollMonth: state.commit }))
 vi.mock('../../src/main/services/temporary-payroll/temporaryPayrollLedgerService', () => ({
-  listTemporaryPayrollLedgerPeriods: state.list, getTemporaryPayrollLedger: state.get, saveTemporaryPayrollLedger: state.save
+  deleteTemporaryPayrollRecords: state.remove, listTemporaryPayrollLedgerPeriods: state.list, getTemporaryPayrollLedger: state.get, saveTemporaryPayrollLedger: state.save
 }))
 vi.mock('../../src/main/services/temporary-payroll/temporaryPayrollOutputService', () => ({
-  getTemporaryPayrollReportHtml: state.html, exportTemporaryPayrollReportExcel: state.excel,
+  deleteTemporaryPayrollOutputs: state.remove, getTemporaryPayrollOutputBundle: state.get, exportCombinedPayrollReport: state.excel,
+  generateTemporaryPayrollAccounting: state.generate, setTemporaryPayrollVoucherPush: state.push, listTemporaryPayrollOutputs: state.outputs, getTemporaryPayrollReportHtml: state.html, exportTemporaryPayrollReportExcel: state.excel,
   exportTemporaryPayrollReportPdf: state.pdf, printTemporaryPayrollReport: state.print
 }))
 import { registerTemporaryPayrollIpc } from '../../src/main/ipc/handlers/temporaryPayrollIpc'
@@ -72,6 +77,30 @@ beforeEach(() => {
 })
 
 describe('临时工资真实 preload → 安全 IPC 边界', () => {
+  it('R-COMBINED-20261020 组合导出和删除均经过真实桥接、权限与授权', async () => {
+    state.roles = ['payroll-admin']
+    await api.deleteTemporaryPayrollOutputs({ outputId: 12 })
+    expect(state.remove).toHaveBeenCalledWith({ outputId: 12 })
+    await api.getTemporaryPayrollOutputBundle(12)
+    expect(state.get).toHaveBeenCalledWith(12)
+    await api.exportCombinedPayrollReport({ schoolHireOutputId: 12, document: '凭证' })
+    expect(state.excel).toHaveBeenCalledWith({ schoolHireOutputId: 12, document: '凭证' })
+    state.roles = ['payroll-viewer']
+    await expect(api.deleteTemporaryPayrollOutputs({ outputId: 12 })).rejects.toThrow('权限')
+    state.roles = ['payroll-admin']; state.licensed = false
+    await expect(api.exportCombinedPayrollReport({ schoolHireOutputId: 12, document: '凭证' })).rejects.toThrow('授权')
+  })
+  it('R-SCHOOLHIRE-INDEPENDENT-CLOSE-20261019: 校聘月结经过真实桥接、编辑权限及授权', async () => {
+    const request = { outputId: 12 }
+    state.roles = ['payroll-admin']
+    await api.closeTemporaryPayrollMonth(request)
+    expect(state.commit).toHaveBeenCalledWith(request)
+    state.roles = ['payroll-viewer']; state.commit.mockClear()
+    await expect(api.closeTemporaryPayrollMonth(request)).rejects.toThrow('权限')
+    expect(state.commit).not.toHaveBeenCalled()
+    state.roles = ['payroll-admin']; state.licensed = false
+    await expect(api.closeTemporaryPayrollMonth(request)).rejects.toThrow('授权')
+  })
   it('人工重导确认、期版本和来源指纹没有在桥接中丢失', async () => {
     const proof = { expectedVersion: 3, sourceContentHash: 'a'.repeat(64), confirmReplaceManualEdits: true }
     state.commit.mockResolvedValue({ importVersion: 4 })
@@ -127,8 +156,63 @@ describe('临时工资真实 preload → 安全 IPC 边界', () => {
     expect(state.preview).not.toHaveBeenCalled()
   })
 
+  it('R-SCHOOLHIRE-PICKER-20261018: 本机选择的绝对Excel路径预览和提交保持同一文件及确认依据', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fictional-schoolhire-picker-'))
+    try {
+      const path = join(root, 'fictional.xlsx')
+      writeFileSync(path, 'fictional routing fixture')
+      state.preview.mockResolvedValueOnce({ previewId: 'proof' })
+      await api.previewTemporaryPayrollImport(path, '2026-09')
+      expect(state.preview).toHaveBeenCalledWith(path, '2026-09')
+      const proof = { previewId: 'proof', expectedVersion: 1, sourceContentHash: 'a'.repeat(64) }
+      await api.commitTemporaryPayrollImport(path, '2026-09', proof)
+      expect(state.commit).toHaveBeenCalledWith(path, '2026-09', proof)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('R-SCHOOLHIRE-PICKER-20261018: 绝对路径仍拒绝目录、非Excel及空字节', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fictional-schoolhire-picker-'))
+    try {
+      const directory = join(root, 'directory.xlsx')
+      mkdirSync(directory)
+      await expect(api.previewTemporaryPayrollImport(directory, '2026-09')).rejects.toThrow('普通文件')
+      await expect(api.previewTemporaryPayrollImport(join(root, 'not-excel.txt'), '2026-09')).rejects.toThrow('来源文件')
+      await expect(api.previewTemporaryPayrollImport(join(root, 'bad\0.xlsx'), '2026-09')).rejects.toThrow('来源文件')
+      expect(state.preview).not.toHaveBeenCalled()
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
   it('不接受绕过审计保护层的旧式裸保存对象', async () => {
     await expect(handlers.get('temporary-payroll:save-ledger')!(event as never, { period: '2026-10', rows: [] })).rejects.toThrow('缺少临时工资保存内容')
     expect(state.save).not.toHaveBeenCalled()
   })
+})
+
+it('R-SCHOOLHIRE-ACTIONS-20261019: 批量移除经过编辑权限和授权，历史查询经过查看权限', async () => {
+  const request = { months: [{ period: '2026-09', expectedVersion: 1, rowIndexes: [1] }] }
+  await api.deleteTemporaryPayrollRecords(request)
+  expect(state.remove).toHaveBeenCalledWith(request)
+  await api.listTemporaryPayrollOutputs()
+  expect(state.outputs).toHaveBeenCalledOnce()
+  state.licensed = false
+  await expect(api.deleteTemporaryPayrollRecords(request)).rejects.toThrow('授权')
+  state.licensed = true; state.roles = []
+  await expect(api.deleteTemporaryPayrollRecords(request)).rejects.toThrow('权限')
+  await expect(api.listTemporaryPayrollOutputs()).rejects.toThrow('权限')
+  expect(state.remove).toHaveBeenCalledTimes(1)
+})
+
+it('R-SCHOOLHIRE-ACCOUNTING-20261019: 校聘生成与推送回写完整桥接并执行授权', async () => {
+  state.roles = ['payroll-admin']
+    const request = { period: '2026-09', reportPeriod: '2026-10', version: 1, taxReviewId: 'tax-proof', selectedTaxRowIndexes: [1], confirmUnmatched: true }
+    await api.previewTemporaryPayrollTax(request)
+    expect(state.preview).toHaveBeenCalledWith(request)
+  await api.generateTemporaryPayrollAccounting(request)
+  expect(state.generate).toHaveBeenCalledWith(request)
+  const status = { outputId: 9, status: 'success' as const, attemptId: 'attempt' }
+  await api.setTemporaryPayrollVoucherPush(status)
+  expect(state.push).toHaveBeenCalledWith(status)
+  state.licensed = false
+  await expect(api.generateTemporaryPayrollAccounting(request)).rejects.toThrow('授权')
+  await expect(api.setTemporaryPayrollVoucherPush(status)).rejects.toThrow('授权')
 })

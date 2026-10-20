@@ -35,7 +35,7 @@ describe('R-GZ-20261014-09 工资与保险凭证个税范围', () => {
 
     const taxRows = sheet.rows.filter((row) => row[7] === '代扣个人所得税' || row[7] === '个人所得税')
     expect(taxRows.find((row) => row[2] === '1')).toMatchObject({ 6: 20 })
-    const insuranceTaxRows = taxRows.filter((row) => row[2] === '2')
+    const insuranceTaxRows = taxRows.filter((row) => row[2] === '3')
     expect(insuranceTaxRows).toHaveLength(2)
     expect(insuranceTaxRows.every((row) => row[5] === 50)).toBe(true)
 

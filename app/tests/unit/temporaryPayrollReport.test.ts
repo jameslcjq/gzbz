@@ -1,3 +1,6 @@
+import { buildSchoolHireAccountingVoucher } from '../../src/main/services/temporary-payroll/temporaryPayrollAccounting'
+import updatedSchoolHire from '../fixtures/schoolhire-payroll-v3-updated.json'
+import { parseTemporaryPayrollSheet } from '../../src/main/services/temporary-payroll/temporaryPayrollWorkbook'
 import { describe, expect, it } from 'vitest'
 import { computeTemporaryPayrollLedgerRowTotals, summarizeTemporaryPayrollLedger } from '../../src/shared/temporaryPayrollLedger'
 import { temporaryPayrollOutputFixture } from '../fixtures/temporaryPayrollLedgerOutput'
@@ -169,4 +172,113 @@ describe('R-GZ-20261018-DIFF 新口径输出不信任失配快照合计', () => 
     expect(()=>buildTemporaryPayrollReport(source,{includeEmployer:true,historical:true})).toThrow('不一致')
     expect(JSON.stringify(source)).toBe(before)
   })
+})
+
+// R-SCHOOLHIRE-RECORDS-20261019: standalone salary reporting must not pay insurance again.
+it('校聘工资独立输出工资表及报销凭证，分别选择打印且合计一致', () => {
+  const source = snapshot()
+  for (const row of source.rows) {
+    for (const group of ['earnings', 'personalInsurance', 'employerInsurance', 'otherDeductions'] as const) {
+      for (const key of Object.keys(row[group])) {
+        const amounts = row[group] as Record<string, number | null>
+        amounts[key] ??= 0
+        row.amountSources[`${group}.${key}`] = 'imported'
+      }
+    }
+    row.totals = computeTemporaryPayrollLedgerRowTotals(row)
+  }
+  source.totals = summarizeTemporaryPayrollLedger(source.rows)
+  const report = buildTemporaryPayrollReport(source, { includeEmployer: false, historical: false, document: 'salary-package' })
+  expect(report.sheets.map(sheet => sheet.name)).toEqual(['校聘工资表', '校聘工资报销凭证'])
+  expect(report.sheets[0].groups).toEqual([])
+  for (const [key, label] of [['allowance', '津贴补贴'], ['performance', '绩效工资'], ['backPay', '补发工资']] as const) {
+    if (source.rows.some(row => (row.earnings[key] ?? 0) !== 0)) expect(report.sheets[0].rows[1]).toContain(label)
+  }
+  expect(report.sheets[1].rows.flat()).toContain(source.totals.netPay)
+  expect(report.sheets.some(sheet => sheet.name.includes('保险'))).toBe(false)
+  const salary = buildTemporaryPayrollReport(source, { includeEmployer: false, historical: false, document: 'salary-sheet' })
+  const voucher = buildTemporaryPayrollReport(source, { includeEmployer: false, historical: false, document: 'salary-voucher' })
+  expect(salary.sheets.map(sheet => sheet.name)).toEqual(['校聘工资表'])
+  expect(voucher.sheets.map(sheet => sheet.name)).toEqual(['校聘工资报销凭证'])
+  expect(voucher.html).not.toContain('单位承担合计')
+})
+
+// R-SCHOOLHIRE-ACTIONS-20261019
+it('校聘工资报账工资表不输出单位承担字段或合计', () => {
+  const report = buildTemporaryPayrollReport(snapshot(), { includeEmployer: true, historical: false, document: 'salary-sheet' })
+  expect(report.sheets[0].rows[1].some(value => String(value).includes('单位'))).toBe(false)
+  expect(report.html).not.toContain('单位承担合计')
+})
+
+// R-SCHOOLHIRE-GROSS-20261019: restore employee gross without adding tax twice.
+describe('校聘工资还原应发与个人代扣', () => {
+  function importedSnapshot() {
+    const parsed = parseTemporaryPayrollSheet(updatedSchoolHire, updatedSchoolHire, { deferDeclaredTotals: true })
+    expect(parsed.period).toBe('2026-09')
+    expect(parsed.rows).toHaveLength(19)
+    expect(parsed.issues).toEqual([])
+    const source = snapshot()
+    source.period = parsed.period
+    const blank = structuredClone(source.rows[0])
+    for (const group of ['earnings', 'personalInsurance', 'employerInsurance', 'otherDeductions'] as const) {
+      for (const key of Object.keys(blank[group])) (blank[group] as Record<string, number>)[key] = 0
+    }
+    source.rows = parsed.rows.map((row, index) => {
+      const next = { ...structuredClone(blank), ...row, department: '', bankAccount: '', remark: '',
+        ...parsed.netAmountsByRow![index], coverage: {}, bases: {} }
+      next.totals = computeTemporaryPayrollLedgerRowTotals(next)
+      return next
+    })
+    source.totals = summarizeTemporaryPayrollLedger(source.rows)
+    return source
+  }
+  it.each([false, true])('更新模板可以解析，当前/历史两份报表都满足应发减个人代扣等于实发：%s', historical => {
+    const source = importedSnapshot()
+    const before = JSON.stringify(source)
+    const report = buildTemporaryPayrollReport(source, { includeEmployer: true, historical, document: 'salary-package' })
+    const salary = report.sheets[0]
+    const columns = salary.rows[1]
+    const amounts = (row: typeof salary.rows[number]) => ['应发工资', '个人代扣', '实发工资'].map(label => row[columns.indexOf(label)])
+    expect(amounts(salary.rows[2])).toEqual([6563.63, 1624.73, 4938.9])
+    expect(amounts(salary.rows.at(-1)!)).toEqual([100496.78, 5557.88, 94938.9])
+    for (const row of salary.rows.slice(2)) {
+      const [gross, deduction, net] = amounts(row) as number[]
+      expect(Math.round((gross - deduction) * 100)).toBe(Math.round(net * 100))
+    }
+    const voucher = report.sheets[1]
+    expect(voucher.rows.find(row => row[0] === '应发工资合计')?.[2]).toBe(100496.78)
+    expect(voucher.rows.find(row => row[0] === '个人代扣合计')?.[2]).toBe(5557.88)
+    expect(voucher.rows.find(row => row[0] === '实发工资合计')?.[2]).toBe(94938.9)
+    expect(report.html).not.toContain('单位承担')
+    expect(JSON.stringify(source)).toBe(before)
+  })
+  it('原应发模式仍用原应发，不能再次加个人保险', () => {
+    const source = snapshot()
+    const sheet = buildTemporaryPayrollReport(source, { includeEmployer: false, historical: false, document: 'salary-sheet' }).sheets[0]
+    expect(sheet.rows.at(-1)![sheet.rows[1].indexOf('应发工资')]).toBe(1410)
+    expect(sheet.rows.at(-1)![sheet.rows[1].indexOf('个人代扣')]).toBe(180)
+  })
+  it('R-SCHOOLHIRE-ACCOUNTING-20261019: 更新表格生成标准校聘凭证，财务和预算分开平衡且不记单位保险费用', () => {
+    const source = importedSnapshot()
+    source.unitName = '沭阳塘沟高级中学'
+    const before = JSON.stringify(source)
+    const sheet = buildSchoolHireAccountingVoucher(source, '2026-10')
+    expect(sheet.rows[0]).toHaveLength(51)
+    expect(sheet.rows[1][0]).toBe('2026-10-31')
+    const byCode = (code: string) => sheet.rows.slice(1).filter(row => row[3] === code)
+    expect(byCode('500101')[0][5]).toBe(100496.78)
+    expect(byCode('410102')[0][6]).toBe(94938.9)
+    expect(byCode('210207')[0][6]).toBe(61.1)
+    expect(byCode('2307').find(row => row[11] === '001030')?.[6]).toBe(2301)
+    expect(byCode('2307').find(row => row[11] === '001031')?.[6]).toBe(3195.78)
+    expect(byCode('7201010103')[0][5]).toBe(94938.9)
+    expect(byCode('61010202')[0][6]).toBe(94938.9)
+    for (const budget of [false, true]) {
+      const rows = sheet.rows.slice(1).filter(row => Boolean(row[13]) === budget)
+      expect(rows.reduce((sum, row) => sum + Number(row[5]) - Number(row[6]), 0)).toBeCloseTo(0, 2)
+    }
+    expect(JSON.stringify(source)).toBe(before)
+    expect(() => buildSchoolHireAccountingVoucher({ ...source, unitName: '未确认学校' }, '2026-10')).toThrow('编码')
+  })
+
 })

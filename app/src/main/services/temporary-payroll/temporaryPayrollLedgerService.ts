@@ -1,3 +1,4 @@
+import type { TemporaryPayrollDeleteRequest } from '../../../shared/temporaryPayrollReport'
 import { all, get, getDatabase, run, runWithLastId } from '../../db/connection'
 import { ensureTemporaryPayrollSchema } from '../../db/temporaryPayrollSchema'
 import { historyUnitKey } from '../historySalary'
@@ -81,22 +82,23 @@ export function splitTemporaryPayrollPeriod(period: string): { year: number; mon
   return { year: Number(match[1]), month: Number(match[2]) }
 }
 
-/** 当前工作台使用正式工资业务期间；不以电脑自然月推断。 */
+/** 校聘工作台优先打开最近保存月份；首次打开建议上一个自然月，可自行选择。 */
 export async function currentTemporaryPayrollPeriod(): Promise<string> {
-  const period = await resolveCurrentSalaryPeriod()
-  return `${period.year}-${String(period.month).padStart(2, '0')}`
+  const unit = await readTemporaryPayrollUnitContext()
+  const latest = await get<{ year: number; month: number }>(await getDatabase(),
+    "SELECT year,month FROM temporary_payroll_periods WHERE unit_key=? AND is_current=1 ORDER BY CASE WHEN status='archived' THEN 1 ELSE 0 END,year DESC,month DESC LIMIT 1", [unit.unitKey])
+  if (latest) return `${latest.year}-${String(latest.month).padStart(2, '0')}`
+  const now = new Date()
+  const previous = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+  return `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, '0')}`
 }
 
-/** 在保存事务内再次调用，拒绝旧页面、旧月份和半完成月结后的写入。 */
+/** 校聘月份独立；已有归档保留只读，正式工资封存不再限制校聘补录。 */
 export async function assertTemporaryPayrollPeriodWritable(period: string): Promise<void> {
-  const { year, month } = splitTemporaryPayrollPeriod(period)
-  const current = await currentTemporaryPayrollPeriod()
-  if (period !== current) throw new Error(`临时工资只能修改当前工资月份 ${current}，请重新读取。`)
+  splitTemporaryPayrollPeriod(period)
   const unit = await readTemporaryPayrollUnitContext()
-  const history = await get<{ sealed: number }>(await getDatabase(),
-    'SELECT sealed FROM history_salary_periods WHERE unit_key=? AND year=? AND month=?',
-    [unit.unitKey, year, month])
-  if (Number(history?.sealed) === 1) throw new Error('当前月份已封存，不能修改临时工资；请先完成或撤销月结。')
+  const record = await readTemporaryPayrollStoredPeriod(unit.unitKey, period)
+  if (record?.status === 'archived') throw new Error('本月校聘工资已归档，不能修改')
 }
 
 export async function readTemporaryPayrollUnitContext(): Promise<TemporaryPayrollUnitContext> {
@@ -169,7 +171,7 @@ export function normalizeTemporaryPayrollLedgerRows(values: unknown): TemporaryP
       const target = row[group as keyof typeof AMOUNT_GROUPS] as Record<string, number | null>
       for (const key of Object.keys(columns)) {
         const value = amounts[key]
-        if (value === null || value === undefined) { target[key] = null; continue }
+        if (value === null || value === undefined) { target[key] = group === 'bases' ? null : 0; continue }
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || Math.abs(value) > Number.MAX_SAFE_INTEGER / 100) {
           throw new Error(`第 ${rowIndex} 行 ${group}.${key} 金额必须是有限的非负数字，空白请留空`)
         }
@@ -289,11 +291,11 @@ export async function persistTemporaryPayrollLedgerVersion(input: {
   period: string; expectedVersion: number; unit: TemporaryPayrollUnitContext;
   rows: TemporaryPayrollLedgerRow[]; versionSource: TemporaryPayrollVersionSource; hasManualEdits: boolean;
   funding?: TemporaryPayrollFunding; remark?: string; sourceFileName?: string; sourceContentHash?: string;
-  sourceFilePath?: string; confirmReplaceManualEdits?: boolean; validatePreview?: () => Promise<void>; validateSourceBeforeCommit?: () => void
+  transaction?: 'batch'; sourceFilePath?: string; confirmReplaceManualEdits?: boolean; validatePreview?: () => Promise<void>; validateSourceBeforeCommit?: () => void
 }): Promise<{ periodId: number; importVersion: number; replacedVersion: number }> {
   const { year, month } = splitTemporaryPayrollPeriod(input.period)
   const database = await getDatabase()
-  await run(database, 'BEGIN IMMEDIATE')
+  await run(database, input.transaction === 'batch' ? 'SAVEPOINT schoolhire_version' : 'BEGIN IMMEDIATE')
   try {
     const unit = await readTemporaryPayrollUnitContext()
     if (unit.unitKey !== input.unit.unitKey) throw new Error('当前单位已变化，请刷新临时工资台账后重试')
@@ -329,10 +331,10 @@ export async function persistTemporaryPayrollLedgerVersion(input: {
     if (input.sourceFilePath) await run(database,
       'INSERT INTO temporary_payroll_local_files (period_id,role,absolute_path) VALUES (?,?,?)', [inserted.lastId, 'source', input.sourceFilePath])
     input.validateSourceBeforeCommit?.()
-    await run(database, 'COMMIT')
+    await run(database, input.transaction === 'batch' ? 'RELEASE schoolhire_version' : 'COMMIT')
     return { periodId: inserted.lastId, importVersion, replacedVersion: current?.import_version ?? 0 }
   } catch (error) {
-    await run(database, 'ROLLBACK')
+    await run(database, input.transaction === 'batch' ? 'ROLLBACK TO schoolhire_version' : 'ROLLBACK')
     throw error
   }
 }
@@ -419,17 +421,9 @@ export async function getTemporaryPayrollLedger(input: GetTemporaryPayrollLedger
       (report.importVersion !== undefined && report.importVersion !== record?.import_version))) {
       throw new Error('临时工资核对快照格式或版本无效，请核实数据后重试')
     }
-    let currentPeriod: string | undefined
-    let currentPeriodError = ''
-    try { currentPeriod = await currentTemporaryPayrollPeriod() } catch (error) {
-      // 显式历史查询仍可读取，但明确显示只读原因；当前工作台的首次解析在上方严格抛错。
-      currentPeriodError = error instanceof Error ? error.message : '无法读取当前工资期间'
-    }
-    const history = await get<{ sealed: number }>(await getDatabase(),
-      'SELECT sealed FROM history_salary_periods WHERE unit_key=? AND year=? AND month=?', [unit.unitKey, year, month])
     const isCurrent = !record || Number(record.is_current) === 1
-    const readOnlyReason = currentPeriodError ? '历史月份只读；无法确认当前工资期间：' + currentPeriodError : period !== currentPeriod ? '历史月份只读；当前工作台跟随正式工资月份。' : Number(history?.sealed) === 1 ? '本月已封存，不能编辑' : !isCurrent ? '历史版本只读，请选择当前版本编辑' : record?.status === 'archived'
-      ? '本月已归档，不能编辑' : !unit.enabled ? '临时人员工资功能已停用，历史仍可查看' : ''
+    const readOnlyReason = !isCurrent ? '历史版本只读，请选择当前版本编辑' : record?.status === 'archived'
+      ? '本月已归档，不能编辑' : !unit.enabled ? '校聘人员工资功能已停用，历史仍可查看' : ''
     return {
       period, unitName: text(record?.unit_name) || unit.unitName, importVersion: record?.import_version ?? 0,
       isCurrent, readOnlyReason, hasManualEdits: Number(record?.has_manual_edits) === 1,
@@ -448,6 +442,42 @@ export async function getTemporaryPayrollLedger(input: GetTemporaryPayrollLedger
         report: report as unknown as TemporaryPayrollReconcileReport,
         note: '核对中的大额医疗推算只作核对观察值，未写入本版工资或单位承担明细。'
       } : null
+    }
+  })
+}
+
+/** 批量移除只生成新版本；跨月份整体提交，旧版本和输出保留。 */
+export async function deleteTemporaryPayrollRecords(input: TemporaryPayrollDeleteRequest): Promise<void> {
+  if (!input || !Array.isArray(input.months) || !input.months.length || input.months.length > 1200) throw new Error('请选择需要移除的记录')
+  const periods = new Set<string>()
+  for (const item of input.months) {
+    if (!item || typeof item.period !== 'string') throw new Error('校聘工资月份无效')
+    splitTemporaryPayrollPeriod(item.period)
+    if (periods.has(item.period) || !Array.isArray(item.rowIndexes) || !item.rowIndexes.length ||
+      item.rowIndexes.some(index => !Number.isSafeInteger(index) || index < 1) || new Set(item.rowIndexes).size !== item.rowIndexes.length) throw new Error('校聘工资移除范围无效')
+    periods.add(item.period)
+  }
+  await withExclusiveBusinessOperation('批量移除校聘工资', async () => {
+    const database = await getDatabase()
+    await ensureTemporaryPayrollSchema(database)
+    await run(database, 'BEGIN IMMEDIATE')
+    try {
+      const unit = await readTemporaryPayrollUnitContext()
+      for (const item of input.months) {
+        await assertTemporaryPayrollPeriodWritable(item.period)
+        const current = await readTemporaryPayrollStoredPeriod(unit.unitKey, item.period)
+        assertWritable(unit, current, item.expectedVersion)
+        if (!current) throw new Error('校聘工资记录已变化，请刷新')
+        const rows = await readTemporaryPayrollLedgerRows(current.id)
+        const indexes = new Set(item.rowIndexes)
+        if (rows.filter(row => indexes.has(row.rowIndex)).length !== indexes.size) throw new Error('校聘工资记录已变化，请刷新')
+        await persistTemporaryPayrollLedgerVersion({ period: item.period, expectedVersion: item.expectedVersion, unit,
+          rows: rows.filter(row => !indexes.has(row.rowIndex)), versionSource: 'manual', hasManualEdits: true, transaction: 'batch' })
+      }
+      await run(database, 'COMMIT')
+    } catch (error) {
+      await run(database, 'ROLLBACK')
+      throw error
     }
   })
 }

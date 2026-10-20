@@ -368,6 +368,15 @@ const salaryApi = {
     declarationFileName: string
   ): Promise<import('@shared/insuranceDeclaration').TemporaryPayrollReconcileReport> =>
     ipcRenderer.invoke('temporary-payroll:reconcile', period, declarationFileName),
+  deleteTemporaryPayrollRecords: (request: import('@shared/temporaryPayrollReport').TemporaryPayrollDeleteRequest): Promise<void> => ipcRenderer.invoke('temporary-payroll:delete-records', request),
+  deleteTemporaryPayrollOutputs: (request: import('@shared/temporaryPayrollReport').TemporaryPayrollOutputDeleteRequest): Promise<{ deletedOutputIds: number[] }> => ipcRenderer.invoke('temporary-payroll:delete-outputs', request),
+  getTemporaryPayrollOutputBundle: (outputId: number): Promise<import('@shared/payrollReportComposition').SchoolHireReportBundle> => ipcRenderer.invoke('temporary-payroll:output-bundle', outputId),
+  exportCombinedPayrollReport: (request: import('@shared/temporaryPayrollReport').PayrollCombinedExportRequest): Promise<{ filePath: string }> => ipcRenderer.invoke('temporary-payroll:export-combined', request),
+  previewTemporaryPayrollTax: (request: import('@shared/temporaryPayrollReport').TemporaryPayrollReportRequest): Promise<import('@shared/temporaryPayrollReport').TemporaryPayrollTaxReview> => ipcRenderer.invoke('temporary-payroll:preview-tax', request),
+  closeTemporaryPayrollMonth: (request: { outputId: number }): Promise<import('@shared/temporaryPayrollReport').SchoolHireMonthCloseResult> => ipcRenderer.invoke('temporary-payroll:close-month', request),
+  generateTemporaryPayrollAccounting: (request: import('@shared/temporaryPayrollReport').TemporaryPayrollAccountingRequest): Promise<import('@shared/temporaryPayrollReport').TemporaryPayrollAccountingResult> => ipcRenderer.invoke('temporary-payroll:generate-accounting', request),
+  setTemporaryPayrollVoucherPush: (request: import('@shared/temporaryPayrollReport').TemporaryPayrollVoucherPushInput): Promise<import('@shared/temporaryPayrollReport').TemporaryPayrollVoucherPushResult> => ipcRenderer.invoke('temporary-payroll:set-voucher-push', request),
+  listTemporaryPayrollOutputs: (): Promise<import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory[]> => ipcRenderer.invoke('temporary-payroll:list-outputs'),
   listTemporaryPayrollLedgerPeriods: (): Promise<import('@shared/temporaryPayrollLedger').TemporaryPayrollLedgerPeriod[]> =>
     ipcRenderer.invoke('temporary-payroll:list-ledger-periods'),
   getTemporaryPayrollLedger: (

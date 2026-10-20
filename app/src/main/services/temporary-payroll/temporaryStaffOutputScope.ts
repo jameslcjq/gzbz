@@ -1,11 +1,66 @@
 import { loadActiveSideTotals } from './activeSideTotals'
 import { parseDeclarationWorkbook } from './declarationWorkbook'
-import { partitionDeclarationRows, summarizeDeclaration } from '../../../shared/insuranceDeclaration'
-import { assertRegularDeclarationScope, assertRegularTaxScope } from './temporaryStaffBusinessPolicy'
-import type { SalarySummary, TaxSummary } from '../monthly-payroll/monthlyPayrollTypes'
+import { partitionPayrollTax } from './temporaryStaffBusinessPolicy'
+import { readTemporaryPayrollUnitContext, readTemporaryPayrollStoredPeriod, readTemporaryPayrollLedgerRows } from './temporaryPayrollLedgerService'
+import { allocateCurrentInsurance } from '../monthly-payroll/monthlyPayrollInsuranceAllocation'
+import { roundMoney } from '../monthly-payroll/monthlyPayrollUtils'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import type { TemporaryPayrollLedgerRow } from '../../../shared/temporaryPayrollLedger'
+import type { SalarySummary, SocialSecuritySummary, TaxSummary } from '../monthly-payroll/monthlyPayrollTypes'
+
+const normalize = (id: string): string => id.replace(/[\s,]/g, '').toUpperCase()
+
+export function classifyPayrollTax(tax: TaxSummary, regularIds: string[], schoolRows: TemporaryPayrollLedgerRow[], period: string): NonNullable<TaxSummary['personnelScope']> {
+  const split = partitionPayrollTax(tax.rows, regularIds, schoolRows.map(row => row.idCard))
+  const declared = new Set(tax.rows.map(row => normalize(row.idCard)).filter(Boolean))
+  for (const row of schoolRows) {
+    const deducted = row.otherDeductions.personalTax
+    if (deducted != null && (!Number.isFinite(deducted) || (deducted !== 0 && !declared.has(normalize(row.idCard))))) {
+      throw new Error(`校聘个税差异：${row.name}已扣税额无有效申报记录，请核对${period}校聘工资和个税文件。`)
+    }
+  }
+  for (const person of split.school) {
+    const row = schoolRows.find(row => normalize(row.idCard) === normalize(person.idCard))!
+    const deducted = row.otherDeductions.personalTax
+    // 已确认业务口径：空白金额按0；非零税额必须确实在校聘工资中扣过。
+    if ((deducted == null && person.taxAmount !== 0) || (deducted != null && (!Number.isFinite(deducted) || roundMoney(deducted) !== roundMoney(person.taxAmount)))) {
+      throw new Error(`校聘个税差异：${person.name}，申报${person.taxAmount.toFixed(2)}元，${period}校聘工资已扣${deducted == null ? '未填' : deducted.toFixed(2)}元；请先核对校聘工资，不重复扣入在职工资。`)
+    }
+  }
+  const matched = new Set([...split.regular, ...split.school].map(row => normalize(row.idCard)))
+  return { period, ...split, unmatched: tax.rows.filter(row => !matched.has(normalize(row.idCard))) }
+}
+
+export function payrollTaxWarnings(tax: TaxSummary | undefined, missingCount: number): string[] {
+  if (tax?.personnelScope) {
+    const rows = tax.personnelScope.unmatched
+    return rows.length ? [`个税表有 ${rows.length} 人未匹配在职或校聘工资：${rows.map(row => row.name).join('、')}；请核对人员归属。`] : []
+  }
+  return missingCount ? [`个税表有 ${missingCount} 人在在职工资中找不到对应记录，未回写`] : []
+}
+
+/** 核对页读取本期已登记且指纹一致的申报依据，不能把保险月的零税额当成工资扣税。 */
+export async function readSavedPayrollTaxScope(period: string): Promise<TaxSummary | undefined> {
+  const { listMonthlyPayrollSourceVersions } = await import('../monthly-payroll/monthlyPayrollSources')
+  const [year, month] = period.split('-').map(Number)
+  const versions = (await listMonthlyPayrollSourceVersions(year, month)).filter(row => row.kind === 'tax' && row.status === 'current')
+  if (versions.length === 0) return undefined
+  if (versions.length !== 1 || !versions[0].archivePath) throw new Error('本期个税依据不唯一，请重新预处理后核对')
+  const [{ parseTaxWorkbook }, { validateMonthlyPayrollSourcePeriods }] = await Promise.all([import('../monthly-payroll/monthlyPayrollParsers'), import('../monthly-payroll/monthlyPayrollPeriodChecks')])
+  const version = versions[0]
+  const path = version.archivePath!
+  const fingerprint = () => createHash('sha256').update(readFileSync(path)).digest('hex')
+  if (fingerprint() !== version.sha256) throw new Error('本期个税依据副本已变化，请重新预处理')
+  const tax = await parseTaxWorkbook(path)
+  validateMonthlyPayrollSourcePeriods({ year, month }, undefined, tax)
+  if (fingerprint() !== version.sha256) throw new Error('读取期间个税依据已变化，请重新核对')
+  await assertPayrollOutputPersonnelScope(period, undefined, tax)
+  return tax
+}
 
 /** Validate before any payroll recomputation or output, for both source modes. */
-export async function assertPayrollOutputPersonnelScope(period: string, declarationPath: string | undefined, tax: TaxSummary | undefined, salary?: SalarySummary): Promise<void> {
+export async function assertPayrollOutputPersonnelScope(period: string, declarationPath: string | undefined, tax: TaxSummary | undefined, salary?: SalarySummary, socialSecurity?: SocialSecuritySummary): Promise<void> {
   if (!declarationPath && !tax) return
   const active = salary ? {
     headcount: new Set(salary.activePeople.map(person => person.idCard.replace(/[\s,]/g, '').toUpperCase()).filter(Boolean)).size,
@@ -13,14 +68,35 @@ export async function assertPayrollOutputPersonnelScope(period: string, declarat
     personal: { 'pension-institution': salary.active['养老保险'], annuity: salary.active['职业年金'], unemployment: salary.active['失业保险'] },
     medicalPersonalMerged: salary.active['医保大病统筹']
   } : await loadActiveSideTotals(period)
-  // Current formal payment generators cannot allocate mixed amounts to temporary accounting subjects.
-  // A known temporary taxpayer cannot safely be sent through the formal output either.
-  if (tax) assertRegularTaxScope(tax.rows, active.idCards)
-  if (!declarationPath) return
-  const parsed = await parseDeclarationWorkbook(declarationPath)
-  const partition = partitionDeclarationRows(parsed.rows, period)
-  if (parsed.periods.length !== 1 || parsed.periods[0] !== period || partition.unclassified.length || partition.adjustments.length) {
-    throw new Error('社保申报期间或人员范围无法可靠分离，已停止生成，请核实原始依据。')
+  const unit = await readTemporaryPayrollUnitContext()
+  const [year, month] = period.split('-').map(Number)
+  const previous = new Date(year, month - 2, 1)
+  const taxPeriod = `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, '0')}`
+  const taxLedger = unit.enabled && tax ? await readTemporaryPayrollStoredPeriod(unit.unitKey, taxPeriod) : undefined
+  const taxPeople = taxLedger ? await readTemporaryPayrollLedgerRows(taxLedger.id) : []
+  // 正式入口已按申报所属期验证为上月；再次核验，避免独立核对绕过期间约束。
+  if (tax?.periods.length && tax.periods.some(range => range.startMonth !== taxPeriod || range.endMonth !== taxPeriod)) throw new Error(`个税所属期与${taxPeriod}校聘工资不一致`)
+  const split = tax ? classifyPayrollTax(tax, active.idCards, taxPeople, taxPeriod) : undefined
+  const schoolTax = roundMoney(split?.school.reduce((sum, row) => sum + row.taxAmount, 0) ?? 0)
+  let scopedSocial: SocialSecuritySummary | undefined
+  if (declarationPath) {
+    const parsed = await parseDeclarationWorkbook(declarationPath)
+    const insuranceLedger = unit.enabled ? await readTemporaryPayrollStoredPeriod(unit.unitKey, period) : undefined
+    const insurancePeople = insuranceLedger ? await readTemporaryPayrollLedgerRows(insuranceLedger.id) : []
+    if (unit.enabled && !insurancePeople.length) {
+      // 先展示本期在职与申报的具体差异，不能拿上月工资替代本期保险。
+      try { allocateCurrentInsurance(parsed.rows, period, active, [], schoolTax) }
+      catch (error) { throw new Error(`${error instanceof Error ? error.message : String(error)}\n${period}校聘保险台账未保存，不能使用${taxPeriod}工资中的保险金额替代本期依据。`) }
+    }
+    scopedSocial = allocateCurrentInsurance(parsed.rows, period, active, insurancePeople, schoolTax)
+    if (schoolTax && !scopedSocial.schoolHire) scopedSocial.schoolHire = { byItem: {}, regularByItem: { ...scopedSocial.byItem }, personal: 0, employer: 0, tax: schoolTax }
+    if (scopedSocial.schoolHire && scopedSocial.schoolHire.personal + scopedSocial.schoolHire.employer + schoolTax !== 0 && unit.unitName !== '沭阳塘沟高级中学') throw new Error('本单位缺少经确认的校聘保险/个税凭证编码，已停止生成')
   }
-  assertRegularDeclarationScope(summarizeDeclaration(partition.current), active)
+  // 全部验证通过才把内存输入换成核验结果，不写工资台账或覆盖原始文件。
+  if (tax && split) {
+    // 保留原申报全额供最终付款勾稽；工资与凭证按schoolHireTax明确区分。
+    tax.schoolHireTax = schoolTax
+    tax.personnelScope = split
+  }
+  if (socialSecurity && scopedSocial) Object.assign(socialSecurity, scopedSocial)
 }

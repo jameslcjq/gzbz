@@ -277,7 +277,7 @@ async function loadPayrollSettings(): Promise<void> {
 }
 
 /**
- * 「工资设置」页一次保存两处：临时人员在单位设置里（unitForm），
+ * 「工资设置」页一次保存两处：校聘人员在单位设置里（unitForm），
  * 权威来源与个税规则在月结业务配置里。先存月结配置，成功后再存单位设置——
  * 后者会 emit('changed')，外面据此刷新工资报账页。
  */
@@ -536,7 +536,7 @@ async function revertRetirement(row: RecycleBinBatch) {
 async function wipeAll() {
   try {
     await ElMessageBox.confirm(
-      '将清空普通工作表数据、报账发票/档案、银行账号、报账批次、一体化直接支付数据、手机扫码暂存、导入批次、工资报账记录和摆渡包记录。不会清空历史工资、临时人员工资、差旅申请主本、基础对照、单位设置、规则库和授权信息。本次清空会写入永久操作留痕。建议先建一份备份。确定继续吗？',
+      '将清空普通工作表数据、报账发票/档案、银行账号、报账批次、一体化直接支付数据、手机扫码暂存、导入批次、工资报账记录和摆渡包记录。不会清空历史工资、校聘人员工资、差旅申请主本、基础对照、单位设置、规则库和授权信息。本次清空会写入永久操作留痕。建议先建一份备份。确定继续吗？',
       '清空主要业务数据',
       {
         type: 'error',
@@ -1181,11 +1181,11 @@ function formatSize(bytes: number): string {
 
         <div class="settings-section">
           <el-form label-width="150px" label-position="left">
-            <el-divider content-position="left">临时人员</el-divider>
+            <el-divider content-position="left">校聘人员</el-divider>
             <el-form-item>
-              <el-checkbox v-model="unitForm.hasTemporaryStaff">本单位有临时人员</el-checkbox>
+              <el-checkbox v-model="unitForm.hasTemporaryStaff">本单位有校聘人员</el-checkbox>
               <div class="unit-option-hint">
-                单位长期配置：勾选后启用临时人员工资、保险及月结业务；未勾选时不参与相关业务，已有数据保留。
+                单位长期配置：勾选后启用校聘人员工资和保险业务（工资按独立所属月份办理）；未勾选时不参与相关业务，已有数据保留。
               </div>
             </el-form-item>
             <el-form-item v-if="unitForm.hasTemporaryStaff" label="大额医疗每人每月">
@@ -1193,7 +1193,7 @@ function formatSize(bytes: number): string {
                 <template #append>元</template>
               </el-input>
               <div class="unit-option-hint">
-                临时人员工资表没有这两列时，按此标准 × 参保人数推算。
+                校聘人员工资表没有这两列时，按此标准 × 参保人数推算。
               </div>
             </el-form-item>
 
@@ -1630,7 +1630,7 @@ function formatSize(bytes: number): string {
       <el-tab-pane label="危险操作" name="danger">
         <div class="settings-section danger-section">
           <h4>危险操作</h4>
-          <p>清空普通工作表和报账等主要业务数据。历史工资、临时人员工资、差旅申请主本、基础对照、单位设置、规则库和授权信息会保留。先建一份备份再操作。</p>
+          <p>清空普通工作表和报账等主要业务数据。历史工资、校聘人员工资、差旅申请主本、基础对照、单位设置、规则库和授权信息会保留。先建一份备份再操作。</p>
           <div>
             <el-button type="danger" :loading="wiping" @click="wipeAll">清空主要业务数据</el-button>
           </div>

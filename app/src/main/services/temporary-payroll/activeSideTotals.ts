@@ -1,3 +1,4 @@
+import { readPayrollDeductionClassifications, classifiedInsuranceForPerson, insuranceArrearsTotal, splitClassifiedDeduction } from '../monthly-payroll/payrollDeductionClassification'
 import { all, getDatabase } from '../../db/connection'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -91,8 +92,10 @@ async function loadFromCurrentTables(period: string): Promise<ActiveSideTotals> 
   const rows = await loadIntegratedRows('在职工资')
   const people = rows.map((row) => ({ idCard: row.idCard, name: row.name, values: row.values }))
   const settings = await readMonthlyPayrollSettings()
+  const classifications = settings.dataSourceMode === 'integrated' ? await readPayrollDeductionClassifications() : []
+  const classifiedInsurance = roundMoney(people.reduce((sum, person) => sum + insuranceArrearsTotal(classifiedInsuranceForPerson(classifications, person.idCard)), 0))
   const tax = settings.dataSourceMode === 'integrated'
-    ? taxFromField(people, settings.taxField)
+    ? { personalTax: splitClassifiedDeduction(taxFromField(people, settings.taxField).personalTax!, classifiedInsurance).tax }
     : await currentWorkbookTax(period, people)
   return summarize(people, 'current-tables', tax)
 }

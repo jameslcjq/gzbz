@@ -46,6 +46,10 @@ export const MONTHLY_REPORT_PRINT_CSS = `
     text-align: right; white-space: nowrap; overflow-wrap: normal;
     font-variant-numeric: tabular-nums;
   }
+  /* R-PRINT-20261020-01：窄金额列使用紧凑数字字体，保留完整金额与溢出校验。 */
+  .sheet[data-report-kind="insurance"] .grid td.num {
+    font-family: Arial, sans-serif; font-size: 8pt; padding-left: 1pt; padding-right: 1pt;
+  }
   .sheet[data-report-kind="summary"] .grid [data-source-row="2"] td,
   .sheet[data-report-kind="summary"] .grid [data-source-row="6"] td {
     font-size: 11pt; font-weight: 600; text-align: center; padding: 4pt 2pt;

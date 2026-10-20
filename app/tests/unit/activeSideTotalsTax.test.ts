@@ -26,7 +26,7 @@ vi.mock('../../src/main/services/worksheetTable', () => ({
 }))
 vi.mock('../../src/main/db/schema', () => ({
   quoteIdentifier: (name: string) => `"${name}"`,
-  getWorksheetLocalColumns: () => ['证件号码', '姓名', '工资批次编码', ...amountFields].map(name => ({
+  getWorksheetLocalColumns: () => ['证件号码', '姓名', '工资批次编码', '业务年度', '月份', ...amountFields].map(name => ({
     columnName: name, field: { name, controlType: amountFields.includes(name) ? 6 : 1 }
   }))
 }))
@@ -40,8 +40,9 @@ beforeEach(() => {
   state.root = mkdtempSync(join(tmpdir(), 'active-side-tax-'))
   state.db = new DatabaseSync(':memory:')
   state.db.exec(`
+    CREATE TABLE operation_batches(id INTEGER PRIMARY KEY,kind TEXT,meta_json TEXT);
     CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
-    CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "证件号码" TEXT, "姓名" TEXT, "工资批次编码" TEXT,
+    CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "证件号码" TEXT, "姓名" TEXT, "工资批次编码" TEXT, "业务年度" INTEGER DEFAULT 2026, "月份" INTEGER DEFAULT 10,
       ${amountFields.map(field => '"' + field + '" REAL DEFAULT 0').join(',')});
     CREATE TABLE monthly_payroll_identity_aliases (worksheet_name TEXT, source_id_card TEXT, target_id_card TEXT);
     CREATE TABLE history_salary_periods (id INTEGER PRIMARY KEY, unit_key TEXT, year INTEGER, month INTEGER);
@@ -167,4 +168,13 @@ it('R-GZ-20261017-07: history without an eligible report does not borrow current
   history(300, 0)
   state.db!.exec("INSERT INTO monthly_payroll_runs (year,month,unit_full_name,tax_field,data_source_mode,is_outdated,created_at) VALUES (2026,9,'虚构学校','补扣工资','integrated',1,'2026-09-30')")
   expect((await loadActiveSideTotals('2026-09')).personalTax).toBeNull()
+})
+
+it('R-GZ-20261020: 核对页在职个税扣除已有分类的保险补缴，不修改原补扣工资', async () => {
+  const evidence=(await import('../fixtures/payroll-deduction-classification.json')).default
+  const entry=evidence.entries[0]
+  state.db!.prepare('INSERT INTO "在职工资"("证件号码","姓名","工资批次编码","补扣工资") VALUES(?,?,?,115.31)').run(entry.idCard,entry.name,entry.batchCode)
+  state.db!.prepare('INSERT INTO operation_batches(kind,meta_json) VALUES(?,?)').run('monthly-payroll.deduction-classification',JSON.stringify({...evidence,unitName:'虚构学校'}))
+  expect((await loadActiveSideTotals('2026-10')).personalTax).toBe(20)
+  expect(state.db!.prepare('SELECT "补扣工资" AS mixed FROM "在职工资"').get()!.mixed).toBe(115.31)
 })

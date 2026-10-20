@@ -103,7 +103,8 @@ export async function reconcileMonthlyPayrollReport(
     allowIdentityFallback: input.allowIdentityFallback,
     resolveIdCard: resolveActiveIdCard,
     sheets: input.sheets,
-    activeRows
+    activeRows,
+    classifications: activeAggregates.deductionClassifications
   })
   pushCheck(backpay.check, backpay.issues)
 
@@ -296,15 +297,18 @@ function reconcileBackpayTaxTotal(
     sourceValue: roundMoney(tax.totalTax - offPayrollTax),
     reportValue: reportTax
   })
-  if (offPayroll.length) {
-    const who = offPayroll.map((row) => `${row.name || row.idCard} ${formatMoney(row.taxAmount)}`).join('、')
+  const unmatched = tax.personnelScope?.unmatched ?? offPayroll
+  if (unmatched.length) {
+    const who = unmatched.map((row) => `${row.name || row.idCard} ${formatMoney(row.taxAmount)}`).join('、')
     issues.push({
       severity: 'warning',
       checkKey,
       checkName,
       category: '个税',
       fieldName: '不在在职工资表的个税',
-      message: `个税文件中有 ${offPayroll.length} 人不在在职工资表（${who}），合计 ${formatMoney(offPayrollTax)} 元不从工资中扣除，随五险一金凭证按源文件缴纳`,
+      message: tax.personnelScope
+        ? `个税文件中有 ${unmatched.length} 人未匹配在职或校聘工资（${who}），请核对人员归属`
+        : `个税文件中有 ${offPayroll.length} 人不在在职工资表（${who}），合计 ${formatMoney(offPayrollTax)} 元不从工资中扣除，随五险一金凭证按源文件缴纳`,
       sourceValue: offPayrollTax,
       suggestion: '临时人员等外部人员属正常；若是本单位在职人员，请核对是否漏导入在职工资'
     })

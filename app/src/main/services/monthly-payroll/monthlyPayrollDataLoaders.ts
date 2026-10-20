@@ -1,3 +1,4 @@
+import { readPayrollDeductionClassifications, classifiedInsuranceForPerson, insuranceArrearsTotal, splitClassifiedDeduction, emptyInsuranceArrears, addInsuranceArrears } from './payrollDeductionClassification'
 /**
  * 工资报账取数层。
  *
@@ -173,9 +174,14 @@ export async function loadIntegratedActiveAggregates(
 ): Promise<IntegratedActiveAggregates> {
   const rows = await loadIntegratedRows('在职工资', options, snapshot)
   const { taxField } = await readMonthlyPayrollSettings()
+  const classifications = await readPayrollDeductionClassifications()
+  const insuranceArrears = emptyInsuranceArrears()
+  for (const row of rows) addInsuranceArrears(insuranceArrears, classifiedInsuranceForPerson(classifications, row.idCard, options.batchCode))
   const sumField = (name: string): number =>
     rows.reduce((sum, row) => sum + num(row.values[name]), 0)
   return {
+    insuranceArrears,
+    deductionClassifications: classifications,
     count: rows.length,
     基本工资: roundMoney(sumField('岗位工资') + sumField('薪级工资')),
     教龄津贴: roundMoney(sumField('教（工）龄补贴')),
@@ -192,7 +198,7 @@ export async function loadIntegratedActiveAggregates(
     应发工资: roundMoney(
       integratedActivePayableFields.reduce((sum, name) => sum + sumField(name), 0)
     ),
-    个税: roundMoney(sumField(taxField)),
+    个税: splitClassifiedDeduction(roundMoney(sumField(taxField)), insuranceArrearsTotal(insuranceArrears)).tax,
     实发合计: roundMoney(sumField('实发合计')),
     养老保险: roundMoney(sumField('养老保险缴费')),
     职业年金: roundMoney(sumField('职业年金缴费')),
@@ -221,6 +227,7 @@ export async function loadIntegratedActiveBackpayRows(
   const rows = await loadIntegratedRows('在职工资', {}, snapshot)
   const { taxField } = await readMonthlyPayrollSettings()
   const { year, month } = period
+  const classifications = await readPayrollDeductionClassifications()
   return rows
     .filter((row) => {
       const backpay = num(row.values['补发工资'])
@@ -235,8 +242,10 @@ export async function loadIntegratedActiveBackpayRows(
         'basicIncrease',
         'basicDeduction'
       )
-      const tax = roundMoney(num(row.values[taxField]))
+      const insurance = insuranceArrearsTotal(classifiedInsuranceForPerson(classifications, row.idCard))
+      const { tax } = splitClassifiedDeduction(roundMoney(num(row.values[taxField])), insurance)
       addBackpayAdjustment(out, 'taxDeduction', -tax)
+      addBackpayAdjustment(out, 'insuranceArrears', -insurance)
       return out
     })
     .filter(hasBackpayAdjustments)

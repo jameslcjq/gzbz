@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TemporaryPayrollPage from './TemporaryPayrollPage.vue'
+import { composePayrollReportSheets, type SchoolHireReportBundle } from '@shared/payrollReportComposition'
 import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, firstVisibleSheetName, formatMoney, historySocialTaxTotal, insertSalaryWebTabsBeforeRetiredHousing, isReportPrintSheet, isSalaryWebSheetName, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, salaryPrintPageNumbersToRanges, salaryWorkbookSheetCandidates, shouldApplySalaryPreviewResponse, shouldApplyVoucherPageSummary, sourceKindText, splitAutomaticReportSheet } from './monthlyPayrollPageHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -8,8 +10,8 @@ import { PAYROLL_SUMMARY_SHEET_NAME, isPayrollSummarySheetName, payrollSummaryDi
 import { pushInProgress, type PushStep } from '../integration/insurancePushQueue'
 import type { TemporaryPayrollImportResult } from '../../../shared/temporaryPayroll'
 import type { TemporaryPayrollReconcileReport } from '../../../shared/insuranceDeclaration'
-import { buildTemporaryPayrollImportConfirmation } from '../temporary-payroll/temporaryPayrollPresentation'
 import {
+  pushSchoolHireVoucher,
   appendInsurancePushStep,
   appendSalaryPushSteps,
   appendVoucherPushStep,
@@ -336,6 +338,7 @@ async function refreshHistory(options: { autoOpenCurrentMonth?: boolean } = {}):
   try {
     const nextHistory = await window.salaryApi.listMonthlyPayrollRuns()
     history.value = nextHistory
+    await refreshSchoolHireHistory()
     await refreshSourceVersions()
     if (options.autoOpenCurrentMonth) {
       await openLatestSelectedMonthReport(nextHistory)
@@ -555,8 +558,10 @@ async function loadHistoryReport(row: MonthlyPayrollRun, showMessage: boolean) {
 }
 
 function showReportSnapshot(snapshot: MonthlyPayrollReportResult): void {
+  reportGroup.value = 'regular'
   report.value = snapshot
   activeReportSheet.value = firstVisibleSheetName(snapshot.sheets)
+  if (selectedSchoolHireReport.value) void loadSchoolHireBundle(selectedSchoolHireReport.value)
 }
 
 async function openLatestSelectedMonthReport(rows: MonthlyPayrollRun[]) {
@@ -606,15 +611,175 @@ async function loadTemporaryStaffOption(): Promise<void> {
     if (requestId !== temporaryOptionRequestId) return
     hasTemporaryStaff.value = false
     temporaryImported.value = null
+    temporarySalaryImported.value = null
     temporaryReconcile.value = null
-    ElMessage.error(cleanRemoteErrorMessage(error, '临时人员设置读取失败'))
+    ElMessage.error(cleanRemoteErrorMessage(error, '校聘人员设置读取失败'))
   }
 }
-const temporaryPayrollSourcePath = computed(() => detected.value?.temporaryPayrollWorkbookPath ?? '')
-const temporaryPayrollFileName = computed(() => detected.value?.temporaryPayrollWorkbookName ?? '')
-const temporaryImporting = ref(false)
 const temporaryReconciling = ref(false)
+// temporaryImported 保持申报期台账含义，不能用上月工资替代当期保险数据。
 const temporaryImported = ref<TemporaryPayrollImportResult | null>(null)
+const temporarySalaryImported = ref<TemporaryPayrollImportResult | null>(null)
+const schoolHireOutputs = ref<import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory[]>([])
+const schoolHireHistoryError = ref('')
+let schoolHireHistorySequence = 0
+const schoolHireMonthOutputs = computed(() => schoolHireOutputs.value.filter(item => item.reportPeriod === selectedPeriodText.value))
+async function refreshSchoolHireHistory(): Promise<void> {
+  const sequence = ++schoolHireHistorySequence
+  if (!hasTemporaryStaff.value) { schoolHireOutputs.value = []; return }
+  try {
+    const outputs = await window.salaryApi.listTemporaryPayrollOutputs()
+    if (sequence !== schoolHireHistorySequence || !hasTemporaryStaff.value) return
+    schoolHireOutputs.value = outputs; schoolHireHistoryError.value = ''
+    const candidates = outputs.filter(item => item.reportPeriod === selectedPeriodText.value)
+    const latest = candidates.find(item => !item.outdated && item.hasAccountingVoucher) ?? candidates.find(item => item.hasAccountingVoucher)
+    if (latest && (!selectedSchoolHireReport.value || !candidates.some(item => item.id === selectedSchoolHireReport.value?.id))) {
+      selectedSchoolHireReport.value = latest
+      await loadSchoolHireBundle(latest)
+      if (!report.value) await viewSchoolHireReport(latest, 'salary-sheet')
+    } else if (selectedSchoolHireReport.value && candidates.length) {
+      const selected = candidates.find(item => item.id === selectedSchoolHireReport.value?.id)!
+      selectedSchoolHireReport.value = selected
+      await loadSchoolHireBundle(selected)
+    } else if (!candidates.length) {
+      ++schoolHireBundleSequence; ++schoolHirePreviewSequence
+      selectedSchoolHireReport.value = null; schoolHireBundle.value = null; schoolHirePrintSheet.value = null; schoolHireCompositionError.value = ''
+      if (reportGroup.value === 'schoolhire') { reportGroup.value = 'regular'; activeReportSheet.value = firstVisibleSheetName(report.value?.sheets ?? []) }
+    }
+  } catch (error) { if (sequence === schoolHireHistorySequence) schoolHireHistoryError.value = error instanceof Error ? error.message : '读取校聘历史报表失败' }
+}
+watch(hasTemporaryStaff, enabled => {
+  if (!enabled) { ++schoolHirePreviewSequence; ++schoolHireBundleSequence; schoolHireBundle.value = null; schoolHireCompositionError.value = ''; selectedSchoolHireReport.value = null; schoolHireReportHtml.value = ''; schoolHirePrintSheet.value = null; reportGroup.value = 'regular' }
+  void refreshSchoolHireHistory()
+})
+function schoolHireDocumentLabel(document: string): string {
+  return ({ 'salary-package': '校聘工资表及报销凭证', 'salary-sheet': '校聘工资表', 'salary-voucher': '校聘工资报销凭证', ledger: '校聘工资台账' } as Record<string, string>)[document] ?? document
+}
+const reportGroup = ref<'regular' | 'schoolhire'>('regular')
+const selectedSchoolHireReport = ref<import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory | null>(null)
+const schoolHireReportHtml = ref('')
+const schoolHirePrintSheet = ref<SalaryPrintExtraSheet | null>(null)
+watch(selectedSchoolHireReport, item => {
+  if (!item && activeReportSheet.value === '校聘工资表') {
+    schoolHirePrintSheet.value = null
+    reportGroup.value = 'regular'
+    activeReportSheet.value = firstVisibleSheetName(report.value?.sheets ?? [])
+  }
+})
+const schoolHireReportLoading = ref(false)
+const schoolHireReportError = ref('')
+const schoolHireReportDocument = ref<'salary-sheet' | 'salary-voucher'>('salary-sheet')
+const schoolHireBundle = ref<SchoolHireReportBundle | null>(null)
+const schoolHireCompositionError = ref('')
+let schoolHireBundleSequence = 0
+async function loadSchoolHireBundle(item: import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory): Promise<void> {
+  const sequence = ++schoolHireBundleSequence
+  const period = selectedPeriodText.value
+  schoolHireBundle.value = null
+  schoolHireCompositionError.value = ''
+  if (!item.hasAccountingVoucher) return
+  try {
+    const bundle = await window.salaryApi.getTemporaryPayrollOutputBundle(item.id)
+    if (sequence !== schoolHireBundleSequence || period !== selectedPeriodText.value || selectedSchoolHireReport.value?.id !== item.id) return
+    if (bundle.reportPeriod !== period || bundle.period !== item.period || bundle.version !== item.version) throw new Error('校聘报表月份或版本不一致，请刷新')
+    composePayrollReportSheets(report.value?.sheets ?? [], bundle)
+    schoolHireBundle.value = bundle
+  } catch (error) { if (sequence === schoolHireBundleSequence) schoolHireCompositionError.value = error instanceof Error ? error.message : '读取校聘凭证失败' }
+}
+const selectedReportTab = computed(() => reportGroup.value === 'schoolhire'
+  ? schoolHireReportDocument.value === 'salary-sheet' ? '校聘工资表' : '校聘报销凭证'
+  : activeReportSheet.value)
+async function selectReportTab(name: string | number): Promise<void> {
+  if (printing.value || salaryPdfExporting.value || name === selectedReportTab.value) return
+  if (name === '校聘工资表') {
+    if (selectedSchoolHireReport.value) await viewSchoolHireReport(selectedSchoolHireReport.value, 'salary-sheet')
+    return
+  }
+  reportGroup.value = 'regular'
+  activeReportSheet.value = String(name)
+}
+let schoolHirePreviewSequence = 0
+const schoolHireHistoryRows = computed(() => {
+  const rows = new Map<string, import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory>()
+  for (const item of schoolHireMonthOutputs.value) {
+    const key = `${item.period}:${item.version}`
+    if (!rows.has(key) || (item.hasAccountingVoucher && !rows.get(key)?.hasAccountingVoucher)) rows.set(key, item)
+  }
+  return [...rows.values()]
+})
+const historyEntries = computed(() => {
+  const school = hasTemporaryStaff.value ? schoolHireHistoryRows.value.map(item => ({ id: `schoolhire:${item.id}`, schoolHire: item, regular: undefined })) : []
+  const entries: Array<{ id: string; schoolHire?: import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory; regular?: MonthlyPayrollRun }> = []
+  selectedMonthRuns.value.forEach((row, index) => { entries.push({ id: `regular:${row.id}`, regular: row }); if (index === 0) entries.push(...school) })
+  if (!selectedMonthRuns.value.length) entries.push(...school)
+  return entries
+})
+const closingSchoolHireOutputId = ref<number | null>(null)
+async function closeSchoolHireMonth(item: import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory): Promise<void> {
+  if (closingSchoolHireOutputId.value !== null || pushInProgress.value || item.outdated || !item.hasAccountingVoucher || item.monthClosed) return
+  if (schoolHireReporter.value && !await schoolHireReporter.value.confirmLeave('校聘月结')) return
+  closingSchoolHireOutputId.value = item.id
+  try {
+    const next = new Date(Date.UTC(Number(item.period.slice(0, 4)), Number(item.period.slice(5)), 1)).toISOString().slice(0, 7)
+    await ElMessageBox.confirm(`工资所属月份${item.period.replace('-', '')}（第${item.version}版）保存到${item.reportPeriod.replace('-', '')}历史工资信息，人员和工资结转至${next.replace('-', '')}。个税、补发补扣、考勤及其他一次性扣款清零；基本工资、其他工资和保险金额沿用，保险需重新核对。月结后本月只读，在职工资不受影响。`, '确认校聘月结', { type: 'warning', confirmButtonText: '确认月结', cancelButtonText: '取消' })
+    const result = await window.salaryApi.closeTemporaryPayrollMonth({ outputId: item.id })
+    await refreshSchoolHireHistory()
+    await refreshTemporaryPayrollState()
+    ElMessage.success(`${result.alreadyClosed ? '本月已月结' : '校聘月结完成'}：历史查询月份${result.reportPeriod.replace('-', '')}，下月工资${result.nextPeriod.replace('-', '')}`)
+  } catch (error) { if (error !== 'cancel' && error !== 'close') ElMessage.error(error instanceof Error ? error.message : String(error)) }
+  finally { closingSchoolHireOutputId.value = null }
+}
+function historyRowSpan({ row, columnIndex }: { row: { schoolHire?: unknown }; columnIndex: number }): [number, number] {
+  if (row.schoolHire && columnIndex >= 2 && columnIndex <= 10) return columnIndex === 2 ? [1, 9] : [0, 0]
+  return [1, 1]
+}
+async function viewSchoolHireReport(item: import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory, document: 'salary-sheet' | 'salary-voucher' = schoolHireReportDocument.value): Promise<void> {
+  const sequence = ++schoolHirePreviewSequence
+  const reportPeriod = selectedPeriodText.value
+  selectedSchoolHireReport.value = item; schoolHireReportDocument.value = document
+  reportGroup.value = 'schoolhire'; schoolHireReportLoading.value = true; schoolHireReportError.value = ''; schoolHireReportHtml.value = ''
+  activeReportSheet.value = '校聘工资表'
+  schoolHirePrintSheet.value = null
+  ++salaryPreviewRequestId; salaryPreviewHtml.value = ''; salaryPreviewError.value = ''
+  try {
+    await loadSchoolHireBundle(item)
+    if (sequence !== schoolHirePreviewSequence || reportPeriod !== selectedPeriodText.value || selectedSchoolHireReport.value?.id !== item.id) return
+    const result = await window.salaryApi.getTemporaryPayrollReportHtml({ period: item.period, version: item.version, document, requireCurrent: false, includeEmployer: false })
+    if (sequence !== schoolHirePreviewSequence || reportPeriod !== selectedPeriodText.value || selectedSchoolHireReport.value?.id !== item.id) return
+    if (!result.printSheet || result.period !== item.period || result.version !== item.version) throw new Error('校聘工资表版本或打印数据不完整，请重新读取')
+    schoolHirePrintSheet.value = result.printSheet
+    await loadSalaryWorkbookHtml()
+  } catch (error) { if (sequence === schoolHirePreviewSequence) schoolHireReportError.value = error instanceof Error ? error.message : '读取校聘报表失败' }
+  finally { if (sequence === schoolHirePreviewSequence) schoolHireReportLoading.value = false }
+}
+async function deleteSchoolHireHistory(item: import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory): Promise<void> {
+  try {
+    await ElMessageBox.confirm(`删除${item.reportPeriod.replace('-', '')}报账月、工资所属${item.period.replace('-', '')}第${item.version}版的生成记录？工资数据、旧版本和原文件保留。`, '删除校聘报账记录', { type: 'warning', confirmButtonText: '删除记录', cancelButtonText: '取消' })
+    await window.salaryApi.deleteTemporaryPayrollOutputs({ outputId: item.id })
+    if (selectedSchoolHireReport.value?.period === item.period && selectedSchoolHireReport.value.version === item.version) {
+      ++schoolHirePreviewSequence; ++schoolHireBundleSequence; selectedSchoolHireReport.value = null; schoolHireBundle.value = null; schoolHireReportHtml.value = ''; schoolHirePrintSheet.value = null; schoolHireCompositionError.value = ''; reportGroup.value = 'regular'
+    }
+    await refreshSchoolHireHistory()
+    ElMessage.success('校聘报账记录已删除，工资及原文件保留')
+  } catch (error) { if (error !== 'cancel' && error !== 'close') ElMessage.error(error instanceof Error ? error.message : '删除校聘报账记录失败') }
+}
+async function onSchoolHireOutputCreated(): Promise<void> {
+  await refreshSchoolHireHistory()
+  const latest = schoolHireHistoryRows.value.find(item => item.hasAccountingVoucher)
+  if (latest) await viewSchoolHireReport(latest)
+}
+async function pushSchoolHireHistory(item: import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory): Promise<void> {
+  try { await pushSchoolHireVoucher(item) }
+  catch (error) { if (error !== 'cancel' && error !== 'close') ElMessage.error(error instanceof Error ? error.message : String(error)) }
+  finally { await refreshSchoolHireHistory() }
+}
+watch(pushInProgress, (active) => { if (!active) void refreshSchoolHireHistory() })
+const schoolHireReporter = ref<InstanceType<typeof TemporaryPayrollPage> | null>(null)
+const temporaryStateError = ref('')
+const temporarySalaryPeriod = computed(() => {
+  const [year, month] = selectedPeriodText.value.split('-').map(Number)
+  return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, '0')}`
+})
 const temporaryReconcile = ref<TemporaryPayrollReconcileReport | null>(null)
 let temporaryStateRequestId = 0
 let temporaryReconcileRequestId = 0
@@ -627,12 +792,23 @@ async function refreshTemporaryPayrollState(): Promise<void> {
   const period = selectedPeriodText.value
   if (!hasTemporaryStaff.value) {
     temporaryImported.value = null
+    temporarySalaryImported.value = null
     temporaryReconcile.value = null
     return
   }
+  temporaryStateError.value = ''
+  const salaryPeriod = temporarySalaryPeriod.value
   try {
-    const ledger = await window.salaryApi.getTemporaryPayrollLedger({ period })
+    const [ledger, salaryLedger] = await Promise.all([
+      window.salaryApi.getTemporaryPayrollLedger({ period }),
+      window.salaryApi.getTemporaryPayrollLedger({ period: salaryPeriod })
+    ])
     if (requestId !== temporaryStateRequestId || period !== selectedPeriodText.value || !hasTemporaryStaff.value) return
+    if (ledger.period !== period || salaryLedger.period !== salaryPeriod) throw new Error('校聘本地台账返回的所属月份不一致，请刷新检测')
+    temporarySalaryImported.value = salaryLedger.importVersion > 0 ? {
+      period: salaryLedger.period, importVersion: salaryLedger.importVersion,
+      rowCount: salaryLedger.totals.rowCount, peopleCount: salaryLedger.totals.peopleCount, replacedVersion: 0
+    } : null
     temporaryImported.value = ledger.importVersion > 0 ? {
       period: ledger.period,
       importVersion: ledger.importVersion,
@@ -644,71 +820,20 @@ async function refreshTemporaryPayrollState(): Promise<void> {
   } catch (error) {
     if (requestId !== temporaryStateRequestId || period !== selectedPeriodText.value) return
     temporaryImported.value = null
+    temporarySalaryImported.value = null
     temporaryReconcile.value = null
-    ElMessage.error(cleanRemoteErrorMessage(error, '本月临时工资读取失败'))
-  }
-}
-
-/** 预览人员和金额变化，绑定确认过的文件内容/目标版本后保存；旧版始终保留。 */
-async function importTemporaryPayroll(): Promise<void> {
-  const fileName = temporaryPayrollFileName.value
-  const period = selectedPeriodText.value
-  if (!fileName) return
-  temporaryImporting.value = true
-  try {
-    // 模板没有「所属月份」格位，期间以界面当前选中的月份为准。
-    const preview = await window.salaryApi.previewTemporaryPayrollImport(fileName, period)
-    if (period !== selectedPeriodText.value || fileName !== temporaryPayrollFileName.value || !hasTemporaryStaff.value) return
-    if (preview.blockers.length) {
-      temporaryReconcile.value = null
-      ElMessage.error(`临时人员工资表不能导入：${preview.blockers[0]}`)
-      return
-    }
-    try {
-      await ElMessageBox.confirm(
-        h('div', { style: { whiteSpace: 'pre-wrap', maxHeight: '55vh', overflow: 'auto' } },
-          buildTemporaryPayrollImportConfirmation(preview)),
-        preview.hasManualEdits ? '确认替换已人工修改的临时工资' : '确认保存临时工资',
-        { type: preview.hasManualEdits ? 'warning' : 'info', confirmButtonText: '确认保存，保留旧版', cancelButtonText: '取消', closeOnClickModal: false }
-      )
-    } catch (action) {
-      if (action === 'cancel' || action === 'close') return
-      throw action
-    }
-    if (period !== selectedPeriodText.value || fileName !== temporaryPayrollFileName.value || !hasTemporaryStaff.value) {
-      ElMessage.warning('月份或来源已改变，请重新预览后再导入')
-      return
-    }
-    const imported = await window.salaryApi.commitTemporaryPayrollImport(fileName, period, {
-      previewId: preview.previewId,
-      expectedVersion: preview.existingVersion,
-      sourceContentHash: preview.sourceContentHash,
-      confirmReplaceManualEdits: preview.hasManualEdits
-    })
-    if (period === selectedPeriodText.value) temporaryImported.value = imported
-    const replaced = imported.replacedVersion
-      ? `，替换了第 ${imported.replacedVersion} 版（旧版本保留）`
-      : ''
-    ElMessage.success(`已导入 ${imported.period} 临时人员 ${imported.peopleCount} 人${replaced}`)
-    // 降级与同名风险不阻断导入，但必须让人看见——静默降级比拦住更危险。
-    for (const warning of preview.warnings) ElMessage.warning({ message: warning, duration: 8000 })
-    if (period === selectedPeriodText.value) {
-      await refreshTemporaryPayrollState()
-      await runTemporaryReconcile()
-    }
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '临时人员工资表导入失败')
-  } finally {
-    temporaryImporting.value = false
+    temporaryStateError.value = cleanRemoteErrorMessage(error, '校聘本地台账读取失败')
+    ElMessage.error(temporaryStateError.value)
   }
 }
 
 /** 两类人员的拆分核对。缺社保申报文件就没法比，直接不跑。 */
-async function runTemporaryReconcile(): Promise<void> {
+async function runTemporaryReconcile(): Promise<boolean> {
   const declarationName = detected.value?.socialSecurityWorkbookName
-  if (!hasTemporaryStaff.value || !declarationName) return
+  // 不适用独立核对时仍由生成端检查所需依据，保持原有适用范围。
+  if (!hasTemporaryStaff.value || !declarationName || !temporaryImported.value || temporaryImported.value.period !== selectedPeriodText.value) return true
   const period = selectedPeriodText.value
-  if (!period) return
+  if (!period) return false
   const requestId = ++temporaryReconcileRequestId
   ++temporaryStateRequestId
   temporaryReconciling.value = true
@@ -716,12 +841,15 @@ async function runTemporaryReconcile(): Promise<void> {
     const result = await window.salaryApi.reconcileTemporaryPayroll(period, declarationName)
     if (requestId === temporaryReconcileRequestId && period === selectedPeriodText.value && hasTemporaryStaff.value) {
       temporaryReconcile.value = result
+      return result.passed
     }
+    return false
   } catch (error) {
     if (requestId === temporaryReconcileRequestId && period === selectedPeriodText.value) {
       temporaryReconcile.value = null
-      ElMessage.error(error instanceof Error ? error.message : '临时人员核对失败')
+      ElMessage.error(error instanceof Error ? error.message : '校聘人员核对失败')
     }
+    return false
   } finally {
     if (requestId === temporaryReconcileRequestId) temporaryReconciling.value = false
   }
@@ -761,16 +889,19 @@ const selectedMonth = ref<string>(currentPeriodKey.value)
 const selectedPeriod = computed(() => parsePeriodKey(selectedMonth.value || currentPeriodKey.value))
 const selectedMonthLabel = computed(() => periodKey(selectedPeriod.value.year, selectedPeriod.value.month))
 const selectedMonthDisplay = computed(() => `${selectedPeriod.value.year}年${selectedPeriod.value.month}月`)
-// 临时人员那一路统一用 YYYY-MM，与社保申报文件的费款所属期同口径。
+// 报账/保险工作期保持 YYYY-MM；校聘工资单独默认取上月。
 const selectedPeriodText = computed(
   () => `${selectedPeriod.value.year}-${String(selectedPeriod.value.month).padStart(2, '0')}`
 )
 watch(selectedMonth, () => {
+  ++schoolHirePreviewSequence; ++schoolHireBundleSequence; schoolHireBundle.value = null; schoolHireCompositionError.value = ''; selectedSchoolHireReport.value = null; schoolHireReportHtml.value = ''; schoolHirePrintSheet.value = null; reportGroup.value = 'regular'
   manuallySelectedSourceVersionIds.value = {}
   void refreshSourceVersions()
   // 换月份后上个月的核对结论不能留在屏幕上，否则容易被当成本月的。
   temporaryReconcile.value = null
   temporaryImported.value = null
+  temporarySalaryImported.value = null
+  temporaryStateError.value = ''
   ++temporaryReconcileRequestId
   temporaryReconciling.value = false
   void refreshTemporaryPayrollState()
@@ -963,24 +1094,7 @@ const fileRows = computed(() => [
     path: taxSourcePath.value,
     hint: sourceVersionHint('tax', '未检测到时跳过个税扣款和补发工资', detected.value?.taxWorkbookPath)
   },
-  // 只有单位开启「有临时人员」才出现；未开启时这里仍是原来的三项。
-  ...(hasTemporaryStaff.value
-    ? [{
-        label: '临时人员工资表',
-        required: !temporaryImported.value,
-        name: detected.value?.temporaryPayrollWorkbookName ?? '',
-        path: temporaryPayrollSourcePath.value,
-        hint: temporaryImported.value
-          ? `本月已保存第 ${temporaryImported.value.importVersion} 版，直接使用数据库明细；更正时可重新导入`
-          : temporaryPayrollSourcePath.value
-          ? '已检测到临时人员工资表，社保按两类人员分别拆分核对'
-          : '可在工资数据 → 临时工资录入，或放入临时工资表后导入',
-        // 导入先显示差异并确认；人工修改不能被旧文件静默覆盖。
-        actionLabel: '导入并核对',
-        actionLoading: temporaryImporting.value || temporaryReconciling.value,
-        action: importTemporaryPayroll
-      }]
-    : [])
+
 ])
 
 async function confirmMonthlyPayrollPreprocess(): Promise<boolean> {
@@ -1286,10 +1400,6 @@ async function runPreprocess(): Promise<void> {
     }
     if (next.ok) {
       ElMessage.success('月度工资报账预处理完成')
-      // 临时人员核对结果与预处理结果并排展示。**目前只展示、不阻断生成**：
-      // 报表和保险导入表现在仍按社保申报全额出（含临时人员），拆分要等凭证科目确认。
-      // 在生成侧真正用上拆分结果之前就卡住生成，只会挡住每月的正常工作，不会让凭证变对。
-      void runTemporaryReconcile()
       if (next.warnings.length === 0) {
         await runGenerate(next.monthlyPayrollWriteBack)
       } else {
@@ -1323,6 +1433,13 @@ async function runGenerate(writeBack?: MonthlyPayrollWriteBackPreview): Promise<
   report.value = null
   selectedReportRunId.value = null
   try {
+    // 各预处理确认分支共用此入口；核对返回后独占业务锁已释放，才提交生成。
+    const generationPeriod = selectedPeriodText.value
+    if (!await runTemporaryReconcile()) {
+      ElMessage.warning('校聘保险核对未通过或核对期间数据已变化，已停止生成；请查看核对提示后重试')
+      return
+    }
+    if (generationPeriod !== selectedPeriodText.value) throw new Error('报账月份已变化，请重新核对后生成')
     const payload = currentPayload({
       confirmIdentityFallback: Boolean(writeBack?.identityReviewCount && writeBack.identityBlockedCount === 0),
       salaryImportFields: writeBack?.salaryImportFields,
@@ -1538,7 +1655,7 @@ function reportSheetForDisplay(sheet: MonthlyPayrollReportSheet): MonthlyPayroll
 }
 
 const visibleSheets = computed(() =>
-  (report.value?.sheets ?? [])
+  composePayrollReportSheets(report.value?.sheets ?? [], schoolHireBundle.value)
     .filter((sheet) => !HIDDEN_TAB_SHEETS.has(sheet.name))
     .map(reportSheetForDisplay)
 )
@@ -1546,7 +1663,7 @@ const visibleSheets = computed(() =>
 const visibleReportTabNames = computed(() => {
   return insertSalaryWebTabsBeforeRetiredHousing(
     visibleSheets.value.map((sheet) => sheet.name),
-    hasSalaryPrintSource.value,
+    hasSalaryPrintSource.value && Boolean(report.value),
     salaryPrintMode.value
   )
 })
@@ -1765,6 +1882,10 @@ function salaryCompanionSheets(names: readonly string[] = HTML_PRINT_COMPANION_S
   const sheets = report.value?.sheets ?? []
   const result: SalaryPrintExtraSheet[] = []
   for (const name of names) {
+    if (name === '校聘工资表') {
+      if (schoolHirePrintSheet.value) result.push(cloneSalaryPrintExtraSheet(schoolHirePrintSheet.value))
+      continue
+    }
     const rawSheet = name === PAYROLL_SUMMARY_SHEET_NAME
       ? sheets.find((item) => isPayrollSummarySheetName(item.name))
       : name === '退休房补'
@@ -1939,6 +2060,29 @@ async function printSalaryWorkbookHtml(onlySheetCandidates?: string[]): Promise<
 
 // 本地数据模式：三张工资表按页面/打印同口径导出 Excel（落「数据输出」）。
 async function exportSalaryExcel(): Promise<void> {
+  if (salaryExcelExporting.value || printing.value || salaryPdfExporting.value) return
+  if (activeReportSheet.value === '校聘工资表' && selectedSchoolHireReport.value) {
+    salaryExcelExporting.value = true
+    try {
+      const item = selectedSchoolHireReport.value
+      const result = await window.salaryApi.exportTemporaryPayrollReportExcel({ period: item.period, version: item.version, reportPeriod: item.reportPeriod, document: 'salary-sheet', requireCurrent: false, includeEmployer: false })
+      ElMessage.success(`已导出：${result.filePath}`)
+      await window.salaryApi.openLocalPath(result.filePath)
+    } catch (error) { ElMessage.error(cleanRemoteErrorMessage(error, '校聘工资导出失败')) }
+    finally { salaryExcelExporting.value = false }
+    return
+  }
+  if (activeReportSheet.value === '报销凭证' || activeReportSheet.value === '凭证') {
+    salaryExcelExporting.value = true
+    try {
+      if (report.value && selectedReportRunId.value === null) throw new Error('报账记录仍在读取，请刷新历史后再导出，避免遗漏在职凭证')
+      const result = await window.salaryApi.exportCombinedPayrollReport({ regularRunId: selectedReportRunId.value ?? undefined, schoolHireOutputId: schoolHireBundle.value?.outputId, document: activeReportSheet.value })
+      ElMessage.success(`已导出：${result.filePath}`)
+      await window.salaryApi.openLocalPath(result.filePath)
+    } catch (error) { ElMessage.error(cleanRemoteErrorMessage(error, '导出合并凭证失败')) }
+    finally { salaryExcelExporting.value = false }
+    return
+  }
   const paths = resolveSalaryPrintPaths()
   const period = paths?.integratedPeriod
   if (!period) {
@@ -1972,7 +2116,8 @@ async function openSourceSalaryWorkbook(): Promise<void> {
 // 工资表导出 PDF（落「数据输出」）。
 async function exportSalaryWorkbookPdf(): Promise<void> {
   if (printing.value || salaryPdfExporting.value) return
-  const paths = resolveSalaryPrintPaths()
+  const schoolHire = activeReportSheet.value === '校聘工资表'
+  const paths = schoolHire ? ordinaryReportRequest('校聘工资表') : resolveSalaryPrintPaths()
   if (!paths) {
     ElMessage.warning('没有可导出的工资表源文件')
     return
@@ -1983,7 +2128,7 @@ async function exportSalaryWorkbookPdf(): Promise<void> {
       ...paths,
       paper: normalizeSalaryPrintPaper(printSettings.value.salaryPaper),
       printProfiles: allReportPrintProfiles.value,
-      extraSheets: salaryCompanionSheets(PDF_EXPORT_REPORT_SHEETS),
+      extraSheets: salaryCompanionSheets(schoolHire ? ['校聘工资表'] : PDF_EXPORT_REPORT_SHEETS),
       extraSheetsBeforeWorkbook: true
     })
     ElMessage.success(`工资表 PDF 已导出：${result.pdfPath}`)
@@ -2118,8 +2263,10 @@ const reportPageStyle = computed(() => ({
   '--report-offset-x': `${reportPrintProfile.value.offsetXmm}mm`
 }))
 
-const activeSheet = computed(() =>
-  visibleSheets.value.find((sheet) => sheet.name === activeReportSheet.value)
+const activeSheet = computed<MonthlyPayrollReportSheet | undefined>(() =>
+  activeReportSheet.value === '校聘工资表' && schoolHirePrintSheet.value
+    ? { name: '校聘工资表', columns: [], rows: schoolHirePrintSheet.value.rows }
+    : visibleSheets.value.find((sheet) => sheet.name === activeReportSheet.value)
 )
 
 watch(
@@ -2196,6 +2343,7 @@ const activePageMergeMaps = computed<Map<string, MergeEntry>[]>(() =>
 )
 
 function voucherPrintTotalPagesForRow(row: unknown[]): number | null {
+  if (String(row[0]).includes('校聘')) return Number(row[VOUCHER_ATTACHMENT_PAGES_INDEX]) || 2
   const savedPages = Number(row[VOUCHER_ATTACHMENT_PAGES_INDEX] ?? 0)
   if (!isSalaryVoucher(row)) {
     return Number.isFinite(savedPages) && savedPages > 0
@@ -2218,7 +2366,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   if (value === '' || value === null || value === undefined) return ''
   if (colIndex === 8 && voucherPrintTotalPages.value !== null) {
     const voucherNo = String(row[2] ?? '')
-    if (voucherNo === '2') return String(INSURANCE_VOUCHER_ATTACHMENT_PAGES)
+    if (voucherNo === '3') return String(INSURANCE_VOUCHER_ATTACHMENT_PAGES)
     if (voucherNo === '1') return String(voucherPrintTotalPages.value)
   }
   if (colIndex === 5 || colIndex === 6) {
@@ -2233,6 +2381,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 
 <template>
   <section class="monthly-page">
+    <TemporaryPayrollPage v-if="hasTemporaryStaff" ref="schoolHireReporter" report-only :can-edit="false" @output-created="onSchoolHireOutputCreated" />
     <header class="monthly-header">
       <div>
         <h1>工资报账</h1>
@@ -2334,26 +2483,16 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           </strong>
           <span>{{ slot.name || slot.hint }}</span>
         </div>
-        <el-button
-          v-if="slot.action && slot.path"
-          size="small"
-          type="primary"
-          text
-          :loading="slot.actionLoading"
-          @click="slot.action()"
-        >{{ slot.actionLabel }}</el-button>
         <el-tag :type="slot.path ? 'success' : slot.required ? 'danger' : 'info'" effect="plain">
           {{ slot.path ? '已检测' : slot.required ? '缺少' : '未检测' }}
         </el-tag>
       </div>
     </div>
 
-    <div v-if="hasTemporaryStaff && temporaryImported" class="source-version-panel temporary-ledger-status">
-      <strong>本月临时工资已保存</strong>
-      <span>{{ temporaryImported.period }} · 第 {{ temporaryImported.importVersion }} 版 · {{ temporaryImported.peopleCount }} 人</span>
-      <el-button size="small" text type="primary" :loading="temporaryReconciling" :disabled="!detected?.socialSecurityWorkbookName || temporaryImporting" @click="runTemporaryReconcile">
-        重新核对已保存工资
-      </el-button>
+    <div v-if="hasTemporaryStaff" class="source-version-panel temporary-ledger-status" style="display:flex;align-items:center;gap:12px">
+      <strong>校聘工资</strong>
+      <el-button v-if="temporaryImported" size="small" text type="primary" :loading="temporaryReconciling" :disabled="!detected?.socialSecurityWorkbookName" @click="runTemporaryReconcile">核对申报期校聘保险</el-button>
+      <el-button type="primary" plain style="margin-left:auto" :disabled="loading || running" data-testid="schoolhire-reimburse" @click="schoolHireReporter?.openSalaryReport(temporarySalaryPeriod, selectedPeriodText)">校聘工资报账</el-button>
     </div>
 
     <div v-if="sourceVersions.length" class="source-version-panel">
@@ -2436,7 +2575,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
     </div>
 
     <div
-      v-if="hasTemporaryStaff && temporaryReconcile"
+      v-if="hasTemporaryStaff && temporaryReconcile && !temporaryReconcile.passed"
       class="result-panel temporary-reconcile"
       :class="{ blocked: !temporaryReconcile.passed }"
     >
@@ -2594,18 +2733,22 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         <strong><el-icon><Clock /></el-icon>历史报表：{{ selectedMonthDisplay }}</strong>
         <el-button text size="small" :icon="Refresh" @click="() => refreshHistory()">刷新</el-button>
       </div>
+      <el-alert v-if="hasTemporaryStaff && schoolHireHistoryError" :title="schoolHireHistoryError" type="error" :closable="false" />
+
       <el-table
-        :data="selectedMonthRuns"
+        :data="historyEntries"
+        :span-method="historyRowSpan"
         v-loading="historyLoading"
         size="small"
         border
         stripe
         row-key="id"
-        :expand-row-keys="historyActionRowKeys"
+        :expand-row-keys="historyEntries.map(item => item.id)"
         :max-height="320"
       >
+        <el-table-column label="业务" width="155"><template #default="{ row: entry }"><span v-if="entry.regular">在职工资</span><span v-else-if="entry.schoolHire">校聘工资 · 第{{ entry.schoolHire.version }}版<br />{{ entry.schoolHire.period.replace('-', '') }}</span></template></el-table-column>
         <el-table-column type="expand" width="1">
-          <template #default="{ row }">
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">
             <div class="history-action-row">
               <span class="history-action-label">操作</span>
               <div class="history-actions">
@@ -2730,38 +2873,45 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                 >删除</el-button>
               </div>
             </div>
-          </template>
+          </template></template><template v-else-if="entry.schoolHire"><div class="history-action-row"><span class="history-action-label">校聘操作</span><div class="history-actions">
+    <el-button v-if="entry.schoolHire.hasAccountingVoucher && entry.schoolHire.filePath" text type="primary" @click="openHistoryFile(entry.schoolHire.filePath)">凭证</el-button>
+    <el-button v-if="entry.schoolHire.hasAccountingVoucher" text type="success" :disabled="entry.schoolHire.outdated || pushInProgress" @click="pushSchoolHireHistory(entry.schoolHire)">推送凭证</el-button>
+    <el-button text type="primary" @click="viewSchoolHireReport(entry.schoolHire, 'salary-sheet')">打印与导出</el-button>
+    <el-button text type="warning" :loading="closingSchoolHireOutputId === entry.schoolHire.id" :disabled="!entry.schoolHire.hasAccountingVoucher || entry.schoolHire.outdated || entry.schoolHire.monthClosed || closingSchoolHireOutputId !== null || pushInProgress" :title="!entry.schoolHire.hasAccountingVoucher ? '需先生成完整校聘报账及记账凭证' : entry.schoolHire.outdated ? '工资版本已变化，请重新报账生成后月结' : ''" data-testid="schoolhire-close-month" @click="closeSchoolHireMonth(entry.schoolHire)">{{ entry.schoolHire.monthClosed ? '已月结' : '校聘月结' }}</el-button>
+    <el-button text type="danger" :disabled="entry.schoolHire.monthClosed || (!!entry.schoolHire.pushStatus && entry.schoolHire.pushStatus !== 'pending') || pushInProgress" @click="deleteSchoolHireHistory(entry.schoolHire)">删除记录</el-button>
+    <el-button v-if="!entry.schoolHire.hasAccountingVoucher && entry.schoolHire.filePath" text type="primary" @click="openHistoryFile(entry.schoolHire.filePath)">打开文件</el-button>
+    </div></div></template></template>
         </el-table-column>
-        <el-table-column label="在职" prop="activeCount" width="70" align="right" />
-        <el-table-column label="遗补" prop="survivorCount" width="70" align="right" />
-        <el-table-column label="退休房补" prop="retiredHousingCount" width="90" align="right" />
+        <el-table-column label="在职"  width="70" align="right" ><template #default="{ row: entry }"><span v-if="entry.regular">{{ entry.regular.activeCount }}</span><div v-else-if="entry.schoolHire" style="display:flex;justify-content:space-around;gap:20px;text-align:left;padding:10px" data-testid="schoolhire-history-totals"><span>校聘人数 <strong>{{ entry.schoolHire.peopleCount ?? '—' }}</strong></span><span>应发 <strong>{{ formatMoney(entry.schoolHire.grossPay) }}</strong></span><span>个人代扣 <strong>{{ formatMoney(entry.schoolHire.personalDeduction) }}</strong></span><span>实发 <strong>{{ formatMoney(entry.schoolHire.netPay) }}</strong></span></div></template></el-table-column>
+        <el-table-column label="遗补"  width="70" align="right" ><template #default="{ row: entry }"><span v-if="entry.regular">{{ entry.regular.survivorCount }}</span><span v-else-if="entry.schoolHire">—</span></template></el-table-column>
+        <el-table-column label="退休房补"  width="90" align="right" ><template #default="{ row: entry }"><span v-if="entry.regular">{{ entry.regular.retiredHousingCount }}</span><span v-else-if="entry.schoolHire">—</span></template></el-table-column>
         <el-table-column label="应发工资" width="120" align="right">
-          <template #default="{ row }">{{ formatMoney(row.salaryTotal) }}</template>
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">{{ formatMoney(row.salaryTotal) }}</template></template><template v-else-if="entry.schoolHire">{{ entry.schoolHire.grossPay == null ? '—' : formatMoney(entry.schoolHire.grossPay) }}</template></template>
         </el-table-column>
         <el-table-column label="社保个税" width="120" align="right">
-          <template #default="{ row }">{{ formatMoney(historySocialTaxTotal(row)) }}</template>
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">{{ formatMoney(historySocialTaxTotal(row)) }}</template></template><template v-else-if="entry.schoolHire">{{ entry.schoolHire.personalDeduction == null ? '—' : formatMoney(entry.schoolHire.personalDeduction) }}</template></template>
         </el-table-column>
         <el-table-column label="实发合计" width="120" align="right">
           <!-- 实发合计 = 在职实发 + 遗补实发 + 退休房补实发；额度匹配前置总额校验基准（网页工资项总额 = 实发合计 - 002交通费） -->
-          <template #default="{ row }">{{
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">{{
             formatMoney(
               (Number(row.activeActualPay) || 0) +
                 (Number(row.survivorActualPay) || 0) +
                 (Number(row.retiredHousingActualPay) || 0)
             )
-          }}</template>
+          }}</template></template><template v-else-if="entry.schoolHire">{{ entry.schoolHire.netPay == null ? '—' : formatMoney(entry.schoolHire.netPay) }}</template></template>
         </el-table-column>
         <el-table-column label="在职实发" width="120" align="right">
-          <template #default="{ row }">{{ formatMoney(row.activeActualPay) }}</template>
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">{{ formatMoney(row.activeActualPay) }}</template></template><template v-else-if="entry.schoolHire">—</template></template>
         </el-table-column>
         <el-table-column label="遗补实发" width="120" align="right">
-          <template #default="{ row }">{{ formatMoney(row.survivorActualPay) }}</template>
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">{{ formatMoney(row.survivorActualPay) }}</template></template><template v-else-if="entry.schoolHire">—</template></template>
         </el-table-column>
         <el-table-column label="退休房补实发" width="140" align="right">
-          <template #default="{ row }">{{ formatMoney(row.retiredHousingActualPay) }}</template>
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">{{ formatMoney(row.retiredHousingActualPay) }}</template></template><template v-else-if="entry.schoolHire">—</template></template>
         </el-table-column>
         <el-table-column label="状态" width="180">
-          <template #default="{ row }">
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">
             <div class="status-tags">
               <el-tag :type="row.archivedAt ? 'info' : row.isOutdated ? 'warning' : 'success'" effect="plain">
                 {{ row.archivedAt ? '已月结' : row.isOutdated ? '已过期' : '可处理' }}
@@ -2773,10 +2923,10 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                 复核 {{ reconciliationStatusText(reconciliationOfRun(row)?.status) }}
               </el-tag>
             </div>
-          </template>
+          </template></template><template v-else-if="entry.schoolHire">{{ entry.schoolHire.monthClosed ? '已月结' : entry.schoolHire.outdated ? '旧版本' : '已生成' }}</template></template>
         </el-table-column>
         <el-table-column label="推送" width="220">
-          <template #default="{ row }">
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">
             <div class="status-tags">
               <el-tag :type="pushStatusTagType(row.voucherPushStatus)" effect="plain">
                 凭证 {{ pushStatusText(row.voucherPushStatus) }}
@@ -2788,37 +2938,40 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                 工资 {{ pushStatusText(row.salaryPushStatus) }}
               </el-tag>
             </div>
-          </template>
+          </template></template><template v-else-if="entry.schoolHire">{{ entry.schoolHire.hasAccountingVoucher ? pushStatusText(entry.schoolHire.pushStatus ?? 'pending') : '未生成凭证' }}</template></template>
         </el-table-column>
         <el-table-column label="数据来源" width="120">
-          <template #default="{ row }">
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">
             <el-tag :type="dataSourceModeTagType(row.dataSourceMode)" effect="plain">
               {{ dataSourceModeText(row.dataSourceMode) }}
             </el-tag>
-          </template>
+          </template></template><template v-else-if="entry.schoolHire">本地校聘台账</template></template>
         </el-table-column>
         <el-table-column label="年月" width="110">
-          <template #default="{ row }">{{ row.year }}-{{ String(row.month).padStart(2, '0') }}</template>
+          <template #default="{ row: entry }"><template v-if="entry.regular"><template v-for="row in [entry.regular]" :key="row.id">{{ row.year }}-{{ String(row.month).padStart(2, '0') }}</template></template><template v-else-if="entry.schoolHire">{{ entry.schoolHire.reportPeriod.replace('-', '') }}</template></template>
         </el-table-column>
-        <el-table-column label="生成时间" prop="createdAt" min-width="160" />
+        <el-table-column label="生成时间"  min-width="160" ><template #default="{ row: entry }"><span v-if="entry.regular">{{ entry.regular.createdAt }}</span><span v-else-if="entry.schoolHire">{{ entry.schoolHire.generatedAt }}</span></template></el-table-column>
       </el-table>
+
     </section>
 
-    <section v-if="report" class="report-view">
+    <section v-if="report || selectedSchoolHireReport" class="report-view">
+      <el-alert v-if="schoolHireCompositionError" :title="schoolHireCompositionError" type="warning" :closable="false" />
+      <template v-if="report || schoolHireBundle || selectedSchoolHireReport">
       <div class="report-toolbar">
-        <div>
+        <div v-if="reportGroup === 'regular'">
           <div class="report-title-row">
             <strong>报表视图</strong>
             <el-tag size="small" effect="plain">{{ selectedMonthDisplay }}</el-tag>
             <el-tag
               size="small"
-              :type="dataSourceModeTagType(report.dataSourceMode ?? selectedHistoryRun?.dataSourceMode)"
+              :type="dataSourceModeTagType(report?.dataSourceMode ?? selectedHistoryRun?.dataSourceMode)"
               effect="plain"
             >
-              {{ dataSourceModeText(report.dataSourceMode ?? selectedHistoryRun?.dataSourceMode) }}
+              {{ dataSourceModeText(report?.dataSourceMode ?? selectedHistoryRun?.dataSourceMode) }}
             </el-tag>
             <el-tag
-              v-if="report.reconciliation"
+              v-if="report?.reconciliation"
               size="small"
               :type="reconciliationTagType(report.reconciliation.status)"
               effect="plain"
@@ -2834,14 +2987,14 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           </div>
           <p v-if="report">{{ report.message }}</p>
           <p
-            v-if="report.reconciliation"
+            v-if="report?.reconciliation"
             class="reconciliation-summary"
             :class="{ failed: report.reconciliation.status === 'failed' }"
           >
             {{ report.reconciliation.summary }}
           </p>
           <small
-            v-for="issue in report.reconciliation?.issues.slice(0, 4) ?? []"
+            v-for="issue in report?.reconciliation?.issues.slice(0, 4) ?? []"
             :key="`${issue.checkKey}-${issue.message}`"
             class="reconciliation-issue"
           >{{ issue.severity === 'warning' ? '复核提醒' : '复核差异' }}：{{ issue.message }}</small>
@@ -2851,6 +3004,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           <small v-if="report?.voucherImportPath">凭证导入：{{ report.voucherImportPath }}</small>
           <small v-if="selectedHistoryRun?.archiveDir">月结目录：{{ selectedHistoryRun.archiveDir }}</small>
         </div>
+        <div v-else><strong>校聘工资 {{ selectedSchoolHireReport?.period.replace('-', '') }} · 第{{ selectedSchoolHireReport?.version }}版</strong></div>
         <div class="print-controls">
           <div class="printer-selects">
             <label>
@@ -2958,6 +3112,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           </label>
           <div class="print-button-row">
             <el-button
+              v-if="reportGroup === 'regular'"
               :icon="FolderOpened"
               :loading="selectedHistoryRun ? archivingId === selectedHistoryRun.id : false"
               :disabled="!canArchiveHistoryRun(selectedHistoryRun)"
@@ -2974,6 +3129,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
               {{ printButtonText }}
             </el-button>
             <el-button
+              v-if="reportGroup === 'regular'"
               type="primary"
               :icon="Printer"
               :loading="printing"
@@ -2985,13 +3141,13 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             <el-button
               :icon="Download"
               :loading="salaryPdfExporting"
-              :disabled="printing || !hasSalaryPrintSource"
+              :disabled="printing || (activeReportSheet === '校聘工资表' ? !schoolHirePrintSheet : !hasSalaryPrintSource)"
               @click="exportSalaryWorkbookPdf"
             >
               导出PDF
             </el-button>
             <el-button
-              v-if="salaryPrintMode === 'integrated'"
+              v-if="salaryPrintMode === 'integrated' || activeReportSheet === '校聘工资表' || activeReportSheet === '凭证' || activeReportSheet === '报销凭证'"
               :icon="Download"
               :loading="salaryExcelExporting"
               @click="exportSalaryExcel"
@@ -3011,7 +3167,8 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         </div>
       </div>
 
-      <el-tabs v-model="activeReportSheet" class="report-tabs">
+      </template>
+      <el-tabs :model-value="selectedReportTab" class="report-tabs" @tab-change="selectReportTab">
         <el-tab-pane
           v-for="sheetName in visibleReportTabNames"
           :key="sheetName"
@@ -3019,13 +3176,15 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           :name="sheetName"
           :disabled="printing || salaryPdfExporting"
         />
+        <el-tab-pane v-if="selectedSchoolHireReport" label="校聘工资表" name="校聘工资表" :disabled="printing || salaryPdfExporting" />
       </el-tabs>
 
+      <template v-if="report || schoolHireBundle || selectedSchoolHireReport">
       <div v-if="isHtmlReportPreviewActive" class="salary-html-preview" :class="{ 'show-paper-border': showA4DebugBorder }">
-        <div v-if="salaryPreviewLoading" class="salary-html-preview-state">正在按当前设置分页…</div>
+        <div v-if="salaryPreviewLoading || (reportGroup === 'schoolhire' && schoolHireReportLoading)" class="salary-html-preview-state">正在按当前设置分页…</div>
         <el-alert
-          v-else-if="salaryPreviewError"
-          :title="salaryPreviewError"
+          v-else-if="salaryPreviewError || (reportGroup === 'schoolhire' && schoolHireReportError)"
+          :title="reportGroup === 'schoolhire' && schoolHireReportError ? schoolHireReportError : salaryPreviewError"
           type="error"
           :closable="false"
           show-icon
@@ -3140,6 +3299,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             </table>
           </div>
         </div>
+      </template>
       </template>
     </section>
   </section>
@@ -4476,3 +4636,4 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   }
 }
 </style>
+

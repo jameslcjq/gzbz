@@ -1,3 +1,4 @@
+import { readPayrollDeductionClassifications, classifiedInsuranceForPerson, insuranceArrearsTotal, splitClassifiedDeduction } from './payrollDeductionClassification'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { readSocialBaseTargetSnapshot } from '../payrollWriteSnapshot'
@@ -238,6 +239,7 @@ async function applyTaxAndRecomputeIntegratedActiveExclusive(
   const database = await getDatabase()
 
   const rows = await all<Record<string, unknown>>(database, `SELECT * FROM ${table}`)
+  const classifications = await readPayrollDeductionClassifications()
   const originalById = new Map(rows.map(row => [num(row.id), { ...row }]))
   const patchColumnsById = new Map<number, Set<string>>()
   for (const change of review?.activeWriteBackPlan?.changes ?? []) {
@@ -302,14 +304,16 @@ async function applyTaxAndRecomputeIntegratedActiveExclusive(
         const isCarrier = num(row.id) === num(taxCarrier.id)
         const receivesOverrideTax = overrideTax !== undefined && isCarrier
         const fileTax = receivesOverrideTax ? overrideTax : 0
+        const insurance = insuranceArrearsTotal(classifiedInsuranceForPerson(classifications, idCard, batchColumn ? text(row[batchColumn]) : ''))
+        splitClassifiedDeduction(num(row[taxCol]), insurance)
         // 工资表口径：补扣工资 = 补发负数 + 个税(文件)，集中落在 taxCarrier 行，其余批次行清 0
         const taxAmount = recomputeBackpay
-          ? (isCarrier ? roundMoney(personBackpayDeduction + fileTax) : 0)
+          ? roundMoney(insurance + (isCarrier ? personBackpayDeduction + fileTax : 0))
           : options.preserveExistingTaxField
             ? num(row[taxCol])
             : overrideTax !== undefined
-              ? fileTax
-              : options.clearTaxWhenMissing ? 0 : num(row[taxCol])
+              ? roundMoney(insurance + fileTax)
+              : options.clearTaxWhenMissing ? insurance : num(row[taxCol])
         const payable = payCols.reduce((sum, col) => sum + num(row[col]), 0)
         const taxDeduction = taxDeductionCol === taxCol
           ? taxAmount

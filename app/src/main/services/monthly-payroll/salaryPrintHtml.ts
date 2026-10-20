@@ -586,7 +586,12 @@ export async function buildSalaryPrintHtml(workbookPath: string, options: Salary
     }
   }
   for (const extra of options.extraSheets ?? []) {
-    const html = renderGrid(buildExtraGrid(extra), options.paper, extra.name, options.printProfiles)
+    const grid = buildExtraGrid(extra)
+    if (extra.name === '校聘工资表') {
+      grid.widthMode = 'px'
+      grid.maxBodyRowsPerPage = options.paper === 'small' ? 25 : undefined
+    }
+    const html = renderGrid(grid, options.paper, extra.name, options.printProfiles)
     if (html) extraSections.push(html)
   }
   const sections = options.extraSheetsBeforeWorkbook
@@ -614,7 +619,7 @@ ${options.printProfiles !== undefined ? '<meta http-equiv="Content-Security-Poli
   .grid td { border: 0.5px solid #000; padding: 1px 3px; font-size: 9px; line-height: 1.1; text-align: center; vertical-align: middle; white-space: nowrap; overflow: hidden; }
   /* 工资明细使用纸面字号，避免宽列把字体整体缩小。 */
   .salary-workbook-sheet .grid td { font-size: var(--salary-font); padding: 0.5px 1px; }
-  .salary-workbook-sheet .grid td.num { font-family: Arial, sans-serif; }
+  .salary-workbook-sheet .grid td.num { font-family: Arial, sans-serif; text-align: center; }
   .salary-workbook-sheet .r-head td { white-space: normal; overflow-wrap: anywhere; }
   .salary-workbook-sheet .r-last td { white-space: normal; }
   .grid td.num { text-align: right; font-family: 'Consolas', 'Courier New', monospace; }

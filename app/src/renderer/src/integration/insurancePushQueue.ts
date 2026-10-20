@@ -25,6 +25,8 @@ export type InsurancePushStep = {
 
 export type VoucherPushStep = {
   kind: 'voucher'
+  schoolHireOutputId?: number
+  schoolHireAttemptId?: string
   fileBase64: string
   fileName: string
   label: string

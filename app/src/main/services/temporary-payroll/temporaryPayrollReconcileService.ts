@@ -1,3 +1,4 @@
+import { readSavedPayrollTaxScope } from './temporaryStaffOutputScope'
 import { getDatabase, run } from '../../db/connection'
 import { ensureTemporaryPayrollSchema } from '../../db/temporaryPayrollSchema'
 import { loadActiveSideTotals, type ActiveSideTotals } from './activeSideTotals'
@@ -48,11 +49,18 @@ async function runTemporaryPayrollReconcileUnlocked(
   if (!originalUnit.enabled) throw new Error('临时人员工资功能已停用，不能重新核对')
 
   const declaration = await parseDeclarationWorkbook(declarationFilePath)
-  const partition = partitionDeclarationRows(declaration.rows, period)
+  // 已明确属于其他月份的行不进入本期核对；缺期间或横跨本期的行仍须拦截。
+  const relevantRows = declaration.rows.filter(row => !row.periodStart || !row.periodEnd || row.periodStart > row.periodEnd ||
+    !(row.periodEnd < period || row.periodStart > period))
+  const partition = partitionDeclarationRows(relevantRows, period)
   const summary = summarizeDeclaration(partition.current)
 
   const active = await loadActiveSideTotals(period)
   const temporary = await readTemporaryPayrollTotals(period)
+  const taxSource = await readSavedPayrollTaxScope(period)
+  const schoolTax = taxSource?.personnelScope?.school.reduce((sum, row) => sum + row.taxAmount, 0)
+  const taxDifference = taxSource && active.personalTax !== null
+    ? Math.round((active.personalTax + (schoolTax ?? 0) - taxSource.totalTax) * 100) / 100 : undefined
 
   // 缺少整侧来源时才提供标准×人数的观察值。明确填写的 0 保留为 0；
   // 一部分人已填、一部分未填时不能覆盖已填金额或对整月再次推算。
@@ -138,9 +146,11 @@ async function runTemporaryPayrollReconcileUnlocked(
     blockers.push(`申报文件有 ${unclassified.length} 行认不出险种或缴费方，必须先确认归属`)
   }
 
-  // ④ 申报文件跨了多个月：口径不清时不放行。
-  if (declaration.periods.length > 1) {
-    blockers.push(`申报文件覆盖了多个期间（${declaration.periods.join('、')}），请确认本期范围`)
+  // ④ 本期金额必须可分离，文件还含其他明确月份本身不构成差异。
+  const uncertainPeriods = relevantRows.filter(row => row.periodStart !== period || row.periodEnd !== period)
+  if (!relevantRows.length) blockers.push(`申报文件未找到${period}的申报行，请补充本期依据`)
+  if (uncertainPeriods.length) {
+    blockers.push(`社保申报第${uncertainPeriods.map(row => row.rowIndex).join('、')}行期间不明确或跨期，无法分离${period}金额，请核实本期依据`)
   }
 
   // ⑤ 金额：可核对项的差额，以及分摊为负。
@@ -193,10 +203,11 @@ async function runTemporaryPayrollReconcileUnlocked(
     blockers.push(`${period} 还没有导入临时人员工资表；没有这份依据就拆不出在职金额`)
   }
 
+  if (taxDifference !== undefined && taxDifference !== 0) blockers.push(`个税合计与申报不一致：差额${taxDifference.toFixed(2)}元，请核对在职和校聘扣税`)
   const passed = blockers.length === 0 && isReconcilePassed(insurance)
   const taxNote = [
     active.personalTaxNote,
-    !temporary.personalTaxComplete ? '临时个税有缺失或旧记录缺少明确金额依据，当前金额仅为已填小计，不是完整核定总额；请补齐后再核实个税' : ''
+    taxSource ? (taxDifference !== undefined && taxDifference !== 0 ? '在职、校聘个税与申报金额不一致，请核对差异' : '') : '缺少本期已登记个税依据，请先预处理后重新核对；不使用本期保险台账的零税额代替工资扣税'
   ].filter(Boolean).join('；')
   const report: TemporaryPayrollReconcileReport = {
     period,
@@ -227,9 +238,9 @@ async function runTemporaryPayrollReconcileUnlocked(
       note: '社保申报文件不含公积金，需另取在职、临时各自的公积金汇缴依据分别核对'
     },
     tax: {
-      activePersonalTax: active.personalTax,
-      temporaryPersonalTax: temporary.personalTax,
-      temporaryPersonalTaxComplete: temporary.personalTaxComplete,
+      activePersonalTax: taxSource ? active.personalTax : null,
+      temporaryPersonalTax: schoolTax ?? 0,
+      temporaryPersonalTaxComplete: schoolTax !== undefined,
       ...(taxNote ? { note: taxNote } : {})
     },
     largeMedical

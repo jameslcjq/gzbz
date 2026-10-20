@@ -7,7 +7,7 @@ describe('危险操作页面明确一键清空的实际范围', () => {
     const source = readFileSync(resolve('src/renderer/src/components/SettingsDialog.vue'), 'utf8')
     expect(source).not.toContain('一键清空所有数据')
     expect(source).toContain('清空主要业务数据')
-    for (const retained of ['历史工资', '临时人员工资', '差旅申请主本']) {
+    for (const retained of ['历史工资', '校聘人员工资', '差旅申请主本']) {
       expect(source).toContain(retained)
     }
   })

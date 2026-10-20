@@ -1,3 +1,5 @@
+import schoolHireV3 from '../fixtures/schoolhire-payroll-v3.json'
+import { computeTemporaryPayrollLedgerRowTotals } from '../../src/shared/temporaryPayrollLedger'
 import { describe, expect, it } from 'vitest'
 import declarationFixture from '../fixtures/social-declaration-2026-09.json'
 import templateFixture from '../fixtures/temporary-payroll-template-v1.json'
@@ -274,4 +276,54 @@ it.each([false,true])('R-GZ-20261018-DIFF 非空但不明确的公积金口径�
   const blank=parseTemporaryPayrollSheet([headers,['虚构','TEST-UNKNOWN',900,'']], undefined, {deferDeclaredTotals})
   expect(blank.issues).toEqual([])
   expect(blank.netAmountsByRow?.[0].netHousingIncluded).toBeNull()
+})
+
+describe('R-SCHOOLHIRE-20261018: 校聘v3净额与独立所属月份', () => {
+  it('接受数字和文本六位年月，拒绝非法月份而不误当日期序列', () => {
+    expect(parsePeriodText(202609)).toBe('2026-09')
+    expect(parsePeriodText('202610')).toBe('2026-10')
+    expect(parsePeriodText(202613)).toBe('')
+    expect(parsePeriodText('000009')).toBe('')
+  })
+  it('2400元已扣保险公积金，只扣61.10个税，单位部分独立留存', () => {
+    const result = parseTemporaryPayrollSheet(schoolHireV3.rows as CellValue[][])
+    expect(result.period).toBe('2026-09')
+    expect(result.netAmountsByRow[0]).toEqual({ preTaxNetPay: 2400, netHousingIncluded: true })
+    const row = result.rows[0]
+    const totals = computeTemporaryPayrollLedgerRowTotals({
+      ...row, ...result.netAmountsByRow[0], department: '', jobTitle: '', businessType: '',
+      bankName: '', bankAccount: '', taxIncomeCategory: '', remark: '', bases: {}
+    })
+    expect(totals.netPay).toBe(2338.9)
+    expect(totals.complete.netPay).toBe(true)
+    expect(totals.employerTotal).toBe(2287.23)
+    expect(row.personalInsurance.housing).toBe(1031)
+    expect(row.declaredNetPay).toBe(2338.9)
+    expect(result.issues.filter(issue => issue.code.includes('mismatch'))).toEqual([])
+  })
+  it('混月、缺年份均阻断，不能默认为电脑年份', () => {
+    const rows = structuredClone(schoolHireV3.rows) as CellValue[][]
+    rows.push([...rows[2]])
+    rows[3][0] = '虚构乙'; rows[3][1] = 'FICTIONAL-V3-002'; rows[3][3] = 202610
+    expect(() => parseTemporaryPayrollSheet(rows)).toThrow('多个所属月份')
+    rows.pop(); rows[2][3] = 9
+    expect(() => parseTemporaryPayrollSheet(rows)).toThrow('六位年月')
+  })
+  it('未填工资和税仍保持待补，不能作为核定的零元', () => {
+    const rows = structuredClone(schoolHireV3.rows) as CellValue[][]
+    rows[2][5] = ''; rows[2][6] = ''; rows[2][12] = ''
+    const result = parseTemporaryPayrollSheet(rows, undefined, { deferDeclaredTotals: true })
+    expect(result.netAmountsByRow[0].preTaxNetPay).toBeNull()
+    expect(result.amountSourcesByRow[0]['otherDeductions.personalTax']).toBe('missing')
+    expect(result.amountSourcesByRow[0]['earnings.basicSalary']).toBe('missing')
+  })
+})
+
+it('R-SCHOOLHIRE-BLANK-20261019: v3基本工资已填而其他工资空白仍保留净额口径', () => {
+  const rows = structuredClone(schoolHireV3.rows) as CellValue[][]
+  rows[2][5] = 5000; rows[2][6] = ''; rows[2][7] = 4938.9
+  const result = parseTemporaryPayrollSheet(rows)
+  expect(result.netAmountsByRow?.[0]).toEqual({ preTaxNetPay: 5000, netHousingIncluded: true })
+  expect(result.amountSourcesByRow?.[0]['earnings.otherSalary']).toBe('missing')
+  expect(result.issues.filter(issue => issue.code.includes('mismatch'))).toEqual([])
 })

@@ -76,21 +76,24 @@ export function reconciliationGuardMessage(guard: MonthlyPayrollPushGuardResult)
   return [guard.reason, ...detailLines, ...suffix].join('\n')
 }
 
+let queueHandoffPending = false
+let schoolHirePreparing = false
+
 export function enqueueIntegratedPush(
   steps: PushStep[],
   stepHints: string[],
   label: string,
   automation?: PushQueueAutomation
-): void {
+): boolean {
   const automationOnly = automation?.mode === 'full-auto' && steps.length === 0
   if (!steps.length && !automationOnly) {
     ElMessage.warning('没有可推送的文件')
-    return
+    return false
   }
   // 正在推送时拒绝再次点击，避免覆盖当前队列、打断进行中的推送
-  if (pushInProgress.value || pendingPushQueue.value.length > 0 || pendingPushAutomation.value) {
+  if (queueHandoffPending || schoolHirePreparing || pushInProgress.value || pendingPushQueue.value.length > 0 || pendingPushAutomation.value) {
     ElMessage.warning('正在推送中，请等待当前推送完成后再试')
-    return
+    return false
   }
   const hintText = stepHints.filter(Boolean).join('、') || '只送审工资'
   ElMessage.info(
@@ -103,12 +106,17 @@ export function enqueueIntegratedPush(
       ? `==== 触发${label}：无推送文件，转为只送审工资，切换到一体化系统 ====`
       : `==== 触发${label}：准备 ${steps.length} 步（${hintText}），切换到一体化系统 ====`
   )
-  requestSwitchToIntegration()
-  const queuedSteps = steps.slice()
-  window.setTimeout(() => {
-    pendingPushAutomation.value = automation ?? null
-    pendingPushQueue.value = queuedSteps
-  }, 600)
+  queueHandoffPending = true
+  try {
+    requestSwitchToIntegration()
+    const queuedSteps = steps.slice()
+    window.setTimeout(() => {
+      pendingPushAutomation.value = automation ?? null
+      pendingPushQueue.value = queuedSteps
+      queueHandoffPending = false
+    }, 600)
+    return true
+  } catch (error) { queueHandoffPending = false; throw error }
 }
 
 export async function appendInsurancePushStep(
@@ -335,4 +343,29 @@ export async function confirmPushTargets(
   } catch {
     return false
   }
+}
+
+/** 校聘凭证使用独立输出身份；不得填正式工资runId。 */
+export async function pushSchoolHireVoucher(output: import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory): Promise<void> {
+  if (schoolHirePreparing || queueHandoffPending || pushInProgress.value || pendingPushQueue.value.length || pendingPushAutomation.value) throw new Error('已有推送任务，请等待完成')
+  if (output.outdated) throw new Error('该校聘凭证已过期，请重新生成')
+  if (!output.hasAccountingVoucher) throw new Error('尚未生成校聘记账凭证')
+  schoolHirePreparing = true
+  try {
+    await ElMessageBox.confirm(output.pushStatus === 'success' ? '此校聘凭证已成功推送。确认仍要重复推送吗？' : output.pushStatus === 'failed' ? '上次校聘凭证未确认成功，请先核对门户中是否已入账，避免重复。确认推送吗？' : `推送${output.period.replace('-', '')}校聘工资第${output.version}版记账凭证？`, '推送校聘凭证', { type: 'warning', confirmButtonText: '确认推送', cancelButtonText: '取消' })
+    const prepared = await window.salaryApi.setTemporaryPayrollVoucherPush({ outputId: output.id, status: 'queued', confirmRepeat: output.pushStatus === 'success' })
+    try {
+      if (pushInProgress.value || pendingPushQueue.value.length || pendingPushAutomation.value) throw new Error('已有推送任务，请等待完成')
+      if (!prepared.fileBase64 || !prepared.fileSize) throw new Error('没有取得经过校验的校聘凭证内容')
+      const fileName = prepared.filePath.split(/[\\/]/).pop() ?? '校聘记账凭证.xlsx'
+      schoolHirePreparing = false
+      const accepted = enqueueIntegratedPush([{ kind: 'voucher', fileBase64: prepared.fileBase64, fileName,
+        label: `${output.period.replace('-', '')}校聘工资`, targetUnitFullName: prepared.unitName, targetUnitImportCode: prepared.unitImportCode,
+        schoolHireOutputId: output.id, schoolHireAttemptId: prepared.attemptId }], [`校聘凭证 ${(prepared.fileSize / 1024).toFixed(1)} KB`], '校聘凭证推送')
+      if (!accepted) throw new Error('校聘凭证没有加入推送队列，请重试')
+    } catch (error) {
+      await window.salaryApi.setTemporaryPayrollVoucherPush({ outputId: output.id, status: 'failed', attemptId: prepared.attemptId })
+      throw error
+    }
+  } finally { schoolHirePreparing = false }
 }

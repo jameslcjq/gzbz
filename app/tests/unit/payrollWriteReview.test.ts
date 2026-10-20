@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {beforeEach,afterEach,it,expect,vi} from 'vitest'
 const state=vi.hoisted(()=>({db:undefined as DatabaseSync|undefined,unit:'虚构单位',sealed:false,fail:false,root:'',fields:[] as string[]}))
+vi.mock('../../src/main/services/unitSettings',()=>({readUnitSettings:async()=>({unitFullName:state.unit})}))
 vi.mock('../../src/main/config/paths',()=>({getDataPath:()=>{throw Error('禁止访问业务路径')}}))
 vi.mock('../../src/main/services/restoreMarker',()=>({readLastBusinessRestoreAt:()=>null}))
 vi.mock('../../src/main/db/connection',()=>({getDatabase:async()=>state.db,all:async(_:unknown,sql:string,args:unknown[]=[])=>state.db!.prepare(sql).all(...args as []),run:async(_:unknown,sql:string,args:unknown[]=[])=>{if(state.fail&&sql.startsWith('UPDATE "在职工资"')&&args.at(-1)===2)throw Error('模拟第二行写入失败');state.db!.prepare(sql).run(...args as [])}}))
@@ -21,7 +22,7 @@ let input:MonthlyPayrollWorkflowInput
 beforeEach(()=>{
  state.db=new DatabaseSync(':memory:');state.unit='虚构单位';state.sealed=false;state.fail=false;state.root=mkdtempSync(join(tmpdir(),'payroll-review-test-'))
  state.fields=[...new Set(['姓名','证件号码','工资批次编码',...integratedActivePayFields,...integratedActiveInsuranceFields,...integratedActiveExtraDeductionFields,'补扣工资','当月个人所得税','应发工资','代扣工资','代扣合计','实发合计'])]
- state.db.exec('CREATE TABLE "在职工资"(id INTEGER PRIMARY KEY,'+state.fields.map(f=>'"'+f+'" TEXT').join(',')+',md_updated_at TEXT);CREATE TABLE flags(outdated INTEGER);INSERT INTO flags VALUES(0)')
+ state.db.exec('CREATE TABLE "在职工资"(id INTEGER PRIMARY KEY,'+state.fields.map(f=>'"'+f+'" TEXT').join(',')+',md_updated_at TEXT);CREATE TABLE operation_batches(id INTEGER PRIMARY KEY, kind TEXT, meta_json TEXT);CREATE TABLE flags(outdated INTEGER);INSERT INTO flags VALUES(0)')
  for(let id=1;id<=60;id++)state.db.prepare('INSERT INTO "在职工资"(id,"姓名","证件号码","工资批次编码","岗位工资","补扣工资","应发工资","代扣工资","代扣合计","实发合计") VALUES(?,?,?,?,1000,20,1000,20,0,980)').run(id,'虚构'+Math.ceil(id/2),'ID'+Math.ceil(id/2),id%2?'001':'002')
  const path=join(state.root,'tax.txt');writeFileSync(path,'synthetic source');input={year:2026,month:10,taxWorkbookPath:path,dataSourceMode:'integrated'}
 })
@@ -108,4 +109,32 @@ it('R-GZ-20261018-DIFF 其他工资显式来源合计不会被旧分项覆盖', 
   expect(state.db!.prepare('SELECT "实发合计" AS net FROM "其他工资"').get()!.net).toBe('100')
   await write(review!.token)
   expect(Number(state.db!.prepare('SELECT "实发合计" AS net FROM "其他工资"').get()!.net)).toBe(200)
+})
+
+// R-GZ-20261020: 保险分类仅改变解释，不减少原代扣，不用零税额冲掉补缴。
+it('已确认保险补缴在明确零税额、重复生成和月结纯重算中原样保留', async () => {
+  const fixture = (await import('../fixtures/payroll-deduction-classification.json')).default
+  for (const field of ['业务年度','月份']) {
+    state.fields.push(field); state.db!.exec('ALTER TABLE "在职工资" ADD COLUMN "'+field+'" TEXT')
+  }
+  state.db!.exec('DELETE FROM "在职工资"')
+  const entry=fixture.entries[0]
+  state.db!.prepare('INSERT INTO "在职工资"(id,"姓名","证件号码","工资批次编码","业务年度","月份","岗位工资","补扣工资","应发工资","代扣工资","代扣合计","实发合计") VALUES(1,?,?,?,2026,10,1000,95.31,1000,95.31,0,904.69)').run(entry.name,entry.idCard,entry.batchCode)
+  state.db!.prepare('INSERT INTO operation_batches(kind,meta_json) VALUES(?,?)').run('monthly-payroll.deduction-classification',JSON.stringify({...fixture,unitName:state.unit}))
+  const before=rows()
+  await applyTaxAndRecomputeIntegratedActive({[entry.idCard]:0},{},{},{input,sourceHash:payrollReviewSourceHash(input)})
+  expect(rows()).toEqual(before)
+  await applyTaxAndRecomputeIntegratedActive({}, {preserveExistingTaxField:true})
+  expect(rows()).toEqual(before)
+  await applyTaxAndRecomputeIntegratedActive({}, {clearTaxWhenMissing:true}, {}, {input,sourceHash:payrollReviewSourceHash(input)})
+  expect(rows()).toEqual(before)
+  const {loadIntegratedActiveBackpayRows,loadIntegratedActiveAggregates}=await import('../../src/main/services/monthly-payroll/monthlyPayrollDataLoaders')
+  const backpay=await loadIntegratedActiveBackpayRows({year:2026,month:10})
+  expect(backpay).toHaveLength(1);expect(Number(backpay[0][9])).toBe(0);expect(backpay[0][23]).toBe(-95.31)
+  const totals=await loadIntegratedActiveAggregates()
+  expect(totals.个税).toBe(0);expect(totals.实发合计).toBe(904.69);expect(totals.insuranceArrears).toEqual(entry.insurance)
+  // 原始补扣被改小后，重算、取数两条路径都拒绝。
+  state.db!.exec('UPDATE "在职工资" SET "补扣工资"=0 WHERE id=1')
+  await expect(loadIntegratedActiveAggregates()).rejects.toThrow('不足')
+  await expect(applyTaxAndRecomputeIntegratedActive({})).rejects.toThrow('不足')
 })

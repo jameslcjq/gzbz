@@ -3,6 +3,7 @@ import { all, get, getDatabase, run, runWithLastId } from '../../db/connection'
 import { quoteIdentifier } from '../../db/schema'
 import { ensureTemporaryPayrollSchema } from '../../db/temporaryPayrollSchema'
 import type { HistorySalaryFieldConfig, HistorySalaryPeriod } from '../../../shared/historySalary'
+import { schoolHireCloseReceipts } from '../../../shared/historySalary'
 import type { HistorySalarySnapshotRecord } from '../historySalarySnapshot'
 import { computeTemporaryPayrollLedgerRowTotals, summarizeTemporaryPayrollLedger, type TemporaryPayrollLedgerRow } from '../../../shared/temporaryPayrollLedger'
 import { nextPayrollPeriod } from '../monthly-payroll/payrollPeriod'
@@ -48,7 +49,14 @@ async function periodVersions(unitKey: string, p: HistorySalaryPeriod): Promise<
 async function assertNextAbsent(unitKey: string, period: HistorySalaryPeriod): Promise<void> {
   if ((await periodVersions(unitKey, nextPayrollPeriod(period))).length) throw new Error('下月已有临时工资记录，月结不会覆盖；请先核对下月数据。')
 }
-export async function collectTemporaryMonthCloseSnapshot(period: HistorySalaryPeriod): Promise<{
+/** 新月结不再处理校聘；旧格式捕获函数保留以验证既有恢复留痕。 */
+export async function collectTemporaryMonthCloseSnapshot(_period: HistorySalaryPeriod): Promise<{
+  records: HistorySalarySnapshotRecord[]; fieldConfig: HistorySalaryFieldConfig; receipt: TemporaryMonthCloseReceipt
+} | undefined> {
+  return undefined
+}
+
+export async function captureLegacyTemporaryMonthCloseSnapshot(period: HistorySalaryPeriod): Promise<{
   records: HistorySalarySnapshotRecord[]; fieldConfig: HistorySalaryFieldConfig; receipt: TemporaryMonthCloseReceipt
 } | undefined> {
   const unit = await readTemporaryPayrollUnitContext()
@@ -109,6 +117,7 @@ export async function readTemporaryMonthCloseReceipt(period: HistorySalaryPeriod
   if (!Array.isArray(configs)) throw new Error('历史工资字段配置损坏')
   const config = configs.find(item => item.salaryTypeId === 'local-temporary')
   if (!config) return undefined
+  if (!Object.hasOwn(config.columns?.[0]?.raw ?? {}, 'temporaryMonthClose') && schoolHireCloseReceipts(configs).length) return undefined
   const initial = parseReceipt(config.columns?.[0]?.raw?.temporaryMonthClose)
   if (initial.advanced || initial.unitKey !== unit.unitKey || label(initial.period) !== label(period)) throw new Error('临时月结留痕单位或月份不匹配')
   const batches = await all<{ meta_json: string }>(database,

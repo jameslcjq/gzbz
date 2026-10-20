@@ -263,8 +263,17 @@ async function resolveIncomingValues(
   registration: SyncableTableRegistration,
   payload: SyncRowPayload
 ): Promise<Record<string, unknown>> {
+  const columns = await listSyncTableColumns(database, registration.tableName)
+  const existingColumns = new Set(columns.map((column) => column.name))
+  // R-GZ-20261020-SYNC-SCHEMA：版本一致不代表本机自定义字段一致。
+  // 缺列必须中止事务，不能丢掉字段后仍确认已接收；已存在的本机专属列仍按策略过滤。
+  for (const column of [...Object.keys(payload.values ?? {}), ...Object.keys(payload.references ?? {})]) {
+    if (!existingColumns.has(column)) {
+      throw new Error(`同步数据表 ${registration.tableName} 缺少字段 ${column}；本次未写入，请核对两端字段结构并升级重启后重试`)
+    }
+  }
   const allowedColumns = new Set(
-    (await listSynchronizedBusinessColumns(database, registration)).map((column) => column.name)
+    columns.filter((column) => isSynchronizedBusinessColumn(column, registration)).map((column) => column.name)
   )
   const values: Record<string, unknown> = {}
   for (const [column, value] of Object.entries(payload.values ?? {})) {

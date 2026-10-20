@@ -50,7 +50,8 @@ vi.mock('../../src/main/reimbursement/db/client', async () => {
 })
 
 vi.mock('../../src/main/db/connection', () => ({
-  getDatabase: async () => ({}), exec: async () => undefined, closeDatabase: async () => undefined,
+  getDatabase: async () => ({ backup: async (destination: string) => fs.copyFileSync(roots.databasePath, destination) }),
+  exec: async () => undefined, closeDatabase: async () => undefined,
   getDatabasePath: () => roots.databasePath
 }))
 

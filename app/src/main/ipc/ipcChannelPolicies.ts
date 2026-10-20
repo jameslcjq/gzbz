@@ -2,6 +2,9 @@ import type { IpcChannelPolicy } from './ipcSecurity'
 
 // 每个业务通道必须显式声明；新增注册未登记时启动失败。
 export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
+  "temporary-payroll:delete-outputs": {"module":"payroll","action":"temporary-payroll:delete-outputs","permission":"payroll.edit","audit":true,"sensitiveLevel":"restricted"},
+  "temporary-payroll:output-bundle": {"module":"payroll","action":"temporary-payroll:output-bundle","permission":"payroll.view","sensitiveLevel":"restricted"},
+  "temporary-payroll:export-combined": {"module":"payroll","action":"temporary-payroll:export-combined","permission":"payroll.export","audit":true,"sensitiveLevel":"restricted"},
   "annual-adjustment:choose-files": {"module":"core","action":"annual-adjustment:choose-files","permission":"core.read","sensitiveLevel":"internal"},
   "salary-brief:preview": {"module":"payroll","action":"salary-brief:preview","permission":"core.read","sensitiveLevel":"internal"},
   "salary-brief:apply": {"module":"payroll","action":"salary-brief:apply","permission":"payroll.edit","audit":true,"sensitiveLevel":"sensitive"},
@@ -46,6 +49,12 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "temporary-payroll:reconcile": {"module":"payroll","action":"temporary-payroll:reconcile","permission":"payroll.edit","audit":true,"sensitiveLevel":"sensitive"},
   "temporary-payroll:list-ledger-periods": {"module":"payroll","action":"temporary-payroll:list-ledger-periods","permission":"payroll.view","sensitiveLevel":"sensitive"},
   "temporary-payroll:get-ledger": {"module":"payroll","action":"temporary-payroll:get-ledger","permission":"payroll.view","sensitiveLevel":"sensitive"},
+  "temporary-payroll:delete-records": {"module":"payroll","action":"temporary-payroll:delete-records","permission":"payroll.edit","audit":true,"sensitiveLevel":"restricted"},
+  "temporary-payroll:generate-accounting": {"module":"payroll","action":"temporary-payroll:generate-accounting","permission":"payroll.export","audit":true,"sensitiveLevel":"restricted"},
+  "temporary-payroll:preview-tax": {"module":"payroll","action":"temporary-payroll:preview-tax","permission":"payroll.view","sensitiveLevel":"restricted"},
+  "temporary-payroll:close-month": {"module":"payroll","action":"temporary-payroll:close-month","permission":"payroll.edit","audit":true,"sensitiveLevel":"restricted"},
+  "temporary-payroll:set-voucher-push": {"module":"payroll","action":"temporary-payroll:set-voucher-push","permission":"payroll.edit","audit":true,"sensitiveLevel":"restricted"},
+  "temporary-payroll:list-outputs": {"module":"payroll","action":"temporary-payroll:list-outputs","permission":"payroll.view","sensitiveLevel":"sensitive"},
   "temporary-payroll:save-ledger": {"module":"payroll","action":"temporary-payroll:save-ledger","permission":"payroll.edit","audit":true,"sensitiveLevel":"restricted"},
   "temporary-payroll:get-report-html": {"module":"payroll","action":"temporary-payroll:get-report-html","permission":"payroll.view","sensitiveLevel":"sensitive"},
   "temporary-payroll:export-report-excel": {"module":"payroll","action":"temporary-payroll:export-report-excel","permission":"payroll.export","audit":true,"sensitiveLevel":"restricted"},

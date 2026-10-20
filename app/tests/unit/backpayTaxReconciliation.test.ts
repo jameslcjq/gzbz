@@ -90,3 +90,15 @@ describe('补发工资个税核对：不在在职工资表的人只提醒', () =
     expect(issues).toEqual([])
   })
 })
+
+it('R-GZ-20261020 已核对的校聘个税不再作为不在职提醒，真实未知人员仍提示', async () => {
+  state.activeIdCards=['A']
+  const source=tax([['A','在职甲',20],['S','校聘乙',61.1]]) as any
+  source.personnelScope={period:'2026-09',regular:[source.rows[0]],school:[source.rows[1]],unmatched:[]}
+  const input={dataSourceMode:'integrated' as const,tax:source,sheets:[backpaySheet([['A',20]])],integratedActiveAggregates:{} as any,integratedRetiredAggregates:{} as any,integratedOtherAggregates:{} as any}
+  const report=await reconcileMonthlyPayrollReport(input)
+  expect(report.issues.filter(issue=>issue.checkKey==='backpay-tax-total')).toEqual([])
+  source.personnelScope.unmatched.push({idCard:'U',name:'未知丙',taxAmount:0,rowNumber:4})
+  const mismatch=await reconcileMonthlyPayrollReport(input)
+  expect(mismatch.issues.filter(issue=>issue.checkKey==='backpay-tax-total')).toEqual([expect.objectContaining({severity:'warning',message:expect.stringContaining('未知丙')})])
+})
