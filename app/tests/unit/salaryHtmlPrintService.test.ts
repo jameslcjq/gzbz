@@ -88,6 +88,12 @@ beforeEach(() => {
 afterEach(() => rmSync(state.root, { recursive: true, force: true }))
 
 describe('R-PRINT-20261017-01 工资HTML输出入口一致性（隔离配置、工资库和打印设备）', () => {
+  it('R-PRINT-20261021-01 打印设备收到当前报表实际方向，旧配置保持纵向', async () => {
+    await printSalaryWorkbookHtml({ ...request(), printProfiles: { 'retired-housing': { ...profile, orientation: 'landscape' } } })
+    expect(state.windows.at(-1)?.printOptions?.landscape).toBe(true)
+    await printSalaryWorkbookHtml(request())
+    expect(state.windows.at(-1)?.printOptions?.landscape).toBe(false)
+  })
   it('只有显式extraSheetsOnly才能无工资源打印；预览、打印、PDF和计页使用同一排版', async () => {
     const input = request()
     const html = await getSalaryWorkbookHtml(input)

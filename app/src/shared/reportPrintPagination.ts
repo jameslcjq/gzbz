@@ -71,6 +71,8 @@ export function reportPrintPaginationStyle(layout: ReportPrintPaginationLayout):
 /** 实际分页DOM与屏幕预览相同；参考裁切线只在屏幕出现。 */
 export const REPORT_PRINT_PAGINATION_CSS = `
   @page { margin: 0; }
+  @page report-portrait { size: A4 portrait; margin: 0; }
+  @page report-landscape { size: A4 landscape; margin: 0; }
   .sheet[data-print-layout] { width: var(--print-physical-width); margin: 0; }
   .print-profile-content { width: var(--print-design-width); zoom: var(--print-scale); }
   .sheet[data-print-layout] .grid td { overflow: visible; }
@@ -154,6 +156,8 @@ export const REPORT_PRINT_PAGINATION_SCRIPT = String.raw`(async () => {
       const page = document.createElement('article');
       page.className = 'print-profile-page';
       page.style.cssText = source.style.cssText;
+      if (layout.pageWidthMm === 210 && layout.pageHeightMm === 297) page.style.page = 'report-portrait';
+      if (layout.pageWidthMm === 297 && layout.pageHeightMm === 210) page.style.page = 'report-landscape';
       page.dataset.crop = String(layout.contentHeightMm < layout.pageHeightMm);
       page.dataset.sheetName = name;
       page.dataset.printPageIndex = String(pagesRoot.children.length + 1);

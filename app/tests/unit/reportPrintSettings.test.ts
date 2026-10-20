@@ -19,6 +19,16 @@ const legacy = (): MonthlyPayrollPrintSettings => ({
 })
 
 describe('R-PRINT-20261017-01 本机打印配置与实际比例', () => {
+  it('R-PRINT-20261021-01 横纵向随打印机、报表和纸型保存，旧配置不变', () => {
+    const configured = withReportPrintProfile(legacy(), 'salary', 'a4', {
+      scalePercent: 100, fontFamily: '', offsetXmm: 0, offsetYmm: 0, orientation: 'landscape'
+    })
+    expect(getReportPrintProfile(JSON.parse(JSON.stringify(configured)), 'salary', 'a4').orientation).toBe('landscape')
+    expect(getReportPrintProfile(configured, 'salary', 'small').orientation).toBeUndefined()
+    expect(getReportPrintProfile(configured, 'summary', 'a4').orientation).toBeUndefined()
+    expect(getReportPrintProfile(configured, 'salary', 'a4', '另一台').orientation).toBeUndefined()
+    expect(() => normalizeReportPrintProfile({ orientation: 'sideways' })).toThrow('方向')
+  })
   it('迁移旧缩放与隐藏模板比例，工资HTML原未使用的比例和偏移不被误套用', () => {
     const settings = { ...legacy(), ...migratePrintProfiles(legacy()) }
     expect(getReportPrintProfile(settings, 'automatic', 'small')).toEqual({ scalePercent: 79.5, fontFamily: '', offsetXmm: 4.5, offsetYmm: 0 })

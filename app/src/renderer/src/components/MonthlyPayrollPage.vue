@@ -1515,7 +1515,8 @@ function currentPrintRequest(printerName: string, sheetName = activeSheet.value?
   return {
     printerName,
     scaleFactor: 100,
-    pageSize: { width: 210000, height: 297000 }
+    pageSize: { width: 210000, height: 297000 },
+    landscape: reportPrintProfile.value.orientation === 'landscape'
   }
 }
 
@@ -3006,6 +3007,13 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
         </div>
         <div v-else><strong>校聘工资 {{ selectedSchoolHireReport?.period.replace('-', '') }} · 第{{ selectedSchoolHireReport?.version }}版</strong></div>
         <div class="print-controls">
+          <details class="print-settings-panel">
+            <summary class="print-settings-summary">
+              <strong>打印设置</strong>
+              <span v-if="activeSheet?.name === '报销凭证'">针式套打 · 230×132 毫米</span>
+              <span v-else>{{ SALARY_PRINT_PAPER_LABELS[normalizeSalaryPrintPaper(printSettings.salaryPaper)] }} · {{ reportPrintProfile.orientation === 'landscape' ? '横向' : '纵向' }} · 缩放 {{ reportPrintProfile.scalePercent }}%</span>
+            </summary>
+            <div class="print-settings-grid">
           <div class="printer-selects">
             <label>
               <span>报表打印机</span>
@@ -3075,6 +3083,14 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
               </el-select>
             </label>
             <label>
+              <span>纸张方向</span>
+              <el-radio-group :model-value="reportPrintProfile.orientation ?? 'portrait'" size="small" :disabled="printing || salaryPdfExporting"
+                @change="(value: string | number | boolean | undefined) => updateCurrentReportProfile({ orientation: value === 'landscape' ? 'landscape' : 'portrait' })">
+                <el-radio-button value="portrait">纵向</el-radio-button>
+                <el-radio-button value="landscape">横向</el-radio-button>
+              </el-radio-group>
+            </label>
+            <label>
               <span>最终缩放 %</span>
               <el-input-number :model-value="reportPrintProfile.scalePercent" size="small" :min="10" :max="200" :step="0.1" :precision="1" controls-position="right" :disabled="printing || salaryPdfExporting" data-testid="report-final-scale"
                 @change="(value: number | undefined) => updateCurrentReportProfile({ scalePercent: Number(value) })" />
@@ -3098,18 +3114,10 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
               <el-button size="small" :disabled="printing || salaryPdfExporting" @click="restoreRecommendedReportProfile">恢复推荐值</el-button>
               <label class="a4-debug-toggle"><span>纸张边框</span><el-switch v-model="showA4DebugBorder" size="small" /></label>
             </div>
-            <small class="print-setting-hint">{{ printSettings.salaryPaper === 'a4' ? 'A4 整页排版' : '使用 A4 纸，每页内容位于顶部 210×130 毫米裁剪区' }}。设置按本机打印机、当前报表和纸张分别保存。</small>
+            <small class="print-setting-hint">{{ printSettings.salaryPaper === 'a4' ? 'A4 整页排版' : '使用 A4 纸，每页保留顶部 130 毫米裁剪高度' }}。设置按本机打印机、当前报表和纸张分别保存。</small>
           </div>
-          <label class="print-page-range">
-            <span>打印页码</span>
-            <el-input
-              v-model="printPageRangeText"
-              :disabled="printing || salaryPdfExporting"
-              size="small"
-              clearable
-              placeholder="全部，例如 1 或 1-2"
-            />
-          </label>
+            </div>
+          </details>
           <div class="print-button-row">
             <el-button
               v-if="reportGroup === 'regular'"
@@ -3873,6 +3881,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 
 .report-toolbar {
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
@@ -3902,7 +3911,8 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
   display: grid;
   justify-items: end;
   gap: 8px;
-  min-width: 460px;
+  width: 100%;
+  min-width: 0;
 }
 
 .printer-selects {
@@ -3965,6 +3975,23 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 .report-offset-controls .el-select,
 .print-page-range .el-input {
   width: 100%;
+}
+
+.print-settings-panel { width: 100%; }
+.print-settings-summary { padding: 8px 0; cursor: pointer; color: var(--text-2); }
+.print-settings-summary span { margin-left: 12px; font-size: 12px; color: var(--text-3); }
+.print-settings-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; padding: 10px 0; align-items: end; }
+.print-settings-grid .printer-selects,
+.print-settings-grid .voucher-offset-controls,
+.print-settings-grid .report-offset-controls { display: contents; }
+.print-settings-grid .print-font-control { grid-column: 3; grid-row: 1; }
+.print-settings-grid .print-profile-actions { grid-column: auto; flex-wrap: wrap; }
+.print-settings-grid :deep(.system-print-font) { min-width: 0; width: 100%; max-width: 100%; }
+.print-settings-grid :deep(.font-controls .el-select) { min-width: 0; width: auto; flex: 1; }
+@media (max-width: 720px) {
+  .print-settings-grid { grid-template-columns: 1fr; }
+  .print-settings-grid .print-font-control { grid-column: auto; grid-row: auto; }
+  .print-settings-summary span { display: block; margin-left: 16px; }
 }
 
 .report-tabs {
@@ -4267,6 +4294,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 
 .print-button-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 

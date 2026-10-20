@@ -172,7 +172,9 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper, sheetName: string, prin
     ? kind === 'automatic' ? 206 : kind === 'insurance' ? 182 : 200
     : PAPER_CONTENT_WIDTH_MM[paper]
   const layout: ReportPrintPaginationLayout | undefined = profile ? {
-    pageWidthMm: 210, pageHeightMm: 297, contentHeightMm: paper === 'small' ? 130 : 297,
+    pageWidthMm: profile.orientation === 'landscape' ? 297 : 210,
+    pageHeightMm: profile.orientation === 'landscape' ? 210 : 297,
+    contentHeightMm: paper === 'small' ? 130 : profile.orientation === 'landscape' ? 210 : 297,
     designWidthMm, topMarginMm: ['automatic', 'insurance', 'summary'].includes(kind) ? 6 : TOP_MARGIN_MM,
     bottomMarginMm: BOTTOM_MARGIN_MM,
     ...profile,

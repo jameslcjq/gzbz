@@ -63,6 +63,9 @@ const MAX_HTML_BYTES = 20 * 1024 * 1024
 
 export async function printSalaryWorkbookHtml(request: SalaryHtmlRequest): Promise<void> {
   const html = await buildHtml(request)
+  // 当前视图按首张实际报表方向初始化打印对话框；组合输出由命名 @page 保留各页方向。
+  const firstLayout = html.match(/data-print-layout="([^"]+)"/)
+  const layout = firstLayout ? JSON.parse(decodeURIComponent(firstLayout[1])) : undefined
   const deviceName = request.printerName?.trim()
   await withPrintWindow(html, 'salary-print', async (win) => {
     if (!deviceName) win.showInactive()
@@ -75,6 +78,7 @@ export async function printSalaryWorkbookHtml(request: SalaryHtmlRequest): Promi
           scaleFactor: 100,
           margins: { marginType: 'none' },
           pageSize: salaryPaperMicrons(request.paper),
+          landscape: layout ? layout.pageWidthMm > layout.pageHeightMm : false,
           pageRanges: request.pageRanges
         },
         (success, failureReason) => {

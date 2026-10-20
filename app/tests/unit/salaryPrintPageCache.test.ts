@@ -58,6 +58,15 @@ describe('R-PRINT-20261017-01 工资计页缓存绑定实际排版输入', () =>
     expect(await getCachedSalaryPrintSummary(original)).toEqual(first)
   })
 
+  it('R-PRINT-20261021-01 改变纸张方向重新计页，切回原方向才复用原缓存', async () => {
+    const original = request()
+    await getCachedSalaryPrintSummary(original)
+    await getCachedSalaryPrintSummary({ ...original, printProfiles: { salary: { ...profile, orientation: 'landscape' } } })
+    expect(state.calls).toBe(2)
+    await getCachedSalaryPrintSummary(original)
+    expect(state.calls).toBe(2)
+  })
+
   it('附加报表、选定工作表和个税源变化不能命中另一份输出的页数', async () => {
     const original = request()
     const taxWorkbookPath = join(directory, '虚构个税源.xlsx')

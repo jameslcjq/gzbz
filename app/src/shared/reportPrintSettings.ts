@@ -9,6 +9,8 @@ export type ReportPrintKind = typeof REPORT_PRINT_KINDS[number]
 
 /** scalePercent 就是最终比例；模板和打印驱动不得再追加一个隐藏比例。 */
 export type ReportPrintProfile = {
+  /** 缺省沿用旧版纵向；仅在用户选择后持久化，不重写旧配置。 */
+  orientation?: 'portrait' | 'landscape'
   scalePercent: number
   fontFamily: string
   offsetXmm: number
@@ -68,7 +70,12 @@ export function normalizeReportPrintProfile(
   defaults: ReportPrintProfile = { scalePercent: 100, fontFamily: '', offsetXmm: 0, offsetYmm: 0 }
 ): ReportPrintProfile {
   const source = plainRecord(value, '排版设置')
+  const orientation = source.orientation === undefined ? defaults.orientation : source.orientation
+  if (orientation !== undefined && orientation !== 'portrait' && orientation !== 'landscape') {
+    throw new Error('打印纸张方向无效')
+  }
   return {
+    ...(orientation === undefined ? {} : { orientation }),
     scalePercent: rounded(Math.min(REPORT_PRINT_SCALE_MAX, Math.max(REPORT_PRINT_SCALE_MIN, finiteNumber(source.scalePercent, defaults.scalePercent, '缩放')))),
     fontFamily: source.fontFamily === undefined ? defaults.fontFamily : normalizePrintFontFamily(source.fontFamily),
     offsetXmm: rounded(Math.min(50, Math.max(-50, finiteNumber(source.offsetXmm, defaults.offsetXmm, '横向偏移')))),
