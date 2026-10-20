@@ -3120,15 +3120,6 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
           </details>
           <div class="print-button-row">
             <el-button
-              v-if="reportGroup === 'regular'"
-              :icon="FolderOpened"
-              :loading="selectedHistoryRun ? archivingId === selectedHistoryRun.id : false"
-              :disabled="!canArchiveHistoryRun(selectedHistoryRun)"
-              @click="archiveHistoryRun(selectedHistoryRun)"
-            >
-              {{ selectedHistoryRun?.archivedAt ? '已月结' : '月结该月' }}
-            </el-button>
-            <el-button
               :icon="Printer"
               :loading="printing"
               :disabled="printing || salaryPdfExporting || (isHtmlReportPreviewActive && (salaryPreviewLoading || !salaryPreviewHtml || Boolean(salaryPreviewError))) || (!isSalaryWebPreviewActive && (!activeSheet || (!isReportPrintSheet(activeSheet.name) && !isVoucherPrintSheet(activeSheet.name))))"
@@ -3880,14 +3871,16 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 }
 
 .report-toolbar {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(620px, 42%);
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   padding: 14px;
   border-bottom: 1px solid var(--border);
 }
+
+.report-toolbar > :first-child { min-width: 0; overflow-wrap: anywhere; }
 
 .report-toolbar p,
 .report-toolbar small {
@@ -3980,14 +3973,18 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
 .print-settings-panel { width: 100%; }
 .print-settings-summary { padding: 8px 0; cursor: pointer; color: var(--text-2); }
 .print-settings-summary span { margin-left: 12px; font-size: 12px; color: var(--text-3); }
-.print-settings-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; padding: 10px 0; align-items: end; }
+.print-settings-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; padding: 10px 0; align-items: start; }
 .print-settings-grid .printer-selects,
 .print-settings-grid .voucher-offset-controls,
 .print-settings-grid .report-offset-controls { display: contents; }
 .print-settings-grid .print-font-control { grid-column: 3; grid-row: 1; }
 .print-settings-grid .print-profile-actions { grid-column: auto; flex-wrap: wrap; }
 .print-settings-grid :deep(.system-print-font) { min-width: 0; width: 100%; max-width: 100%; }
-.print-settings-grid :deep(.font-controls .el-select) { min-width: 0; width: auto; flex: 1; }
+.print-settings-grid :deep(.font-controls .el-select) { min-width: 0; width: auto; flex: 1; --el-component-size: 24px; }
+@media (max-width: 960px) {
+  .report-toolbar { grid-template-columns: 1fr; }
+  .print-controls { justify-self: end; max-width: 760px; }
+}
 @media (max-width: 720px) {
   .print-settings-grid { grid-template-columns: 1fr; }
   .print-settings-grid .print-font-control { grid-column: auto; grid-row: auto; }

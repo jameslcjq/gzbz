@@ -9,18 +9,20 @@ import ts from 'typescript'
 import electronPath from 'electron'
 import { expect, it } from 'vitest'
 
-it('R-PRINT-20261021-02 真实模板默认折叠，展开三列，方向可切换且操作按钮始终可用', () => {
+it('R-PRINT-20261021-02 真实模板打印设置居右对齐、默认折叠、三列且不含重复月结按钮', () => {
   const sfc = parse(readFileSync(resolve('src/renderer/src/components/MonthlyPayrollPage.vue'), 'utf8')).descriptor
   const ast = baseParse(sfc.template!.content)
   function find(node: any): any {
     if (node.type === NodeTypes.ELEMENT && node.props.some((p: any) => p.name === 'class' && p.value?.content === 'print-controls')) return node
     for (const child of node.children ?? []) { const found = find(child); if (found) return found }
   }
-  const fragment = find(ast).loc.source
+  const fragment = '<div class="report-toolbar"><div class="report-info">报表视图 · 2026年10月<br>工资导入文件</div>' + find(ast).loc.source + '</div>'
   const code = compile(fragment, { mode: 'function', expressionPlugins: ['typescript'] }).code
   const render = ts.transpileModule(`function makeRender(Vue){${code}}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+  const fontSfc = parse(readFileSync(resolve('src/renderer/src/components/SystemPrintFontSelect.vue'), 'utf8')).descriptor
+  const fontRender = compile(fontSfc.template!.content, { mode: 'function' }).code
   const dir = mkdtempSync(join(tmpdir(), 'gongzi-print-controls-'))
-  const css = sfc.styles.map(style => style.content.replace(/:deep\(([^)]+)\)/g, '$1')).join('\n')
+  const css = [...sfc.styles, ...fontSfc.styles].map(style => style.content.replace(/:deep\(([^)]+)\)/g, '$1')).join('\n')
   writeFileSync(join(dir, 'view.html'), `<!doctype html><html><head><meta charset="UTF-8">
     <link rel="stylesheet" href="${pathToFileURL(resolve('node_modules/element-plus/dist/index.css'))}">
     <style>body{margin:20px;font-family:sans-serif;--text-3:#606266;--text-2:#303133} ${css}</style></head><body><div id="app"></div>
@@ -39,7 +41,7 @@ it('R-PRINT-20261021-02 真实模板默认折叠，展开三列，方向可切�
       savePrintSettings:()=>{},updateCurrentReportProfile:p=>{Object.assign(profile.value,p);window.changes.push(p)},restoreRecommendedReportProfile:()=>{},
       archiveHistoryRun:()=>{},printCurrentReport:()=>{},printAllReports:()=>{},exportSalaryWorkbookPdf:()=>{},exportSalaryExcel:()=>{},openSourceSalaryWorkbook:()=>{},
       isReportPrintSheet:()=>true,isVoucherPrintSheet:()=>false
-    })}).use(ElementPlus).component('SystemPrintFontSelect',{template:'<div><select aria-label="字体"><option>模板默认字体</option></select></div>'}).mount('#app');
+    })}).use(ElementPlus).component('SystemPrintFontSelect',{props:['modelValue','disabled'],render:(function(Vue){${fontRender}})(Vue),setup:()=>({loading:false,loaded:false,missing:false,error:'',fonts:[],sampleStyle:{},PRINT_FONT_SAMPLE:'工资发放汇总 123,456.78',refresh:()=>{},selectFont:()=>{}})}).mount('#app');
     </script></body></html>`)
   writeFileSync(join(dir, 'harness.cjs'), `
     const {app,BrowserWindow}=require('electron'),fs=require('node:fs'),path=require('node:path');
@@ -51,10 +53,16 @@ it('R-PRINT-20261021-02 真实模板默认折叠，展开三列，方向可切�
         const initial={open:panel.open,visible:grid.checkVisibility({contentVisibilityAuto:true}),buttonsOutside:!panel.contains(buttons),actions:buttons.textContent};
         panel.querySelector('summary').click();await Vue.nextTick();
         const columns=getComputedStyle(grid).gridTemplateColumns.split(' ').length;
+        const info=document.querySelector('.report-info').getBoundingClientRect(),right=document.querySelector('.print-controls').getBoundingClientRect();
+        const fields=Array.from(grid.querySelectorAll('.printer-selects > label,.print-font-control'));
+        const labelTops=fields.map(e=>e.getBoundingClientRect().top);
+        const controlTops=fields.map(e=>e.querySelector('.el-select').getBoundingClientRect().top);
+        const aligned=labelTops.every(v=>Math.abs(v-labelTops[0])<1)&&controlTops.every(v=>Math.abs(v-controlTops[0])<1);
+        const rightAligned=right.left>=info.right&&Math.abs(right.top-info.top)<1;
         Array.from(panel.querySelectorAll('.el-radio-button')).find(e=>e.textContent.includes('横向')).querySelector('input').click();await new Promise(requestAnimationFrame);await Vue.nextTick();
         const summary=panel.querySelector('summary').textContent;
         panel.querySelector('summary').click();await Vue.nextTick();
-        return {initial,columns,summary,changes:window.changes,closed:!panel.open,buttonsVisible:buttons.getBoundingClientRect().height>0};
+        return {initial,columns,aligned,rightAligned,summary,changes:window.changes,closed:!panel.open,buttonsVisible:buttons.getBoundingClientRect().height>0};
       })()\`);
       fs.writeFileSync(path.join(__dirname,'result.json'),JSON.stringify(result));
       await win.webContents.executeJavaScript("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
@@ -69,7 +77,10 @@ it('R-PRINT-20261021-02 真实模板默认折叠，展开三列，方向可切�
   expect(run.status, run.stderr).toBe(0)
   const result = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'))
   expect(result.initial).toMatchObject({ open: false, visible: false, buttonsOutside: true })
-  for (const label of ['月结该月', '打印当前视图', '全部打印', '导出PDF', '导出Excel']) expect(result.initial.actions).toContain(label)
+  for (const label of ['打印当前视图', '全部打印', '导出PDF', '导出Excel']) expect(result.initial.actions).toContain(label)
+  expect(result.initial.actions).not.toContain('月结该月')
+  expect(result.rightAligned).toBe(true)
+  expect(result.aligned).toBe(true)
   expect(result.columns).toBe(3)
   expect(result.changes).toEqual([{ orientation: 'landscape' }])
   expect(result.summary).toContain('横向')
