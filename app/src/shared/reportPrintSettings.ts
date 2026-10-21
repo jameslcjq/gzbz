@@ -15,6 +15,18 @@ export type ReportPrintProfile = {
   fontFamily: string
   offsetXmm: number
   offsetYmm: number
+  fontSizePt?: number
+  rowHeightMm?: number
+  marginTopMm?: number
+  marginBottomMm?: number
+  marginLeftMm?: number
+  marginRightMm?: number
+  widthMode?: 'manual' | 'fit'
+  heightMode?: 'natural' | 'stretch'
+  rowsPerPage?: number
+  repeatHeader?: boolean
+  footerPosition?: 'flow' | 'bottom'
+  showPageNumbers?: boolean
 }
 export type VoucherPrintKind = 'salary' | 'reimbursement'
 export type VoucherPrintProfile = {
@@ -74,7 +86,32 @@ export function normalizeReportPrintProfile(
   if (orientation !== undefined && orientation !== 'portrait' && orientation !== 'landscape') {
     throw new Error('打印纸张方向无效')
   }
+  const extra: Partial<ReportPrintProfile> = {}
+  for (const [key, min, max] of [
+    ['fontSizePt', 6, 24], ['rowHeightMm', 3, 30],
+    ['marginTopMm', 0, 60], ['marginBottomMm', 0, 60],
+    ['marginLeftMm', 0, 60], ['marginRightMm', 0, 60], ['rowsPerPage', 1, 200]
+  ] as const) {
+    const value = source[key] === undefined ? defaults[key] : source[key]
+    if (value === undefined) continue
+    const number = finiteNumber(value, NaN, key)
+    if (!Number.isFinite(number) || number < min || number > max || (key === 'rowsPerPage' && !Number.isInteger(number))) throw new Error('打印排版参数超出范围：' + key)
+    extra[key] = rounded(number)
+  }
+  for (const [key, values] of [['widthMode', ['manual', 'fit']], ['heightMode', ['natural', 'stretch']], ['footerPosition', ['flow', 'bottom']]] as const) {
+    const value = source[key] === undefined ? defaults[key] : source[key]
+    if (value === undefined) continue
+    if (typeof value !== 'string' || !values.some(item => item === value)) throw new Error('打印排版选项无效：' + key)
+    Object.assign(extra, { [key]: value })
+  }
+  for (const key of ['repeatHeader', 'showPageNumbers'] as const) {
+    const value = source[key] === undefined ? defaults[key] : source[key]
+    if (value === undefined) continue
+    if (typeof value !== 'boolean') throw new Error('打印排版开关无效：' + key)
+    extra[key] = value
+  }
   return {
+    ...extra,
     ...(orientation === undefined ? {} : { orientation }),
     scalePercent: rounded(Math.min(REPORT_PRINT_SCALE_MAX, Math.max(REPORT_PRINT_SCALE_MIN, finiteNumber(source.scalePercent, defaults.scalePercent, '缩放')))),
     fontFamily: source.fontFamily === undefined ? defaults.fontFamily : normalizePrintFontFamily(source.fontFamily),

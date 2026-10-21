@@ -11,6 +11,15 @@ export type ReportPrintPaginationLayout = {
   offsetXmm: number
   offsetYmm: number
   maxBodyRowsPerPage?: number
+  rowsPerPage?: number
+  fontSizePt?: number
+  rowHeightMm?: number
+  marginLeftMm?: number
+  marginRightMm?: number
+  heightMode?: 'natural' | 'stretch'
+  repeatHeader?: boolean
+  footerPosition?: 'flow' | 'bottom'
+  showPageNumbers?: boolean
 }
 
 export type ReportPrintPaginationResult = { html: string; pageCount: number }
@@ -47,6 +56,9 @@ function validateLayout(layout: ReportPrintPaginationLayout): void {
   if (layout.maxBodyRowsPerPage !== undefined && (!Number.isInteger(layout.maxBodyRowsPerPage) || layout.maxBodyRowsPerPage < 1)) {
     throw new Error('打印每页行数无效')
   }
+  for (const key of ['marginLeftMm', 'marginRightMm', 'fontSizePt', 'rowHeightMm'] as const) {
+    if (layout[key] !== undefined && (!Number.isFinite(layout[key]) || layout[key]! < 0)) throw new Error('打印排版尺寸无效')
+  }
 }
 
 export function reportPrintPaginationAttributes(layout: ReportPrintPaginationLayout): string {
@@ -63,7 +75,7 @@ export function reportPrintPaginationStyle(layout: ReportPrintPaginationLayout):
     `--print-physical-width:${width}mm`, `--print-page-width:${layout.pageWidthMm}mm`,
     `--print-page-height:${layout.pageHeightMm}mm`, `--print-content-height:${layout.contentHeightMm}mm`,
     `--print-offset-x:${layout.offsetXmm}mm`, `--print-offset-y:${layout.offsetYmm}mm`,
-    `--print-left:${(layout.pageWidthMm - width) / 2 + layout.offsetXmm}mm`,
+    `--print-left:${(layout.marginLeftMm ?? 0) + (layout.pageWidthMm - (layout.marginLeftMm ?? 0) - (layout.marginRightMm ?? 0) - width) / 2 + layout.offsetXmm}mm`,
     `--print-top:${layout.topMarginMm + layout.offsetYmm}mm`
   ].join(';')
 }
@@ -83,6 +95,8 @@ export const REPORT_PRINT_PAGINATION_CSS = `
     break-after: page; page-break-after: always; overflow: visible; background: #fff;
   }
   .print-profile-page:last-child { break-after: auto; page-break-after: auto; }
+  .print-page-number { position: absolute; left: 0; width: 100%; text-align: center; font: 9pt sans-serif; color: #000; }
+  .print-footer-spacer td { border: none !important; padding: 0 !important; font-size: 0 !important; }
   .print-profile-page > .sheet {
     position: absolute; left: var(--print-left); top: var(--print-top);
     break-after: auto; page-break-after: auto;
@@ -143,14 +157,34 @@ export const REPORT_PRINT_PAGINATION_SCRIPT = String.raw`(async () => {
     const name = source.dataset.sheetName || '未命名报表';
     const layout = JSON.parse(decodeURIComponent(source.dataset.printLayout));
     const width = layout.designWidthMm * layout.scalePercent / 100;
-    const left = (layout.pageWidthMm - width) / 2 + layout.offsetXmm;
+    const leftMargin = layout.marginLeftMm || 0, rightMargin = layout.marginRightMm || 0;
+    const left = leftMargin + (layout.pageWidthMm - leftMargin - rightMargin - width) / 2 + layout.offsetXmm;
     const top = layout.topMarginMm + layout.offsetYmm;
-    const maxHeight = (layout.contentHeightMm - layout.bottomMarginMm - top) * pxPerMm;
-    if (left < -0.1 || left + width > layout.pageWidthMm + 0.1) fail(name, '放大或偏移后超出纸张左右边界');
+    const bottomMargin = Math.max(layout.bottomMarginMm, layout.showPageNumbers ? 8 : 0);
+    const maxHeight = (layout.contentHeightMm - bottomMargin - top) * pxPerMm;
+    if (left < leftMargin - 0.1 || left + width > layout.pageWidthMm - rightMargin + 0.1) fail(name, '放大或偏移后超出纸张左右边距');
     if (top < 0 || maxHeight <= 0) fail(name, '偏移后没有可用的打印高度');
     const sourceTable = source.querySelector('table.grid');
     if (!sourceTable || !sourceTable.tBodies[0]) fail(name, '缺少完整的报表表格');
+    const scale = layout.scalePercent / 100;
+    if (layout.fontSizePt) {
+      for (const cell of sourceTable.querySelectorAll('td, th')) {
+        if (!cell.closest('.r-title')) cell.style.setProperty('font-size', (layout.fontSizePt / scale) + 'pt', 'important');
+      }
+    }
+    if (layout.rowHeightMm) {
+      for (const row of sourceTable.tBodies[0].rows) {
+        if (!row.dataset.printFooter) row.style.height = (layout.rowHeightMm / scale) + 'mm';
+      }
+    }
     const groups = rowGroups(Array.from(sourceTable.tBodies[0].rows));
+    if (layout.footerPosition === 'bottom') {
+      if (groups.some(group => group.some(row => row.dataset.printFooter === 'true') && group.some(row => row.dataset.printFooter !== 'true'))) {
+        fail(name, '合计签字区与明细有跨行合并，不能单独定位到底部，请选择紧随明细');
+      }
+      const index = groups.findIndex(group => group.every(row => row.dataset.printFooter === 'true'));
+      if (index >= 0) groups.splice(index, groups.length - index, groups.slice(index).flat());
+    }
     const created = [];
     const createPage = () => {
       const page = document.createElement('article');
@@ -162,6 +196,7 @@ export const REPORT_PRINT_PAGINATION_SCRIPT = String.raw`(async () => {
       page.dataset.sheetName = name;
       page.dataset.printPageIndex = String(pagesRoot.children.length + 1);
       const sheet = source.cloneNode(true);
+      if (created.length && layout.repeatHeader === false) sheet.querySelector('thead')?.remove();
       const tbody = sheet.querySelector('table.grid').tBodies[0];
       tbody.replaceChildren();
       page.appendChild(sheet);
@@ -173,8 +208,10 @@ export const REPORT_PRINT_PAGINATION_SCRIPT = String.raw`(async () => {
     };
     let current = createPage();
     for (const group of groups) {
-      if (layout.maxBodyRowsPerPage && group.length > layout.maxBodyRowsPerPage) fail(name, '单个合并区域超过每页允许的行数');
-      if (layout.maxBodyRowsPerPage && current.tbody.rows.length && current.tbody.rows.length + group.length > layout.maxBodyRowsPerPage) current = createPage();
+      const countRows = rows => layout.rowsPerPage ? Array.from(rows).filter(row => row.dataset.printFooter !== 'true').length : rows.length;
+      const groupCount = countRows(group);
+      if (layout.maxBodyRowsPerPage && groupCount > layout.maxBodyRowsPerPage) fail(name, '单个合并区域超过每页允许的行数');
+      if (layout.maxBodyRowsPerPage && countRows(current.tbody.rows) && countRows(current.tbody.rows) + groupCount > layout.maxBodyRowsPerPage) current = createPage();
       let clones = group.map((row) => row.cloneNode(true));
       const before = current.tbody.rows.length;
       current.tbody.append(...clones);
@@ -185,7 +222,34 @@ export const REPORT_PRINT_PAGINATION_SCRIPT = String.raw`(async () => {
       }
       if (current.sheet.getBoundingClientRect().height > maxHeight + tolerance) fail(name, '单行或不可拆分的合并区域超出一页可打印高度');
     }
-    for (const { page, sheet } of created) {
+    // 仅单页舒展，并限制明细行高不超过30mm；字体不拉伸，多页保持自然分页。
+    if (layout.heightMode === 'stretch' && created.length === 1) {
+      const { sheet, tbody } = created[0];
+      const rows = Array.from(tbody.rows).filter(row => !row.dataset.printFooter);
+      const spare = Math.max(0, maxHeight - sheet.getBoundingClientRect().height - 1);
+      for (const row of rows) {
+        const height = row.getBoundingClientRect().height;
+        row.style.height = (Math.max(height, Math.min(30 * pxPerMm, height + spare / rows.length)) / scale) + 'px';
+      }
+      if (sheet.getBoundingClientRect().height > maxHeight + tolerance) fail(name, '舒展后超出一页可打印高度');
+    }
+    if (layout.footerPosition === 'bottom') {
+      const { sheet, tbody } = created[created.length - 1];
+      const footer = Array.from(tbody.rows).find(row => row.dataset.printFooter === 'true');
+      const spare = maxHeight - sheet.getBoundingClientRect().height - 1;
+      if (footer && spare > 0) {
+        const spacer = document.createElement('tr'); spacer.className = 'print-footer-spacer';
+        const cell = spacer.insertCell(); cell.colSpan = Array.from(sourceTable.rows[0].cells).reduce((sum, c) => sum + c.colSpan, 0);
+        cell.style.height = (spare / scale) + 'px'; tbody.insertBefore(spacer, footer);
+      }
+    }
+    for (const [index, { page, sheet }] of created.entries()) {
+      if (sheet.getBoundingClientRect().height > maxHeight + tolerance) fail(name, '内容超出可打印高度');
+      if (layout.showPageNumbers) {
+        const number = document.createElement('div'); number.className = 'print-page-number';
+        number.style.top = (layout.contentHeightMm - bottomMargin + 2) + 'mm';
+        number.textContent = '第 ' + (index + 1) + ' 页 / 共 ' + created.length + ' 页'; page.appendChild(number);
+      }
       const bounds = page.getBoundingClientRect();
       for (const cell of Array.from(sheet.querySelectorAll('td, th'))) {
         if (!cell.textContent.trim()) continue;

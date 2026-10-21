@@ -98,6 +98,7 @@ const generateResult = ref<WorkflowRunResult | null>(null)
 const report = ref<MonthlyPayrollReportResult | null>(null)
 const activeReportSheet = ref('')
 const printPageRangeText = ref('')
+watch(activeReportSheet, () => { printPageRangeText.value = '' })
 const showA4DebugBorder = ref(false)
 const history = ref<MonthlyPayrollRun[]>([])
 const historyLoading = ref(false)
@@ -284,9 +285,13 @@ async function updateCurrentReportProfile(patch: Partial<ReportPrintProfile>): P
 }
 
 async function restoreRecommendedReportProfile(): Promise<void> {
-  await updateCurrentReportProfile(getRecommendedReportPrintProfile(
-    reportPrintKindForSheet(activeReportSheet.value), normalizeSalaryPrintPaper(printSettings.value.salaryPaper)
-  ))
+  await updateCurrentReportProfile({
+    orientation: undefined, fontSizePt: undefined, rowHeightMm: undefined,
+    marginTopMm: undefined, marginBottomMm: undefined, marginLeftMm: undefined, marginRightMm: undefined,
+    widthMode: undefined, heightMode: undefined, rowsPerPage: undefined, repeatHeader: undefined,
+    footerPosition: undefined, showPageNumbers: undefined,
+    ...getRecommendedReportPrintProfile(reportPrintKindForSheet(activeReportSheet.value), normalizeSalaryPrintPaper(printSettings.value.salaryPaper))
+  })
 }
 
 async function updateCurrentVoucherProfile(patch: Partial<VoucherPrintProfile>): Promise<void> {
@@ -3011,7 +3016,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             <summary class="print-settings-summary">
               <strong>打印设置</strong>
               <span v-if="activeSheet?.name === '报销凭证'">针式套打 · 230×132 毫米</span>
-              <span v-else>{{ SALARY_PRINT_PAPER_LABELS[normalizeSalaryPrintPaper(printSettings.salaryPaper)] }} · {{ reportPrintProfile.orientation === 'landscape' ? '横向' : '纵向' }} · 缩放 {{ reportPrintProfile.scalePercent }}%</span>
+              <span v-else>{{ SALARY_PRINT_PAPER_LABELS[normalizeSalaryPrintPaper(printSettings.salaryPaper)] }} · {{ reportPrintProfile.orientation === 'landscape' ? '横向' : '纵向' }} · {{ reportPrintProfile.widthMode === 'fit' ? '适合宽度' : `缩放 ${reportPrintProfile.scalePercent}%` }}</span>
             </summary>
             <div class="print-settings-grid">
           <div class="printer-selects">
@@ -3092,7 +3097,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
             </label>
             <label>
               <span>最终缩放 %</span>
-              <el-input-number :model-value="reportPrintProfile.scalePercent" size="small" :min="10" :max="200" :step="0.1" :precision="1" controls-position="right" :disabled="printing || salaryPdfExporting" data-testid="report-final-scale"
+              <el-input-number :model-value="reportPrintProfile.scalePercent" size="small" :min="10" :max="200" :step="0.1" :precision="1" controls-position="right" :disabled="printing || salaryPdfExporting || reportPrintProfile.widthMode === 'fit'" data-testid="report-final-scale"
                 @change="(value: number | undefined) => updateCurrentReportProfile({ scalePercent: Number(value) })" />
             </label>
             <label>
@@ -3110,11 +3115,52 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
               <SystemPrintFontSelect :model-value="reportPrintProfile.fontFamily" :disabled="printing || salaryPdfExporting"
                 @change="(fontFamily: string) => updateCurrentReportProfile({ fontFamily })" />
             </label>
+            <label>
+              <span>正文字号 pt</span>
+              <el-input-number :model-value="reportPrintProfile.fontSizePt" :min="6" :max="24" :step="0.5" :precision="1" size="small" controls-position="right" :disabled="printing || salaryPdfExporting"
+                @change="(value: number | undefined) => updateCurrentReportProfile({ fontSizePt: value })" />
+            </label>
+            <label>
+              <span>最小行高 mm</span>
+              <el-input-number :model-value="reportPrintProfile.rowHeightMm" :min="3" :max="30" :step="0.5" :precision="1" size="small" controls-position="right" :disabled="printing || salaryPdfExporting"
+                @change="(value: number | undefined) => updateCurrentReportProfile({ rowHeightMm: value })" />
+            </label>
+            <label>
+              <span>每页最多明细行</span>
+              <el-input-number :model-value="reportPrintProfile.rowsPerPage" :min="1" :max="200" :precision="0" size="small" controls-position="right" :disabled="printing || salaryPdfExporting"
+                @change="(value: number | undefined) => updateCurrentReportProfile({ rowsPerPage: value })" />
+            </label>
+            <label v-for="edge in (['Top', 'Bottom', 'Left', 'Right'] as const)" :key="edge">
+              <span>{{ { Top: '上', Bottom: '下', Left: '左', Right: '右' }[edge] }}页边距 mm</span>
+              <el-input-number :model-value="reportPrintProfile[`margin${edge}Mm`]" :min="0" :max="60" :step="1" :precision="1" size="small" controls-position="right" :disabled="printing || salaryPdfExporting"
+                @change="(value: number | undefined) => updateCurrentReportProfile({ [`margin${edge}Mm`]: value })" />
+            </label>
+            <label>
+              <span>宽度适配</span>
+              <el-select :model-value="reportPrintProfile.widthMode ?? 'manual'" size="small" :disabled="printing || salaryPdfExporting" @change="(value: 'manual' | 'fit') => updateCurrentReportProfile({ widthMode: value })">
+                <el-option label="手动缩放" value="manual" /><el-option label="适合可打印宽度" value="fit" />
+              </el-select>
+            </label>
+            <label>
+              <span>高度适配</span>
+              <el-select :model-value="reportPrintProfile.heightMode ?? 'natural'" size="small" :disabled="printing || salaryPdfExporting" @change="(value: 'natural' | 'stretch') => updateCurrentReportProfile({ heightMode: value })">
+                <el-option label="自然排版" value="natural" /><el-option label="单页舒展（行高最多30mm）" value="stretch" />
+              </el-select>
+            </label>
+            <label>
+              <span>合计与签字区位置</span>
+              <el-select :model-value="reportPrintProfile.footerPosition ?? 'flow'" size="small" :disabled="printing || salaryPdfExporting" @change="(value: 'flow' | 'bottom') => updateCurrentReportProfile({ footerPosition: value })">
+                <el-option label="紧随明细" value="flow" /><el-option label="末页底部" value="bottom" />
+              </el-select>
+            </label>
+            <label><span>每页重复表头</span><el-switch :model-value="reportPrintProfile.repeatHeader ?? true" :disabled="printing || salaryPdfExporting" @change="(value: boolean) => updateCurrentReportProfile({ repeatHeader: value })" /></label>
+            <label><span>显示页码</span><el-switch :model-value="reportPrintProfile.showPageNumbers ?? false" :disabled="printing || salaryPdfExporting" @change="(value: boolean) => updateCurrentReportProfile({ showPageNumbers: value })" /></label>
+            <label><span>当前视图打印页码</span><el-input v-model="printPageRangeText" size="small" placeholder="全部，例如 1 或 1-3,5" :disabled="printing || salaryPdfExporting" /></label>
             <div class="print-profile-actions">
               <el-button size="small" :disabled="printing || salaryPdfExporting" @click="restoreRecommendedReportProfile">恢复推荐值</el-button>
               <label class="a4-debug-toggle"><span>纸张边框</span><el-switch v-model="showA4DebugBorder" size="small" /></label>
             </div>
-            <small class="print-setting-hint">{{ printSettings.salaryPaper === 'a4' ? 'A4 整页排版' : '使用 A4 纸，每页保留顶部 130 毫米裁剪高度' }}。设置按本机打印机、当前报表和纸张分别保存。</small>
+            <small class="print-setting-hint">{{ printSettings.salaryPaper === 'a4' ? 'A4 整页排版' : '使用 A4 纸，每页保留顶部 130 毫米裁剪高度' }}。设置按本机打印机、当前报表和纸张分别保存，作用于预览、打印及PDF，Excel不变。数字留空沿用模板，每页行数留空自动。页码按报表分别计数，范围仅用于当前视图打印。末页底部仅移动已有合计及签字行。</small>
           </div>
             </div>
           </details>

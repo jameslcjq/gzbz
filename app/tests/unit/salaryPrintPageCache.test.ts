@@ -44,6 +44,19 @@ const request = () => {
 }
 
 describe('R-PRINT-20261017-01 工资计页缓存绑定实际排版输入', () => {
+  it('R-PRINT-OPTIONS-20261021 所有新增排版设置均使页数缓存失效', async () => {
+    const original = request()
+    const first = await getCachedSalaryPrintSummary(original)
+    const patches = [
+      { fontSizePt: 12 }, { rowHeightMm: 8 }, { marginTopMm: 20 }, { marginBottomMm: 20 },
+      { marginLeftMm: 10 }, { marginRightMm: 10 }, { widthMode: 'fit' as const },
+      { heightMode: 'stretch' as const }, { rowsPerPage: 10 }, { repeatHeader: false },
+      { footerPosition: 'bottom' as const }, { showPageNumbers: true }
+    ]
+    for (const patch of patches) await getCachedSalaryPrintSummary({ ...original, printProfiles: { salary: { ...profile, ...patch } } })
+    expect(state.calls).toBe(patches.length + 1)
+    expect(await getCachedSalaryPrintSummary(original)).toEqual(first)
+  })
   it('相同参数可复用；字体、缩放、任一偏移和纸型变化必须重新计页', async () => {
     const original = request()
     const first = await getCachedSalaryPrintSummary(original)

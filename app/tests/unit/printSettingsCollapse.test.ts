@@ -34,7 +34,7 @@ it('R-PRINT-20261021-02 真实模板打印设置居右对齐、默认折叠、�
       printSettings:Vue.ref({reportPrinterName:'',voucherPrinterName:'',salaryPaper:'a4'}),reportPrintProfile:profile,
       reportGroup:'regular',activeSheet:{name:'五险一金'},activeReportSheet:'五险一金',printers:[],
       SALARY_PRINT_PAPERS:['small','a4'],SALARY_PRINT_PAPER_LABELS:{a4:'A4 整页',small:'A4 裁剪版'},normalizeSalaryPrintPaper:v=>v,
-      printing:false,salaryPdfExporting:false,salaryExcelExporting:false,showA4DebugBorder:false,
+      printing:false,salaryPdfExporting:false,salaryExcelExporting:false,showA4DebugBorder:false,printPageRangeText:Vue.ref(''),
       selectedHistoryRun:{id:1},archivingId:null,isHtmlReportPreviewActive:true,isSalaryWebPreviewActive:true,salaryPreviewLoading:false,salaryPreviewHtml:'ready',salaryPreviewError:'',
       canArchiveHistoryRun:()=>true,canPrintAll:true,hasSalaryPrintSource:true,salaryPrintMode:'integrated',schoolHirePrintSheet:null,
       FolderOpened:null,Printer:null,Download:null,Document:null,printButtonText:'打印当前视图',currentPrinterLabel:'报表打印机',currentPrinterName:'',
@@ -68,6 +68,7 @@ it('R-PRINT-20261021-02 真实模板打印设置居右对齐、默认折叠、�
       await win.webContents.executeJavaScript("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
       fs.writeFileSync(path.join(__dirname,'collapsed.png'),(await win.webContents.capturePage()).toPNG());
       await win.webContents.executeJavaScript("document.querySelector('details').open=true;new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+      await new Promise(resolve=>setTimeout(resolve,200));
       fs.writeFileSync(path.join(__dirname,'expanded.png'),(await win.webContents.capturePage()).toPNG());app.quit();
     }).catch(e=>{console.error(e);app.exit(1)});
   `)

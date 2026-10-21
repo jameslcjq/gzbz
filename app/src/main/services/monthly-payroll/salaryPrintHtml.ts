@@ -175,11 +175,21 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper, sheetName: string, prin
     pageWidthMm: profile.orientation === 'landscape' ? 297 : 210,
     pageHeightMm: profile.orientation === 'landscape' ? 210 : 297,
     contentHeightMm: paper === 'small' ? 130 : profile.orientation === 'landscape' ? 210 : 297,
-    designWidthMm, topMarginMm: ['automatic', 'insurance', 'summary'].includes(kind) ? 6 : TOP_MARGIN_MM,
-    bottomMarginMm: BOTTOM_MARGIN_MM,
     ...profile,
-    maxBodyRowsPerPage: grid.maxBodyRowsPerPage
+    designWidthMm, topMarginMm: profile.marginTopMm ?? (['automatic', 'insurance', 'summary'].includes(kind) ? 6 : TOP_MARGIN_MM),
+    bottomMarginMm: profile.marginBottomMm ?? BOTTOM_MARGIN_MM,
+    maxBodyRowsPerPage: profile.rowsPerPage ?? grid.maxBodyRowsPerPage
   } : undefined
+  if (layout && profile) {
+    if (profile.widthMode === 'fit') {
+      layout.marginLeftMm ??= SIDE_MARGIN_MM
+      layout.marginRightMm ??= SIDE_MARGIN_MM
+    }
+    const availableWidth = layout.pageWidthMm - (layout.marginLeftMm ?? 0) - (layout.marginRightMm ?? 0)
+      - (profile.widthMode === 'fit' ? 2 * Math.abs(profile.offsetXmm) : 0)
+    if (availableWidth <= 0) throw new Error('打印左右边距没有留下可用宽度')
+    if (profile.widthMode === 'fit') layout.scalePercent = availableWidth / designWidthMm * 100
+  }
   const colCount = grid.colWidths.length
   const visibleCols: number[] = []
   for (let c = 0; c < colCount; c += 1) if (!grid.hiddenCols[c]) visibleCols.push(c)
@@ -188,6 +198,13 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper, sheetName: string, prin
   const headerStart = grid.borderlessLeadingRows ?? findHeaderStartRow(grid)
   const dataStart = findDataStartRow(grid, headerStart)
   const rowCount = grid.cells.length
+  // 只标记表尾连续的合计/签字行，不改变任何单元格内容或工作簿。
+  let footerStart = rowCount
+  for (let r = rowCount - 1; r >= dataStart; r -= 1) {
+    const text = (grid.cells[r] ?? []).join(' ').trim()
+    if (!text || /^(合计|总计|备注|制表|审核|复核|签字|签名|负责人|单位负责人|会计|出纳)/.test(text)) footerStart = r
+    else break
+  }
 
   // HTML 的 rowspan 不能跨 thead/tbody 行组。自动生成右页和五险一金的中间空白列
   // 正是从第 3 行一路纵向合并到末行。视觉上仍是一条完整空白列，但在行组边界
@@ -216,7 +233,7 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper, sheetName: string, prin
   const rowHtml = (r: number): string => {
     const rowClass =
       r < headerStart ? 'r-title' : r < dataStart ? 'r-head' : r === rowCount - 1 ? 'r-last' : 'r-data'
-    let html = `<tr class="${rowClass}"${profile ? ` data-source-row="${r}"` : ''}>`
+    let html = `<tr class="${rowClass}"${profile ? ` data-source-row="${r}"${r >= footerStart ? ' data-print-footer="true"' : ''}` : ''}>`
     for (const c of visibleCols) {
       const key = `${r},${c}`
       if (covered.has(key)) continue
