@@ -157,15 +157,39 @@ function getTestIdentityOverride(): HardwareIdentity | null {
   }
 }
 
+// 只缓存成功的硬件探测，不缓存授权有效性；签名、到期、撤销与单位绑定仍由每次授权检查负责。
+const HARDWARE_IDENTITY_TTL_MS = 5 * 60 * 1000
+let cachedIdentity: { value: HardwareIdentity; checkedAt: number } | undefined
+let pendingIdentity: Promise<HardwareIdentity> | undefined
+
+function copyIdentity(identity: HardwareIdentity): HardwareIdentity {
+  return { ...identity, ...(identity.deviceAliases ? { deviceAliases: [...identity.deviceAliases] } : {}) }
+}
+
 export async function getHardwareIdentity(): Promise<HardwareIdentity> {
   const testIdentity = getTestIdentityOverride()
   if (testIdentity) return testIdentity
 
+  const age = cachedIdentity ? Date.now() - cachedIdentity.checkedAt : -1
+  if (cachedIdentity && age >= 0 && age < HARDWARE_IDENTITY_TTL_MS) return copyIdentity(cachedIdentity.value)
+  if (!pendingIdentity) {
+    cachedIdentity = undefined
+    pendingIdentity = probeHardwareIdentity()
+  }
+  const pending = pendingIdentity
+  try { return copyIdentity(await pending) }
+  finally { if (pendingIdentity === pending) pendingIdentity = undefined }
+}
+
+async function probeHardwareIdentity(): Promise<HardwareIdentity> {
   try {
     if (process.platform === 'win32') {
       const raw = await readWindowsHardware()
       const identity = buildIdentityFromWindowsHardware(raw)
-      if (identity) return identity
+      if (identity) {
+        cachedIdentity = { value: identity, checkedAt: Date.now() }
+        return identity
+      }
     }
   } catch (error) {
     console.warn('[License] 读取硬件信息失败，使用稳定系统信息降级生成设备指纹:', error)
