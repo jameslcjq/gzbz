@@ -579,16 +579,13 @@ describe('R-SCHOOLHIRE-INDEPENDENT-CLOSE-20261019: 校聘按报账月存历史�
     if (order === '在职先结') await archiveMonthlyPayrollRun(1)
     if (order === '在职已存历史尚未推进') await saveAutomaticMonthCloseHistory({ year: 2026, month: 8 })
     const result = await closeTemporaryPayrollMonth({ outputId })
-    expect(result).toEqual({ period: '2026-07', reportPeriod: '2026-08', nextPeriod: '2026-08', version: 1, alreadyClosed: false })
+    expect(result).toEqual({ period: '2026-07', reportPeriod: '2026-08', nextPeriod: '2026-08', nextReportPeriod: '2026-09', version: 1, alreadyClosed: false })
     if (order !== '在职先结') await archiveMonthlyPayrollRun(1)
     // 正式月结重试的指纹不包含新增校聘档案。
     await archiveMonthlyPayrollRun(1)
     const source = await getTemporaryPayrollLedger({ period: '2026-07' })
     expect(source.status).toBe('archived'); expect(source.rows).toEqual(before.rows)
-    expect((await getTemporaryPayrollLedger({ period: '2026-08' })).rows[0]).toMatchObject({
-      preTaxNetPay: 1000, netHousingIncluded: true, earnings: { basicSalary: 1000, backPay: 0 },
-      otherDeductions: { personalTax: 0, attendanceDeduction: 0, backDeduction: 0, otherDeduction: 0 }, totals: { netPay: 1000 }, personalInsurance: before.rows[0].personalInsurance, employerInsurance: before.rows[0].employerInsurance
-    })
+    expect((await getTemporaryPayrollLedger({ period: '2026-08' })).rows).toEqual([])
     const schoolHistory = () => state.db!.prepare("SELECT p.year,p.month,r.values_json FROM history_salary_records r JOIN history_salary_periods p ON p.id=r.period_id WHERE r.batch_id LIKE 'schoolhire-close:%'").all()
     const stored = schoolHistory()
     expect(stored).toHaveLength(1)
@@ -597,7 +594,7 @@ describe('R-SCHOOLHIRE-INDEPENDENT-CLOSE-20261019: 校聘按报账月存历史�
     await cancelMonthlyPayrollMonthClose(1)
     expect(schoolHistory()).toEqual(stored)
     expect((await getTemporaryPayrollLedger({ period: '2026-07' })).status).toBe('archived')
-    expect((await getTemporaryPayrollLedger({ period: '2026-08' })).importVersion).toBe(1)
+    expect((await getTemporaryPayrollLedger({ period: '2026-08' })).importVersion).toBe(0)
     expect(state.db!.prepare('SELECT id FROM temporary_payroll_periods WHERE id=?').get(sourceId)).toBeTruthy()
     // 正式月结仍能重新执行，并继续保留校聘档案。
     await saveAutomaticMonthCloseHistory({ year: 2026, month: 8 })
@@ -608,15 +605,15 @@ describe('R-SCHOOLHIRE-INDEPENDENT-CLOSE-20261019: 校聘按报账月存历史�
     const outputId = await schoolHireOutput()
     await closeTemporaryPayrollMonth({ outputId })
     expect((await closeTemporaryPayrollMonth({ outputId })).alreadyClosed).toBe(true)
-    expect(temporaryPeriods()).toHaveLength(2)
+    expect(temporaryPeriods()).toHaveLength(1)
     expect(historyCount()).toBe(1)
     expect(state.db!.prepare("SELECT id FROM operation_batches WHERE kind='schoolhire.close-month'").all()).toHaveLength(1)
   })
-  it('已有下月工资时整体停止，不能覆盖或丢失原记录', async () => {
+  it('R-SCHOOLHIRE-20261023 已有下月工资仍可封存，本月月结不改下月', async () => {
     await seedTemporaryClose(7); await seedTemporaryClose(8)
     const outputId = await schoolHireOutput(), before = temporaryPeriods()
-    await expect(closeTemporaryPayrollMonth({ outputId })).rejects.toThrow('下月已有工资或归档数据')
-    expect(temporaryPeriods()).toEqual(before); expect(historyCount()).toBe(0)
+    await closeTemporaryPayrollMonth({ outputId })
+    expect(temporaryPeriods().slice(1)).toEqual(before.slice(1)); expect(historyCount()).toBe(1)
   })
   it.each(['values_json', 'raw_json'])('已月结历史的%s被改动时拒绝重复成功，不自动覆盖', async column => {
     await seedTemporaryClose(7)
@@ -624,13 +621,13 @@ describe('R-SCHOOLHIRE-INDEPENDENT-CLOSE-20261019: 校聘按报账月存历史�
     await closeTemporaryPayrollMonth({ outputId })
     state.db!.prepare(`UPDATE history_salary_records SET ${column}=? WHERE salary_type_id='local-temporary'`).run(JSON.stringify({ 姓名: '被改动的虚构记录' }))
     await expect(closeTemporaryPayrollMonth({ outputId })).rejects.toThrow('历史明细与月结留痕不一致')
-    expect(temporaryPeriods()).toHaveLength(2)
+    expect(temporaryPeriods()).toHaveLength(1)
     expect(temporaryPeriods()[0].status).toBe('archived')
   })
-  it('下月写入失败撤回历史、状态及操作批次，重试正常', async () => {
+  it('封存失败撤回历史、状态及操作批次，重试正常', async () => {
     await seedTemporaryClose(7)
     const outputId = await schoolHireOutput()
-    state.db!.exec("CREATE TRIGGER fail_schoolhire_carry BEFORE INSERT ON temporary_payroll_records WHEN (SELECT month FROM temporary_payroll_periods WHERE id=NEW.period_id)=8 BEGIN SELECT RAISE(ABORT,'模拟独立结转失败'); END")
+    state.db!.exec("CREATE TRIGGER fail_schoolhire_carry BEFORE UPDATE OF status ON temporary_payroll_periods WHEN NEW.status='archived' BEGIN SELECT RAISE(ABORT,'模拟独立结转失败'); END")
     await expect(closeTemporaryPayrollMonth({ outputId })).rejects.toThrow('模拟独立结转失败')
     expect(historyCount()).toBe(0); expect(temporaryPeriods()).toHaveLength(1); expect(temporaryPeriods()[0].status).toBe('draft')
     expect(state.db!.prepare("SELECT id FROM operation_batches WHERE kind='schoolhire.close-month'").all()).toHaveLength(0)
@@ -659,7 +656,7 @@ describe('R-SCHOOLHIRE-INDEPENDENT-CLOSE-20261019: 校聘按报账月存历史�
     await seedTemporaryClose(12)
     const outputId = await schoolHireOutput('2026-12', '2027-01')
     expect(await closeTemporaryPayrollMonth({ outputId })).toMatchObject({ reportPeriod: '2027-01', nextPeriod: '2027-01' })
-    expect(temporaryPeriods().map(row => [row.year, row.month])).toEqual([[2026, 12], [2027, 1]])
+    expect(temporaryPeriods().map(row => [row.year, row.month])).toEqual([[2026, 12]])
     expect(state.db!.prepare('SELECT year,month FROM history_salary_periods').get()).toMatchObject({ year: 2027, month: 1 })
   })
   it('历史导入只替换正式类别，保留同报账月份的独立校聘历史', async () => {
@@ -915,4 +912,15 @@ it('在职月结及反月结均不封存、复制或删除独立校聘月份', a
   await cancelMonthlyPayrollMonthClose(1)
   expect(temporaryPeriods()).toEqual(before)
   expect(await readTemporaryPayrollLedgerRows(sourceId)).toEqual(beforeRows)
+})
+
+it('R-SCHOOLHIRE-20261023 月结只推进月份，不创建下月台账', async () => {
+  await seedTemporaryClose(7)
+  const result = await closeTemporaryPayrollMonth({ outputId: await schoolHireOutput() })
+  expect(result.nextPeriod).toBe('2026-08')
+  expect(temporaryPeriods()).toHaveLength(1)
+  const next = await getTemporaryPayrollLedger({})
+  expect(next.period).toBe('2026-08')
+  expect(next.rows).toEqual([])
+  expect(next.importVersion).toBe(0)
 })

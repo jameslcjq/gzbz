@@ -22,7 +22,7 @@ function screen() {
     getUnitSettings: vi.fn().mockResolvedValue({ hasTemporaryStaff: true }),
     getTemporaryPayrollLedger: vi.fn().mockImplementation(async ({ period }) => saved(1, period)),
     reconcileTemporaryPayroll: vi.fn()
-    ,closeTemporaryPayrollMonth: vi.fn().mockResolvedValue({ period: '2026-09', reportPeriod: '2026-10', nextPeriod: '2026-10', version: 1, alreadyClosed: false })
+    ,closeTemporaryPayrollMonth: vi.fn().mockResolvedValue({ period: '2026-09', reportPeriod: '2026-10', nextPeriod: '2026-10', nextReportPeriod: '2026-11', version: 1, alreadyClosed: false })
   }
   // 执行真实组件内完整的临时导入/读取/核对逻辑，提供可控的异步 IPC 响应。
   // 不复制这些函数的实现，否则测不到组件里请求代数或赋值条件被删掉的回归。
@@ -35,7 +35,7 @@ function screen() {
   const errors = vi.fn()
   const confirm = vi.fn().mockResolvedValue('confirm')
   const state = new Function('ref', 'computed', 'watch', 'window', 'props', 'selectedPeriodText', 'ElMessage', 'cleanRemoteErrorMessage', 'pushInProgress', 'selectedMonthRuns', 'ElMessageBox', 'report', 'composePayrollReportSheets', 'activeReportSheet', 'printing', 'salaryPdfExporting', 'salaryPreviewRequestId', 'salaryPreviewHtml', 'salaryPreviewError', 'loadSalaryWorkbookHtml', 'firstVisibleSheetName',
-    code + '\nreturn {selectedSchoolHireReport,schoolHireBundle,schoolHireCompositionError,schoolHireHistoryError,reportGroup,closeSchoolHireMonth,closingSchoolHireOutputId,historyRowSpan,loadTemporaryStaffOption,refreshTemporaryPayrollState,runTemporaryReconcile,hasTemporaryStaff,temporaryImported,temporaryReconcile,temporaryReconciling,temporarySalaryPeriod,temporarySalaryImported,refreshSchoolHireHistory,schoolHireMonthOutputs,historyEntries,schoolHireHistoryRows};'
+    code + '\nreturn {schoolHireEntryPeriod,selectedSchoolHireReport,schoolHireBundle,schoolHireCompositionError,schoolHireHistoryError,reportGroup,closeSchoolHireMonth,closingSchoolHireOutputId,historyRowSpan,loadTemporaryStaffOption,refreshTemporaryPayrollState,runTemporaryReconcile,hasTemporaryStaff,temporaryImported,temporaryReconcile,temporaryReconciling,temporarySalaryPeriod,temporarySalaryImported,refreshSchoolHireHistory,schoolHireMonthOutputs,historyEntries,schoolHireHistoryRows};'
   )(ref, computed, watch, { salaryApi }, { importWatcher: { monthlyPayroll: { socialSecurityWorkbookName: '虚构社保.xlsx' } } },
     period, { error: errors, success: vi.fn() }, (error: Error) => error.message, ref(false), ref([{ id: 7 }]), { confirm }, ref(null), composePayrollReportSheets, ref(''), ref(false), ref(false), 0, ref(''), ref(''), vi.fn(async () => {}), firstVisibleSheetName)
   return { salaryApi, state, period, errors, confirm }
@@ -213,4 +213,13 @@ it('R-SCHOOLHIRE-ACCOUNTING-20261019: 同表在职下一行是校聘，数值ID�
   expect(state.historyEntries.value.map((row: { id: string }) => row.id)).toEqual(['regular:7', 'schoolhire:7'])
   expect(state.historyEntries.value[0].regular.id).toBe(7)
   expect(state.historyEntries.value[1].regular).toBeUndefined()
+})
+
+it('R-SCHOOLHIRE-20261023 校聘入口推进到11月，在职视图保持10月', async () => {
+  const { state, salaryApi, period } = screen()
+  await state.loadTemporaryStaffOption()
+  salaryApi.listTemporaryPayrollOutputs.mockResolvedValue([{ id: 1, period: '2026-09', reportPeriod: '2026-10', monthClosed: true }])
+  await state.refreshSchoolHireHistory()
+  expect(state.schoolHireEntryPeriod.value).toEqual({ reportPeriod: '2026-11', salaryPeriod: '2026-10' })
+  expect(period.value).toBe('2026-10')
 })

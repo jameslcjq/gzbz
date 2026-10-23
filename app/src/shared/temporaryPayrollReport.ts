@@ -104,6 +104,7 @@ export interface SchoolHireMonthCloseResult {
   period: string
   reportPeriod: string
   nextPeriod: string
+  nextReportPeriod: string
   version: number
   alreadyClosed: boolean
 }

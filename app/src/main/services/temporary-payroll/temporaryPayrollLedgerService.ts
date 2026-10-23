@@ -1,3 +1,4 @@
+import { schoolHireCloseReceipts, type HistorySalaryFieldConfig } from '../../../shared/historySalary'
 import type { TemporaryPayrollDeleteRequest } from '../../../shared/temporaryPayrollReport'
 import { all, get, getDatabase, run, runWithLastId } from '../../db/connection'
 import { ensureTemporaryPayrollSchema } from '../../db/temporaryPayrollSchema'
@@ -82,9 +83,18 @@ export function splitTemporaryPayrollPeriod(period: string): { year: number; mon
   return { year: Number(match[1]), month: Number(match[2]) }
 }
 
-/** 校聘工作台优先打开最近保存月份；首次打开建议上一个自然月，可自行选择。 */
+/** 校聘月结留痕推进工作月份，不依赖复制下月台账；首次打开建议上一个自然月。 */
 export async function currentTemporaryPayrollPeriod(): Promise<string> {
   const unit = await readTemporaryPayrollUnitContext()
+  const database = await getDatabase()
+  const hasHistory = await get(database, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_salary_periods'")
+  if (hasHistory) {
+    const histories = await all<{ field_configs_json: string }>(database,
+      'SELECT field_configs_json FROM history_salary_periods WHERE unit_key=?', [unit.unitKey])
+    const next = histories.flatMap(history => schoolHireCloseReceipts(JSON.parse(history.field_configs_json) as HistorySalaryFieldConfig[]))
+      .map(receipt => receipt.nextPeriod).sort().at(-1)
+    if (next) return next
+  }
   const latest = await get<{ year: number; month: number }>(await getDatabase(),
     "SELECT year,month FROM temporary_payroll_periods WHERE unit_key=? AND is_current=1 ORDER BY CASE WHEN status='archived' THEN 1 ELSE 0 END,year DESC,month DESC LIMIT 1", [unit.unitKey])
   if (latest) return `${latest.year}-${String(latest.month).padStart(2, '0')}`

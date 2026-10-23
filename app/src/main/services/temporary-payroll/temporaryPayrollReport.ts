@@ -392,7 +392,7 @@ function schoolHireSalarySheets(source: TemporaryPayrollReportSnapshot): Tempora
 
 export function buildTemporaryPayrollReport(
   snapshot: TemporaryPayrollReportSnapshot,
-  options: { includeEmployer: boolean; historical: boolean; paper?: SalaryPrintPaper; layout?: ReportPrintProfile; document?: TemporaryPayrollReportRequest['document'] }
+  options: { includeEmployer: boolean; historical: boolean; paper?: SalaryPrintPaper; layout?: ReportPrintProfile; document?: TemporaryPayrollReportRequest['document']; reportPeriod?: string }
 ): TemporaryPayrollRenderedReport {
   const salaryDocument = options.document !== undefined && options.document !== 'ledger'
   const blocked = snapshot.rows.filter(row => row.preTaxNetPay != null && !computeTemporaryPayrollLedgerRowTotals(row).complete.netPay)
@@ -425,6 +425,12 @@ export function buildTemporaryPayrollReport(
     ? schoolHireSalarySheets(snapshot).filter((_, index) => options.document === 'salary-package' || (options.document === 'salary-sheet' ? index === 0 : index === 1))
     : [payrollSheet(snapshot, options.includeEmployer), insuranceSheet(snapshot, options.includeEmployer),
       fundingSheet(snapshot, options.includeEmployer), profileSheet(snapshot), sourceSheet(snapshot, options.includeEmployer)]
+  if (salaryDocument && options.reportPeriod) {
+    for (const sheet of sheets) {
+      sheet.rows[0][0] = String(sheet.rows[0][0]) + ' · 报账月份' + options.reportPeriod.replace('-', '')
+      sheet.notes.push('工资所属月份' + snapshot.period.replace('-', '') + '；保险核对月份' + options.reportPeriod.replace('-', '') + '。本期保险单独核对，不补扣保险差额。')
+    }
+  }
   const paper = options.paper === 'small' ? 'small' : 'a4'
   const profile = options.layout ? normalizeReportPrintProfile(options.layout) : undefined
   const pagination: ReportPrintPaginationLayout | undefined = profile ? {

@@ -55,7 +55,7 @@ import {
 } from '../../src/main/services/sync/syncEngine'
 import { getTemporaryPayrollLedger, saveTemporaryPayrollLedger } from '../../src/main/services/temporary-payroll/temporaryPayrollLedgerService'
 import type { TemporaryPayrollLedger } from '../../src/shared/temporaryPayrollLedger'
-import { closeTemporaryPayrollMonth, mergeSchoolHireCarryForward } from '../../src/main/services/temporary-payroll/temporaryIndependentMonthCloseService'
+import { closeTemporaryPayrollMonth } from '../../src/main/services/temporary-payroll/temporaryIndependentMonthCloseService'
 import { deleteTemporaryPayrollOutputs } from '../../src/main/services/temporary-payroll/temporaryPayrollOutputService'
 import { captureTemporaryPayrollReportSnapshot } from '../../src/main/services/temporary-payroll/temporaryPayrollReport'
 import { savePeriod } from '../../src/main/services/historySalary'
@@ -118,7 +118,7 @@ beforeEach(async () => {
 afterEach(async () => { a?.close(); b?.close(); await rm(root, { recursive: true, force: true }) })
 
 describe('临时台账真实 SQLite + 加密同步包', () => {
-  it('R-COMBINED-20261020 下月保险合入新工资版本并同步，公积金沿用、一次项清零，历史按报账月', async () => {
+  it('R-SCHOOLHIRE-20261023 月结不合并下月保险，原数据同步保留，历史按报账月', async () => {
     const initial = await save(a, { ...temporaryPayrollOutputFixture(), importVersion: 0 })
     const insurance = structuredClone(initial.rows[0])
     for (const group of [insurance.earnings, insurance.otherDeductions]) for (const key of Object.keys(group)) (group as Record<string, number>)[key] = 0
@@ -134,19 +134,10 @@ describe('临时台账真实 SQLite + 加密同步包', () => {
     state.db = a
     await closeTemporaryPayrollMonth({ outputId: Number(inserted.lastInsertRowid) })
     const next = await ledger(a, undefined, '2026-11')
-    expect(next.importVersion).toBe(2)
-    expect(next.rows[0].personalInsurance).toMatchObject({ 'medical-basic': 25, housing: 50 })
-    expect(next.rows[0].employerInsurance.housing).toBe(75)
-    expect(next.rows[0].earnings).toMatchObject({ basicSalary: 1000, otherSalary: 20, backPay: 0 })
-    expect(Object.values(next.rows[0].otherDeductions).every(value => value === 0)).toBe(true)
-    expect((await ledger(a, 1, '2026-11')).rows[0].earnings.basicSalary).toBe(0)
+    expect(next).toEqual(insuranceLedger)
     expect(a.prepare('SELECT year,month FROM history_salary_periods').get()).toMatchObject({ year: 2026, month: 11 })
     await sync(a); expect((await sync(b)).conflicts).toBe(0)
     expect(await ledger(b, undefined, '2026-11')).toEqual(next)
-    const bad = structuredClone(next); bad.rows[0].idCard = 'UNKNOWN'
-    expect(() => mergeSchoolHireCarryForward(initial.rows, bad)).toThrow('已有工资')
-    const only = structuredClone(insuranceLedger); only.rows[0].idCard = 'UNKNOWN'
-    expect(() => mergeSchoolHireCarryForward(initial.rows, only)).toThrow('无法唯一匹配')
   })
   it('R-COMBINED-20261020 删除输出的审计和删除随增量同步，工资版本不删除', async () => {
     const value = await save(a, { ...temporaryPayrollOutputFixture(), importVersion: 0 })
@@ -172,13 +163,17 @@ describe('临时台账真实 SQLite + 加密同步包', () => {
     await close(a, '2026-10', '2026-11')
     await pair()
     expect((await ledger(b, undefined, '2026-10')).status).toBe('archived')
-    expect((await ledger(b, undefined, '2026-11')).rows.every(row => Object.values(row.otherDeductions).every(value => value === 0))).toBe(true)
+    expect((await ledger(b, undefined, '2026-11')).rows).toEqual([])
+    state.db = b
+    expect((await getTemporaryPayrollLedger({})).period).toBe('2026-11')
     expect(b.prepare('SELECT year,month FROM history_salary_periods').get()).toMatchObject({ year: 2026, month: 11 })
     state.db = b
     await savePeriod('TEST-SYNC|虚构同步学校', { year: 2026, month: 11 }, [{ year: 2026, month: 11, salaryTypeId: 'local-active', salaryCategory: '在职工资', batchId: '1', batchName: '工资', unitCode: 'TEST-SYNC', unitName: '虚构同步学校', name: '虚构在职甲', idCard: 'FICTIONAL-ACTIVE', values: { 姓名: '虚构在职甲', 应发工资: 100 }, rawValues: {} }], [], 'local', true)
     expect((await sync(b)).conflicts).toBe(0); expect((await sync(a)).conflicts).toBe(0)
     expect(a.prepare("SELECT COUNT(*) n FROM history_salary_records WHERE salary_type_id='local-temporary'").get()!.n).toBe(2)
     expect(a.prepare("SELECT COUNT(*) n FROM history_salary_records WHERE salary_type_id='local-active'").get()!.n).toBe(1)
+    state.db = a
+    await saveTemporaryPayrollLedger({ ...rowInput(temporaryPayrollOutputFixture()), period: '2026-11', expectedVersion: 0 })
     await close(a, '2026-11', '2026-12')
     expect((await sync(a)).conflicts).toBe(0); expect((await sync(b)).conflicts).toBe(0)
     expect((await ledger(b, undefined, '2026-11')).status).toBe('archived')

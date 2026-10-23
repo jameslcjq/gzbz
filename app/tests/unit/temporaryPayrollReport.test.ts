@@ -282,3 +282,22 @@ describe('校聘工资还原应发与个人代扣', () => {
   })
 
 })
+
+it('R-SCHOOLHIRE-20261023 工资表金额仅扣个税，保险差额不调整实发，报账月份明示', () => {
+  const source = snapshot()
+  source.period = '2026-09'
+  source.rows = [source.rows[0]]
+  const row = source.rows[0]
+  row.preTaxNetPay = 3000; row.netHousingIncluded = true
+  row.otherDeductions = { personalTax: 80, attendanceDeduction: 0, backDeduction: 0, otherDeduction: 0 }
+  for (const insurance of [500, 520]) {
+    row.personalInsurance.pension = insurance
+    row.totals = computeTemporaryPayrollLedgerRowTotals(row)
+    source.totals = summarizeTemporaryPayrollLedger(source.rows)
+    const report = buildTemporaryPayrollReport(source, { includeEmployer: false, historical: false, document: 'salary-sheet', reportPeriod: '2026-10' })
+    expect(row.totals.netPay).toBe(2920)
+    expect(report.sheets[0].rows[2].at(-1)).toBe(2920)
+    expect(report.html).toContain('报账月份202610')
+    expect(report.html).toContain('保险核对月份202610')
+  }
+})

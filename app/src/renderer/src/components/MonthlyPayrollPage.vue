@@ -627,6 +627,15 @@ const temporaryImported = ref<TemporaryPayrollImportResult | null>(null)
 const temporarySalaryImported = ref<TemporaryPayrollImportResult | null>(null)
 const schoolHireOutputs = ref<import('@shared/temporaryPayrollReport').TemporaryPayrollOutputHistory[]>([])
 const schoolHireHistoryError = ref('')
+const schoolHireEntryPeriod = computed(() => {
+  const next = schoolHireOutputs.value.filter(item => item.monthClosed).map(item => {
+    const [year, month] = item.reportPeriod.split('-').map(Number)
+    return new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 7)
+  }).sort().at(-1)
+  const reportPeriod = next && next > selectedPeriodText.value ? next : selectedPeriodText.value
+  const [year, month] = reportPeriod.split('-').map(Number)
+  return { reportPeriod, salaryPeriod: new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7) }
+})
 let schoolHireHistorySequence = 0
 const schoolHireMonthOutputs = computed(() => schoolHireOutputs.value.filter(item => item.reportPeriod === selectedPeriodText.value))
 async function refreshSchoolHireHistory(): Promise<void> {
@@ -726,11 +735,11 @@ async function closeSchoolHireMonth(item: import('@shared/temporaryPayrollReport
   closingSchoolHireOutputId.value = item.id
   try {
     const next = new Date(Date.UTC(Number(item.period.slice(0, 4)), Number(item.period.slice(5)), 1)).toISOString().slice(0, 7)
-    await ElMessageBox.confirm(`工资所属月份${item.period.replace('-', '')}（第${item.version}版）保存到${item.reportPeriod.replace('-', '')}历史工资信息，人员和工资结转至${next.replace('-', '')}。个税、补发补扣、考勤及其他一次性扣款清零；基本工资、其他工资和保险金额沿用，保险需重新核对。月结后本月只读，在职工资不受影响。`, '确认校聘月结', { type: 'warning', confirmButtonText: '确认月结', cancelButtonText: '取消' })
+    await ElMessageBox.confirm(`工资所属月份${item.period.replace('-', '')}（第${item.version}版）保存到${item.reportPeriod.replace('-', '')}历史工资信息，下一工资所属月份推进至${next.replace('-', '')}，不复制人员或工资金额；已有下月工资和保险原样保留，保险单独核对。月结后本月只读，在职工资不受影响。`, '确认校聘月结', { type: 'warning', confirmButtonText: '确认月结', cancelButtonText: '取消' })
     const result = await window.salaryApi.closeTemporaryPayrollMonth({ outputId: item.id })
     await refreshSchoolHireHistory()
     await refreshTemporaryPayrollState()
-    ElMessage.success(`${result.alreadyClosed ? '本月已月结' : '校聘月结完成'}：历史查询月份${result.reportPeriod.replace('-', '')}，下月工资${result.nextPeriod.replace('-', '')}`)
+    ElMessage.success(`${result.alreadyClosed ? '本月已月结' : '校聘月结完成'}：历史查询月份${result.reportPeriod.replace('-', '')}，下一报账月份${result.nextReportPeriod.replace('-', '')}，工资所属月份${result.nextPeriod.replace('-', '')}待按实际导入`)
   } catch (error) { if (error !== 'cancel' && error !== 'close') ElMessage.error(error instanceof Error ? error.message : String(error)) }
   finally { closingSchoolHireOutputId.value = null }
 }
@@ -749,7 +758,7 @@ async function viewSchoolHireReport(item: import('@shared/temporaryPayrollReport
   try {
     await loadSchoolHireBundle(item)
     if (sequence !== schoolHirePreviewSequence || reportPeriod !== selectedPeriodText.value || selectedSchoolHireReport.value?.id !== item.id) return
-    const result = await window.salaryApi.getTemporaryPayrollReportHtml({ period: item.period, version: item.version, document, requireCurrent: false, includeEmployer: false })
+    const result = await window.salaryApi.getTemporaryPayrollReportHtml({ period: item.period, reportPeriod: item.reportPeriod, version: item.version, document, requireCurrent: false, includeEmployer: false })
     if (sequence !== schoolHirePreviewSequence || reportPeriod !== selectedPeriodText.value || selectedSchoolHireReport.value?.id !== item.id) return
     if (!result.printSheet || result.period !== item.period || result.version !== item.version) throw new Error('校聘工资表版本或打印数据不完整，请重新读取')
     schoolHirePrintSheet.value = result.printSheet
@@ -2498,7 +2507,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
     <div v-if="hasTemporaryStaff" class="source-version-panel temporary-ledger-status" style="display:flex;align-items:center;gap:12px">
       <strong>校聘工资</strong>
       <el-button v-if="temporaryImported" size="small" text type="primary" :loading="temporaryReconciling" :disabled="!detected?.socialSecurityWorkbookName" @click="runTemporaryReconcile">核对申报期校聘保险</el-button>
-      <el-button type="primary" plain style="margin-left:auto" :disabled="loading || running" data-testid="schoolhire-reimburse" @click="schoolHireReporter?.openSalaryReport(temporarySalaryPeriod, selectedPeriodText)">校聘工资报账</el-button>
+      <el-button type="primary" plain style="margin-left:auto" :disabled="loading || running" data-testid="schoolhire-reimburse" @click="schoolHireReporter?.openSalaryReport(schoolHireEntryPeriod.salaryPeriod, schoolHireEntryPeriod.reportPeriod)">校聘工资报账 {{ schoolHireEntryPeriod.reportPeriod.replace('-', '') }}</el-button>
     </div>
 
     <div v-if="sourceVersions.length" class="source-version-panel">

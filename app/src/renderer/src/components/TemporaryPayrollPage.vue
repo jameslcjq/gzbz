@@ -252,7 +252,7 @@ async function openSalaryReport(period: string, reportPeriod?: string): Promise<
   await loadMonth()
   if (loadError.value) { ElMessage.error(loadError.value); return }
   outputDocument.value = 'salary-package'
-  if (!ledger.value?.rows.length) { ElMessage.warning(`${period.replace('-', '')} 尚未保存校聘工资`); return }
+  if (!ledger.value?.rows.length) { ElMessage.warning(`${period.replace('-', '')} 待导入或录入实际校聘工资；保险资料不能代替工资`); return }
   const request = outputRequest()
   if (!request || !props.canExport || outputBusy.value) return
   outputBusy.value = true

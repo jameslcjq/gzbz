@@ -50,7 +50,7 @@ describe('R-SCHOOLHIRE-COMMON-PRINT-20261020 校聘使用公共工资预览与�
   it('指定所属月份版本，公共预览和打印发送同一工资profile/纸张/金额，支持页码', async () => {
     const view = screen()
     await view.page.viewSchoolHireReport(view.item, 'salary-sheet')
-    expect(view.api.getTemporaryPayrollReportHtml).toHaveBeenCalledWith({ period: '2026-09', version: 2, document: 'salary-sheet', requireCurrent: false, includeEmployer: false })
+    expect(view.api.getTemporaryPayrollReportHtml).toHaveBeenCalledWith({ period: '2026-09', reportPeriod: '2026-10', version: 2, document: 'salary-sheet', requireCurrent: false, includeEmployer: false })
     expect(view.salaryPreviewHtml.value).toBe('<html>公共工资预览</html>')
     expect(view.activeReportSheet.value).toBe('校聘工资表')
     await view.page.sendOrdinaryReportToPrinter('校聘工资表')

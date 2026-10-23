@@ -62,7 +62,7 @@ function normalizeRequest(input: TemporaryPayrollReportRequest, excel = false): 
   if (input.document !== undefined && !['ledger', 'salary-package', 'salary-sheet', 'salary-voucher'].includes(input.document)) throw new Error('校聘工资输出内容无效')
   if (input.reportPeriod !== undefined && (typeof input.reportPeriod !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.reportPeriod))) throw new Error('报账月份无效')
   return {
-    reportPeriod: input.reportPeriod,
+    reportPeriod: input.reportPeriod ?? (input.document && input.document !== 'ledger' ? new Date(Date.UTC(Number(input.period.slice(0, 4)), Number(input.period.slice(5)), 1)).toISOString().slice(0, 7) : undefined),
     document: input.document ?? 'ledger',
     period: input.period, version: input.version,
     includeEmployer: input.includeEmployer ?? excel,
@@ -93,7 +93,7 @@ async function loadReport(request: Request): Promise<Context> {
     ? parseTemporaryPayrollReportSnapshot(saved.report_json, request.period, request.version)
     : parseTemporaryPayrollReportSnapshot(JSON.stringify(captureTemporaryPayrollReportSnapshot(ledger, new Date().toISOString())), request.period, request.version)
   const historical = !period.isCurrent || period.status === 'archived'
-  const report = buildTemporaryPayrollReport(snapshot, { includeEmployer: request.includeEmployer, historical, paper: request.paper, layout: request.layout, document: request.document })
+  const report = buildTemporaryPayrollReport(snapshot, { includeEmployer: request.includeEmployer, historical, paper: request.paper, layout: request.layout, document: request.document, reportPeriod: request.reportPeriod })
   if (Buffer.byteLength(report.html, 'utf8') > MAX_HTML_BYTES) throw new Error('临时工资打印内容超过 20MB，无法输出')
   return { request, periodId: period.id, historical, existingOutputId: saved?.id ?? 0, snapshot, report }
 }
@@ -224,7 +224,8 @@ async function recordOutput(context: Context, format: Format, filePath?: string,
 
 async function saveFileOutput(context: Context, format: Format, data: Buffer, extension: string): Promise<TemporaryPayrollFileResult> {
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
-  const filePath = getUniqueDataOutputPath(`${context.request.document === 'ledger' ? '校聘工资台账' : context.request.document === 'salary-sheet' ? '校聘工资表' : context.request.document === 'salary-voucher' ? '校聘工资报销凭证' : '校聘工资报账'}_${context.request.period.replace('-', '')}_v${context.request.version}_${stamp}.${extension}`)
+  const periodLabel = context.request.reportPeriod ? `报账${context.request.reportPeriod.replace('-', '')}_工资${context.request.period.replace('-', '')}` : context.request.period.replace('-', '')
+  const filePath = getUniqueDataOutputPath(`${context.request.document === 'ledger' ? '校聘工资台账' : context.request.document === 'salary-sheet' ? '校聘工资表' : context.request.document === 'salary-voucher' ? '校聘工资报销凭证' : '校聘工资报账'}_${periodLabel}_v${context.request.version}_${stamp}.${extension}`)
   let created = false
   try {
     // 独占创建防止命名后到写入前的文件竞争覆盖；失败仅清理由本次创建的文件。
@@ -409,7 +410,7 @@ export async function generateTemporaryPayrollAccounting(input: TemporaryPayroll
       if (existing.pushStatus === 'success' && (!saved || JSON.parse(saved.voucher_json).numberingVersion !== 2)) throw new Error('该版本旧校聘凭证已经推送，不能自动更换编号；请先核实外部凭证')
     }
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
-    const stem = `${input.period.replace('-', '')}_v${input.version}_${stamp}`
+    const stem = `报账${reportPeriod.replace('-', '')}_工资${input.period.replace('-', '')}_v${input.version}_${stamp}`
     const salaryFilePath = getUniqueDataOutputPath(`校聘工资报表_${stem}.xlsx`)
     const voucherFilePath = getUniqueDataOutputPath(`校聘工资记账凭证_${stem}.xlsx`)
     const created: string[] = []

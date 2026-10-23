@@ -5,8 +5,8 @@ import { ensureHistorySalaryTables, refreshHistorySalaryPeriodSummary } from '..
 import { createOperationBatch, logRecordSnapshots } from '../operationLog'
 import { schoolHireCloseReceipts, SCHOOL_HIRE_HISTORY_BATCH_PREFIX, type HistorySalaryFieldConfig, type SchoolHireCloseReceipt } from '../../../shared/historySalary'
 import type { SchoolHireMonthCloseResult } from '../../../shared/temporaryPayrollReport'
-import { computeTemporaryPayrollLedgerRowTotals, type TemporaryPayrollLedger, type TemporaryPayrollLedgerRow } from '../../../shared/temporaryPayrollLedger'
-import { getTemporaryPayrollLedger, persistTemporaryPayrollLedgerVersion, readTemporaryPayrollUnitContext, withTemporaryPayrollAmountSources } from './temporaryPayrollLedgerService'
+import { type TemporaryPayrollLedger } from '../../../shared/temporaryPayrollLedger'
+import { getTemporaryPayrollLedger, readTemporaryPayrollUnitContext } from './temporaryPayrollLedgerService'
 import { canonicalTemporarySnapshot } from './temporaryPayrollMonthClose'
 import { parseTemporaryPayrollReportSnapshot, schoolHireSalaryFigures } from './temporaryPayrollReport'
 
@@ -15,31 +15,6 @@ const fingerprint = (ledger: Pick<TemporaryPayrollLedger, 'period' | 'importVers
   createHash('sha256').update(canonicalTemporarySnapshot({ period: ledger.period, version: ledger.importVersion, rows: ledger.rows, funding: ledger.funding, remark: ledger.remark })).digest('hex')
 const split = (period: string) => ({ year: Number(period.slice(0, 4)), month: Number(period.slice(5)) })
 const nextPeriod = (period: string): string => new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5)), 1)).toISOString().slice(0, 7)
-
-/** 下月只存本期申报社保时按证件号合入工资；公积金不在社保申报范围，继续沿用工资已有金额。 */
-export function mergeSchoolHireCarryForward(carry: TemporaryPayrollLedgerRow[], target: TemporaryPayrollLedger): TemporaryPayrollLedgerRow[] {
-  if (target.status === 'archived' || target.readOnlyReason || !target.rows.length || target.rows.some(row => row.totals.grossPay !== 0 || row.totals.employerTotal <= 0 || (row.preTaxNetPay != null && row.preTaxNetPay !== 0) || Object.values(row.earnings).some(value => Number(value) !== 0) || Object.values(row.otherDeductions).some(value => Number(value) !== 0))) throw new Error('下月已有工资或归档数据，不能覆盖；仅保险台账才能合并')
-  const index = new Map<string, TemporaryPayrollLedgerRow>()
-  for (const row of target.rows) {
-    if (!row.idCard || index.has(row.idCard)) throw new Error(`下月保险台账${row.name}缺少唯一证件号码，不能合并`)
-    const matches = carry.filter(source => source.idCard === row.idCard)
-    if (matches.length !== 1 || matches[0].name !== row.name) throw new Error(`下月保险人员${row.name}与结转工资无法唯一匹配，不能合并`)
-    index.set(row.idCard, row)
-  }
-  return carry.map(source => {
-    const insurance = index.get(source.idCard)
-    if (!insurance) return source
-    const hasHousing = insurance.coverage.housing === true || (insurance.personalInsurance.housing != null && Number(insurance.personalInsurance.housing) !== 0) || (insurance.employerInsurance.housing != null && Number(insurance.employerInsurance.housing) !== 0)
-    const merged = { ...source,
-      personalInsurance: { ...insurance.personalInsurance, ...(!hasHousing ? { housing: source.personalInsurance.housing } : {}) },
-      employerInsurance: { ...insurance.employerInsurance, ...(!hasHousing ? { housing: source.employerInsurance.housing } : {}) },
-      coverage: { ...insurance.coverage, ...(!hasHousing ? { housing: source.coverage.housing } : {}) },
-      bases: { ...insurance.bases, ...(!hasHousing ? { housing: source.bases.housing } : {}) },
-      amountSources: { ...source.amountSources, ...Object.fromEntries(Object.entries(insurance.amountSources).filter(([key]) => /^(personalInsurance|employerInsurance|bases)\./.test(key) && (hasHousing || !key.endsWith('.housing')))) }
-    }
-    return { ...merged, totals: computeTemporaryPayrollLedgerRowTotals(merged) }
-  })
-}
 
 /** 独立月结：工资所属期前滚，历史归集报账期；与正式月结没有调用关系。 */
 export async function closeTemporaryPayrollMonth(input: { outputId: number }): Promise<SchoolHireMonthCloseResult> {
@@ -66,7 +41,7 @@ export async function closeTemporaryPayrollMonth(input: { outputId: number }): P
       const sourceHash = fingerprint(ledger)
       if (sourceHash !== fingerprint({ ...ledger, rows: snapshot.rows, funding: snapshot.funding, remark: snapshot.remark })) throw new Error('校聘报表金额与当前台账不一致，请重新生成')
       const target = nextPeriod(period)
-      const result = { period, reportPeriod, nextPeriod: target, version: ledger.importVersion, alreadyClosed: false }
+      const result = { period, reportPeriod, nextPeriod: target, nextReportPeriod: nextPeriod(reportPeriod), version: ledger.importVersion, alreadyClosed: false }
       const historyMonth = split(reportPeriod)
       const figures = schoolHireSalaryFigures(snapshot)
       const values = figures.rows.map(row => ({
@@ -91,9 +66,6 @@ export async function closeTemporaryPayrollMonth(input: { outputId: number }): P
       }
       if (existing || ledger.readOnlyReason) throw new Error('本月校聘历史或归档状态存在冲突，不能覆盖')
       if (Object.hasOwn(configs.find(config => config.salaryTypeId === 'local-temporary')?.columns[0]?.raw ?? {}, 'temporaryMonthClose')) throw new Error('报账月份存在旧统一月结校聘留痕，不能自动混入独立月结，请保留数据核查')
-      const targetExists = (await all(db, 'SELECT id FROM temporary_payroll_periods WHERE unit_key=? AND year=? AND month=?', [unit.unitKey, split(target).year, split(target).month])).length > 0
-      const targetLedger = targetExists ? await getTemporaryPayrollLedger({ period: target }) : null
-      if (targetLedger && (!targetLedger.isCurrent || !targetLedger.importVersion)) throw new Error('下月保险台账版本不完整，不能合并')
       const receipt: SchoolHireCloseReceipt = { version: 1, period, reportPeriod, ledgerVersion: ledger.importVersion, sourceHash, nextPeriod: target, closedAt: new Date().toISOString() }
       const batchId = await createOperationBatch(db, { kind: 'schoolhire.close-month', targetType: 'schoolhire', targetName: period, reason: '校聘工资独立月结', meta: { unitKey: unit.unitKey, schoolHireClose: receipt } })
       let historyId = history?.id
@@ -114,15 +86,6 @@ export async function closeTemporaryPayrollMonth(input: { outputId: number }): P
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, [historyId, 'local-temporary', '校聘工资', `${SCHOOL_HIRE_HISTORY_BATCH_PREFIX}${period}:v${ledger.importVersion}`, `${period.replace('-', '')}校聘工资`, unit.unitCode, unit.unitName, ledger.rows[index].name, ledger.rows[index].idCard, index, JSON.stringify(value), JSON.stringify(value)])
       await run(db, 'UPDATE history_salary_periods SET field_configs_json=? WHERE id=?', [JSON.stringify(merged), historyId])
       await refreshHistorySalaryPeriodSummary(historyId)
-      const carry = ledger.rows.map(row => {
-        const next = { ...row, earnings: { ...row.earnings, backPay: 0 }, otherDeductions: { personalTax: 0, attendanceDeduction: 0, backDeduction: 0, otherDeduction: 0 } }
-        return { ...next, totals: computeTemporaryPayrollLedgerRowTotals(next) }
-      })
-      const carriedRows = withTemporaryPayrollAmountSources(carry, 'manual', ledger.rows)
-      const nextRows = targetLedger ? mergeSchoolHireCarryForward(carriedRows, targetLedger) : carriedRows
-      await persistTemporaryPayrollLedgerVersion({ period: target, expectedVersion: targetLedger?.importVersion ?? 0, unit, rows: nextRows,
-        versionSource: 'manual', hasManualEdits: Boolean(targetLedger?.hasManualEdits), funding: targetLedger ? { ...ledger.funding, insurance: targetLedger.funding.insurance, housing: Object.values(targetLedger.funding.housing).some(Boolean) ? targetLedger.funding.housing : ledger.funding.housing } : ledger.funding,
-        remark: `从${period.replace('-', '')}校聘工资月结结转；个税及一次性扣款已清零，${targetLedger ? '保留下月已存社保金额，合并为新版本' : '保险金额待核对'}`, sourceFileName: '', sourceContentHash: '', transaction: 'batch' })
       const source = await get<Row>(db, 'SELECT * FROM temporary_payroll_periods WHERE unit_key=? AND year=? AND month=? AND is_current=1', [unit.unitKey, output.year, output.month])
       if (!source) throw new Error('校聘工资源月份已变化')
       await logRecordSnapshots(db, { batchId, tableName: 'temporary_payroll_periods', action: 'archive', rows: [source], afterValues: { status: 'archived' } })
