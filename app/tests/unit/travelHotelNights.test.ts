@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
+import { travelDateParts } from '../../src/shared/travelSchoolForms'
 import {
   lastPlaceSegment, printedAmount as amt, printedValue as v,
   printedValueFit as vFit, toFiniteNumber as numVal
@@ -72,7 +73,7 @@ const adminAuto = functions(source('../travel-web/public/admin-travel-auto.js'),
 const component = source('src/renderer/src/reimbursement/modules/reimbursement/views/TravelReimbursementDocuments.vue')
 const printer = functions(component.slice(component.indexOf('>') + 1, component.indexOf('</script>')), [
   'travelerCountOf', 'datePartsOf', 'lodgingNights', 'bxLineRow'
-], { lastPlaceSegment, amt, v, vFit, numVal }, ['SP_FIT'])
+], { lastPlaceSegment, amt, v, vFit, numVal, travelDateParts }, ['SP_FIT'])
 
 const baseLine = { travel_date: '2026-01-01', days: 3, start_place: '沭阳县', end_place: '南京市', purpose: '测试培训', hotel_fee: 120 }
 function printedNights(line: object): string {

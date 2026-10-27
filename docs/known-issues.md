@@ -783,3 +783,19 @@ syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayroll
 回滚：代码仅回退本次增量；本次未操作生产/测试业务库，后续真实月结若需撤销须先全量备份并另行确认，不能仅回退代码；配置无变更；发布回滚必须升更高版本并两端一致，本次未打包或安装。原硬件指纹及本文已有修改保留。
 
 本次最终验证：npm.cmd run typecheck 通过；npm.cmd run build 通过；npm.cmd run test:local-master-cycle 为 97/97 通过。npm.cmd run test -- --reporter=json --outputFile=../audit-test-results.json 为 1787/1797 通过、10 项失败；本次涉及的月结持久化、同步、界面状态、报表及公共打印五组共 133 项全部通过。剩余失败为 developmentIsolation 的 6 项原生模块 ABI 不匹配、startupFailureGuard 的 2 项源文本断言、temporaryPayrollIpc 的 1 项 Windows 路径断言、temporaryPayrollOutputService 的 1 项文件清理断言；未扩大范围修改。git diff --check 通过。计划 8 个业务文件，实际修改 7 个，shared/historySalary.ts 无需变更；另更新 5 个测试文件与本说明、架构及 AGENTS 规则。未执行真实门户推送、实体打印及安装后人工验收；本次未打包、安装、提交或修改版本。
+
+### R-GZ-20261015-18：补齐审批登记单和差旅费报销单的结束日期（2026-10-27）
+
+- **验证状态**：源码与生成的打印 HTML 已验证；安装版未更新，未执行实机纸张打印。不是生产数据修复。
+- **根因 / 历史问题**：旧修复只覆盖 `travelSchoolForms.ts` 的学校报销单。`TravelReimbursementDocuments.vue` 的审批 / 登记单把最后一段的出发日当终点，差旅费报销单起止栏都直接用了 `travel_date`，多日行程仍错。历史依据见 review-findings.md 的 2026-10-15 起止日期处理记录及 travelSchoolForms.test.ts 原回归；沿用旧问题编号，补齐遗漏入口。
+- **修改**：导出并复用现有 `travelDateParts`，保持“结束日 = 起始日 + 天数 - 1”的 UTC 自然日算法；审批登记单取最早出发日和全部行程中最晚结束日，报销单逐行取对应结束日。保留当日往返、原版式、金额、住宿晚数及原记录，未修改既有日期 helper 的规则。
+- **调用方 / 影响**：`buildPages` 的 approval、reimbursement、all 路径；工具栏单项 / 全部打印及查看窗口 `printApplication` 共用这些输出。既有学校报销单、学校审核表、travel-forms-preview 脚本继续使用原渲染入口。新增共享导出不改变既有参数或返回结构。无数据库、同步登记 / 引擎、IPC / 授权、导入识别、工资月结、备份、生产配置或双机数据写入变更。
+- **计划及实际文件（完全一致）**：`app/src/renderer/src/reimbursement/modules/reimbursement/views/TravelReimbursementDocuments.vue`、`app/src/shared/travelSchoolForms.ts`；新增 `app/tests/unit/travelPrintDates.test.ts`、`app/tests/fixtures/travel-print-dates.json`；`app/tests/unit/travelHotelNights.test.ts` 只给原函数测试补入真实复用函数依赖，未改断言；以及本文。共 2 个业务源码、2 个测试、1 个虚构样例、1 份文档，未扩大范围。
+- **变更前快照**：main / `2386ae6b4a065b58c9f8c1f401ae694165b4a190`，app 2.6.57；已有 `docs/review-findings.md` 的 116 行追加及未跟踪 `Claude导出/`、`audit-test-results.json`，均原样保留。版本 / lock 未修改。没有新增依赖、schema 迁移或配置改动。
+- **先红后绿**：新测试执行实际组件完整脚本和 `buildPages`，只隔离挂载时设置 IPC / 打印设备，从最终 HTML 读日期。虚构输入全部在 fixtures 下。修改前 15 项中 13 失败、2 当日往返对照通过，明确得到“10/27 至 10/27”而非“10/27 至 10/29”；修改后 15 项全通过。覆盖多日、跨月、跨年、闰年 / 平年二月、多段最大结束日、全部打印的三张单据一致及输入不被修改。
+- **实际命令 / 基线对比**：app 下修改前后分别运行 `npm.cmd run typecheck`、`npm.cmd run test -- --reporter=dot --silent`、`npm.cmd run build`。两次类型均 0 错误，两次构建退出 0；构建仅有原有 chunk / 静动态导入提示。完整测试由 219 文件、1787 通过 / 10 失败变为 220 文件、1802 通过 / 同 10 失败；新增 15 项全通过，未让原通过测试失败。
+- **定向命令**：先运行 `npm.cmd exec -- vitest run tests/unit/travelPrintDates.test.ts --reporter=dot --silent` 证实失败；修复后运行同一 Vitest 命令并加入 travelSchoolForms、travelHotelNights、travelDetailPrint、travelReimbursementViews、travelFormNoWrap 六个文件，总计 128 项通过。最后核对 `git diff --check`、文件清单和版本差异。
+- **既有测试失败 / 其他问题**：developmentIsolation.test.ts 6 项 ABI 146/137 不匹配；startupFailureGuard.test.ts 2 项 CRLF/LF 源码断言；temporaryPayrollIpc.test.ts 1 项 Windows/POSIX 路径断言；temporaryPayrollOutputService.test.ts 1 项默认宿主运行时文件清理断言。修改前后相同，未顺手修、未跳过或删断言，不将完整套件写成全通过。
+- **未执行及原因**：未操作真实差旅记录、未连接门户 / 打印机、未安装或打包发布。此次只改打印取值，未运行工资月结及双机同步专项；完整现有单测已运行。项目无 lint 命令。
+- **四层回滚**：代码只撤销本次 6 个文件的增量，保留既有审查报告及其他工作区内容；数据无写入 / 迁移，无需数据回滚；配置和依赖未变，无需配置回滚；尚未发布，无发布回滚。未来发布后若回退，应撤代码后升更高版本并两端一致安装，不装回低版本。无本轮不可逆操作。
+- **文档与剩余风险**：本文记录漏入口原因、覆盖范围、检查和回滚。安装版需通过后续正常发布取得该修复；现场套打仍应核对一笔多日行程，但本轮未改任何位置、字体或纸型参数。

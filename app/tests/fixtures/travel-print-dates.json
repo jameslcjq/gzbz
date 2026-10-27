@@ -1,0 +1,72 @@
+{
+  "application": {
+    "id": 1,
+    "school_id": 1,
+    "school_name": "测试学校",
+    "unit_name": "测试学校",
+    "applicant_name": "测试人员甲",
+    "traveler_count": 1,
+    "created_at": "2026-10-20T08:00:00",
+    "total_amount": 120
+  },
+  "line": {
+    "start_place": "测试学校",
+    "end_place": "测试地点",
+    "purpose": "测试培训",
+    "hotel_nights": 0,
+    "hotel_fee": 0,
+    "transport_fee": 120,
+    "meal_allowance": 0,
+    "city_transport_fee": 0,
+    "allowance_amount": 0,
+    "insurance_fee": 0,
+    "ticket_fee": 0
+  },
+  "cases": [
+    {
+      "label": "当日往返",
+      "lines": [{ "travel_date": "2026-10-27", "days": 1 }],
+      "approval": [10, 27, 10, 27],
+      "reimbursement": [[10, 27, 10, 27]]
+    },
+    {
+      "label": "多日行程",
+      "lines": [{ "travel_date": "2026-10-27", "days": 3 }],
+      "approval": [10, 27, 10, 29],
+      "reimbursement": [[10, 27, 10, 29]]
+    },
+    {
+      "label": "跨月",
+      "lines": [{ "travel_date": "2026-09-30", "days": 2 }],
+      "approval": [9, 30, 10, 1],
+      "reimbursement": [[9, 30, 10, 1]]
+    },
+    {
+      "label": "跨年",
+      "lines": [{ "travel_date": "2026-12-31", "days": 2 }],
+      "approval": [12, 31, 1, 1],
+      "reimbursement": [[12, 31, 1, 1]]
+    },
+    {
+      "label": "闰年二月",
+      "lines": [{ "travel_date": "2024-02-28", "days": 3 }],
+      "approval": [2, 28, 3, 1],
+      "reimbursement": [[2, 28, 3, 1]]
+    },
+    {
+      "label": "平年二月",
+      "lines": [{ "travel_date": "2026-02-28", "days": 2 }],
+      "approval": [2, 28, 3, 1],
+      "reimbursement": [[2, 28, 3, 1]]
+    },
+    {
+      "label": "多段行程取最晚结束日，不仅取最晚出发的一段",
+      "lines": [
+        { "travel_date": "2026-10-29", "days": 1 },
+        { "travel_date": "2026-10-27", "days": 5 }
+      ],
+      "approval": [10, 27, 10, 31],
+      "reimbursement": [[10, 27, 10, 31], [10, 29, 10, 29]]
+    }
+  ]
+}

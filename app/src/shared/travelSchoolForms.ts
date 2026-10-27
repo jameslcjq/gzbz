@@ -21,7 +21,7 @@ const travelerCount = (app: any): number => {
 }
 
 /** 打印终点日期：登记只存起始日期，结束日按“起始日 + 天数 - 1”计算。 */
-const travelDateParts = (travelDate: unknown, days: unknown): { start: string[]; end: string[] } => {
+export const travelDateParts = (travelDate: unknown, days: unknown): { start: string[]; end: string[] } => {
   const start = String(travelDate || '').split('-')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(travelDate || ''))) return { start, end: start }
   const duration = Number(days)

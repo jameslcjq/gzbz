@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { renderSchoolForms } from '@shared/travelSchoolForms'
+import { renderSchoolForms, travelDateParts } from '@shared/travelSchoolForms'
 // 转义、套打值包装、人民币大写与两张学校样表共用一份实现；
 // 金额格式各留各的：这里要"整数不带小数位"对齐印刷格子，学校样表要两位小数。
 import {
@@ -424,9 +424,10 @@ function approvalHalfHtml(app: TravelApplication): string {
   const settings = settingsFor(app)
   const lines = sortedLines(app)
   const first = lines[0]
-  const last = lines[lines.length - 1] || first
+  // R-GZ-20261015-18：登记单取全部行程的最晚结束日，不能只取最后一段的出发日。
+  const endDates = lines.map(line => travelDateParts(line.travel_date, line.days).end.join('-')).sort()
   const fp = datePartsOf(first?.travel_date)
-  const lp = datePartsOf(last?.travel_date) || fp
+  const lp = datePartsOf(endDates.at(-1)) || fp
   const purposes = [...new Set(lines.map((l) => String(l.purpose || '').trim()).filter(Boolean))]
   const applyParts = datePartsOf(first?.travel_date) || datePartsOf(app.submitted_at || app.created_at)
   const routes = approvalRouteRows(lines)
@@ -620,6 +621,7 @@ function bxLineRow(entry?: BxEntry): string {
   }
   const line = entry.line
   const p = datePartsOf(line.travel_date)
+  const end = datePartsOf(travelDateParts(line.travel_date, line.days).end.join('-'))
   // 每日补助（天数×标准）与市内交通费合并记入“市内交通费”列，对齐学校纸质模板口径
   const cityAmount = numVal(line.allowance_amount) + numVal(line.city_transport_fee)
   // 三个「天数」列都要填：住宿费(第10列)、伙食补助费(第12列)、市内交通费(第14列)。
@@ -631,7 +633,7 @@ function bxLineRow(entry?: BxEntry): string {
   return `
     <tr class="bx-r-data bx-line-shift">
       <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.start_place), SP_FIT.bxPlace, 9.09)}</td>
-      <td>${v(p ? p.m : '')}</td><td>${v(p ? p.d : '')}</td><td>${vFit(lastPlaceSegment(line.end_place), SP_FIT.bxPlace, 9.09)}</td>
+      <td>${v(end ? end.m : '')}</td><td>${v(end ? end.d : '')}</td><td>${vFit(lastPlaceSegment(line.end_place), SP_FIT.bxPlace, 9.09)}</td>
       <td>${v(String(travelerCountOf(entry.app)))}</td><td colspan="2">${v(amt(line.transport_fee))}</td>
       <td class="bx-c-hotel-days">${v(numVal(line.hotel_fee) ? amt(stayDays) : '')}</td><td class="bx-c-hotel-amount">${v(amt(line.hotel_fee))}</td>
       <td class="bx-c-meal-days">${v(numVal(line.meal_allowance) ? amt(line.days) : '')}</td><td class="bx-c-meal-amount">${v(amt(line.meal_allowance))}</td>
