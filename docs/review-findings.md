@@ -3682,3 +3682,119 @@
 - **发布：** 交付为独立修复分支与草稿 PR，不合并、不部署、不制作安装包；正式发布另按既定递增版本和同版双机规则执行。
 
 本节关闭的是这 18 个已证明场景的源码缺陷路径。B39 留存的九项真实环境待验旧问题，以及用户已经接受或关闭的历史事项，保持各自最后决定；不能由本次本地通过推定全部生产业务已经完成现场验收。
+
+---
+
+## B41 — 按 20 条业务链逐项复审（2026-10-24）
+
+### 审查范围与版本
+
+- 用户要求：按既定审查规则，顺着业务线逐项审查；本轮只审查，不修复。
+- 规则依据：当前 AGENTS.md、docs/review-rules.md、maintenance-rules.md、architecture.md、known-issues.md。历史问题按最新处理记录判定，B38/B39 的 18 个修复场景以 B40 为准。
+- 分支 / commit：`main / 2386ae6b4a065b58c9f8c1f401ae694165b4a190`；app 版本 `2.6.57`。
+- 初始工作区：受跟踪文件无修改；已有未跟踪 `Claude导出/`、`audit-test-results.json`。已说明排除两项，用户随后要求“逐项审查”；本轮审查已提交版本，未读取或改动这两项。
+- 方式：追踪主要页面 / IPC / 后台入口、关键写入、保护关卡及输出；运行现有测试和类型检查；新发现用实际源码的纯内存故障注入与正向对照核实。
+- 当前规则优先：AGENTS.md:455 的 2026-10-23 校聘更新优先于前文旧说明。校聘月结不复制人员、工资或保险到下月，不新建下月台账；已存在的下月台账保留。
+- 本轮覆盖 20 条业务线的主要路径，不等于逐行审完全部源码或完成所有真实环境验收。
+
+### 逐项链路、规则对照与结论
+
+表中“遵守”限于本轮已追踪的入口、关键写入及现有回归；不将静态符合视为现场验收通过。
+
+| 项 | 业务链：入口 → 写入 / 输出 | 关卡与主要证据 | 规则结论 / 本轮结果 |
+|---|---|---|---|
+| 01 | 监控目录 / 手工 Excel → 内容识别 → 专项文件保留或直接入库 → 已导入 / 导入失败 | excelImportWatcher.ts:196、worksheetInference.ts:155、excelImport.ts:245；表头、工资类别及行内容判断，混合目标拒绝，暂缓错误保留原件重试 | **已审范围遵守**：固定本实例导入根、内容分类、中文处理目录、零有效行不伪报正常导入。没有恢复预算入口。 |
+| 02 | 初始化 / 编辑 / 清空 / 导入 → 三张正式工资表 → 当前工资和报表 | integratedSalaryInitialization.ts、excelImport.ts:491、integratedAutoImportGuard.ts；初始化独占并复查空表，非空只保留 insert，逐行期间检查，三表未月结时更晚月份暂缓；写入与失效同事务 | **已审范围遵守**：空表全量、非空只增不改、证件号×批次身份、清空单独留痕、禁止跨月抢跑。本地主本专项通过。 |
+| 03 | 调资 / 退休转换 / 退休房补 / 乡镇补贴 → 选定工资字段 → 留痕及回传 | loggedFieldUpdates.ts:20、activeRetirementTransfer.ts:551、salaryBriefAdjustment.ts、newHousingSubsidy.ts、townshipAllowanceCheck.ts；预览绑定、写前比较、当前期、稳定 UID 撤销、事务 | **已审范围遵守**：房补基数查上年 12 月历史，撤销不覆盖后来修改；旧工资不反写最新人事。未用真实人员金额验算。 |
+| 04 | 工资报账预处理 → 两种数据源 → 税 / 社保 / 补扣及来源登记 | monthlyPayroll.ts:193、monthlyPayrollPeriodChecks.ts、来源加载及期间规则；保留 salary-workbook / integrated，当前自然月及三表期间交叉检查，确认依据进入写层 | **已审范围遵守**：默认工资表模式未被静默替换；模式随记录及输出保存。实际 Office / COM 回写未执行。 |
+| 05 | 汇总生成 / 重出 → 文件和 monthly_payroll_runs → 历史、打印、推送 | monthlyPayroll.ts:515、businessOperationGate.ts、monthlyPayrollRuns.ts；生成至保存独占、三表指纹、旧结果失效、缺失文件重建、状态白名单 | **已审范围遵守**：未重现 B39 已修复的在途生成旧金额仍有效路径。金额 / 凭证规则有现有回归，真实成套打印未验收。 |
+| 06 | 工资 / 房补 / 补发回传 → 类别×批次拆分 → 门户 → 逐文件结果 | salaryPushPreparation.ts:25、backpayPushLedger.ts:38、integratedPushController.ts:175、IntegratedPortalPage.vue:846；补发按业务键防重，恢复标记 / 旧明细缺失 / success / unknown 保守拦截 | **准备规则遵守；门户闭环无法确认**：unknown 停自动重试；结果回写失败等旧路径保留 R-GZ-20261014-12/13，不重复新报。 |
+| 07 | 正式月结 / 反月结 / 中断重跑 → 正式历史 → 文件归档 → 三表推进 | monthlyPayrollRuns.ts:448、localSalarySnapshot.ts、localSalaryCycle.ts；先历史后文件再推进，封存指纹、批次回执、文件移动恢复、独占 | **已审范围遵守**：不增加验收比对门禁，正式月结不推进独立校聘。本地主本 97 项通过；真实断电和占用未测。 |
+| 08 | 历史文件导入 / 同步 / 封存 → history_salary_periods / records → 查询、打印 | historySalary.ts、historySalaryFileImport.ts、localSalarySnapshot.ts、shared/historySalary.ts；sealed / local 保护、明确业务细类替换、保留独立校聘历史 | **已审范围遵守**：封存只读，本地历史不被一体化回补覆盖；历史路径不反写最新人事。未做生产历史回补。 |
+| 09 | 校聘导入 / 编辑 / 税款核对 → 期间版本台账 → 工资表、记账材料 | temporaryPayrollLedgerService.ts、temporaryPayrollTaxReview.ts、temporaryPayrollReport.ts:325、temporaryPayrollOutputService.ts:288；单位、源指纹、期版本、唯一人员、旧预览失效、输出创建 | **已审范围遵守**：工资月与报账月分离，v3 工资已扣个人保险、只再扣税，保险独立核对。输出失败清理在项目 Electron 运行时通过。 |
+| 10 | 历史校聘“校聘月结” → 源工资月封存 / 报账月历史 / 独立回执 → 下月入口 | temporaryIndependentMonthCloseService.ts、temporaryPayrollLedgerService.ts:74、MonthlyPayrollPage.vue:623；快照、输出版本、已封存内容比对、旧统一回执隔离 | **已审范围遵守最新口径**：不复制、不创建下月台账、不合并下月保险；正式与校聘互不推进，报账月历史保留工资所属月。 |
+| 11 | 教师明细 / 人事同步 / 一致性确认 → 人事主表及子表 → 最新人事查询 | teacherDetailHrSync.ts:1、consistencyAudit.ts 及预览选择规则；事务内重建预览，确认依据与源目标比较；单位锁包含正式历史和校聘数据 | **已审范围遵守**：工资看期间、人事看最新，旧确认不能悄悄覆盖新值。未穷举所有职级简历文本。 |
+| 12 | 年度调整 / 五险核定 → 确认后写工资字段或保存核定 → 社保、公积金、税文件 | annualAdjustment.ts、insuranceAssessment.ts:83 及相关规则测试；源目标指纹、多批次选择、历史依据完整性、正常额与调整额区分 | **已审范围遵守**：空选择不自动全选；核定历史补扣不执行已禁用的应用入口。政策费率合法性及真实 Office 输出未验收。 |
+| 13 | 绩效 / 分类统计 → 历史与最新人事读取 → 绩效、统计、钻取 | performancePayroll.ts、statReports.ts:550；来源批次、人员集合、去重、汇总与钻取同集合、输出唯一命名 | **已审范围遵守**：未见派生统计反写人事。工资年报入口当前已删除，旧表登记 deprecated，不按旧文档虚报仍运行该工作流。 |
+| 14 | 发票 / 图片 / 工作簿 / OCR / 附件重传 → invoice 与附件 → 待报账列表 | 发票 IPC、repositories/index.ts:78、invoiceInstallmentService.ts、外部文件边界；有报账事实限制财务字段及删除，附件移动失败补偿，重传写前复核 | **已审范围遵守**：旧“记录拒删但附件先移走”路径已有保护。OCR 准确率及真实扫描件未测试；并发备份归第 19 项。 |
+| 15 | 报账材料预览 → 批次 / 分期确认 → 支付材料、归档 | reimbursement/ipc/reimbursement.ts:390、sourceReimbursementService.ts、invoiceInstallmentService.ts；金额按分、剩余额度、批次唯一、当前票据集合与材料指纹、事务保存 / 撤销 | **已审范围遵守**：普通编辑不能破坏已报事实，材料变化拦截旧确认。门户推送另见第 17 项。 |
+| 16 | 差旅登记 / 审批 / 手机采集 → 差旅或发票 → 报账、附件、ACK | travel-web 登记、住宿晚数、学校范围查询 / 删除；手机本地事务及去重，服务器附件查询绑定 tenant / capture，ACK 校验版本 | **差旅已审规则遵守；手机保留旧待验项**：R-GZ-20261015-07 的 ack_failed 不进入普通 pending 重试。差旅 4 组测试通过；手机服务器烟测未运行。 |
+| 17 | 一体化页面 → 受控脚本 → 凭证 / 工资 / 保险 / 直接支付 → 状态 | 目标分离、页面和单位检查、逐文件结果、公共脚本；校聘与正式分别组队 | **架构边界已审范围遵守；内网端到端无法确认**：32 脚本语法检查通过；9 项旧环境待验继续保留，不以语法通过代替成功回执。 |
+| 18 | 手动 / 自动同步 → 基线或增量包 → 双库变更 / 冲突 / ACK | syncEngine.ts:446,945,1146、historyMonthSync.ts、syncTableRegistry.ts；精确版本、表字段分类、UID、事务、重复包、连续 ACK、整月历史、报表失效、自动同步重查许可 | **已审范围遵守**：未知表字段不跳过，冲突留存，历史整月一致。Electron 双库专项通过，未操作生产两机；7 天包清理是既定规则。 |
+| 19 | 全量备份 / 专用恢复 / 回收站 → 数据库及业务根 / 原机快照 → 恢复数据 | backup.ts:550 的 SQLite 快照、恢复预校验、安全备份、失败回滚 / 维护标记；globalBackupService.ts 旧 ZIP 两输出根回写；operationLog.ts:197 原实例及期间保护 | **部分遵守，新增 1 条缺陷**：单文件字节 / 清单及 WAL 已保护，但普通备份没有冻结数据库与附件的共同业务状态，见 R-GZ-20261024-01。 |
+| 20 | 打印 / 导出 / 公共 IPC → 受限读取、沙箱渲染、输出文件 | paths.ts:95、ipcSecurity.ts、ipcGuard.ts、reimbursement/register.ts、salaryHtmlPrintService.ts:323；可信主窗口主 frame、授权角色、首次同步、开发隔离、CSP / 沙箱、输出根及防重命名 | **已审范围遵守；现场输出无法确认**：报账 electron.handle 经注册包装，不是权限绕过；工资 PDF 页面有在途防重，不把后端并发猜测报为确定缺陷。 |
+
+### R-GZ-20261024-01：全量备份期间移动附件，成功备份中的记录会指向缺失的原文件
+
+- **类型 / 模块**：缺陷；全量备份与发票附件生命周期。
+- **位置**：`app/src/main/services/backup.ts:178`、`:569`、`:576`、`:648`；`app/src/main/ipc/handlers/syncReportsIpc.ts:73`；`app/src/main/ipc/ipcSecurity.ts:57`；`app/src/main/services/businessOperationGate.ts:10`；`app/src/main/reimbursement/register.ts:34`；`app/src/main/reimbursement/repositories/index.ts:78`；`app/src/main/reimbursement/services/invoiceTrash.ts:21`。
+- **触发条件**：设置页启动普通全量备份；数据库快照已取得、附件目录尚未遍历完时，关闭设置对话框并删除一张尚未报账且带附件的发票，或重传并移动旧附件。SettingsDialog.vue:985,998 允许关闭对话框，只有备份按钮 loading；两条调用都通过普通 withBusinessOperation，可同时存在。
+- **影响**：备份显示成功，但库中仍有旧发票及旧 file_path，包内原路径已没有文件。恢复后原附件路径不可用，需要从回收目录人工找回 / 重新关联。未证明金额记录丢失，也不判为附件永久丢失。
+- **证据**：buildFullBackupPackage 先等待数据库快照，再依次异步读取各业务目录；普通入口没有独占或文件集冻结。withBusinessOperation 只在已有独占时拒绝其他 owner，普通操作之间可并行。删除票据在自身事务内正确移走附件，却不能修改已经捕获的旧数据库快照；moveManagedFileToTrash 将文件移到 _trash/YYYY-MM。
+- **实际验证**：两次运行纯内存探针，直接转译执行当前 backup.ts、businessOperationGate.ts、invoiceTrash.ts。文件系统为 Map，附件为虚构内容，数据库快照为 JSON 记录替身；JSZip、清单大小与 SHA256 为真实逻辑。在数据库快照后暂停，执行另一普通业务移走附件，再继续实际打包函数。没有创建物理备份或读取真实数据库。
+
+| 内存对照 | 另一业务是否获准 | 备份是否返回成功 | 清单大小 / 哈希是否自洽 | 快照所指原附件 | 回收目录附件 |
+|---|---|---|---|---|---|
+| 不并发修改 | 未发起 | 是 | 是 | 存在 | 无需回收 |
+| 普通备份期间移动附件 | 是 | 是 | 是 | **缺失** | 存在 |
+| 探针外层调用现有独占关卡 | 否 | 是 | 是 | 存在 | 无需回收 |
+
+- **反证检查**：恢复预校验 backup.ts:357 只核对清单与包内文件，不验证数据库 file_path 关联完整性，因而自洽清单不能发现本例。SQLite backup API 已解决 WAL，describeBackupBytes 已保证大小 / 哈希来自同一缓冲；本条不同于已修复的 R-GZ-20261013-34“read/stat 大小不一致”，不重开其结论。发票删除自身事务及附件补偿也有效。
+- **边界**：专用恢复启动、初始化、首次同步重建已有停业务或外层独占，不能据此推定设置页普通备份也独占。本条只指普通入口及无外层独占的同类调用。_trash 随包保留，仍有人工补救；真实 SQLite / 文件恢复和 UI 现场触发频率未测。
+- **把握程度**：确定（代码可达性和实际函数的内存故障注入；未实测真实恢复界面）。
+- **建议优先级**：P2。特定并发窗口生成数据与附件不对应的成功备份，仍可找回附件或重新备份。
+- **如何证明**：维护阶段使用脱敏 SQLite 和临时附件，运行真实备份处理器，在数据库快照后暂停，经正常删除入口移走附件再继续打包；恢复至另一临时目录，断言保留发票的附件均可打开。覆盖无并发、写入被拒绝、失败后关卡释放，不连接生产数据。
+- **修复方向**：普通全量备份在数据库与文件收集期间取得一致业务状态，可复用既有独占边界并核对后台文件生产者；保留恢复 / 初始化中的嵌套调用及异常释放。核心备份改动另按维护流程分析影响。
+- **状态**：待确认。
+- **审查版本**：`main / 2386ae6b4a065b58c9f8c1f401ae694165b4a190`。
+
+### 发现汇总与旧问题
+
+- **新增：P0 0、P1 0、P2 1、P3 0；确定 1、很可能 0、怀疑 0。** 不把未做现场验收、源码长度或工具运行差异报成业务缺陷。
+- 保留 9 项旧环境待验：R-GZ-20261014-12、14-13、14-29、14-33、14-34、14-35、14-36、15-07、15-11。不重复编号，不改变用户此前“等待内网”的决定。
+- 本轮重新看到的旧路径包括补发结果保存失败仅记录日志（IntegratedPortalPage.vue:924）及手机 ack_failed 不进入普通 pending 重试，已沿用旧编号。
+- B40 已关闭的场景按当前保护反向核对，包括生成独占、逐行期间、旧预览拦截、统计钻取同集合、退休撤销、公开字段白名单及单位锁，不沿用历史报告的过期结论。
+- **最需关注三项**：本次备份共同状态缺口；原 9 项门户 / 手机的现场回执验证；统一测试运行时和平台断言，恢复可信完整基线。后两项不计新增业务缺陷。
+
+### 实际执行的检查
+
+| 目录 / 命令 | 本次结果 | 边界 |
+|---|---|---|
+| 根：git status --short、git branch --show-current、git rev-parse HEAD、git diff --numstat、相关 git log | 版本如上；开始受跟踪文件干净，已有 2 项未跟踪 | 未读取这些未跟踪材料 |
+| app：`npm.cmd run typecheck` | 退出 0，无类型错误；初次捕获不足后重新确认 | 不代替运行验收 |
+| app：`npm.cmd run test -- --reporter=dot` | **219 文件：215 通过、4 失败；1797 用例：1787 通过、10 失败** | 完整基线未全绿 |
+| app：`npm.cmd exec -- vitest run tests/unit/temporaryPayrollOutputService.test.ts tests/unit/startupFailureGuard.test.ts tests/unit/temporaryPayrollIpc.test.ts --reporter=dot --silent` | **43 项：39 通过、4 失败**，3 文件失败 | 默认宿主 Node 的失败可重复 |
+| app：Node spawnSync 启动现有 Electron，ELECTRON_RUN_AS_NODE=1；执行 vitest 的 developmentIsolation.test.ts、temporaryPayrollOutputService.test.ts，参数 --reporter=dot --silent | **2 文件、72 项通过，退出 0**；Electron 42.11.3 / Node 24.19.0 / ABI 146 | 仅复跑这两个文件，未声称 Electron 全套通过；未启动生产应用 |
+| app：`npm.cmd run test:local-master-cycle` | **3 文件、97 项通过，退出 0** | 临时库 / 虚构数据，未生产月结 |
+| app：`npm.cmd run test:unified-sync-capture` | **退出 0**：捕获、基线、增量、冲突、失败重试、版本隔离及关联顺序通过 | Electron 临时双库 / 加密包，不是生产双机交换 |
+| app：`npm.cmd run check:scripts` | **32 脚本、0 失败**；3 组公共脚本包装差异 0 | 语法检查，不上传门户 |
+| travel-web：`npm.cmd run check`、`npm.cmd test` | **均退出 0**；服务器及 7 个前端脚本语法通过，登记、政策、地点、删除 4 组测试通过 | localhost 随机端口、临时虚构数据，不连接真实服务 |
+| app：PowerShell here-string 经 node 标准输入运行备份并发探针 | 两次退出 0；第二次补逐项大小 / 哈希校验；正常、并发、独占结果如上 | 完全内存化，不运行真实恢复 |
+
+完整单测 10 项失败定位：
+
+- developmentIsolation.test.ts **6 项**：宿主 Node 需要 ABI 137，已安装 better-sqlite3 为 Electron ABI 146；现有匹配 Electron 下该文件通过，未重建或安装依赖。
+- temporaryPayrollOutputService.test.ts **1 项**：宿主 Node 的文件清理故障注入断言失败；匹配 Electron 下该文件全部通过。未将宿主结果外推为生产清理缺陷，未修改断言。
+- startupFailureGuard.test.ts **2 项**：源码字符串断言要求 LF，当前源码为 CRLF；实际代码已有失败提示和退出保护。属于换行依赖，不是证明保护缺失。
+- temporaryPayrollIpc.test.ts **1 项**：断言写死 POSIX /fictional-instance/import/...，Windows path.join 返回反斜杠路径；其它确认字段正常。未改测试消除红项。
+- 上述复核没有使完整测试命令变成通过。维护阶段应统一约定运行时，并保留外部可观察的业务断言。
+
+### 覆盖限制与测试缺口
+
+- **已审查**：20 条链路主要入口、关键写入 / 撤销 / 失败路径、期间 / 版本 / 身份 / 授权与主要输出。没有宣称每个函数、格式和 UI 分支全部覆盖。
+- **新增缺口**：backupWalSnapshot.test.ts 覆盖 WAL、清单与快照失败，没有守住数据库快照与同时移动附件的共同状态。本轮内存证据不能替代维护阶段临时 SQLite / 文件往返回归。
+- **未运行手机服务器烟测**：app/reimbursement/server/test-sync-server.cjs 设置临时数据库却未设置 attachmentDir，默认附件写仓库 server/data/attachments。本轮未改脚本，也未直接运行这个未完整隔离附件目录的测试；仅静态检查 tenant 限制及 ACK 版本。该限制不另报业务缺陷。
+- **未执行现场检查**：真实门户、手机端、授权中心、生产双机同步、真实备份恢复、生产导入 / 月结 / 反月结、断电 / 磁盘满注入、Office COM、.NET 助手、打印机 / 字体及完整 Electron GUI。原因是只读审查边界，缺少对应现场环境与本轮可用脱敏样本。
+- **未执行 build / dist**：审查规则禁止打包及有副作用的构建发布；本轮未改代码，不套用修改阶段构建要求。没有安装、升级、格式化、迁移、提交、推送或部署。
+- **未接触真实数据**：未打开使用单位数据库、备份、附件、导出文件；测试仅使用已核查的临时虚构数据，新增探针完全内存化。
+- **范围外线索**：无新增需要展开的事项。已删工资年报、预算只核对当前入口和旧表登记，不恢复功能。
+- 个别初次检索候选路径不存在或 PowerShell 不展开通配路径，随后按 rg --files 定位；检索失败不计产品缺陷。
+
+### 交付与四层影响
+
+- **代码**：计划及实际均未改业务源码、测试、依赖；唯一持久修改为本文件 B41 追加。撤回本轮报告只移除本节，保留既有文字。
+- **数据**：未读取或修改生产数据，无需生产数据回滚；未断言用户现有备份已发生本问题。
+- **配置**：单位、路径、授权、导入目录、同步登记、schema、版本均未改，无需回滚。
+- **发布**：未构建、打包、安装、部署，无发布回滚。本轮为审查交付，新增问题未修复。
+
+- **最终卫生核对**：仅追加本节；原有两项未跟踪内容保持不动，源码、配置及版本无差异。报告追加后的 git diff --check 通过。
