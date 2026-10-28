@@ -1,0 +1,35 @@
+{
+  "base": {
+    "startDate": "2026-10-24",
+    "endDate": "2026-10-28",
+    "startPlace": "沭阳县桑墟镇",
+    "endPlace": "南京市鼓楼区",
+    "hotelActual": 120,
+    "travelerCount": 1
+  },
+  "cases": [
+    { "name": "当天往返", "input": { "endDate": "2026-10-24" }, "days": 1, "city": 80, "meal": 100, "nights": 0 },
+    { "name": "两天往返", "input": { "endDate": "2026-10-25" }, "days": 2, "city": 160, "meal": 200, "nights": 1 },
+    { "name": "五天行程默认只补往返", "input": {}, "days": 5, "city": 160, "meal": 500, "nights": 4 },
+    { "name": "县内当天往返", "input": { "endDate": "2026-10-24", "endPlace": "沭阳县华冲镇" }, "days": 1, "city": 40, "meal": 30, "nights": 0 },
+    { "name": "县内跨日往返", "input": { "endPlace": "沭阳县华冲镇" }, "days": 5, "city": 80, "meal": 150, "nights": 4 },
+    { "name": "宿迁市内三天", "input": { "endDate": "2026-10-26", "endPlace": "宿迁市宿城区" }, "days": 3, "city": 160, "meal": 210, "nights": 2 },
+    { "name": "多人跨日往返", "input": { "travelerCount": 3 }, "days": 5, "city": 480, "meal": 1500, "nights": 4 },
+    { "name": "多人当天往返", "input": { "travelerCount": 3, "endDate": "2026-10-24" }, "days": 1, "city": 240, "meal": 300, "nights": 0 },
+    { "name": "跨年省外往返", "input": { "startDate": "2026-12-30", "endDate": "2027-01-02", "endPlace": "上海市" }, "days": 4, "city": 160, "meal": 400, "nights": 3 },
+    { "name": "单位派车仍为零", "input": { "unitVehicleProvided": true }, "days": 5, "city": 0, "meal": 500, "nights": 4 },
+    { "name": "公务接待只影响伙食", "input": { "officialReception": true }, "days": 5, "city": 160, "meal": 0, "nights": 4 },
+    { "name": "常驻地内仍为零", "input": { "endPlace": "沭阳县桑墟镇" }, "days": 5, "city": 0, "meal": 0, "nights": 4 },
+    { "name": "缺少日期不计补助", "input": { "endDate": "" }, "days": 0, "city": 0, "meal": 0, "nights": 0 },
+    { "name": "倒置日期不计补助", "input": { "endDate": "2026-10-23" }, "days": 0, "city": 0, "meal": 0, "nights": 0 }
+  ],
+  "manualAmounts": [0, 160, 400],
+  "warningCases": [
+    { "amount": 400, "travelerCount": 1, "unitVehicleProvided": false, "warning": false },
+    { "amount": 401, "travelerCount": 1, "unitVehicleProvided": false, "warning": true },
+    { "amount": 800, "travelerCount": 2, "unitVehicleProvided": false, "warning": false },
+    { "amount": 801, "travelerCount": 2, "unitVehicleProvided": false, "warning": true },
+    { "amount": 0, "travelerCount": 1, "unitVehicleProvided": true, "warning": false },
+    { "amount": 80, "travelerCount": 1, "unitVehicleProvided": true, "warning": true }
+  ]
+}

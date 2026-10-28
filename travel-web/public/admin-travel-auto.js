@@ -69,8 +69,8 @@
     })
   }
 
-  // 伙食补助、市内交通补助默认按标准自动填。培训文件写明包食宿一类情况要能直接改成 0，
-  // 所以改过之后就认手填、不再自动覆盖；要回到标准值用这一行的「重填」。
+  // 伙食补助按原标准、市内交通补助按往返天数默认填。公务出差可手填全程金额，包食宿可改为 0；
+  // 改过之后就认手填、不再自动覆盖；要回到默认值用这一行的「重填」。
   function isManual(row, name) {
     return row.querySelector(`[name="${name}"]`)?.dataset.touched === '1'
   }
@@ -97,7 +97,8 @@
     }
     for (const [name, standard, label] of [
       ['meal_allowance', result.mealTotal, '伙食补助'],
-      ['city_transport_fee', result.cityTransportTotal, '市内交通费']
+      // 往返默认金额不是公务出差上限，手填仍按完整行程及人数核对。
+      ['city_transport_fee', result.cityTransportDaily * result.days * result.travelerCount, '市内交通费']
     ]) {
       if (!isManual(row, name)) continue
       const filled = num(row, name)
@@ -155,7 +156,7 @@
       officialReception: false,
       travelerCount: readTravelerCount()
     })
-    // 已保存金额与标准对不上，说明当初是手填的（包食宿、单位派车等），原样保留不重算。
+    // 已保存金额与当前默认值不同（含旧版全程补助、包食宿、单位派车等），按手填原样保留不重算。
     const mealManual = Math.abs(savedMeal - basic.mealTotal) > 0.005
     const cityManual = Math.abs(savedCity - basic.cityTransportTotal) > 0.005
 

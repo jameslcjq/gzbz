@@ -799,3 +799,56 @@ syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayroll
 - **未执行及原因**：未操作真实差旅记录、未连接门户 / 打印机、未安装或打包发布。此次只改打印取值，未运行工资月结及双机同步专项；完整现有单测已运行。项目无 lint 命令。
 - **四层回滚**：代码只撤销本次 6 个文件的增量，保留既有审查报告及其他工作区内容；数据无写入 / 迁移，无需数据回滚；配置和依赖未变，无需配置回滚；尚未发布，无发布回滚。未来发布后若回退，应撤代码后升更高版本并两端一致安装，不装回低版本。无本轮不可逆操作。
 - **文档与剩余风险**：本文记录漏入口原因、覆盖范围、检查和回滚。安装版需通过后续正常发布取得该修复；现场套打仍应核对一笔多日行程，但本轮未改任何位置、字体或纸型参数。
+
+### R-GZ-20261028-01：市内交通费默认只补往返，保留公务出差手填（2026-10-28）
+
+【验证状态】默认计算、扫码提交数据及后台编辑保存已验证；用户随后授权部署、打包、提交推送，线上 3 个脚本已更新并通过公网校验，实例 1 安装包核验通过。未安装、未实体打印，详见下方发布补记。
+
+【根因】原计算将市内交通日标准乘全部自然天数。用户确认学校填报默认按去、回各一天，同日往返只计一天；实际公务出差由填报人手工改金额。这是填报默认值调整，不把两天解释为政策上限。原页面还将自动金额用于超标判断，必须同时保留全程标准的比较，否则手填真实公务出差金额会被误报。
+
+【修改内容】每条行程明细的默认金额改为日标准 × min(实际自然天数, 2) × 人数；县内/县外原标准、单位派车为零、实际日期天数、伙食及住宿规则不变。手填金额（含零）保留，旧单据原金额保留，显式“重填”恢复当前默认。超标判断继续按完整行程 × 日标准 × 人数，未放开真正超标或派车补助的提示。
+
+【变更范围】计划与实际一致，未扩大范围：
+
+- 业务文件：`travel-web/public/travel-policy.js`、`travel-web/public/public-form.js`、`travel-web/public/admin-travel-auto.js`，共 3 个，均属差旅网页填报模块。
+- 测试与记录：`travel-web/test-travel-policy.cjs`、新增 `app/tests/unit/travelCityTransportDefaults.test.ts` 和 `app/tests/fixtures/travel-city-transport-defaults.json`、本文，共 7 个文件。原三天行程的金额断言由 240 改为用户明确要求的 160，其余原断言保留；不是跳过或削弱测试。
+- 直接调用：扫码 `calcRow → syncAutoAmounts / lineFromRow / overLimitMessages`；后台 `rowResult / upgradeRow → syncLegacyFields / ruleText → collectApplicationForm`；旧增强脚本的 `resultFor` 仍可使用同一返回结构。
+- 下游核对：服务端 `normalizeLine` 直接接受已填金额；桌面 `travelLocalEdit.ts` 和打印取已保存金额。本轮无同步登记/引擎、数据库结构、IPC及授权、导入识别、月结、备份、路径或两台机器数据写入变更。不涉及核心公共组件，无需额外人工确认。
+
+【测试】
+
+- 新回归 R-GZ-20261028-01 共 29 项，使用 fixtures 下虚构行程。修改前 9 失败 / 20 通过，复现五天 400 而非 160；修改后全部通过。覆盖当天/跨日、县内/县外、多人、跨年、缺少/倒置日期、派车、常驻地、手填零及全程金额、旧记录重新打开、重填及超标边界。测试执行真实政策函数、表单函数与生成的输入 HTML，浏览器 DOM 边界为模拟，未声称真实浏览器端到端验收。
+- app 下修改前后执行 `npm.cmd run typecheck`：均通过，类型错误 0 → 0。
+- app 下基线 `npm.cmd run test -- --reporter=dot --silent`：220 文件、1802 通过 / 10 失败；修改后同一命令两次为 221 文件、1830 通过 / 11 失败，均多出 `ipcBoundary` 的 5 秒扫描超时。`npm.cmd exec -- vitest run tests/unit/ipcBoundary.test.ts --reporter=dot --silent` 隔离复测 2/2 通过；不改超时或断言，再运行 `npm.cmd run test -- --maxWorkers=4 --reporter=dot --silent`，最终 1831 通过 / 与基线相同的 10 失败，新增 29 项全部通过。
+- app 定向命令：`npm.cmd exec -- vitest run tests/unit/travelCityTransportDefaults.test.ts tests/unit/travelPrintDates.test.ts tests/unit/travelSchoolForms.test.ts tests/unit/travelHotelNights.test.ts tests/unit/travelDetailPrint.test.ts tests/unit/travelReimbursementViews.test.ts tests/unit/travelFormNoWrap.test.ts --reporter=dot --silent`，7 文件 157 项全部通过。
+- travel-web 下修改前后分别执行 `npm.cmd run check`、`npm.cmd run test`：均通过；后者包括临时数据库的真实 HTTP 登记/打印/集成/扫码流程、政策、地点和删除测试，未操作生产数据库。
+- app 下修改前后分别执行 `npm.cmd run build`：均通过，退出 0。`git diff --check` 通过。项目未配置 lint。
+- 修改阶段未执行部署、打包、提交推送；用户随后授权的执行结果见下方发布补记。真实浏览器人工填报、实体打印及安装未执行。工资月结和双机同步专项未执行，因为相应代码/结构未变。
+
+【基线对比】类型错误 0 → 0；完整测试最终失败数 10 → 10，默认并发另出现可隔离通过的 IPC 扫描超时；没有删除、跳过测试或修改测试超时配置。
+
+【变更前快照】main / `c1272dfc8fc8e97b19f34629249db02e5af6bb61`，app 2.6.57、travel-web 0.1.0。原有 `docs/review-findings.md` 的 116 行追加、未跟踪 `Claude导出/` 和 `audit-test-results.json` 原样保留。本次业务文件修改前干净；版本、依赖、锁文件、配置、schema 均未改。
+
+【回滚方式】代码仅回退上述 7 个文件本次增量，保留原有未提交内容；数据无写入/迁移，无需恢复；配置无变更，无需恢复。网页回退仅恢复 `/opt/backups/travel-city-transport-20261028/before/` 内 3 个静态脚本到 `/opt/travel-web/public/`，不覆盖业务数据与配置；安装包未安装，未来安装发布若需回退仍须回退代码后升更高版本、两端一致安装，禁止降级。无不可逆操作。
+
+【历史问题检查】已查 R-GZ-20261017-09 手填住宿晚数、R-GZ-20261015-18 打印结束日期及相关回归，保留 `days` 的完整自然天数，防止结束日期和住宿晚数复发。查阅维护规范与核心公共组件清单后实施。
+
+【文档同步】本文记录用户确认的默认口径、调用影响、先红后绿结果和四层回滚；未改动原审查报告。
+
+【剩余风险】线上脚本已更新，已打开的填报页面需刷新后使用新默认值；这些脚本不在桌面安装包的打包清单内，本次已单独部署。旧金额不会批量重算。
+
+【发现的其他问题】
+
+- P2：`TravelReimbursementDocuments.vue:bxLineRow` 的市内交通“天数”栏一直使用实际 `line.days`，数据库没有单独的市内交通补助天数。五天行程手填/默认 160 元时，该栏仍显示五天；金额及行程结束日期正确。影响通用报销单天数栏，建议另行确定补助天数的存储与打印口径，不能把实际行程天数截成两天。本次未扩大到打印和数据结构。
+- P3：`ipcBoundary.test.ts` 在完整套件默认并发下出现 5 秒超时，隔离与 4 worker 完整执行通过。建议独立调查测试资源竞争，本次不删测试、不改业务或测试超时。
+- 基线遗留失败未扩大修复：`developmentIsolation` 6 项原生 ABI 146/137 不匹配、`startupFailureGuard` 2 项 CRLF/LF 断言、`temporaryPayrollIpc` 1 项 Windows/POSIX 路径断言、`temporaryPayrollOutputService` 1 项宿主文件清理断言。
+
+【是否需要数据修复】不需要，历史单据金额保留，本轮未操作生产数据。
+
+【2026-10-28 发布补记】用户明确要求“部署打包提交推送”，继续执行当前 7 个文件范围，不改版本、不打实例 2。
+
+- 部署前只读核验 `121.43.59.141` 上 `travel-web.service` 为 active/running，工作目录 `/opt/travel-web`。政策和扫码脚本与 Git 基线一致；后台脚本比基线少此前已提交并回归通过的住宿晚数保留修复，本次使用当前验证过的脚本版本。原文件及属性备份到 `/opt/backups/travel-city-transport-20261028/before/`，核对原哈希、上传哈希和 JS 语法后替换 3 个静态脚本，保留文件属主/权限。未改 server.js、Nginx、环境配置、依赖或业务库，服务无需重启。
+- 服务器执行真实政策函数：县外当天 80 元、跨日 160 元、实际 5 天仍为 5 天、原伙食 500 元；全部断言通过。公网 `https://jyj.yunbg.vip/travel/` 下 3 个脚本均 HTTP 200 且逐字节等于本地文件，`api/health` 返回正常。线上核验没有新增正式登记或打印记录。
+- app 下执行 `npm.cmd run dist` 退出 0，含本轮类型检查及构建。实例 1 安装包：`E:\工资报账\app\release\老九工资报账系统安装包-2.6.57.exe`，2026-10-28 11:08:04（北京时间），118326989 字节，Authenticode 为 NotSigned。SHA256：`9C7D8C3A1BFDBE32B2F032D82FE062FD33D6F64FDF8134AA39AA1D2CCF1D991B`。
+- 当前包内 65 个构建文件与本地构建一致，4 个关键资源一致；实际 NSIS 解出 `app-64.7z` 完整性检测通过，里面的 app.asar 和 4 个资源与已核验构建一致。桌面 app.asar 与 2026-10-27 交付相同，本轮功能变更全部在网页侧。实例 1 路径仍为 `D:\laojiu\gzbz\gongzibaozhang`，未安装或改生产数据。
+- 发布阶段沿用上一轮同一源码的 157 项差旅专项、网页全部测试、完整测试最终 1831 通过 / 10 项原有失败；无新业务代码修改，未重复整套测试。安装包、部署、公网及最终 Git 状态校验记录保存在 `app/release/2.6.57-instance1-20261028-发布校验.json` 及同前缀资料；这些产物不提交 Git。既有旧包清理在上一轮被自动审批以 blocked by policy 拒绝，本轮未重试或绕过，旧产物仍保留。

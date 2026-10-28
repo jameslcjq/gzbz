@@ -157,7 +157,8 @@
       mealDaily,
       mealTotal: mealDaily * days * travelerCount,
       cityTransportDaily,
-      cityTransportTotal: cityTransportDaily * days * travelerCount,
+      // 学校填报默认仅补往返：同日 1 天、跨日 2 天。公务出差可手填全程金额，days 仍保留实际天数。
+      cityTransportTotal: cityTransportDaily * Math.min(days, 2) * travelerCount,
       hotelDailyLimit: hotel ? hotel.daily : null,
       hotelLimit,
       hotelActual,
