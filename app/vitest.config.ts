@@ -3,6 +3,13 @@ import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
+// 原生模块和输出服务在 Windows 发布运行时验证；两组覆盖全部文件。
+const electronTests = [
+  'tests/unit/developmentIsolation.test.ts',
+  'tests/unit/temporaryPayrollOutputService.test.ts'
+]
+const testGroup = process.env.GZ_UNIT_TEST_GROUP
+if (testGroup && !['host', 'electron'].includes(testGroup)) throw new Error('未知单元测试运行组')
 
 export default defineConfig({
   resolve: {
@@ -17,7 +24,8 @@ export default defineConfig({
   test: {
     // 只收 tests/unit 下的用例；scripts/ 下的 *.test.ts 是 esbuild 跑的旧断言脚本，
     // 由 tests/unit 里的包装用例引入执行，不让 vitest 直接当测试文件收集。
-    include: ['tests/unit/**/*.test.ts'],
+    include: testGroup === 'electron' ? electronTests : ['tests/unit/**/*.test.ts'],
+    ...(testGroup === 'host' ? { exclude: electronTests } : {}),
     environment: 'node'
   }
 })

@@ -3798,3 +3798,84 @@
 - **发布**：未构建、打包、安装、部署，无发布回滚。本轮为审查交付，新增问题未修复。
 
 - **最终卫生核对**：仅追加本节；原有两项未跟踪内容保持不动，源码、配置及版本无差异。报告追加后的 git diff --check 通过。
+
+## B42 — 未覆盖分支补审与完整测试（2026-10-28）
+
+### 范围、版本及边界
+
+- **审查版本**：main / `84374eacc6e45f1fac1465cf3e98bf253243b509`；app `2.6.57`。
+- **请求**：继续深入审查工资及剩余业务代码、补查异常分支、运行完整测试；只审查，不修改代码，不操作生产数据，统一报告。
+- **起始工作区**：无已跟踪修改；已有未跟踪 `Claude导出/`、`audit-test-results.json` 保留不动。没有读取这些内容作为本轮测试结果。
+- **实际修改**：仅按 review-rules.md 的报告例外追加本节；未改源码、测试、依赖、版本、配置，未提交或推送。
+- **发现汇总**：新增 P0 0、P1 0、P2 1、P3 0；新增缺陷把握程度为确定。测试失败及待证实线索单列，不混作已确认业务缺陷。
+
+### 补查链路与规则对照
+
+| 补查范围 | 入口、写入/读取与出口 | 本轮结论及反证 |
+|---|---|---|
+| 工资初始化、直接导入与撤销 | integratedSalaryInitialization → 内容预览、三表空表检查、备份、导入、失败恢复；activeRetirementTransfer / operationLog → 快照、稳定身份、期间守卫、事务恢复 | 复核初始化拒绝非空三表、旧期间恢复拒绝、跨机退休撤销稳定身份。没有把合法的独立清空流程判成导入覆盖。通用回收站逐行冲突/失败计数不等于独立退休撤销允许半完成。 |
+| 人事同步及职称履历导入 | masterSyncConfirmation、rankResumeImport → 姓名/身份匹配、确认差异；WorksheetView → 人事子表 IPC → 学历/资格/任教/履历 | 确认值绑定来源、目标及当前值；重名不猜身份证。子表异步显示新增一项问题，见下。App 主列表已有请求序号保护，不能代替详情子表自己的保护。 |
+| 五险核定与历史补扣状态 | insuranceAssessment → 来源/工资/历史/单位/校聘指纹 → 核对表 → 确认事务；执行/取消结果写回报表快照 | 来源变化、核对表变化、旧期、封存、已上传/结果不明的取消限制均有对应关卡；历史补扣只计算导出的已确认口径未改。 |
+| 校聘独立月结与申报核对 | temporaryIndependentMonthCloseService → 输出版本/快照核对 → 报账月历史及源工资封存；temporaryPayrollReconcileService → 当期申报缺行/人数/金额 | 按 AGENTS.md 2026-10-23 更新核对：不新建下月台账，不复制人员、工资或保险。重复月结校验留痕及明细；核对流程不额外阻断正式月结。architecture.md 开头仍有旧“合入下月台账”说明，以最新业务规则和当前实现为准。 |
+| 通用报账导入及缓存 | ImportDialog → import:execute → 字段白名单、受控文件、事务；pendingFileStore → 识别缓存 | beforeInsert 在调用方导入事务内，不能因 helper 没有自己的事务直接报部分提交。当前 ImportDialog 可达使用点为锁定的银行账号/记账科目，未把旧 integration 分支直接推断为正常菜单业务。缓存失败与业务入库失败分别看待。 |
+| 差旅接收、修改、作废及报账 | 远程读取 → travelLocalCopyService 接收主本 → 编辑/作废 → travelBatchReimbursementService → 来源批次 | 接收原件不受后续网页改删覆盖；已报账限制编辑/作废；本地作废不被刷新复活；同名多银行账户拒绝猜测；来源批次防重复。离线只降级网络错误，保存错误不伪装成缓存成功。 |
+| 手机发票服务及附件 | localhost 隔离服务器 → 租户/用户认证 → 收集/附件 → 桌面导入/ACK | 静态复核租户条件、版本 ACK、附件路径，补跑此前未运行的完整烟测。旧 ACK 失败不重试问题仍按原暂缓记录管理，未重复新增。 |
+| 备份、应急恢复及 ZIP 异常 | backup / restoreMarker / emergencyRestoreDatabase / safeZip → 候选包验证、安全备份、维护标记、文件写回 | 坏标记失败关闭；应急候选库只读检查；旧全量备份并发一致性问题 R-GZ-20261024-01 仍有效。补查测试清理失败与 ZIP 流生命周期，不把测试 beforeEach 失败直接说成真实恢复损坏。 |
+| 同步恢复与包清理 | syncBusinessGuard / syncPackageRetention → 首次接收未完成限制、恢复入口白名单、过期包清理 | 首次同步未完成禁止普通业务；首次包保留、已知文件名筛选、符号链接和替换检测已核对。7 天清理规则按用户既定决定，不重新报为数据丢失缺陷。 |
+| 外部站点与下载 | main.ts / windowSecurity → 配置来源、导航限制、frame 凭据填充、内容分类下载 | 顶层来源/跳转白名单是自动填充的反证，未仅凭可注册域判断就报告任意站点窃取密码。人员经费预填现有页面传 archive:false，归档提示线索不满足当前页面触发条件。 |
+| 页面并发及历史查看 | App.vue、WorksheetView、HistorySalaryPage、ImportDialog → 查询与预览 | 补看主列表请求序号、详情对象绑定、搜索防抖及导入步骤；只有下述人事详情场景完成可重复源码级证明。其他 UI 时序未扩大为确定问题。 |
+
+### R-GZ-20261028-01：人事详情切换后旧请求可显示前一人员的子表
+
+- **类型 / 模块**：缺陷；人事详情查询与显示。
+- **位置**：`app/src/renderer/src/components/WorksheetView.vue:157`、`:172`、`:174`、`:238`、`:491`、`:1063`；读取服务 `app/src/main/services/worksheetRecords.ts:504`。
+- **触发条件**：打开甲的人事详情，子表 IPC 尚未返回时点击乙；甲响应先返回，乙响应仍在等待。无需服务器乱序，也不需要修改数据。
+- **影响**：标题、基本信息已属于乙，学历、资格、任教或工作履历却可暂时来自甲；旧请求的 finally 同时把共享 loading 设为 false，让错误内容正常显示。乙响应到达后会纠正。已证明的是查询串显，没有证明错误工资计算或数据库串写。
+- **证据**：直接提取当前源码 watch(selectedRecord) 回调，以 esbuild 内存转译，注入两个人的虚构延迟 IPC。依次选择 TEST-A、TEST-B，先完成 A：断言当前选中 B、childTables 属于 A、loading=false，三条均成立；完成 B 后再断言恢复 B。探针退出 0，不启动业务应用、不读写数据库。
+- **反证检查**：onRowClick 不在子表加载时禁止换人；模板 loading 只遮挡子表，旧请求可以提前撤掉遮挡；切表清空 selectedRecord 也不会取消回调；App.vue 的 recordsLoadSeq 保护主列表，不保护此回调。后端按身份证正确查询，因此问题在响应归属，不是 SQL 返回错人。B29 曾将此项列为未确认线索，本次补足动态证据，不重复此前已修的普通详情刷新问题。
+- **把握程度**：确定（源码回调隔离复现）；未进行真实 Electron GUI 点击测试。
+- **建议优先级**：P2；业务查询展示了错误人员资料，虽不持久写入且可随下一响应纠正，仍可能误导核对。
+- **如何证明**：维护阶段增加延迟 IPC 的组件回归：选甲后选乙，甲先返回时不显示甲；另覆盖乙先返回、旧请求失败、关闭详情、切换工作表及当前请求失败。
+- **修复方向**：子表请求绑定选择身份/请求序号，过期响应不得更新数据、错误或 loading；切换和关闭时失效旧请求。
+- **状态**：待确认；本轮未修复。
+- **审查版本**：main / `84374eacc6e45f1fac1465cf3e98bf253243b509`。
+
+### 实际执行的测试
+
+下列命令均使用项目既有依赖。测试文件、数据库、附件、PDF 均为测试自行生成的虚构临时内容；未打开生产数据。完整测试指现有 Vitest 配置枚举的 221 个文件，不表示覆盖所有代码分支。
+
+| 命令 / 运行方式 | 结果 |
+|---|---|
+| app：`npm.cmd run test -- --maxWorkers=4 --reporter=dot --silent` | **221 文件，217 通过、4 失败；1841 项，1831 通过、10 失败**，退出 1。 |
+| app：现有 Electron + `ELECTRON_RUN_AS_NODE=1`，执行 `node_modules/vitest/vitest.mjs run --maxWorkers=4 --reporter=dot --silent` | **同为 221 文件、1831 通过、10 失败**，失败构成与宿主 Node 不同；退出 1。 |
+| app：上述 Electron 全套改用 `--reporter=json --silent`，JSON 仅在父进程内存解析并输出失败摘要 | 为定位前次截断诊断复跑；**1831 通过、10 失败**，未生成或覆盖审查 JSON 文件。 |
+| Electron 定向复跑 developmentIsolation、startupFailureGuard、temporaryPayrollIpc、temporaryPayrollOutputService | 4 文件、92 项：**89 通过、3 失败**；原生数据库及输出服务两个文件全部通过。 |
+| `npm.cmd run typecheck` | 退出 0。 |
+| `npm.cmd run test:local-master-cycle` | 3 文件、97 项通过。 |
+| `npm.cmd run test:unified-sync-capture` | 退出 0；Electron 临时双库，变更捕获、首次基线、增量、冲突、失败重试、版本隔离、关联顺序通过。 |
+| `npm.cmd run test:monthly-payroll-reconciliation`、`npm.cmd run test:monthly-payroll-voucher` | 均退出 0。 |
+| `npm.cmd run check:scripts` | 32 个脚本，失败 0。 |
+| `npm.cmd run test:electron-security` | **退出 1**：非可信窗口被拒绝属于预期负例；随后 readExternalWorkbook 因测试未配置有效开发隔离根而被拦截。测试没有完成，不能标记通过；没有绕开安全检查。此 harness 读取现有 dist/preload，未重新构建，不能代替当前源码打包验证。 |
+| travel-web：`npm.cmd test`、`npm.cmd run check` | 均退出 0；登记、政策、地点、删除四组，以及 server 和 7 个前端脚本语法检查。 |
+| app：`node reimbursement/server/test-sync-server.cjs`，由父进程为子进程设置 `INVOICE_ATTACHMENT_DIR` 到本次 mkdtemp，禁用外部验真凭据及租户覆盖 | 退出 0：sync server smoke test ok；测试原有数据库为临时库，服务仅绑定 localhost 随机端口。附件目录在结束后清理。补齐 B41 未运行的烟测，不修改脚本或持久环境配置。 |
+| fullBackupRestore 单独复核 | 宿主 Node **15 项通过**；Electron 整文件 9 通过、6 项在 beforeEach 清理临时目录时失败，afterAll 同样失败；仅选中“含工资数据与数据输出”测试时 **1 通过、14 未选中**。未改测试、未删断言。 |
+| monthlyPayrollPrintVisibility 单独复核 | 宿主 Node **1 项通过**；Electron Node **1 项失败：bad XRef entry**，重现完整套件中的解析失败。 |
+| 当前人事详情 watch 回调的内存时序探针 | 退出 0，复现 R-GZ-20261028-01。 |
+
+### 失败解释、反证与尚未解决的测试问题
+
+- **宿主 Node 全套**：developmentIsolation 6 项为 better-sqlite3 ABI 146/137 不匹配；temporaryPayrollOutputService 1 项为故障注入后的输出清理断言；startupFailureGuard 2 项为 LF/CRLF 字符串断言；temporaryPayrollIpc 1 项为 POSIX/Windows 路径断言。后两项源码/参数核对支持测试平台依赖判断。
+- **Electron 全套**：developmentIsolation 和 temporaryPayrollOutputService 通过；但 fullBackupRestore 6 项因前置/收尾清理出现 ENOTEMPTY/EPERM 而未完成业务断言，monthlyPayrollPrintVisibility 1 项为 PDF 解析错误，再加上述换行 2 项和路径 1 项。两次全套统计相同。不能拼接两个运行时的绿项宣布整套全绿。
+- **备份清理失败进一步线索**：源码 safeZip.fail 只关闭 ZipFile，未统一销毁 visitor 已打开的条目流。使用当前 helper、虚构临时 ZIP，打开流后注入 visitor 立即抛错，观察流未 destroyed、底层 reader.refCount=1；显式 destroy 后归零。探针第二次退出 0；第一次清理未监听流 error 导致探针退出 1，属于诊断脚本问题。该证据支持调查测试故障注入留下的资源，但真实 createWriteStream 的普通磁盘错误通常走异步 pipeline；本轮没有证明与测试中的同步抛错等价的生产可达条件，**不新增确定业务缺陷**。
+- **PDF 失败**：目前只能确认运行时相关且可重复；没有证明输出 PDF 损坏或生产打印内容错误，保留为未解决测试问题。
+- **安全专项**：需要维护阶段让测试本身准备合法独立开发根，不能用关掉隔离检查获得通过。
+- 个别初次候选路径/通配符检索失败后已按真实文件定位；一条备份复核父进程命令有多余大括号，修正后才得到表内结果。命令错误不记为产品缺陷。
+
+### 覆盖限制与交付状态
+
+- 本轮补查此前线索、主要失败/撤销/重试路径，并运行全部现有单元测试及 package.json 的业务测试脚本、差旅和手机烟测。**未取得全分支覆盖率，也没有逐行验证所有 UI/注入脚本的每种组合**，不能回答“每一处代码和分支都已验证”。
+- 未执行：真实门户各版本 DOM、内网推送回执、授权中心、生产双机交换、生产备份恢复、真实工资导入/月结/反月结、Office COM、.NET 助手、物理打印机、断电/磁盘满。原因是只读和不得接触生产数据的边界，以及缺少对应隔离现场；本地模拟不能代替这些验证。
+- 未运行 build/dist、安装、迁移、升级依赖、修改配置、提交或发布。没有为了让测试通过修改源码、测试断言或运行时依赖。
+- 最需关注：新增人事详情串显；既有 R-GZ-20261024-01 备份一致性；完整套件及安全专项仍红。9 项既有内网暂缓问题没有现场证据，不能关闭。
+- **四层影响/回滚**：代码未改；生产数据未读写；配置/schema/版本未变；未发布。唯一持久文档改动为本节，撤回时仅移除此节。测试产生临时虚构产物，失败的 Windows 临时目录清理可能留有测试残留，不属于业务数据。
+- **文档同步**：只追加审查报告，不修改 known-issues/architecture/AGENTS，不将发现登记为已修复。

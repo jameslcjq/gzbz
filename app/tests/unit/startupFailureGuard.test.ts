@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 describe('启动初始化失败保护', () => {
   it('报账迁移或种子失败时明确提示并退出', () => {
-    const source = readFileSync(resolve('src/main/main.ts'), 'utf8')
+    const source = readFileSync(resolve('src/main/main.ts'), 'utf8').replace(/\r\n/g, '\n')
     const start = source.indexOf('try {\n    registerAppIpc()')
     const end = source.indexOf('// 同步表分类登记与校验', start)
     const guarded = source.slice(start, end)
@@ -17,7 +17,7 @@ describe('启动初始化失败保护', () => {
   })
 
   it('同步结构或采集初始化失败时停止业务启动', () => {
-    const source = readFileSync(resolve('src/main/main.ts'), 'utf8')
+    const source = readFileSync(resolve('src/main/main.ts'), 'utf8').replace(/\r\n/g, '\n')
     const start = source.indexOf('// 同步基础表 + sync_uid 列')
     const end = source.indexOf('// 手机扫码同步是报账', start)
     const guarded = source.slice(start, end)

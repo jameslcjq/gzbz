@@ -1,6 +1,5 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
@@ -9,10 +8,20 @@ import { Worker } from 'node:worker_threads'
 import { trustMainWindow, assertTrustedIpcSender } from '../src/main/ipc/ipcGuard'
 import { readExternalWorkbook, loadExcelJsWorkbook } from '../src/main/services/readExternalWorkbook'
 import { EXTERNAL_FILE_LIMITS } from '../src/main/security/externalFileGuard'
+import { DEVELOPMENT_FORMAT, DEVELOPMENT_MARKER, validateDevelopmentRoot } from '../src/main/config/developmentIsolationPolicy'
+import { assertNoPathAliases, getDevelopmentRoot } from '../src/main/config/developmentIsolation'
 
 const require = createRequire(import.meta.url)
-const root = mkdtempSync(join(tmpdir(), 'payroll-security-'))
+const root = validateDevelopmentRoot(process.env.GZ_SECURITY_FIXTURE_ROOT || '', process.env.LOCALAPPDATA || '', resolve('..'))
+assertNoPathAliases(root)
+writeFileSync(join(root, DEVELOPMENT_MARKER), JSON.stringify({ format: DEVELOPMENT_FORMAT, copyReady: true }), { flag: 'wx' })
+assert.equal(getDevelopmentRoot(), root)
+for (const folder of ['userData', 'session', 'temp', 'logs', 'crashes']) mkdirSync(join(root, folder))
 app.setPath('userData', join(root, 'userData'))
+app.setPath('sessionData', join(root, 'session'))
+app.setPath('temp', join(root, 'temp'))
+app.setPath('logs', join(root, 'logs'))
+app.setPath('crashDumps', join(root, 'crashes'))
 app.disableHardwareAcceleration()
 const windows: BrowserWindow[] = []
 const artifactRoot = resolve(process.env.GZ_SECURITY_APP_ROOT || '.')
@@ -41,6 +50,7 @@ try {
   const book = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['姓名', '金额'], ['张三', 123.45]]), '工资')
   XLSX.writeFile(book, file)
+  assert.throws(() => readExternalWorkbook(resolve(root, '..', 'outside.xlsx')), /独立数据目录以外/)
   const parsed = await readExternalWorkbook(file)
   assert.equal(parsed.Sheets['工资'].B2.v, 123.45)
   const ExcelJS = require('exceljs')
@@ -56,13 +66,12 @@ try {
     worker.once('error', error => { clearTimeout(timeout); reject(error) })
   })
   assert.equal(packagedResult.Sheets['工资'].B2.v, 123.45)
-  console.log('Electron 安全回归通过：沙箱 preload、CSP、主窗口 IPC、SheetJS/ExcelJS 后台解析')
+  console.log('Electron 安全回归通过：沙箱 preload、CSP、主窗口 IPC、隔离目录越界拒绝、SheetJS/ExcelJS 后台解析')
 } catch (error) {
   console.error(error)
   process.exitCode = 1
 } finally {
   for (const win of windows) win.destroy()
-  try { rmSync(root, { recursive: true, force: true }) } catch { /* Chromium 释放文件可能稍有延迟 */ }
   app.exit(process.exitCode || 0)
 }
 

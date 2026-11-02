@@ -154,8 +154,12 @@ function defaultDetailTab(): string {
   return isPlainAllFieldTable.value ? 'all' : 'basic'
 }
 
-watch(selectedRecord, async (record) => {
+watch(selectedRecord, async (record, _previous, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
   activeTab.value = defaultDetailTab()
+  childTables.value = []
+  childTablesLoading.value = false
   if (!record || !isPersonnelDetail.value) {
     childTables.value = []
     return
@@ -169,9 +173,10 @@ watch(selectedRecord, async (record) => {
   if (!idValue || typeof idValue !== 'string') { childTables.value = []; return }
   childTablesLoading.value = true
   try {
-    childTables.value = await window.salaryApi.listPersonnelChildRecords(idValue)
-  } catch { childTables.value = [] }
-  finally { childTablesLoading.value = false }
+    const tables = await window.salaryApi.listPersonnelChildRecords(idValue)
+    if (current) childTables.value = tables
+  } catch { if (current) childTables.value = [] }
+  finally { if (current) childTablesLoading.value = false }
 })
 
 // 切换工作表时清空选中详情

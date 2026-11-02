@@ -1,12 +1,21 @@
 import { backup, DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import attachment from '../fixtures/backup-attachment.json'
+import { withBusinessOperation, withExclusiveBusinessOperation } from '../../src/main/services/businessOperationGate'
 
-const state = vi.hoisted(() => ({ root: '', db: undefined as DatabaseSync | undefined, reader: undefined as DatabaseSync | undefined, failSnapshot: false }))
+const state = vi.hoisted(() => ({ root: '', db: undefined as DatabaseSync | undefined, reader: undefined as DatabaseSync | undefined, failSnapshot: false, afterSnapshot: undefined as (() => Promise<void>) | undefined, failRead: false }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) => {
+    if (state.failRead) throw new Error('模拟文件读取失败')
+    return actual.readFile(...args)
+  } }
+})
 vi.mock('electron', () => ({ app: { isPackaged: true, getName: () => 'test', getVersion: () => 'test' }, dialog: {} }))
 vi.mock('../../src/main/config/paths', () => ({
   get dataRoot() { return join(state.root, 'data') },
@@ -23,7 +32,9 @@ vi.mock('../../src/main/db/connection', () => ({
   getDatabase: async () => ({
     backup: async (destination: string) => {
       if (state.failSnapshot) throw new Error('模拟快照失败')
-      return backup(state.db!, destination)
+      const result = await backup(state.db!, destination)
+      await state.afterSnapshot?.()
+      return result
     }
   }),
   exec: async (_db: unknown, sql: string) => { state.db!.exec(sql) },
@@ -34,6 +45,8 @@ import { createBackup, createFullBackupAtPath } from '../../src/main/services/ba
 beforeEach(() => {
   state.root = mkdtempSync(join(tmpdir(), 'payroll-wal-regression-'))
   state.failSnapshot = false
+  state.afterSnapshot = undefined
+  state.failRead = false
   mkdirSync(join(state.root, 'data'))
   const source = join(state.root, 'data', 'salary-system.sqlite')
   state.db = new DatabaseSync(source)
@@ -43,6 +56,68 @@ beforeEach(() => {
   state.reader.prepare('SELECT * FROM sample').all()
   state.db.exec('INSERT INTO sample VALUES(200)')
   expect(state.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()).toMatchObject({ busy: 1 })
+})
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+it('R-GZ-20261024-01: 快照与附件收集之间拒绝其他业务删除，包内引用保持完整', async () => {
+  const source = join(state.root, 'data', attachment.relativePath)
+  writeFileSync(source, attachment.content)
+  state.db!.exec('CREATE TABLE attachments(path TEXT)')
+  state.db!.prepare('INSERT INTO attachments VALUES (?)').run(attachment.relativePath)
+  const reached = deferred()
+  const resume = deferred()
+  state.afterSnapshot = async () => { reached.resolve(); await resume.promise }
+  const pending = createFullBackupAtPath(join(state.root, 'consistent.ljgzbackup'))
+  await reached.promise
+  try {
+    await expect(withBusinessOperation(async () => {
+      state.db!.exec('DELETE FROM attachments')
+      renameSync(source, join(state.root, 'deleted.txt'))
+    })).rejects.toThrow('请等待完成后重试')
+  } finally { resume.resolve(); await pending }
+  const zip = await JSZip.loadAsync(readFileSync((await pending).filePath))
+  const extracted = join(state.root, 'attachment-snapshot.sqlite')
+  writeFileSync(extracted, await zip.file('data/salary-system.sqlite')!.async('nodebuffer'))
+  const snapshot = new DatabaseSync(extracted)
+  try {
+    expect(snapshot.prepare('SELECT path FROM attachments').all()).toEqual([{ path: attachment.relativePath }])
+  } finally { snapshot.close() }
+  expect(await zip.file(`data/${attachment.relativePath}`)!.async('string')).toBe(attachment.content)
+})
+
+it('R-GZ-20261024-01: 已有业务未结束时备份明确拒绝，业务结束后可重试', async () => {
+  const reached = deferred()
+  const resume = deferred()
+  const pending = withBusinessOperation(async () => { reached.resolve(); await resume.promise })
+  await reached.promise
+  try {
+    await expect(createFullBackupAtPath(join(state.root, 'busy.ljgzbackup'))).rejects.toThrow('其他业务操作尚未结束')
+    expect(readdirSync(state.root)).not.toContain('busy.ljgzbackup')
+  } finally { resume.resolve(); await pending }
+  await expect(createFullBackupAtPath(join(state.root, 'retry.ljgzbackup'))).resolves.toMatchObject({ databaseIncluded: true })
+})
+
+it('R-GZ-20261024-01: 同一业务独占身份内可嵌套创建恢复前备份', async () => {
+  await expect(withExclusiveBusinessOperation('恢复', () =>
+    createFullBackupAtPath(join(state.root, 'nested.ljgzbackup'))
+  )).resolves.toMatchObject({ databaseIncluded: true })
+})
+
+it.each(['snapshot', 'read', 'write'] as const)('R-GZ-20261024-01: %s 失败后释放独占且允许重试', async (failure) => {
+  state.failSnapshot = failure === 'snapshot'
+  state.failRead = failure === 'read'
+  const destination = join(state.root, 'failed-stage.ljgzbackup')
+  if (failure === 'write') mkdirSync(destination)
+  await expect(createFullBackupAtPath(destination)).rejects.toThrow()
+  state.failSnapshot = false
+  state.failRead = false
+  await expect(withBusinessOperation(async () => 'released')).resolves.toBe('released')
+  await expect(createFullBackupAtPath(join(state.root, 'recovered.ljgzbackup'))).resolves.toMatchObject({ databaseIncluded: true })
 })
 afterEach(() => {
   state.reader?.close()

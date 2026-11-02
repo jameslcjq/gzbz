@@ -5,6 +5,7 @@ import * as vue from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import * as schoolForms from '../../src/shared/travelSchoolForms'
 import * as primitives from '../../src/shared/travelFormPrimitives'
+import * as templateLayout from '../../src/renderer/src/reimbursement/modules/reimbursement/views/travelTemplateLayout'
 import fixture from '../fixtures/travel-print-dates.json'
 
 // 执行整个真实组件脚本及 buildPages；只隔离挂载时的设置 IPC 和打印设备。
@@ -16,7 +17,8 @@ function printer() {
     vue: { ...vue, onMounted: vi.fn() },
     'element-plus': { ElMessage: { error: vi.fn(), warning: vi.fn(), success: vi.fn() } },
     '@shared/travelSchoolForms': schoolForms,
-    '@shared/travelFormPrimitives': primitives
+    '@shared/travelFormPrimitives': primitives,
+    './travelTemplateLayout': templateLayout
   }
   const js = ts.transpileModule(script, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }

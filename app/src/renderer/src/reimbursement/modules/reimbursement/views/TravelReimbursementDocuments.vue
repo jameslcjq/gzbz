@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { renderSchoolForms, travelDateParts } from '@shared/travelSchoolForms'
+import TravelTemplateEditor from './TravelTemplateEditor.vue'
+import { applyTravelTemplate, emptyTravelTemplates, parseTravelTemplates, travelTemplateSample, type TravelTemplates } from './travelTemplateLayout'
 // 转义、套打值包装、人民币大写与两张学校样表共用一份实现；
 // 金额格式各留各的：这里要"整数不带小数位"对齐印刷格子，学校样表要两位小数。
 import {
@@ -222,6 +224,8 @@ const printLayouts = reactive<Record<SingleFormType, FormLayout>>({
   'school-audit': defaultLayout('school-audit')
 })
 const printLayoutsLoaded = ref(false)
+const fieldTemplates = ref(emptyTravelTemplates())
+const templateEditorVisible = ref(false)
 const activeLayout = ref<FormLayout>(defaultLayout('approval'))
 
 function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
@@ -244,15 +248,16 @@ const DEFAULT_OFFSET_VERSION = 7
 
 async function loadPrintLayouts(force = false): Promise<void> {
   if (printLayoutsLoaded.value && !force) return
-  printLayoutsLoaded.value = true
   const res = await window.api.settings.get(TRAVEL_PRINT_LAYOUT_KEY)
-  if (!res.success || !res.data) return
-  let saved: Record<string, Partial<FormLayout>> & { offsetVersion?: number } = {}
+  if (!res.success) throw new Error('读取差旅打印设置失败：' + res.error)
+  if (!res.data) { fieldTemplates.value = emptyTravelTemplates(); printLayoutsLoaded.value = true; return }
+  let saved: Partial<Record<SingleFormType, Partial<FormLayout>>> & { offsetVersion?: number; fieldTemplates?: unknown } = {}
   try {
     saved = JSON.parse(String(res.data)) || {}
   } catch {
-    return
+    throw new Error('差旅打印设置不是有效的 JSON，请保留原配置并联系维护人员')
   }
+  fieldTemplates.value = parseTravelTemplates(saved.fieldTemplates)
   // 存档比当前默认值旧：这一次的偏移用新默认值，其余（纸张、尺寸、缩放）仍用存档的。
   const useDefaultOffset = Number(saved.offsetVersion || 0) !== DEFAULT_OFFSET_VERSION
   for (const type of ALL_PRINT_ORDER) {
@@ -272,13 +277,64 @@ async function loadPrintLayouts(force = false): Promise<void> {
       scale: clampNumber(one.scale, 100, 30, 200)
     }
   }
+  printLayoutsLoaded.value = true
 }
 
 async function savePrintLayouts(): Promise<void> {
   // 带上版本号：存下来的就是「按这一版默认值调过的」，下次不会再被默认值顶掉。
   const payload = { ...printLayouts, offsetVersion: DEFAULT_OFFSET_VERSION }
-  const res = await window.api.settings.set(TRAVEL_PRINT_LAYOUT_KEY, JSON.stringify(payload))
-  if (!res.success) ElMessage.error('保存打印设置失败：' + res.error)
+  try {
+    const current = await window.api.settings.get(TRAVEL_PRINT_LAYOUT_KEY)
+    if (!current.success) throw new Error(current.error || '无法读取打印设置')
+    const latest = current.data ? JSON.parse(String(current.data)) : {}
+    const templates = parseTravelTemplates(latest.fieldTemplates)
+    const res = await window.api.settings.set(TRAVEL_PRINT_LAYOUT_KEY, JSON.stringify({ ...latest, ...payload, fieldTemplates: templates }))
+    if (!res.success) throw new Error(res.error || '无法保存打印设置')
+    fieldTemplates.value = templates
+  } catch (error) { ElMessage.error('保存打印设置失败：' + (error instanceof Error ? error.message : String(error))) }
+}
+
+async function openTemplateEditor(): Promise<void> {
+  try {
+    await loadPrintLayouts(true)
+    templateEditorVisible.value = true
+  } catch (error) { ElMessage.error(error instanceof Error ? error.message : String(error)) }
+}
+
+async function saveFieldTemplates(templates: TravelTemplates): Promise<void> {
+  const validated = parseTravelTemplates(templates)
+  const current = await window.api.settings.get(TRAVEL_PRINT_LAYOUT_KEY)
+  if (!current.success) throw new Error(current.error || '无法读取打印设置')
+  const latest = current.data ? JSON.parse(String(current.data)) : {}
+  if (JSON.stringify(parseTravelTemplates(latest.fieldTemplates)) !== JSON.stringify(fieldTemplates.value)) {
+    throw new Error('模板已在其他窗口修改，请关闭并重新打开编辑器后再调整')
+  }
+  // 只合并模板部分，保留最新的纸型、打印偏移以及其他已存布局参数。
+  const result = await window.api.settings.set(TRAVEL_PRINT_LAYOUT_KEY, JSON.stringify({ ...latest, fieldTemplates: validated }))
+  if (!result.success) throw new Error(result.error || '保存模板失败')
+  fieldTemplates.value = validated
+}
+
+const TEMPLATE_SAMPLE_SETTINGS: Record<string, TravelSchoolSettings> = { '-1': { unitName: '示例学校', reimbursementSubject: '差旅费' } }
+function templatePreviewHtml(type: SingleFormType): string {
+  const root = printRootRef.value
+  if (!root) throw new Error('打印区域尚未就绪')
+  const shell = root.cloneNode(false) as HTMLElement
+  shell.className = 'travel-print-root'
+  shell.style.setProperty('--tv-page-w', `${FORM_NATIVE_SIZE[type].width}mm`)
+  shell.style.setProperty('--tv-page-h', `${FORM_NATIVE_SIZE[type].height}mm`)
+  shell.innerHTML = buildPages(type, [travelTemplateSample()], TEMPLATE_SAMPLE_SETTINGS)
+  return shell.outerHTML
+}
+
+async function printTemplateSample(type: SingleFormType, templates: TravelTemplates): Promise<void> {
+  if (printing) throw new Error('已有打印任务，请稍后试打')
+  printing = true
+  try {
+    await loadTravelPrinterOptions()
+    if (!travelPrinterName.value) throw new Error('请先在打印设置中选择打印机')
+    if (await printOneForm(type, [travelTemplateSample()], templates, true)) ElMessage.success('虚构示例已发送到打印机，请核对纸面位置')
+  } finally { printing = false }
 }
 
 // 屏幕上用不上，但打印时要把纸张尺寸和偏移送给 CSS。
@@ -753,9 +809,10 @@ function bxFormHtml(form: BxForm): string {
   `
 }
 
-function buildPages(type: PrintType, list: TravelApplication[]): string {
-  if (type === 'all') return ALL_PRINT_ORDER.map((one) => buildPages(one, list)).join('')
+function buildPages(type: PrintType, list: TravelApplication[], settingsOverride?: Record<string, TravelSchoolSettings>): string {
+  if (type === 'all') return ALL_PRINT_ORDER.map((one) => buildPages(one, list, settingsOverride)).join('')
   if (type === 'school-expense' || type === 'school-audit') {
+    if (settingsOverride) return renderSchoolForms(type, buildSchoolFormSource(list), settingsOverride)
     return renderSchoolForms(type, buildSchoolFormSource(list), schoolSettingsSource())
   }
   const pages: string[] = []
@@ -783,15 +840,23 @@ function installTravelPrintPageStyle(layout: FormLayout): () => void {
   return () => style.remove()
 }
 
-async function printOneForm(type: SingleFormType, list: TravelApplication[]): Promise<boolean> {
+async function printOneForm(type: SingleFormType, list: TravelApplication[], templates = fieldTemplates.value, sample = false): Promise<boolean> {
   const layout = printLayouts[type]
   activeType.value = type
   activeLayout.value = layout
-  printHtml.value = buildPages(type, list)
+  printHtml.value = buildPages(type, list, sample ? TEMPLATE_SAMPLE_SETTINGS : undefined)
   const removeStyle = installTravelPrintPageStyle(layout)
   try {
     // 等 v-html 真的落到 DOM 上再发打印；只等一帧 requestAnimationFrame 不保证 Vue 已经更新。
     await nextTick()
+    const root = printRootRef.value
+    if (root && (Object.keys(templates.forms[type].fields).length || templates.forms[type].rowGapMm)) {
+      root.classList.add('tv-measuring')
+      try {
+        await document.fonts.ready
+        applyTravelTemplate(root, templates.forms[type])
+      } finally { root.classList.remove('tv-measuring') }
+    }
     await warnIfLayoutDrifts(type)
     await nextTick()
     const res = await window.api.print.currentView({
@@ -868,7 +933,8 @@ async function printRows(type: PrintType, list: TravelApplication[]): Promise<vo
 
 onMounted(async () => {
   // 授权状态和列表都由父页面负责，这里只准备打印参数。
-  await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions(), loadEnabledForms()])
+  try { await Promise.all([loadPrintLayouts(), loadTravelPrinterOptions(), loadEnabledForms()]) }
+  catch (error) { ElMessage.error(error instanceof Error ? error.message : String(error)) }
 })
 </script>
 
@@ -890,6 +956,7 @@ onMounted(async () => {
             plain
             @click="doPrint('all')"
           >全部打印</el-button>
+          <el-button size="small" @click="openTemplateEditor">编辑四种模板</el-button>
           <el-popover
             v-model:visible="printSettingsVisible"
             :width="700"
@@ -975,6 +1042,8 @@ onMounted(async () => {
 
 
     </div>
+
+    <TravelTemplateEditor v-model="templateEditorVisible" :templates="fieldTemplates" :preview="templatePreviewHtml" :save="saveFieldTemplates" :print-sample="printTemplateSample" />
 
     <!-- 打印内容：屏幕隐藏，仅打印时可见 -->
     <div

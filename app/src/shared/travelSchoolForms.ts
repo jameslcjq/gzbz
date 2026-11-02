@@ -87,7 +87,7 @@ export const schoolFormCss = `
 .school-form .sf-upper-digits {
   position: absolute;
   right: calc(var(--sf-upper-right, 5.06mm) - var(--sf-upper-slot, 11.8mm) / 2);
-  top: 0;
+  top: 10mm; /* 合计大写下移 1cm，只调整套打文字，不改变表格行高。 */
   display: flex;
   flex-direction: row;
 }

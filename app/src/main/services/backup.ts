@@ -31,6 +31,7 @@ import { closeDatabase, getDatabase, getDatabasePath } from '../db/connection'
 import { BUSINESS_BACKUP_ZIP_LIMITS, visitSafeZip } from '../security/safeZip'
 import { getCachedLicenseStatus, getEmergencyRestoreLicenseStatus } from './licenseService'
 import { inspectEmergencyRestoreDatabase } from './emergencyRestoreDatabase'
+import { withExclusiveBusinessOperation } from './businessOperationGate'
 import {
   clearRestoreMaintenanceRequired,
   markBusinessDataRestored,
@@ -567,6 +568,11 @@ async function withDatabaseSnapshot<T>(consume: (snapshotPath: string) => Promis
 }
 
 async function buildFullBackupPackage(destinationPath: string): Promise<FullBackupSummary> {
+  // 数据库快照与关联文件必须来自同一次受保护的业务状态；恢复前备份复用调用方身份。
+  return withExclusiveBusinessOperation('创建全量备份', () => buildFullBackupPackageExclusive(destinationPath))
+}
+
+async function buildFullBackupPackageExclusive(destinationPath: string): Promise<FullBackupSummary> {
   assertDevelopmentFilePath(destinationPath)
   const databaseSnapshot = await withDatabaseSnapshot((snapshotPath) => readFile(snapshotPath))
   const zip = new JSZip()

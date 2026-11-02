@@ -105,7 +105,7 @@ describe('临时工资真实 preload → 安全 IPC 边界', () => {
     const proof = { expectedVersion: 3, sourceContentHash: 'a'.repeat(64), confirmReplaceManualEdits: true }
     state.commit.mockResolvedValue({ importVersion: 4 })
     await expect(api.commitTemporaryPayrollImport(' 临时人员工资.xlsx ', '2026-10', proof)).resolves.toEqual({ importVersion: 4 })
-    expect(state.commit).toHaveBeenCalledWith('/fictional-instance/import/临时人员工资.xlsx', '2026-10', proof)
+    expect(state.commit).toHaveBeenCalledWith(join('/fictional-instance/import', '临时人员工资.xlsx'), '2026-10', proof)
   })
 
   it('保存传送完整单位和个人数据，真实审计日志不写人员、卡号和缴费明细', async () => {

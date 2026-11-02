@@ -14,7 +14,7 @@
     "dist:copy2": "npm run build && electron-builder --win nsis --config installer/electron-builder.copy2.yml",
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
-    "test": "vitest run",
+    "test": "node scripts/run-unit-tests.mjs",
     "test:watch": "vitest",
     "test:unified-sync-capture": "node scripts/run-unified-sync-capture-test.mjs",
     "test:local-master-cycle": "node scripts/run-local-master-cycle-test.mjs",
