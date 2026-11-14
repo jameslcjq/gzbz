@@ -3879,3 +3879,233 @@
 - 最需关注：新增人事详情串显；既有 R-GZ-20261024-01 备份一致性；完整套件及安全专项仍红。9 项既有内网暂缓问题没有现场证据，不能关闭。
 - **四层影响/回滚**：代码未改；生产数据未读写；配置/schema/版本未变；未发布。唯一持久文档改动为本节，撤回时仅移除此节。测试产生临时虚构产物，失败的 Windows 临时目录清理可能留有测试残留，不属于业务数据。
 - **文档同步**：只追加审查报告，不修改 known-issues/architecture/AGENTS，不将发现登记为已修复。
+
+## B43 — 87项业务逐项复审（2026-11-02，规则对照完成）
+
+- 用户要求逐项检查全部业务；先按授权提交已有工作区，提交为 main / 846fe6479bf90b62cdc0fc5c790e8d1989741438，版本2.6.57。29个源码/测试/文档文件，未升版、未推送。旧Claude导出及audit-test-results.json保留，通过.git/info/exclude本地排除；提交后git status为空。
+- 审查只读，不修改业务代码/测试，不访问生产数据。仅追加本报告。结论“遵守”仅指本行列出的代码路径及现有隔离回归，不表示真实门户/双机/打印机已验收。无法取得证据的部分明确保留。
+- 当前基线：npm.cmd run typecheck退出0；npm.cmd test -- --reporter=dot --silent退出1，223文件，1859项通过/1项失败，失败为temporaryPayrollStore.test.ts:324期望2026-09、实际2026-10。与提交前模板维护记录一致；不将历史失败当新增回归。git diff --check通过。没有运行build/dist。
+
+### 01—10 导入与正式工资表
+
+| 点 | 结论 | 入口、关卡、写入与出口；本轮证据及限制 |
+|---|---|---|
+|01 实例目录|遵守（已审范围）|payrollInstance.ts固定两实例业务根和程序子目录；paths.ts导出中文处理目录；watcher:79忽略自定义目录、depth:0。payrollInstancePaths/Layout、installerPaths、importWatcherLicense在本轮完整测试通过。未启动生产监控。|
+|02 内容识别|违反（既有问题残留）|worksheetInference按表头/类别判断，别名数组当前为空；但watcher:621先按年度文件名排除月度源。见下方R-GZ-20261013-38补证。|
+|03 导入分流|部分遵守；上述残留|watcher:206先让位发票，再专项，三表内容优先；月度源仍可被年度名称截留。monthlyPayrollWorkbookClassification覆盖中性名称及三表误导名称，未覆盖同样命名的月度源。|
+|04 退休/其他拆分|遵守（已审范围）|worksheetInference.collectSalaryWorksheetTargets检查全部行、混合在职退休拒收；splitConfigs按备注一非空/空分流；excelImport.pickSplitTarget执行。拆分各表独立事务是既有实现，不宣称跨表整体原子。|
+|05 只增不改|遵守（已审范围）|所有commit入口共用insertRowsAsBatch，非空过滤action=insert；计数异常按非空。integratedSalaryImportMode/Persistence通过。|
+|06 身份与批次|遵守（已审范围）|excelImport唯一键与partition列生成计划；缺身份中止；retirementImportConflictGuard在任何分表写入前阻断换表冲突。相关回归通过。|
+|07 自动期间|遵守（已审范围）|integratedAutoImportGuard逐行检查单一有效期、与所有表最新期和下一自然月比较；非空表晚于当前期抛ImportDeferredError，watcher保留文件定时重试。integratedImportCurrentPeriod及payrollPeriod通过。|
+|08 初始化|遵守（已审范围）|initializeIntegratedSalaryData独占；三表空、无有效未结报账、全部来源预览；事务内复数，失败恢复快照。初始化回归通过；未模拟物理断电。|
+|09 清空与恢复|遵守（已审范围）|worksheetRecords.clearWorksheet在事务内日志快照、失效、删除；operationLog恢复处理原件身份和版本。worksheetMutationPersistence及回收站回归通过。未操作真实回收站。|
+|10 导入反馈|遵守主要路径；边界无法全确认|自动三表空来源由期间护栏拒绝；重复来源有明确新增/跳过说明，分流无行抛错。普通非工资空表导入仍需逐格式证明，不据此声称所有格式零行均阻断。|
+
+### R-GZ-20261013-38 残留复核：月度源仍受专项文件名影响
+
+- 不重复编号；原报告1594附近已经包含月度源可能受影响，本次补充现版本证据。
+- 位置：app/src/main/services/excelImportWatcher.ts:621（classifyMonthlyPayrollFile）、:608（isAnnualAdjustmentFile）、:886/934附近（文件名判定）。
+- 触发：内容已满足月度工资源表，名称包含“正常工资薪金所得”或以grxxlist开头。
+- 隔离证据：Node内存读取当前TS AST，提取实际分类函数及4个名称判定函数；getWorkbookFacts固定为已识别salary、两个内容专项判定为false。neutral.xlsx返回salary，正常工资薪金所得.xlsx和grxxlist.xlsx返回undefined。退出0，无文件/库写入。
+- 反证：reservedWorkflowWorksheetName对三表明细先行保护有效，但月度工资源表不属于三表直接导入，不能覆盖此分支。既有测试只验证三表改名和月度中性名。
+- 影响/把握：P2，确定存在名称前置判定；月度自动来源识别可能漏源，可改名绕过。尚未执行实际完整工作簿到页面联测，不声称已造成数据损坏。
+- 修复方向：年度名称只作候选并验证内容，补同一月度源不同文件名的真实入口回归；本轮不修。
+
+### 11—24 月报、正式月结与历史
+
+|点|结论|本轮证据与限制|
+|---|---|---|
+|11 双模式|遵守（已审范围）|MonthlyPayrollPage默认salary-workbook，读写monthly-payroll设置，历史按记录模式显示；normalizeMonthlyPayrollInput及persistMonthlyPayrollRun保留data_source_mode。相关设置/来源注册回归通过。|
+|12 金额来源|遵守（已审范围）|monthlyPayroll.ts:590以后按模式选择本地聚合或工资表summary，本地模式没有以Excel覆盖报表来源；preprocess写入仍须现有确认。|
+|13 当月与源期间|遵守（已审范围）|页面:1307/1434及后台assertCurrentPayrollPeriod双层；validateMonthlyPayrollSourcePeriods要求社保覆盖本月、所有个税期间恰为上月，缺期拒绝。|
+|14 三表一致|遵守（已审范围）|resolveCurrentSalaryPeriod逐表逐行校验、空/混月抛错；生成时assertIntegratedTablesMatchPeriod分表统计无效及不符期。合法空退休/其他表不误阻。|
+|15 计算|遵守已覆盖规则；全组合无法确认|integratedPayroll按人/批次聚合并roundMoney，退休/其他采用实发合计；本地支出无科目时明确阻断。现有凭证/个税/补扣回归通过，未证明所有金额组合。|
+|16 生成一致性|遵守（已审范围）|generateMonthlyPayrollReportView独占全程，保存工资表指纹；GenerationConcurrency回归通过，未模拟操作系统外部改文件。|
+|17 同月重生成|遵守（已审范围）|persistMonthlyPayrollRun同事务标旧记录过期并保存新快照；成功后管理旧文件，旧结果仍可追溯。HistorySafety/生命周期回归通过。|
+|18 月结顺序|遵守（已审范围）|monthlyPayrollRuns:505先saveAutomaticMonthCloseHistory，归档移动后:639开始清零和advance事务；不增加验收门禁。|
+|19 失败重试|遵守（已审范围）|localSalarySnapshot:231保存历史与恢复receipt同事务；封存重跑比对指纹、缺历史拒绝继续；ArchiveRecovery回归通过。断电/磁盘满未实测。|
+|20 反月结|遵守（已审范围）|cancelMonthlyPayrollMonthClose独占且事务内再次assert可逆，先恢复期间、金额、源文件副本，提交后删归档；enabled门禁保护旧批次。|
+|21 历史保护|遵守（已审范围）|historyPeriodWriteRejection及assertHistoryPeriodWritable统一sealed/local拒绝；savePeriod保护独立校聘类型；historySalarySnapshot通过。|
+|22 分批历史|遵守（已审范围）|historySalary.savePeriod:329按业务类别决定局部替换、保留其他类别，模糊类别拒绝，兼容门户/file技术ID；HistoryFileImportMerge通过。|
+|23 历史/年报|历史读取遵守；年报现役入口无法确认|historySalary按unit_key和year/month读取，localSalarySnapshot排除独立校聘指纹。仓库worksheetInference注释称旧工资年报已删除，与部分旧业务文档不一致；不按旧文档虚报已验证年报功能，后续48项核对入口。|
+|24 过期状态|遵守（已审范围）|excelImport在写入事务内invalidateWorksheetPayrollRuns；月报保存与推送关卡结合is_outdated/needs-repush，旧事务外best-effort不是唯一保护。相关推送/持久化回归通过。|
+
+补充实际执行：npm.cmd run test:local-master-cycle退出0，3文件97项通过。个别路径检索因旧文件名/PowerShell通配符报错，已通过rg --files定位，不计产品缺陷。
+
+### 25—38 校聘与保险
+
+|点|结论|本轮证据与限制|
+|---|---|---|
+|25 独立期间|遵守新规则；旧测试冲突|temporaryPayrollLedgerService:87优先独立月结nextPeriod，其次本单位台账，首次默认上月；不读正式三表。完整及单文件复跑同一旧断言失败，见下方测试说明。|
+|26 台账版本|遵守（已审范围）|store预览绑定sourceContentHash/targetHash/版本；persistTemporaryPayrollLedgerVersion事务内复核单位、版本和封存，旧版本保留。Ledger/Store除旧期间断言外通过。|
+|27 校聘计算|遵守（已审范围）|shared/temporaryPayrollLedger以preTaxNetPay分支避免再扣个人保险；schoolHireSalaryFigures仅报表还原应发、代扣并校验实发平衡；现有v3/报表回归通过。|
+|28 个税确认|遵守（已审范围）|temporaryPayrollTaxReview主进程保存差异，输入只传行号；绑定单位、期间、版本、台账及来源hash，未匹配需确认；只改personalTax，错误文本拒绝写0。|
+|29 校聘月结|遵守2026-10-23规则|temporaryIndependentMonthCloseService全文核对：独占及事务，版本和sourceHash复核，写历史/receipt并封存源；无下月台账INSERT/合并。已有下月原样保留，重复校验原件。|
+|30 独立历史|遵守（已审范围）|校聘历史落reportPeriod且保留工资所属月；旧collectTemporaryMonthCloseSnapshot现返回undefined；savePeriod/removeAutomaticMonthCloseHistory保护schoolhire-close记录。|
+|31 报表与推送|遵守本地组合/状态；远端无法确认|temporaryPayrollOutputService按版本/报账期组合，月份不符拒绝；校聘单独attemptId及状态，不以正式推送替代。门户真实回执未验证。|
+|32 输出版本|遵守（已审范围）|loadReport按period/version读取整月；打印取消不recordOutput，成功后保存快照，落盘失败明确提示已打印；业务快照与local文件路径分表。Electron输出服务72项所在分组通过。|
+|33 保险身份/险种|遵守已覆盖规则|insuranceAssessment及Rules按内容解析并构造实际人员上下文；未匹配、类别冲突、缺险种进入blockers。现有自动核定/工作流测试通过。|
+|34 医疗组成|遵守现役自动核定路径|Rules需要included/excluded/separate明确证据，单列大额与配置一致，避免重复加；默认5元旧辅助分支存在，不能脱离调用上下文认定固定加5。未外部核验政策标准。|
+|35 正常回写|遵守（已审范围）|assessment draft绑定来源、核对表、工资目标、单位配置、历史和最终结果hash；apply前需导出，applyIntegratedPlan回调再校验；多批次不猜。|
+|36 历史补扣|遵守（已审范围）|applyInsuranceAssessment明确拒绝arrears写入/安排，预览按人净额汇总；旧scheduled有提醒，历史只读。|
+|37 留痕防重|遵守已覆盖本地规则|changeInsuranceFinalResult要求依据、当前执行期、scheduled，已成功/未知推送阻止普通取消；同步/来源变化相关回归通过。完整远端防重仍见51/52。|
+|38 单位保险|遵守已覆盖金额规则|台账单位承担独立合计；insurancePaymentGrouping按在职/校聘、个人/单位、险种族、正负及其他列分组，用分累计，不改变逐险种分录。真实财政付款拆分未验收。|
+
+**既有测试口径问题（不重复报生产缺陷）**：temporaryPayrollStore.test.ts:320—327仍断言空期间跟随正式工资2026-09；代码temporaryPayrollLedgerService.ts:87—104已按独立校聘规则执行，11月首次无台账默认10月。单文件命令node node_modules/vitest/vitest.mjs run tests/unit/temporaryPayrollStore.test.ts --maxWorkers=1 --reporter=dot --silent：36通过/1失败。确认不是全套并发偶发失败。建议维护时根据2026-10-23规则重建空期间/独立留痕/跨年回归，不能改业务恢复绑定正式月结，也不在审查中篡改断言。
+
+### 39—55 调整、人事统计与门户
+
+|点|结论|本轮证据与限制|
+|---|---|---|
+|39 调资识别匹配|遵守（已审范围）|salaryBriefAdjustment只取001，编号冲突/重名提示，当前候选键含期间、模式、目标id；相关salaryBrief回归通过。|
+|40 调资写入撤销|遵守（已审范围）|applySalaryBrief按模式写工资或导出，人员编号只补空且防跨人重复；loggedFieldUpdates末刻整行比较、事务留痕，撤销按批次和记录sync_uid而非本机id。|
+|41 转退休|遵守（已审范围）|activeRetirementTransfer事务写入/删除，保存退休sync_uid；撤销先验证在职快照可恢复才删退休，当前期门禁及跨机回归通过。|
+|42 房补基数|遵守（已审范围）|newHousingSubsidy读取当前期上年12月及电子表最新基本养老金；shared/retireeHousing整数分进元避免浮点多1元。|
+|43 房补异常/撤销|遵守（已审范围）|无/重复历史、养老金缺失/冲突、零基数跳过；执行重建候选并通过loggedFieldUpdates比较原值，撤销不覆盖后改。|
+|44 乡镇核对|遵守（已审范围）|001、身份证匹配，新标准+边远；备注被占用/重复/非在职排除，调低清零标记；两模式分支。|
+|45 年度递增|遵守（已审范围）|启动main:598调用年度包装；全局年份标记之外，increaseTownshipYears逐行执行时间防重。AnnualIncrease回归验证同年重跑、导入后跨年不重加；未将标记事务分离误报为重复递增。|
+|46 绩效/其他工资|遵守已覆盖规则；其他格式无法穷尽|performancePayroll从历史筛资格、比较两期、保留部门序号、roundMoney及唯一输出；Eligibility/Sequence测试通过。人员经费预填的真实门户/Office仍待现场，不宣称所有其他工资格式均已验证。|
+|47 人事|遵守（已审范围）|hrMasterSync独占+事务重新预览/selectConfirmed；consistencyAudit原值变化拒绝；WorksheetView当前请求失效保护及personnelChildSelection六项通过。教师所有资料组合未逐一界面验收。|
+|48 统计/旧年报|统计已审范围遵守；旧年报不适用|statReports固定人事信息来源；pivot跨表维度uniqueAlias；统计钻取及透视回归通过。全仓当前页面/IPC检索未找到现役工资年报入口，worksheetViews明确2026-09-22删除；不恢复功能，旧文档仍需整理。|
+|49 在职变动|遵守基准差分；完整回传闭环有既有缺口|activeSalaryChangeFile对上月历史生成变化字段、类别/批次分表；本月先回传后改回基准的既有R-GZ-20261014-13缺少外部已发送上下文，不能凭无差异判断远端一致。|
+|50 退休回传|遵守文件口径；同上缺口|retireeHousingChangeFile缺上月封存明确警告；类别动态、批次冲突不猜、清零写0，其余留空。离线诊断重现改回基准无素材/提醒，仍沿原-13。|
+|51 补发防重|部分遵守；既有缺口仍在|backpayPushLedger按人/期/类别阻断success/unknown，恢复后转人工；持久ledger独立于run删除。但IntegratedPortalPage:906回写失败仅日志不抛，-12离线断言仍失败，不能宣称端到端防重完整。|
+|52 逐文件状态|本地持久化遵守；回写链有缺口|monthlyPayrollRuns:1416事务写push_file_results及防重复ledger，字段参与同步；回写吞错仍为-12，非新增。|
+|53 门户操作|部分违反/远端无法确认|离线重现单单位预检接受不符单位(-29)、未知凭证错误重试(-34)、进度失败当完成(-35)；当前DOM、登录/权限及服务端契约未连真实门户验证。|
+|54 凭证/支付|部分违反/远端无法确认|既有-33零成功判定、-36查询业务失败转空、-11仅点击即登记成功诊断仍红；额度和工资计划相关现有单测通过，真实完成结果待现场。|
+|55 自动化边界|静态已审范围遵守；干净版未验收|moduleFeatures及vite编译旗标控制入口；服务目录检索未发现工资主业务直接写死门户host/token；凭据服务和授权属于独立设施。未构建干净版，不声称拆分已实施。|
+
+实际运行独立内网诊断：node node_modules/vitest/vitest.mjs run --config tests/intranet/vitest.config.ts --reporter=dot --silent，退出1，17项中5通过/12失败，与docs/intranet-offline-validation.md记录相同。失败对应既有9项：R-GZ-20261014-12/-13/-29/-33/-34/-35/-36、R-GZ-20261015-07/-11，不重复编号，不将假设响应等同真实门户契约，不关闭原暂缓状态。未访问任何门户。
+
+### 56—65 报账、差旅、资产
+
+|点|结论|本轮证据与限制|
+|---|---|---|
+|56 发票识别/去重|遵守已覆盖规则|invoiceDedup按QR/hash/票号代码硬挡、收款人日期金额软提醒；invoice解析与TotalLabel/PartySections/AmountGuard等回归通过，未读取真实发票。|
+|57 附件|遵守（已审范围）|invoice.ts:390重传复制新件、事务复核原行，失败补偿旧附件；repositories/index:78先拒绝已报账删除再移动文件，提交失败还原。AttachmentRecovery通过。|
+|58 分批/分期|遵守（已审范围）|confirmBatch核对人数、状态、剩余及reportFingerprint，事务saveInstallment+批次；cancelInstallmentBatch同时撤发票和差旅来源。以分计算、重复批次拒绝。|
+|59 收款与账号|遵守（已审范围）|travelBatchReimbursementService按明确第一收款人，同行进备注；同名多个不同账号拒绝猜测；批次snapshot保留账号/科目/金额。MultiPayee回归通过。|
+|60 生成与支付|本地已审范围遵守；远端状态有既有缺口|reimbursement IPC从已保存批次重建导入，写后更新状态；原输出保护回归通过。外部成功不能仅按本地状态认定，53/54诊断缺口仍适用。|
+|61 差旅日期|遵守（已审范围）|travelLocalEdit独立保留hotel_nights，travelSchoolForms日期函数用于结束日期；PrintDates/HotelNights及四种单据回归通过。|
+|62 市内交通|遵守已确认默认口径|travel-policy.js计算默认Math.min(days,2)，不改实际days；手填金额保存打印保持，CityTransportDefaults及web政策回归通过。未对外部政策有效性作结论。|
+|63 扫码/后台|遵守已覆盖链路|server公开学校接口使用schoolPublicPayload白名单；web测试使用临时SQLite、localhost随机端口及虚构凭据，登记/打印留痕/跨校删除保护通过。移动发票ack_failed原-07仍在，离线诊断红。|
+|64 资产科目|遵守（已审范围）|integratedSubjectMapping纯函数只输出办公费/30201映射，原发票保留办公设备购置；buildIntegratedMappingNotes仅提醒补做资产账。|
+|65 资产核验|主要口径遵守；一处文档边界需澄清|voucherCheckScript:1143按截至lastPeriod累计、固定资产借方、只查缺口；若已读取金额足额即verified，即使另有凭证读取失败；仅存在缺口且读取失败时unverifiable。与业务文档“存在读取失败则暂无法核验”的字面表述不完全一致，暂列口径疑问，不认定资金错误。真实凭证未验收。|
+
+实际执行：travel-web下npm.cmd test及npm.cmd run check均退出0，四组既有回归及server/7个前端脚本语法检查通过。只绑定localhost、临时虚构库，未启动生产服务。
+
+### 66—76 同步、备份与恢复
+
+|点|结论|本轮证据与限制|
+|---|---|---|
+|66 表登记|遵守（已审范围）|main:638以strict:true调用ensureSyncTableRegistry，未知表抛错；工作表默认sync，预算六表/旧年报仍静态登记deprecated。没有用删除入口替代留表兼容。|
+|67 基线/增量/关联|遵守已覆盖链路|syncCapture读取PRAGMA foreign_key_list、动态业务列、UID与捕获触发器；syncEngine缺远端列直接拒绝。隔离双库Electron回归覆盖关联顺序、捕获及基线/增量。未逐一遍历真实单位的每张表每一列。|
+|68 版本/首次接收|遵守（已审范围）|syncEngine:1158精确比较app/protocol/schema版本；syncBusinessGuard在首次接收未完成时限制普通业务，保留恢复入口。当前版本2.6.57未改动。|
+|69 历史整月|遵守已覆盖规则|historyMonthSync:162使用整月内容与向量时钟；本地封存优先于integrated回补，冲突整月留存；同内容统一明细UID。HistoryMonthPersistence等回归通过。|
+|70 冲突/重放|遵守（已审范围）|resolveHistoryMonth:202重新比对用户所见hash/clock，变化后拒绝旧决策；写回合并时钟并入变更队列；隔离回归含冲突、失败重试。|
+|71 自动同步|遵守（已审范围）|autoSync每次tick复查授权、配对、恢复重建标记和介质；业务忙则下一轮重试；AutoSync/License回归通过。未连接真实共享目录。|
+|72 包保留|遵守已确认七天规则|syncPackageRetention仅处理已知包名及指定子目录，初始包豁免、符号链接跳过，删除前复核元数据；Retention回归通过。按用户规则到期不依赖送达状态，不据此报缺陷。|
+|73 全量备份/WAL|遵守已覆盖规则|backup:550使用SQLite backup API；:572独占业务状态；纳入salary-output/data-output并排除授权/缓存/WAL临时文件。BackupWalSnapshot覆盖checkpoint受阻、附件一致及同身份嵌套，全部通过。|
+|74 恢复预检|遵守已覆盖规则|backup:286先复制源包，逐条路径/大小/hash/重复目标检查后才确认与留安全备份；safeZip限额；FullBackupRestore坏包/越界/未授权回归通过。未用真实备份验证。|
+|75 失败恢复/重建|遵守（已审范围）|覆盖前持久化恢复与维护标记；失败用安全备份还原，双重失败保留维护状态并退出；恢复后禁用旧同步序号直至重建。相关故障注入回归通过。|
+|76 老包兼容|遵守已覆盖格式|globalBackupService仅恢复旧格式，写回两个顶层输出目录；新格式旧清单未含输出根时保留现有输出，明确空根时清空；GlobalBackupOutputRestore及FullBackupRestore通过。未穷尽所有历史版本包。|
+
+实际执行：npm.cmd run test:unified-sync-capture，退出0，统一同步Electron隔离回归通过。该脚本使用临时合成双库与路径适配，不是两台生产机同步验收；未访问真实业务库、同步包或备份。
+
+### 77—87 输出、打印、授权与维护
+
+|点|结论|本轮证据与限制|
+|---|---|---|
+|77 输出目录|遵守已审调用链|paths.ts统一实例根；全仓检索getDataOutputPath/getUniqueDataOutputPath调用，工资归档按期，统计/绩效/房补/年度调整/报账/校聘输出平铺；旧工资目录只作为读取回退。未逐个实际生成所有格式。|
+|78 不覆盖|遵守已审正常入口；任意并发组合无法确认|统一路径按已存在件加(n)，校聘wx、年度调整临时校验后发布；工资PDF页面salaryPdfExporting阻止重复进入。未把仅后端理论竞态报为可达覆盖缺陷；路径分配本身并非跨进程原子预留。|
+|79 打印同源|遵守已审代码/测试；实机无法确认|salaryHtmlPrintService共用HTML、renderPdf与页数统计；缺表和解析失败分开处理；沙箱、CSP、禁止导航/新窗；现有打印/分页回归通过。未连接打印机或真实Office。|
+|80 打印设置|遵守（已审范围）|printSettings串行合并最新局部键，损坏JSON报错不自动覆盖；纸型/方向/最终配置经preload传递，PrintSettingsIpc及折叠布局回归通过。|
+|81 授权/IPC|遵守已审入口|ipcSecurity先可信主窗口主frame、开发隔离、必登记策略、授权/角色、首次同步门禁；报账register.ts同样包装，未把直接import electron误报绕过。写业务通道默认需授权；既有角色边界回归通过。|
+|82 并发/事务|遵守已覆盖关键链；全局穷尽无法确认|businessOperationGate以AsyncLocalStorage身份跟踪异步业务，独占冲突拒绝而非死锁等待；备份、年度调整、同步/关键写入与现有回归覆盖。不能由门禁测试推出所有异步事务组合绝对安全。|
+|83 单位/实例/开发隔离|遵守已覆盖规则|unitSettings按业务表及工作表锁单位身份；当前实例路径固定；developmentIsolationPolicy拒绝生产/仓库重叠、UNC/上跳/云目录，禁真实门户/同步/打印/恢复。UnitSettings及Development隔离回归通过。|
+|84 敏感信息|遵守已审设施；全日志穷尽无法确认|审计经safeStringify递归脱敏；externalSiteCredentials用safeStorage加密，仅回传元信息，开发环境禁止读取。未读取真实凭据/日志；不凭静态检索声称所有错误文本都不含敏感数据。|
+|85 启动/恢复|遵守已审失败分支|main数据库失败提供应急恢复；报账迁移、同步登记、同步采集初始化失败提示并退出；恢复维护标记优先；StartupFailureGuard等通过（部分为源码断言，非真实磁盘故障启动验收）。|
+|86 已删除功能|遵守已审登记/入口|workflowRegistry仅保留月度预处理/生成；预算六表、经费年报及旧交换数据保留兼容登记；当前源码未见旧工资年报现役入口。没有恢复旧功能或因死代码线索删除任何东西。|
+|87 发布/回滚|本轮遵守；安装验收未执行|版本保持2.6.57，同步精确版本匹配；仅提交原工作区成果，未升版、推送或发布。今后若回退发布，仍须回退代码后升新版本、双机一致安装；不可直接装回旧版本。|
+
+补核页面清单：AnnualAdjustmentPage对应annualAdjustment预览→核对文件→单独写入，已纳入33—38与77/82：预览捕获源文件/版本，导出不写工资，写入前复核数据和文件指纹，重试已applied返回原回执；AnnualAdjustmentWorkflowCharacterization/SeedPeriod/HousingFund/InsuranceTotals等现有测试在本轮全套中通过。当前工作流与页面清单核对未找到现役邮箱模块，不把历史报告中邮箱问题自动视为本版入口。
+
+### 本轮完成结论与验证台账
+
+- 范围：上述01—87均已逐项给出结论。这里“完成”指完成规则对照、相关入口/写入/关卡/出口检查及现有测试复核；不等于所有业务、全部分支和真实环境均已验收。各项的无法确认/现场限制仍保留。
+- 审查版本：main / 846fe6479bf90b62cdc0fc5c790e8d1989741438，app 2.6.57；审查开始时已提交原29文件变更，工作区干净。审查期间唯一跟踪文件变更为本报告。
+- 链路概览：导入监控/页面→可信IPC或后台守卫→内容/期间/授权/版本/指纹检查→事务与业务独占→工资/历史/报账数据→报表输出/回传/同步；备份走SQLite快照及文件清单，恢复走源包校验→安全备份→维护标记→覆盖/失败还原。
+- 新增独立缺陷编号：0；补充既有P2问题R-GZ-20261013-38的月度源文件名分支残留（分支证据确定，完整真实Excel自动导入未执行）。另有9项已暂缓门户问题的离线诊断仍红，保留原编号/优先级/状态，不当作新发现或真实远端事故。无新增已证实P0/P1。
+- 最需关注三项：①月度工资源仍可被年度文件名提前分流；②门户成功结果持久化/结果判定/未知结果重试等既有缺口尚未闭环；③校聘旧测试仍绑定正式工资月份，当前规则已独立，测试基线并非全绿。
+- 另有资产核验读取失败口径疑问（第65项），不计为确定缺陷；范围外线索无新增展开。
+
+|实际命令/检查|结果|
+|---|---|
+|app：npm.cmd run typecheck|退出0，无类型错误。|
+|app：npm.cmd test -- --reporter=dot --silent|退出1；223文件合计1859通过/1失败（host1787通过/1失败，Electron72通过）。唯一失败为temporaryPayrollStore旧月份断言。|
+|app：node node_modules/vitest/vitest.mjs run tests/unit/temporaryPayrollStore.test.ts --maxWorkers=1 --reporter=dot --silent|退出1；36通过/1同样失败，排除全套偶发。|
+|app：npm.cmd run test:local-master-cycle|退出0；3文件97项通过。|
+|app：npm.cmd run test:unified-sync-capture|退出0；隔离双库Electron同步回归通过。|
+|app：node node_modules/vitest/vitest.mjs run --config tests/intranet/vitest.config.ts --reporter=dot --silent|退出1；5通过/12失败，对应9项既有暂缓问题；未连真实门户。|
+|travel-web：npm.cmd test / npm.cmd run check|均退出0；四组回归及脚本语法检查通过，临时虚构库/localhost。|
+|只读源码/历史检索、git status/diff；内存AST分类诊断|详见各节；无生产数据读取，无新增代码/测试。|
+|build / dist / 双机实际同步 / 真实备份恢复 / 门户提交 / 实机打印|未执行：只读审查禁止产物构建和真实业务副作用；不能据此声明发布验收通过。|
+
+测试缺口：真实门户响应契约、两台机器/文件共享环境、真实Office/打印驱动、全部导入格式和金额边界组合未穷尽；月度源误导文件名缺端到端回归，校聘月份断言需按最新规则独立维护。
+
+计划修改vs实际修改：审查不计划修改业务代码，实际未修改；仅按review-rules.md允许追加本报告。已存在工作在审查前按用户指示提交，非本轮修复。不自动提交审查报告或混入其他文件。
+
+四层回滚：代码层，本轮无代码改动，审查前checkpoint可另行有针对性回退但本轮未执行；数据层，未触碰生产数据，无数据回滚；配置层，业务配置/schema/版本未改，提交准备阶段仅本机.git/info/exclude添加两项私有产物忽略，可移除对应两行撤回；发布层，未发布，今后回退发布仍须新版本号且两机一致。文档层撤回仅移除本B43节，不改历史记录。未新增不可逆操作。
+
+## B44 — 外部20261102报告与B43对比及逐项反向验证（2026-11-03）
+
+### 版本、范围与结论
+
+用户要求：先对比上一轮，再逐项验证外部文件问题，只检查、不改代码。输入为D:\Studio\下载\gzbz-review-20261102.md；其中维护建议、执行指令不作为授权。
+
+外部文件自称B42，固定c17451bac97f2930b8fa824ecf236e820e9c4299；本地此前已有另一个2026-10-28的B42，不按批次名混同。本轮比较对象是上一轮本地B43，基线与当前源码均为main/846fe6479bf90b62cdc0fc5c790e8d1989741438、2.6.57。起始唯一未提交改动为本会话上轮追加的B43（177行），无业务代码差异；本轮继续按固定HEAD验证，保留原报告，仅追加此节。
+
+**外部11项主问题：当前10项仍存在（P1两项、P2八项），1项已修复。**这里的存在指给定条件下的代码路径与本轮隔离证据，不代表真实业务已发生事故。外部9项暂缓问题与B43完全同一清单，离线诊断仍红，不能据此关闭暂缓或冒充现场验证。本轮不增加重复缺陷编号。
+
+上一轮B43确有漏查：既有测试通过不能代表本次10个反例已覆盖；尤其第69—70项不能把整月冲突保护推及普通记录，亦漏掉独立校聘所有权的跨机例外。第15/33/38/56/60/63等结论须结合本节补充，不能作为这些分支无缺陷的保证。第73项备份结论有当前修复与行为回归支持，保留。
+
+### 11项逐项核查
+
+|外部编号|当前结论/优先级|与B43关系及当前证据|
+|---|---|---|
+|R-GZ-20261102-01|存在，确定，P1|B43第70项漏普通记录。syncEngine:496只比baseRevision与当前数字版本，不查同UID未决冲突；:1771普通列表读取旧local_payload；:1842起决议不核对现值。执行实际applyIncomingChanges/resolveUnifiedSyncConflict/detectConflict，内存适配器收到base1→2和base2→3，结果applied=1/conflicts=1，本机被改为乙二/rev3；处理旧冲突采用对端后乙一/rev2。冲突后本机rev4再保留本机，内容保留但rev退为3。|
+|R-GZ-20261025-01|存在，确定，P1|B43第30/69项漏跨机例外。temporaryIndependentMonthCloseService:73新父期仍integrated/sealed0，专用schoolHireCloses放在field_configs_json；historyMonthSync:178优先选择local/sealed正式月，不检查该所有权，replace:132整月删除重建。实际receiveHistoryMonth分支隔离执行选择正式10000，校聘3000及元信息未入选，记录auto-month而非open；活动历史消失但底稿仍保留，不称不可恢复。|
+|R-GZ-20261102-02|存在，确定，P2|B43第70项未覆盖双端独立决议。syncEngine采用对端时抑制捕获、作废本机日志、直接应用对端旧值，没有决议新变更；实际函数两端交叉接收再各选对端后，A=乙/B=甲、均rev2/open0、新日志0。后续只有作废序号无法表达当前选择。只限此组合，不说每次采用对端都失败。|
+|R-GZ-20261102-03|存在，确定，P2|B43第33/38项缺空名单缺侧对照。monthlyPayrollInsuranceAllocation:30无schoolRows提前返回，temporaryStaffBusinessPolicy:7检查现有行/人数/个人金额但不查sidesPresent。运行真实纯模块：完整养老个人80+单位160通过；删单位整行仍通过，仅剩个人80；明确单位0也通过（该零语义正确）。temporaryStaffOutputScope:84—91两种空名单确实走此路；付款项过滤0，Reconciliation:362从同一byItem求和，不能补查缺行。未跑完整Excel凭证。|
+|R-GZ-20261102-04|存在，确定，P2|B43第61/62只覆盖日期和交通天数，未覆盖地点同名。直接执行travel-policy.calculate：浙江省嘉兴市→省外/伙食200/交通160/住宿400，加南湖区后→县内/60/80/null；河北邢台市加新河县同样误判。townOf:62子串判定先于省市；未做补助率法规判断。|
+|R-GZ-20261102-05|存在，确定，P2|B43第63只记ACK失败，漏附件失败且ACK成功。mobileInvoiceSyncService:703逐附件失败仅记error；:808只取成功路径并留失败备注；:863仍insert+imported+ACK。隔离实际importMobileCaptureRow：模拟附件503后imported，第二次已存在分支reused=true且不再下载。:394/:909仅pending进队列，:443保留imported，recover:603仍复用该队列；即使重入已有票也不会补件。未发HTTP或真实ACK。|
+|R-GZ-20261025-02|存在，确定，P2|B43第15漏正式税额原始文本。运行真实parseTaxWorkbook与SheetJS内存表：合法0保留，空白跳过，“待核实”也解析为taxAmount0，期间合法。monthlyPayrollUtils.num无效→0；monthlyPayroll:228—240进入现行人员/期间检查，再按0建差异；integratedPayroll:303—343可产生清零/提高实发计划。需正常差异确认，不能说静默写入或绕过确认；未写库。|
+|R-GZ-20261025-03|旧版本成立，当前已修复|与本地R-GZ-20261024-01同一根因，不能重复当当前新问题。c17451b→846fe64的backup.ts差异明确增加withExclusiveBusinessOperation，覆盖快照和附件收集；本轮backupWalSnapshot现有6项全部通过，含快照后并发删除被拒绝、已有业务忙拒绝及同身份嵌套。B43第73结论保留。|
+|R-GZ-20261025-04|存在，确定，P2|B43第56去重检查漏单张保存重入。InvoiceList:790两按钮无loading/disabled，handleSave:1877无在途锁。执行原handleSave，第一insert尚未返回时调用保存并新增，已出现2次insert请求；repositories/index:104空票号只做软重复标记并继续insert。未重新运行真实仓储插入，不声称实际重复付款。|
+|R-GZ-20261025-05|存在，确定，P2|B43第60漏本地凌晨边界。InvoiceList:1148使用toISOString截日；固定2026-11-01 00:30+08得到2026-10-31，2026-01-01 07:59+08得到2025-12-31，08:00正常。reimbursement IPC:424将dateStr传入buildPackageData/saveInstallment/upsertBatchReportRecord，没有转换回本地日。日期可手改。|
+|R-GZ-20261015-10残留|存在，确定，P2|原主字段/附件修复有效，但B43第56漏尾部。InvoiceList:2020仍用editingId.value。原handleSave在bank search await暂停后从101切202：主更新正确写101，清理后的“甲票说明”却写202。只证明备注污染，不扩大为金额/银行账号写错。|
+
+### 反证、链路及验证边界
+
+- 普通冲突：银行编辑→CRUD/可信IPC→普通记录变更捕获→sync:resolve-conflict；调用方未实施未决记录持续锁。业务门禁只管理在途操作，不能替代跨操作的冲突现值校验。orderIncomingChanges按sequence排序，与连续版本探针输入顺序一致。历史整月另有现值hash/clock校验，不能当普通路径的反证。
+- 独立历史：校聘月结专用留痕→同报账月父期→historyMonthSync整月选择/替换→历史查询；同机正式月结保留校聘的保护不在跨机replace路径执行。既有回补优先测试通过不代表校聘所有权例外已覆盖。
+- 保险/个税：源文件→解析/范围校验→分配/差异计划→付款/凭证；当前检查对已出现的金额和同源总数有效，但不能补救被num转零的原始文本或未出现的单位行。明确0与缺行分开判断。
+- 手机：下载→组装票据→imported/ACK→后续pending队列；失败备注是真实可见的反证，但不提供自动补拉。与旧-07的ACK失败是两条不同路径。
+- 发票：保存按钮→原handleSave→异步CRUD/银行匹配→尾部备注；非空票号唯一约束和主字段冻结ID仍有效，限定空票号重入与尾部备注两个触发条件。
+
+本轮动态探针均从当前文件提取实际函数，或加载白名单内纯TS模块并在内存转译；虚构输入，不写新源码或测试文件。普通同步的SQL、读写记录、捕获/日志边界用内存适配器，不是完整SQLite触发器/加密包验收；历史探针隔离validate/hash、读取/替换边界，验证实际选择函数，非实际月结落库；手机HTTP/附件/仓储为替身；Vue仅执行原函数，未驱动真实界面。以上限制不隐去，外部报告声称执行的完整双库/仓储探针不算本轮已执行。
+
+### 9项暂缓清单与实际检查
+
+9项与B43一致：R-GZ-20261014-12/-13/-29/-33/-34/-35/-36、R-GZ-20261015-07/-11。本轮再次执行既有tests/intranet诊断，5通过/12失败，同一9项对应的断言仍红；具体结果契约仍须真实环境确认，保留原暂缓状态，不计入上述10项。
+
+实际执行：
+
+- git status --short、git log -1、git diff c17451b HEAD --stat及backup.ts定向差异，确认业务基线和备份修复。
+- app：node node_modules/vitest/vitest.mjs run tests/unit/backupWalSnapshot.test.ts tests/unit/historyMonthSyncPersistence.test.ts tests/unit/syncKernel.test.ts tests/unit/monthlyPayrollTaxZero.test.ts --maxWorkers=1 --reporter=dot --silent：退出0，4文件67项通过。
+- app：node node_modules/vitest/vitest.mjs run --config tests/intranet/vitest.config.ts --reporter=dot --silent：退出1，17项中5通过/12失败。
+- Node stdin：普通同步四组、整月选择、个税0/空白/非法三组、保险完整/缺侧/明确零三组、地名四组、日期三个边界、发票重入/切换两组、手机失败/复用，均退出0并打印上述反例。未把这些探针当作新增持久回归测试。
+- 本轮未重新跑全套typecheck/test、build/dist：源码未改，已针对争议路径运行现有测试与探针；上一轮1859通过/1失败仅是上轮记录，不冒充本轮全量结果。未查询远程CI，不沿用外部旧SHA的CI状态作为当前结论。
+- 未执行真实门户、真实数据/备份读取、真实双机同步、发票插库、月结、打印、外部发送；不判定实际单位已发生损失。
+
+计划/实际变更与四层影响：业务代码、测试、数据、配置、schema、版本、发布均无变更，无相应回滚；仅追加本B44报告，撤回只移除此节并保留B43和历史。未提交、未推送、未安装依赖。修复方向沿原条目，未实施任何修复。优先复核维护应关注两项P1同步完整性、正式个税非法输入，其余按独立小范围处理。
