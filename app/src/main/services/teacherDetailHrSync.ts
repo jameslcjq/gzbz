@@ -39,6 +39,13 @@ export async function previewTeacherDetailMasterSync(): Promise<TeacherDetailMas
 }
 
 export async function applyTeacherDetailMasterSync(
+  _selections?: MasterSyncSelectionItem[]
+): Promise<TeacherDetailMasterSyncApplyResult> {
+  throw new Error('跨部门直接更新已停用。请由人事在网页确认教职工及学历资料，再通过人事七表交换预览并采纳。')
+}
+
+// 保留旧事务实现供回归验证，生产入口不再调用。
+async function applyLegacyTeacherDetailMasterSync(
   selections?: MasterSyncSelectionItem[]
 ): Promise<TeacherDetailMasterSyncApplyResult> {
   return withExclusiveBusinessOperation('同步人事信息', () => applyConfirmedTeacherDetailMasterSync(selections))

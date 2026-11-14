@@ -1,0 +1,6 @@
+table inet jyj_entry_backends {
+    chain input {
+        type filter hook input priority -5; policy accept;
+        iifname != "lo" tcp dport { 13800, 3900 } reject with tcp reset
+    }
+}

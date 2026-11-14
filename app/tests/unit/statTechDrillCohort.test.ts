@@ -26,6 +26,20 @@ beforeEach(() => {
 })
 afterEach(() => state.db?.close())
 
+it('R-HR-ANALYTICS-20261114: computed post levels drill to the same people as the government report', async () => {
+  for (const id of ['gov-2-staff-basic', 'gov-3-classification', 'gov-8-position']) {
+    const report = await runStatReport(id)
+    for (const row of report.rows) {
+      if (row.isSectionHeader) continue
+      for (const column of report.columns) {
+        if (Number(row.values[column.key]) <= 0) continue
+        const detail = await drillStatReport(row.filter ?? [], row.filterDesc ?? '', column.key, column.label)
+        expect(detail.totalRows, `${id}/${row.label}/${column.key}`).toBe(row.values[column.key])
+      }
+    }
+  }
+})
+
 it('R-GZ-20261017-08: every category drill follows the counted cohort, including title priority and other', async () => {
   const report = await runStatReport('gov-5-tech')
   const expected: Record<string, string[]> = {

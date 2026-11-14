@@ -1,5 +1,8 @@
 import type { AssessmentInput, AssessmentToken, AssessmentPreview, InsuranceFinalResult, InsuranceResultAction } from '../shared/insuranceAssessment'
 import { contextBridge, ipcRenderer } from 'electron'
+import type { HrSalaryGradeAuditResult } from '../shared/hrSalaryGradeAudit'
+import type { HrGradeAuditAction, HrGradeAuditQueueResult } from '../shared/hrGradeAuditExchange'
+import type { GradeEvidenceList, EvidenceSave, AppointmentData, StandardData, EvidenceVoid } from '../shared/hrSalaryGradeEvidence'
 import type { PortalFrameExecutionResult } from '../shared/portalAutomationInstall'
 import type { PayrollInstanceSummary } from '../shared/payrollInstance'
 import type { ReportPrintKind, ReportPrintProfile } from '../shared/reportPrintSettings'
@@ -152,6 +155,18 @@ type LookupFailureQuery = {
 }
 
 const salaryApi = {
+  listHrSalaryGradeEvidence: (): Promise<GradeEvidenceList> => ipcRenderer.invoke('grade-evidence:list'),
+  saveHrPostAppointment: (value: EvidenceSave<AppointmentData>): Promise<GradeEvidenceList> => ipcRenderer.invoke('grade-evidence:save-appointment', value),
+  saveSalaryPostStandard: (value: EvidenceSave<StandardData>): Promise<GradeEvidenceList> => ipcRenderer.invoke('grade-evidence:save-standard', value),
+  voidHrSalaryGradeEvidence: (value: EvidenceVoid): Promise<GradeEvidenceList> => ipcRenderer.invoke('grade-evidence:void', value),
+  importPayrollPersonnelSnapshot: (input: unknown): Promise<{changed:number}> => ipcRenderer.invoke('payroll-personnel:import', input),
+  exportPayrollPublication: (period: string): Promise<{filePath:string;rowCount:number}> => ipcRenderer.invoke('payroll-publication:export', period),
+  exportHrWorksheets: (): Promise<{filePath:string;rowCount:number;receiptFiles?:string[]}> => ipcRenderer.invoke('hr-worksheets:export'),
+  previewHrWorksheets: (input: unknown): Promise<ReturnType<typeof import('../main/services/hrWorksheetExchange').planHrDesktopImport>> => ipcRenderer.invoke('hr-worksheets:preview', input),
+  applyHrWorksheets: (input: unknown, fingerprint: string): Promise<{changed:number}> => ipcRenderer.invoke('hr-worksheets:apply', input, fingerprint),
+  previewHrSalaryGradeAudit: (): Promise<HrSalaryGradeAuditResult> => ipcRenderer.invoke('hr-salary-grade:preview'),
+  hrGradeAuditCollaboration: (action: HrGradeAuditAction, receipt?: unknown): Promise<HrGradeAuditQueueResult> => ipcRenderer.invoke('hr-salary-grade:collaboration', {action,receipt}),
+  exportHrSalaryGradeAudit: (): Promise<{filePath:string;rowCount:number}> => ipcRenderer.invoke('hr-salary-grade:export'),
   appInstance,
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version'),
   authGetSession: (): Promise<AuthSession> => ipcRenderer.invoke('auth:get-session'),
@@ -813,6 +828,7 @@ const reimbursementApi = {
   mobileSync: {
     listPending: () => reimbursementInvoke('mobileSync:listPending'),
     pull: () => reimbursementInvoke('mobileSync:pull'),
+    collaboration: (payload: unknown) => reimbursementInvoke('mobileSync:collaboration', payload),
     recover: () => reimbursementInvoke('mobileSync:recover'),
     listAccounts: () => reimbursementInvoke('mobileSync:listAccounts'),
     saveAccount: (payload: unknown) => reimbursementInvoke('mobileSync:saveAccount', payload),

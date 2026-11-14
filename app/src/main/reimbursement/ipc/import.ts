@@ -1,3 +1,4 @@
+import { insertPayee, changePayee } from '../services/payeeDirectoryService'
 import { loadExcelJsWorkbook } from '../../services/readExternalWorkbook'
 import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron'
 import ExcelJS from 'exceljs'
@@ -207,6 +208,15 @@ export function setupImportIpc() {
           })
 
           if (!hasData) continue;
+          if(tableName==='bank_account'){
+            const existing=db.prepare('SELECT id,directory_state FROM bank_account WHERE payee_account=?').get(rowObj.payee_account) as {id:number;directory_state:string}|undefined
+            if(existing&&duplicateStrategy==='skip'){skippedCount++;continue}
+            if(existing){
+              if(existing.directory_state!=='active')throw Error('导入包含已停用或删除账号，不能通过覆盖导入恢复')
+              changePayee(existing.id,{...rowObj,reason:'银行账户Excel导入核对修改'})
+            }else insertPayee(rowObj)
+            insertedCount++;continue
+          }
 
           if (tableName === 'payment_voucher') {
             const ym = toYearMonth(rowObj['settle_date'])

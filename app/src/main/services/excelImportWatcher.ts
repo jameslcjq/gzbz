@@ -1,4 +1,5 @@
 import { assertDevelopmentExternalAction } from '../config/developmentIsolation'
+import { desktopHrImportMessage, isWebManagedHrTable } from '../../shared/desktopHrImport'
 import { readExternalWorkbook } from './readExternalWorkbook'
 import { shell } from 'electron'
 import { mkdirSync, readdirSync, renameSync, statSync } from 'node:fs'
@@ -221,6 +222,11 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
       throw new Error(result.reason || '未匹配到工作表')
     }
     const worksheet = result.worksheet
+    if (isWebManagedHrTable(worksheet.name)) {
+      pushMemoryLog({ fileName: basename(filePath), worksheetName: worksheet.name, ok: false,
+        importedRows: 0, message: desktopHrImportMessage, createdAt: new Date().toISOString() })
+      return
+    }
 
     // 一体化导出的三张工资表：本地三张表才是权威来源，导入按「空表全量、非空只增不改」，
     // 已有行一律不动。下载阶段已按内容确认了工作簿；期间护栏阻止旧文件回滚/异常未来数据，

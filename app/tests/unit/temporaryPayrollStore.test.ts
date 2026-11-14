@@ -17,7 +17,8 @@ import templateFixture from '../fixtures/temporary-payroll-template-v1.json'
 const state = vi.hoisted(() => ({
   db: undefined as DatabaseSync | undefined,
   workbooks: new Map<string, unknown>(),
-  workbookReads: 0
+  workbookReads: 0,
+  formalMonth: 9
 }))
 
 vi.mock('../../src/main/config/paths', () => ({
@@ -52,7 +53,7 @@ vi.mock('../../src/main/services/historySalary', () => ({
   historyUnitKey: (code: string, name: string) => `${code}|${name}`
 }))
 vi.mock('../../src/main/services/localSalaryCycle', () => ({
-  resolveCurrentSalaryPeriod: async () => ({ year: 2026, month: 9 })
+  resolveCurrentSalaryPeriod: async () => ({ year: 2026, month: state.formalMonth })
 }))
 vi.mock('../../src/main/services/readExternalWorkbook', () => ({
   readExternalWorkbook: async (filePath: string) => {
@@ -224,6 +225,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  state.formalMonth = 9
   state.db?.close()
   state.db = undefined
 })
@@ -317,14 +319,19 @@ describe('临时人员工资表导入', () => {
     await expect(commitTemporaryPayrollImport('/t1.xlsx')).rejects.toThrow('不通过校验')
   })
 
-  it('R-GZ-20261017-WF: 来源未填期间时使用正式工资当前期，不取电脑月份', async () => {
-    seedActiveFrom241(241)
-    registerWorkbook('/t1.xlsx', templateWith('', 临时五人[0]), '临时人员工资')
-    const preview = await previewTemporaryPayrollImport('/t1.xlsx')
-    expect(preview.period).toBe('2026-09')
-    expect(preview.blockers).toEqual([])
-    const result = await commitTemporaryPayrollImport('/t1.xlsx')
-    expect(result.period).toBe('2026-09')
+  it('R-SCHOOLHIRE-20261018: 首次空期间建议上个自然月，不跟随正式工资当前期', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 9, 15, 12))
+    state.formalMonth = 8
+    try {
+      seedActiveFrom241(241)
+      registerWorkbook('/t1.xlsx', templateWith('', 临时五人[0]), '临时人员工资')
+      const preview = await previewTemporaryPayrollImport('/t1.xlsx')
+      expect(preview.period).toBe('2026-09')
+      expect(preview.blockers).toEqual([])
+      const result = await commitTemporaryPayrollImport('/t1.xlsx')
+      expect(result.period).toBe('2026-09')
+    } finally { vi.useRealTimers() }
   })
 
   it('原始文件的绝对路径只进本机表，业务表里没有它', async () => {

@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AutoVoucherGenerateRulesPage from './AutoVoucherGenerateRulesPage.vue'
-import ConsistencyAuditPage from './ConsistencyAuditPage.vue'
+import HrWorksheetExchangePage from './HrWorksheetExchangePage.vue'
 import { buildRecycleBinRestoreNotice } from '../utils/recycleBinRestoreMessage'
 import {
   internalToolsEnabled,
@@ -1289,11 +1289,10 @@ function formatSize(bytes: number): string {
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="一致性审计" name="audit">
-        <div class="settings-audit-pane">
-          <ConsistencyAuditPage />
-        </div>
-      </el-tab-pane>
+
+
+
+      <el-tab-pane label="工资网页发布" name="hr-worksheet-exchange" lazy><HrWorksheetExchangePage /></el-tab-pane>
 
       <el-tab-pane label="规则库" name="voucher-rules">
         <div class="settings-section voucher-rule-toolbar">

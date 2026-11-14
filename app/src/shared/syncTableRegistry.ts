@@ -62,6 +62,13 @@ const WORKSHEET_TABLE_OVERRIDES: Record<string, Pick<SyncTableRule, 'syncClass' 
 
 // 非工作表的静态表（系统表 / 服务表 / 报账表）分类登记。
 const STATIC_TABLE_RULES: SyncTableRule[] = [
+  { table: 'hr_post_appointments', syncClass: 'sync', note: '独立人事岗位依据及期间；人员外键通过sync_uid映射，确认和作废留痕共同同步。' },
+  { table: 'hr_grade_audit_outbox', syncClass: 'sync', note: '自动岗位核对任务及接收回执；supersedes_uid为稳定同步标识，无本机整数外键、路径或凭据。' },
+  { table: 'hr_grade_audit_cursor', syncClass: 'local', note: '本机来源扫描游标；仅作可重建的读取进度，业务任务及回执另表同步。' },
+  { table: 'payroll_personnel_snapshots', syncClass: 'sync', note: '工资办理期间的最小人员编号和状态快照；无完整人事档案、凭据或本机路径。' },
+  { table: 'hr_profile_adoptions', syncClass: 'sync', note: '统一档案采纳来源、原操作人及回执，两机共同保留；不含路径或凭据。' },
+  { table: 'hr_profile_links', syncClass: 'sync', note: '稳定人员、工作表同步标识和采纳版本关联；adoption_uid指向稳定sync_uid。' },
+  { table: 'salary_post_standard_versions', syncClass: 'sync', note: '岗位工资标准版本；完整等级金额清单按整条记录同步，不拼接不同版本。' },
   // ── 系统表（db/connection.ts）──────────────────────────────────────
   {
     table: 'app_settings',
@@ -183,6 +190,8 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
     hasFilePathColumns: true,
     note: '扫码发票捕获，纳入离线同步（业务确认：需同步——只在内网运行的客户端无云端租户通道，须靠外网客户端同步过去）；发票图片走附件库（第 6 节）。'
   },
+  { table: 'payee_directory_outbox', syncClass: 'sync', note: '收款账户操作及云端回执；account_sync_uid、cloud_uid为稳定标识，无本机整数外键、路径或凭据。' },
+  { table: 'invoice_collaboration_outbox', syncClass: 'sync', note: '发票协作请求及云端回执；invoice_sync_uid关联发票稳定标识，parent_request_id为全局请求UUID，无本机整数外键、路径或凭据。' },
   { table: 'ocr_result_cache', syncClass: 'local', note: 'OCR 结果缓存，本机可重建。' },
   { table: 'ocr_quota_log', syncClass: 'local', note: 'OCR 配额记录，按节点计量。' },
   { table: 'pending_files', syncClass: 'local', note: '待处理文件暂存台账，本机。' },

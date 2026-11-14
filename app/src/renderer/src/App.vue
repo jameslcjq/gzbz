@@ -51,7 +51,6 @@ import {
   buildTeacherDetailMasterSyncWarnings,
   buildTownshipMasterSyncWarnings,
   flattenSyncDiffRows,
-  toMasterSyncSelection,
   type SyncDiffTableRow
 } from './syncDiffHelpers'
 import type {
@@ -60,7 +59,6 @@ import type {
   ImportWatcherStatus,
   IntegratedSalaryInitializationResult,
   LookupFailureEntry,
-  MasterSyncSelectionItem,
   TownshipIdCardFillResult,
   UnifiedSyncAutoResult,
   WorkflowDefinition,
@@ -176,14 +174,7 @@ const syncDiffDialogVisible = ref(false)
 const syncDiffDialogTitle = ref('')
 const syncDiffDialogSummary = ref('')
 const syncDiffRows = ref<SyncDiffTableRow[]>([])
-let syncDiffResolver: ((value: MasterSyncSelectionItem[] | null) => void) | undefined
-
-const syncDiffSelectedCount = computed(
-  () => syncDiffRows.value.filter((row) => row.selected).length
-)
-const syncDiffAllSelected = computed(
-  () => syncDiffRows.value.length > 0 && syncDiffRows.value.every((row) => row.selected)
-)
+let syncDiffResolver: (() => void) | undefined
 
 const settingsDialogVisible = ref(false)
 const unifiedSyncDialogVisible = ref(false)
@@ -928,16 +919,9 @@ async function exportCurrentWorksheet() {
 }
 
 async function handleImportedWorksheetName(worksheetName?: string) {
-  if (worksheetName === '在职工资') {
-    await promptHrMasterSync()
-    return
-  }
   if (worksheetName === '乡镇补贴') {
     await handleTownshipImported()
     return
-  }
-  if (worksheetName === '在编教职工基本信息') {
-    await promptTeacherDetailMasterSync()
   }
 }
 
@@ -952,37 +936,14 @@ async function promptHrMasterSync() {
       return
     }
 
-    const isEmptyMaster = preview.masterRows === 0
-    if (isEmptyMaster) {
-      const result = await window.salaryApi.applyHrMasterSyncFromIntegrated(
-        flattenSyncDiffRows(displayWorksheetName('在职工资'), preview.diffs, 'sourceRecordId')
-          .map(toMasterSyncSelection)
-      )
-      ElMessage.success(
-        `已更新人事信息：新增 ${result.insertedRows} 人，更新 ${result.updatedRows} 人`
-      )
-      await loadSummary()
-      await loadRecords()
-      return
-    }
-
-    const title = '发现人事信息差异'
-    const selections = await openSyncDiffDialog(
-      title,
-      appendSyncSummaryWarnings(`${displayWorksheetName('在职工资')}：新增 ${preview.insertRows} 人，更新 ${preview.updateRows} 人`, warnings),
+    await openSyncDiffDialog(
+      '人事与工资差异（只读）',
+      appendSyncSummaryWarnings(`${displayWorksheetName('在职工资')}：缺少 ${preview.insertRows} 人，存在差异 ${preview.updateRows} 人`, warnings),
       flattenSyncDiffRows(displayWorksheetName('在职工资'), preview.diffs, 'sourceRecordId')
     )
-    if (!selections) return
-
-    const result = await window.salaryApi.applyHrMasterSyncFromIntegrated(selections)
-    ElMessage.success(
-      `已更新人事信息：新增 ${result.insertedRows} 人，更新 ${result.updatedRows} 人`
-    )
-    await loadSummary()
-    await loadRecords()
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
-    ElMessage.error(error instanceof Error ? error.message : '人事信息更新失败')
+    ElMessage.error(error instanceof Error ? error.message : '人事差异核对失败')
   } finally {
     hrMasterSyncPrompting = false
   }
@@ -999,22 +960,14 @@ async function promptTeacherDetailMasterSync() {
       return
     }
 
-    const title = preview.masterRows === 0 ? '更新人事信息主表' : '发现人事信息差异'
-    const selections = await openSyncDiffDialog(
-      title,
-      appendSyncSummaryWarnings(`在编教职工基本信息：新增 ${preview.insertRows} 人，更新 ${preview.updateRows} 人`, warnings),
+    await openSyncDiffDialog(
+      '教职工与人事差异（只读）',
+      appendSyncSummaryWarnings(`在编教职工基本信息：缺少 ${preview.insertRows} 人，存在差异 ${preview.updateRows} 人`, warnings),
       flattenSyncDiffRows('在编教职工基本信息', preview.diffs, 'sourceRecordId')
     )
-    if (!selections) return
-
-    const result = await window.salaryApi.applyTeacherDetailMasterSync(selections)
-    ElMessage.success(
-      `已更新人事信息：新增 ${result.insertedRows} 人，更新 ${result.updatedRows} 人`
-    )
-    await loadRecords()
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
-    ElMessage.error(error instanceof Error ? error.message : '在编教职工信息同步失败')
+    ElMessage.error(error instanceof Error ? error.message : '教职工差异核对失败')
   } finally {
     teacherDetailSyncPrompting = false
   }
@@ -1024,10 +977,10 @@ function openSyncDiffDialog(
   title: string,
   summaryText: string,
   rows: SyncDiffTableRow[]
-): Promise<MasterSyncSelectionItem[] | null> {
+): Promise<void> {
   syncDiffDialogTitle.value = title
   syncDiffDialogSummary.value = summaryText
-  syncDiffRows.value = rows.map((row) => ({ ...row, selected: true }))
+  syncDiffRows.value = rows.map((row) => ({ ...row, selected: false }))
   syncDiffDialogVisible.value = true
   return new Promise((resolve) => {
     syncDiffResolver = resolve
@@ -1047,27 +1000,10 @@ async function showIdCardLookupNotice(title: string, warnings: string[]): Promis
   )
 }
 
-function confirmSyncDiffDialog() {
-  const selected = syncDiffRows.value.filter((row) => row.selected)
-  if (selected.length === 0) {
-    ElMessage.warning('请至少勾选一条差异')
-    return
-  }
-  syncDiffDialogVisible.value = false
-  syncDiffResolver?.(
-    selected.map(toMasterSyncSelection)
-  )
-  syncDiffResolver = undefined
-}
-
 function cancelSyncDiffDialog() {
   syncDiffDialogVisible.value = false
-  syncDiffResolver?.(null)
+  syncDiffResolver?.()
   syncDiffResolver = undefined
-}
-
-function setAllSyncDiffRows(selected: boolean) {
-  syncDiffRows.value = syncDiffRows.value.map((row) => ({ ...row, selected }))
 }
 
 function escapeHtml(value: string): string {
@@ -1103,19 +1039,14 @@ async function handleTownshipImported() {
       return
     }
 
-    const selections = await openSyncDiffDialog(
-      '发现人事信息差异',
-      appendSyncSummaryWarnings(`乡镇补贴：更新 ${preview.updatableRows} 人`, warnings),
+    await openSyncDiffDialog(
+      '乡镇补贴与人事差异（只读）',
+      appendSyncSummaryWarnings(`乡镇补贴：存在差异 ${preview.updatableRows} 人`, warnings),
       flattenSyncDiffRows('乡镇补贴', preview.diffs, 'townshipRecordId')
     )
-    if (!selections) return
-
-    const result = await window.salaryApi.applyTownshipMasterSync(selections)
-    ElMessage.success(`已更新人事信息：${result.updatedRows} 人`)
-    await loadRecords()
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
-    ElMessage.error(error instanceof Error ? error.message : '乡镇补贴同步失败')
+    ElMessage.error(error instanceof Error ? error.message : '乡镇补贴核对失败')
   } finally {
     townshipSyncPrompting = false
   }
@@ -1306,7 +1237,7 @@ async function bootstrapSignedInApp() {
   await loadTemporaryStaffOption()
   await loadSummary()
   await loadWorkflows()
-  await refreshImportWatcher().then(() => promptPendingMasterSyncs())
+  await refreshImportWatcher()
 }
 
 async function bootstrapAuth() {
@@ -1932,29 +1863,14 @@ onUnmounted(() => {
       :close-on-click-modal="false"
       @closed="cancelSyncDiffDialog"
     >
+      <el-alert type="info" :closable="false" show-icon title="此处仅核对差异，不直接更新人事。请由人事在网页确认资料，再通过人事七表交换预览并采纳。" />
       <div class="md-sync-diff-toolbar">
-        <span>{{ syncDiffDialogSummary }}，共 {{ syncDiffRows.length }} 项差异，已选 {{ syncDiffSelectedCount }} 项</span>
-        <div>
-          <el-button size="small" @click="setAllSyncDiffRows(true)">全选</el-button>
-          <el-button size="small" @click="setAllSyncDiffRows(false)">全不选</el-button>
-        </div>
+        <span>{{ syncDiffDialogSummary }}，共 {{ syncDiffRows.length }} 项差异</span>
       </div>
       <el-table :data="syncDiffRows" border stripe height="460" size="small">
-        <el-table-column width="54" align="center">
-          <template #header>
-            <el-checkbox
-              :model-value="syncDiffAllSelected"
-              :indeterminate="syncDiffSelectedCount > 0 && !syncDiffAllSelected"
-              @change="(value: boolean) => setAllSyncDiffRows(Boolean(value))"
-            />
-          </template>
-          <template #default="{ row }">
-            <el-checkbox v-model="row.selected" />
-          </template>
-        </el-table-column>
         <el-table-column prop="sourceName" label="来源表" width="150" />
-        <el-table-column prop="action" label="操作" width="80">
-          <template #default="{ row }">{{ row.action === 'insert' ? '新增' : '更新' }}</template>
+        <el-table-column prop="action" label="差异" width="80">
+          <template #default="{ row }">{{ row.action === 'insert' ? '人事缺失' : '值不同' }}</template>
         </el-table-column>
         <el-table-column prop="name" label="姓名" width="120" show-overflow-tooltip />
         <el-table-column prop="idCard" label="身份证号" width="190" show-overflow-tooltip />
@@ -1965,14 +1881,7 @@ onUnmounted(() => {
         <el-table-column prop="nextValue" label="来源表新值" min-width="210" show-overflow-tooltip />
       </el-table>
       <template #footer>
-        <el-button @click="cancelSyncDiffDialog">暂不更新</el-button>
-        <el-button
-          type="primary"
-          :disabled="syncDiffSelectedCount === 0"
-          @click="confirmSyncDiffDialog"
-        >
-          更新已选 {{ syncDiffSelectedCount }} 项
-        </el-button>
+        <el-button @click="cancelSyncDiffDialog">关闭核对</el-button>
       </template>
     </el-dialog>
 

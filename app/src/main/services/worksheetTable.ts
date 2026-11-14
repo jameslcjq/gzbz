@@ -1,8 +1,10 @@
+import { payrollPersonnelSnapshot } from '../../shared/payrollPersonnelSnapshot'
 import { readWorksheetMetadata } from '../db/metadata'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import type { WorksheetMeta } from '../../shared/types'
 
 export function getWorksheetByName(name: string): WorksheetMeta {
+  if (name === payrollPersonnelSnapshot.name) return payrollPersonnelSnapshot
   const worksheet = readWorksheetMetadata().find((item) => item.name === name)
   if (!worksheet) throw new Error(`未找到工作表：${name}`)
   return worksheet

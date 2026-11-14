@@ -1,19 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Download, Refresh, Upload } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import { Refresh } from '@element-plus/icons-vue'
 import type {
-  ConsistencyAuditApplyDirection,
   ConsistencyAuditIssue,
   ConsistencyAuditResult
 } from '@shared/types'
 
 const loading = ref(false)
-const applying = ref(false)
 const result = ref<ConsistencyAuditResult | null>(null)
 const search = ref('')
 const fieldFilter = ref('')
-const selectedIssues = ref<ConsistencyAuditIssue[]>([])
 
 const fieldOptions = computed(() => result.value?.rules ?? [])
 
@@ -44,47 +41,11 @@ async function runAudit(): Promise<void> {
   loading.value = true
   try {
     result.value = await window.salaryApi.runConsistencyAudit()
-    selectedIssues.value = []
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '一致性审计失败')
   } finally {
     loading.value = false
   }
-}
-
-async function applySelected(direction: ConsistencyAuditApplyDirection): Promise<void> {
-  const issues = selectedIssues.value.filter((issue) => issue.severity === 'warning' && issue.master)
-  if (issues.length === 0) {
-    ElMessage.warning('请先选择可更新的不一致记录')
-    return
-  }
-
-  const actionText = direction === 'source-to-master' ? '用来源值更新人事信息' : '用人事信息回写来源表'
-  try {
-    await ElMessageBox.confirm(`确认${actionText}？将处理选中的 ${issues.length} 项差异。`, '确认更新', {
-      type: 'warning',
-      confirmButtonText: '确认更新',
-      cancelButtonText: '取消'
-    })
-  } catch {
-    return
-  }
-
-  applying.value = true
-  try {
-    const payload = issues.map((issue) => JSON.parse(JSON.stringify(issue)) as ConsistencyAuditIssue)
-    const summary = await window.salaryApi.applyConsistencyAudit(direction, payload)
-    ElMessage.success(summary.messages.join('；'))
-    await runAudit()
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '更新失败')
-  } finally {
-    applying.value = false
-  }
-}
-
-function handleSelectionChange(rows: ConsistencyAuditIssue[]): void {
-  selectedIssues.value = rows
 }
 
 function displayValue(value: string | undefined): string {
@@ -128,6 +89,8 @@ function rowClassName({ row }: { row: ConsistencyAuditIssue }): string {
       </div>
     </div>
 
+    <el-alert type="info" :closable="false" show-icon title="此处仅展示差异。人事资料由人事在网页确认后通过七表交换采纳；来源业务由负责部门在原业务入口办理。" />
+
     <div class="audit-controls">
       <el-select v-model="fieldFilter" clearable placeholder="全部字段">
         <el-option
@@ -137,22 +100,6 @@ function rowClassName({ row }: { row: ConsistencyAuditIssue }): string {
           :value="field.fieldKey"
         />
       </el-select>
-      <el-button
-        :disabled="selectedIssues.length === 0"
-        :loading="applying"
-        @click="applySelected('source-to-master')"
-      >
-        <el-icon><Upload /></el-icon>
-        来源值更新人事信息
-      </el-button>
-      <el-button
-        :disabled="selectedIssues.length === 0"
-        :loading="applying"
-        @click="applySelected('master-to-source')"
-      >
-        <el-icon><Download /></el-icon>
-        人事信息回写来源表
-      </el-button>
       <el-input v-model="search" clearable placeholder="搜索姓名、身份证号、来源表或字段值" />
     </div>
 
@@ -165,9 +112,7 @@ function rowClassName({ row }: { row: ConsistencyAuditIssue }): string {
       size="small"
       :row-class-name="rowClassName"
       empty-text="未发现不一致"
-      @selection-change="handleSelectionChange"
     >
-      <el-table-column type="selection" width="42" />
       <el-table-column prop="severity" label="类型" width="86">
         <template #default="{ row }">
           <el-tag :type="row.severity === 'error' ? 'danger' : 'warning'" size="small">
@@ -253,7 +198,7 @@ function rowClassName({ row }: { row: ConsistencyAuditIssue }): string {
 
 .audit-controls {
   display: grid;
-  grid-template-columns: 220px auto auto minmax(260px, 1fr);
+  grid-template-columns: 220px minmax(260px, 1fr);
   gap: 10px;
   margin-bottom: 12px;
 }

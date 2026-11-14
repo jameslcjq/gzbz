@@ -1,4 +1,4 @@
-export type PayrollInstanceId = 'main' | 'copy2'
+export type PayrollInstanceId = 'main' | 'copy2' | 'test'
 
 export type PayrollInstanceSummary = {
   id: PayrollInstanceId
@@ -41,6 +41,7 @@ type BuildInput = {
 
 const mainRoot = 'D:\\laojiu\\gzbz'
 const copy2Root = 'D:\\laojiu\\gzbz2'
+const testRoot = 'D:\\laojiu\\gzbz-test'
 const dataRootName = 'gzbzdata'
 const installRootName = 'gongzibaozhang'
 const copy2InstallRootName = 'gongzibaozhang2'
@@ -54,6 +55,7 @@ const copy2DataOutputRootName = '数据输出2'
 export function resolvePayrollInstanceId(input: ResolveInput = {}): PayrollInstanceId {
   const execPath = String(input.execPath || '').toLowerCase()
   const appName = String(input.appName || '').toLowerCase()
+  if (appName === '老九工资报账测试版' || /[\\/]gzbz-test[\\/]gongzibaozhang[\\/]/.test(execPath)) return 'test'
   if (
     execPath.includes('\\gongzibaozhang2\\') ||
     execPath.includes('/gongzibaozhang2/') ||
@@ -75,7 +77,8 @@ export function resolvePayrollInstanceId(input: ResolveInput = {}): PayrollInsta
 
 export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceSummary {
   const isCopy2 = input.id === 'copy2'
-  const businessRoot = isCopy2 ? copy2Root : mainRoot
+  const isTest = input.id === 'test'
+  const businessRoot = isTest ? testRoot : isCopy2 ? copy2Root : mainRoot
   const dataRoot = joinWin(businessRoot, dataRootName)
   // 两个实例的目录结构完全对称，只差一个「2」：程序都装在业务根下的子目录，
   // 数据目录（gzbzdata / 数据导入 / 工资数据 / 数据输出）与它同级。
@@ -103,7 +106,7 @@ export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceS
 
   return {
     id: input.id,
-    displayName: isCopy2 ? '老九工资报账系统2' : '老九工资报账系统',
+    displayName: isTest ? '老九工资报账测试版' : isCopy2 ? '老九工资报账系统2' : '老九工资报账系统',
     isSecondary: isCopy2,
     businessRoot,
     dataRoot,
@@ -115,8 +118,8 @@ export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceS
     legacySalaryOutputRoot,
     tempRoot,
     userDataRoot,
-    portalPartitionPrefix: isCopy2 ? 'integrated-portal2' : 'integrated-portal',
-    shortcutSuffix: isCopy2 ? '2' : ''
+    portalPartitionPrefix: isTest ? 'integrated-portal-test' : isCopy2 ? 'integrated-portal2' : 'integrated-portal',
+    shortcutSuffix: isTest ? '-测试版' : isCopy2 ? '2' : ''
   }
 }
 

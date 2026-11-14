@@ -6,7 +6,7 @@
 export const SYNC_PROTOCOL_VERSION = 3
 
 /** 同步相关的数据结构版本；改动参与同步的表结构 / sync_uid 规则时递增。 */
-export const SYNC_SCHEMA_VERSION = 4
+export const SYNC_SCHEMA_VERSION = 11
 
 /** 同步文件是一个标准 ZIP，业务载荷仍单独加密并校验。 */
 export const SYNC_PACKAGE_EXTENSION = '.zip'

@@ -2,13 +2,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-const state = vi.hoisted(() => ({ root: '', valid: false, waitForMonthClose: false, commits: 0 }))
+const state = vi.hoisted(() => ({ root: '', valid: false, waitForMonthClose: false, commits: 0, worksheetName: '在职工资' }))
 vi.mock('electron', () => ({ shell: {} }))
 vi.mock('chokidar', () => ({ watch: () => ({ on: () => {}, close: async () => {} }) }))
 vi.mock('../../src/main/config/paths', () => ({ get importFolder() { return state.root }, get importSucceededFolder() { return path.join(state.root, '已导入') }, get importFailedFolder() { return path.join(state.root, '导入失败') } }))
 vi.mock('../../src/main/db/connection', () => ({ getDatabase: async () => ({}), all: async () => [], run: async () => {} }))
 vi.mock('../../src/main/services/readExternalWorkbook', () => ({ readExternalWorkbook: async () => ({ SheetNames: ['测试'], Sheets: { 测试: {} } }) }))
-vi.mock('../../src/main/services/worksheetInference', () => ({ inferWorksheet: async () => ({ worksheet: { name: '在职工资', worksheetId: 'test-active' } }) }))
+vi.mock('../../src/main/services/worksheetInference', () => ({ inferWorksheet: async () => ({ worksheet: { name: state.worksheetName, worksheetId: 'test-active' } }) }))
 vi.mock('../../src/main/services/personnelExpensePlanPrefill', () => ({ isPersonnelExpensePlanWorkbook: async () => false }))
 vi.mock('../../src/main/reimbursement/services/invoiceWorkbookImport', () => ({ shouldRouteToInvoiceWorkbookFile: async () => false }))
 vi.mock('../../src/main/services/licenseService', () => ({ getCachedLicenseStatus: async () => ({ valid: state.valid }) }))
@@ -28,6 +28,7 @@ it.each(['license', 'month-close'])('R-GZ-20261014-26 / R-GZ-20261013-11: %s pau
   vi.useFakeTimers(); vi.resetModules()
   state.root = fs.mkdtempSync(path.join(os.tmpdir(), 'import-license-test-'))
   state.valid = reason !== 'license'; state.waitForMonthClose = reason === 'month-close'; state.commits = 0
+  state.worksheetName = '在职工资'
   const source = path.join(state.root, 'fictional.xlsx')
   fs.writeFileSync(source, 'fictional workbook; parsing replaced in this test')
   const watcher = await import('../../src/main/services/excelImportWatcher')
@@ -45,4 +46,20 @@ it.each(['license', 'month-close'])('R-GZ-20261014-26 / R-GZ-20261013-11: %s pau
     expect(fs.existsSync(source)).toBe(false)
     expect(fs.existsSync(path.join(state.root, '已导入', 'fictional.xlsx'))).toBe(true)
   } finally { await watcher.stopExcelImportWatcher() }
+})
+
+it.each(['人事信息','在编教职工基本信息','教职工学历','教职工教师资格','教职工任教信息','教职工工作履历','职级简历'])('R-HR-WEB-ONLY-20261114: preserves %s file without importing or moving it', async name => {
+  vi.useFakeTimers(); vi.resetModules()
+  state.root=fs.mkdtempSync(path.join(os.tmpdir(),'hr-web-only-'))
+  state.valid=true;state.waitForMonthClose=false;state.commits=0;state.worksheetName=name
+  const source=path.join(state.root,'fictional.xlsx');fs.writeFileSync(source,'synthetic file, parser boundary replaced')
+  const watcher=await import('../../src/main/services/excelImportWatcher')
+  try {
+    await watcher.startExcelImportWatcher();await vi.advanceTimersByTimeAsync(40000)
+    expect(state.commits).toBe(0)
+    expect(fs.existsSync(source)).toBe(true)
+    expect(fs.readdirSync(path.join(state.root,'已导入'))).toEqual([])
+    expect(fs.readdirSync(path.join(state.root,'导入失败'))).toEqual([])
+    expect((await watcher.getImportWatcherStatus()).logs.some(log=>log.message.includes('网页端'))).toBe(true)
+  } finally {await watcher.stopExcelImportWatcher()}
 })

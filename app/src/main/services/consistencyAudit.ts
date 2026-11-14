@@ -360,6 +360,14 @@ export async function runConsistencyAudit(): Promise<ConsistencyAuditResult> {
 }
 
 export async function applyConsistencyAuditUpdates(
+  _direction: ConsistencyAuditApplyDirection,
+  _issues: ConsistencyAuditIssue[]
+): Promise<ConsistencyAuditApplyResult> {
+  throw new Error('跨部门直接更新已停用。一致性审计仅展示差异；人事资料由人事在网页确认后通过七表交换采纳，来源业务由负责部门在原业务入口办理。')
+}
+
+// 保留旧快照与事务保护供回归验证，不向IPC暴露此函数。
+async function applyLegacyConsistencyAuditUpdates(
   direction: ConsistencyAuditApplyDirection,
   issues: ConsistencyAuditIssue[]
 ): Promise<ConsistencyAuditApplyResult> {

@@ -123,6 +123,13 @@ export async function previewTownshipMasterSync(): Promise<TownshipMasterSyncPre
 }
 
 export async function applyTownshipMasterSync(
+  _selections?: MasterSyncSelectionItem[]
+): Promise<TownshipMasterSyncApplyResult> {
+  throw new Error('跨部门直接更新已停用。请由人事核对参加工作时间、工龄及乡镇工作年限，在网页确认后通过人事七表交换采纳。')
+}
+
+// 保留旧事务实现供回归验证，生产入口不再调用。
+async function applyLegacyTownshipMasterSync(
   selections?: MasterSyncSelectionItem[]
 ): Promise<TownshipMasterSyncApplyResult> {
   return withExclusiveBusinessOperation('同步人事信息', () => applyConfirmedTownshipMasterSync(selections))

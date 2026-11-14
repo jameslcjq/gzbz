@@ -1,3 +1,4 @@
+import { queueInvoiceReimbursementStatus } from './invoiceCollaborationOutbox'
 import { invoiceInstallments, invoiceProgress, moneyCents } from '../../../shared/invoiceInstallments'
 import { activeSourceBatchDetails, cancelSourceReimbursementBatch } from './sourceReimbursementService'
 
@@ -24,6 +25,7 @@ export function saveInstallment(db: any, invoiceId: number, date: string, batchN
     JSON.stringify(progress.entries), cents === progress.remaining ? '已报销' : '待报销',
     cents === progress.remaining ? date : null, cents === progress.remaining ? batchNo : null,
     reimbursementSubject, summary, deptEcoClass, invoiceId)
+  queueInvoiceReimbursementStatus(db.prepare('SELECT * FROM invoice WHERE id=?').get(invoiceId))
 }
 
 export function activeBatchDetails(db: any, batchNo?: string): any[] {
@@ -53,6 +55,7 @@ export function cancelInstallmentBatch(db: any, batchNo: string): number {
       target.cancelled = true
       db.prepare(`UPDATE invoice SET reimbursement_entries = ?, status = '待报销', reimbursement_date = NULL, batch_no = NULL WHERE id = ?`)
         .run(JSON.stringify(entries), row.id)
+      queueInvoiceReimbursementStatus(db.prepare('SELECT * FROM invoice WHERE id=?').get(row.id))
       affected++
     }
     return affected + cancelSourceReimbursementBatch(db, batchNo)

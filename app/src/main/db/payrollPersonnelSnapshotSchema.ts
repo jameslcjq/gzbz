@@ -1,0 +1,2 @@
+import type { DatabaseConnection } from './connection'
+export function ensurePayrollPersonnelSnapshotSchema(db:DatabaseConnection){db.exec(`CREATE TABLE IF NOT EXISTS payroll_personnel_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,sync_uid TEXT NOT NULL UNIQUE,单位编码 TEXT NOT NULL,所属月份 TEXT NOT NULL,身份证号码 TEXT NOT NULL,姓名 TEXT NOT NULL,人员编号 TEXT,人员状态 TEXT NOT NULL,来源指纹 TEXT NOT NULL,md_created_at TEXT NOT NULL,md_updated_at TEXT NOT NULL,UNIQUE(单位编码,所属月份,身份证号码));`)}

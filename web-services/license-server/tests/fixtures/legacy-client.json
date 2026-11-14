@@ -1,0 +1,18 @@
+{
+  "otherSchool": {
+    "id": "fixture-other",
+    "tenant": "fixture-other-school",
+    "actor": "fixture-other-actor",
+    "request": "fixture-other-request",
+    "amount": 200,
+    "financeAmount": 190
+  },
+  "plain": {
+    "id": "fixture-plain",
+    "tenant": "fixture-school",
+    "actor": "web:1",
+    "request": "fixture-plain-request",
+    "amount": 50
+  },
+  "date": "2026-11-13"
+}

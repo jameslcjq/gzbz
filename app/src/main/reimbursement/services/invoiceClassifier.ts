@@ -50,7 +50,7 @@ export function matchPayee(payeeName: string | undefined): PayeeMatch {
   const name = payeeName.trim()
 
   const exact = db.prepare(
-    'SELECT id, payee_name, payee_bank, payee_account FROM bank_account WHERE payee_name = ? LIMIT 1'
+    "SELECT id, payee_name, payee_bank, payee_account FROM bank_account WHERE directory_state='active' AND directory_conflict=0 AND payee_name = ? LIMIT 1"
   ).get(name) as any
   if (exact) {
     return {
@@ -63,7 +63,7 @@ export function matchPayee(payeeName: string | undefined): PayeeMatch {
   }
 
   const normalized = normalizeName(name)
-  const all = db.prepare('SELECT id, payee_name, payee_bank, payee_account FROM bank_account').all() as any[]
+  const all = db.prepare("SELECT id, payee_name, payee_bank, payee_account FROM bank_account WHERE directory_state='active' AND directory_conflict=0").all() as any[]
   for (const row of all) {
     if (normalizeName(row.payee_name) === normalized) {
       return {

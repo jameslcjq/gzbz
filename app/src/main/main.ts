@@ -667,7 +667,7 @@ app.whenReady().then(async () => {
     } else {
       await initializeUnifiedSyncRuntime(database)
       // 已配对、首次同步完成的，打开程序后静默同步一次，之后按设置定时同步。
-      startAutoSync(() => mainWindowRef)
+      if (payrollInstance.id !== 'test') startAutoSync(() => mainWindowRef)
     }
   } catch (error) {
     appendMainLog('fatal', 'sync-runtime', '同步基础设施初始化失败，程序已停止', error)
@@ -680,7 +680,7 @@ app.whenReady().then(async () => {
   }
 
   // 手机扫码同步是报账（发票）功能，仅在报账模块启用时启动。
-  if (moduleFeatures.reimbursement && !isolatedDevelopment) {
+  if (moduleFeatures.reimbursement && !isolatedDevelopment && payrollInstance.id !== 'test') {
     startMobileSyncServer().catch((error) => {
       appendMainLog('warn', 'mobile-sync', '手机扫码同步服务启动失败', error)
       console.error('手机扫码同步服务启动失败', error)

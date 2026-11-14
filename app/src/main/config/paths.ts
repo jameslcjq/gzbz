@@ -1,4 +1,4 @@
-import { assertDevelopmentFilePath, getDevelopmentRoot, isIsolatedDevelopment, validateDevelopmentTree } from './developmentIsolation'
+import { assertDevelopmentFilePath, assertNoPathAliases, getDevelopmentRoot, isIsolatedDevelopment, validateDevelopmentTree } from './developmentIsolation'
 import { buildDevelopmentSummary } from './developmentIsolationPolicy'
 import { app, shell } from 'electron'
 import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -60,6 +60,13 @@ export const payrollInstance = isDevelopmentDataMode
   ? buildDevelopmentSummary(productionInstance, getDevelopmentRoot())
   : productionInstance
 if (isDevelopmentDataMode) validateDevelopmentTree()
+if (payrollInstance.id === 'test') {
+  assertNoPathAliases(payrollInstance.businessRoot)
+  if (!existsSync(join(payrollInstance.businessRoot, '.test-copy-ready.json')) ||
+      !existsSync(join(payrollInstance.dataRoot, 'salary-system.sqlite'))) {
+    throw new Error('测试版数据副本尚未准备完成，停止启动；不会使用正式数据目录')
+  }
+}
 const resolution = resolveDataRoot(payrollInstanceId)
 
 if (payrollInstance.userDataRoot && resolution.reason !== 'failed') {

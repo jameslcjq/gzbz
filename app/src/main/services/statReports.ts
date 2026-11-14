@@ -949,7 +949,10 @@ function applyFilters(rows: RawRow[], filters: StatReportFilterClause[]): RawRow
 function matchesFilter(row: RawRow, filter: StatReportFilterClause): boolean {
   const rawValue = text(row, filter.field)
   const value = normalizeReportFieldValue(filter.field, rawValue)
-  const values = (filter.values ?? []).map((item) => normalizeReportFieldValue(filter.field, item))
+  // Computed categories and numeric levels are internal keys, not display labels.
+  const values = filter.op === 'computed'
+    ? (filter.values ?? [])
+    : (filter.values ?? []).map((item) => normalizeReportFieldValue(filter.field, item))
   if (filter.op === 'eq') return values.includes(value)
   if (filter.op === 'in') return values.some((item) => value === item || value.includes(item))
   if (filter.op === 'not_in') return !values.some((item) => value === item || value.includes(item))

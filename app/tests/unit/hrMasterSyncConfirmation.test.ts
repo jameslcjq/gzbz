@@ -38,6 +38,11 @@ import { applyTownshipMasterSync, previewTownshipMasterSync } from '../../src/ma
 import { withBusinessOperation } from '../../src/main/services/businessOperationGate'
 import { flattenSyncDiffRows, toMasterSyncSelection } from '../../src/renderer/src/syncDiffHelpers'
 
+import { loadRetainedService } from '../fixtures/loadRetainedService'
+const legacyHr = await loadRetainedService('hrMasterSync.ts', 'applyLegacyHrMasterSync')
+const legacyTeacher = await loadRetainedService('teacherDetailHrSync.ts', 'applyLegacyTeacherDetailMasterSync')
+const legacyTownship = await loadRetainedService('townshipHrSync.ts', 'applyLegacyTownshipMasterSync')
+
 beforeEach(() => {
   state.db = new DatabaseSync(':memory:')
   state.onMasterRead = undefined
@@ -59,9 +64,9 @@ beforeEach(() => {
 afterEach(() => state.db?.close())
 
 const cases = [
-  { name: '在职工资', preview: previewHrMasterSyncFromIntegrated, apply: applyHrMasterSyncFromIntegrated, field: '单位名称', old: '原单位', next: '新单位', changed: '再次修改单位' },
-  { name: '在编教职工基本信息', preview: previewTeacherDetailMasterSync, apply: applyTeacherDetailMasterSync, field: '单位名称', old: '原单位', next: '新单位', changed: '再次修改单位' },
-  { name: '乡镇补贴', preview: previewTownshipMasterSync, apply: applyTownshipMasterSync, field: '工龄', old: '10', next: '15', changed: '20' }
+  { name: '在职工资', preview: previewHrMasterSyncFromIntegrated, apply: applyHrMasterSyncFromIntegrated, legacy: legacyHr, field: '单位名称', old: '原单位', next: '新单位', changed: '再次修改单位' },
+  { name: '在编教职工基本信息', preview: previewTeacherDetailMasterSync, apply: applyTeacherDetailMasterSync, legacy: legacyTeacher, field: '单位名称', old: '原单位', next: '新单位', changed: '再次修改单位' },
+  { name: '乡镇补贴', preview: previewTownshipMasterSync, apply: applyTownshipMasterSync, legacy: legacyTownship, field: '工龄', old: '10', next: '15', changed: '20' }
 ]
 function selections(preview: any): MasterSyncSelectionItem[] {
   return preview.diffs.flatMap((diff: any) => diff.changes.map((change: any) => ({
@@ -72,9 +77,23 @@ function selections(preview: any): MasterSyncSelectionItem[] {
 }
 const master = () => state.db!.prepare('SELECT * FROM "人事信息" ORDER BY id').all()
 
+it.each(cases)('R-GZ-20261114-CROSS: $name public entry refuses even a fresh confirmed preview', async (entry) => {
+  const selected = selections(await entry.preview())
+  const before = master()
+  await expect(entry.apply(selected)).rejects.toThrow('跨部门直接更新已停用')
+  expect(master()).toEqual(before)
+})
+
+it('R-GZ-20261114-CROSS: empty HR cannot be initialized through the old wage entry', async () => {
+  state.db!.exec('DELETE FROM "人事信息"')
+  const selected = selections(await previewHrMasterSyncFromIntegrated())
+  await expect(applyHrMasterSyncFromIntegrated(selected)).rejects.toThrow('跨部门直接更新已停用')
+  expect(master()).toEqual([])
+})
+
 describe.each(cases)('R-GZ-20261017-05 $name 人事同步确认', (entry) => {
   it('applies an unchanged confirmed preview', async () => {
-    await expect(entry.apply(selections(await entry.preview()))).resolves.toMatchObject({ affectedRows: 1 })
+    await expect(entry.legacy(selections(await entry.preview()))).resolves.toMatchObject({ affectedRows: 1 })
     expect(master()[0][entry.field]).toBe(entry.next)
   })
 
@@ -82,9 +101,9 @@ describe.each(cases)('R-GZ-20261017-05 $name 人事同步确认', (entry) => {
     const selected = selections(await entry.preview())
     state.db!.prepare(`UPDATE "${entry.name}" SET "${entry.field}" = ? WHERE id = 11`).run(entry.changed)
     const before = master()
-    await expect(entry.apply(selected)).rejects.toThrow(/预览.*变化|变化.*预览/)
+    await expect(entry.legacy(selected)).rejects.toThrow(/预览.*变化|变化.*预览/)
     expect(master()).toEqual(before)
-    await expect(entry.apply(selections(await entry.preview()))).resolves.toMatchObject({ affectedRows: 1 })
+    await expect(entry.legacy(selections(await entry.preview()))).resolves.toMatchObject({ affectedRows: 1 })
     expect(master()[0][entry.field]).toBe(entry.changed)
   })
 
@@ -92,7 +111,7 @@ describe.each(cases)('R-GZ-20261017-05 $name 人事同步确认', (entry) => {
     const selected = selections(await entry.preview())
     state.db!.prepare(`UPDATE "人事信息" SET "${entry.field}" = ? WHERE id = 21`).run(entry.changed)
     const before = master()
-    await expect(entry.apply(selected)).rejects.toThrow(/预览.*变化|变化.*预览/)
+    await expect(entry.legacy(selected)).rejects.toThrow(/预览.*变化|变化.*预览/)
     expect(master()).toEqual(before)
   })
 
@@ -100,16 +119,16 @@ describe.each(cases)('R-GZ-20261017-05 $name 人事同步确认', (entry) => {
     const selected = selections(await entry.preview())
     state.db!.exec('UPDATE "人事信息" SET id = 22 WHERE id = 21')
     const before = master()
-    await expect(entry.apply(selected)).rejects.toThrow(/预览.*变化|变化.*预览/)
+    await expect(entry.legacy(selected)).rejects.toThrow(/预览.*变化|变化.*预览/)
     expect(master()).toEqual(before)
   })
 
   it('rejects a removed target and missing confirmation data', async () => {
     const selected = selections(await entry.preview())
     state.db!.exec('DELETE FROM "人事信息"')
-    await expect(entry.apply(selected)).rejects.toThrow(/预览.*变化|变化.*预览/)
+    await expect(entry.legacy(selected)).rejects.toThrow(/预览.*变化|变化.*预览/)
     expect(master()).toEqual([])
-    await expect(entry.apply()).rejects.toThrow(/预览/)
+    await expect(entry.legacy()).rejects.toThrow(/预览/)
     expect(master()).toEqual([])
   })
 
@@ -120,7 +139,7 @@ describe.each(cases)('R-GZ-20261017-05 $name 人事同步确认', (entry) => {
     const reading = new Promise<void>(resolve => { started = resolve })
     const resume = new Promise<void>(resolve => { release = resolve })
     state.onMasterRead = async () => { started(); await resume }
-    const applying = withBusinessOperation(() => entry.apply(selected))
+    const applying = withBusinessOperation(() => entry.legacy(selected))
     await reading
     try {
       await expect(withBusinessOperation(async () => {
@@ -135,7 +154,7 @@ describe.each(cases)('R-GZ-20261017-05 $name 人事同步确认', (entry) => {
     const selected = selections(await entry.preview())
     state.db!.exec(`UPDATE "${entry.name}" SET id = 12 WHERE id = 11`)
     const before = master()
-    await expect(entry.apply(selected)).rejects.toThrow(/预览.*变化|变化.*预览/)
+    await expect(entry.legacy(selected)).rejects.toThrow(/预览.*变化|变化.*预览/)
     expect(master()).toEqual(before)
   })
 
@@ -143,7 +162,7 @@ describe.each(cases)('R-GZ-20261017-05 $name 人事同步确认', (entry) => {
     const selected = selections(await entry.preview())
       .map(({ sourceRecordId, idCard, fieldName }) => ({ sourceRecordId, idCard, fieldName }))
     const before = master()
-    await expect(entry.apply(selected as MasterSyncSelectionItem[])).rejects.toThrow(/预览/)
+    await expect(entry.legacy(selected as MasterSyncSelectionItem[])).rejects.toThrow(/预览/)
     expect(master()).toEqual(before)
   })
 })
@@ -159,7 +178,7 @@ it('R-GZ-20261017-05: direct empty-master initialization remains bound to its di
   state.db!.exec('DELETE FROM "人事信息"')
   const preview = await previewHrMasterSyncFromIntegrated()
   const selected = flattenSyncDiffRows('在职工资', preview.diffs, 'sourceRecordId').map(toMasterSyncSelection)
-  await expect(applyHrMasterSyncFromIntegrated(selected)).resolves.toMatchObject({ insertedRows: 1, affectedRows: 1 })
+  await expect(legacyHr(selected)).resolves.toMatchObject({ insertedRows: 1, affectedRows: 1 })
   expect(master()[0]).toMatchObject({ 姓名: '测试甲', 身份证号码: 'TEST-A', 单位名称: '新单位' })
 })
 
@@ -169,6 +188,6 @@ it('R-GZ-20261017-05: one stale selected row prevents all earlier selected write
   const selected = selections(await previewHrMasterSyncFromIntegrated())
   state.db!.exec(`UPDATE "在职工资" SET 单位名称 = '后改单位' WHERE id = 12`)
   const before = master()
-  await expect(applyHrMasterSyncFromIntegrated(selected)).rejects.toThrow(/预览/)
+  await expect(legacyHr(selected)).rejects.toThrow(/预览/)
   expect(master()).toEqual(before)
 })

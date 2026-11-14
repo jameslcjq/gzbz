@@ -24,7 +24,7 @@ function makeDb() {
     transaction: (fn: any) => () => { raw.exec('BEGIN'); try { const r = fn(); raw.exec('COMMIT'); return r } catch (e) { raw.exec('ROLLBACK'); throw e } } }
   db.exec(`CREATE TABLE invoice (id INTEGER PRIMARY KEY, batch_no TEXT, reimbursement_date TEXT, reimbursement_entries TEXT DEFAULT '[]');
     CREATE TABLE account_subject (id INTEGER PRIMARY KEY, name TEXT, default_summary TEXT, dept_eco_class TEXT);
-    CREATE TABLE bank_account (id INTEGER PRIMARY KEY, payee_name TEXT, payee_bank TEXT, payee_account TEXT);
+    CREATE TABLE bank_account (id INTEGER PRIMARY KEY, payee_name TEXT, payee_bank TEXT, payee_account TEXT, directory_state TEXT DEFAULT 'active',directory_conflict INTEGER DEFAULT 0);
     INSERT INTO account_subject (id, name, default_summary, dept_eco_class) VALUES (1, '差旅费', '支付差旅费', '30211');`)
   db.exec(readFileSync('src/main/reimbursement/db/migrations/021_reimbursement_batches.sql', 'utf8'))
   db.exec(readFileSync('src/main/reimbursement/db/migrations/027_reimbursement_batch_push_status.sql', 'utf8'))

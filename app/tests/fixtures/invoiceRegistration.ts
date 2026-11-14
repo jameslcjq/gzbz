@@ -1,0 +1,1 @@
+export const registrationFixture = () => ({payee_type:'vendor',payee_name:'虚构收款人',payee_bank:'虚构银行',payee_account:'001234',reimburser_name:null,pay_amount:70,summary:'人工摘要',notes:'原始登记备注',issue_date:'2026-11-01',account_subject:'办公费'})

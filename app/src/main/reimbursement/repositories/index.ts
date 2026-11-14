@@ -1,3 +1,6 @@
+import { insertPayee, changePayee, listManagedPayees, assertPayeeActive } from '../services/payeeDirectoryService'
+import { assertPermission } from '../../core/permissions/permissions'
+import { queueInvoiceCollaborationChange } from '../services/invoiceCollaborationOutbox'
 import { developmentCheckedPath } from '../../config/developmentIsolation'
 import { getDb } from '../db/client'
 import fs from 'node:fs'
@@ -103,6 +106,7 @@ function createInvoiceRepo() {
     // 重写 insert：1) 空值规范化，让 UNIQUE 行为正确；2) 软挡查重，疑似重复打 dup_warning_id 标记。
     insert(data: any) {
       const normalized = normalizeBlanksForInsert(data)
+      if(normalized.status!=='已报销')assertPayeeActive(normalized.payee_account)
       delete normalized.reimbursement_entries
       delete normalized.reimbursed_amount
       delete normalized.remaining_amount
@@ -126,6 +130,7 @@ function createInvoiceRepo() {
     update(id: number, data: any) {
       const normalized = normalizeBlanksForInsert(data)
       const existing: any = base.findById(id)
+      if('payee_account' in normalized&&normalized.payee_account!==existing?.payee_account)assertPayeeActive(normalized.payee_account)
       delete normalized.reimbursement_entries
       delete normalized.reimbursed_amount
       delete normalized.remaining_amount
@@ -156,7 +161,10 @@ function createInvoiceRepo() {
         })
         normalized.dup_warning_id = hit ? hit.id : null
       }
-      return base.update(id, normalized)
+      return getDb().transaction(() => {
+        queueInvoiceCollaborationChange(existing, normalized)
+        return base.update(id, normalized)
+      })()
     },
     search(conditions: Record<string, any>) {
       const clauses: string[] = []
@@ -264,15 +272,19 @@ export const repos = {
   balance: createRepo('balance'),
   bankAccount: {
     ...createRepo('bank_account'),
+    insert(data:Record<string,unknown>){return insertPayee(data)},
+    update(id:number,data:Record<string,unknown>){changePayee(id,data)},
+    delete(id:number){changePayee(id,{operation:'delete',reason:'本地账号管理留痕删除'})},
     findAll() {
-      return getDb().prepare('SELECT * FROM bank_account ORDER BY payee_name').all()
+      return getDb().prepare("SELECT * FROM bank_account WHERE directory_state='active' AND directory_conflict=0 ORDER BY payee_name").all()
     },
     search(conditions: Record<string, any>) {
+      if(conditions.manage){assertPermission('reimbursement.manage');return listManagedPayees()}
       if (conditions.keyword) {
         const kw = `%${conditions.keyword}%`
-        return getDb().prepare('SELECT * FROM bank_account WHERE payee_name LIKE ? ORDER BY payee_name LIMIT 20').all(kw)
+        return getDb().prepare("SELECT * FROM bank_account WHERE directory_state='active' AND directory_conflict=0 AND payee_name LIKE ? ORDER BY payee_name LIMIT 20").all(kw)
       }
-      return getDb().prepare('SELECT * FROM bank_account ORDER BY payee_name LIMIT 50').all()
+      return getDb().prepare("SELECT * FROM bank_account WHERE directory_state='active' AND directory_conflict=0 ORDER BY payee_name LIMIT 50").all()
     },
   },
   accountSubject: {

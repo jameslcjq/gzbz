@@ -9,6 +9,7 @@ import path from 'node:path'
 import { getDataPath } from '../config/paths'
 import { getHardwareIdentity } from './hardwareFingerprint'
 import { readUnitSettings } from './unitSettings'
+import { licenseTransport } from './licenseTransport'
 
 export type LicenseSource = 'online' | 'offline' | 'cache'
 
@@ -692,7 +693,8 @@ function httpGet(url: string): Promise<any> {
         port: urlObj.port || (isHttps ? 443 : 80),
         path: `${urlObj.pathname}${urlObj.search}`,
         method: 'GET',
-        timeout: 10000
+        timeout: 10000,
+        ...licenseTransport(urlObj, app.getName())
       },
       (res) => {
         let body = ''
@@ -731,7 +733,9 @@ function httpPost(url: string, body: object): Promise<any> {
         port: urlObj.port || (isHttps ? 443 : 80),
         path: `${urlObj.pathname}${urlObj.search}`,
         method: 'POST',
+        ...licenseTransport(urlObj, app.getName()),
         headers: {
+          ...licenseTransport(urlObj, app.getName()).headers,
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(data)
         },

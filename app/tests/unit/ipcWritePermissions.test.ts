@@ -59,7 +59,7 @@ describe('工资写接口权限矩阵', () => {
   })
   it('只读报账角色不能执行移动写操作', async () => {
     state.roles = ['reimbursement-viewer']
-    for (const channel of ['mobileSync:pull', 'mobileSync:recover', 'mobileSync:importCapture', 'mobileSync:ignoreCapture', 'mobileSync:uploadAttachment', 'mobileSync:saveAccount', 'mobileSync:resetAccountPassword', 'mobileSync:disableAccount']) {
+    for (const channel of ['mobileSync:collaboration', 'mobileSync:pull', 'mobileSync:recover', 'mobileSync:importCapture', 'mobileSync:ignoreCapture', 'mobileSync:uploadAttachment', 'mobileSync:saveAccount', 'mobileSync:resetAccountPassword', 'mobileSync:disableAccount']) {
       await expect(assertIpcSecurity(event, `reimbursement:${channel}`)).rejects.toThrow()
     }
     for (const channel of ['listPending', 'listAccounts']) {
@@ -69,6 +69,7 @@ describe('工资写接口权限矩阵', () => {
   it('普通报账用户可导入，管理账号需要报账管理员', async () => {
     state.roles = ['reimbursement-user']
     await expect(assertIpcSecurity(event, 'reimbursement:mobileSync:importCapture')).resolves.toBeDefined()
+    expect(await assertIpcSecurity(event, 'reimbursement:mobileSync:collaboration')).toMatchObject({permission:'reimbursement.edit',audit:true})
     for (const action of ['saveAccount', 'resetAccountPassword', 'disableAccount']) {
       await expect(assertIpcSecurity(event, `reimbursement:mobileSync:${action}`)).rejects.toThrow()
     }

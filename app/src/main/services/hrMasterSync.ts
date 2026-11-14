@@ -52,6 +52,13 @@ export async function previewHrMasterSyncFromIntegrated(): Promise<HrMasterSyncP
 }
 
 export async function applyHrMasterSyncFromIntegrated(
+  _selections?: MasterSyncSelectionItem[]
+): Promise<HrMasterSyncApplyResult> {
+  throw new Error('跨部门直接更新已停用。请由人事在网页确认资料，再通过人事七表交换预览并采纳；此处仅保留工资推导差异。')
+}
+
+// 保留旧事务实现供回归验证，生产入口不再调用。
+async function applyLegacyHrMasterSync(
   selections?: MasterSyncSelectionItem[]
 ): Promise<HrMasterSyncApplyResult> {
   return withExclusiveBusinessOperation('同步人事信息', () => applyConfirmedHrMasterSync(selections))

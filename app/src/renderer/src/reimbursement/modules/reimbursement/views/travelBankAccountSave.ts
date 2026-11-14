@@ -46,7 +46,7 @@ export async function saveBankAccountRows(
       payee_account: row.payeeAccount.trim()
     }
     if (row.bankAccountId) {
-      const res = await crud.update('bankAccount', row.bankAccountId, payload)
+      const res = await crud.update('bankAccount', row.bankAccountId, {...payload,reason:'差旅报账核对银行资料'})
       if (!res.success) throw bankSaveError(row, res.error)
       continue
     }

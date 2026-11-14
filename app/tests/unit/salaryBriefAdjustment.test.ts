@@ -6,7 +6,7 @@ import * as XLSX from 'xlsx'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
- * 调资简表：预览 → 写入（本地数据模式）/ 导出差异清单（工资表模式）→ 人员编号记进人事信息 → 撤销。
+ * 调资简表：预览 → 写入（本地数据模式）/ 导出差异清单（工资表模式）→ 人员编号记进payroll_personnel_snapshots → 撤销。
  */
 const state = vi.hoisted(() => ({ db: undefined as DatabaseSync | undefined, root: '', mode: 'integrated' as 'integrated' | 'salary-workbook' }))
 
@@ -65,12 +65,12 @@ function addActive(idCard: string, name: string, amounts: [number, number, numbe
 }
 
 function addHr(idCard: string, name: string, code = ''): void {
-  state.db!.prepare(`INSERT INTO "人事信息" ("姓名","身份证号码","人员编号") VALUES (?,?,?)`).run(name, idCard, code)
+  state.db!.prepare(`INSERT INTO "payroll_personnel_snapshots" ("姓名","身份证号码","人员编号") VALUES (?,?,?)`).run(name, idCard, code)
 }
 
 const active = (idCard: string) =>
   state.db!.prepare(`SELECT "岗位工资","薪级工资" FROM "在职工资" WHERE "证件号码" = ? AND "工资批次编码" = '001'`).get(idCard) as { 岗位工资: number; 薪级工资: number }
-const hrCode = (idCard: string) => (state.db!.prepare(`SELECT "人员编号" AS c FROM "人事信息" WHERE "身份证号码" = ?`).get(idCard) as { c: string }).c
+const hrCode = (idCard: string) => (state.db!.prepare(`SELECT "人员编号" AS c FROM "payroll_personnel_snapshots" WHERE "身份证号码" = ?`).get(idCard) as { c: string }).c
 
 beforeEach(() => {
   state.root = mkdtempSync(join(tmpdir(), 'gzbz-brief-'))
@@ -78,7 +78,8 @@ beforeEach(() => {
   state.db = new DatabaseSync(':memory:')
   state.db.exec(`
     CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "姓名" TEXT, "证件号码" TEXT, "工资批次编码" TEXT, "业务年度" TEXT DEFAULT '2026', "月份" TEXT DEFAULT '10', "岗位工资" REAL, "薪级工资" REAL, "岗位津贴" REAL, "生活补贴" REAL, md_updated_at TEXT); ALTER TABLE "在职工资" ADD COLUMN sync_uid TEXT; CREATE TRIGGER "uid_在职工资" AFTER INSERT ON "在职工资" BEGIN UPDATE "在职工资" SET sync_uid='test-'||NEW.id WHERE id=NEW.id; END;
-    CREATE TABLE "人事信息" (id INTEGER PRIMARY KEY, "姓名" TEXT, "身份证号码" TEXT, "人员编号" TEXT, md_updated_at TEXT); ALTER TABLE "人事信息" ADD COLUMN sync_uid TEXT; CREATE TRIGGER "uid_人事信息" AFTER INSERT ON "人事信息" BEGIN UPDATE "人事信息" SET sync_uid='test-'||NEW.id WHERE id=NEW.id; END;
+    CREATE TABLE app_settings(key TEXT,value TEXT); INSERT INTO app_settings VALUES('unit','{"unitImportCode":"999991","unitFullName":"虚构学校"}'); CREATE TABLE sync_conflicts(status TEXT,table_name TEXT);
+    CREATE TABLE "payroll_personnel_snapshots" (单位编码 TEXT DEFAULT '999991',所属月份 TEXT DEFAULT '2026-10',id INTEGER PRIMARY KEY, "姓名" TEXT, "身份证号码" TEXT, "人员编号" TEXT, md_updated_at TEXT); ALTER TABLE "payroll_personnel_snapshots" ADD COLUMN sync_uid TEXT; CREATE TRIGGER "uid_payroll_personnel_snapshots" AFTER INSERT ON "payroll_personnel_snapshots" BEGIN UPDATE "payroll_personnel_snapshots" SET sync_uid='test-'||NEW.id WHERE id=NEW.id; END;
     CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, sync_uid TEXT, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TRIGGER batch_uid AFTER INSERT ON operation_batches WHEN NEW.sync_uid IS NULL BEGIN UPDATE operation_batches SET sync_uid='test-batch-'||NEW.id WHERE id=NEW.id; END;
     CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT);
@@ -103,11 +104,11 @@ const rows = [
 
 describe('R-GZ-20261014-16 重复人员编号不得自动选人', () => {
   it.each([false, true])('不受人事记录顺序影响，reverse=%s', async (reverse) => {
-    state.db!.exec('DELETE FROM "人事信息"; DELETE FROM "在职工资";')
+    state.db!.exec('DELETE FROM "payroll_personnel_snapshots"; DELETE FROM "在职工资";')
     addActive('TEST-A', '虚构甲', [100, 0, 0, 0])
     addActive('TEST-B', '虚构乙', [100, 0, 0, 0])
     for (const id of reverse ? ['TEST-B', 'TEST-A'] : ['TEST-A', 'TEST-B']) addHr(id, id)
-    state.db!.exec(`UPDATE "人事信息" SET "人员编号"='DUP'`)
+    state.db!.exec(`UPDATE "payroll_personnel_snapshots" SET "人员编号"='DUP'`)
     const filePath = writeBrief([[1, '虚构单位', 'DUP', '虚构乙', '测试级别', 150, 150, 0, 0, 0]])
     const preview = await previewSalaryBrief({ filePath })
     expect(preview.changes).toEqual([])
@@ -162,7 +163,7 @@ describe('调资简表写入（本地数据模式）', () => {
     expect(preview.changes.map((change) => [change.name, change.field, change.flag])).toEqual([['叶志中', '薪级工资', 'normal']])
   })
 
-  it('写入只改勾选的项、只改 001 批次；人员编号记进人事信息；第二年按编号对', async () => {
+  it('写入只改勾选的项、只改 001 批次；人员编号记进payroll_personnel_snapshots；第二年按编号对', async () => {
     const path = writeBrief(rows)
     const assignments = { '254': 'H' }
     const preview = await previewSalaryBrief({ filePath: path, assignments })
@@ -210,14 +211,14 @@ describe('人员编号唯一', () => {
     expect(first.unmatched.find((item) => item.personCode === '001')?.reason).toContain('不在在职工资里')
     const assignments = { '001': 'A', '254': 'H' }
     const preview = await previewSalaryBrief({ filePath: path, assignments })
-    expect(preview.warnings.join(' ')).toContain('已记在人事信息的另一人名下')
+    expect(preview.warnings.join(' ')).toContain('已记在工资期间资料的另一人名下')
     await applySalaryBrief({ filePath: path, assignments, selectedKeys: [] })
     expect(hrCode('A')).toBe('')
     expect(hrCode('H')).toBe('254')
   })
 
   it('此人已有不同的编号：不改，提示核实', async () => {
-    state.db!.exec(`UPDATE "人事信息" SET "人员编号" = '999' WHERE "身份证号码" = 'A'`)
+    state.db!.exec(`UPDATE "payroll_personnel_snapshots" SET "人员编号" = '999' WHERE "身份证号码" = 'A'`)
     const path = writeBrief(rows)
     const preview = await previewSalaryBrief({ filePath: path, assignments: { '001': 'A', '254': 'H' } })
     expect(preview.warnings.join(' ')).toContain('已记人员编号 999，与简表 001 不一致')
@@ -243,4 +244,11 @@ describe('工资表模式', () => {
     ])
     expect(hrCode('H')).toBe('254')
   })
+})
+
+it('人员编号跨期间沿用，不依赖旧人事档案且不改历史快照',async()=>{
+ state.db!.exec("UPDATE payroll_personnel_snapshots SET 所属月份='2026-09',人员编号=CASE 身份证号码 WHEN 'A' THEN '001' ELSE '254' END");
+ addHr('A','叶志中');addHr('H','惠晶晶');
+ const path=writeBrief(rows);const preview=await previewSalaryBrief({filePath:path});expect(preview.matchedCount).toBe(2);expect(preview.matchedByName).toBe(0);
+ await applySalaryBrief({filePath:path,selectedKeys:[]});expect(state.db!.prepare("SELECT 人员编号 FROM payroll_personnel_snapshots WHERE 所属月份='2026-09' AND 身份证号码='A'").get()?.人员编号).toBe('001')
 })

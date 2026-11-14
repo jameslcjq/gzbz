@@ -1,5 +1,6 @@
 import * as temporaryClose from '../../src/main/services/temporary-payroll/temporaryPayrollMonthClose'
 import temporaryCloseFixture from '../fixtures/temporary-month-close.json'
+import deductionFixture from '../fixtures/payroll-deduction-classification.json'
 import { ensureTemporaryPayrollSchema } from '../../src/main/db/temporaryPayrollSchema'
 import { insertTemporaryPayrollLedgerRow, normalizeTemporaryPayrollLedgerRows, withTemporaryPayrollAmountSources, readTemporaryPayrollLedgerRows } from '../../src/main/services/temporary-payroll/temporaryPayrollLedgerService'
 import { saveAutomaticMonthCloseHistory } from '../../src/main/services/localSalarySnapshot'
@@ -144,6 +145,45 @@ it('R-GZ-20261013-06: a failed month close releases the next operation', async (
 })
 
 describe('实际月结与反月结服务（隔离 SQLite 和文件目录）', () => {
+  it.each(['正常', '失败重试', '金额不足'] as const)('R-GZ-20261114: 已分类保险补缴月结及反月结（%s）', async scenario => {
+    const entry = deductionFixture.entries[0]
+    state.columns.push('工资批次编码')
+    state.db!.exec('ALTER TABLE "在职工资" ADD COLUMN "工资批次编码" TEXT')
+    state.db!.prepare('UPDATE "在职工资" SET "证件号码"=?, "工资批次编码"=?, "岗位工资"=1000, "补发工资"=0, "补扣工资"=?').run(entry.idCard, entry.batchCode, entry.amount)
+    state.db!.prepare('INSERT INTO operation_batches(kind,meta_json) VALUES (?,?)').run(
+      'monthly-payroll.deduction-classification', JSON.stringify({ ...deductionFixture, period: '2026-08' }))
+    const { applyTaxAndRecomputeIntegratedActive } = await import('../../src/main/services/monthly-payroll/integratedPayroll')
+    await applyTaxAndRecomputeIntegratedActive({})
+    expect(Number(rows()[0].实发合计)).toBe(904.69)
+    if (scenario === '金额不足') {
+      state.db!.exec('UPDATE "在职工资" SET "补扣工资"=0')
+      const before = rows(), beforeRun = runRow()
+      await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('补扣工资不足')
+      expect(rows()).toEqual(before)
+      expect(runRow()).toEqual(beforeRun)
+      expect(historyCount()).toBe(0)
+      expect(existsSync(beforeRun.source_salary_path)).toBe(true)
+      return
+    }
+    if (scenario === '失败重试') {
+      state.failRecompute = true
+      await expect(archiveMonthlyPayrollRun(1)).rejects.toThrow('模拟重算失败')
+      expect(rows()[0]).toMatchObject({ 月份: '8', 补扣工资: '95.31' })
+      state.failRecompute = false
+    }
+    const closed = await archiveMonthlyPayrollRun(1)
+    expect(rows()[0]).toMatchObject({ 月份: '9', 补扣工资: '0' })
+    expect(Number(rows()[0].实发合计)).toBe(1000)
+    expect(closed.files.every(existsSync)).toBe(true)
+    const history = state.db!.prepare('SELECT values_json FROM history_salary_records').all()
+    expect(history.some(row => Number(JSON.parse(String(row.values_json))['补扣工资']) === entry.amount)).toBe(true)
+    await archiveMonthlyPayrollRun(1)
+    expect(Number(rows()[0].月份)).toBe(9)
+    await cancelMonthlyPayrollMonthClose(1)
+    expect(rows()[0]).toMatchObject({ 月份: '8', 补扣工资: '95.31' })
+    expect(Number(rows()[0].实发合计)).toBe(904.69)
+    expect(historyCount()).toBe(0)
+  })
   const changePlan = (fieldName: string, value: number): IntegratedWriteBackPlan => ({
     manual: [], identityReviews: [], changes: [{ worksheetName: '在职工资', idCard: 'test-person', name: '测试',
       fieldName, sourceValue: value, targetValue: 0, batchCode: '', reason: '测试工资变化', updates: [{ rowId: 1, value }] }]

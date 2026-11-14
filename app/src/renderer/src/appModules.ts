@@ -19,10 +19,11 @@ const baseModules: ModuleGroup[] = [
     tables: ['新房补'],
     hidden: true
   },
-  { key: 'pivot', label: '统计分析', tables: [] },
+  { key: 'pivot', label: '统计分析', tables: [], hidden: true },
   {
     key: 'hr',
     label: '人事管理',
+    hidden: true,
     tables: [
       '人事信息',
       '在编教职工基本信息',

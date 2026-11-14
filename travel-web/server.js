@@ -19,11 +19,12 @@ const UPLOAD_DIR = path.join(ROOT, 'uploads')
 const HOST = process.env.TRAVEL_WEB_HOST || '0.0.0.0'
 const PORT = Number(process.env.TRAVEL_WEB_PORT || 8788)
 const DB_PATH = process.env.TRAVEL_WEB_DB || path.join(DATA_DIR, 'travel.sqlite')
+const PROFILE_ISOLATED = process.env.TRAVEL_PROFILE_ISOLATED === '1'
+const PROFILE_ENABLED = PROFILE_ISOLATED || process.env.TRAVEL_PROFILE_ENABLED === '1'
+if(PROFILE_ISOLATED && (HOST!=='127.0.0.1'||!process.env.TRAVEL_WEB_DB||!process.env.TRAVEL_HR_DB||path.resolve(DB_PATH)===path.resolve(path.join(DATA_DIR,'travel.sqlite'))||path.resolve(process.env.TRAVEL_HR_DB)===path.resolve(path.join(DATA_DIR,'hr-collaboration.sqlite'))))throw Error('统一档案目前仅支持显式指定独立数据库的本机隔离服务')
 const SESSION_SECRET = process.env.TRAVEL_WEB_SESSION_SECRET || 'travel-web-local-secret'
 const DEFAULT_ADMIN_PASSWORD = process.env.TRAVEL_WEB_ADMIN_PASSWORD || '123456'
-// 是否通过环境变量显式提供了管理员密码（提供时启动会把 admin 密码同步成该值）。
-const ADMIN_PASSWORD_FROM_ENV = typeof process.env.TRAVEL_WEB_ADMIN_PASSWORD === 'string'
-  && process.env.TRAVEL_WEB_ADMIN_PASSWORD.trim() !== ''
+// 环境变量仅用于首次创建管理员，不覆盖已保存密码。
 const PUBLIC_BASE_URL = String(process.env.TRAVEL_WEB_PUBLIC_BASE_URL || '').replace(/\/+$/, '')
 const AUTH_CENTER_URL = String(process.env.TRAVEL_AUTH_CENTER_URL || process.env.AUTH_CENTER_URL || '').replace(/\/+$/, '')
 const AUTH_CENTER_TOKEN = String(process.env.TRAVEL_SYNC_TOKEN || process.env.TRAVEL_AUTH_CENTER_TOKEN || '').trim()
@@ -267,11 +268,7 @@ function initDb() {
     `).run('admin', '管理员', hashPassword(DEFAULT_ADMIN_PASSWORD), 'superadmin', nowText())
   } else {
     db.prepare("UPDATE users SET role = 'superadmin' WHERE username = 'admin' AND role = 'admin'").run()
-    // 通过环境变量提供了管理员密码时强制同步（用于让 travel-web 后台密码与授权中心一致）。
-    if (ADMIN_PASSWORD_FROM_ENV && !verifyPassword(DEFAULT_ADMIN_PASSWORD, admin.password_hash)) {
-      db.prepare('UPDATE users SET password_hash = ? WHERE username = ?').run(hashPassword(DEFAULT_ADMIN_PASSWORD), 'admin')
-      console.warn('[travel-web] 已按 TRAVEL_WEB_ADMIN_PASSWORD 同步 admin 密码')
-    }
+
   }
 
   const defaults = {
@@ -543,10 +540,10 @@ function getCurrentUser(req) {
   const token = unpackCookieToken(cookieToken)
   if (!token) return null
   const row = db.prepare(`
-    SELECT u.id, u.username, u.display_name, u.role
+    SELECT u.id, u.username, u.display_name, u.role, u.must_change_password
     FROM sessions s
     JOIN users u ON u.id = s.user_id
-    WHERE s.token = ? AND s.expires_at > ?
+    WHERE s.token = ? AND s.expires_at > ? AND u.disabled = 0
   `).get(token, nowText())
   return row || null
 }
@@ -711,6 +708,7 @@ function schoolManagementPayload(req, school) {
     enabled: school.enabled,
     created_at: school.created_at,
     user_school_role: school.user_school_role,
+    account_setup_issue: school.account_setup_issue || '',
     auth_source: school.auth_source,
     auth_status: school.auth_status,
     auth_expires_at: school.auth_expires_at,
@@ -782,7 +780,10 @@ function createSchool(payload) {
   for (const key of ['approvalTitle', 'reimbursementTitle', 'defaultTransport', 'defaultAllowanceStandard', 'reimbursementSubject', 'noteText']) {
     if (defaults[key] !== undefined) stmt.run(schoolId, key, String(defaults[key]))
   }
-  return db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId)
+  const school = db.prepare('SELECT * FROM schools WHERE id = ?').get(schoolId)
+  const accountSetup = schoolAccounts.ensureOne(school)
+  if (accountSetup.issue) console.warn('[school-accounts]', JSON.stringify(accountSetup))
+  return { ...school, account_setup_issue: accountSetup.issue || '' }
 }
 
 function listApproverUsers(user) {
@@ -1031,6 +1032,7 @@ async function syncAuthorizedSchools() {
         }
       }
     }
+    schoolAccounts.ensureAll()
     setSettingValue('authCenter.lastSyncAt', syncedAt)
     setSettingValue('authCenter.lastSyncCount', String(schools.length))
     db.exec('COMMIT')
@@ -1504,6 +1506,8 @@ function contentType(filePath) {
     '.css': 'text/css; charset=utf-8',
     '.js': 'application/javascript; charset=utf-8',
     '.json': 'application/json; charset=utf-8',
+    '.webmanifest': 'application/manifest+json; charset=utf-8',
+    '.svg': 'image/svg+xml',
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
@@ -1514,6 +1518,7 @@ function contentType(filePath) {
 }
 
 function serveStatic(req, res, pathname) {
+  if(PROFILE_ISOLATED&&pathname==='/shared-ui/unified.css'){res.writeHead(200,{'Content-Type':'text/css; charset=utf-8'});fs.createReadStream(path.join(ROOT,'../web-services/theme/unified.css')).pipe(res);return}
   const target = pathname === '/' ? '/index.html' : pathname
   const filePath = path.normalize(path.join(PUBLIC_DIR, target))
   if (!filePath.startsWith(PUBLIC_DIR)) {
@@ -1525,6 +1530,11 @@ function serveStatic(req, res, pathname) {
     return
   }
   res.writeHead(200, { 'Content-Type': contentType(filePath) })
+  if (['/index.html', '/hr.html', '/invoices.html'].includes(target)) {
+    const links = '<link rel="manifest" href="pwa.webmanifest"><meta name="theme-color" content="#174d3c"><link rel="apple-touch-icon" href="pwa-icon-192.png"><script src="pwa.js" defer></script>'
+    res.end(fs.readFileSync(filePath, 'utf8').replace('</head>', `${links}</head>`))
+    return
+  }
   fs.createReadStream(filePath).pipe(res)
 }
 
@@ -1540,6 +1550,8 @@ function parseIdPath(pathname, prefix, suffix = '') {
 async function handleApi(req, res, url) {
   const pathname = url.pathname
   try {
+    if (await invoiceBridge.handle(req, res, url)) return
+    if (await hrCollaboration.handle(req, res, url)) return
     if (req.method === 'GET' && pathname === '/api/health') {
       sendJson(res, 200, { success: true, data: { ok: true, time: nowText() } })
       return
@@ -1573,7 +1585,7 @@ async function handleApi(req, res, url) {
       const expiresText = expires.toISOString().slice(0, 19).replace('T', ' ')
       db.prepare('INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)').run(token, user.id, expiresText, nowText())
       res.setHeader('Set-Cookie', sessionCookie(encodeURIComponent(packCookieToken(token)), SESSION_TTL_MS / 1000))
-      sendJson(res, 200, { success: true, data: { id: user.id, username: user.username, display_name: user.display_name, role: user.role } })
+      sendJson(res, 200, { success: true, data: { id: user.id, username: user.username, display_name: user.display_name, role: user.role, must_change_password: Boolean(user.must_change_password) } })
       return
     }
 
@@ -1589,6 +1601,27 @@ async function handleApi(req, res, url) {
       const user = getCurrentUser(req)
       sendJson(res, 200, { success: true, data: user })
       return
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/change-password') {
+      const user = getCurrentUser(req)
+      if (!user) { sendJson(res, 401, { success: false, error: '请先登录' }); return }
+      const expectedOrigin = PUBLIC_BASE_URL ? new URL(PUBLIC_BASE_URL).origin : `http://${req.headers.host}`
+      const length = Number(req.headers['content-length'])
+      if (req.headers.origin !== expectedOrigin || req.headers['x-hr-request'] !== '1' || !String(req.headers['content-type']).startsWith('application/json') || !Number.isSafeInteger(length) || length < 0 || length > 65536) {
+        sendJson(res, 403, { success: false, error: '请从本站改密页面操作' }); return
+      }
+      const ip = clientIp(req)
+      if (isLoginBlocked(ip, user.username)) { sendJson(res, 429, { success: false, error: '尝试过于频繁，请稍后再试' }); return }
+      const body = await readJson(req)
+      try { schoolAccounts.changePassword(user, body.current_password, body.new_password) }
+      catch (error) { recordLoginFailure(ip, user.username, { unknownAccount: false }); throw error }
+      clearLoginFailures(ip, user.username)
+      res.setHeader('Set-Cookie', sessionCookie('', 0))
+      sendJson(res, 200, { success: true, data: { changed: true, loginRequired: true } }); return
+    }
+    if (getCurrentUser(req)?.must_change_password) {
+      sendJson(res, 403, { success: false, error: '首次登录须先修改初始密码', code: 'PASSWORD_CHANGE_REQUIRED' }); return
     }
 
     const publicSchoolMatch = /^\/api\/public\/schools\/([^/]+)$/.exec(pathname)
@@ -1898,11 +1931,38 @@ async function handleApi(req, res, url) {
   }
 }
 
+const hrDatabase = new DatabaseSync(process.env.TRAVEL_HR_DB || path.join(path.dirname(DB_PATH), 'hr-collaboration.sqlite'))
+const schoolAccounts = require('./school-accounts').createSchoolAccounts({ db, hrDb: hrDatabase, hashPassword, verifyPassword, nowText })
+const hrCollaboration = require('./hr-collaboration').createHrCollaboration({
+  db: hrDatabase, schoolAccounts, profileEnabled:PROFILE_ENABLED,
+  authDb: db, getUser: getCurrentUser, isSuperAdmin, schoolRole: schoolRoleForUser,
+  getSchool: getSchoolById, isSchoolEligible, readJson, sendJson,
+  publicOrigin: PUBLIC_BASE_URL ? new URL(PUBLIC_BASE_URL).origin : '',
+  createAccount(username, displayName, password) {
+    if (db.prepare('SELECT id FROM users WHERE username=?').get(username)) throw new Error('账号已存在，请使用不同账号名')
+    return Number(db.prepare("INSERT INTO users(username,display_name,password_hash,role,disabled,created_at) VALUES(?,?,?,'hr_collab',0,?)").run(username, displayName, hashPassword(password), nowText()).lastInsertRowid)
+  }
+})
+
+const invoiceBridge = require('./invoice-bridge').createInvoiceBridge({
+  authDb:db,hrDb:hrDatabase,schoolAccounts,getUser:getCurrentUser,getSchool:getSchoolById,
+  schoolRole:schoolRoleForUser,isSuperAdmin,isSchoolEligible,readJson,sendJson,hashPassword,
+  publicOrigin:PUBLIC_BASE_URL?new URL(PUBLIC_BASE_URL).origin:'',
+  secret:process.env.TRAVEL_INVOICE_BRIDGE_SECRET||'',serverUrl:process.env.TRAVEL_INVOICE_SERVER_URL||''
+})
+
+const defaultAccountSetup = schoolAccounts.ensureAll()
+for (const item of defaultAccountSetup) if (item.issue) console.warn('[school-accounts]', JSON.stringify(item))
+
 const server = http.createServer((req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
   if (url.pathname.startsWith('/api/')) {
     void handleApi(req, res, url)
     return
+  }
+  if ((url.pathname === '/' || url.pathname === '/index.html') && getCurrentUser(req)?.must_change_password) {
+    res.writeHead(302, { Location: PUBLIC_BASE_URL ? `${PUBLIC_BASE_URL}/hr.html` : '/hr.html' }); res.end(); return
   }
   serveStatic(req, res, url.pathname)
 })

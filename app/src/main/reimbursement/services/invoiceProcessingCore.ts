@@ -433,7 +433,7 @@ function applyBusinessDefaults(target: any, parsedFields: any) {
   if (target.payee_name) {
     const db = getDb()
     matches = db.prepare(
-      "SELECT payee_bank, payee_account FROM bank_account WHERE payee_name LIKE ? LIMIT 2"
+      "SELECT payee_bank, payee_account FROM bank_account WHERE directory_state='active' AND directory_conflict=0 AND payee_name LIKE ? LIMIT 2"
     ).all(`%${target.payee_name}%`) as any[]
   }
   applyParsedInvoiceDefaults(target, parsedFields, matches)

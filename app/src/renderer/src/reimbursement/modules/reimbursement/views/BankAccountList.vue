@@ -3,6 +3,7 @@
     <div class="toolbar">
       <el-input v-model="keyword" placeholder="搜索收款人" clearable style="width: 220px" size="small" @input="handleSearch" />
       <span class="toolbar-spacer" />
+      <el-button size="small" @click="fetchData">刷新状态</el-button>
       <el-button size="small" @click="importDialogVisible = true">导入</el-button>
       <el-button size="small" :loading="exporting" @click="handleExport">导出</el-button>
       <el-button type="primary" size="small" @click="showAdd">新增</el-button>
@@ -11,10 +12,12 @@
       <el-table-column prop="payee_name" label="收款人" width="200" show-overflow-tooltip />
       <el-table-column prop="payee_bank" label="开户行" width="300" show-overflow-tooltip />
       <el-table-column prop="payee_account" label="账号" show-overflow-tooltip />
-      <el-table-column label="操作" width="120" fixed="right">
+      <el-table-column label="状态" width="180"><template #default="{ row }">{{ row.directory_state === 'active' ? '启用' : row.directory_state === 'disabled' ? '停用' : '已删除（留痕）' }}{{ row.directory_pending ? ' · 待发送' : '' }}{{ row.directory_conflict ? ' · 需核对' : '' }}</template></el-table-column>
+      <el-table-column label="操作" width="240" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" @click="showEdit(row)">编辑</el-button>
-          <el-button link type="danger" size="small" @click="handleDelete(row)">删除</el-button>
+          <el-button link type="primary" size="small" @click="showEdit(row)">{{ row.directory_conflict ? '核对冲突' : '编辑' }}</el-button>
+          <el-button link size="small" @click="changeState(row, row.directory_state === 'active' ? 'disable' : 'restore')">{{ row.directory_state === 'active' ? '停用' : '恢复' }}</el-button>
+          <el-button link type="danger" size="small" @click="changeState(row, 'delete')">留痕删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -30,6 +33,9 @@
         <el-form-item label="账号">
           <el-input v-model="form.payee_account" />
         </el-form-item>
+        <el-form-item v-if="editingId" label="理由"><el-input v-model="reason" maxlength="1000" /></el-form-item>
+        <el-form-item v-if="conflictReceipt" label="处理状态"><el-select v-model="resolvedState"><el-option label="启用" value="active" /><el-option label="停用" value="disabled" /><el-option label="留痕删除" value="deleted" /></el-select></el-form-item>
+        <pre v-if="conflictReceipt" style="white-space:pre-wrap;overflow-wrap:anywhere">{{ JSON.stringify(conflictReceipt, null, 2) }}</pre>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -51,7 +57,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import ImportDialog from '@/components/ImportDialog.vue'
 
 const tableData = ref<any[]>([])
@@ -63,10 +69,13 @@ const exporting = ref(false)
 const editingId = ref<number | null>(null)
 const tableHeight = 'calc(100vh - 150px)'
 
+const reason = ref('')
+const conflictReceipt = ref<any>(null)
+const resolvedState = ref('disabled')
 const form = reactive({ payee_name: '', payee_bank: '', payee_account: '' })
 
 async function fetchData() {
-  const res = await window.api.crud.findAll('bankAccount')
+  const res = await window.api.crud.search('bankAccount', {manage:true})
   if (res.success) {
     allData.value = res.data
     applyFilter()
@@ -84,13 +93,13 @@ function applyFilter() {
 function handleSearch() { applyFilter() }
 
 function showAdd() {
-  editingId.value = null
+  editingId.value = null;reason.value='';conflictReceipt.value=null
   Object.assign(form, { payee_name: '', payee_bank: '', payee_account: '' })
   dialogVisible.value = true
 }
 
 function showEdit(row: any) {
-  editingId.value = row.id
+  editingId.value = row.id;reason.value='';conflictReceipt.value=row.directory_conflict&&row.directory_receipt?.current?row.directory_receipt:null;resolvedState.value=row.directory_receipt?.current?.state||row.directory_state
   Object.assign(form, { payee_name: row.payee_name, payee_bank: row.payee_bank, payee_account: row.payee_account })
   dialogVisible.value = true
 }
@@ -98,7 +107,7 @@ function showEdit(row: any) {
 async function handleSave() {
   if (!form.payee_name || !form.payee_account) { ElMessage.warning('收款人和账号不能为空'); return }
   if (editingId.value) {
-    const res = await window.api.crud.update('bankAccount', editingId.value, { ...form })
+    const res = await window.api.crud.update('bankAccount', editingId.value, { ...form, reason:reason.value, ...(conflictReceipt.value?{operation:'resolve',state:resolvedState.value,conflictId:conflictReceipt.value.conflictId||'',baseVersion:conflictReceipt.value.current.version,alternatives:(conflictReceipt.value.alternatives||[]).map((row:any)=>({source_uid:row.source_uid,version:row.version}))}:{}) })
     if (!res.success) { ElMessage.error('更新失败: ' + res.error); return }
     ElMessage.success('更新成功')
   } else {
@@ -110,9 +119,14 @@ async function handleSave() {
   fetchData()
 }
 
-async function handleDelete(row: any) {
-  const res = await window.api.crud.delete('bankAccount', row.id)
-  if (res.success) { ElMessage.success('已删除'); fetchData() }
+async function changeState(row:any,operation:string) {
+  const label=operation==='delete'?'留痕删除':operation==='disable'?'停用':'恢复'
+  try {
+    const {value}=await ElMessageBox.prompt(`${label} ${row.payee_name} 的账户，历史发票保持原样。请填写理由：`,'账户管理',{inputValidator:(value:string)=>Boolean(value?.trim())||'请填写理由'})
+    const result=await window.api.crud.update('bankAccount',row.id,{operation,reason:value})
+    if(!result.success){ElMessage.error(result.error);return}
+    ElMessage.success('操作已保存，等待同步回执');await fetchData()
+  } catch(error) { if(error!=='cancel'&&error!=='close')ElMessage.error(error instanceof Error?error.message:String(error)) }
 }
 
 async function handleExport() {

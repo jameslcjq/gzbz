@@ -38,7 +38,7 @@ function selectedSubject(
 function exactBankAccount(db: any, name: string): any {
   const rows = db.prepare(`
     SELECT * FROM bank_account
-    WHERE TRIM(payee_name) = TRIM(?)
+    WHERE directory_state='active' AND directory_conflict=0 AND TRIM(payee_name) = TRIM(?)
     ORDER BY id DESC
   `).all(name) as any[]
   if (!rows.length) return null

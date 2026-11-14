@@ -161,7 +161,7 @@ export function registerAppIpc(): void {
   })
 
   ipcMain.handle('consistency-audit:run', (): Promise<ConsistencyAuditResult> => {
-    return runConsistencyAudit()
+    throw Error('人事业务差异核对已转到网页')
   })
 
   ipcMain.handle(

@@ -1,4 +1,5 @@
 import { readWorkbookBuffer } from './readExternalWorkbook'
+import { desktopHrImportMessage, isWebManagedHrTable } from '../../shared/desktopHrImport'
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import * as XLSX from 'xlsx'
@@ -154,6 +155,7 @@ export async function previewExcelFile(
     worksheet = result.worksheet
   }
 
+  if (isWebManagedHrTable(worksheet.name)) throw new Error(desktopHrImportMessage)
   const rawRows = await readWorkbookRows(filePath, worksheet, { allowUnknownHeaders: true })
   const columns = getWorksheetLocalColumns(worksheet)
   const headerMap = new Map<string, { columnName: string; fieldName: string }>()
@@ -255,6 +257,8 @@ async function commitExcelImportWithLog(
   worksheetId: string,
   options: CommitExcelImportOptions = {}
 ): Promise<ImportBatchSummary> {
+  const target = readWorksheetMetadata().find(item => item.worksheetId === worksheetId)
+  if (target && isWebManagedHrTable(target.name)) throw new Error(desktopHrImportMessage)
   assertInitialSyncComplete(await getDatabase())
   if (options.backgroundImport) {
     const { assertBackgroundImportLicense } = await import('./backgroundImportLicense')

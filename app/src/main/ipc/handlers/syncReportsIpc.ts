@@ -18,6 +18,9 @@ import type {
   TownshipMasterSyncPreview
 } from '../../../shared/types'
 import type { IpcMain } from 'electron'
+import { importPayrollPersonnelSnapshot } from '../../services/payrollPersonnelSnapshot'
+import { exportPayrollPublication } from '../../services/payrollPublication'
+import { writeHrWorksheetExport, previewHrWorksheets, applyHrWorksheets } from '../../services/hrWorksheetExchange'
 import type { LookupFailureQuery } from '../../services/lookupFailureQueries'
 import type { PivotConfigSummary } from '../../services/pivot'
 import { STAT_REPORT_DEFS, drillStatReport, exportStatReport, runStatReport } from '../../services/statReports'
@@ -28,9 +31,28 @@ import { createFullBackup, listFullBackups, scheduleFullBackupRestore } from '..
 import { deletePivotConfig, getPivotConfig, listPivotConfigs, runPivot, savePivotConfig } from '../../services/pivot'
 import { exportPivotToExcel } from '../../services/pivotExport'
 import { listLookupFailures } from '../../services/lookupFailureQueries'
+import { previewHrSalaryGradeAudit, exportHrSalaryGradeAudit } from '../../services/hrSalaryGradeAudit'
+import { hrGradeAuditCollaboration } from '../../services/hrGradeAuditQueue'
+import { listHrSalaryGradeEvidence, saveHrPostAppointment, saveSalaryPostStandard, voidHrSalaryGradeEvidence } from '../../services/hrSalaryGradeEvidence'
 
 // 主数据同步/备份/透视/存档查询/统计报表（从 appApi.ts 抽出）
-export function registerSyncReportsIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
+export function registerSyncReportsIpc(target: Pick<IpcMain, 'handle'>): void {
+  const ipcMain: Pick<IpcMain,'handle'> = {handle(channel,handler){
+    const retired=['hr-','grade-evidence:','teacher-detail-sync:','township-sync:','stat-report:','pivot:'].some(prefix=>channel.startsWith(prefix))
+    target.handle(channel,retired?()=>{throw Error('人事维护、统计与业务差异核对已转到网页，请使用网页入口')}:handler)
+  }}
+  ipcMain.handle('payroll-personnel:import', (_event, input: unknown) => importPayrollPersonnelSnapshot(input))
+  ipcMain.handle('payroll-publication:export', (_event, period: string) => exportPayrollPublication(period))
+  ipcMain.handle('hr-salary-grade:collaboration', (_event, input: unknown) => hrGradeAuditCollaboration(input))
+  ipcMain.handle('hr-worksheets:export', () => writeHrWorksheetExport())
+  ipcMain.handle('hr-worksheets:preview', (_event, input: unknown) => previewHrWorksheets(input))
+  ipcMain.handle('hr-worksheets:apply', (_event, input: unknown, fingerprint: string) => applyHrWorksheets(input, fingerprint))
+  ipcMain.handle('hr-salary-grade:preview', () => previewHrSalaryGradeAudit())
+  ipcMain.handle('hr-salary-grade:export', () => exportHrSalaryGradeAudit())
+  ipcMain.handle('grade-evidence:list', () => listHrSalaryGradeEvidence())
+  ipcMain.handle('grade-evidence:save-appointment', (_event, value: unknown) => saveHrPostAppointment(value))
+  ipcMain.handle('grade-evidence:save-standard', (_event, value: unknown) => saveSalaryPostStandard(value))
+  ipcMain.handle('grade-evidence:void', (_event, value: unknown) => voidHrSalaryGradeEvidence(value))
   ipcMain.handle(
     'hr-master-sync:preview-integrated',
     (): Promise<HrMasterSyncPreview> => previewHrMasterSyncFromIntegrated()

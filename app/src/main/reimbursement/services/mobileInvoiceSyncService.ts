@@ -1,3 +1,8 @@
+import { flushPayeeOperations, parsePayeeRows, receivePayees, insertPayee } from './payeeDirectoryService'
+import { validateRegistration } from '../../../shared/invoiceRegistration'
+import { flushInvoiceCollaborationOutbox, queueInvoiceImportReceipt, listInvoiceCollaborationRequests, previewInvoiceCollaborationRetry, rebaseInvoiceCollaborationRequest } from './invoiceCollaborationOutbox'
+import { getCurrentAuthSession } from '../../core/auth/authService'
+import { resolveCollaborationCapture } from './invoiceCollaborationCapture'
 import { assertDevelopmentExternalAction, isIsolatedDevelopment } from '../../config/developmentIsolation'
 import { remoteSyncToken } from './mobileSyncSecrets'
 import fs from 'node:fs'
@@ -142,6 +147,8 @@ async function fetchMobileCaptureItems(
   const url = new URL('/api/fpgl/desktop/invoice-captures/pull', config.serverUrl)
   url.searchParams.set('status', options.status || 'pending,buyer_mismatch')
   url.searchParams.set('limit', String(PULL_PAGE_SIZE))
+  url.searchParams.set('workflow', '1')
+  url.searchParams.set('registration', '1')
   if (options.offset && options.offset > 0) url.searchParams.set('offset', String(options.offset))
   const res = await fetch(url, {
     headers: mobileSyncHeaders(config),
@@ -250,23 +257,13 @@ function itemListToRemark(verifyResult: any, fallback = ''): string {
 
 function exactBankAccount(payeeName: string): { payee_bank?: string; payee_account?: string } | null {
   if (!payeeName) return null
-  const row = getDb().prepare('SELECT payee_bank, payee_account FROM bank_account WHERE payee_name = ? LIMIT 1').get(payeeName) as any
+  const row = getDb().prepare("SELECT payee_bank, payee_account FROM bank_account WHERE directory_state='active' AND directory_conflict=0 AND payee_name = ? LIMIT 1").get(payeeName) as any
   return row || null
 }
 
 function upsertBankAccount(payeeName: string, bank?: string, account?: string) {
   if (!payeeName || !account) return
-  const db = getDb()
-  const existing = db.prepare('SELECT id, payee_bank, payee_account FROM bank_account WHERE payee_name = ? LIMIT 1').get(payeeName) as any
-  if (existing) {
-    db.prepare('UPDATE bank_account SET payee_bank = ?, payee_account = ? WHERE id = ?')
-      .run(bank || existing.payee_bank || '', account || existing.payee_account || '', existing.id)
-    return
-  }
-  db.prepare(`
-    INSERT INTO bank_account (payee_name, payee_bank, payee_account, created_at, source)
-    VALUES (?, ?, ?, datetime('now', 'localtime'), 'mobile_sync')
-  `).run(payeeName, bank || '', account || '')
+  insertPayee({payee_name:payeeName,payee_bank:bank||'',payee_account:account})
 }
 
 function defaultSubjectSummary(subjectName: string): string {
@@ -341,6 +338,24 @@ export async function pushAccountSubjects(): Promise<{ pushed: number }> {
   return { pushed: Number(body.count ?? subjects.length) }
 }
 
+export async function pushPayeeDirectory():Promise<{pushed:number;received:number;conflicts:string[]}> {
+  const config=getCaptureConfig(),actor=getCurrentAuthSession(),db=getDb()
+  const node=db.prepare("SELECT node_id FROM sync_nodes WHERE role='self'").get() as {node_id:string}|undefined
+  const failures=await flushPayeeOperations(config.tenantId,async(input,originalActor,originNode)=>{
+    if(!actor.authenticated||!actor.username||!node?.node_id)throw Error('缺少登录及本机同步身份')
+    const response=await fetch(new URL('/api/fpgl/desktop/payee-directory/operations',config.serverUrl),{method:'POST',headers:mobileSyncHeaders(config,true),body:JSON.stringify({...input,transfer:{originalActor,originNode,senderActor:actor.username,senderNode:node.node_id}})})
+    return readJsonResponse(response,'发送账户操作失败')
+  })
+  const items=(db.prepare("SELECT sync_uid,payee_name,payee_bank,payee_account FROM bank_account b WHERE directory_version=0 AND directory_state='active' AND directory_conflict=0 AND NOT EXISTS(SELECT 1 FROM payee_directory_outbox o WHERE o.account_sync_uid=b.sync_uid) ORDER BY id").all() as any[]).map(row=>{
+    if(!row.sync_uid)throw Error('收款人缺少稳定同步标识，请先完成同步初始化')
+    return {source_uid:String(row.sync_uid),payee_name:text(row.payee_name),payee_bank:text(row.payee_bank),payee_account:text(row.payee_account)}
+  })
+  const response=await fetch(new URL('/api/fpgl/desktop/payee-directory',config.serverUrl),{method:'POST',headers:mobileSyncHeaders(config,true),body:JSON.stringify({protocol:2,items})})
+  const result=await readJsonResponse(response,'同步收款人资料失败')
+  const received=receivePayees(parsePayeeRows(result.items))
+  return {pushed:items.length,received:received.received,conflicts:[...failures,...received.conflicts]}
+}
+
 function findExistingInvoiceId(capture: any): number | null {
   const invoiceNo = text(capture.invoice_no)
   if (!invoiceNo) return null
@@ -400,7 +415,8 @@ export function listPendingMobileCaptures() {
   return rows.map(rowToPending)
 }
 
-function upsertMobileCapture(item: any) {
+function upsertMobileCapture(received: any) {
+  const item = resolveCollaborationCapture(received)
   const now = new Date().toISOString()
   const nextSyncState = item.status === 'buyer_mismatch' ? 'buyer_mismatch' : 'pending'
   getDb().prepare(`
@@ -408,12 +424,12 @@ function upsertMobileCapture(item: any) {
       id, tenant_id, status, qr_raw, invoice_type, invoice_code, invoice_no, issue_date,
       check_code, total_amount, amount_without_tax, tax_amount, seller_name, seller_tax_no,
       buyer_name, buyer_tax_no, remark, verify_status, verify_provider, verify_message,
-      verify_result_json, raw_json, attachments_json, reimburser_name, account_subject, version, sync_state, synced_at, created_at, updated_at
+      verify_result_json, raw_json, attachments_json, reimburser_name, account_subject, payee_type, payee_name, payee_bank, payee_account, pay_amount, summary, notes, version, sync_state, synced_at, created_at, updated_at
     ) VALUES (
       @id, @tenant_id, @status, @qr_raw, @invoice_type, @invoice_code, @invoice_no, @issue_date,
       @check_code, @total_amount, @amount_without_tax, @tax_amount, @seller_name, @seller_tax_no,
       @buyer_name, @buyer_tax_no, @remark, @verify_status, @verify_provider, @verify_message,
-      @verify_result_json, @raw_json, @attachments_json, @reimburser_name, @account_subject, @version, @sync_state, @synced_at, @created_at, @updated_at
+      @verify_result_json, @raw_json, @attachments_json, @reimburser_name, @account_subject, @payee_type, @payee_name, @payee_bank, @payee_account, @pay_amount, @summary, @notes, @version, @sync_state, @synced_at, @created_at, @updated_at
     )
     ON CONFLICT(id) DO UPDATE SET
       status = excluded.status,
@@ -439,6 +455,14 @@ function upsertMobileCapture(item: any) {
       attachments_json = excluded.attachments_json,
       reimburser_name = excluded.reimburser_name,
       account_subject = excluded.account_subject,
+      payee_type = excluded.payee_type,
+      payee_name = excluded.payee_name,
+      payee_bank = excluded.payee_bank,
+      payee_account = excluded.payee_account,
+      pay_amount = excluded.pay_amount,
+      summary = excluded.summary,
+      notes = excluded.notes,
+
       version = excluded.version,
       sync_state = CASE
         WHEN mobile_invoice_captures.sync_state IN ('imported', 'ignored', 'ack_failed')
@@ -469,10 +493,17 @@ function upsertMobileCapture(item: any) {
     verify_provider: item.verify_provider,
     verify_message: item.verify_message,
     verify_result_json: JSON.stringify(item.verify_result || null),
-    raw_json: JSON.stringify(item),
+    raw_json: JSON.stringify(received),
     attachments_json: JSON.stringify(Array.isArray(item.attachments) ? item.attachments : []),
     reimburser_name: text(item.reimburser_name || item.advance_payee_name || item.paid_by),
     account_subject: text(item.account_subject || item.accountSubject),
+    payee_type: item.payee_type ?? null,
+    payee_name: item.payee_name ?? null,
+    payee_bank: item.payee_bank ?? null,
+    payee_account: item.payee_account ?? null,
+    pay_amount: item.pay_amount ?? null,
+    summary: item.summary ?? null,
+    notes: item.notes ?? null,
     version: Number(item.version || 1),
     sync_state: nextSyncState,
     synced_at: now,
@@ -560,14 +591,62 @@ export async function disableMobileAccount(accountId: string) {
   return Array.isArray(body.accounts) ? body.accounts : []
 }
 
+async function sendInvoiceCollaborationOutbox(config: MobileSyncConfig) {
+  const actor=getCurrentAuthSession(),node:any=getDb().prepare("SELECT node_id FROM sync_nodes WHERE role='self'").get()
+  return flushInvoiceCollaborationOutbox(async(row,baseVersion)=>{
+    if(!actor.authenticated||!actor.username||!node?.node_id)throw Error('请登录后回传发票协作结果')
+    if(row.tenant_id!==config.tenantId)throw Error('待回传发票不属于当前学校，请核对单位配置')
+    if(row.operation==='import-ack'){
+      const url=new URL(`/api/fpgl/desktop/invoice-captures/${encodeURIComponent(row.capture_id)}/ack`,config.serverUrl)
+      const response=await fetch(url,{method:'POST',headers:mobileSyncHeaders(config,true),signal:AbortSignal.timeout(15000),body:JSON.stringify({...JSON.parse(row.values_json),version:baseVersion,request_id:row.id})})
+      const receipt=await readJsonResponse(response,'入库回执回传失败')
+      if(receipt.id!==row.capture_id||!Number.isSafeInteger(receipt.version)||receipt.version<=baseVersion)throw Error('云端入库回执无效')
+      return {applied:true,version:receipt.version}
+    }
+    const url=new URL(`/api/fpgl/desktop/invoice-captures/${encodeURIComponent(row.capture_id)}/workflow`,config.serverUrl)
+    const response=await fetch(url,{method:'POST',headers:mobileSyncHeaders(config,true),signal:AbortSignal.timeout(15000),body:JSON.stringify({requestId:row.id,baseVersion,operation:row.operation,values:JSON.parse(row.values_json),transfer:{originalActor:row.original_actor,originNode:row.origin_node,senderActor:actor.username,senderNode:node.node_id}})})
+    return readJsonResponse(response,'发票协作回传失败')
+  })
+}
+
+export async function manageInvoiceCollaboration(payload:unknown){
+  if(!payload||typeof payload!=='object'||Array.isArray(payload))throw Error('协作操作参数无效')
+  const input=payload as Record<string,unknown>,config=getCaptureConfig()
+  if(input.action==='list')return listInvoiceCollaborationRequests(config.tenantId)
+  if(!['preview','rebase'].includes(String(input.action))||typeof input.id!=='string')throw Error('协作操作无效')
+  const row:any=getDb().prepare('SELECT * FROM invoice_collaboration_outbox WHERE id=? AND tenant_id=?').get(input.id,config.tenantId)
+  if(!row)throw Error('当前学校没有该待发送记录')
+  const url=new URL(`/api/fpgl/desktop/invoice-captures/${encodeURIComponent(row.capture_id)}/workflow`,config.serverUrl)
+  const response=await fetch(url,{headers:mobileSyncHeaders(config),signal:AbortSignal.timeout(15000)})
+  const cloud=await readJsonResponse(response,'读取云端核对资料失败')
+  if(input.action==='preview')return previewInvoiceCollaborationRetry(config.tenantId,input.id,cloud)
+  if(typeof input.fingerprint!=='string')throw Error('请先预览核对资料')
+  return rebaseInvoiceCollaborationRequest(config.tenantId,input.id,cloud,input.fingerprint)
+}
+
 export async function pullMobileCaptures() {
   const config = getCaptureConfig()
+  const legacyAckFailures:any[]=getDb().prepare("SELECT * FROM mobile_invoice_captures WHERE sync_state='ack_failed' AND tenant_id=? AND NOT EXISTS(SELECT 1 FROM invoice_collaboration_outbox o WHERE o.capture_id=mobile_invoice_captures.id AND o.tenant_id=mobile_invoice_captures.tenant_id AND o.operation='import-ack')").all(config.tenantId)
+  const legacyAckErrors:Array<{id:string;message:string}>=[]
+  for(const capture of legacyAckFailures){
+    const invoiceId=findExistingInvoiceId(capture)
+    if(!invoiceId){legacyAckErrors.push({id:capture.id,message:'旧入库回执找不到对应本地发票，须核对，未重新入库'});continue}
+    const invoice:any=getDb().prepare('SELECT * FROM invoice WHERE id=?').get(invoiceId)
+    if(!invoice?.sync_uid){legacyAckErrors.push({id:capture.id,message:'本地发票缺少同步标识，未发送旧入库回执'});continue}
+    queueInvoiceImportReceipt(capture,invoice.sync_uid,{status:'imported',desktop_invoice_id:invoice.sync_uid,desktop_result:{imported_by:'desktop_mobile_sync',payee_type:invoice.payee_type||'vendor',payee_name:invoice.payee_name||''}})
+  }
+  const collaboration = await sendInvoiceCollaborationOutbox(config)
+  collaboration.failures.push(...legacyAckErrors)
   // 顺带把本地记账科目推送到云端，保证手机扫码时科目选择器可用且与电脑端一致。
   try {
     await pushAccountSubjects()
   } catch {
     // 科目推送失败不影响拉取扫码记录。
   }
+  try {
+    const directory=await pushPayeeDirectory()
+    if(directory.conflicts.length)collaboration.failures.push({id:'payee-directory',message:`收款人账号资料冲突（${directory.conflicts.join('、')}），云端双方资料已保留，本地未覆盖，请核对`})
+  } catch (error) { collaboration.failures.push({id:'payee-directory',message:'收款人资料同步失败：'+(error instanceof Error ? error.message : String(error))}) }
   const items = await fetchMobileCaptureItems(config)
   if (!items.length && shouldPullLegacyTenant(config)) {
     const existingIds = new Set(items.map((item) => text(item?.id)))
@@ -586,6 +665,7 @@ export async function pullMobileCaptures() {
   })
   const imported = await autoImportPendingMobileCaptures()
   return {
+    collaboration,
     pulled: items.length,
     imported: imported.imported,
     mismatched: items.filter((item) => item?.status === 'buyer_mismatch').length,
@@ -741,25 +821,15 @@ async function ackRemoteImport(capture: any, invoiceId: number, options: ImportO
   const payeeType = (options.payeeType || (reimburserName ? 'advance' : 'vendor')) === 'advance' && reimburserName
     ? 'advance'
     : 'vendor'
-  const url = new URL(`/api/fpgl/desktop/invoice-captures/${encodeURIComponent(capture.id)}/ack`, config.serverUrl)
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: mobileSyncHeaders(config, true),
-    body: JSON.stringify({
-      version: Number(capture.version || 1),
-      status: 'imported',
-      desktop_invoice_id: String(invoiceId),
-      desktop_result: {
-        imported_by: 'desktop_mobile_sync',
-        payee_type: payeeType,
-        payee_name: payeeType === 'advance' ? reimburserName : vendorPayeeName,
-      },
-    }),
+  const invoice:any=getDb().prepare('SELECT sync_uid FROM invoice WHERE id=?').get(invoiceId)
+  const requestId=queueInvoiceImportReceipt(capture,invoice?.sync_uid,{
+    status:'imported',desktop_invoice_id:invoice?.sync_uid,
+    desktop_result:{imported_by:'desktop_mobile_sync',payee_type:payeeType,payee_name:payeeType==='advance'?reimburserName:vendorPayeeName}
   })
-  if (!res.ok) {
-    const body: any = await res.json().catch(() => ({}))
-    throw new Error(body.message || body.error || `云端回写失败：${res.status}`)
-  }
+  await sendInvoiceCollaborationOutbox(config)
+  const row:any=getDb().prepare('SELECT receipt_json FROM invoice_collaboration_outbox WHERE id=?').get(requestId)
+  const receipt=row?.receipt_json?JSON.parse(row.receipt_json):null
+  if(!receipt?.applied&&!receipt?.unchanged)throw Error('入库已保存，回执仍待发送；下次同步会按原请求重试')
 }
 
 function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttachments: DownloadedAttachment[]) {
@@ -801,6 +871,11 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
     payeeAccount = proxyPayeeName ? (stored?.payee_account || '') : (sellerBank.account || stored?.payee_account || '')
   }
 
+  const registration = capture.payee_type ? validateRegistration(capture) : null
+  if(registration){
+    payeeName=String(registration.payee_name);payeeBank=text(registration.payee_bank);payeeAccount=text(registration.payee_account)
+    reimburserName=text(registration.reimburser_name)
+  }
   if (payeeName && (!payeeBank || !payeeAccount)) {
     notes.push(`[银行账号缺失] 收款人"${payeeName}"缺少开户行或账号。`)
   }
@@ -830,13 +905,13 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
     status: '待报销',
     reimbursement_subject: subject?.reimbursement_subject || '',
     dept_eco_class: subject?.dept_eco_class || '',
-    summary: subject?.summary || '',
+    summary: registration ? text(registration.summary) : subject?.summary || '',
     remark: itemListToRemark(verifyResult, text(capture.remark)),
     file_path: savedAttachments[0]?.localPath || '',
-    payee_type: payeeType,
+    payee_type: registration ? String(registration.payee_type) : payeeType,
     reimburser_name: reimburserName,
     payee_name: payeeName,
-    pay_amount: totalAmount ?? amountWithoutTax,
+    pay_amount: registration ? Number(registration.pay_amount) : totalAmount ?? amountWithoutTax,
     payee_bank: payeeBank,
     payee_account: payeeAccount,
     qr_raw: text(capture.qr_raw),
@@ -852,7 +927,7 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
     amount_source: 'platform',
     amount_kind: 'with_tax',
     import_status: capture.verify_status === 'verified' ? 'PLATFORM_VERIFIED' : 'NEED_PLATFORM_VERIFY',
-    notes: notes.join('\n'),
+    notes: [registration ? text(registration.notes) : '',...notes].filter(Boolean).join('\n'),
   }
 }
 
@@ -882,7 +957,7 @@ async function importMobileCaptureRow(capture: any, options: ImportOptions): Pro
   const invoiceId = runInTransaction(() => {
     const id = Number((repos as any).invoice.insert(data))
     markMobileCaptureImported(capture.id, id)
-    upsertBankAccount(data.payee_name, data.payee_bank, data.payee_account)
+    if (!capture.payee_type) upsertBankAccount(data.payee_name, data.payee_bank, data.payee_account)
     return id
   })
 

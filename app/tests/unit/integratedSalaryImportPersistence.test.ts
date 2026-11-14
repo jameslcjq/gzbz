@@ -96,7 +96,20 @@ vi.mock('../../src/main/db/connection', () => ({
   refreshAllPersonnelStatuses: async () => undefined
 }))
 
-import { commitExcelImport } from '../../src/main/services/excelImport'
+import { commitExcelImport, previewExcelFile } from '../../src/main/services/excelImport'
+import { hrTableNames } from '../../src/shared/hrWorksheets'
+
+it.each(hrTableNames)('R-HR-WEB-ONLY-20261114: rejects preview and manual/background imports to %s', async name => {
+  worksheets.push({ worksheetId: 'fictional-hr', name, fields: [] })
+  try {
+    await expect(previewExcelFile('fictional.xlsx', 'fictional-hr')).rejects.toThrow('网页端')
+    for (const backgroundImport of [false, true]) {
+      await expect(commitExcelImport('fictional.xlsx', 'fictional-hr', {backgroundImport})).rejects.toThrow('网页端')
+    }
+    expect(state.db!.prepare('SELECT count(*) AS n FROM import_batches').get()).toMatchObject({n:0})
+    expect(state.db!.prepare('SELECT count(*) AS n FROM import_logs').get()).toMatchObject({n:0})
+  } finally { worksheets.pop() }
+})
 
 function salaryRows(): Array<Record<string, unknown>> {
   return state.db!.prepare('SELECT * FROM "在职工资" ORDER BY id').all() as Array<Record<string, unknown>>

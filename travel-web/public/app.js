@@ -131,7 +131,7 @@ async function loadApplications() {
 
 async function loadSchools() {
   state.schools = await api('/api/schools')
-  const saved = Number(localStorage.getItem('travel_web_school_id') || 0)
+  const saved = Number((!state.selectedSchoolId && new URLSearchParams(location.search).get('school_id')) || localStorage.getItem('travel_web_school_id') || 0)
   const selected = state.schools.find((school) => Number(school.id) === saved) || state.schools[0]
   state.selectedSchoolId = selected ? Number(selected.id) : 0
   if (state.selectedSchoolId) localStorage.setItem('travel_web_school_id', String(state.selectedSchoolId))

@@ -157,3 +157,18 @@ TRAVEL_AUTH_CENTER_URL=https://jyj.yunbg.vip
 TRAVEL_SYNC_TOKEN=change-me-too
 TRAVEL_WEB_PUBLIC_BASE_URL=https://jyj.yunbg.vip/travel
 ```
+
+
+## 学校默认账号（2026-11-13）
+
+每校财政编码拼接admin、rs、cw，不加下划线。首次登录必须改密；已存在专属账号保留。对照表通过build-hr-rules.cjs生成，不能手改school-finance-codes.json。运行`node test-school-accounts.cjs`验证。账号与发票登记当前不互通，部署及回滚见[实施记录](../docs/学校默认账号实施记录.md)。
+
+## 人事工资协作（2026-11-13）
+
+七张人事表现已接入同一hr.html：99字段查询维护、按校隔离、字段分工、子表关联、CSV导出、JSON交换预览后导入。共享源app/src/shared/hrWorksheets.ts通过build-hr-rules.cjs生成hr-worksheet-rules.cjs，勿手改生成文件。增加测试`node test-hr-worksheets.cjs`。旧资料不自动上传，桌面交换入口未打包；使用顺序及四层回滚见[七表实施记录](../docs/人事七表网页实施记录.md)。
+
+入口`/travel/hr.html`，统一门户`/admin-portal/sso/travel?target=hr`。按现有学校隔离，管理员在页面创建人事/财务协作账号。财务与填报账号须不同，通过后下载采纳文件，交桌面核对页预填并人工保存；不直接修改正式工资。新增账号不获得差旅权限。
+
+协作库默认与TRAVEL_WEB_DB同目录，名称`hr-collaboration.sqlite`，可用TRAVEL_HR_DB显式覆盖。备份应同时保留账号库travel.sqlite与协作库，不单独恢复一个造成账号归属错配。共享校验源在`app/src/shared/hrSalaryGradeEvidence.ts`，修改后运行`node build-hr-rules.cjs`生成模块，不能手改生成文件。新增测试运行`node test-hr-collaboration.cjs`，仅使用临时数据库。
+
+网页已上线，桌面采纳代码尚未打包安装。状态及回滚详见[网页部署记录](../docs/人事工资协作网页部署记录.md)。

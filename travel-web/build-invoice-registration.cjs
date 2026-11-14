@@ -1,0 +1,3 @@
+const path=require('node:path'),{createRequire}=require('node:module'),requireApp=createRequire(path.join(__dirname,'../app/package.json')),esbuild=requireApp('esbuild');
+const entry=path.join(__dirname,'../app/src/shared/invoiceRegistration.ts');
+for(const [outfile,platform,format,globalName] of [[path.join(__dirname,'public/invoice-registration.js'),'browser','iife','InvoiceRegistration'],[path.join(__dirname,'../web-services/license-server/src/invoice-registration-rules.cjs'),'node','cjs',undefined]])esbuild.buildSync({entryPoints:[entry],outfile,bundle:true,platform,format,globalName,target:'es2020',banner:{js:'// Generated from app/src/shared/invoiceRegistration.ts; do not edit.'}})

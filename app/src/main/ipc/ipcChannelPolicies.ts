@@ -2,6 +2,18 @@ import type { IpcChannelPolicy } from './ipcSecurity'
 
 // 每个业务通道必须显式声明；新增注册未登记时启动失败。
 export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
+  'payroll-personnel:import': { module: 'payroll', action: 'payroll-personnel:import', permission: 'payroll.edit', audit: true, sensitiveLevel: 'restricted' },
+  'payroll-publication:export': { module: 'payroll', action: 'payroll-publication:export', permission: 'payroll.export', sensitiveLevel: 'restricted' },
+  'hr-worksheets:export': { module: 'payroll', action: 'hr-worksheets:export', permission: 'system.admin', sensitiveLevel: 'restricted' },
+  'hr-worksheets:preview': { module: 'payroll', action: 'hr-worksheets:preview', permission: 'system.admin', sensitiveLevel: 'restricted' },
+  'hr-worksheets:apply': { module: 'payroll', action: 'hr-worksheets:apply', permission: 'system.admin', audit: true, sensitiveLevel: 'restricted' },
+  'grade-evidence:list': { module: 'payroll', action: 'grade-evidence:list', permission: 'payroll.view', sensitiveLevel: 'restricted' },
+  'grade-evidence:save-appointment': { module: 'payroll', action: 'grade-evidence:save-appointment', permission: 'system.admin', sensitiveLevel: 'restricted' },
+  'grade-evidence:save-standard': { module: 'payroll', action: 'grade-evidence:save-standard', permission: 'system.admin', sensitiveLevel: 'restricted' },
+  'grade-evidence:void': { module: 'payroll', action: 'grade-evidence:void', permission: 'system.admin', sensitiveLevel: 'restricted' },
+  'hr-salary-grade:preview': { module: 'payroll', action: 'hr-salary-grade:preview', permission: 'payroll.view', sensitiveLevel: 'restricted' },
+  'hr-salary-grade:collaboration': { module: 'payroll', action: 'hr-salary-grade:collaboration', permission: 'payroll.view', sensitiveLevel: 'restricted' },
+  'hr-salary-grade:export': { module: 'payroll', action: 'hr-salary-grade:export', permission: 'payroll.export', audit: true, sensitiveLevel: 'restricted' },
   "temporary-payroll:delete-outputs": {"module":"payroll","action":"temporary-payroll:delete-outputs","permission":"payroll.edit","audit":true,"sensitiveLevel":"restricted"},
   "temporary-payroll:output-bundle": {"module":"payroll","action":"temporary-payroll:output-bundle","permission":"payroll.view","sensitiveLevel":"restricted"},
   "temporary-payroll:export-combined": {"module":"payroll","action":"temporary-payroll:export-combined","permission":"payroll.export","audit":true,"sensitiveLevel":"restricted"},
@@ -159,6 +171,7 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "reimbursement:mobileSync:listAccounts": {"module":"reimbursement","action":"reimbursement:mobileSync:listAccounts","permission":"reimbursement.view","sensitiveLevel":"internal"},
   "reimbursement:mobileSync:listPending": {"module":"reimbursement","action":"reimbursement:mobileSync:listPending","permission":"reimbursement.view","sensitiveLevel":"internal"},
   "reimbursement:mobileSync:pull": {"module":"reimbursement","action":"reimbursement:mobileSync:pull","permission":"reimbursement.edit","audit":true,"sensitiveLevel":"internal"},
+  "reimbursement:mobileSync:collaboration": {"module":"reimbursement","action":"reimbursement:mobileSync:collaboration","permission":"reimbursement.edit","audit":true,"sensitiveLevel":"internal"},
   "reimbursement:mobileSync:recover": {"module":"reimbursement","action":"reimbursement:mobileSync:recover","permission":"reimbursement.edit","audit":true,"sensitiveLevel":"internal"},
   "reimbursement:mobileSync:resetAccountPassword": {"module":"reimbursement","action":"reimbursement:mobileSync:resetAccountPassword","permission":"reimbursement.manage","audit":true,"sensitiveLevel":"restricted"},
   "reimbursement:mobileSync:saveAccount": {"module":"reimbursement","action":"reimbursement:mobileSync:saveAccount","permission":"reimbursement.manage","audit":true,"sensitiveLevel":"restricted"},

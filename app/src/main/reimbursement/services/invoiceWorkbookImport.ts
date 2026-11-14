@@ -380,11 +380,11 @@ function loadSubjectMap(db: DbLike): Map<string, any> {
 }
 
 function findBankAccount(db: DbLike, payeeName: string): any | null {
-  const exact = db.prepare('SELECT payee_name, payee_bank, payee_account FROM bank_account WHERE payee_name = ? LIMIT 1').get(payeeName) as any
+  const exact = db.prepare("SELECT payee_name, payee_bank, payee_account FROM bank_account WHERE directory_state='active' AND directory_conflict=0 AND payee_name = ? LIMIT 1").get(payeeName) as any
   if (exact) return exact
   const target = normalizeLookupKey(payeeName)
   if (!target) return null
-  const rows = db.prepare('SELECT payee_name, payee_bank, payee_account FROM bank_account').all() as any[]
+  const rows = db.prepare("SELECT payee_name, payee_bank, payee_account FROM bank_account WHERE directory_state='active' AND directory_conflict=0").all() as any[]
   return rows.find((row) => normalizeLookupKey(row.payee_name) === target) || null
 }
 

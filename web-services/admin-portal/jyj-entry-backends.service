@@ -1,0 +1,12 @@
+[Unit]
+Description=Restrict JYJ administrative backends to local gateway
+Before=stcw-license.service bureau-server.service nginx.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/jyj-entry-backends.nft
+# Keep restrictions if the unit is stopped; explicit rollback removes the table.
+
+[Install]
+WantedBy=multi-user.target

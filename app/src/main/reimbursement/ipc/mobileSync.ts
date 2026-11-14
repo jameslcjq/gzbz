@@ -5,6 +5,7 @@ import {
   importMobileCapture,
   listMobileAccounts,
   listPendingMobileCaptures,
+  manageInvoiceCollaboration,
   pullMobileCaptures,
   recoverMobileCaptures,
   resetMobileAccountPassword,
@@ -13,6 +14,10 @@ import {
 } from '../services/mobileInvoiceSyncService'
 
 export function setupMobileSyncIpc() {
+  ipcMain.handle('mobileSync:collaboration', async (_event, payload:unknown) => {
+    try { return {success:true,data:await manageInvoiceCollaboration(payload)} }
+    catch(error:any){ return {success:false,error:error.message} }
+  })
   ipcMain.handle('mobileSync:listPending', async () => {
     try {
       return { success: true, data: listPendingMobileCaptures() }

@@ -1,3 +1,4 @@
+import {readPayrollPersonnelStatuses} from './payrollPersonnelSnapshot'
 import { readExternalWorkbook } from './readExternalWorkbook'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
@@ -94,7 +95,7 @@ export async function generatePerformancePayrollFromHistory(
     )
   }
   const unit = await readUnitSettings()
-  const personnelStatusByIdCard = await loadPersonnelStatusByIdCard()
+  const personnelStatusByIdCard = await loadPersonnelStatusByIdCard(input.secondPeriod)
   return generatePerformancePayroll(
     { unitName: unit.unitFullName, first: localFirst!, second: localSecond! },
     { personnelStatusByIdCard }
@@ -143,7 +144,7 @@ export async function generatePerformancePayrollFromLocal(
   const unit = await readUnitSettings()
   const first = (await readLocalHistoryWorkbook(input.firstWorkbookPath, input.firstPeriod))
   const second = (await readLocalHistoryWorkbook(input.secondWorkbookPath, input.secondPeriod))
-  const personnelStatusByIdCard = await loadPersonnelStatusByIdCard()
+  const personnelStatusByIdCard = await loadPersonnelStatusByIdCard(input.secondPeriod)
   return generatePerformancePayroll(
     {
       unitName: unit.unitFullName,
@@ -230,28 +231,9 @@ export function generatePerformancePayroll(
   }
 }
 
-async function loadPersonnelStatusByIdCard(): Promise<Map<string, string>> {
-  const worksheet = getWorksheetByName('人事信息')
-  const idColumn = getIdentityColumnName(worksheet)
-  const statusColumn = getPersonnelStatusColumnName(worksheet)
-  if (!idColumn || !statusColumn) {
-    throw new Error('人事信息缺少身份证号码或人员状态字段，无法判断后月缺失人员的去向')
-  }
-
-  const database = await getDatabase()
-  const rows = await all<PersonnelStatusRow>(
-    database,
-    `SELECT ${quoteIdentifier(idColumn)} AS id_card,
-            ${quoteIdentifier(statusColumn)} AS personnel_status
-     FROM ${tableNameOf(worksheet)}
-     ORDER BY "id"`
-  )
-  const result = new Map<string, string>()
-  for (const row of rows) {
-    const idCard = normalizeIdentityValue(row.id_card)
-    if (idCard) result.set(idCard, text(row.personnel_status))
-  }
-  return result
+async function loadPersonnelStatusByIdCard(period: IntegratedHistorySalaryPeriod): Promise<Map<string,string>> {
+ const unit=await readUnitSettings()
+ return readPayrollPersonnelStatuses(unit.unitImportCode,`${period.year}-${String(period.month).padStart(2,'0')}`)
 }
 
 function secondMissingRemark(

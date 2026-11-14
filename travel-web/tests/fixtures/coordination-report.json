@@ -1,0 +1,6 @@
+{
+  "school": {"id": 91, "school_code": "009991", "school_name": "虚构导出学校"},
+  "identity": "001234567890123456",
+  "name": "虚构导出人员",
+  "source": {"hrValue": "七级", "salaryValue": "八级", "hrVersion": "HR-1", "salaryVersion": "SAL-1", "effectivePeriod": "2026-01", "standardBasis": "虚构依据 =1+1"}
+}

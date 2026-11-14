@@ -14,6 +14,7 @@
         <el-button size="small" @click="fetchData">刷新</el-button>
         <el-badge :value="mobilePendingItems.length" :hidden="mobilePendingItems.length === 0" type="danger">
           <el-button size="small" :loading="mobileSyncLoading" @click="syncMobileInvoices(false)">同步扫码发票</el-button>
+          <el-button size="small" @click="openCollaborationRequests">协作回传记录</el-button>
         </el-badge>
         <el-tooltip content="电脑重装丢失数据后，从云端找回历史扫码发票；本地已有的发票按发票号跳过，不会改动" placement="bottom">
           <el-button size="small" :loading="mobileRecoverLoading" @click="recoverMobileInvoices">从云端恢复</el-button>
@@ -42,6 +43,7 @@
         </div>
         <div class="pending-header-actions">
           <el-button size="small" :loading="mobileSyncLoading" @click="syncMobileInvoices(false)">同步扫码发票</el-button>
+          <el-button size="small" @click="openCollaborationRequests">协作回传记录</el-button>
           <el-button v-if="pendingSelected.size > 0" size="small" type="danger" @click="batchDeletePending">删除已选 ({{ pendingSelected.size }})</el-button>
         </div>
       </div>
@@ -849,6 +851,21 @@
       </div>
     </el-dialog>
   </div>
+    <el-dialog v-model="collaborationVisible" title="发票协作回传记录" width="85%">
+      <p>云端未解决冲突须先在网页核对处理。重发按当前云端版本生成新请求，保留旧请求和原操作人，不改本地发票。</p>
+      <el-table :data="collaborationRequests" max-height="350">
+        <el-table-column prop="capture_id" label="云端记录号" />
+        <el-table-column prop="original_actor" label="原操作人" />
+        <el-table-column prop="created_at" label="修改时间" />
+        <el-table-column label="回传状态"><template #default="{row}">{{ row.receipt?.supersededBy ? '已生成后续请求' : row.receipt?.conflictId ? '版本冲突' : row.receipt ? '已回传' : '待发送／等待前序回执' }}</template></el-table-column>
+        <el-table-column label="核对"><template #default="{row}"><el-button v-if="!row.receipt || row.receipt.conflictId && !row.receipt.supersededBy" :disabled="collaborationBusy" @click="previewCollaborationRequest(row.id)">读取云端并核对</el-button></template></el-table-column>
+      </el-table>
+      <section v-if="collaborationPreview">
+        <h3>核对本次修改与云端当前值（版本 {{ collaborationPreview.cloud.version }}）</h3>
+        <el-table :data="collaborationComparison"><el-table-column prop="label" label="项目"/><el-table-column prop="current" label="云端当前值"/><el-table-column prop="incoming" label="本次待发送值"/></el-table>
+        <el-button type="primary" :loading="collaborationBusy" @click="confirmCollaborationRetry">已核对，生成重新发送请求</el-button>
+      </section>
+    </el-dialog>
 </template>
 
 <script setup lang="ts">
@@ -1704,6 +1721,42 @@ async function loadMobilePending() {
   }
 }
 
+const collaborationVisible = ref(false)
+const collaborationRequests = ref<any[]>([])
+const collaborationPreview = ref<any>(null)
+const collaborationBusy = ref(false)
+const collaborationComparison = computed(()=>{
+  const preview=collaborationPreview.value;if(!preview)return []
+  const labels:Record<string,string>={invoice_type:'发票类型',invoice_code:'发票代码',invoice_no:'发票号码',issue_date:'开票日期',check_code:'校验码',total_amount:'价税合计',amount_without_tax:'不含税金额',tax_amount:'税额',seller_name:'销方名称',seller_tax_no:'销方税号',buyer_name:'购方名称',buyer_tax_no:'购方税号',remark:'备注',state:'报账进度',totalCents:'发票总额',usedCents:'已报账金额',remainingCents:'剩余金额',batches:'报账批次'}
+  let current=preview.cloud.finance||preview.cloud.registration
+  if(preview.operation==='report-status'){const value=preview.cloud.registration.desktop_result;current=(typeof value==='string'?JSON.parse(value):value)?.reimbursement||{}}
+  const display=(key:string,value:any):string=>{
+    if(value===null||value===undefined)return '未填写'
+    if(['totalCents','usedCents','remainingCents'].includes(key))return (Number(value)/100).toFixed(2)+' 元'
+    if(key==='state')return ({pending:'未报账',partial:'部分报账',completed:'已全部报账（非付款状态）'} as Record<string,string>)[String(value)]||String(value)
+    if(key==='batches'&&Array.isArray(value))return value.map(r=>`${r.batchNo} · ${r.date} · ${(r.cents/100).toFixed(2)}元${r.cancelled?'（已取消）':''}`).join('；')
+    return String(value)
+  }
+  return Object.entries(preview.values).map(([key,value])=>({label:labels[key]||key,current:display(key,current[key]),incoming:display(key,value)}))
+})
+async function openCollaborationRequests() {
+  const response = await window.api.mobileSync.collaboration({action:'list'})
+  if(!response.success){ElMessage.error(response.error);return}
+  collaborationRequests.value=response.data;collaborationPreview.value=null;collaborationVisible.value=true
+}
+async function previewCollaborationRequest(id:string){
+  if(collaborationBusy.value)return
+  collaborationBusy.value=true;collaborationPreview.value=null
+  try{const response=await window.api.mobileSync.collaboration({action:'preview',id});if(!response.success)throw Error(response.error);collaborationPreview.value=response.data}
+  catch(error:any){ElMessage.error(error.message)}finally{collaborationBusy.value=false}
+}
+async function confirmCollaborationRetry(){
+  if(collaborationBusy.value||!collaborationPreview.value)return
+  collaborationBusy.value=true
+  try{const response=await window.api.mobileSync.collaboration({action:'rebase',id:collaborationPreview.value.id,fingerprint:collaborationPreview.value.fingerprint});if(!response.success)throw Error(response.error);await openCollaborationRequests();ElMessage.success('新请求已保留，点击同步扫码发票发送；旧请求及回执未删除。')}
+  catch(error:any){ElMessage.error(error.message)}finally{collaborationBusy.value=false}
+}
+
 async function syncMobileInvoices(silent = false) {
   mobileSyncLoading.value = true
   try {
@@ -1722,7 +1775,14 @@ async function syncMobileInvoices(silent = false) {
       if (res.data?.mismatched) parts.push(`购方不一致 ${res.data.mismatched} 条`)
       if (res.data?.failed) parts.push(`失败 ${res.data.failed} 条`)
       if (res.data?.ackWarnings) parts.push(`云端回写异常 ${res.data.ackWarnings} 条`)
-      ElMessage[res.data?.failed ? 'warning' : 'success'](`扫码发票同步完成，${parts.join('，')}`)
+      const collaboration = res.data?.collaboration
+      if (collaboration) {
+        parts.push(`协作回传 ${collaboration.sent} 条`)
+        if (collaboration.conflicts) parts.push(`版本冲突 ${collaboration.conflicts} 条，请到网页核对双方内容`)
+        if (collaboration.deferred) parts.push(`等待前序回执 ${collaboration.deferred} 条`)
+        if (collaboration.failures.length) parts.push(`待重试 ${collaboration.failures.length} 条：${collaboration.failures[0].message}`)
+      }
+      ElMessage[res.data?.failed || collaboration?.conflicts || collaboration?.deferred || collaboration?.failures.length ? 'warning' : 'success'](`扫码发票同步完成，${parts.join('，')}`)
     }
   } finally {
     mobileSyncLoading.value = false

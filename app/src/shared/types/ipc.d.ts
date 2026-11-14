@@ -1,4 +1,5 @@
 import type { PortalFrameExecutionResult } from '../portalAutomationInstall'
+export type { HrGradeAuditAction, HrGradeAuditQueueResult, HrGradeAuditReceipt } from '../hrGradeAuditExchange'
 
 export interface IpcResponse<T = any> {
   success: boolean;
@@ -263,11 +264,13 @@ declare global {
         revertBatch: (batchNo: string, confirmText: string) => Promise<IpcResponse<{ affected: number; wasPushed: boolean }>>;
       };
       mobileSync: {
+        collaboration: (payload: {action: 'list' | 'preview' | 'rebase'; id?: string; fingerprint?: string}) => Promise<IpcResponse<any>>;
         listPending: () => Promise<IpcResponse<any[]>>;
         pull: () => Promise<IpcResponse<{
           pulled: number;
           imported: number;
           mismatched: number;
+          collaboration: { sent: number; conflicts: number; deferred: number; failures: Array<{ id: string; message: string }> };
           ackWarnings: number;
           failed: number;
           failures: any[];

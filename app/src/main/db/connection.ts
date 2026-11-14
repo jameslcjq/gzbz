@@ -25,6 +25,10 @@ import {
 import { ensurePackagedLookupSeeds } from '../services/lookupSeeds'
 import { ensureHistorySalarySchema } from './historySalarySchema'
 import { ensureTemporaryPayrollSchema } from './temporaryPayrollSchema'
+import { ensureGradeEvidenceSchema } from './gradeEvidenceSchema'
+import { ensureHrGradeAuditQueueSchema } from './hrGradeAuditQueueSchema'
+import { ensurePayrollPersonnelSnapshotSchema } from './payrollPersonnelSnapshotSchema'
+import { ensureHrProfileAdoptionSchema } from './hrProfileAdoptionSchema'
 
 const require = createRequire(import.meta.url)
 const BetterSqlite = require('better-sqlite3') as new (path: string) => BetterSqliteDatabase
@@ -76,6 +80,10 @@ async function initDatabase(): Promise<DatabaseConnection> {
     await ensureHistorySalarySchema(database)
     await ensureTemporaryPayrollSchema(database)
     await syncWorksheetColumns(database)
+    ensureGradeEvidenceSchema(database)
+    ensureHrGradeAuditQueueSchema(database)
+    ensureHrProfileAdoptionSchema(database)
+    ensurePayrollPersonnelSnapshotSchema(database)
     await ensurePackagedLookupSeeds(database)
     await refreshAllPersonnelStatuses(database)
     await ensurePerformanceIndexes(database)

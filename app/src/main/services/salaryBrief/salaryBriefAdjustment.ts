@@ -28,13 +28,13 @@ import type {
  * 两种报账模式都要用：
  *   - 本地数据模式：确认后直接改「在职工资」。下次生成月度报表时对比上月封存，自动出在职变动文件回传一体化；
  *   - 工资表模式：工资表才是源头，这里只导出差异清单，照清单改工资表；预处理时工资表会写回本地。
- * 两种模式都会把确认过的人员编号记进「人事信息」，第二年起按编号对人。
+ * 两种模式都会把确认过的人员编号记进「工资期间资料」，第二年起按编号对人。
  */
 
 const ACTIVE = '在职工资'
-const HR = '人事信息'
-const APPLY_KIND = 'salary-brief.apply'
-const REVERT_KIND = 'salary-brief.revert'
+const HR = 'payroll_personnel_snapshots'
+const APPLY_KIND = 'salary-brief.apply.v2'
+const REVERT_KIND = 'salary-brief.revert.v2'
 
 type ActiveRow = Record<string, unknown> & { id: number }
 
@@ -86,12 +86,17 @@ async function buildContext(input: SalaryBriefPreviewInput) {
     })
   }
 
+  const period = await resolveCurrentSalaryPeriod()
+  const unitSetting=database.prepare("SELECT value FROM app_settings WHERE key='unit'").get() as {value:string}|undefined
+  if(!unitSetting)throw Error('请先设置单位')
+  const schoolCode=JSON.parse(unitSetting.value).unitImportCode
+  if(database.prepare("SELECT 1 FROM sync_conflicts WHERE status='open' AND table_name='payroll_personnel_snapshots'").get())throw Error('工资期间资料存在双机同步冲突')
   const hr = getWorksheetByName(HR)
   const hrCol = {
     idCard: findColumnByName(hr, '身份证号码'),
     code: findColumnByName(hr, '人员编号')
   }
-  const hrRows = await all<Record<string, unknown> & { id: number }>(database, `SELECT * FROM ${tableNameOf(hr)} ORDER BY id`)
+  const hrRows = await all<Record<string, unknown> & { id: number }>(database, `SELECT * FROM ${tableNameOf(hr)} WHERE 单位编码=? AND 所属月份<=? ORDER BY 所属月份 DESC,id`,[schoolCode,`${period.year}-${String(period.month).padStart(2,'0')}`])
   const codeToIdCard = new Map<string, string>()
   const duplicateCodes = new Set<string>()
   const idCardToCode = new Map<string, string>()
@@ -99,14 +104,14 @@ async function buildContext(input: SalaryBriefPreviewInput) {
   for (const row of hrRows) {
     const idCard = normalizeIdCard(row[hrCol.idCard])
     if (!idCard) continue
-    hrRowByIdCard.set(idCard, row)
+    if(row.所属月份===`${period.year}-${String(period.month).padStart(2,'0')}`)hrRowByIdCard.set(idCard, row)
     const code = String(row[hrCol.code] ?? '').replace(/\s+/g, '')
     if (!code) continue
     idCardToCode.set(idCard, code)
     const existing = codeToIdCard.get(code)
     if (existing && existing !== idCard) {
       duplicateCodes.add(code)
-      warnings.push(`人事信息里人员编号 ${code} 同时记在两个人名下，请先更正`)
+      warnings.push(`工资期间资料里人员编号 ${code} 同时记在两个人名下，请先更正`)
       continue
     }
     codeToIdCard.set(code, idCard)
@@ -124,7 +129,7 @@ async function buildContext(input: SalaryBriefPreviewInput) {
   for (const record of ambiguous) {
     match.unmatched.push({
       record,
-      reason: '人事信息中人员编号重复，请先更正或明确指定对应人员',
+      reason: '工资期间资料中人员编号重复，请先更正或明确指定对应人员',
       candidates: people.filter(person => idCardToCode.get(person.idCard) === record.personCode)
         .map(person => ({ idCard: person.idCard, name: person.name }))
     })
@@ -137,7 +142,7 @@ async function buildContext(input: SalaryBriefPreviewInput) {
     if (stored) {
       if (stored !== item.record.personCode) {
         warnings.push(
-          `${item.person.name} 的人事信息已记人员编号 ${stored}，与简表 ${item.record.personCode} 不一致，未改动，请核实后在人事信息里更正`
+          `${item.person.name} 的工资期间资料已记人员编号 ${stored}，与简表 ${item.record.personCode} 不一致，未改动，请核实后在工资期间资料里更正`
         )
       }
       return false
@@ -145,7 +150,7 @@ async function buildContext(input: SalaryBriefPreviewInput) {
     const owner = codeToIdCard.get(item.record.personCode)
     if (owner && owner !== item.person.idCard) {
       warnings.push(
-        `人员编号 ${item.record.personCode} 已记在人事信息的另一人名下，未写给 ${item.person.name}，请核实后在人事信息里更正`
+        `人员编号 ${item.record.personCode} 已记在工资期间资料的另一人名下，未写给 ${item.person.name}，请核实后在工资期间资料里更正`
       )
       return false
     }
@@ -153,10 +158,9 @@ async function buildContext(input: SalaryBriefPreviewInput) {
   })
   const noHrRow = codesToSave.filter((item) => !hrRowByIdCard.has(item.person.idCard))
   if (noHrRow.length) {
-    warnings.push(`${noHrRow.map((item) => item.person.name).join('、')} 在人事信息里没有记录，人员编号无法保存，明年仍需按姓名对人`)
+    warnings.push(`${noHrRow.map((item) => item.person.name).join('、')} 在工资期间资料里没有记录，人员编号无法保存，明年仍需按姓名对人`)
   }
   const { dataSourceMode } = await readMonthlyPayrollSettings()
-  const period = await resolveCurrentSalaryPeriod()
   // R-GZ-20261014-15：勾选绑定当时的现值/目标值/期间/模式，不能复用过期确认。
   for (const change of changes) change.key = JSON.stringify([change, period, dataSourceMode, rowByIdCard.get(change.idCard)?.id])
   return { parsed, database, active, col, rowByIdCard, hr, hrCol, hrRowByIdCard, match, changes, codesToSave, warnings, dataSourceMode, period }
@@ -233,7 +237,7 @@ export async function applySalaryBrief(input: SalaryBriefApplyInput): Promise<Sa
     meta: { filePath: input.filePath, mode: ctx.dataSourceMode, period, cutoff: ctx.parsed.cutoff },
     updates
   })
-  if (savedCodes) messages.push(`已把 ${savedCodes} 人的人员编号记进人事信息，明年起按编号对人`)
+  if (savedCodes) messages.push(`已把 ${savedCodes} 人的人员编号记进工资期间资料，明年起按编号对人`)
 
   if (ctx.dataSourceMode === 'integrated') {
     messages.unshift(`已按简表更新在职工资 ${updatedRows} 人、${chosen.length} 项`)
