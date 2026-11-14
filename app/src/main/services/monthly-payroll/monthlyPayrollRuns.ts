@@ -2,6 +2,7 @@ import { developmentCheckedPath, assertDevelopmentFilePath } from '../../config/
 import { advanceTemporaryMonthClose, assertTemporaryMonthCloseCanReverse, readTemporaryMonthCloseReceipt } from '../temporary-payroll/temporaryPayrollMonthClose'
 import { preserveInsuranceResults, assertInsuranceResultDeletable, refreshInsuranceBackpaySnapshot } from '../insuranceFinalResults'
 import { readExternalWorkbook } from '../readExternalWorkbook'
+import { readPayrollDeductionClassifications } from './payrollDeductionClassification'
 import { withPayrollImportQueue } from '../payrollImportQueue'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -501,6 +502,7 @@ async function archiveMonthlyPayrollRunExclusive(id: number): Promise<MonthlyPay
   // 在推进月份之前自动把本月三张表结转到历史工资信息表。
   const worksheetPeriodState = await inspectMonthCloseWorksheetPeriods(database, closingPeriod)
   const worksheetPeriodDecision = assertMonthCloseWorksheetState(worksheetPeriodState, closingPeriod)
+  await readPayrollDeductionClassifications()
   const { saveAutomaticMonthCloseHistory } = await import('../localSalarySnapshot')
   const automaticHistory = await saveAutomaticMonthCloseHistory(
     closingPeriod,
@@ -1760,6 +1762,7 @@ async function advanceMonthCloseWorksheetPeriods(
   const to = nextPayrollPeriod(from)
   const worksheetRows: MonthlyPayrollWorksheetPeriodAdvance['worksheetRows'] = []
   const updatedAt = new Date().toISOString()
+  const snapshots: Array<{ worksheetName: (typeof monthCloseAdjustmentWorksheetNames)[number]; tableName: string; rows: Record<string, unknown>[] }> = []
 
   await run(database, 'SAVEPOINT advance_periods')
   try {
@@ -1777,18 +1780,7 @@ async function advanceMonthCloseWorksheetPeriods(
       })
 
       if (rowsToAdvance.length > 0) {
-        await logRecordSnapshots(database, {
-          batchId,
-          tableName: worksheetName,
-          worksheetName,
-          action: 'period-advance',
-          rows: rowsToAdvance,
-          afterValues: {
-            [target.yearColumn]: to.year,
-            [target.monthColumn]: to.month,
-            md_updated_at: updatedAt
-          }
-        })
+        snapshots.push({ worksheetName, tableName: target.tableName, rows: rowsToAdvance })
         for (const row of rowsToAdvance) {
           const rowId = Number(row.id)
           if (!Number.isFinite(rowId)) continue
@@ -1804,6 +1796,21 @@ async function advanceMonthCloseWorksheetPeriods(
         }
       }
       worksheetRows.push({ worksheetName, rowCount: rowsToAdvance.length })
+    }
+    // 补扣已清零，必须先进入下月，避免重算仍套用源月的保险补缴分类。
+    await recomputeMonthlyPayrollWorksheetsAfterAdjustmentChange()
+    // 反月结比较的是下月最终金额，推进留痕必须包含重算后的值。
+    for (const snapshot of snapshots) {
+      const currentRows = await all<Record<string, unknown>>(database, `SELECT * FROM ${snapshot.tableName}`)
+      const currentById = new Map(currentRows.map(row => [Number(row.id), row]))
+      for (const before of snapshot.rows) {
+        const after = currentById.get(Number(before.id))
+        if (!after) throw new Error('月结重算后工资记录缺失，已停止推进')
+        await logRecordSnapshots(database, {
+          batchId, tableName: snapshot.worksheetName, worksheetName: snapshot.worksheetName,
+          action: 'period-advance', rows: [before], afterValues: after
+        })
+      }
     }
     await run(database, 'RELEASE SAVEPOINT advance_periods')
   } catch (error) {
@@ -2009,7 +2016,6 @@ async function clearMonthCloseAdjustmentFields(
   database: Awaited<ReturnType<typeof getDatabase>>,
   batchId: number
 ): Promise<void> {
-  let touched = false
   const updatedAt = new Date().toISOString()
 
   for (const worksheetName of monthCloseAdjustmentWorksheetNames) {
@@ -2048,12 +2054,7 @@ async function clearMonthCloseAdjustmentFields(
           WHERE "id" = ?`,
         [updatedAt, rowId]
       )
-      touched = true
     }
-  }
-
-  if (touched) {
-    await recomputeMonthlyPayrollWorksheetsAfterAdjustmentChange()
   }
 }
 
