@@ -25,8 +25,15 @@ export type WorksheetMeta = {
 
 export type PayrollWriteReview = { token: string; rows: SocialBaseReviewRow[]; period: string }
 
+export type MonthlyPayrollPersonalTaxReview = {
+  token: string
+  period: string
+  rows: Array<{ name: string; rowNumber: number; amount: number }>
+}
+
 export type RuleResult = {
   payrollWriteReview?: PayrollWriteReview
+  monthlyPayrollPersonalTaxReview?: MonthlyPayrollPersonalTaxReview
   ok: boolean
   affectedRows: number
   messages: string[]
@@ -50,6 +57,7 @@ export type MonthlyPayrollDataSourceMode = 'integrated' | 'salary-workbook'
 
 export type MonthlyPayrollWorkflowInput = {
   payrollReviewToken?: string
+  personallyPaidTaxToken?: string
   salaryWorkbookPath?: string
   socialSecurityWorkbookPath?: string
   taxWorkbookPath?: string

@@ -1,4 +1,10 @@
-import { assertPayrollOutputPersonnelScope, payrollTaxWarnings } from '../temporary-payroll/temporaryStaffOutputScope'
+import {
+  assertPayrollOutputPersonnelScope,
+  PayrollPersonalTaxReviewRequired,
+  payrollTaxSourceFingerprint,
+  payrollTaxWarnings,
+  personallyPaidTaxMessage
+} from '../temporary-payroll/temporaryStaffOutputScope'
 import { PayrollWriteReviewRequired, payrollReviewSourceHash } from './integratedPayroll'
 import { readFinalInsuranceResults, overlayInsuranceBackpay } from '../insuranceFinalResults'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
@@ -226,6 +232,7 @@ async function preprocessMonthlyPayrollExclusive(
     await assertIntegratedTablesMatchPeriod(targetDate)
 
     const sourceHash = payrollReviewSourceHash(input)
+    const taxSourceSha = input.taxWorkbookPath ? payrollTaxSourceFingerprint(input.taxWorkbookPath) : undefined
     const [socialSecurity, tax, rawSalary] = await Promise.all([
       input.socialSecurityWorkbookPath
         ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath, `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`)
@@ -236,7 +243,18 @@ async function preprocessMonthlyPayrollExclusive(
       input.salaryWorkbookPath ? parseSalaryWorkbook(input.salaryWorkbookPath) : Promise.resolve<SalarySummary | undefined>(undefined)
     ])
     validateMonthlyPayrollSourcePeriods(targetDate, socialSecurity, tax)
-    await assertPayrollOutputPersonnelScope(`${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`, input.socialSecurityWorkbookPath, tax, isIntegratedDataSource(input) ? undefined : rawSalary, socialSecurity)
+    if (input.taxWorkbookPath && payrollTaxSourceFingerprint(input.taxWorkbookPath) !== taxSourceSha) {
+      throw new Error('个税来源已变化，请重新选择并核对')
+    }
+    const personallyPaidTax = await assertPayrollOutputPersonnelScope(
+      `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`,
+      input.socialSecurityWorkbookPath,
+      tax,
+      isIntegratedDataSource(input) ? undefined : rawSalary,
+      socialSecurity,
+      taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined
+    )
+    const taxSettlementMessage = personallyPaidTaxMessage(personallyPaidTax)
     const taxByIdCard = buildTaxByIdCardFromSummary(tax)
     const monthlyPayrollSettings = await readMonthlyPayrollSettings()
     const taxField = monthlyPayrollSettings.taxField
@@ -283,7 +301,7 @@ async function preprocessMonthlyPayrollExclusive(
       { input, sourceHash, activeWriteBackPlan: preparedWriteBackPlan }
     )
     const savedIdentityAliasCount = input.confirmIdentityFallback ? await saveConfirmedIdentityAliases(confirmableIdentityReviews) : 0
-    await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax })
+    await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax })
     const integratedOtherPaySummary = preparedWriteBackPlan.changes.some(change => change.worksheetName === '其他工资')
       ? await summarizeIntegratedOtherLikeWorksheet('其他工资') : await recomputeIntegratedOtherLikeWorksheet('其他工资')
     const integratedRetiredPaySummary = await recomputeIntegratedOtherLikeWorksheet('退休工资')
@@ -312,6 +330,7 @@ async function preprocessMonthlyPayrollExclusive(
       )
       const socialTotal = roundMoney(Object.values(socialSecurity.byItem).reduce((sum, value) => sum + value, 0))
       const detailMessages = [
+        ...(taxSettlementMessage ? [taxSettlementMessage] : []),
         `报账模式：社保补齐处理${tax ? '，包含个税扣款' : '，不处理个税'}`,
         salary
           ? '工资表：已读取，仅用于同时生成工资凭证；本次不生成工资相关打印报表'
@@ -350,6 +369,7 @@ async function preprocessMonthlyPayrollExclusive(
         : 0
       const mode = socialSecurity ? '工资+社保' : '工资阶段结果'
       const detailMessages = [
+        ...(taxSettlementMessage ? [taxSettlementMessage] : []),
         `权威来源：本地在职工资、退休工资、其他工资；工资表 Excel${salary ? '仅作为附件、页数统计和辅助核对' : '未参与本次金额计算'}`,
         `报账模式：${mode}${tax ? '，包含个税扣款' : '，不处理个税'}`,
         `在职工资已按公式重算 ${integratedActiveRecompute.rowCount} 人：应发合计 ${formatMoney(integratedActiveRecompute.payableTotal)}，实发合计 ${formatMoney(integratedActiveRecompute.actualPayTotal)}`,
@@ -407,6 +427,7 @@ async function preprocessMonthlyPayrollExclusive(
       const insuranceCheck = buildPersonalInsuranceCheck(socialSecurity, undefined, integratedPersonalInsurance)
       const socialTotal = roundMoney(Object.values(socialSecurity.byItem).reduce((sum, value) => sum + value, 0))
       const messages = [
+        ...(taxSettlementMessage ? [taxSettlementMessage] : []),
         `报账模式：社保补齐处理${tax ? '，包含个税扣款' : '，不处理个税'}`,
         `社保：读取 ${socialSecurity.rowCount} 行，按征收品目汇总 ${Object.keys(socialSecurity.byItem).length} 类，合计 ${formatMoney(socialTotal)}`,
         `住房公积金：按在职工资当前公积金合计 ${formatMoney(integratedActiveHousingFund)} 生成个人和单位公积金`,
@@ -448,6 +469,7 @@ async function preprocessMonthlyPayrollExclusive(
 
     const mode = socialSecurity ? '工资+社保' : '工资阶段结果'
     const detailMessages = [
+      ...(taxSettlementMessage ? [taxSettlementMessage] : []),
       `报账模式：${mode}${tax ? '，包含个税扣款' : '，不处理个税'}`,
       `工资表：在职 ${salary.activePeople.length} 人，遗补 ${salary.survivorPeople.length} 人`,
       formatCompareMessage(activeCompare),
@@ -507,6 +529,9 @@ async function preprocessMonthlyPayrollExclusive(
     result.messageTooltips = messageTooltips
     return result
   } catch (error) {
+    if (error instanceof PayrollPersonalTaxReviewRequired) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollPersonalTaxReview: error.review }
+    }
     if (error instanceof PayrollWriteReviewRequired) return {ok:false,affectedRows:0,messages:[],warnings:[error.message],payrollWriteReview:error.preview}
     return failRule(workflowName, error)
   }
@@ -545,6 +570,9 @@ export async function generateMonthlyPayrollReports(
     result.monthlyPayrollReport = report
     return result
   } catch (error) {
+    if (error instanceof PayrollPersonalTaxReviewRequired) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollPersonalTaxReview: error.review }
+    }
     if (error instanceof PayrollWriteReviewRequired) return {ok:false,affectedRows:0,messages:[],warnings:[error.message],payrollWriteReview:error.preview}
     return failRule(generateWorkflowName, error)
   }
@@ -572,6 +600,7 @@ async function generateMonthlyPayrollReportViewExclusive(
   }
 
   const sourceHash = payrollReviewSourceHash(input)
+  const taxSourceSha = input.taxWorkbookPath ? payrollTaxSourceFingerprint(input.taxWorkbookPath) : undefined
   const [rawSalary, socialSecurity, tax] = await Promise.all([
     input.salaryWorkbookPath
       ? parseSalaryWorkbook(input.salaryWorkbookPath)
@@ -584,7 +613,18 @@ async function generateMonthlyPayrollReportViewExclusive(
       : Promise.resolve<TaxSummary | undefined>(undefined)
   ])
   validateMonthlyPayrollSourcePeriods(targetDate, socialSecurity, tax)
-  await assertPayrollOutputPersonnelScope(`${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`, input.socialSecurityWorkbookPath, tax, isIntegratedDataSource(input) ? undefined : rawSalary, socialSecurity)
+  if (input.taxWorkbookPath && payrollTaxSourceFingerprint(input.taxWorkbookPath) !== taxSourceSha) {
+    throw new Error('个税来源已变化，请重新选择并核对')
+  }
+  const personallyPaidTax = await assertPayrollOutputPersonnelScope(
+    `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`,
+    input.socialSecurityWorkbookPath,
+    tax,
+    isIntegratedDataSource(input) ? undefined : rawSalary,
+    socialSecurity,
+    taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined
+  )
+  const taxSettlementMessage = personallyPaidTaxMessage(personallyPaidTax)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   const taxField = monthlyPayrollSettings.taxField
   const dataSourceMode = normalizeMonthlyPayrollDataSourceMode(input.dataSourceMode)
@@ -779,7 +819,7 @@ async function generateMonthlyPayrollReportViewExclusive(
       )
     : null
   const sourceSalaryOriginalPath = taxWriteBackupPath ?? existingSalaryOriginalPath
-  await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax })
+  await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax })
   const previousRun = await findSameMonthlyPayrollRun(
     period.year,
     period.month,
@@ -794,7 +834,7 @@ async function generateMonthlyPayrollReportViewExclusive(
     await recordRunSalaryTablesFingerprint(previousRun.id, salaryTablesFingerprint)
     return {
       ok: true,
-      message: '本次报表内容无变化，未重新生成文件，已沿用上次输出结果',
+      message: ['本次报表内容无变化，未重新生成文件，已沿用上次输出结果', taxSettlementMessage].filter(Boolean).join('。'),
       insuranceImportPath: previousRun.insuranceImportPath ?? undefined,
       salaryImportPath: previousRun.salaryImportPath ?? undefined,
       payrollBackpayPath: previousRun.payrollBackpayPath ?? undefined,
@@ -905,7 +945,7 @@ async function generateMonthlyPayrollReportViewExclusive(
       })
     : buildSalaryWorkbookBusinessSummary(reportSalary, reportRetired)
 
-  const reportMessage = `已生成 ${sheets.length} 张报表预览${outputMessages.length ? `，并输出${outputMessages.join('、')}` : ''}`
+  const reportMessage = [`已生成 ${sheets.length} 张报表预览${outputMessages.length ? `，并输出${outputMessages.join('、')}` : ''}`, taxSettlementMessage].filter(Boolean).join('。')
 
   const persistResult = await persistMonthlyPayrollRun({
     year: period.year,

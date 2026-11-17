@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as XLSX from 'xlsx'
 import fixture from '../fixtures/social-declaration-2026-09.json'
+const savedTaxVersions = vi.hoisted(() => vi.fn(() => [] as unknown[]))
+vi.mock('../../src/main/services/monthly-payroll/monthlyPayrollSources', () => ({ listMonthlyPayrollSourceVersions: savedTaxVersions }))
 const state = vi.hoisted(() => ({ load: vi.fn(async () => ({ headcount: 240, personal: {}, medicalPersonalMerged: 0, idCards: ['REGULAR'] })) }))
 vi.mock('../../src/main/services/temporary-payroll/activeSideTotals', () => ({ loadActiveSideTotals: state.load }))
 vi.mock('../../src/main/services/temporary-payroll/temporaryPayrollLedgerService', () => ({ readTemporaryPayrollUnitContext: async () => ({ enabled: false, unitKey: 'test' }), readTemporaryPayrollStoredPeriod: vi.fn(), readTemporaryPayrollLedgerRows: vi.fn() }))
@@ -9,7 +11,7 @@ vi.mock('../../src/main/services/readExternalWorkbook', () => ({ readExternalWor
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(fixture.rows), '申报')
   return book
 } }))
-import { assertPayrollOutputPersonnelScope, classifyPayrollTax, payrollTaxWarnings } from '../../src/main/services/temporary-payroll/temporaryStaffOutputScope'
+import { assertPayrollOutputPersonnelScope, classifyPayrollTax, PayrollPersonalTaxReviewRequired, payrollTaxWarnings } from '../../src/main/services/temporary-payroll/temporaryStaffOutputScope'
 describe('R-GZ-20261018-TEMP generator scope with real declaration parsing', () => {
   it('stops a mixed social workbook before output', async () => {
     await expect(assertPayrollOutputPersonnelScope('2026-09', '/fictional.xls', undefined)).rejects.toThrow('无法可靠')
@@ -66,5 +68,53 @@ describe('R-GZ-20261020 个税同时匹配在职和校聘', () => {
   })
   it('校聘已经扣税但申报漏人也要拦截，不能只检查申报中已有的人', () => {
     expect(() => classifyPayrollTax({...source(),rows:[]}, [], ledger(61.1), '2026-09')).toThrow('无有效申报记录')
+  })
+})
+
+describe('R-GZ-20261118-TAX 工资报账中的本人已缴个税', () => {
+  const source = () => ({
+    rows: [
+      { idCard: 'REGULAR', name: '在职甲', taxAmount: 35, rowNumber: 2 },
+      { idCard: 'LEAVER', name: '停薪乙', taxAmount: 120, rowNumber: 3 }
+    ],
+    totalTax: 155,
+    missingIdCards: [],
+    periods: []
+  })
+  const options = { sourceSha256: 'test-source' }
+  const apply = (tax: ReturnType<typeof source>, confirmation = options) =>
+    assertPayrollOutputPersonnelScope('2026-11', undefined, tax, undefined, undefined, confirmation)
+
+  it('先显示待确认明细；本人已缴确认后汇总仅含学校代扣金额', async () => {
+    const tax = source()
+    const pending = await apply(tax).catch(error => error)
+    expect(pending).toBeInstanceOf(PayrollPersonalTaxReviewRequired)
+    expect(pending.review).toMatchObject({
+      period: '2026-10',
+      rows: [{ name: '停薪乙', rowNumber: 3, amount: 120 }]
+    })
+    expect(tax).toEqual(source())
+    const confirmed = { ...options, token: pending.review.token }
+    const recorded = await apply(tax, confirmed)
+    expect(recorded).toMatchObject({ total: 120, sourceSha256: options.sourceSha256 })
+    expect(tax.rows).toEqual(source().rows.slice(0, 1))
+    expect(tax.totalTax).toBe(35)
+    expect(payrollTaxWarnings(tax, 0)).toEqual([])
+
+    savedTaxVersions.mockReturnValueOnce([{
+      kind: 'tax', status: 'current', sha256: options.sourceSha256,
+      summary: { personallyPaidTaxToken: pending.review.token }
+    }])
+    const repeated = source()
+    await expect(apply(repeated)).resolves.toMatchObject({ total: 120 })
+    expect(repeated.totalTax).toBe(35)
+    await expect(apply(source(), { ...confirmed, sourceSha256: 'another-source' }))
+      .rejects.toBeInstanceOf(PayrollPersonalTaxReviewRequired)
+  })
+
+  it('重复证件号仍需纠正，不能作为本人已缴确认', async () => {
+    const tax = source()
+    tax.rows.push({ ...tax.rows[1], rowNumber: 4 })
+    await expect(apply(tax)).rejects.toThrow('证件号码重复')
   })
 })

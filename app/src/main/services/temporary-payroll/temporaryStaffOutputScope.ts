@@ -3,11 +3,35 @@ import { parseDeclarationWorkbook } from './declarationWorkbook'
 import { partitionPayrollTax } from './temporaryStaffBusinessPolicy'
 import { readTemporaryPayrollUnitContext, readTemporaryPayrollStoredPeriod, readTemporaryPayrollLedgerRows } from './temporaryPayrollLedgerService'
 import { allocateCurrentInsurance } from '../monthly-payroll/monthlyPayrollInsuranceAllocation'
-import { roundMoney } from '../monthly-payroll/monthlyPayrollUtils'
+import { formatMoney, roundMoney } from '../monthly-payroll/monthlyPayrollUtils'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import type { MonthlyPayrollPersonalTaxReview } from '../../../shared/types'
 import type { TemporaryPayrollLedgerRow } from '../../../shared/temporaryPayrollLedger'
 import type { SalarySummary, SocialSecuritySummary, TaxSummary } from '../monthly-payroll/monthlyPayrollTypes'
+
+export type PersonallyPaidPayrollTax = MonthlyPayrollPersonalTaxReview & { sourceSha256: string; total: number }
+
+type PayrollTaxConfirmation = {
+  sourceSha256: string
+  token?: string
+}
+
+export class PayrollPersonalTaxReviewRequired extends Error {
+  constructor(readonly review: MonthlyPayrollPersonalTaxReview) {
+    super('请核对未从工资代扣的个税是否由本人缴纳')
+  }
+}
+
+export function payrollTaxSourceFingerprint(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+export function personallyPaidTaxMessage(confirmation: PersonallyPaidPayrollTax | undefined): string {
+  if (!confirmation) return ''
+  const details = confirmation.rows.map(row => `${row.name} ${formatMoney(row.amount)} 元`).join('、')
+  return `个税本人已缴（${confirmation.period}所属期）：${details}`
+}
 
 const normalize = (id: string): string => id.replace(/[\s,]/g, '').toUpperCase()
 
@@ -50,17 +74,24 @@ export async function readSavedPayrollTaxScope(period: string): Promise<TaxSumma
   const [{ parseTaxWorkbook }, { validateMonthlyPayrollSourcePeriods }] = await Promise.all([import('../monthly-payroll/monthlyPayrollParsers'), import('../monthly-payroll/monthlyPayrollPeriodChecks')])
   const version = versions[0]
   const path = version.archivePath!
-  const fingerprint = () => createHash('sha256').update(readFileSync(path)).digest('hex')
+  const fingerprint = () => payrollTaxSourceFingerprint(path)
   if (fingerprint() !== version.sha256) throw new Error('本期个税依据副本已变化，请重新预处理')
   const tax = await parseTaxWorkbook(path)
   validateMonthlyPayrollSourcePeriods({ year, month }, undefined, tax)
   if (fingerprint() !== version.sha256) throw new Error('读取期间个税依据已变化，请重新核对')
-  await assertPayrollOutputPersonnelScope(period, undefined, tax)
+  await assertPayrollOutputPersonnelScope(period, undefined, tax, undefined, undefined, { sourceSha256: version.sha256 })
   return tax
 }
 
 /** Validate before any payroll recomputation or output, for both source modes. */
-export async function assertPayrollOutputPersonnelScope(period: string, declarationPath: string | undefined, tax: TaxSummary | undefined, salary?: SalarySummary, socialSecurity?: SocialSecuritySummary): Promise<void> {
+export async function assertPayrollOutputPersonnelScope(
+  period: string,
+  declarationPath: string | undefined,
+  tax: TaxSummary | undefined,
+  salary?: SalarySummary,
+  socialSecurity?: SocialSecuritySummary,
+  confirmation?: PayrollTaxConfirmation
+): Promise<PersonallyPaidPayrollTax | undefined> {
   if (!declarationPath && !tax) return
   const active = salary ? {
     headcount: new Set(salary.activePeople.map(person => person.idCard.replace(/[\s,]/g, '').toUpperCase()).filter(Boolean)).size,
@@ -76,7 +107,42 @@ export async function assertPayrollOutputPersonnelScope(period: string, declarat
   const taxPeople = taxLedger ? await readTemporaryPayrollLedgerRows(taxLedger.id) : []
   // 正式入口已按申报所属期验证为上月；再次核验，避免独立核对绕过期间约束。
   if (tax?.periods.length && tax.periods.some(range => range.startMonth !== taxPeriod || range.endMonth !== taxPeriod)) throw new Error(`个税所属期与${taxPeriod}校聘工资不一致`)
-  const split = tax ? classifyPayrollTax(tax, active.idCards, taxPeople, taxPeriod) : undefined
+  const regularIds = new Set(active.idCards.map(normalize))
+  const schoolIds = new Set(taxPeople.map(row => normalize(row.idCard)))
+  const candidates = confirmation ? (tax?.rows ?? []).filter(row => {
+    const id = normalize(row.idCard)
+    return id && !regularIds.has(id) && !schoolIds.has(id) && Number.isFinite(row.taxAmount) && row.taxAmount > 0
+  }) : []
+  const candidateSet = new Set(candidates)
+  // 暂用零额核对完整名单，保留重复证件、校聘已扣金额等校验。
+  const checkedTax = tax && candidates.length ? {
+    ...tax,
+    rows: tax.rows.map(row => candidateSet.has(row) ? { ...row, taxAmount: 0 } : row)
+  } : tax
+  const split = checkedTax ? classifyPayrollTax(checkedTax, active.idCards, taxPeople, taxPeriod) : undefined
+  let personallyPaid: PersonallyPaidPayrollTax | undefined
+  if (confirmation && candidates.length) {
+    const token = createHash('sha256').update(JSON.stringify([
+      taxPeriod,
+      confirmation.sourceSha256,
+      candidates.map(row => [normalize(row.idCard), row.taxAmount, row.rowNumber])
+    ])).digest('hex')
+    const rows = candidates.map(row => ({ name: row.name, rowNumber: row.rowNumber, amount: row.taxAmount }))
+    const review = { token, period: taxPeriod, rows }
+    if (confirmation.token !== token) {
+      const { listMonthlyPayrollSourceVersions } = await import('../monthly-payroll/monthlyPayrollSources')
+      const versions = await listMonthlyPayrollSourceVersions(year, month)
+      const saved = versions.find(version => version.kind === 'tax' && version.status === 'current' && version.sha256 === confirmation.sourceSha256)
+      if (saved?.summary.personallyPaidTaxToken !== token) throw new PayrollPersonalTaxReviewRequired(review)
+    }
+    personallyPaid = {
+      ...review,
+      sourceSha256: confirmation.sourceSha256,
+      total: roundMoney(candidates.reduce((sum, row) => sum + row.taxAmount, 0))
+    }
+    const candidateIds = new Set(candidates.map(row => normalize(row.idCard)))
+    if (split) split.unmatched = split.unmatched.filter(row => !candidateIds.has(normalize(row.idCard)))
+  }
   const schoolTax = roundMoney(split?.school.reduce((sum, row) => sum + row.taxAmount, 0) ?? 0)
   let scopedSocial: SocialSecuritySummary | undefined
   if (declarationPath) {
@@ -94,9 +160,14 @@ export async function assertPayrollOutputPersonnelScope(period: string, declarat
   }
   // 全部验证通过才把内存输入换成核验结果，不写工资台账或覆盖原始文件。
   if (tax && split) {
-    // 保留原申报全额供最终付款勾稽；工资与凭证按schoolHireTax明确区分。
+    // 原文件留作申报依据，报账金额只包含学校应缴部分。
+    if (personallyPaid) {
+      tax.rows = tax.rows.filter(row => !candidateSet.has(row))
+      tax.totalTax = roundMoney(tax.totalTax - personallyPaid.total)
+    }
     tax.schoolHireTax = schoolTax
     tax.personnelScope = split
   }
   if (socialSecurity && scopedSocial) Object.assign(socialSecurity, scopedSocial)
+  return personallyPaid
 }
