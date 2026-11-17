@@ -16,7 +16,9 @@ describe('R-GZ-20261018-TEMP generator scope with real declaration parsing', () 
   })
   it('stops tax outside formal roster but accepts formal-only tax', async () => {
     const tax = { rows: [{ idCard: 'OTHER', name: '虚构', taxAmount: 5, rowNumber: 1 }], totalTax: 5, missingIdCards: [], periods: [] }
-    await expect(assertPayrollOutputPersonnelScope('2026-09', undefined, tax)).rejects.toThrow('无法可靠')
+    const unresolved = assertPayrollOutputPersonnelScope('2026-09', undefined, tax)
+    await expect(unresolved).rejects.toThrow('无法可靠')
+    await expect(unresolved).rejects.toThrow('个税第1行（虚构）税额5.00元，证件号码无法匹配在职或校聘名册，本次工资未代扣。请核对人员归属及缴款状态')
     tax.rows[0].idCard = 'REGULAR'
     await expect(assertPayrollOutputPersonnelScope('2026-09', undefined, tax)).resolves.toBeUndefined()
   })
