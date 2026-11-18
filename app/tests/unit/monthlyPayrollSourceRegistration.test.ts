@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -15,7 +16,7 @@ vi.mock('../../src/main/config/paths', () => ({
   getTempPath: (...parts: string[]) => join(state.root, ...parts)
 }))
 
-import { registerMonthlyPayrollSources } from '../../src/main/services/monthly-payroll/monthlyPayrollSources'
+import { listMonthlyPayrollSourceVersions, registerMonthlyPayrollSources } from '../../src/main/services/monthly-payroll/monthlyPayrollSources'
 
 beforeEach(() => {
   state.root = mkdtempSync(join(tmpdir(), 'payroll-source-registration-'))
@@ -62,4 +63,32 @@ describe('R-GZ-20261014-03 社保源登记与分阶段报账', () => {
     expect(state.db!.prepare('SELECT is_outdated, salary_push_status, outdated_reason FROM monthly_payroll_runs WHERE id=1').get())
       .toMatchObject({ is_outdated: 1, salary_push_status: 'needs-repush', outdated_reason: '本月社保源文件已更新' })
   })
+})
+
+it('R-GZ-20261118-TAX 记录同一份税源的本人已缴决定，原个税汇总与源文件留存', async () => {
+  const filePath = join(state.root, '个税.xls')
+  writeFileSync(filePath, 'tax-source')
+  const sourceSha256 = createHash('sha256').update('tax-source').digest('hex')
+  const input = { year: 2026, month: 10, taxWorkbookPath: filePath }
+  const active = { idCard: 'REGULAR', name: '在职甲', taxAmount: 35, rowNumber: 2 }
+  const stopped = { idCard: 'LEAVER', name: '停薪乙', taxAmount: 120, rowNumber: 3 }
+  await registerMonthlyPayrollSources(input, {
+    tax: { rows: [active, stopped], totalTax: 155, missingIdCards: [], periods: [] }
+  })
+  state.db!.exec('UPDATE monthly_payroll_runs SET is_outdated = 0')
+  await registerMonthlyPayrollSources(input, {
+    tax: { rows: [active], totalTax: 35, missingIdCards: [], periods: [] },
+    personallyPaidTax: {
+      token: 'confirmed-token', sourceSha256, period: '2026-09', total: 120,
+      rows: [{ name: '停薪乙', rowNumber: 3, amount: 120 }]
+    }
+  })
+  const versions = await listMonthlyPayrollSourceVersions(2026, 10)
+  expect(versions).toHaveLength(1)
+  expect(versions[0]).toMatchObject({
+    sha256: sourceSha256, rowCount: 2, totalAmount: 155,
+    summary: { totalTax: 155, personallyPaidTaxTotal: 120, personallyPaidTaxToken: 'confirmed-token' }
+  })
+  expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get())
+    .toMatchObject({ is_outdated: 1 })
 })

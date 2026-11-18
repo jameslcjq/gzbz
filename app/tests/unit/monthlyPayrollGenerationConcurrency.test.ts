@@ -1,5 +1,11 @@
 // This fixture isolates concurrent edits; personnel scope is covered with real declaration parsing separately.
-vi.mock('../../src/main/services/temporary-payroll/temporaryStaffOutputScope', () => ({ assertPayrollOutputPersonnelScope: async (_period: string, _path: string, tax?: { schoolHireTax?: number }) => { if (state.mixed && tax) tax.schoolHireTax = 3 } }))
+vi.mock(import('../../src/main/services/temporary-payroll/temporaryStaffOutputScope'), async (importOriginal) => ({
+  ...await importOriginal(),
+  assertPayrollOutputPersonnelScope: async (_period: string, _path: string, tax?: { schoolHireTax?: number }) => {
+    if (state.mixed && tax) tax.schoolHireTax = 3
+    return undefined
+  }
+}))
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

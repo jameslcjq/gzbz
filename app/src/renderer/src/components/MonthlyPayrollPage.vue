@@ -1285,9 +1285,33 @@ async function confirmMonthlyPayrollIdentityFallback(
   }
 }
 
+let personallyPaidTaxToken: string | undefined
+
 async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayload): Promise<WorkflowRunResult> {
   const inputSignature = JSON.stringify(currentPayload())
-  const result = await window.salaryApi.runWorkflow(name, payload)
+  let reviewedPayload = { ...payload, monthlyPayroll: { ...payload.monthlyPayroll, personallyPaidTaxToken } }
+  let result = await window.salaryApi.runWorkflow(name, reviewedPayload)
+  const taxReview = result.monthlyPayrollPersonalTaxReview
+  if (taxReview) {
+    try {
+      await ElMessageBox.confirm(h('div', {}, [
+        h('p', {}, `${taxReview.period} 所属期，以下人员本次工资未代扣个税。请确认名单和本人缴款情况。`),
+        h('ul', { style: { maxHeight: '45vh', overflow: 'auto' } }, taxReview.rows.map(row =>
+          h('li', { key: row.rowNumber }, `${row.name}　${formatMoney(row.amount)} 元　本人已缴`)
+        ))
+      ]), '核对未代扣个税', {
+        confirmButtonText: '确认本人已缴并继续',
+        cancelButtonText: '返回核对',
+        closeOnClickModal: false
+      })
+    } catch {
+      return { ...result, warnings: ['这批未代扣个税仍待核对'] }
+    }
+    if (JSON.stringify(currentPayload()) !== inputSignature) throw new Error('界面工资期或来源选择已变化，请重新预览')
+    personallyPaidTaxToken = taxReview.token
+    reviewedPayload = { ...reviewedPayload, monthlyPayroll: { ...reviewedPayload.monthlyPayroll, personallyPaidTaxToken } }
+    result = await window.salaryApi.runWorkflow(name, reviewedPayload)
+  }
   const review = result.payrollWriteReview
   if (!review) return result
   const headings = ['姓名','证件号码','工资批次','字段','原值','新值','说明']
@@ -1299,7 +1323,7 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
     ]),'核对工资回写的完整差异',{confirmButtonText:'确认全部差异并写入',cancelButtonText:'取消',customClass:'payroll-full-diff-dialog',closeOnClickModal:false})
   } catch { return {...result,warnings:['已取消，未写入工资差异']} }
   if (JSON.stringify(currentPayload())!==inputSignature) throw new Error('界面工资期或来源选择已变化，请重新预览')
-  return window.salaryApi.runWorkflow(name,{...payload,monthlyPayroll:{...payload.monthlyPayroll,payrollReviewToken:review.token}})
+  return window.salaryApi.runWorkflow(name,{...reviewedPayload,monthlyPayroll:{...reviewedPayload.monthlyPayroll,payrollReviewToken:review.token}})
 }
 
 async function runPreprocess(): Promise<void> {
