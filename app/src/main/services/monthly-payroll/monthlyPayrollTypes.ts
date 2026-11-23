@@ -17,6 +17,7 @@ export type PayrollPerson = {
 }
 
 export type SocialSecuritySummary = {
+  arrearsImportItems?: Array<[string, number]>
   byItem: Record<string, number>
   rowCount: number
   periods: PayrollPeriodRange[]

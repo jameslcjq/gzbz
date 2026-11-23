@@ -15,7 +15,7 @@ import { integratedActiveInsuranceFields, integratedActivePayFields } from '../.
 
 const state = vi.hoisted(() => ({
   db: undefined as DatabaseSync | undefined,
-  root: '', columns: [] as string[], mixed: false,
+  root: '', columns: [] as string[], mixed: false, arrears: 0,
   printStarted: undefined as (() => void) | undefined,
   printWait: undefined as Promise<void> | undefined
 }))
@@ -61,7 +61,7 @@ vi.mock('../../src/main/services/monthly-payroll/salaryHtmlPrintService', () => 
 vi.mock('../../src/main/services/monthly-payroll/monthlyPayrollSources', () => ({ registerMonthlyPayrollSources: async () => undefined }))
 vi.mock('../../src/main/services/monthly-payroll/monthlyPayrollParsers', () => ({
   parseSocialSecurityWorkbook: async () => state.mixed
-    ? { byItem: { '企业养老保险个人': 5, '企业养老保险单位': 10 }, rowCount: 2, periods: [{ startMonth: '2026-10', endMonth: '2026-10', rowCount: 2 }], schoolHire: { byItem: { '企业养老保险个人': 5, '企业养老保险单位': 10 }, regularByItem: {}, personal: 5, employer: 10, tax: 3 } }
+    ? { arrearsImportItems: [['校聘补缴养老保险（个人）', state.arrears]], byItem: { '企业养老保险个人': 5, '企业养老保险单位': 10 }, rowCount: 2, periods: [{ startMonth: '2026-10', endMonth: '2026-10', rowCount: 2 }], schoolHire: { byItem: { '企业养老保险个人': 5, '企业养老保险单位': 10 }, regularByItem: {}, personal: 5, employer: 10, tax: 3 } }
     : { byItem: {}, rowCount: 0, periods: [{ startMonth: '2026-10', endMonth: '2026-10', rowCount: 1 }] },
   parseTaxWorkbook: async () => ({ totalTax: 5, rows: [{ idCard: 'ACTIVE-001', name: '虚构在职', taxAmount: 2, rowNumber: 2 }, { idCard: 'SCHOOL-001', name: '虚构校聘', taxAmount: 3, rowNumber: 3 }], missingIdCards: [], periods: [{ startMonth: '2026-09', endMonth: '2026-09', rowCount: 2 }] })
 }))
@@ -85,6 +85,7 @@ beforeEach(() => {
   state.root = mkdtempSync(join(tmpdir(), 'payroll-generation-concurrency-'))
   state.db = new DatabaseSync(':memory:')
   state.printStarted = undefined; state.printWait = undefined
+  state.arrears = 0
   state.mixed = false
   state.columns = [...new Set(['业务年度', '月份', '姓名', '证件号码', '工资类别名称', '工资批次编码',
     '补扣工资', '当月个人所得税', '应发工资', '应发工资小计', '代扣工资', '代扣合计', '实发合计',
@@ -199,4 +200,18 @@ it('R-GZ-20261019-SCOPE: social-only generation uses the same separated payment 
   const payment = report.sheets.find((s: { name: string }) => s.name === '保险导入')
   expect(payment.rows.reduce((sum: number, row: unknown[]) => sum + Number(row[5]), 0)).toBe(20)
   expect(report.sheets.find((s: { name: string }) => s.name === '报销凭证').rows[0][4]).toBe(20)
+})
+
+it.each(['full', 'social'] as const)('includes arrears once in the current %s insurance import', async (scope) => {
+  state.mixed = true
+  state.arrears = 7.25
+  const request = { ...input(), ...(scope === 'social' ? { processScope: scope } : {}), taxWorkbookPath: join(state.root, 'tax.xlsx') }
+  const preview = await generateMonthlyPayrollReports({ monthlyPayroll: request })
+  const result = await generateMonthlyPayrollReports({ monthlyPayroll: { ...request, payrollReviewToken: preview.payrollWriteReview!.token } })
+  expect(result.ok, JSON.stringify(result)).toBe(true)
+  const run = state.db!.prepare('SELECT report_snapshot FROM monthly_payroll_runs').get()!
+  const sheets = JSON.parse(String(run.report_snapshot)).sheets
+  const rows: unknown[][] = sheets.find((sheet: { name: string }) => sheet.name === '保险导入').rows
+  expect(rows.reduce((total, row) => total + Number(row[5]), 0)).toBe(27.25)
+  expect(rows.filter(row => row[2] === '30199').reduce((total, row) => total + Number(row[5]), 0)).toBe(25.25)
 })

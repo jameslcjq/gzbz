@@ -9,7 +9,6 @@ import type {
   UnifiedSyncRunResult,
   UnifiedSyncStatus
 } from '@shared/sync/runtime'
-import type { UnifiedSyncAutoSettings } from '@shared/types'
 import { summarizeTravelEditForConflict, compareTravelConflictValues } from '@shared/travelLocalEdit'
 
 const props = defineProps<{ modelValue: boolean }>()
@@ -244,35 +243,11 @@ function summarizeValues(values: Record<string, unknown>, emptyText: string): st
   return items.length ? items.join('；') : emptyText
 }
 
-const autoSettings = ref<UnifiedSyncAutoSettings | null>(null)
-const autoSaving = ref(false)
-
-async function loadAutoSettings(): Promise<void> {
-  try {
-    autoSettings.value = await window.salaryApi.getAutoSyncSettings()
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '读取自动同步设置失败')
-  }
-}
-
-async function saveAutoSettings(patch: Partial<UnifiedSyncAutoSettings>): Promise<void> {
-  autoSaving.value = true
-  try {
-    autoSettings.value = await window.salaryApi.setAutoSyncSettings(patch)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存自动同步设置失败')
-    await loadAutoSettings()
-  } finally {
-    autoSaving.value = false
-  }
-}
-
 watch(
   () => props.modelValue,
   (opened) => {
     if (!opened) return
     void refreshStatus()
-    void loadAutoSettings()
   }
 )
 </script>
@@ -287,7 +262,7 @@ watch(
         :closable="false"
         show-icon
         title="恢复备份后必须重建首次同步"
-        description="普通同步和自动同步已停用，重建完成前请暂停办理业务。请先在两台电脑上分别点击“重建首次同步”，再由人工选择数据完整的一端创建首次同步包，另一端负责导入。"
+        description="同步已停用，重建完成前请暂停办理业务。请先在两台电脑上分别点击“重建首次同步”，再由人工选择数据完整的一端创建首次同步包，另一端负责导入。"
       />
 
       <el-alert
@@ -386,33 +361,6 @@ watch(
             >
               重建首次同步
             </el-button>
-          </div>
-        </section>
-
-        <section v-if="autoSettings" class="sync-section">
-          <div>
-            <strong>自动同步</strong>
-            <p>
-              打开程序同步一次，之后每 {{ autoSettings.intervalMinutes }} 分钟一次；冲突仍需在这里手动处理。每台电脑各自设置。
-            </p>
-          </div>
-          <div class="sync-section-actions">
-            <el-input-number
-              :model-value="autoSettings.intervalMinutes"
-              :min="5"
-              :max="240"
-              :step="5"
-              size="small"
-              :disabled="autoSaving || !autoSettings.enabled"
-              @change="(value: number | undefined) => value && saveAutoSettings({ intervalMinutes: value })"
-            />
-            <span class="auto-unit">分钟</span>
-            <el-switch
-              :model-value="autoSettings.enabled"
-              :loading="autoSaving"
-              :disabled="Boolean(status?.restoreRebuildRequired)"
-              @change="(value: string | number | boolean) => saveAutoSettings({ enabled: Boolean(value) })"
-            />
           </div>
         </section>
 

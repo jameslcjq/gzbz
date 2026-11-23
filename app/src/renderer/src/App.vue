@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
 import { ALL_PAGE_SIZE, noticeKindText, notificationStatusText } from './appShellHelpers'
-import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
-import { notifySyncDataChanged, watchSyncDataRefresh } from './syncDataRefresh'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { watchSyncDataRefresh } from './syncDataRefresh'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import {
   Bell,
@@ -62,7 +62,6 @@ import type {
   LookupFailureEntry,
   MasterSyncSelectionItem,
   TownshipIdCardFillResult,
-  UnifiedSyncAutoResult,
   WorkflowDefinition,
   WorkflowRunResult,
   WorkflowRunPayload,
@@ -1478,33 +1477,10 @@ onMounted(() => {
   setSwitchToIntegration(() => {
     openIntegrationModule()
   })
-  stopAutoSyncListener = window.salaryApi.onAutoSyncResult(showAutoSyncResult)
 })
-
-let stopAutoSyncListener: (() => void) | null = null
-
-/** 主进程自动同步只在收到数据、冲突、出错时通知；没有变化不会走到这里。 */
-function showAutoSyncResult(result: UnifiedSyncAutoResult): void {
-  if (result.receivedChanges > 0) notifySyncDataChanged()
-  const problems: string[] = []
-  if (result.conflicts > 0) problems.push(`${result.conflicts} 条冲突，请打开「同步数据」处理`)
-  if (result.failedPackages > 0) problems.push(`${result.failedPackages} 个同步包未能导入`)
-  problems.push(...result.warnings)
-  if (result.ok && !problems.length) {
-    ElNotification({ type: 'success', title: '已自动同步', message: `收到 ${result.receivedChanges} 条变更`, duration: 4000 })
-    return
-  }
-  ElNotification({
-    type: result.ok ? 'warning' : 'error',
-    title: result.receivedChanges > 0 ? `已自动同步，收到 ${result.receivedChanges} 条变更` : '自动同步需要处理',
-    message: problems.length ? problems.join('；') : result.message,
-    duration: 0
-  })
-}
 
 onUnmounted(() => {
   setSwitchToIntegration(null)
-  stopAutoSyncListener?.()
   if (importWatcherTimer) clearInterval(importWatcherTimer)
   clearRecordsLoadingTimer()
 })

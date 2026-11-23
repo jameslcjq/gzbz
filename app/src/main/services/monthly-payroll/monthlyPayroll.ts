@@ -1891,6 +1891,7 @@ function buildInsuranceImportItems(
     ['住房公积金个人', housingFund],
     ['住房公积金单位', housingFund],
     ['个人所得税', activeTax],
+    ...(socialSecurity.arrearsImportItems ?? []),
     ...schoolItems
   ].filter(([, amount]) => num(amount) !== 0) as Array<[string, number]>
 }

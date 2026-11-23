@@ -9,7 +9,7 @@ import type { UnitSettings } from '../../src/shared/types'
 import type { SocialSecuritySummary, TaxSummary } from '../../src/main/services/monthly-payroll/monthlyPayrollTypes'
 const scopeState = vi.hoisted(() => ({ noCurrent: false, periods: [] as string[] }))
 vi.mock('../../src/main/services/temporary-payroll/activeSideTotals', () => ({ loadActiveSideTotals: async () => active }))
-vi.mock('../../src/main/services/temporary-payroll/declarationWorkbook', () => ({ parseDeclarationWorkbook: async () => ({ rows: declarations() }) }))
+vi.mock('../../src/main/services/temporary-payroll/declarationWorkbook', () => ({ parseDeclarationWorkbook: async () => ({ rows: [...declarations(), { ...declarations()[0], periodStart: '2026-09', periodEnd: '2026-09', amount: 7.25 }] }) }))
 vi.mock('../../src/main/services/temporary-payroll/temporaryPayrollLedgerService', () => ({
   readTemporaryPayrollUnitContext: async () => ({ enabled: true, unitKey: 'fixture', unitName: '沭阳塘沟高级中学' }),
   readTemporaryPayrollStoredPeriod: async (_unit: string, period: string) => { scopeState.periods.push(period); return scopeState.noCurrent && period === '2026-10' ? undefined : { id: 1 } },
@@ -87,6 +87,7 @@ describe('R-GZ-20261019-SCOPE 本期人员分流', () => {
     expect(tax.totalTax).toBe(15)
     expect(tax.rows).toHaveLength(2)
     expect(tax.schoolHireTax).toBe(3)
+    expect(social.arrearsImportItems).toEqual([[`校聘补缴${INSURANCE_ITEMS.find(item => item.key === fixture.items[0][0])!.label}（个人）`, 7.25]])
     expect(social.schoolHire).toMatchObject({ personal: 10, employer: 21, tax: 3 })
     scopeState.noCurrent = true
     await expect(assertPayrollOutputPersonnelScope('2026-10', '/fixture.xls', tax)).rejects.toThrow('不能使用2026-09工资中的保险金额替代本期依据')

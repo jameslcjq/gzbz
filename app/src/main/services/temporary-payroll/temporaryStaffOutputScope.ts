@@ -1,3 +1,5 @@
+import { classifyDeclarationRow, type DeclarationRow } from '../../../shared/insuranceDeclaration'
+import { INSURANCE_ITEMS } from '../../../shared/temporaryPayroll'
 import { loadActiveSideTotals } from './activeSideTotals'
 import { parseDeclarationWorkbook } from './declarationWorkbook'
 import { partitionPayrollTax } from './temporaryStaffBusinessPolicy'
@@ -147,14 +149,32 @@ export async function assertPayrollOutputPersonnelScope(
   let scopedSocial: SocialSecuritySummary | undefined
   if (declarationPath) {
     const parsed = await parseDeclarationWorkbook(declarationPath)
+    const currentRows: DeclarationRow[] = []
+    const arrearsImportItems: Array<[string, number]> = []
+    for (const row of parsed.rows) {
+      const historical = row.periodStart && row.periodEnd && row.periodEnd < period
+      const markedArrears = row.periodStart === period && row.periodEnd === period && row.chargeType.includes('补缴')
+      if (!historical && !markedArrears) {
+        currentRows.push(row)
+        continue
+      }
+      if (row.amount === 0) continue
+      const classified = classifyDeclarationRow(row)
+      if (!classified.ok) throw new Error(`社保第${row.rowIndex}行补缴项目「${row.itemName}」无法确定险种或缴费方`)
+      const definition = INSURANCE_ITEMS.find(item => item.key === classified.item)!
+      const cohort = unit.unitName === '沭阳塘沟高级中学' ? '校聘' : ''
+      const side = classified.side === 'personal' ? '个人' : '单位'
+      arrearsImportItems.push([`${cohort}补缴${definition.label}（${side}）`, row.amount])
+    }
     const insuranceLedger = unit.enabled ? await readTemporaryPayrollStoredPeriod(unit.unitKey, period) : undefined
     const insurancePeople = insuranceLedger ? await readTemporaryPayrollLedgerRows(insuranceLedger.id) : []
     if (unit.enabled && !insurancePeople.length) {
       // 先展示本期在职与申报的具体差异，不能拿上月工资替代本期保险。
-      try { allocateCurrentInsurance(parsed.rows, period, active, [], schoolTax) }
+      try { allocateCurrentInsurance(currentRows, period, active, [], schoolTax) }
       catch (error) { throw new Error(`${error instanceof Error ? error.message : String(error)}\n${period}校聘保险台账未保存，不能使用${taxPeriod}工资中的保险金额替代本期依据。`) }
     }
-    scopedSocial = allocateCurrentInsurance(parsed.rows, period, active, insurancePeople, schoolTax)
+    scopedSocial = allocateCurrentInsurance(currentRows, period, active, insurancePeople, schoolTax)
+    scopedSocial.arrearsImportItems = arrearsImportItems
     if (schoolTax && !scopedSocial.schoolHire) scopedSocial.schoolHire = { byItem: {}, regularByItem: { ...scopedSocial.byItem }, personal: 0, employer: 0, tax: schoolTax }
     if (scopedSocial.schoolHire && scopedSocial.schoolHire.personal + scopedSocial.schoolHire.employer + schoolTax !== 0 && unit.unitName !== '沭阳塘沟高级中学') throw new Error('本单位缺少经确认的校聘保险/个税凭证编码，已停止生成')
   }
