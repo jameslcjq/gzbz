@@ -1,11 +1,12 @@
 name: Windows installers 2.6.58
 on:
-  push:
-    branches: [build/windows-installers-2.6.58]
+  pull_request:
+    branches: [main]
 permissions:
   contents: read
 jobs:
   installer:
+    if: github.head_ref == 'build/windows-installers-2.6.58'
     runs-on: windows-2022
     defaults:
       run:
