@@ -1,0 +1,26 @@
+name: Windows installers 2.6.58
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  installer:
+    if: github.head_ref == 'build/windows-installers-2.6.58'
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run dist
+      - run: npm run dist:copy2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-installers-2.6.58
+          path: app/release/*2.6.58.exe
+          if-no-files-found: error
