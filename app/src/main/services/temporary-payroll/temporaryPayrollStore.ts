@@ -327,14 +327,24 @@ function importedLedgerRows(parsed: Awaited<ReturnType<typeof parseTemporaryPayr
     const sources = parsed.amountSourcesByRow?.[index]
     const amounts = (group: string, value: Record<string, number | undefined>): Record<string, number | null> =>
       Object.fromEntries(Object.entries(value).map(([key, amount]) => [key, sources?.[`${group}.${key}`] === 'missing' ? 0 : amount ?? 0]))
+    const personalInsurance = amounts('personalInsurance', row.personalInsurance)
+    const employerInsurance = amounts('employerInsurance', row.employerInsurance)
+    // v3 模板无独立「大额医疗」列（大额已合并在基本医疗列内）；整月导入时显式归零，
+    // 防止旧版本残留的 5 元大额医疗被合并进来导致重复计算。
+    if (sources?.['personalInsurance.medical-large'] === 'missing' && sources?.['personalInsurance.medical-basic'] === 'imported') {
+      personalInsurance['medical-large'] = 0
+    }
+    if (sources?.['employerInsurance.medical-large'] === 'missing' && sources?.['employerInsurance.medical-basic'] === 'imported') {
+      employerInsurance['medical-large'] = 0
+    }
     return {
       preTaxNetPay: parsed.netAmountsByRow?.[index]?.preTaxNetPay ?? (parsed.compactNetBasis ? 0 : null),
       netHousingIncluded: parsed.netAmountsByRow?.[index]?.netHousingIncluded ?? null,
       rowIndex: row.rowIndex, name: row.name, idCard: row.idCard,
       department: profile.department, bankAccount: profile.bankAccount, jobTitle: profile.jobTitle ?? '',
       businessType: profile.businessType ?? '', bankName: profile.bankName ?? '', taxIncomeCategory: profile.taxIncomeCategory ?? '',
-      earnings: amounts('earnings', row.earnings), personalInsurance: amounts('personalInsurance', row.personalInsurance),
-      employerInsurance: amounts('employerInsurance', row.employerInsurance), otherDeductions: amounts('otherDeductions', row.otherDeductions),
+      earnings: amounts('earnings', row.earnings), personalInsurance,
+      employerInsurance, otherDeductions: amounts('otherDeductions', row.otherDeductions),
       bases: amounts('bases', parsed.basesByRow[index] ?? {}), coverage: row.coverage, remark: row.remark ?? ''
     }
   })

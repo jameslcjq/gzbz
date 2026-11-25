@@ -334,6 +334,7 @@ async function preprocessMonthlyPayrollExclusive(
       const detailMessages = [
         ...(taxSettlementMessage ? [taxSettlementMessage] : []),
         ...(socialSecurity?.arrearsWarnings ?? []),
+        ...(socialSecurity?.allocationWarnings ?? []),
         `报账模式：社保补齐处理${tax ? '，包含个税扣款' : '，不处理个税'}`,
         salary
           ? '工资表：已读取，仅用于同时生成工资凭证；本次不生成工资相关打印报表'
@@ -374,6 +375,7 @@ async function preprocessMonthlyPayrollExclusive(
       const detailMessages = [
         ...(taxSettlementMessage ? [taxSettlementMessage] : []),
         ...(socialSecurity?.arrearsWarnings ?? []),
+        ...(socialSecurity?.allocationWarnings ?? []),
         `权威来源：本地在职工资、退休工资、其他工资；工资表 Excel${salary ? '仅作为附件、页数统计和辅助核对' : '未参与本次金额计算'}`,
         `报账模式：${mode}${tax ? '，包含个税扣款' : '，不处理个税'}`,
         `在职工资已按公式重算 ${integratedActiveRecompute.rowCount} 人：应发合计 ${formatMoney(integratedActiveRecompute.payableTotal)}，实发合计 ${formatMoney(integratedActiveRecompute.actualPayTotal)}`,
@@ -433,6 +435,7 @@ async function preprocessMonthlyPayrollExclusive(
       const messages = [
         ...(taxSettlementMessage ? [taxSettlementMessage] : []),
         ...(socialSecurity?.arrearsWarnings ?? []),
+        ...(socialSecurity?.allocationWarnings ?? []),
         `报账模式：社保补齐处理${tax ? '，包含个税扣款' : '，不处理个税'}`,
         `社保：读取 ${socialSecurity.rowCount} 行，按征收品目汇总 ${Object.keys(socialSecurity.byItem).length} 类，合计 ${formatMoney(socialTotal)}`,
         `住房公积金：按在职工资当前公积金合计 ${formatMoney(integratedActiveHousingFund)} 生成个人和单位公积金`,
@@ -476,6 +479,7 @@ async function preprocessMonthlyPayrollExclusive(
     const detailMessages = [
       ...(taxSettlementMessage ? [taxSettlementMessage] : []),
       ...(socialSecurity?.arrearsWarnings ?? []),
+      ...(socialSecurity?.allocationWarnings ?? []),
       `报账模式：${mode}${tax ? '，包含个税扣款' : '，不处理个税'}`,
       `工资表：在职 ${salary.activePeople.length} 人，遗补 ${salary.survivorPeople.length} 人`,
       formatCompareMessage(activeCompare),
@@ -774,6 +778,9 @@ async function generateMonthlyPayrollReportViewExclusive(
   }
   if (socialSecurity?.arrearsWarnings?.length) {
     retireeWarnings.push(...socialSecurity.arrearsWarnings)
+  }
+  if (socialSecurity?.allocationWarnings?.length) {
+    retireeWarnings.push(...socialSecurity.allocationWarnings)
   }
   const voucherPageCounts = await buildVoucherPageCounts({ ...input, ...targetDate }, sheets)
   applyVoucherPageCounts(sheets, voucherPageCounts)

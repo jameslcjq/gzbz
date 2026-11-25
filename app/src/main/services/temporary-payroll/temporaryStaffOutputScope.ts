@@ -7,7 +7,8 @@ import { readTemporaryPayrollUnitContext, readTemporaryPayrollStoredPeriod, read
 import { allocateCurrentInsurance } from '../monthly-payroll/monthlyPayrollInsuranceAllocation'
 import { formatMoney, roundMoney } from '../monthly-payroll/monthlyPayrollUtils'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type {
   MonthlyPayrollArrearsAttributionReview,
   MonthlyPayrollArrearsAttributionRow,
@@ -262,6 +263,23 @@ function partitionDeclarationArrears(
   return { currentRows, arrearsImportItems, arrearsWarnings }
 }
 
+/** 读取当前实例数据目录的本机单月放行配置（不入库、不参与双机同步；不存在时严格硬阻断）。 */
+async function readInstanceAllowActiveDiff(period: string): Promise<boolean> {
+  if (!process.versions.electron) return false
+  const { dataRoot } = await import('../../config/paths')
+  const configPath = join(dataRoot, 'social-reconcile-relax.json')
+  if (!existsSync(configPath)) return false
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(configPath, 'utf8'))
+  } catch (error) {
+    throw new Error(`本机配置文件 social-reconcile-relax.json 格式无效：${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (!parsed || typeof parsed !== 'object') return false
+  const periods = (parsed as { allowActiveDiffPeriods?: unknown }).allowActiveDiffPeriods
+  return Array.isArray(periods) && periods.includes(period)
+}
+
 /** Validate before any payroll recomputation or output, for both source modes. */
 export async function assertPayrollOutputPersonnelScope(
   period: string,
@@ -338,7 +356,8 @@ export async function assertPayrollOutputPersonnelScope(
         throw new Error(`${error instanceof Error ? error.message : String(error)}\n${schoolHireSalaryPeriod}校聘工资台账未保存，不能取得本期校聘保险金额。`)
       }
     }
-    scopedSocial = allocateCurrentInsurance(currentRows, period, active, insurancePeople, schoolTax)
+    const allowActiveDiff = await readInstanceAllowActiveDiff(period)
+    scopedSocial = allocateCurrentInsurance(currentRows, period, active, insurancePeople, schoolTax, { allowActiveDiff })
     scopedSocial.arrearsImportItems = arrearsImportItems
     if (arrearsWarnings.length) scopedSocial.arrearsWarnings = arrearsWarnings
     const hasSchoolArrears = arrearsImportItems.some(([label, amount]) => label.startsWith('校聘') && amount !== 0)

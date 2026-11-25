@@ -7,8 +7,14 @@ import type { SocialSecuritySummary } from './monthlyPayrollTypes'
 type Active = { headcount: number; idCards: string[]; personal: Partial<Record<InsuranceItemKey, number>>; medicalPersonalMerged: number }
 
 /** R-GZ-20261019-SCOPE：仅本期；分摊必须有本期校聘来源和独立的个人金额/人数核对。 */
-export function allocateCurrentInsurance(rows: readonly DeclarationRow[], period: string, active: Active,
-  schoolRows: readonly TemporaryPayrollLedgerRow[], schoolTax: number): SocialSecuritySummary {
+export function allocateCurrentInsurance(
+  rows: readonly DeclarationRow[],
+  period: string,
+  active: Active,
+  schoolRows: readonly TemporaryPayrollLedgerRow[],
+  schoolTax: number,
+  options?: { allowActiveDiff?: boolean }
+): SocialSecuritySummary {
   const blockers: string[] = []
   const invalid = rows.filter(row => (!row.periodStart || !row.periodEnd) && row.amount !== 0)
   if (invalid.length) blockers.push(`第${invalid.map(row => row.rowIndex).join('、')}行缺少有效所属期，不能确定是否属于本期`)
@@ -32,17 +38,33 @@ export function allocateCurrentInsurance(rows: readonly DeclarationRow[], period
   if (!Number.isSafeInteger(active.headcount) || active.headcount <= 0 || !Number.isFinite(active.medicalPersonalMerged) || Object.values(active.personal).some(v => !Number.isFinite(v))) throw new Error('本期在职人数或个人保险金额依据不完整，已停止生成')
   const personal: Partial<Record<InsuranceItemKey, number>> = {}, employer: Partial<Record<InsuranceItemKey, number>> = {}, counts: Partial<Record<InsuranceItemKey, number>> = {}
   const seen = new Set<string>(), activeIds = new Set(active.idCards.map(id => id.replace(/[\s,]/g, '').toUpperCase()))
+  const socialItems = INSURANCE_ITEMS.filter(item => item.inSocialDeclaration && item.scope !== 'active-only')
+  const isItemInsured = (row: TemporaryPayrollLedgerRow, item: (typeof socialItems)[number]): boolean => {
+    const coverage = item.key === 'pension-enterprise' ? 'pension' : item.key.startsWith('medical-') ? 'medical' : item.key
+    const flag = row.coverage[coverage as keyof typeof row.coverage]
+    if (flag != null) return flag
+    const keysToCheck: InsuranceItemKey[] = item.key === 'medical-large' ? ['medical-large', 'medical-basic'] : [item.key]
+    return keysToCheck.some(key => item.sides.some(side => {
+      const value = side === 'personal' ? row.personalInsurance[key] : row.employerInsurance[key]
+      return value !== 0 && value != null
+    }))
+  }
   for (const row of schoolRows) {
     const id = row.idCard.replace(/[\s,]/g, '').toUpperCase()
-    if (!id || seen.has(id) || activeIds.has(id)) blockers.push(`校聘第${row.rowIndex}行证件号码缺失、重复或与在职名册重叠`)
+    const rowInsured = socialItems.some(item => isItemInsured(row, item))
+    if (!id) {
+      if (rowInsured) blockers.push(`校聘第${row.rowIndex}行证件号码缺失、重复或与在职名册重叠`)
+      continue
+    }
+    if (seen.has(id) || activeIds.has(id)) blockers.push(`校聘第${row.rowIndex}行证件号码缺失、重复或与在职名册重叠`)
     seen.add(id)
   }
-  for (const item of INSURANCE_ITEMS.filter(item => item.inSocialDeclaration && item.scope !== 'active-only')) {
+  for (const item of socialItems) {
     const coverage = item.key === 'pension-enterprise' ? 'pension' : item.key.startsWith('medical-') ? 'medical' : item.key
     let count = 0
     for (const row of schoolRows) {
       const flag = row.coverage[coverage as keyof typeof row.coverage]
-      const insured = flag ?? item.sides.some(side => (side === 'personal' ? row.personalInsurance[item.key] : row.employerInsurance[item.key]) !== 0 && (side === 'personal' ? row.personalInsurance[item.key] : row.employerInsurance[item.key]) != null)
+      const insured = isItemInsured(row, item)
       if (insured) count++
       for (const side of item.sides) {
         const amount = side === 'personal' ? row.personalInsurance[item.key] : row.employerInsurance[item.key]
@@ -58,27 +80,54 @@ export function allocateCurrentInsurance(rows: readonly DeclarationRow[], period
     counts[item.key] = count
   }
   const activeCounts = Object.fromEntries(INSURANCE_ITEMS.filter(item => item.inSocialDeclaration).map(item => [item.key, item.scope === 'temporary-only' ? 0 : active.headcount]))
+  const allowActiveDiff = options?.allowActiveDiff === true
   const reconciled = reconcileInsurance({ declaration: summary, temporaryPersonal: personal, temporaryEmployer: employer, temporaryHeadcount: counts, activePersonal: active.personal, activeHeadcount: activeCounts, activeMedicalPersonalMerged: active.medicalPersonalMerged })
+  const allocationWarnings: string[] = []
   for (const item of reconciled.items) {
+    const definition = INSURANCE_ITEMS.find(def => def.key === item.item)!
+    const isSchoolOnly = definition.scope === 'temporary-only'
     if (item.headcountConflict?.length) blockers.push(`${item.label}申报各行人数冲突：${item.headcountConflict.join('、')}`)
-    if (item.headcountMatched === false) blockers.push(`${item.label}人数不符：申报${item.declaredHeadcount}人，在职${item.activeHeadcount ?? 0}人＋校聘${item.temporaryHeadcount}人，差${item.declaredHeadcount - (item.activeHeadcount ?? 0) - item.temporaryHeadcount}人`)
+    if (item.headcountMatched === false) {
+      const msg = `${item.label}人数不符：申报${item.declaredHeadcount}人，在职${item.activeHeadcount ?? 0}人＋校聘${item.temporaryHeadcount}人，差${item.declaredHeadcount - (item.activeHeadcount ?? 0) - item.temporaryHeadcount}人`
+      // 默认严格硬阻断；仅当本机实例显式配置单月放行且非校聘专属险种时，降级为提醒并按实际申报扣减校聘处理。
+      if (allowActiveDiff && !isSchoolOnly) allocationWarnings.push(`${msg}（已按本机单月放行配置，按实际社保申报扣减校聘处理）`)
+      else blockers.push(msg)
+    }
     for (const side of [item.personal, item.employer]) {
       if (!side) continue
       const label = `${item.label}${side.side === 'personal' ? '个人' : '单位'}`
+      const actualRegular = roundCent(side.declared - side.temporary)
       if (side.declaredMissing) blockers.push(`${label}缺少本期申报行`)
-      if (side.negative || side.matched === false) blockers.push(`${label}金额不符：申报${side.declared}元，在职${side.active}元＋校聘${side.temporary}元，差${(side.declared - side.active - side.temporary).toFixed(2)}元${side.negative ? '（分摊为负）' : ''}`)
+      if (side.negative || actualRegular < -0.005) {
+        blockers.push(`${label}金额不符：申报${side.declared}元，在职${side.active}元＋校聘${side.temporary}元，差${(side.declared - side.active - side.temporary).toFixed(2)}元（分摊为负）`)
+      } else if (side.matched === false) {
+        const msg = `${label}金额不符：申报${side.declared}元，在职${side.active}元＋校聘${side.temporary}元，差${(side.declared - side.active - side.temporary).toFixed(2)}元`
+        if (allowActiveDiff && !isSchoolOnly) allocationWarnings.push(`${msg}（已按本机单月放行配置，按实际社保申报金额 ${actualRegular.toFixed(2)} 元入账）`)
+        else blockers.push(msg)
+      }
     }
   }
-  for (const group of reconciled.groups) if (!group.matched) blockers.push(`${group.label}金额不符：申报${group.declared}元，在职${group.active}元＋校聘${group.temporary}元，差${group.difference}元`)
+  for (const group of reconciled.groups) {
+    if (!group.matched) {
+      const actualRegular = roundCent(group.declared - group.temporary)
+      const msg = `${group.label}金额不符：申报${group.declared}元，在职${group.active}元＋校聘${group.temporary}元，差${group.difference}元`
+      if (allowActiveDiff && actualRegular >= -0.005) {
+        allocationWarnings.push(`${msg}（已按本机单月放行配置，按实际社保申报金额 ${actualRegular.toFixed(2)} 元入账）`)
+      } else {
+        blockers.push(msg)
+      }
+    }
+  }
   if (blockers.length) throw new Error(`本期社保无法可靠拆分，已停止生成：\n${blockers.join('\n')}`)
   const regularByItem: Record<string, number> = {}, schoolByItem: Record<string, number> = {}
   for (const item of reconciled.items) for (const side of [item.personal, item.employer]) {
     if (!side) continue
     const definition = INSURANCE_ITEMS.find(def => def.key === item.item)!
     const key = `${definition.label}（${side.side === 'personal' ? '个人' : '单位'}）`
-    regularByItem[key] = side.active
+    regularByItem[key] = allowActiveDiff ? roundCent(side.declared - side.temporary) : side.active
     schoolByItem[key] = side.temporary
   }
   result.schoolHire = { regularByItem, byItem: schoolByItem, personal: roundCent(Object.values(personal).reduce((sum, v) => sum + (v ?? 0), 0)), employer: roundCent(Object.values(employer).reduce((sum, v) => sum + (v ?? 0), 0)), tax: schoolTax }
+  if (allocationWarnings.length) result.allocationWarnings = allocationWarnings
   return result
 }

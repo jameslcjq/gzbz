@@ -71,10 +71,23 @@ describe('R-GZ-20261019-SCOPE 本期人员分流', () => {
     expect(Object.values(result.byItem).reduce((a, b) => a + b, 0)).toBe(153)
     expect(Object.values(result.schoolHire!.regularByItem).reduce((a, b) => a + b, 0)).toBe(122)
   })
-  it('reports current headcount and money differences and never borrows prior insurance', () => {
+  it('reports current headcount and money differences by default, and only relaxes active-vs-declaration diff when allowActiveDiff is explicitly enabled', () => {
+    // 默认严格硬阻断
     expect(() => allocateCurrentInsurance(declarations(), fixture.period, { ...active, headcount: 1 }, schoolRows(), 0)).toThrow('申报2人，在职1人')
     expect(() => allocateCurrentInsurance(declarations(), fixture.period, { ...active, medicalPersonalMerged: 7 }, schoolRows(), 0)).toThrow('差1元')
     expect(() => allocateCurrentInsurance(declarations(), fixture.period, active, [], 0)).toThrow('无法可靠')
+
+    // 显式开启单月放行时：在职人数/金额差异降级为提醒并按实际申报扣减校聘入账，校聘专属不符或分摊为负仍硬阻断
+    const headcountDiff = allocateCurrentInsurance(declarations(), fixture.period, { ...active, headcount: 1 }, schoolRows(), 0, { allowActiveDiff: true })
+    expect(headcountDiff.allocationWarnings?.join('\n')).toContain('申报2人，在职1人')
+    const moneyDiff = allocateCurrentInsurance(declarations(), fixture.period, { ...active, medicalPersonalMerged: 7, personal: { ...active.personal, unemployment: 3 } }, schoolRows(), 0, { allowActiveDiff: true })
+    expect(moneyDiff.allocationWarnings?.join('\n')).toContain('差1元')
+    expect(moneyDiff.allocationWarnings?.join('\n')).toContain('失业保险个人金额不符')
+    expect(Object.values(moneyDiff.schoolHire!.regularByItem).reduce((a, b) => a + b, 0)).toBe(122)
+
+    const badSchool = schoolRows()
+    badSchool[0].personalInsurance['pension-enterprise'] = 999
+    expect(() => allocateCurrentInsurance(declarations(), fixture.period, active, badSchool, 0, { allowActiveDiff: true })).toThrow('分摊为负')
   })
   it('blocks missing sides, current adjustments, invalid periods and incomplete school evidence', () => {
     const rows = declarations()
@@ -285,5 +298,40 @@ describe('R-GZ-20261019-SCOPE 本期人员分流', () => {
     } finally {
       scopeState.extraArrearsRows = []
     }
+  })
+
+  it('allows uninsured school-hire rows without idCard while still requiring idCard for insured rows and inferring medical-large headcount from medical-basic', () => {
+    const uninsuredInput: TemporaryPayrollLedgerRowInput = {
+      rowIndex: 2,
+      idCard: '',
+      name: '虚构后勤未参保',
+      department: '后勤',
+      jobTitle: '',
+      businessType: '',
+      bankName: '',
+      bankAccount: '',
+      taxIncomeCategory: '',
+      earnings: { basicSalary: 3000 },
+      personalInsurance: {},
+      employerInsurance: {},
+      otherDeductions: {},
+      coverage: {},
+      bases: {},
+      remark: ''
+    }
+    const uninsuredRow = { ...uninsuredInput, amountSources: {}, totals: computeTemporaryPayrollLedgerRowTotals(uninsuredInput) }
+    const insuredNoCoverage = schoolRows()[0]
+    insuredNoCoverage.coverage = {}
+    insuredNoCoverage.personalInsurance['medical-basic'] = (insuredNoCoverage.personalInsurance['medical-basic'] ?? 0) + (insuredNoCoverage.personalInsurance['medical-large'] ?? 0)
+    insuredNoCoverage.personalInsurance['medical-large'] = 0
+    insuredNoCoverage.employerInsurance['medical-basic'] = (insuredNoCoverage.employerInsurance['medical-basic'] ?? 0) + (insuredNoCoverage.employerInsurance['medical-large'] ?? 0)
+    insuredNoCoverage.employerInsurance['medical-large'] = 0
+
+    const result = allocateCurrentInsurance(declarations(), fixture.period, active, [insuredNoCoverage, uninsuredRow], 3)
+    expect(result.schoolHire).toMatchObject({ personal: 10, employer: 21, tax: 3 })
+
+    // 参保人员缺证件号码仍必须拦截
+    const insuredMissingId = { ...insuredNoCoverage, idCard: '' }
+    expect(() => allocateCurrentInsurance(declarations(), fixture.period, active, [insuredMissingId], 3)).toThrow('证件号码缺失')
   })
 })
