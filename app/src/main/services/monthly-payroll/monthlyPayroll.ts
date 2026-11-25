@@ -2,9 +2,12 @@ import {
   assertPayrollOutputPersonnelScope,
   PayrollArrearsAttributionReviewRequired,
   PayrollPersonalTaxReviewRequired,
+  PayrollSocialDiffReviewRequired,
   payrollTaxSourceFingerprint,
   payrollTaxWarnings,
-  personallyPaidTaxMessage
+  payrollZeroUnmatchedTaxMessages,
+  personallyPaidTaxMessage,
+  type ConfirmedSocialActiveDiff
 } from '../temporary-payroll/temporaryStaffOutputScope'
 import { PayrollWriteReviewRequired, payrollReviewSourceHash } from './integratedPayroll'
 import { readFinalInsuranceResults, overlayInsuranceBackpay } from '../insuranceFinalResults'
@@ -234,6 +237,7 @@ async function preprocessMonthlyPayrollExclusive(
 
     const sourceHash = payrollReviewSourceHash(input)
     const taxSourceSha = input.taxWorkbookPath ? payrollTaxSourceFingerprint(input.taxWorkbookPath) : undefined
+    const socialSourceSha = input.socialSecurityWorkbookPath ? payrollTaxSourceFingerprint(input.socialSecurityWorkbookPath) : undefined
     const [socialSecurity, tax, rawSalary] = await Promise.all([
       input.socialSecurityWorkbookPath
         ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath, `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`)
@@ -247,6 +251,10 @@ async function preprocessMonthlyPayrollExclusive(
     if (input.taxWorkbookPath && payrollTaxSourceFingerprint(input.taxWorkbookPath) !== taxSourceSha) {
       throw new Error('个税来源已变化，请重新选择并核对')
     }
+    if (input.socialSecurityWorkbookPath && payrollTaxSourceFingerprint(input.socialSecurityWorkbookPath) !== socialSourceSha) {
+      throw new Error('社保来源已变化，请重新选择并核对')
+    }
+    let confirmedSocialActiveDiff: ConfirmedSocialActiveDiff | undefined
     const personallyPaidTax = await assertPayrollOutputPersonnelScope(
       `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`,
       input.socialSecurityWorkbookPath,
@@ -254,7 +262,14 @@ async function preprocessMonthlyPayrollExclusive(
       isIntegratedDataSource(input) ? undefined : rawSalary,
       socialSecurity,
       taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined,
-      { requireReview: true, selection: input.arrearsAttribution }
+      { requireReview: true, selection: input.arrearsAttribution },
+      socialSourceSha
+        ? {
+            sourceSha256: socialSourceSha,
+            token: input.socialActiveDiffToken,
+            onConfirmed: (confirmed) => { confirmedSocialActiveDiff = confirmed }
+          }
+        : undefined
     )
     const taxSettlementMessage = personallyPaidTaxMessage(personallyPaidTax)
     const taxByIdCard = buildTaxByIdCardFromSummary(tax)
@@ -303,7 +318,7 @@ async function preprocessMonthlyPayrollExclusive(
       { input, sourceHash, activeWriteBackPlan: preparedWriteBackPlan }
     )
     const savedIdentityAliasCount = input.confirmIdentityFallback ? await saveConfirmedIdentityAliases(confirmableIdentityReviews) : 0
-    await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax })
+    await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax, confirmedSocialActiveDiff })
     const integratedOtherPaySummary = preparedWriteBackPlan.changes.some(change => change.worksheetName === '其他工资')
       ? await summarizeIntegratedOtherLikeWorksheet('其他工资') : await recomputeIntegratedOtherLikeWorksheet('其他工资')
     const integratedRetiredPaySummary = await recomputeIntegratedOtherLikeWorksheet('退休工资')
@@ -328,11 +343,13 @@ async function preprocessMonthlyPayrollExclusive(
       const insuranceCheck = buildPersonalInsuranceCheck(
         socialSecurity,
         isIntegratedDataSource(input) ? undefined : salary,
-        integratedPersonalInsurance
+        integratedPersonalInsurance,
+        { socialActiveDiffConfirmed: Boolean(confirmedSocialActiveDiff) }
       )
       const socialTotal = roundMoney(Object.values(socialSecurity.byItem).reduce((sum, value) => sum + value, 0))
       const detailMessages = [
         ...(taxSettlementMessage ? [taxSettlementMessage] : []),
+        ...payrollZeroUnmatchedTaxMessages(tax),
         ...(socialSecurity?.arrearsWarnings ?? []),
         ...(socialSecurity?.allocationWarnings ?? []),
         `报账模式：社保补齐处理${tax ? '，包含个税扣款' : '，不处理个税'}`,
@@ -367,13 +384,16 @@ async function preprocessMonthlyPayrollExclusive(
         loadIntegratedActivePersonalInsuranceTotals(),
         loadIntegratedActiveHousingFund()
       ])
-      const insuranceCheck = buildPersonalInsuranceCheck(socialSecurity, undefined, integratedPersonalInsurance)
+      const insuranceCheck = buildPersonalInsuranceCheck(socialSecurity, undefined, integratedPersonalInsurance, {
+        socialActiveDiffConfirmed: Boolean(confirmedSocialActiveDiff)
+      })
       const socialTotal = socialSecurity
         ? roundMoney(Object.values(socialSecurity.byItem).reduce((sum, value) => sum + value, 0))
         : 0
       const mode = socialSecurity ? '工资+社保' : '工资阶段结果'
       const detailMessages = [
         ...(taxSettlementMessage ? [taxSettlementMessage] : []),
+        ...payrollZeroUnmatchedTaxMessages(tax),
         ...(socialSecurity?.arrearsWarnings ?? []),
         ...(socialSecurity?.allocationWarnings ?? []),
         `权威来源：本地在职工资、退休工资、其他工资；工资表 Excel${salary ? '仅作为附件、页数统计和辅助核对' : '未参与本次金额计算'}`,
@@ -430,10 +450,13 @@ async function preprocessMonthlyPayrollExclusive(
         loadIntegratedActivePersonalInsuranceTotals(),
         loadIntegratedActiveHousingFund()
       ])
-      const insuranceCheck = buildPersonalInsuranceCheck(socialSecurity, undefined, integratedPersonalInsurance)
+      const insuranceCheck = buildPersonalInsuranceCheck(socialSecurity, undefined, integratedPersonalInsurance, {
+        socialActiveDiffConfirmed: Boolean(confirmedSocialActiveDiff)
+      })
       const socialTotal = roundMoney(Object.values(socialSecurity.byItem).reduce((sum, value) => sum + value, 0))
       const messages = [
         ...(taxSettlementMessage ? [taxSettlementMessage] : []),
+        ...payrollZeroUnmatchedTaxMessages(tax),
         ...(socialSecurity?.arrearsWarnings ?? []),
         ...(socialSecurity?.allocationWarnings ?? []),
         `报账模式：社保补齐处理${tax ? '，包含个税扣款' : '，不处理个税'}`,
@@ -469,7 +492,9 @@ async function preprocessMonthlyPayrollExclusive(
       loadIntegratedActivePersonalInsuranceTotals()
     ])
     const messageTooltips = buildCompareMessageTooltips([activeCompare, survivorCompare])
-    const insuranceCheck = buildPersonalInsuranceCheck(socialSecurity, salary, integratedPersonalInsurance)
+    const insuranceCheck = buildPersonalInsuranceCheck(socialSecurity, salary, integratedPersonalInsurance, {
+      socialActiveDiffConfirmed: Boolean(confirmedSocialActiveDiff)
+    })
 
     const salaryActualPay = num(salary.active['实发工资合计'])
     const actualPayDiff = roundMoney(salaryActualPay - integratedActiveRecompute.actualPayTotal)
@@ -478,6 +503,7 @@ async function preprocessMonthlyPayrollExclusive(
     const mode = socialSecurity ? '工资+社保' : '工资阶段结果'
     const detailMessages = [
       ...(taxSettlementMessage ? [taxSettlementMessage] : []),
+      ...payrollZeroUnmatchedTaxMessages(tax),
       ...(socialSecurity?.arrearsWarnings ?? []),
       ...(socialSecurity?.allocationWarnings ?? []),
       `报账模式：${mode}${tax ? '，包含个税扣款' : '，不处理个税'}`,
@@ -545,6 +571,9 @@ async function preprocessMonthlyPayrollExclusive(
     if (error instanceof PayrollArrearsAttributionReviewRequired) {
       return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollArrearsAttributionReview: error.review }
     }
+    if (error instanceof PayrollSocialDiffReviewRequired) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollSocialDiffReview: error.review }
+    }
     if (error instanceof PayrollWriteReviewRequired) return {ok:false,affectedRows:0,messages:[],warnings:[error.message],payrollWriteReview:error.preview}
     return failRule(workflowName, error)
   }
@@ -589,6 +618,9 @@ export async function generateMonthlyPayrollReports(
     if (error instanceof PayrollArrearsAttributionReviewRequired) {
       return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollArrearsAttributionReview: error.review }
     }
+    if (error instanceof PayrollSocialDiffReviewRequired) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollSocialDiffReview: error.review }
+    }
     if (error instanceof PayrollWriteReviewRequired) return {ok:false,affectedRows:0,messages:[],warnings:[error.message],payrollWriteReview:error.preview}
     return failRule(generateWorkflowName, error)
   }
@@ -617,6 +649,7 @@ async function generateMonthlyPayrollReportViewExclusive(
 
   const sourceHash = payrollReviewSourceHash(input)
   const taxSourceSha = input.taxWorkbookPath ? payrollTaxSourceFingerprint(input.taxWorkbookPath) : undefined
+  const socialSourceSha = input.socialSecurityWorkbookPath ? payrollTaxSourceFingerprint(input.socialSecurityWorkbookPath) : undefined
   const [rawSalary, socialSecurity, tax] = await Promise.all([
     input.salaryWorkbookPath
       ? parseSalaryWorkbook(input.salaryWorkbookPath)
@@ -632,6 +665,10 @@ async function generateMonthlyPayrollReportViewExclusive(
   if (input.taxWorkbookPath && payrollTaxSourceFingerprint(input.taxWorkbookPath) !== taxSourceSha) {
     throw new Error('个税来源已变化，请重新选择并核对')
   }
+  if (input.socialSecurityWorkbookPath && payrollTaxSourceFingerprint(input.socialSecurityWorkbookPath) !== socialSourceSha) {
+    throw new Error('社保来源已变化，请重新选择并核对')
+  }
+  let confirmedSocialActiveDiff: ConfirmedSocialActiveDiff | undefined
   const personallyPaidTax = await assertPayrollOutputPersonnelScope(
     `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`,
     input.socialSecurityWorkbookPath,
@@ -639,7 +676,14 @@ async function generateMonthlyPayrollReportViewExclusive(
     isIntegratedDataSource(input) ? undefined : rawSalary,
     socialSecurity,
     taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined,
-    { requireReview: true, selection: input.arrearsAttribution }
+    { requireReview: true, selection: input.arrearsAttribution },
+    socialSourceSha
+      ? {
+          sourceSha256: socialSourceSha,
+          token: input.socialActiveDiffToken,
+          onConfirmed: (confirmed) => { confirmedSocialActiveDiff = confirmed }
+        }
+      : undefined
   )
   const taxSettlementMessage = personallyPaidTaxMessage(personallyPaidTax)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
@@ -843,7 +887,7 @@ async function generateMonthlyPayrollReportViewExclusive(
       )
     : null
   const sourceSalaryOriginalPath = taxWriteBackupPath ?? existingSalaryOriginalPath
-  await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax })
+  await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax, confirmedSocialActiveDiff })
   const previousRun = await findSameMonthlyPayrollRun(
     period.year,
     period.month,
@@ -1934,7 +1978,8 @@ function buildInsuranceImportItems(
 function buildPersonalInsuranceCheck(
   socialSecurity: SocialSecuritySummary | undefined,
   salary: SalarySummary | undefined,
-  integrated: PersonalInsuranceTotals
+  integrated: PersonalInsuranceTotals,
+  options?: { socialActiveDiffConfirmed?: boolean }
 ): { messages: string[]; warnings: string[] } {
   if (!socialSecurity) return { messages: [], warnings: [] }
   const social = socialPersonalInsuranceTotals(socialSecurity.schoolHire ? { ...socialSecurity, byItem: socialSecurity.schoolHire.regularByItem } : socialSecurity)
@@ -1963,14 +2008,19 @@ function buildPersonalInsuranceCheck(
         (Math.abs(housingDiff) < 0.01 ? '（一致）' : `，差额 ${formatMoney(housingDiff)}`)
     )
   }
+  const socialDiffConfirmed = options?.socialActiveDiffConfirmed === true
+  if (socialDiffConfirmed) {
+    if (salaryDiffs.length) messages.push(`社保个人四险与工资表不一致（已人工确认，按实际社保申报入账）：${salaryDiffs.join('；')}`)
+    if (integratedDiffs.length) messages.push(`社保个人四险与在职工资不一致（已人工确认，按实际社保申报入账）：${integratedDiffs.join('；')}`)
+  }
   const warnings = [
-    ...(salaryDiffs.length ? [`社保个人四险与工资表不一致：${salaryDiffs.join('；')}`] : []),
-    ...(integratedDiffs.length ? [`社保个人四险与在职工资不一致：${integratedDiffs.join('；')}`] : []),
+    ...(!socialDiffConfirmed && salaryDiffs.length ? [`社保个人四险与工资表不一致：${salaryDiffs.join('；')}`] : []),
+    ...(!socialDiffConfirmed && integratedDiffs.length ? [`社保个人四险与在职工资不一致：${integratedDiffs.join('；')}`] : []),
     ...(salaryTotals && Math.abs(housingDiff) >= 0.01
       ? [`公积金个人与在职工资不一致：差额 ${formatMoney(housingDiff)}`]
       : [])
   ]
-  if (warnings.length === 0) {
+  if (warnings.length === 0 && !socialDiffConfirmed) {
     messages.push(
       salaryTotals
         ? '个人五险一金核对：社保文件、工资表、在职工资金额一致'

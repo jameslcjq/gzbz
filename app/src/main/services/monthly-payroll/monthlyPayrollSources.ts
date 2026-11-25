@@ -10,7 +10,7 @@ import type {
   MonthlyPayrollSourceVersion,
   MonthlyPayrollWorkflowInput
 } from '../../../shared/types'
-import type { PersonallyPaidPayrollTax } from '../temporary-payroll/temporaryStaffOutputScope'
+import type { ConfirmedSocialActiveDiff, PersonallyPaidPayrollTax } from '../temporary-payroll/temporaryStaffOutputScope'
 import type { SalarySummary, SocialSecuritySummary, TaxSummary } from './monthlyPayrollTypes'
 import { normalizeMonthlyPayrollDataSourceMode } from './monthlyPayrollRuns'
 import { num, roundMoney } from './monthlyPayrollUtils'
@@ -20,6 +20,7 @@ type ParsedSourceSummaries = {
   socialSecurity?: SocialSecuritySummary
   tax?: TaxSummary
   personallyPaidTax?: PersonallyPaidPayrollTax
+  confirmedSocialActiveDiff?: ConfirmedSocialActiveDiff
 }
 
 type SourceCandidate = {
@@ -47,6 +48,9 @@ export async function registerMonthlyPayrollSources(
     if (candidate.kind === 'tax' && summaries.personallyPaidTax && summaries.personallyPaidTax.sourceSha256 !== file.sha256) {
       throw new Error('个税来源已变化，请重新核对本人已缴情形')
     }
+    if (candidate.kind === 'social' && summaries.confirmedSocialActiveDiff && summaries.confirmedSocialActiveDiff.sourceSha256 !== file.sha256) {
+      throw new Error('社保来源已变化，请重新核对在职社保差异')
+    }
     const current = await all<{ id: number; sha256: string; archive_path: string | null; summary_json: string | null }>(
       database,
       `SELECT id, sha256, archive_path, summary_json
@@ -71,8 +75,10 @@ export async function registerMonthlyPayrollSources(
           [archivePath, current[0].id]
         )
       }
-      if (candidate.kind === 'tax' &&
-          parseSummary(current[0].summary_json).personallyPaidTaxToken !== candidate.summary.personallyPaidTaxToken) {
+      if ((candidate.kind === 'tax' &&
+          parseSummary(current[0].summary_json).personallyPaidTaxToken !== candidate.summary.personallyPaidTaxToken) ||
+          (candidate.kind === 'social' &&
+          parseSummary(current[0].summary_json).socialActiveDiffToken !== candidate.summary.socialActiveDiffToken)) {
         await run(database, 'BEGIN TRANSACTION')
         try {
           await run(database, 'UPDATE monthly_payroll_source_versions SET summary_json = ? WHERE id = ?', [
@@ -280,6 +286,7 @@ function buildSourceCandidates(
     const total = roundMoney(
       Object.values(summaries.socialSecurity.byItem).reduce((sum, value) => sum + value, 0)
     )
+    const socialDiff = summaries.confirmedSocialActiveDiff
     candidates.push({
       kind: 'social',
       filePath: input.socialSecurityWorkbookPath,
@@ -288,7 +295,12 @@ function buildSourceCandidates(
       summary: {
         rowCount: summaries.socialSecurity.rowCount,
         itemCount: Object.keys(summaries.socialSecurity.byItem).length,
-        total
+        total,
+        ...(socialDiff ? {
+          socialActiveDiffToken: socialDiff.token,
+          socialActiveDiffPeriod: socialDiff.period,
+          socialActiveDiffItems: socialDiff.items
+        } : {})
       }
     })
   }

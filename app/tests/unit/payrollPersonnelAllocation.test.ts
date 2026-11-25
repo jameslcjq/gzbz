@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { partitionPayrollTax } from '../../src/main/services/temporary-payroll/temporaryStaffBusinessPolicy'
-import { allocateCurrentInsurance } from '../../src/main/services/monthly-payroll/monthlyPayrollInsuranceAllocation'
+import { allocateCurrentInsurance, SocialActiveDiffPendingError } from '../../src/main/services/monthly-payroll/monthlyPayrollInsuranceAllocation'
 import { INSURANCE_ITEMS } from '../../src/shared/temporaryPayroll'
 import { computeTemporaryPayrollLedgerRowTotals, type TemporaryPayrollLedgerRowInput } from '../../src/shared/temporaryPayrollLedger'
 import fixture from '../fixtures/payroll-scope-current.json'
@@ -77,7 +77,7 @@ describe('R-GZ-20261019-SCOPE 本期人员分流', () => {
     expect(() => allocateCurrentInsurance(declarations(), fixture.period, { ...active, medicalPersonalMerged: 7 }, schoolRows(), 0)).toThrow('差1元')
     expect(() => allocateCurrentInsurance(declarations(), fixture.period, active, [], 0)).toThrow('无法可靠')
 
-    // 显式开启单月放行时：在职人数/金额差异降级为提醒并按实际申报扣减校聘入账，校聘专属不符或分摊为负仍硬阻断
+    // 显式确认放行时：在职人数/金额双向差异降级为提醒并按实际申报扣减校聘入账，校聘专属不符或分摊为负仍硬阻断
     const headcountDiff = allocateCurrentInsurance(declarations(), fixture.period, { ...active, headcount: 1 }, schoolRows(), 0, { allowActiveDiff: true })
     expect(headcountDiff.allocationWarnings?.join('\n')).toContain('申报2人，在职1人')
     const moneyDiff = allocateCurrentInsurance(declarations(), fixture.period, { ...active, medicalPersonalMerged: 7, personal: { ...active.personal, unemployment: 3 } }, schoolRows(), 0, { allowActiveDiff: true })
@@ -85,9 +85,31 @@ describe('R-GZ-20261019-SCOPE 本期人员分流', () => {
     expect(moneyDiff.allocationWarnings?.join('\n')).toContain('失业保险个人金额不符')
     expect(Object.values(moneyDiff.schoolHire!.regularByItem).reduce((a, b) => a + b, 0)).toBe(122)
 
+    // 申报小于在职工资（负差额）同样可进入待确认并按实际申报入账
+    expect(() => allocateCurrentInsurance(
+      declarations(),
+      fixture.period,
+      { ...active, medicalPersonalMerged: 10, personal: { ...active.personal, unemployment: 5 } },
+      schoolRows(),
+      0,
+      { collectActiveDiffs: true }
+    )).toThrow(SocialActiveDiffPendingError)
+    const negativeDiff = allocateCurrentInsurance(
+      declarations(),
+      fixture.period,
+      { ...active, medicalPersonalMerged: 10, personal: { ...active.personal, unemployment: 5 } },
+      schoolRows(),
+      0,
+      { allowActiveDiff: true }
+    )
+    expect(negativeDiff.allocationWarnings?.join('\n')).toContain('差-2元')
+    expect(negativeDiff.allocationWarnings?.join('\n')).toContain('差-3.00元')
+    expect(Object.values(negativeDiff.schoolHire!.regularByItem).reduce((a, b) => a + b, 0)).toBe(122)
+
     const badSchool = schoolRows()
     badSchool[0].personalInsurance['pension-enterprise'] = 999
     expect(() => allocateCurrentInsurance(declarations(), fixture.period, active, badSchool, 0, { allowActiveDiff: true })).toThrow('分摊为负')
+    expect(() => allocateCurrentInsurance(declarations(), fixture.period, active, badSchool, 0, { collectActiveDiffs: true })).toThrow('分摊为负')
   })
   it('blocks missing sides, current adjustments, invalid periods and incomplete school evidence', () => {
     const rows = declarations()

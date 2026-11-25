@@ -11,7 +11,7 @@ vi.mock('../../src/main/services/readExternalWorkbook', () => ({ readExternalWor
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(fixture.rows), '申报')
   return book
 } }))
-import { assertPayrollOutputPersonnelScope, classifyPayrollTax, PayrollPersonalTaxReviewRequired, payrollTaxWarnings } from '../../src/main/services/temporary-payroll/temporaryStaffOutputScope'
+import { assertPayrollOutputPersonnelScope, classifyPayrollTax, PayrollPersonalTaxReviewRequired, payrollTaxWarnings, payrollZeroUnmatchedTaxMessages } from '../../src/main/services/temporary-payroll/temporaryStaffOutputScope'
 describe('R-GZ-20261018-TEMP generator scope with real declaration parsing', () => {
   it('stops a mixed social workbook before output', async () => {
     await expect(assertPayrollOutputPersonnelScope('2026-09', '/fictional.xls', undefined)).rejects.toThrow('无法可靠')
@@ -54,11 +54,12 @@ describe('R-GZ-20261020 个税同时匹配在职和校聘', () => {
   it.each([0, 60, null])('校聘扣税%s与非零申报不符时仍拦截', amount => {
     expect(() => classifyPayrollTax(source(), [], ledger(amount), '2026-09')).toThrow('校聘个税差异')
   })
-  it('未匹配的零税人员仍具名提示；不因税额为0隐藏人员归属问题', () => {
+  it('未匹配的零税人员降为普通具名提示，不进 warnings 阻断自动生成', () => {
     const tax = source() as any
     tax.rows.push({idCard:'UNKNOWN',name:'待核对乙',taxAmount:0,rowNumber:3})
     tax.personnelScope=classifyPayrollTax(tax, [], ledger(61.1), '2026-09')
-    expect(payrollTaxWarnings(tax,2)).toEqual(['个税表有 1 人未匹配在职或校聘工资：待核对乙；请核对人员归属。'])
+    expect(payrollTaxWarnings(tax,2)).toEqual([])
+    expect(payrollZeroUnmatchedTaxMessages(tax)).toEqual(['个税表有 1 人未匹配在职或校聘工资（本期应补税额为 0，不记账）：待核对乙'])
   })
   it('缺证件号不能凭同名自动认定，补齐正确证件号后才匹配', () => {
     const tax={...source(), rows:[{...person,taxAmount:0}]}

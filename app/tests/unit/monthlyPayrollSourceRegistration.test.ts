@@ -92,3 +92,46 @@ it('R-GZ-20261118-TAX 记录同一份税源的本人已缴决定，原个税汇�
   expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get())
     .toMatchObject({ is_outdated: 1 })
 })
+
+it('记录同一份社保源的在职差异人工确认令牌，社保文件变化时拒绝复用旧确认', async () => {
+  const filePath = join(state.root, '社保确认.xls')
+  writeFileSync(filePath, 'social-source')
+  const sourceSha256 = createHash('sha256').update('social-source').digest('hex')
+  const input = { year: 2026, month: 10, socialSecurityWorkbookPath: filePath }
+  const socialSecurity = { byItem: { '基本医疗保险 个人': 32091.66 }, rowCount: 1, periods: [] }
+  await registerMonthlyPayrollSources(input, { socialSecurity })
+  state.db!.exec('UPDATE monthly_payroll_runs SET is_outdated = 0')
+  await registerMonthlyPayrollSources(input, {
+    socialSecurity,
+    confirmedSocialActiveDiff: {
+      token: 'social-diff-token',
+      sourceSha256,
+      period: '2026-10',
+      items: ['医疗个人金额不符：差-261.92元']
+    }
+  })
+  const versions = await listMonthlyPayrollSourceVersions(2026, 10)
+  expect(versions).toHaveLength(1)
+  expect(versions[0]).toMatchObject({
+    kind: 'social',
+    sha256: sourceSha256,
+    summary: {
+      socialActiveDiffToken: 'social-diff-token',
+      socialActiveDiffPeriod: '2026-10',
+      socialActiveDiffItems: ['医疗个人金额不符：差-261.92元']
+    }
+  })
+  expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get())
+    .toMatchObject({ is_outdated: 1 })
+
+  writeFileSync(filePath, 'social-source-modified')
+  await expect(registerMonthlyPayrollSources(input, {
+    socialSecurity,
+    confirmedSocialActiveDiff: {
+      token: 'social-diff-token',
+      sourceSha256,
+      period: '2026-11',
+      items: ['医疗个人金额不符：差-261.92元']
+    }
+  })).rejects.toThrow('社保来源已变化')
+})

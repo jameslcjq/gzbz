@@ -1,5 +1,15 @@
 # 已知问题与踩坑记录
 
+## R-GZ-20261125-SOCIAL-DIFF：在职社保差异弹窗确认与零税未匹配降级
+
+- 现象：实例 1 出现调出人员单独缴纳社保/减员时间差（医保、失业个人合计差额 `-324.91` 元），且个税表含本期应补税额为 0 的已调出人员。原 2.6.60 的本机 `social-reconcile-relax.json` 只放行了分摊第一关，`buildPersonalInsuranceCheck` 仍将差异写入 `warnings`；叠加 0 元未匹配个税 `warnings`，导致前端预处理通过但停止自动生成报表。
+- 方案（用户确认，功能冻结例外）：
+  1. 移除本机 `social-reconcile-relax.json` 读取逻辑，改为默认严格阻断，遇到在职侧人数/金额双向差异时抛出 `PayrollSocialDiffReviewRequired`，前端弹窗列出差异，经人工点击「确认按实际申报入账并继续」后按实际申报扣减校聘入账，并将 `socialActiveDiffToken`（绑定 `period` + 社保文件 `SHA-256` + 差异清单）记入 `monthly_payroll_source_versions.summary_json`，同文件不重复弹窗；校聘专属险种异常、缺行、人数冲突、分摊为负仍硬阻断。
+  2. 已人工确认的在职社保差异在 `buildPersonalInsuranceCheck` 中降为普通核对信息，不再二次塞进 `warnings`（公积金差异保留原告警）。
+  3. 个税表中本期应补（退）税额为 `0` 的未匹配人员不弹窗、不记账，改为具名普通信息（`payrollZeroUnmatchedTaxMessages`），不再进入 `warnings` 阻断自动生成报表；本期应补税额 > 0 的未匹配人员保持现行「核对未代扣个税」弹窗确认流程。
+- 范围：6 个业务文件（`shared/types.ts`、`monthlyPayrollInsuranceAllocation.ts`、`temporaryStaffOutputScope.ts`、`monthlyPayrollSources.ts`、`monthlyPayroll.ts`、`MonthlyPayrollPage.vue`），3 个测试文件及本记录；无数据库结构、同步表分类、IPC/授权、导入识别、三张工资表写入或月结流程变更，未改版本号与生产数据。
+- 回滚：代码回退本次改动文件即可；无 schema/数据/配置迁移；若后续升版发布后需回退，按项目规则不得降级，须回退代码后升更高版本号并双端一致安装。
+
 ## R-AUDIT-20261124：全量代码审查六批次稳定性修复（2.6.59 未发布工作区）
 
 - 背景：对约 440 个源码文件执行全量审查后，按用户确认的六批次计划完成修复；按用户明确指示，**暂不修改**手机同步默认口令（`dev-session-secret` / `dev-desktop-token`）及 `nativeRecorder` 门户拦截策略，亦未拆分超大文件。

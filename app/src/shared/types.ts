@@ -54,10 +54,17 @@ export type MonthlyPayrollArrearsAttributionSelection = {
   decisions: Record<string, MonthlyPayrollArrearsAttributionCohort>
 }
 
+export type MonthlyPayrollSocialDiffReview = {
+  token: string
+  period: string
+  items: string[]
+}
+
 export type RuleResult = {
   payrollWriteReview?: PayrollWriteReview
   monthlyPayrollPersonalTaxReview?: MonthlyPayrollPersonalTaxReview
   monthlyPayrollArrearsAttributionReview?: MonthlyPayrollArrearsAttributionReview
+  monthlyPayrollSocialDiffReview?: MonthlyPayrollSocialDiffReview
   ok: boolean
   affectedRows: number
   messages: string[]
@@ -83,6 +90,7 @@ export type MonthlyPayrollWorkflowInput = {
   payrollReviewToken?: string
   personallyPaidTaxToken?: string
   arrearsAttribution?: MonthlyPayrollArrearsAttributionSelection
+  socialActiveDiffToken?: string
   salaryWorkbookPath?: string
   socialSecurityWorkbookPath?: string
   taxWorkbookPath?: string

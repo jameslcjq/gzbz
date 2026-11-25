@@ -4,25 +4,32 @@ import { loadActiveSideTotals } from './activeSideTotals'
 import { parseDeclarationWorkbook, type DeclarationParseRow } from './declarationWorkbook'
 import { partitionPayrollTax } from './temporaryStaffBusinessPolicy'
 import { readTemporaryPayrollUnitContext, readTemporaryPayrollStoredPeriod, readTemporaryPayrollLedgerRows } from './temporaryPayrollLedgerService'
-import { allocateCurrentInsurance } from '../monthly-payroll/monthlyPayrollInsuranceAllocation'
+import { allocateCurrentInsurance, SocialActiveDiffPendingError } from '../monthly-payroll/monthlyPayrollInsuranceAllocation'
 import { formatMoney, roundMoney } from '../monthly-payroll/monthlyPayrollUtils'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import type {
   MonthlyPayrollArrearsAttributionReview,
   MonthlyPayrollArrearsAttributionRow,
   MonthlyPayrollArrearsAttributionSelection,
-  MonthlyPayrollPersonalTaxReview
+  MonthlyPayrollPersonalTaxReview,
+  MonthlyPayrollSocialDiffReview
 } from '../../../shared/types'
 import type { TemporaryPayrollLedgerRow } from '../../../shared/temporaryPayrollLedger'
 import type { SalarySummary, SocialSecuritySummary, TaxSummary } from '../monthly-payroll/monthlyPayrollTypes'
 
 export type PersonallyPaidPayrollTax = MonthlyPayrollPersonalTaxReview & { sourceSha256: string; total: number }
+export type ConfirmedSocialActiveDiff = MonthlyPayrollSocialDiffReview & { sourceSha256: string }
 
 type PayrollTaxConfirmation = {
   sourceSha256: string
   token?: string
+}
+
+type PayrollSocialDiffConfirmation = {
+  sourceSha256: string
+  token?: string
+  onConfirmed?: (confirmed: ConfirmedSocialActiveDiff) => void
 }
 
 type PayrollArrearsAttributionOptions = {
@@ -39,6 +46,12 @@ export class PayrollPersonalTaxReviewRequired extends Error {
 export class PayrollArrearsAttributionReviewRequired extends Error {
   constructor(readonly review: MonthlyPayrollArrearsAttributionReview) {
     super('请确认无法自动区分的往期社保补缴归属（在职或校聘）')
+  }
+}
+
+export class PayrollSocialDiffReviewRequired extends Error {
+  constructor(readonly review: MonthlyPayrollSocialDiffReview) {
+    super('请核对在职社保与工资表差异，确认后按实际申报入账')
   }
 }
 
@@ -77,10 +90,17 @@ export function classifyPayrollTax(tax: TaxSummary, regularIds: string[], school
 
 export function payrollTaxWarnings(tax: TaxSummary | undefined, missingCount: number): string[] {
   if (tax?.personnelScope) {
-    const rows = tax.personnelScope.unmatched
+    const rows = tax.personnelScope.unmatched.filter(row => roundMoney(row.taxAmount) !== 0)
     return rows.length ? [`个税表有 ${rows.length} 人未匹配在职或校聘工资：${rows.map(row => row.name).join('、')}；请核对人员归属。`] : []
   }
   return missingCount ? [`个税表有 ${missingCount} 人在在职工资中找不到对应记录，未回写`] : []
+}
+
+export function payrollZeroUnmatchedTaxMessages(tax: TaxSummary | undefined): string[] {
+  const rows = tax?.personnelScope?.unmatched.filter(row => roundMoney(row.taxAmount) === 0) ?? []
+  return rows.length
+    ? [`个税表有 ${rows.length} 人未匹配在职或校聘工资（本期应补税额为 0，不记账）：${rows.map(row => row.name).join('、')}`]
+    : []
 }
 
 /** 核对页读取本期已登记且指纹一致的申报依据，不能把保险月的零税额当成工资扣税。 */
@@ -263,23 +283,6 @@ function partitionDeclarationArrears(
   return { currentRows, arrearsImportItems, arrearsWarnings }
 }
 
-/** 读取当前实例数据目录的本机单月放行配置（不入库、不参与双机同步；不存在时严格硬阻断）。 */
-async function readInstanceAllowActiveDiff(period: string): Promise<boolean> {
-  if (!process.versions.electron) return false
-  const { dataRoot } = await import('../../config/paths')
-  const configPath = join(dataRoot, 'social-reconcile-relax.json')
-  if (!existsSync(configPath)) return false
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(readFileSync(configPath, 'utf8'))
-  } catch (error) {
-    throw new Error(`本机配置文件 social-reconcile-relax.json 格式无效：${error instanceof Error ? error.message : String(error)}`)
-  }
-  if (!parsed || typeof parsed !== 'object') return false
-  const periods = (parsed as { allowActiveDiffPeriods?: unknown }).allowActiveDiffPeriods
-  return Array.isArray(periods) && periods.includes(period)
-}
-
 /** Validate before any payroll recomputation or output, for both source modes. */
 export async function assertPayrollOutputPersonnelScope(
   period: string,
@@ -288,7 +291,8 @@ export async function assertPayrollOutputPersonnelScope(
   salary?: SalarySummary,
   socialSecurity?: SocialSecuritySummary,
   confirmation?: PayrollTaxConfirmation,
-  arrearsOptions?: PayrollArrearsAttributionOptions
+  arrearsOptions?: PayrollArrearsAttributionOptions,
+  socialDiffConfirmation?: PayrollSocialDiffConfirmation
 ): Promise<PersonallyPaidPayrollTax | undefined> {
   if (!declarationPath && !tax) return
   const active = salary ? {
@@ -356,8 +360,27 @@ export async function assertPayrollOutputPersonnelScope(
         throw new Error(`${error instanceof Error ? error.message : String(error)}\n${schoolHireSalaryPeriod}校聘工资台账未保存，不能取得本期校聘保险金额。`)
       }
     }
-    const allowActiveDiff = await readInstanceAllowActiveDiff(period)
-    scopedSocial = allocateCurrentInsurance(currentRows, period, active, insurancePeople, schoolTax, { allowActiveDiff })
+    try {
+      scopedSocial = allocateCurrentInsurance(currentRows, period, active, insurancePeople, schoolTax, {
+        collectActiveDiffs: Boolean(socialDiffConfirmation)
+      })
+    } catch (error) {
+      if (!(error instanceof SocialActiveDiffPendingError) || !socialDiffConfirmation) throw error
+      const token = createHash('sha256').update(JSON.stringify([
+        period,
+        socialDiffConfirmation.sourceSha256,
+        error.diffs
+      ])).digest('hex')
+      const review: MonthlyPayrollSocialDiffReview = { token, period, items: error.diffs }
+      if (socialDiffConfirmation.token !== token) {
+        const { listMonthlyPayrollSourceVersions } = await import('../monthly-payroll/monthlyPayrollSources')
+        const versions = await listMonthlyPayrollSourceVersions(year, month)
+        const saved = versions.find(version => version.kind === 'social' && version.status === 'current' && version.sha256 === socialDiffConfirmation.sourceSha256)
+        if (saved?.summary.socialActiveDiffToken !== token) throw new PayrollSocialDiffReviewRequired(review)
+      }
+      scopedSocial = allocateCurrentInsurance(currentRows, period, active, insurancePeople, schoolTax, { allowActiveDiff: true })
+      socialDiffConfirmation.onConfirmed?.({ ...review, sourceSha256: socialDiffConfirmation.sourceSha256 })
+    }
     scopedSocial.arrearsImportItems = arrearsImportItems
     if (arrearsWarnings.length) scopedSocial.arrearsWarnings = arrearsWarnings
     const hasSchoolArrears = arrearsImportItems.some(([label, amount]) => label.startsWith('校聘') && amount !== 0)

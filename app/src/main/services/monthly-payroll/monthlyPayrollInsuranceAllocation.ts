@@ -6,6 +6,12 @@ import type { SocialSecuritySummary } from './monthlyPayrollTypes'
 
 type Active = { headcount: number; idCards: string[]; personal: Partial<Record<InsuranceItemKey, number>>; medicalPersonalMerged: number }
 
+export class SocialActiveDiffPendingError extends Error {
+  constructor(readonly period: string, readonly diffs: string[]) {
+    super(`本期在职社保与工资表存在差异，需要人工确认：\n${diffs.join('\n')}`)
+  }
+}
+
 /** R-GZ-20261019-SCOPE：仅本期；分摊必须有本期校聘来源和独立的个人金额/人数核对。 */
 export function allocateCurrentInsurance(
   rows: readonly DeclarationRow[],
@@ -13,7 +19,7 @@ export function allocateCurrentInsurance(
   active: Active,
   schoolRows: readonly TemporaryPayrollLedgerRow[],
   schoolTax: number,
-  options?: { allowActiveDiff?: boolean }
+  options?: { allowActiveDiff?: boolean; collectActiveDiffs?: boolean }
 ): SocialSecuritySummary {
   const blockers: string[] = []
   const invalid = rows.filter(row => (!row.periodStart || !row.periodEnd) && row.amount !== 0)
@@ -81,16 +87,19 @@ export function allocateCurrentInsurance(
   }
   const activeCounts = Object.fromEntries(INSURANCE_ITEMS.filter(item => item.inSocialDeclaration).map(item => [item.key, item.scope === 'temporary-only' ? 0 : active.headcount]))
   const allowActiveDiff = options?.allowActiveDiff === true
+  const collectActiveDiffs = options?.collectActiveDiffs === true
   const reconciled = reconcileInsurance({ declaration: summary, temporaryPersonal: personal, temporaryEmployer: employer, temporaryHeadcount: counts, activePersonal: active.personal, activeHeadcount: activeCounts, activeMedicalPersonalMerged: active.medicalPersonalMerged })
   const allocationWarnings: string[] = []
+  const activeDiffs: string[] = []
   for (const item of reconciled.items) {
     const definition = INSURANCE_ITEMS.find(def => def.key === item.item)!
     const isSchoolOnly = definition.scope === 'temporary-only'
     if (item.headcountConflict?.length) blockers.push(`${item.label}申报各行人数冲突：${item.headcountConflict.join('、')}`)
     if (item.headcountMatched === false) {
       const msg = `${item.label}人数不符：申报${item.declaredHeadcount}人，在职${item.activeHeadcount ?? 0}人＋校聘${item.temporaryHeadcount}人，差${item.declaredHeadcount - (item.activeHeadcount ?? 0) - item.temporaryHeadcount}人`
-      // 默认严格硬阻断；仅当本机实例显式配置单月放行且非校聘专属险种时，降级为提醒并按实际申报扣减校聘处理。
-      if (allowActiveDiff && !isSchoolOnly) allocationWarnings.push(`${msg}（已按本机单月放行配置，按实际社保申报扣减校聘处理）`)
+      // 默认严格阻断；非校聘专属险种允许经人工确认后按实际申报扣减校聘处理。
+      if (allowActiveDiff && !isSchoolOnly) allocationWarnings.push(`${msg}（已人工确认，按实际社保申报扣减校聘处理）`)
+      else if (collectActiveDiffs && !isSchoolOnly) activeDiffs.push(msg)
       else blockers.push(msg)
     }
     for (const side of [item.personal, item.employer]) {
@@ -102,7 +111,8 @@ export function allocateCurrentInsurance(
         blockers.push(`${label}金额不符：申报${side.declared}元，在职${side.active}元＋校聘${side.temporary}元，差${(side.declared - side.active - side.temporary).toFixed(2)}元（分摊为负）`)
       } else if (side.matched === false) {
         const msg = `${label}金额不符：申报${side.declared}元，在职${side.active}元＋校聘${side.temporary}元，差${(side.declared - side.active - side.temporary).toFixed(2)}元`
-        if (allowActiveDiff && !isSchoolOnly) allocationWarnings.push(`${msg}（已按本机单月放行配置，按实际社保申报金额 ${actualRegular.toFixed(2)} 元入账）`)
+        if (allowActiveDiff && !isSchoolOnly) allocationWarnings.push(`${msg}（已人工确认，按实际社保申报金额 ${actualRegular.toFixed(2)} 元入账）`)
+        else if (collectActiveDiffs && !isSchoolOnly) activeDiffs.push(msg)
         else blockers.push(msg)
       }
     }
@@ -112,13 +122,16 @@ export function allocateCurrentInsurance(
       const actualRegular = roundCent(group.declared - group.temporary)
       const msg = `${group.label}金额不符：申报${group.declared}元，在职${group.active}元＋校聘${group.temporary}元，差${group.difference}元`
       if (allowActiveDiff && actualRegular >= -0.005) {
-        allocationWarnings.push(`${msg}（已按本机单月放行配置，按实际社保申报金额 ${actualRegular.toFixed(2)} 元入账）`)
+        allocationWarnings.push(`${msg}（已人工确认，按实际社保申报金额 ${actualRegular.toFixed(2)} 元入账）`)
+      } else if (collectActiveDiffs && actualRegular >= -0.005) {
+        activeDiffs.push(msg)
       } else {
         blockers.push(msg)
       }
     }
   }
   if (blockers.length) throw new Error(`本期社保无法可靠拆分，已停止生成：\n${blockers.join('\n')}`)
+  if (activeDiffs.length) throw new SocialActiveDiffPendingError(period, activeDiffs)
   const regularByItem: Record<string, number> = {}, schoolByItem: Record<string, number> = {}
   for (const item of reconciled.items) for (const side of [item.personal, item.employer]) {
     if (!side) continue

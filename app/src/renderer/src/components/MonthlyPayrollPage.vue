@@ -1309,9 +1309,11 @@ async function confirmMonthlyPayrollIdentityFallback(
 
 let personallyPaidTaxToken: string | undefined
 let arrearsAttributionSelection: MonthlyPayrollArrearsAttributionSelection | undefined
+let socialActiveDiffToken: string | undefined
 watch(selectedPeriodText, () => {
   personallyPaidTaxToken = undefined
   arrearsAttributionSelection = undefined
+  socialActiveDiffToken = undefined
 })
 
 async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayload): Promise<WorkflowRunResult> {
@@ -1321,7 +1323,8 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
     monthlyPayroll: {
       ...payload.monthlyPayroll,
       personallyPaidTaxToken,
-      arrearsAttribution: arrearsAttributionSelection
+      arrearsAttribution: arrearsAttributionSelection,
+      socialActiveDiffToken
     }
   }
   let result = await window.salaryApi.runWorkflow(name, reviewedPayload)
@@ -1425,6 +1428,7 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
     if (JSON.stringify(currentPayload()) !== inputSignature) {
       personallyPaidTaxToken = undefined
       arrearsAttributionSelection = undefined
+      socialActiveDiffToken = undefined
       throw new Error('界面工资期或来源选择已变化，请重新预览')
     }
     arrearsAttributionSelection = { token: arrearsReview.token, decisions: { ...decisions } }
@@ -1433,6 +1437,39 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
       result = await window.salaryApi.runWorkflow(name, reviewedPayload)
     } catch (error) {
       arrearsAttributionSelection = undefined
+      throw error
+    }
+  }
+  const socialDiffReview = result.monthlyPayrollSocialDiffReview
+  if (socialDiffReview) {
+    try {
+      await ElMessageBox.confirm(h('div', {}, [
+        h('p', { style: { marginBottom: '8px' } }, `${socialDiffReview.period} 本期在职社保申报与工资表存在以下差异（如调出/退休人员单独缴纳社保或减员时间差）。默认不允许直接生成；确认后将按实际社保申报金额扣减校聘入账并继续生成报表：`),
+        h('ul', { style: { maxHeight: '45vh', overflow: 'auto', paddingLeft: '18px' } }, socialDiffReview.items.map((item, idx) =>
+          h('li', { key: idx, style: { marginBottom: '4px' } }, item)
+        ))
+      ]), '核对在职社保差异', {
+        confirmButtonText: '确认按实际申报入账并继续',
+        cancelButtonText: '返回核对',
+        customClass: 'payroll-full-diff-dialog',
+        closeOnClickModal: false
+      })
+    } catch {
+      socialActiveDiffToken = undefined
+      return { ...result, warnings: ['本期在职社保差异仍待核对'] }
+    }
+    if (JSON.stringify(currentPayload()) !== inputSignature) {
+      personallyPaidTaxToken = undefined
+      arrearsAttributionSelection = undefined
+      socialActiveDiffToken = undefined
+      throw new Error('界面工资期或来源选择已变化，请重新预览')
+    }
+    socialActiveDiffToken = socialDiffReview.token
+    reviewedPayload = { ...reviewedPayload, monthlyPayroll: { ...reviewedPayload.monthlyPayroll, socialActiveDiffToken } }
+    try {
+      result = await window.salaryApi.runWorkflow(name, reviewedPayload)
+    } catch (error) {
+      socialActiveDiffToken = undefined
       throw error
     }
   }
@@ -1448,11 +1485,13 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
   } catch {
     personallyPaidTaxToken = undefined
     arrearsAttributionSelection = undefined
+    socialActiveDiffToken = undefined
     return {...result,warnings:['已取消，未写入工资差异']}
   }
   if (JSON.stringify(currentPayload())!==inputSignature) {
     personallyPaidTaxToken = undefined
     arrearsAttributionSelection = undefined
+    socialActiveDiffToken = undefined
     throw new Error('界面工资期或来源选择已变化，请重新预览')
   }
   return window.salaryApi.runWorkflow(name,{...reviewedPayload,monthlyPayroll:{...reviewedPayload.monthlyPayroll,payrollReviewToken:review.token}})
