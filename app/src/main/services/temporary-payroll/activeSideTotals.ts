@@ -126,11 +126,48 @@ async function loadFromHistory(period: string): Promise<ActiveSideTotals> {
   const snapshot = report?.report_snapshot ? safeParse(report.report_snapshot) : {}
   const mode = report?.data_source_mode || snapshot.dataSourceMode
   const field = report?.tax_field || snapshot.taxField
-  const tax = mode === 'integrated' && (field === '补扣工资' || field === '当月个人所得税')
-    ? taxFromField(people, field)
-    : mode === 'salary-workbook'
-      ? historyWorkbookTax(snapshot, people)
-      : unknownTax('缺少该期有效报表的个税来源记录，请核实历史个税依据')
+  let tax: ActiveTax
+  if (mode === 'integrated' && (field === '补扣工资' || field === '当月个人所得税')) {
+    const rawTax = taxFromField(people, field).personalTax!
+    if (field === '补扣工资') {
+      const batches = await all<{ meta_json: string }>(
+        database,
+        `SELECT meta_json FROM operation_batches WHERE kind = 'payroll-deduction-classification' ORDER BY id`
+      ).catch((error) => {
+        if (error instanceof Error && /no such table/i.test(error.message)) return [] as Array<{ meta_json: string }>
+        throw error
+      })
+      const entriesByKey = new Map<string, { idCard: string; insurance: Record<string, number> }>()
+      for (const batch of batches) {
+        const evidence = safeParse(batch.meta_json)
+        if (evidence.unitName !== unit.unitFullName || evidence.period !== period || !Array.isArray(evidence.entries)) continue
+        for (const entry of evidence.entries as Array<{ idCard?: string; batchCode?: string; insurance?: Record<string, number> }>) {
+          const idCard = normalizeIdCard(entry.idCard)
+          if (!idCard) continue
+          entriesByKey.set(`${idCard}::${String(entry.batchCode ?? '').trim()}`, { idCard, insurance: entry.insurance ?? {} })
+        }
+      }
+      const classifiedInsurance = roundMoney(
+        people.reduce((sum, person) => {
+          const id = normalizeIdCard(person.idCard)
+          let personTotal = 0
+          for (const entry of entriesByKey.values()) {
+            if (entry.idCard === id) {
+              personTotal += Object.values(entry.insurance).reduce((s, v) => s + num(v), 0)
+            }
+          }
+          return sum + personTotal
+        }, 0)
+      )
+      tax = { personalTax: splitClassifiedDeduction(rawTax, classifiedInsurance).tax }
+    } else {
+      tax = { personalTax: rawTax }
+    }
+  } else if (mode === 'salary-workbook') {
+    tax = historyWorkbookTax(snapshot, people)
+  } else {
+    tax = unknownTax('缺少该期有效报表的个税来源记录，请核实历史个税依据')
+  }
   return summarize(people, 'history', tax)
 }
 

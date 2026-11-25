@@ -1,6 +1,7 @@
 import { ensureHistorySalarySchema } from '../db/historySalarySchema'
 import { all, getDatabase, run } from '../db/connection'
 import { readUnitSettings } from './unitSettings'
+import { withExclusiveBusinessOperation } from './businessOperationGate'
 import type {
   HistorySalaryFieldColumn,
   HistorySalaryFieldConfig,
@@ -194,7 +195,11 @@ export async function queryHistorySalaryRecords(
  *   1. 删除前把两张表整表快照进 record_change_logs，挂在一个 operation_batch 下；
  *   2. 数出其中有多少个「本地封存」月份并回给界面，让确认文案能说实话。
  */
-export async function clearAllHistorySalary(): Promise<HistorySalaryClearResult> {
+export function clearAllHistorySalary(): Promise<HistorySalaryClearResult> {
+  return withExclusiveBusinessOperation('清空历史工资信息', () => clearAllHistorySalaryUnlocked())
+}
+
+async function clearAllHistorySalaryUnlocked(): Promise<HistorySalaryClearResult> {
   const database = await getDatabase()
   await ensureHistorySalaryTables()
   const periodCount = await all<{ total: number }>(
@@ -326,7 +331,21 @@ function isAmbiguousHistoryCategoryPair(left: string, right: string): boolean {
     historyCategoryGroup(left) === historyCategoryGroup(right)
 }
 
-export async function savePeriod(
+export function savePeriod(
+  unitKey: string,
+  period: HistorySalaryPeriod,
+  records: HistorySalarySnapshotRecord[],
+  fieldConfigs: HistorySalaryFieldConfig[],
+  snapshotSource: HistorySalarySnapshotSource = 'integrated',
+  sealed = false,
+  options: { replaceSalaryTypeIds?: string[]; onSaved?: (periodId: number) => Promise<void> } = {}
+): Promise<void> {
+  return withExclusiveBusinessOperation('保存历史工资档案', () =>
+    savePeriodUnlocked(unitKey, period, records, fieldConfigs, snapshotSource, sealed, options)
+  )
+}
+
+async function savePeriodUnlocked(
   unitKey: string,
   period: HistorySalaryPeriod,
   records: HistorySalarySnapshotRecord[],

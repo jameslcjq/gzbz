@@ -330,6 +330,25 @@ function renderGrid(grid: Grid, paper: SalaryPrintPaper, sheetName: string, prin
     .join('')
 }
 
+function normalizeSheetName(name: string): string {
+  return String(name ?? '').replace(/\s+/g, '')
+}
+
+function findWorkbookSheetEntry(
+  workbook: XLSX.WorkBook,
+  candidates: readonly string[]
+): { actualName: string; canonicalName: string } | undefined {
+  for (const candidate of candidates) {
+    if (workbook.Sheets[candidate]) return { actualName: candidate, canonicalName: candidate }
+  }
+  for (const candidate of candidates) {
+    const normalized = normalizeSheetName(candidate)
+    const matched = workbook.SheetNames.find((name) => normalizeSheetName(name) === normalized)
+    if (matched) return { actualName: matched, canonicalName: candidate }
+  }
+  return undefined
+}
+
 function buildWorkbookGrid(
   workbook: XLSX.WorkBook,
   sheetName: string,
@@ -357,7 +376,8 @@ function buildWorkbookGrid(
     if (String(cell?.w ?? cell?.v ?? '').trim() !== '') lastContentCol = Math.max(lastContentCol, merge.e.c)
   }
   // 个税是打印时补上的内容：源表这一列尚为空，也不能被当作格式残留裁掉。
-  if (sheetName === '公办在职' && range.e.c >= ACTIVE_TAX_COL_INDEX) {
+  const isActive = normalizeSheetName(sheetName) === '公办在职'
+  if (isActive && range.e.c >= ACTIVE_TAX_COL_INDEX) {
     const hasTaxHeaderAnchor = Array.from({ length: Math.min(rowCount, 8) }, (_, r) => {
       const cell = sheet[XLSX.utils.encode_cell({ r, c: ACTIVE_TAX_COL_INDEX - 1 })]
       return String(cell?.w ?? cell?.v ?? '').includes('公积金')
@@ -385,7 +405,6 @@ function buildWorkbookGrid(
     return String(cell.w !== undefined ? cell.w : (cell.v ?? ''))
   }
 
-  const isActive = sheetName === '公办在职'
   const taxMap = options.taxByIdCard ?? {}
   const cells: string[][] = []
   for (let r = 0; r < rowCount; r += 1) {
@@ -586,21 +605,24 @@ export async function buildSalaryPrintHtml(workbookPath: string, options: Salary
   }
   if (workbookPath) {
     const workbook = (await readExternalWorkbook(workbookPath, { cellStyles: true }))
-    const candidateSheet = options.onlySheetCandidates?.find((name) => Boolean(workbook.Sheets[name]))
-    if (options.onlySheetCandidates && !candidateSheet) throw new SalaryPrintSheetNotFoundError('工资表中没有所选工作表')
-    const targets = options.onlySheet
-      ? [options.onlySheet]
+    const candidateEntry = options.onlySheetCandidates
+      ? findWorkbookSheetEntry(workbook, options.onlySheetCandidates)
+      : undefined
+    if (options.onlySheetCandidates && !candidateEntry) throw new SalaryPrintSheetNotFoundError('工资表中没有所选工作表')
+    const onlyEntry = options.onlySheet ? findWorkbookSheetEntry(workbook, [options.onlySheet]) : undefined
+    const targets: Array<{ actualName: string; canonicalName: string }> = options.onlySheet
+      ? onlyEntry ? [onlyEntry] : [{ actualName: options.onlySheet, canonicalName: options.onlySheet }]
       : options.onlySheetCandidates
-        ? candidateSheet ? [candidateSheet] : []
-        : SALARY_WORKBOOK_SHEET_CANDIDATES.reduce<string[]>((names, candidates) => {
-            const name = candidates.find((candidate) => Boolean(workbook.Sheets[candidate]))
-            if (name) names.push(name)
-            return names
+        ? candidateEntry ? [candidateEntry] : []
+        : SALARY_WORKBOOK_SHEET_CANDIDATES.reduce<Array<{ actualName: string; canonicalName: string }>>((entries, candidates) => {
+            const matched = findWorkbookSheetEntry(workbook, candidates)
+            if (matched) entries.push(matched)
+            return entries
           }, [])
-    for (const name of targets) {
-      const grid = buildWorkbookGrid(workbook, name, options)
+    for (const target of targets) {
+      const grid = buildWorkbookGrid(workbook, target.actualName, options)
       if (!grid) continue
-      const html = renderGrid(grid, options.paper, name, options.printProfiles)
+      const html = renderGrid(grid, options.paper, target.canonicalName, options.printProfiles)
       if (html) workbookSections.push(html)
     }
   }

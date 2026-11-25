@@ -62,7 +62,7 @@
           <el-icon><Document /></el-icon>
           <span class="pending-name">{{ file.name }}</span>
           <el-tag v-if="file.missing" type="info" size="small" effect="plain">源文件已删除</el-tag>
-          <el-tooltip v-if="file.parse_detail" :content="file.parse_detail" placement="top" raw-content>
+          <el-tooltip v-if="file.parse_detail" :content="plainParseDetail(file.parse_detail)" placement="top">
             <el-tag :type="file.parse_type || 'warning'" size="small" effect="plain">
               {{ file.parse_reason || '待手工处理' }}
             </el-tag>
@@ -150,7 +150,7 @@
       </div>
 
       <!-- 旧的纯文本详情（兼容） -->
-      <div v-else class="parse-detail" v-html="parseDetailContent || '暂无识别详情'" />
+      <div v-else class="parse-detail" style="white-space: pre-wrap">{{ plainParseDetail(parseDetailContent) || '暂无识别详情' }}</div>
     </el-dialog>
 
     <!-- 疑似重复详情确认对话框 -->
@@ -2463,6 +2463,18 @@ function detailHtml(lines: string[]): string {
   return lines.filter(Boolean).map(escapeHtml).join('<br />')
 }
 
+function plainParseDetail(raw: string | null | undefined): string {
+  if (!raw) return ''
+  return String(raw)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+}
+
 function formatDetailValue(value: any): string {
   if (value === undefined || value === null || value === '') return ''
   if (Array.isArray(value)) {
@@ -2514,7 +2526,6 @@ function buildParseReason(file: any, parseRes: any, parsed: Invoice, hasMismatch
   const detailLines = results.flatMap((result: any) => {
     const count = fieldCount(result)
     const errors = Array.isArray(result.errors) ? result.errors.filter(Boolean).join('；') : ''
-    result.meta?.provider === 'baidu' ? '【百度云】' : '';
     const lines = [`${sourceLabel(result.source, result.meta)}：${count > 0 ? `识别到 ${count} 项映射字段` : '未识别到有效映射字段'}${errors ? `；${errors}` : ''}`]
     lines.push(...formatMappedFields(result.fields || {}))
     if (result.source === 'qr' && result.rawText) lines.push(`  二维码原文=${result.rawText}`)

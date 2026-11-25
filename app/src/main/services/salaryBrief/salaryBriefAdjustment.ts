@@ -4,6 +4,7 @@ import { all, getDatabase } from '../../db/connection'
 import { getUniqueDataOutputPath } from '../../config/paths'
 import { readExternalWorkbook } from '../readExternalWorkbook'
 import { applyLoggedUpdates, revertLatestLoggedUpdates, type LoggedRowUpdate } from '../loggedFieldUpdates'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { findColumnByName, getWorksheetByName, tableNameOf } from '../worksheetTable'
 import { readMonthlyPayrollSettings } from '../monthly-payroll/monthlyPayrollSettings'
 import { resolveCurrentSalaryPeriod } from '../localSalaryCycle'
@@ -193,7 +194,11 @@ function toPreview(filePath: string, ctx: Context): SalaryBriefPreview {
 /**
  * 按页面勾选写入。写入前重新比对：只写仍然存在、且本地值没变过的差异，避免照着过期的预览改。
  */
-export async function applySalaryBrief(input: SalaryBriefApplyInput): Promise<SalaryBriefApplyResult> {
+export function applySalaryBrief(input: SalaryBriefApplyInput): Promise<SalaryBriefApplyResult> {
+  return withExclusiveBusinessOperation('写入调资简表', () => applySalaryBriefUnlocked(input))
+}
+
+async function applySalaryBriefUnlocked(input: SalaryBriefApplyInput): Promise<SalaryBriefApplyResult> {
   const ctx = await buildContext(input)
   const selected = new Set(input.selectedKeys ?? [])
   const chosen = ctx.changes.filter((change) => selected.has(change.key))

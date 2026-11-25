@@ -21,13 +21,17 @@ function getTableColumns(tableName: string): Set<string> {
   return columns
 }
 
+function isProtectedInternalColumn(key: string): boolean {
+  return key === 'id' || key === 'sync_uid' || key.startsWith('md_')
+}
+
 function getWritableKeys(tableName: string, data: Record<string, any>): string[] {
   const columns = getTableColumns(tableName)
-  const invalid = Object.keys(data).filter((key) => key !== 'id' && !columns.has(key))
+  const invalid = Object.keys(data).filter((key) => !isProtectedInternalColumn(key) && !columns.has(key))
   if (invalid.length) {
     throw new Error(`字段不属于 ${tableName}: ${invalid.join(', ')}`)
   }
-  return Object.keys(data).filter((key) => key !== 'id' && columns.has(key))
+  return Object.keys(data).filter((key) => !isProtectedInternalColumn(key) && columns.has(key))
 }
 
 export function createRepo<T>(tableName: string) {

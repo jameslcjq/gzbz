@@ -134,7 +134,10 @@ async function loadPeriods(): Promise<void> {
   periods.value = await window.salaryApi.listHistorySalaryPeriods()
 }
 
+let loadRecordsRequestId = 0
+
 async function loadRecords(): Promise<void> {
+  const requestId = ++loadRecordsRequestId
   const period = selectedPeriod.value
   const result = await window.salaryApi.queryHistorySalaryRecords({
     year: period?.year,
@@ -144,6 +147,7 @@ async function loadRecords(): Promise<void> {
     page: page.value,
     pageSize: pageSize.value
   })
+  if (requestId !== loadRecordsRequestId) return
   records.value = result.records
   total.value = result.total
   page.value = result.page
@@ -322,21 +326,33 @@ async function clearAllHistorySalary(): Promise<void> {
 
 // 「原始字段」按需取：分页列表不带 raw_json（平均 6.9 KB/行，一页 100 行约 700 KB，
 // 而这里只看点开的这一条）。取回后写进该条记录，同一条再打开就不用重取。
+let showRecordRequestId = 0
 async function showRecord(record: HistorySalaryRecord): Promise<void> {
+  const requestId = ++showRecordRequestId
   selectedRecord.value = record
   detailVisible.value = true
-  if (Object.keys(record.rawValues).length > 0) return
+  if (Object.keys(record.rawValues).length > 0) {
+    rawLoading.value = false
+    return
+  }
   rawLoading.value = true
   try {
     // 写回列表里的这条记录：selectedRecord 持的是同一个对象，ref 深层响应会带动详情刷新，
     // 同一条再打开也不必重取。
-    record.rawValues = await window.salaryApi.getHistorySalaryRecordRaw(record.id)
+    const rawValues = await window.salaryApi.getHistorySalaryRecordRaw(record.id)
+    record.rawValues = rawValues
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '读取原始字段失败')
+    if (requestId === showRecordRequestId) {
+      ElMessage.error(error instanceof Error ? error.message : '读取原始字段失败')
+    }
   } finally {
-    rawLoading.value = false
+    if (requestId === showRecordRequestId) {
+      rawLoading.value = false
+    }
   }
 }
+
+const headerActionBusy = computed(() => clearing.value || resyncing.value || importingFiles.value || syncing.value)
 
 onMounted(load)
 </script>
@@ -349,16 +365,16 @@ onMounted(load)
         <p>清空年月可看全部月份。</p>
       </div>
       <div class="header-actions">
-        <el-button type="danger" plain :loading="clearing" @click="clearAllHistorySalary">
+        <el-button type="danger" plain :loading="clearing" :disabled="headerActionBusy && !clearing" @click="clearAllHistorySalary">
           清空历史工资
         </el-button>
-        <el-button :icon="Refresh" :loading="resyncing" :disabled="!selectedPeriod" @click="resyncCurrentPeriod">
+        <el-button :icon="Refresh" :loading="resyncing" :disabled="!selectedPeriod || (headerActionBusy && !resyncing)" @click="resyncCurrentPeriod">
           重新同步当前月份
         </el-button>
-        <el-button :loading="importingFiles" @click="importHistorySalaryFromFiles">
+        <el-button :loading="importingFiles" :disabled="headerActionBusy && !importingFiles" @click="importHistorySalaryFromFiles">
           从文件导入历史工资
         </el-button>
-        <el-button type="primary" :icon="Refresh" :loading="syncing" @click="syncMissing">
+        <el-button type="primary" :icon="Refresh" :loading="syncing" :disabled="headerActionBusy && !syncing" @click="syncMissing">
           同步缺少月份
         </el-button>
       </div>

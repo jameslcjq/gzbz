@@ -43,7 +43,19 @@ beforeEach(() => {
 describe('本单位有临时人员', () => {
   it('默认关闭——不是所有单位都有临时人员', async () => {
     expect(defaultUnitSettings.hasTemporaryStaff).toBe(false)
+    expect(defaultUnitSettings.schoolHireSalaryPeriodMode).toBe('previous-month')
     expect((await readUnitSettings()).hasTemporaryStaff).toBe(false)
+    expect((await readUnitSettings()).schoolHireSalaryPeriodMode).toBe('previous-month')
+  })
+
+  it('保存校聘工资所属月份口径后能读回来', async () => {
+    await writeUnitSettings({
+      ...defaultUnitSettings,
+      unitFullName: '某校',
+      hasTemporaryStaff: true,
+      schoolHireSalaryPeriodMode: 'current-month'
+    })
+    expect((await readUnitSettings()).schoolHireSalaryPeriodMode).toBe('current-month')
   })
 
   it('保存后能读回来', async () => {
@@ -58,9 +70,11 @@ describe('本单位有临时人员', () => {
     const enabled = await writeUnitSettings({
       ...defaultUnitSettings,
       unitFullName: '某校',
-      hasTemporaryStaff: true
+      hasTemporaryStaff: true,
+      schoolHireSalaryPeriodMode: 'current-month'
     })
     expect(enabled.hasTemporaryStaff).toBe(true)
+    expect(enabled.schoolHireSalaryPeriodMode).toBe('current-month')
 
     // 也要能关回去：单位可能不再用临时人员。
     const disabled = await writeUnitSettings({

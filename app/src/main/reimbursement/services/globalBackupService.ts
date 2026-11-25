@@ -48,11 +48,22 @@ export interface RestoreGlobalBackupResult {
 function getCurrentUnitIdentity(): UnitIdentity {
   const payrollUnit = unitFromPayrollSettingsValue(getSetting('unit'))
   if (payrollUnit.unitName || payrollUnit.unitCode || payrollUnit.unitShort) return payrollUnit
-  return {
+  const direct = {
     unitName: getSetting('unit_name').trim(),
     unitCode: getSetting('unit_code').trim(),
     unitShort: getSetting('unit_short').trim(),
   }
+  if (direct.unitName || direct.unitCode || direct.unitShort) return direct
+  // 启动专用恢复阶段尚未调用 getDatabase()，直接以只读方式从本地数据库文件读取单位身份。
+  const currentDbPath = path.join(getDataRootDir(), UNIFIED_DATABASE_BACKUP_NAME)
+  if (fs.existsSync(currentDbPath) && fs.statSync(currentDbPath).isFile()) {
+    try {
+      return readUnitFromDatabaseFile(currentDbPath)
+    } catch {
+      return direct
+    }
+  }
+  return direct
 }
 
 function unitFromPayrollSettingsValue(value: string): UnitIdentity {
@@ -154,12 +165,32 @@ function copyRecursive(sourcePath: string, targetPath: string): number {
   return 1
 }
 
+const LEGACY_DATA_RESTORE_EXCLUDED = new Set([
+  UNIFIED_DATABASE_BACKUP_NAME.toLowerCase(),
+  `${UNIFIED_DATABASE_BACKUP_NAME}-wal`.toLowerCase(),
+  `${UNIFIED_DATABASE_BACKUP_NAME}-shm`.toLowerCase(),
+  'backups',
+  'license',
+  'userdata',
+  'temp',
+  'debug'
+])
+
+function clearDirectoryEntries(targetDir: string, excludedLowerNames?: ReadonlySet<string>): void {
+  if (!fs.existsSync(targetDir)) return
+  for (const entry of fs.readdirSync(targetDir)) {
+    if (excludedLowerNames?.has(entry.toLowerCase())) continue
+    fs.rmSync(path.join(targetDir, entry), { recursive: true, force: true })
+  }
+}
+
 function copyDataRestoreContents(sourceDataDir: string, targetDataDir: string): number {
   if (!fs.existsSync(sourceDataDir)) return 0
+  clearDirectoryEntries(targetDataDir, LEGACY_DATA_RESTORE_EXCLUDED)
   let count = 0
   for (const entry of fs.readdirSync(sourceDataDir)) {
     const lower = entry.toLowerCase()
-    if ([UNIFIED_DATABASE_BACKUP_NAME, `${UNIFIED_DATABASE_BACKUP_NAME}-wal`, `${UNIFIED_DATABASE_BACKUP_NAME}-shm`, 'backups', 'license'].includes(lower)) continue
+    if (LEGACY_DATA_RESTORE_EXCLUDED.has(lower)) continue
     count += copyRecursive(path.join(sourceDataDir, entry), path.join(targetDataDir, entry))
   }
   return count
@@ -255,7 +286,8 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
         }
         throw new Error(`恢复失败且自动回滚失败，程序已进入维护状态。安全备份：${safetyBackup.filePath}。${rollbackMessage}`)
       }
-      setTimeout(() => { app.relaunch(); app.exit(0) }, 200)
+      const { normalRestartArguments } = await import('../../services/backup')
+      setTimeout(() => { app.relaunch({ args: normalRestartArguments() }); app.exit(0) }, 200)
       throw new Error(`恢复失败，已使用恢复前安全备份自动还原当前数据：${restoreMessage}`)
     }
 

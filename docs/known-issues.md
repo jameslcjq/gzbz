@@ -1,5 +1,17 @@
 # 已知问题与踩坑记录
 
+## R-AUDIT-20261124：全量代码审查六批次稳定性修复（2.6.59 未发布工作区）
+
+- 背景：对约 440 个源码文件执行全量审查后，按用户确认的六批次计划完成修复；按用户明确指示，**暂不修改**手机同步默认口令（`dev-session-secret` / `dev-desktop-token`）及 `nativeRecorder` 门户拦截策略，亦未拆分超大文件。
+- 第一批（工资计算、工作表识别与前端报错）：工资表页签 `公办在职` / `遗补` / `遗属补助` 解析、打印与年调匹配改用去首尾空格（`trim()`），解决页签名末尾空格导致无法识别；校聘社保补缴纳入核算与 3 号凭证对账范围，补齐 1 号凭证借贷平衡校验，标题与日期改按目标报账期 `period` 生成；接通 `schoolHireSalaryPeriodMode` 全链路并修复个人代扣税令牌残留；修复 `PivotPage` 响应式对象克隆、乡镇补贴重复 `001` 身份证号、历史工资已分类补扣扣减及多处静默 `catch`。新增回归 `salarySheetNameWhitespace.test.ts`（4/4）。
+- 第二批（事务、并发锁与前端竞态）：修复 `connection.ts` 中 `ROLLBACK TO SAVEPOINT` 误释放外层写锁，新增 `savepointWriteTxLock.test.ts`；为 7 项业务写入补齐 `withExclusiveBusinessOperation` 独占锁；将月结最终状态更新合入同一事务（保留推进工资表与最终归档分离以兼容失败重试）；退休/其他工资拆分导入合入同一外层事务；`HistorySalaryPage` / `UnifiedSyncDialog` / `MonthlyPayrollPage` 补齐异步响应代数守卫与按钮互斥。
+- 第三批（双机同步与报账入库）：修复 `keep-local` 冲突解决后的版本号收敛、`sync_uid` 缺失快速失败、同步包清理计数准确性；`人员状态` 退出同步捕获且启动刷新期间抑制捕获；修复历史整月同步单月修改误重排全部月份；报账仓储保护 `id`/`sync_uid`/`md_*`，唯一索引冲突改为原地更新而非 `INSERT OR REPLACE`。
+- 第四批（备份恢复与文件监听导入）：全量备份导出 `normalRestartArguments()`、跳过启动恢复二次重启并等待清理残留 WAL；旧 `.zip` 恢复修复单位查询、回滚重启防死循环、排除临时目录并先清目标 `data`；导入监听改为先看工作簿内容再判年调、30 秒稳定性超时返回 `false`、记录非 `ENOENT` 移档错误；修复 `commitExcelImport` 重复写失败日志及预览与追加模式不一致。
+- 第五批（报账金额、子进程与安全边界）：报账打包改为分/两位小数口径；差旅批次强制校验 `reportFingerprint` 与业务根目录；发票子进程补齐退出校验、定时器清理及未捕获异常回报；加固手机同步附件白名单/MIME/`nosniff`/413/204/CORS 与健康检查地址（默认口令按要求未改）；收紧 `app:open-path`、`confirmBatch`/`openBatchReport`、`pushImportIpc` 路径与体积限制，移除 `unit-settings:set` 与 `monthly-payroll:list-runs` 的 `licenseFree`（保留 `monthly-payroll:print-settings:set` 为 `payroll.view` 以兼容 `R-PRINT-20261017-01`），诊断入口移除硬编码密码，转义 `voucherMergeScript` 状态 HTML，移除 `InvoiceList` 的 `v-html`。
+- 第六批（死代码与定时器清理）：移除已弃用的 `sync:get-auto-settings`/`sync:set-auto-settings` IPC 入口及 preload 暴露（保留 `autoSync.ts` 以不破坏现有单测），删除零调用的 `portalDomRecorderScript.ts`，补齐 `IntegratedPortalPage` 与 `MonthlyPayrollPage` 卸载前定时器清理。
+- 验证：`typecheck` 通过，`check:scripts` 31/31 通过，`test:electron-security` 通过，`node reimbursement/server/test-sync-server.cjs` 通过，`test:local-master-cycle` 100/100 通过，`test:unified-sync-capture` 通过，9 组回归单测 70/70 通过，6 组 IPC/安全单测 42/42 通过，`npm.cmd run build` 通过，`git diff --check` 通过。未运行完整全量单测（避开旧 Windows 路径依赖及已知时间/运行时基线失败），未改动生产数据，未重新打包安装包（原 `2.6.59` 安装包在修复前构建，发布前需重打）。
+- 四层回滚：代码按文件回退本次工作区改动（未提交，版本号 `2.6.59` 沿用既有未提交变更）；无表结构、生产数据或同步登记表分类变更；配置无生产改动；若已发布，按项目规则不得降级，须回退代码后升更高版本号并双端一致安装。
+
 ## R-GZ-20261114：已分类保险补缴导致正式工资月结失败
 
 - 现场：2026-11-02 的 10 月月结在文件归档后报“补扣工资不足以对应已确认保险补缴”。13 笔分类共 1239.03 元与现存补扣匹配，不能靠删除分类或更改工资金额解决。

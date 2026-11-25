@@ -94,7 +94,7 @@ export async function prepareHistoryMonthChanges(db: DatabaseConnection): Promis
   const states = await refreshAll(db)
   for (const row of raw) await run(db, 'UPDATE sync_change_log SET voided=1 WHERE node_id=? AND sequence=?', [self.node_id, row.sequence])
   for (const state of states) {
-    if (!state.pending && !raw.length) continue
+    if (!state.pending) continue
     await enqueue(db, state.snapshot)
     await save(db, { ...state, pending: false })
   }

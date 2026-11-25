@@ -259,8 +259,20 @@ export function registerAppIpc(): void {
   registerHistorySalaryIpc(ipcMain)
   registerTemporaryPayrollIpc(ipcMain)
 
-  ipcMain.handle('app:open-path', async (_event, path: string): Promise<string> => {
-    return shell.openPath(path)
+  ipcMain.handle('app:open-path', async (_event, targetPath: string): Promise<string> => {
+    const { statSync } = await import('node:fs')
+    const { extname } = await import('node:path')
+    const { assertInsideBusinessRoots } = await import('../config/paths')
+    assertInsideBusinessRoots(targetPath, '业务路径')
+    const stats = statSync(targetPath)
+    if (stats.isFile()) {
+      const ext = extname(targetPath).toLowerCase()
+      const allowedExts = new Set(['.xlsx', '.xls', '.csv', '.pdf', '.ofd', '.jpg', '.jpeg', '.png', '.webp', '.bmp', '.txt', '.log', '.json', '.doc', '.docx', '.zip', '.ljgzbackup'])
+      if (ext && !allowedExts.has(ext)) {
+        throw new Error(`出于安全限制，不允许直接打开「${ext}」类型文件`)
+      }
+    }
+    return shell.openPath(targetPath)
   })
 
   // 打开当月「工资数据」文件夹：新根优先，回退旧位置；目录不存在则先建再打开。

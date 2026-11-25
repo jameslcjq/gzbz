@@ -269,7 +269,10 @@ async function loadActiveHistoryRows(period: SalaryPeriod): Promise<ActiveSalary
     database,
     'SELECT id FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ? LIMIT 1',
     [historyUnitKey(unit.unitImportCode, unit.unitFullName), period.year, period.month]
-  ).catch(() => [] as Array<{ id: number }>)
+  ).catch((error) => {
+    if (error instanceof Error && /no such table/i.test(error.message)) return [] as Array<{ id: number }>
+    throw error
+  })
   if (!periodRows[0]) return null
   const rows = await all<HistoryRow>(
     database,

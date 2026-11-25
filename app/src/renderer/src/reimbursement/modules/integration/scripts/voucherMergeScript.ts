@@ -761,7 +761,7 @@ ${pdfLibBundle}
       return { skipped: true, agency: null, reason: 'agency-not-matched' }
     }
 
-    status.innerHTML = '正在选择单位：' + agency.text
+    status.innerHTML = '正在选择单位：' + escapeHtml(agency.text)
     trace('单位匹配成功', { agency: agency })
     let node = findAgencyNode(doc, agency, true)
     if (!node) {
@@ -1420,7 +1420,7 @@ ${pdfLibBundle}
           '/' +
           targetRows.length +
           '（序号: ' +
-          indexNum +
+          escapeHtml(indexNum) +
           '）<br><span style="font-size:12px;color:#ccc">成功: ' +
           successCount +
           ' | 暂败: ' +
@@ -1447,7 +1447,7 @@ ${pdfLibBundle}
             '/' +
             failedRows.length +
             '<br>正在重试序号: <b>' +
-            item.index +
+            escapeHtml(item.index) +
             '</b>'
 
           const success = await processSingleRow(item.row, item.index, mergedPdf, true)

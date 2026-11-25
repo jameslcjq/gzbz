@@ -35,7 +35,13 @@ import {
 } from '../../../shared/temporaryPayrollLedger'
 
 type Stored = Record<string, unknown>
-export type TemporaryPayrollUnitContext = { unitKey: string; unitCode: string; unitName: string; enabled: boolean }
+export type TemporaryPayrollUnitContext = {
+  unitKey: string
+  unitCode: string
+  unitName: string
+  enabled: boolean
+  schoolHireSalaryPeriodMode: 'current-month' | 'previous-month'
+}
 export type TemporaryPayrollStoredPeriod = Stored & { id: number; import_version: number; status: TemporaryPayrollStatus }
 
 const EARNING_COLUMNS = {
@@ -99,6 +105,9 @@ export async function currentTemporaryPayrollPeriod(): Promise<string> {
     "SELECT year,month FROM temporary_payroll_periods WHERE unit_key=? AND is_current=1 ORDER BY CASE WHEN status='archived' THEN 1 ELSE 0 END,year DESC,month DESC LIMIT 1", [unit.unitKey])
   if (latest) return `${latest.year}-${String(latest.month).padStart(2, '0')}`
   const now = new Date()
+  if (unit.schoolHireSalaryPeriodMode === 'current-month') {
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  }
   const previous = new Date(now.getFullYear(), now.getMonth() - 1, 1)
   return `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, '0')}`
 }
@@ -117,7 +126,8 @@ export async function readTemporaryPayrollUnitContext(): Promise<TemporaryPayrol
     unitKey: historyUnitKey(unit.unitImportCode, unit.unitFullName),
     unitCode: unit.unitImportCode,
     unitName: unit.unitFullName,
-    enabled: unit.hasTemporaryStaff === true
+    enabled: unit.hasTemporaryStaff === true,
+    schoolHireSalaryPeriodMode: unit.schoolHireSalaryPeriodMode === 'current-month' ? 'current-month' : 'previous-month'
   }
 }
 

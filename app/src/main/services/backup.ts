@@ -197,7 +197,7 @@ export async function createFullBackupAtPath(destinationPath: string): Promise<F
 
 const RESTORE_ARGUMENT = '--gongzi-restore-file='
 
-function normalRestartArguments(): string[] {
+export function normalRestartArguments(): string[] {
   return process.argv.slice(1).filter(arg => !arg.startsWith(RESTORE_ARGUMENT))
 }
 
@@ -273,7 +273,7 @@ export async function restoreFullBackup(fileName?: string, startupSourcePath?: s
     if (confirmation.response !== 0) return null
     const { restoreGlobalBackup } = await import('../reimbursement/services/globalBackupService')
     const restored = await restoreGlobalBackup(sourcePath)
-    relaunchSoon()
+    if (!startupSourcePath) relaunchSoon()
     return {
       fileName: basename(sourcePath), filePath: sourcePath,
       sizeBytes: sourceStatBeforeCopy.size, createdAt: sourceStatBeforeCopy.mtime.toISOString(),
@@ -335,10 +335,10 @@ export async function restoreFullBackup(fileName?: string, startupSourcePath?: s
         }
         throw new Error(`恢复失败且自动回滚失败，程序已进入维护状态。安全备份：${safetyBackupPath}。${rollbackMessage}`)
       }
-      relaunchSoon()
+      if (!startupSourcePath) relaunchSoon()
       throw new Error(`恢复失败，已使用恢复前安全备份自动还原当前数据：${restoreMessage}`)
     }
-    relaunchSoon()
+    if (!startupSourcePath) relaunchSoon()
 
     return {
       fileName: basename(sourcePath),
@@ -451,7 +451,7 @@ async function overwriteBusinessDataFromCurrentBackup(
   if (declaresOutputRoot('dataOutputFiles', 'data-output')) await clearDirectoryContents(dataOutputRoot)
   const restoredFiles = await restoreFullBackupContents(sourcePath, manifest)
   ensureBusinessFolders()
-  removeStaleSqliteWalFiles()
+  await removeStaleSqliteWalFiles()
   return restoredFiles
 }
 
@@ -850,12 +850,12 @@ function resolveBackupPackagePath(fileName: string): string {
   return join(getBackupFolder(), normalizedFileName)
 }
 
-function removeStaleSqliteWalFiles(): void {
+async function removeStaleSqliteWalFiles(): Promise<void> {
   const dbPath = join(dataRoot, 'salary-system.sqlite')
   for (const suffix of ['-wal', '-shm']) {
     const path = `${dbPath}${suffix}`
     if (existsSync(path)) {
-      rm(path, { force: true }).catch(() => {})
+      await rm(path, { force: true }).catch(() => undefined)
     }
   }
 }

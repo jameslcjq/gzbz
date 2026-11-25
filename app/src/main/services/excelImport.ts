@@ -229,7 +229,10 @@ export async function previewExcelFile(
   await applyPersonnelStatusToRows(database, worksheet, sanitizedRows)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   applyIntegratedComputedFieldsToRows(worksheet, sanitizedRows, monthlyPayrollSettings.taxField)
-  const diff = await buildImportDiff(database, worksheet, columns, sanitizedRows, uniqueColumnName, partitionColumnNames)
+  const rawPlan = await buildImportPlan(database, worksheet, columns, sanitizedRows, uniqueColumnName, partitionColumnNames)
+  const salaryAppendOnly = await resolveIntegratedSalaryAppendOnly(database, worksheet.name)
+  const effectivePlan = salaryAppendOnly ? rawPlan.filter((item) => item.action === 'insert') : rawPlan
+  const diff = summarizeImportPlan(worksheet, columns, uniqueColumnName, effectivePlan)
 
   return {
     worksheetId: worksheet.worksheetId,
@@ -339,16 +342,35 @@ async function commitExcelImportInternal(
   }
 
   const summaries: ImportBatchSummary[] = []
-  for (const [targetName, targetRows] of groups) {
-    const targetWorksheet = worksheets.find((item) => item.name === targetName)
-    if (!targetWorksheet || targetRows.length === 0) continue
-    const summary = await insertRowsAsBatch(sourceName, targetWorksheet, targetRows, effectiveOptions)
-    summaries.push(summary)
-  }
+  const splitEntries = [...groups.entries()]
+    .map(([targetName, targetRows]) => ({
+      targetWorksheet: worksheets.find((item) => item.name === targetName),
+      targetRows
+    }))
+    .filter((entry): entry is { targetWorksheet: ReturnType<typeof readWorksheetMetadata>[number]; targetRows: Array<Record<string, unknown>> } =>
+      Boolean(entry.targetWorksheet) && entry.targetRows.length > 0
+    )
 
-  if (summaries.length === 0) {
+  if (splitEntries.length === 0) {
     throw new Error(`分流后没有可导入的行（依据字段：${splitConfig.field}）`)
   }
+
+  const database = await getDatabase()
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    for (const { targetWorksheet, targetRows } of splitEntries) {
+      const summary = await insertRowsAsBatch(sourceName, targetWorksheet, targetRows, {
+        ...effectiveOptions,
+        useOuterTransaction: true
+      })
+      summaries.push(summary)
+    }
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
+  await refreshAllPersonnelStatuses(database)
 
   const primary =
     summaries.find((item) => item.worksheetName === worksheet.name) ?? summaries[0]
@@ -492,7 +514,7 @@ async function insertRowsAsBatch(
   sourceName: string,
   worksheet: ReturnType<typeof readWorksheetMetadata>[number],
   rows: Array<Record<string, unknown>>,
-  options: CommitExcelImportOptions = {}
+  options: CommitExcelImportOptions & { useOuterTransaction?: boolean } = {}
 ): Promise<ImportBatchSummary> {
   const columns = getWorksheetLocalColumns(worksheet)
   const headerMap = new Map<string, string>()
@@ -573,8 +595,10 @@ async function insertRowsAsBatch(
     | Awaited<ReturnType<typeof normalizeTownshipAllowanceImportedRows>>
     | undefined
   try {
-    await run(database, 'BEGIN TRANSACTION')
-    transactionStarted = true
+    if (!options.useOuterTransaction) {
+      await run(database, 'BEGIN TRANSACTION')
+      transactionStarted = true
+    }
     const now = new Date().toISOString()
     const rowsToInsert = importPlan.filter((item) => item.action === 'insert').map((item) => item.row)
     // 多行 INSERT 的占位符 = 行数 ×(列数+2)，不能超过 SQLite 变量上限（默认 32766）。
@@ -656,17 +680,21 @@ async function insertRowsAsBatch(
     if (insertedRows > 0 || updatedRows > 0) {
       await invalidateWorksheetPayrollRuns(database, worksheet)
     }
-    await run(database, 'COMMIT')
-    transactionStarted = false
+    if (!options.useOuterTransaction) {
+      await run(database, 'COMMIT')
+      transactionStarted = false
+    }
   } catch (error) {
     if (transactionStarted) {
       await run(database, 'ROLLBACK').catch(() => undefined)
     }
-    await run(
-      database,
-      `UPDATE import_batches SET status = 'failed', message = ? WHERE id = ?`,
-      [error instanceof Error ? error.message : '导入失败', batchId]
-    )
+    if (!options.useOuterTransaction) {
+      await run(
+        database,
+        `UPDATE import_batches SET status = 'failed', message = ? WHERE id = ?`,
+        [error instanceof Error ? error.message : '导入失败', batchId]
+      )
+    }
     throw error
   }
 
@@ -712,7 +740,9 @@ async function insertRowsAsBatch(
     ]
   )
 
-  await refreshAllPersonnelStatuses(database)
+  if (!options.useOuterTransaction) {
+    await refreshAllPersonnelStatuses(database)
+  }
 
   return {
     id: batchId,

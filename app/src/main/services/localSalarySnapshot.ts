@@ -125,14 +125,15 @@ async function readStoredSnapshotFingerprint(periodId: number): Promise<string> 
   )
   return snapshotFingerprint(
     rows.map((row) => {
-      let values: Record<string, unknown> = {}
+      let values: Record<string, unknown>
       try {
         const parsed = JSON.parse(row.values_json)
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          values = parsed as Record<string, unknown>
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('快照内容不是有效对象')
         }
-      } catch {
-        values = {}
+        values = parsed as Record<string, unknown>
+      } catch (error) {
+        throw new Error(`历史工资快照数据损坏（证件号码：${row.id_card || '未知'}），无法核对月结指纹：${error instanceof Error ? error.message : String(error)}`)
       }
       return { idCard: row.id_card, values }
     })

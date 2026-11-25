@@ -7,7 +7,7 @@ import { notifySyncDataChanged, watchSyncDataRefresh } from '../../src/renderer/
 describe('同步后的发票列表刷新', () => {
   it('工资工作表外壳订阅同步刷新信号', () => {
     const source = readFileSync(resolve('src/renderer/src/App.vue'), 'utf8')
-    expect(source).toContain("import { notifySyncDataChanged, watchSyncDataRefresh } from './syncDataRefresh'")
+    expect(source).toContain("import { watchSyncDataRefresh } from './syncDataRefresh'")
     expect(source).toMatch(/watchSyncDataRefresh\([\s\S]*showWorksheetGroup\.value[\s\S]*loadRecords\(\)/)
   })
 

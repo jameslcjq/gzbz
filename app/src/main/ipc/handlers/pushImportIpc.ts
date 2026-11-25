@@ -13,9 +13,13 @@ export function registerPushImportIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
       | { ok: false; reason: string }
     > => {
       try {
-        const { readFileSync } = await import('node:fs')
+        const { readFileSync, statSync } = await import('node:fs')
         const { basename } = await import('node:path')
         assertInsideBusinessRoots(payload.filePath, '凭证文件')
+        const stats = statSync(payload.filePath)
+        if (!stats.isFile() || stats.size > 50 * 1024 * 1024) {
+          return { ok: false, reason: '凭证文件无效或超过 50MB 大小上限' }
+        }
         const buf = readFileSync(payload.filePath)
         return {
           ok: true,
@@ -42,6 +46,12 @@ export function registerPushImportIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
       | { ok: false; reason: string }
     > => {
       try {
+        const { statSync } = await import('node:fs')
+        assertInsideBusinessRoots(payload.filePath, '保险导入文件')
+        const stats = statSync(payload.filePath)
+        if (!stats.isFile() || stats.size > 50 * 1024 * 1024) {
+          return { ok: false, reason: '保险导入文件无效或超过 50MB 大小上限' }
+        }
         const { parseInsuranceImportXlsx } = await import(
           '../../services/insurance-push/parseInsuranceImportXlsx'
         )

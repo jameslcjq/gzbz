@@ -46,6 +46,21 @@ export type SalaryScriptInput = {
  * 纸高要跟着实际纸张走：下边距是按"纸高 − 上边距 − 内容高度"反算的，按 A4 写死的话，
  * 一旦选中的是矮纸就会算出负值，Excel 钳制后每页放不下一行，页数暴涨。
  */
+function buildFindWorkbookSheetHelperScript(): string {
+  return `
+function Find-WorkbookSheet {
+  param($Workbook, [string]$TargetName)
+  if ([string]::IsNullOrWhiteSpace($TargetName)) { return $null }
+  try { return $Workbook.Sheets.Item($TargetName) } catch {}
+  $normalizedTarget = ($TargetName -replace '\\s+', '')
+  foreach ($s in $Workbook.Sheets) {
+    if (([string]$s.Name -replace '\\s+', '') -eq $normalizedTarget) { return $s }
+  }
+  return $null
+}
+`
+}
+
 function buildSalaryPaperResolveScript(): string {
   return `
 # A4 是兜底：报表打印机上没有名字含 $PaperName 的自定义纸型时，就用这两个初值。
@@ -111,6 +126,7 @@ $PrinterName = ${psString(input.printerName)}
 $PaperName = ${psString(input.paperName ?? DEFAULT_SALARY_PAPER_NAME)}
 $SheetNames = @(${input.salarySheetNames.map(psString).join(', ')})
 ${extraVars}${buildExcelPrinterHelpersScript()}
+${buildFindWorkbookSheetHelperScript()}
 ${buildSalaryPaperResolveScript()}`
 }
 
@@ -143,8 +159,7 @@ try {
 
   $taxApplied = 0
   if ($TaxMap.Count -gt 0) {
-    $wsActive = $null
-    try { $wsActive = $wb.Sheets.Item('公办在职') } catch { $wsActive = $null }
+    $wsActive = Find-WorkbookSheet $wb '公办在职'
     if ($null -ne $wsActive) {
       $usedRange = $wsActive.UsedRange
       $lastRow = $usedRange.Rows.Count
@@ -176,8 +191,7 @@ try {
   $printed = 0
   $seenSheets = @{}
   foreach ($name in $SheetNames) {
-    $ws = $null
-    try { $ws = $wb.Sheets.Item($name) } catch { $ws = $null }
+    $ws = Find-WorkbookSheet $wb $name
     if ($null -eq $ws) { continue }
     if ($seenSheets.ContainsKey($ws.Name)) { continue }
     $seenSheets[$ws.Name] = $true
@@ -227,8 +241,7 @@ try {
   $items = New-Object System.Collections.Generic.List[object]
   $seenSheets = @{}
   foreach ($name in $SheetNames) {
-    $ws = $null
-    try { $ws = $wb.Sheets.Item($name) } catch { $ws = $null }
+    $ws = Find-WorkbookSheet $wb $name
     if ($null -eq $ws) { continue }
     if ($seenSheets.ContainsKey($ws.Name)) { continue }
     $seenSheets[$ws.Name] = $true
@@ -238,7 +251,7 @@ ${buildSalaryPageSetupScript()}
     try { $ws.DisplayPageBreaks = $true } catch {}
     $pages = [int]($ws.HPageBreaks.Count + 1)
     if ($pages -lt 1) { $pages = 1 }
-    $label = if ($ws.Name -eq '公办在职') { '工资表' } else { '遗补' }
+    $label = if (([string]$ws.Name -replace '\\s+', '') -eq '公办在职') { '工资表' } else { '遗补' }
     $items.Add([pscustomobject]@{
       label = $label
       sheetName = [string]$ws.Name
@@ -294,6 +307,7 @@ try {
 
 if ($TaxMap.Count -eq 0) { exit 0 }
 
+${buildFindWorkbookSheetHelperScript()}
 $xl = $null
 $wb = $null
 try {
@@ -304,8 +318,7 @@ try {
 
   $wb = $xl.Workbooks.Open($Path, 3, $false)
 
-  $wsActive = $null
-  try { $wsActive = $wb.Sheets.Item('公办在职') } catch { $wsActive = $null }
+  $wsActive = Find-WorkbookSheet $wb '公办在职'
   if ($null -eq $wsActive) { throw "工资表中未找到 公办在职 工作表" }
 
   $usedRange = $wsActive.UsedRange

@@ -298,6 +298,11 @@ export function setupInvoiceIpc() {
   ipcMain.handle('invoice:openFile', async (_event, filePath: string) => {
     try {
       const safePath = assertUnderAnyRoot(filePath, getInvoiceManagedRoots(), '发票文件')
+      const ext = path.extname(safePath).toLowerCase()
+      const allowedOpenExts = new Set(['.pdf', '.ofd', '.jpg', '.jpeg', '.png', '.webp', '.bmp', '.xlsx', '.xls', '.csv', '.xml', '.txt'])
+      if (ext && !allowedOpenExts.has(ext)) {
+        return { success: false, error: `出于安全限制，不允许直接打开「${ext}」类型文件` }
+      }
       const { shell } = await import('electron')
       await shell.openPath(safePath)
       return { success: true }

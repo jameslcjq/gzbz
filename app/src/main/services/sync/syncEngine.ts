@@ -215,7 +215,9 @@ async function resolveForeignReferences(
        WHERE ${quoteIdentifier(foreignKey.to)} = ? LIMIT 1`,
       [localId]
     )
-    if (!target?.sync_uid) continue
+    if (!target?.sync_uid) {
+      throw new Error(`同步表 ${tableName}.${foreignKey.from}=${String(localId)} 关联的 ${foreignKey.table} 缺少 sync_uid，已停止打包以防传递本机编号`)
+    }
     references[foreignKey.from] = {
       tableName: foreignKey.table,
       syncUid: target.sync_uid
@@ -1546,8 +1548,14 @@ export async function performUnifiedSync(
         await updatePeerAcknowledgements(database, peer.node_id, read.manifest.ackCursors)
         result.receivedPackages++
         importedAnything = true
-        await unlink(filePath).catch(() => undefined)
-        result.deletedPackages++
+        try {
+          await unlink(filePath)
+          result.deletedPackages++
+        } catch (unlinkError) {
+          result.warnings.push(
+            `${fileName} 已导入但清理摆渡包失败：${unlinkError instanceof Error ? unlinkError.message : String(unlinkError)}`
+          )
+        }
       } catch (error) {
         result.failedPackages++
         result.warnings.push(
@@ -1881,11 +1889,8 @@ export async function resolveUnifiedSyncConflict(
         conflict.sync_uid,
         new Set(registrations.map((item) => item.tableName))
       )
-      const revision = Math.max(
-        1,
-        conflict.local_revision ?? 1,
-        Number(change.newRevision) || 1
-      )
+      const baseRevision = Math.max(1, Number(change.newRevision) || 1)
+      const nextRevision = Math.max(1, conflict.local_revision ?? 1, baseRevision) + 1
       await run(
         database,
         `UPDATE sync_nodes SET last_sequence = last_sequence + 1, updated_at = ?
@@ -1914,8 +1919,8 @@ export async function resolveUnifiedSyncConflict(
           conflict.table_name,
           conflict.sync_uid,
           operation,
-          revision,
-          revision + 1,
+          baseRevision,
+          nextRevision,
           contentHash,
           now()
         ]
@@ -1926,7 +1931,7 @@ export async function resolveUnifiedSyncConflict(
          SET revision = ?, content_hash = ?, deleted = ?, updated_at = ?
          WHERE table_name = ? AND sync_uid = ?`,
         [
-          revision + 1,
+          nextRevision,
           contentHash,
           currentPayload ? 0 : 1,
           now(),

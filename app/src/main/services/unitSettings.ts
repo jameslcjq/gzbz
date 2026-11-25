@@ -1,6 +1,7 @@
 import { getDatabase, get, run } from '../db/connection'
 import { readWorksheetMetadata } from '../db/metadata'
 import { quoteIdentifier } from '../db/schema'
+import { withExclusiveBusinessOperation } from './businessOperationGate'
 import type {
   SalaryExportSaltype,
   UnitSettings,
@@ -52,6 +53,7 @@ export const defaultUnitSettings: UnitSettings = {
   housingPayeeAccount: '',
   salaryExportSaltypes: defaultSalaryExportSaltypes.map((t) => ({ ...t })),
   hasTemporaryStaff: false,
+  schoolHireSalaryPeriodMode: 'previous-month',
   largeMedicalMonthlyRate: 5
 }
 
@@ -64,11 +66,22 @@ export async function readUnitSettings(): Promise<UnitSettings> {
     [STORAGE_KEY]
   )
   if (!row?.value) return { ...defaultUnitSettings }
+  let parsed: Partial<UnitSettings>
   try {
-    const parsed = JSON.parse(row.value) as Partial<UnitSettings>
-    return { ...defaultUnitSettings, ...parsed }
-  } catch {
-    return { ...defaultUnitSettings }
+    const raw = JSON.parse(row.value)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('单位设置格式无效')
+    }
+    parsed = raw as Partial<UnitSettings>
+  } catch (error) {
+    throw new Error(`单位设置数据损坏，请检查配置或从备份恢复：${error instanceof Error ? error.message : String(error)}`)
+  }
+  return {
+    ...defaultUnitSettings,
+    ...parsed,
+    schoolHireSalaryPeriodMode: parsed.schoolHireSalaryPeriodMode === 'current-month'
+      ? 'current-month'
+      : 'previous-month'
   }
 }
 
@@ -80,8 +93,15 @@ function assignUnitSettingsKey<K extends keyof UnitSettings>(
   target[key] = source[key]
 }
 
-export async function writeUnitSettings(settings: UnitSettings): Promise<UnitSettings> {
+export function writeUnitSettings(settings: UnitSettings): Promise<UnitSettings> {
+  return withExclusiveBusinessOperation('保存单位设置', () => writeUnitSettingsUnlocked(settings))
+}
+
+async function writeUnitSettingsUnlocked(settings: UnitSettings): Promise<UnitSettings> {
   const database = await getDatabase()
+  if (settings.schoolHireSalaryPeriodMode !== 'current-month' && settings.schoolHireSalaryPeriodMode !== 'previous-month') {
+    throw new Error('校聘工资发放月份设置无效')
+  }
   const normalizedSettings: UnitSettings = {
     ...settings,
   }
@@ -105,6 +125,8 @@ export async function writeUnitSettings(settings: UnitSettings): Promise<UnitSet
       'housingPayeeAccount',
       // 单位随时可能开始或停止用临时人员，锁死它等于让这个开关不可用。
       'hasTemporaryStaff',
+      // 发放月份是校聘工资报账口径，单位有历史业务后仍需允许纠正。
+      'schoolHireSalaryPeriodMode',
       // 大额医疗标准会随政策调整，锁死它就没法跟着改。
       'largeMedicalMonthlyRate',
     ])

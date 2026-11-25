@@ -1,7 +1,11 @@
 import { ref } from 'vue'
 
 const STORAGE_KEY = 'gongzi.internalTools.enabled'
-const DIAGNOSTIC_PASSWORD = 'kfb638400'
+
+function configuredDiagnosticPassword(): string {
+  const configured = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_DIAGNOSTIC_PASSWORD
+  return typeof configured === 'string' ? configured.trim() : ''
+}
 
 function readInitialValue(): boolean {
   try {
@@ -22,7 +26,8 @@ export function setInternalToolsEnabled(enabled: boolean): void {
 }
 
 export function unlockInternalTools(password: string): boolean {
-  if (password !== DIAGNOSTIC_PASSWORD) return false
+  const expected = configuredDiagnosticPassword()
+  if (!expected || password !== expected) return false
   setInternalToolsEnabled(true)
   return true
 }

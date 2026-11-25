@@ -9,7 +9,6 @@ import type {
   UnifiedSyncRunResult,
   UnifiedSyncStatus
 } from '@shared/sync/runtime'
-import type { UnifiedSyncAutoSettings } from '@shared/types'
 import { summarizeTravelEditForConflict, compareTravelConflictValues } from '@shared/travelLocalEdit'
 
 const props = defineProps<{ modelValue: boolean }>()
@@ -157,6 +156,7 @@ async function resolveConflict(
   conflict: UnifiedSyncConflict,
   decision: 'keep-local' | 'take-peer'
 ): Promise<void> {
+  if (actionLoading.value) return
   const action = decision === 'keep-local' ? '保留本机数据' : '采用对端数据'
   const deletesMonth = conflict.historyMonth && (decision === 'keep-local' ? conflict.historyMonth.localDeleted : conflict.historyMonth.peerDeleted)
   try {
@@ -177,7 +177,11 @@ async function resolveConflict(
     ElMessage.success(`已${action}`)
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '处理同步冲突失败')
-    conflicts.value = await window.salaryApi.listUnifiedSyncConflicts()
+    try {
+      conflicts.value = await window.salaryApi.listUnifiedSyncConflicts()
+    } catch {
+      // 保留当前冲突列表，避免覆盖原始错误提示
+    }
   } finally {
     notifySyncDataChanged()
     actionLoading.value = ''
@@ -244,35 +248,11 @@ function summarizeValues(values: Record<string, unknown>, emptyText: string): st
   return items.length ? items.join('；') : emptyText
 }
 
-const autoSettings = ref<UnifiedSyncAutoSettings | null>(null)
-const autoSaving = ref(false)
-
-async function loadAutoSettings(): Promise<void> {
-  try {
-    autoSettings.value = await window.salaryApi.getAutoSyncSettings()
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '读取自动同步设置失败')
-  }
-}
-
-async function saveAutoSettings(patch: Partial<UnifiedSyncAutoSettings>): Promise<void> {
-  autoSaving.value = true
-  try {
-    autoSettings.value = await window.salaryApi.setAutoSyncSettings(patch)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存自动同步设置失败')
-    await loadAutoSettings()
-  } finally {
-    autoSaving.value = false
-  }
-}
-
 watch(
   () => props.modelValue,
   (opened) => {
     if (!opened) return
     void refreshStatus()
-    void loadAutoSettings()
   }
 )
 </script>
@@ -287,7 +267,7 @@ watch(
         :closable="false"
         show-icon
         title="恢复备份后必须重建首次同步"
-        description="普通同步和自动同步已停用，重建完成前请暂停办理业务。请先在两台电脑上分别点击“重建首次同步”，再由人工选择数据完整的一端创建首次同步包，另一端负责导入。"
+        description="同步已停用，重建完成前请暂停办理业务。请先在两台电脑上分别点击“重建首次同步”，再由人工选择数据完整的一端创建首次同步包，另一端负责导入。"
       />
 
       <el-alert
@@ -372,7 +352,7 @@ watch(
             <el-button
               :icon="FolderOpened"
               :loading="actionLoading === 'media'"
-              :disabled="Boolean(status?.restoreRebuildRequired)"
+              :disabled="Boolean(status?.restoreRebuildRequired) || Boolean(actionLoading)"
               @click="chooseMedia"
             >
               选择摆渡盘
@@ -386,33 +366,6 @@ watch(
             >
               重建首次同步
             </el-button>
-          </div>
-        </section>
-
-        <section v-if="autoSettings" class="sync-section">
-          <div>
-            <strong>自动同步</strong>
-            <p>
-              打开程序同步一次，之后每 {{ autoSettings.intervalMinutes }} 分钟一次；冲突仍需在这里手动处理。每台电脑各自设置。
-            </p>
-          </div>
-          <div class="sync-section-actions">
-            <el-input-number
-              :model-value="autoSettings.intervalMinutes"
-              :min="5"
-              :max="240"
-              :step="5"
-              size="small"
-              :disabled="autoSaving || !autoSettings.enabled"
-              @change="(value: number | undefined) => value && saveAutoSettings({ intervalMinutes: value })"
-            />
-            <span class="auto-unit">分钟</span>
-            <el-switch
-              :model-value="autoSettings.enabled"
-              :loading="autoSaving"
-              :disabled="Boolean(status?.restoreRebuildRequired)"
-              @change="(value: string | number | boolean) => saveAutoSettings({ enabled: Boolean(value) })"
-            />
           </div>
         </section>
 
@@ -478,6 +431,7 @@ watch(
                   link
                   type="primary"
                   :loading="actionLoading === `conflict-${row.id}`"
+                  :disabled="Boolean(actionLoading)"
                   @click="resolveConflict(row, 'keep-local')"
                 >
                   保留本机
@@ -486,6 +440,7 @@ watch(
                   link
                   type="danger"
                   :loading="actionLoading === `conflict-${row.id}`"
+                  :disabled="Boolean(actionLoading)"
                   @click="resolveConflict(row, 'take-peer')"
                 >
                   采用对端
@@ -507,7 +462,7 @@ watch(
         v-if="status?.paired"
         type="primary"
         :icon="Refresh"
-        :disabled="!status.mediaPath || Boolean(status.restoreRebuildRequired)"
+        :disabled="!status.mediaPath || Boolean(status.restoreRebuildRequired) || Boolean(actionLoading)"
         :loading="actionLoading === 'sync'"
         @click="runSync"
       >
@@ -531,7 +486,6 @@ watch(
 .section-alert { margin-top: 14px; }
 .sync-section { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px; border: 1px solid var(--el-border-color); border-radius: 8px; }
 .sync-section-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.auto-unit { color: var(--el-text-color-secondary); font-size: 13px; }
 .sync-section p { margin: 5px 0 0; color: var(--el-text-color-secondary); font-size: 13px; word-break: break-all; }
 .conflict-section { margin-top: 16px; }
 .conflict-section h3 { margin: 0 0 8px; font-size: 15px; }

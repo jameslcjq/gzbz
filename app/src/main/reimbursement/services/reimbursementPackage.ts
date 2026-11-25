@@ -124,7 +124,7 @@ export function buildReimbursementPackage(input: {
       deptEcoClass: row.deptEcoClass,
       summary: row.summary
     }
-    current.amount += Number(row.amount || 0)
+    current.amount = Math.round((current.amount + Number(row.amount || 0)) * 100) / 100
     voucherMap.set(key, current)
   }
   const voucherRows = Array.from(voucherMap.values()).map((row, index) => ({ seq: index + 1, ...row }))
@@ -157,7 +157,7 @@ export function buildReimbursementPackage(input: {
     unitName: unit.unitName,
     unitShort: unit.unitShort,
     count: detailRows.length,
-    totalAmount: detailRows.reduce((sum, row) => sum + Number(row.amount || 0), 0),
+    totalAmount: Math.round(detailRows.reduce((sum, row) => sum + Math.round(Number(row.amount || 0) * 100), 0)) / 100,
     detailRows,
     voucherRows,
     importHeaders: IMPORT_HEADERS,

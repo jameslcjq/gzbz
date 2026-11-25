@@ -2,7 +2,10 @@ import { ipcMain, shell } from 'electron'
 import { selectInstallmentAmount } from '../../../shared/invoiceInstallments'
 import { activeBatchDetails, cancelInstallmentBatch, saveInstallment } from '../services/invoiceInstallmentService'
 import { getDb } from '../db/client'
+import { assertUnderAnyRoot } from '../security/paths'
+import { getReimbursementExportDir } from '../paths'
 import fs from 'fs'
+import path from 'path'
 import { createHash } from 'crypto'
 import { readReimbursementAccountingCheckData } from '../services/accountingCheckDataService'
 import {
@@ -445,12 +448,15 @@ export function setupReimbursementIpc() {
         return { success: false, error: batchData.errors.slice(0, 8).join('；') + (batchData.errors.length > 8 ? `；另有${batchData.errors.length - 8}项` : '') }
       }
 
+      const safeImportPath = generatedFiles?.importPath
+        ? assertUnderAnyRoot(generatedFiles.importPath, [getReimbursementExportDir()], '报账导入表')
+        : ''
       const txn = db.transaction(() => {
         for (const row of batchData.detailRows) {
           saveInstallment(db, row.id, dateStr, batchNo, row)
         }
         upsertBatchReportRecord(db, batchNo, dateStr, {
-          importPath: generatedFiles?.importPath || '',
+          importPath: safeImportPath,
           reportData: batchData,
         })
       })
@@ -528,10 +534,14 @@ export function setupReimbursementIpc() {
       }
       const reports = await ensureBatchImportFile(batchNo)
       const filePath = reports.importPath
-      if (!filePath || !fs.existsSync(filePath)) return { success: false, error: '报表文件不存在' }
-      const error = await shell.openPath(filePath)
+      if (!filePath) return { success: false, error: '报表文件不存在' }
+      const safePath = assertUnderAnyRoot(filePath, [getReimbursementExportDir()], '报账导入表')
+      const ext = path.extname(safePath).toLowerCase()
+      if (!['.xlsx', '.xls'].includes(ext)) return { success: false, error: '仅允许打开 Excel 报账导入表' }
+      if (!fs.existsSync(safePath)) return { success: false, error: '报表文件不存在' }
+      const error = await shell.openPath(safePath)
       if (error) return { success: false, error }
-      return { success: true, data: { ...reports, openedPath: filePath } }
+      return { success: true, data: { ...reports, openedPath: safePath } }
     } catch (error: any) {
       return { success: false, error: error.message }
     }

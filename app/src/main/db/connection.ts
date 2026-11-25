@@ -77,7 +77,7 @@ async function initDatabase(): Promise<DatabaseConnection> {
     await ensureTemporaryPayrollSchema(database)
     await syncWorksheetColumns(database)
     await ensurePackagedLookupSeeds(database)
-    await refreshAllPersonnelStatuses(database)
+    await refreshPersonnelStatusesWithoutSyncNoise(database)
     await ensurePerformanceIndexes(database)
     await ensureIdentityUniqueIndexes(database)
 
@@ -248,7 +248,10 @@ export async function run(
     }
     return
   }
-  if (/^\s*(COMMIT|END|ROLLBACK)\b/i.test(sql)) {
+  const isTopLevelTxEnd =
+    /^\s*(COMMIT|END)\b/i.test(sql) ||
+    (/^\s*ROLLBACK\b/i.test(sql) && !/^\s*ROLLBACK\s+(?:TRANSACTION\s+)?TO\b/i.test(sql))
+  if (isTopLevelTxEnd) {
     try {
       await runStatement(database, sql, params)
     } finally {
@@ -1056,5 +1059,36 @@ export async function refreshWorksheetPersonnelStatus(
   } catch (error) {
     await run(database, 'ROLLBACK').catch(() => undefined)
     throw error
+  }
+}
+
+async function refreshPersonnelStatusesWithoutSyncNoise(database: DatabaseConnection): Promise<void> {
+  const hasSyncState = await get<{ name: string }>(
+    database,
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_runtime_state'`
+  )
+  if (!hasSyncState) {
+    await refreshAllPersonnelStatuses(database)
+    return
+  }
+  const previous = await get<{ value: string }>(
+    database,
+    `SELECT value FROM sync_runtime_state WHERE key = 'capture_suppressed'`
+  )
+  await run(
+    database,
+    `INSERT INTO sync_runtime_state (key, value) VALUES ('capture_suppressed', '1')
+     ON CONFLICT(key) DO UPDATE SET value = '1'`
+  )
+  try {
+    await refreshAllPersonnelStatuses(database)
+  } finally {
+    const restoreValue = previous?.value ?? '0'
+    await run(
+      database,
+      `INSERT INTO sync_runtime_state (key, value) VALUES ('capture_suppressed', ?)
+       ON CONFLICT(key) DO UPDATE SET value = ?`,
+      [restoreValue, restoreValue]
+    ).catch(() => undefined)
   }
 }

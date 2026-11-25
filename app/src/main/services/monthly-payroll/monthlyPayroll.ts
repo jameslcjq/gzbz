@@ -1,4 +1,10 @@
-import { assertPayrollOutputPersonnelScope, payrollTaxWarnings } from '../temporary-payroll/temporaryStaffOutputScope'
+import {
+  assertPayrollOutputPersonnelScope,
+  PayrollPersonalTaxReviewRequired,
+  payrollTaxSourceFingerprint,
+  payrollTaxWarnings,
+  personallyPaidTaxMessage
+} from '../temporary-payroll/temporaryStaffOutputScope'
 import { PayrollWriteReviewRequired, payrollReviewSourceHash } from './integratedPayroll'
 import { readFinalInsuranceResults, overlayInsuranceBackpay } from '../insuranceFinalResults'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
@@ -226,6 +232,7 @@ async function preprocessMonthlyPayrollExclusive(
     await assertIntegratedTablesMatchPeriod(targetDate)
 
     const sourceHash = payrollReviewSourceHash(input)
+    const taxSourceSha = input.taxWorkbookPath ? payrollTaxSourceFingerprint(input.taxWorkbookPath) : undefined
     const [socialSecurity, tax, rawSalary] = await Promise.all([
       input.socialSecurityWorkbookPath
         ? parseSocialSecurityWorkbook(input.socialSecurityWorkbookPath, `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`)
@@ -236,7 +243,18 @@ async function preprocessMonthlyPayrollExclusive(
       input.salaryWorkbookPath ? parseSalaryWorkbook(input.salaryWorkbookPath) : Promise.resolve<SalarySummary | undefined>(undefined)
     ])
     validateMonthlyPayrollSourcePeriods(targetDate, socialSecurity, tax)
-    await assertPayrollOutputPersonnelScope(`${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`, input.socialSecurityWorkbookPath, tax, isIntegratedDataSource(input) ? undefined : rawSalary, socialSecurity)
+    if (input.taxWorkbookPath && payrollTaxSourceFingerprint(input.taxWorkbookPath) !== taxSourceSha) {
+      throw new Error('个税来源已变化，请重新选择并核对')
+    }
+    const personallyPaidTax = await assertPayrollOutputPersonnelScope(
+      `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`,
+      input.socialSecurityWorkbookPath,
+      tax,
+      isIntegratedDataSource(input) ? undefined : rawSalary,
+      socialSecurity,
+      taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined
+    )
+    const taxSettlementMessage = personallyPaidTaxMessage(personallyPaidTax)
     const taxByIdCard = buildTaxByIdCardFromSummary(tax)
     const monthlyPayrollSettings = await readMonthlyPayrollSettings()
     const taxField = monthlyPayrollSettings.taxField
@@ -283,7 +301,7 @@ async function preprocessMonthlyPayrollExclusive(
       { input, sourceHash, activeWriteBackPlan: preparedWriteBackPlan }
     )
     const savedIdentityAliasCount = input.confirmIdentityFallback ? await saveConfirmedIdentityAliases(confirmableIdentityReviews) : 0
-    await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax })
+    await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax })
     const integratedOtherPaySummary = preparedWriteBackPlan.changes.some(change => change.worksheetName === '其他工资')
       ? await summarizeIntegratedOtherLikeWorksheet('其他工资') : await recomputeIntegratedOtherLikeWorksheet('其他工资')
     const integratedRetiredPaySummary = await recomputeIntegratedOtherLikeWorksheet('退休工资')
@@ -312,6 +330,8 @@ async function preprocessMonthlyPayrollExclusive(
       )
       const socialTotal = roundMoney(Object.values(socialSecurity.byItem).reduce((sum, value) => sum + value, 0))
       const detailMessages = [
+        ...(taxSettlementMessage ? [taxSettlementMessage] : []),
+        ...(socialSecurity?.arrearsWarnings ?? []),
         `报账模式：社保补齐处理${tax ? '，包含个税扣款' : '，不处理个税'}`,
         salary
           ? '工资表：已读取，仅用于同时生成工资凭证；本次不生成工资相关打印报表'
@@ -350,6 +370,8 @@ async function preprocessMonthlyPayrollExclusive(
         : 0
       const mode = socialSecurity ? '工资+社保' : '工资阶段结果'
       const detailMessages = [
+        ...(taxSettlementMessage ? [taxSettlementMessage] : []),
+        ...(socialSecurity?.arrearsWarnings ?? []),
         `权威来源：本地在职工资、退休工资、其他工资；工资表 Excel${salary ? '仅作为附件、页数统计和辅助核对' : '未参与本次金额计算'}`,
         `报账模式：${mode}${tax ? '，包含个税扣款' : '，不处理个税'}`,
         `在职工资已按公式重算 ${integratedActiveRecompute.rowCount} 人：应发合计 ${formatMoney(integratedActiveRecompute.payableTotal)}，实发合计 ${formatMoney(integratedActiveRecompute.actualPayTotal)}`,
@@ -407,6 +429,8 @@ async function preprocessMonthlyPayrollExclusive(
       const insuranceCheck = buildPersonalInsuranceCheck(socialSecurity, undefined, integratedPersonalInsurance)
       const socialTotal = roundMoney(Object.values(socialSecurity.byItem).reduce((sum, value) => sum + value, 0))
       const messages = [
+        ...(taxSettlementMessage ? [taxSettlementMessage] : []),
+        ...(socialSecurity?.arrearsWarnings ?? []),
         `报账模式：社保补齐处理${tax ? '，包含个税扣款' : '，不处理个税'}`,
         `社保：读取 ${socialSecurity.rowCount} 行，按征收品目汇总 ${Object.keys(socialSecurity.byItem).length} 类，合计 ${formatMoney(socialTotal)}`,
         `住房公积金：按在职工资当前公积金合计 ${formatMoney(integratedActiveHousingFund)} 生成个人和单位公积金`,
@@ -448,6 +472,8 @@ async function preprocessMonthlyPayrollExclusive(
 
     const mode = socialSecurity ? '工资+社保' : '工资阶段结果'
     const detailMessages = [
+      ...(taxSettlementMessage ? [taxSettlementMessage] : []),
+      ...(socialSecurity?.arrearsWarnings ?? []),
       `报账模式：${mode}${tax ? '，包含个税扣款' : '，不处理个税'}`,
       `工资表：在职 ${salary.activePeople.length} 人，遗补 ${salary.survivorPeople.length} 人`,
       formatCompareMessage(activeCompare),
@@ -507,6 +533,9 @@ async function preprocessMonthlyPayrollExclusive(
     result.messageTooltips = messageTooltips
     return result
   } catch (error) {
+    if (error instanceof PayrollPersonalTaxReviewRequired) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollPersonalTaxReview: error.review }
+    }
     if (error instanceof PayrollWriteReviewRequired) return {ok:false,affectedRows:0,messages:[],warnings:[error.message],payrollWriteReview:error.preview}
     return failRule(workflowName, error)
   }
@@ -545,6 +574,9 @@ export async function generateMonthlyPayrollReports(
     result.monthlyPayrollReport = report
     return result
   } catch (error) {
+    if (error instanceof PayrollPersonalTaxReviewRequired) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollPersonalTaxReview: error.review }
+    }
     if (error instanceof PayrollWriteReviewRequired) return {ok:false,affectedRows:0,messages:[],warnings:[error.message],payrollWriteReview:error.preview}
     return failRule(generateWorkflowName, error)
   }
@@ -572,6 +604,7 @@ async function generateMonthlyPayrollReportViewExclusive(
   }
 
   const sourceHash = payrollReviewSourceHash(input)
+  const taxSourceSha = input.taxWorkbookPath ? payrollTaxSourceFingerprint(input.taxWorkbookPath) : undefined
   const [rawSalary, socialSecurity, tax] = await Promise.all([
     input.salaryWorkbookPath
       ? parseSalaryWorkbook(input.salaryWorkbookPath)
@@ -584,7 +617,18 @@ async function generateMonthlyPayrollReportViewExclusive(
       : Promise.resolve<TaxSummary | undefined>(undefined)
   ])
   validateMonthlyPayrollSourcePeriods(targetDate, socialSecurity, tax)
-  await assertPayrollOutputPersonnelScope(`${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`, input.socialSecurityWorkbookPath, tax, isIntegratedDataSource(input) ? undefined : rawSalary, socialSecurity)
+  if (input.taxWorkbookPath && payrollTaxSourceFingerprint(input.taxWorkbookPath) !== taxSourceSha) {
+    throw new Error('个税来源已变化，请重新选择并核对')
+  }
+  const personallyPaidTax = await assertPayrollOutputPersonnelScope(
+    `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`,
+    input.socialSecurityWorkbookPath,
+    tax,
+    isIntegratedDataSource(input) ? undefined : rawSalary,
+    socialSecurity,
+    taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined
+  )
+  const taxSettlementMessage = personallyPaidTaxMessage(personallyPaidTax)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   const taxField = monthlyPayrollSettings.taxField
   const dataSourceMode = normalizeMonthlyPayrollDataSourceMode(input.dataSourceMode)
@@ -669,7 +713,8 @@ async function generateMonthlyPayrollReportViewExclusive(
         unit,
         integratedActiveHousingFund,
         reportSalary,
-        reportRetired
+        reportRetired,
+        targetDate
       )
     : buildReportSheets(
         reportSalary!,
@@ -717,6 +762,9 @@ async function generateMonthlyPayrollReportViewExclusive(
     const retiredBackpaySheet = buildRetiredBackpaySheet(retiredBackpayRows.rows)
     if (retiredBackpaySheet) sheets.push(retiredBackpaySheet)
     retireeWarnings.push(...(await previousRetireePushReminder(targetDate)))
+  }
+  if (socialSecurity?.arrearsWarnings?.length) {
+    retireeWarnings.push(...socialSecurity.arrearsWarnings)
   }
   const voucherPageCounts = await buildVoucherPageCounts({ ...input, ...targetDate }, sheets)
   applyVoucherPageCounts(sheets, voucherPageCounts)
@@ -779,7 +827,7 @@ async function generateMonthlyPayrollReportViewExclusive(
       )
     : null
   const sourceSalaryOriginalPath = taxWriteBackupPath ?? existingSalaryOriginalPath
-  await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax })
+  await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax })
   const previousRun = await findSameMonthlyPayrollRun(
     period.year,
     period.month,
@@ -794,7 +842,7 @@ async function generateMonthlyPayrollReportViewExclusive(
     await recordRunSalaryTablesFingerprint(previousRun.id, salaryTablesFingerprint)
     return {
       ok: true,
-      message: '本次报表内容无变化，未重新生成文件，已沿用上次输出结果',
+      message: ['本次报表内容无变化，未重新生成文件，已沿用上次输出结果', taxSettlementMessage].filter(Boolean).join('。'),
       insuranceImportPath: previousRun.insuranceImportPath ?? undefined,
       salaryImportPath: previousRun.salaryImportPath ?? undefined,
       payrollBackpayPath: previousRun.payrollBackpayPath ?? undefined,
@@ -905,7 +953,7 @@ async function generateMonthlyPayrollReportViewExclusive(
       })
     : buildSalaryWorkbookBusinessSummary(reportSalary, reportRetired)
 
-  const reportMessage = `已生成 ${sheets.length} 张报表预览${outputMessages.length ? `，并输出${outputMessages.join('、')}` : ''}`
+  const reportMessage = [`已生成 ${sheets.length} 张报表预览${outputMessages.length ? `，并输出${outputMessages.join('、')}` : ''}`, taxSettlementMessage].filter(Boolean).join('。')
 
   const persistResult = await persistMonthlyPayrollRun({
     year: period.year,
@@ -1020,14 +1068,19 @@ function buildReportSheets(
   const socialRows = socialSecurity
     ? Object.entries(socialSecurity.byItem).map(([item, amount]) => [item, amount] as [string, number])
     : []
-  const socialTotal = roundMoney(socialRows.reduce((sum, [, amount]) => sum + amount, 0))
+  const arrearsItems = socialSecurity?.arrearsImportItems ?? []
+  const arrearsTotal = roundMoney(arrearsItems.reduce((sum, [, amount]) => sum + num(amount), 0))
+  const arrearsPension = roundMoney(arrearsItems.filter(([item]) => item.includes('养老')).reduce((sum, [, amount]) => sum + num(amount), 0))
+  const arrearsAnnuity = roundMoney(arrearsItems.filter(([item]) => item.includes('年金')).reduce((sum, [, amount]) => sum + num(amount), 0))
+  const arrearsOther = roundMoney(arrearsTotal - arrearsPension - arrearsAnnuity)
+  const socialTotal = roundMoney(socialRows.reduce((sum, [, amount]) => sum + amount, 0) + arrearsTotal)
   const taxTotal = roundMoney((tax?.totalTax ?? 0) - (tax?.schoolHireTax ?? 0))
   active['住房公积金'] = resolveHousingFund(salary, integratedActiveHousingFund)
   active['个税'] = tax ? taxTotal : 0
   const salaryTotal = num(active['应发工资合计'])
   const survivorTotal = num(survivor['合计'])
-  const retiredHousing = roundMoney(retired.payable || retired.housing)
-  const retiredActualPay = roundMoney(retired.actualPay || retiredHousing)
+  const retiredActualPay = roundMoney(retired.actualPay || retired.payable || retired.housing)
+  const retiredHousing = retiredActualPay
   const activeTax = num(active['个税'])
   // 个人代扣合计（含个税）。个税是随保险凭证一起付出去的，工资凭证的平行预算会计和报销凭证用途栏
   // 都必须按含税口径把它从基本工资里扣掉，否则个税会在工资凭证、保险凭证里各记一次。
@@ -1086,10 +1139,10 @@ function buildReportSheets(
 
   const insuranceTax = roundMoney(activeTax + (tax?.schoolHireTax ?? 0))
   const insuranceVoucherTotal = roundMoney(socialTotal + insuranceTax + num(active['住房公积金']) * 2)
-  const payrollMonth = `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`
-  const today = new Date()
+  const payrollMonth = `${period.year}年${period.month}月`
+  const today = new Date(period.year, period.month - 1, 1)
   const unitCode = text(unit.unitImportCode)
-  const summaryMonth = `${today.getMonth() + 1}月份`
+  const summaryMonth = `${period.month}月份`
   const summaryUnitName = shortInsuranceSummaryUnitName(unit.unitFullName)
 
   const titleAuto = `${unit.unitFullName}${payrollMonth}工资发放汇总表`
@@ -1405,15 +1458,15 @@ function buildReportSheets(
         ['住房公积金（个人）', num(active['住房公积金']), '', '', '医保等（单位）', insuranceUnitMedical, ''],
         ['住房公积金（单位）', num(active['住房公积金']), '', '', '生育保险', insuranceMaternity, ''],
         ['个税', insuranceTax, '', '', '工伤失业（个人）', insurancePersonalUnemployment, ''],
-        ['补缴养老保险', 0, '', '', '工伤失业（单位）', insuranceUnitUnemployment, ''],
-        ['补缴职业年金', 0, '', '', '住房公积金（个人）', num(active['住房公积金']), ''],
-        ['补缴医保、工伤失业等', 0, '', '', '住房公积金（单位）', num(active['住房公积金']), ''],
-        ['付五险一金、个税等（零余额）', '', roundMoney(insuranceVoucherTotal), '', '个税', insuranceTax, ''],
-        ['付补交各类保险等（9674银行存款）', '', 0, '', '补缴养老保险', 0, ''],
-        ['', '', '', '', '补缴职业年金', 0, ''],
-        ['', '', '', '', '补缴医保、工伤失业等', 0, ''],
-        ['', '', '', '', '付五险一金、个税等（零余额）', '', insuranceVoucherTotal],
-        ['', '', '', '', '付补交各类保险等（9674银行存款）', '', 0]
+        ['补缴养老保险', arrearsPension, '', '', '工伤失业（单位）', insuranceUnitUnemployment, ''],
+        ['补缴职业年金', arrearsAnnuity, '', '', '住房公积金（个人）', num(active['住房公积金']), ''],
+        ['补缴医保、工伤失业等', arrearsOther, '', '', '住房公积金（单位）', num(active['住房公积金']), ''],
+        ['付五险一金、个税等（零余额）', '', roundMoney(insuranceVoucherTotal - arrearsTotal), '', '个税', insuranceTax, ''],
+        ['付补交各类保险等（9674银行存款）', '', arrearsTotal, '', '补缴养老保险', arrearsPension, ''],
+        ['', '', '', '', '补缴职业年金', arrearsAnnuity, ''],
+        ['', '', '', '', '补缴医保、工伤失业等', arrearsOther, ''],
+        ['', '', '', '', '付五险一金、个税等（零余额）', '', roundMoney(insuranceVoucherTotal - arrearsTotal)],
+        ['', '', '', '', '付补交各类保险等（9674银行存款）', '', arrearsTotal]
       ]
     })
     sheets.push({
@@ -1598,13 +1651,14 @@ function buildSocialOnlyReportSheets(
   unit: UnitSettings,
   integratedActiveHousingFund = 0,
   salary?: SalarySummary,
-  retired: RetiredSummary = { count: 0, housing: 0, payable: 0, actualPay: 0 }
+  retired: RetiredSummary = { count: 0, housing: 0, payable: 0, actualPay: 0 },
+  period: { year: number; month: number } = { year: new Date().getFullYear(), month: new Date().getMonth() + 1 }
 ): MonthlyPayrollReportSheet[] {
   if (!socialSecurity) throw new Error('生成社保报账需要放入社保未申报汇总文件')
 
-  const today = new Date()
-  const payrollMonth = `${today.getFullYear()}年${today.getMonth() + 1}月`
-  const summaryMonth = `${today.getMonth() + 1}月份`
+  const today = new Date(period.year, period.month - 1, 1)
+  const payrollMonth = `${period.year}年${period.month}月`
+  const summaryMonth = `${period.month}月份`
   const unitCode = text(unit.unitImportCode)
   const summaryUnitName = shortInsuranceSummaryUnitName(unit.unitFullName)
   const subtitleRight = '（自动生成表）                            单位：元'
@@ -1614,12 +1668,17 @@ function buildSocialOnlyReportSheets(
     : roundMoney(integratedActiveHousingFund)
   const activeTax = roundMoney((tax?.totalTax ?? 0) - (tax?.schoolHireTax ?? 0))
   active['个税'] = activeTax
-  const socialTotal = roundMoney(Object.values(socialSecurity.byItem).reduce((sum, amount) => sum + amount, 0))
+  const arrearsItems = socialSecurity.arrearsImportItems ?? []
+  const arrearsTotal = roundMoney(arrearsItems.reduce((sum, [, amount]) => sum + num(amount), 0))
+  const arrearsPension = roundMoney(arrearsItems.filter(([item]) => item.includes('养老')).reduce((sum, [, amount]) => sum + num(amount), 0))
+  const arrearsAnnuity = roundMoney(arrearsItems.filter(([item]) => item.includes('年金')).reduce((sum, [, amount]) => sum + num(amount), 0))
+  const arrearsOther = roundMoney(arrearsTotal - arrearsPension - arrearsAnnuity)
+  const socialTotal = roundMoney(Object.values(socialSecurity.byItem).reduce((sum, amount) => sum + amount, 0) + arrearsTotal)
   const insuranceTax = roundMoney(activeTax + (tax?.schoolHireTax ?? 0))
   const insuranceVoucherTotal = roundMoney(socialTotal + insuranceTax + num(active['住房公积金']) * 2)
   const survivorTotal = salary ? num(salary.survivor['合计']) : 0
-  const retiredHousing = salary ? roundMoney(retired.payable || retired.housing) : 0
-  const retiredActualPay = salary ? roundMoney(retired.actualPay || retiredHousing) : 0
+  const retiredActualPay = salary ? roundMoney(retired.actualPay || retired.payable || retired.housing) : 0
+  const retiredHousing = retiredActualPay
   // 口径同 buildReportSheets：个人代扣合计含个税，见那里的说明。
   const activeWithholdingTotal = salary
     ? roundMoney(num(active['应发工资合计']) - num(active['实发工资合计']))
@@ -1665,15 +1724,15 @@ function buildSocialOnlyReportSheets(
       ['住房公积金（个人）', num(active['住房公积金']), '', '', '医保等（单位）', insuranceUnitMedical, ''],
       ['住房公积金（单位）', num(active['住房公积金']), '', '', '生育保险', insuranceMaternity, ''],
       ['个税', insuranceTax, '', '', '工伤失业（个人）', insurancePersonalUnemployment, ''],
-      ['补缴养老保险', 0, '', '', '工伤失业（单位）', insuranceUnitUnemployment, ''],
-      ['补缴职业年金', 0, '', '', '住房公积金（个人）', num(active['住房公积金']), ''],
-      ['补缴医保、工伤失业等', 0, '', '', '住房公积金（单位）', num(active['住房公积金']), ''],
-      ['付五险一金、个税等（零余额）', '', roundMoney(insuranceVoucherTotal), '', '个税', insuranceTax, ''],
-      ['付补交各类保险等（9674银行存款）', '', 0, '', '补缴养老保险', 0, ''],
-      ['', '', '', '', '补缴职业年金', 0, ''],
-      ['', '', '', '', '补缴医保、工伤失业等', 0, ''],
-      ['', '', '', '', '付五险一金、个税等（零余额）', '', insuranceVoucherTotal],
-      ['', '', '', '', '付补交各类保险等（9674银行存款）', '', 0]
+      ['补缴养老保险', arrearsPension, '', '', '工伤失业（单位）', insuranceUnitUnemployment, ''],
+      ['补缴职业年金', arrearsAnnuity, '', '', '住房公积金（个人）', num(active['住房公积金']), ''],
+      ['补缴医保、工伤失业等', arrearsOther, '', '', '住房公积金（单位）', num(active['住房公积金']), ''],
+      ['付五险一金、个税等（零余额）', '', roundMoney(insuranceVoucherTotal - arrearsTotal), '', '个税', insuranceTax, ''],
+      ['付补交各类保险等（9674银行存款）', '', arrearsTotal, '', '补缴养老保险', arrearsPension, ''],
+      ['', '', '', '', '补缴职业年金', arrearsAnnuity, ''],
+      ['', '', '', '', '补缴医保、工伤失业等', arrearsOther, ''],
+      ['', '', '', '', '付五险一金、个税等（零余额）', '', roundMoney(insuranceVoucherTotal - arrearsTotal)],
+      ['', '', '', '', '付补交各类保险等（9674银行存款）', '', arrearsTotal]
     ]
   }
 
@@ -1851,6 +1910,7 @@ function buildInsuranceImportItems(
     ['住房公积金个人', housingFund],
     ['住房公积金单位', housingFund],
     ['个人所得税', activeTax],
+    ...(socialSecurity.arrearsImportItems ?? []),
     ...schoolItems
   ].filter(([, amount]) => num(amount) !== 0) as Array<[string, number]>
 }

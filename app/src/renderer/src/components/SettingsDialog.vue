@@ -108,6 +108,7 @@ const unitForm = reactive<UnitSettings>({
   housingPayeeAccount: '',
   salaryExportSaltypes: [],
   hasTemporaryStaff: false,
+  schoolHireSalaryPeriodMode: 'previous-month',
   largeMedicalMonthlyRate: 5
 })
 const unitSaving = ref(false)
@@ -345,6 +346,7 @@ function buildUnitSettingsPayload(): UnitSettings {
     housingPayeeBank: unitForm.housingPayeeBank,
     housingPayeeAccount: unitForm.housingPayeeAccount,
     hasTemporaryStaff: unitForm.hasTemporaryStaff,
+    schoolHireSalaryPeriodMode: unitForm.schoolHireSalaryPeriodMode,
     largeMedicalMonthlyRate: Number(unitForm.largeMedicalMonthlyRate ?? 0),
     salaryExportSaltypes: (unitForm.salaryExportSaltypes ?? []).map((s) => ({
       saltype_id: s.saltype_id,
@@ -1186,6 +1188,15 @@ function formatSize(bytes: number): string {
               <el-checkbox v-model="unitForm.hasTemporaryStaff">本单位有校聘人员</el-checkbox>
               <div class="unit-option-hint">
                 单位长期配置：勾选后启用校聘人员工资和保险业务（工资按独立所属月份办理）；未勾选时不参与相关业务，已有数据保留。
+              </div>
+            </el-form-item>
+            <el-form-item v-if="unitForm.hasTemporaryStaff" label="校聘工资发放月份">
+              <el-radio-group v-model="unitForm.schoolHireSalaryPeriodMode">
+                <el-radio value="previous-month">当月发放上月工资</el-radio>
+                <el-radio value="current-month">当月发放当月工资</el-radio>
+              </el-radio-group>
+              <div class="unit-option-hint">
+                用于月度工资报账关联校聘工资及保险台账；电子表格仍按表内工资所属月份导入。
               </div>
             </el-form-item>
             <el-form-item v-if="unitForm.hasTemporaryStaff" label="大额医疗每人每月">

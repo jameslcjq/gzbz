@@ -150,8 +150,16 @@
         if (!fs.existsSync(filePath)) {
             throw Object.assign(new Error("附件文件不存在"), { statusCode: 404 });
         }
-        res.setHeader("content-type", row.mime_type || "application/octet-stream");
+        const ext = path.extname(filePath).toLowerCase();
+        const safeInline = [".pdf", ".jpg", ".jpeg", ".png", ".webp", ".bmp"].includes(ext);
+        res.setHeader("content-type", safeInline ? (row.mime_type || "application/octet-stream") : "application/octet-stream");
         res.setHeader("content-length", fs.statSync(filePath).size);
-        res.setHeader("content-disposition", `inline; filename="${encodeURIComponent(row.file_name || row.id)}"`);
-        fs.createReadStream(filePath).pipe(res);
+        res.setHeader("x-content-type-options", "nosniff");
+        res.setHeader("content-disposition", `${safeInline ? "inline" : "attachment"}; filename="${encodeURIComponent(row.file_name || row.id)}"`);
+        const stream = fs.createReadStream(filePath);
+        stream.on("error", () => {
+            if (!res.headersSent) res.status(500).json({ ok: false, error: "附件读取失败" });
+            else res.destroy();
+        });
+        stream.pipe(res);
     }));

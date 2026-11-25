@@ -5,6 +5,7 @@ import { findColumnByName, getWorksheetByName, tableNameOf } from '../worksheetT
 import { readMonthlyPayrollSettings } from '../monthly-payroll/monthlyPayrollSettings'
 import { resolveCurrentSalaryPeriod } from '../localSalaryCycle'
 import { applyLoggedUpdates, revertLatestLoggedUpdates, type LoggedRowUpdate } from '../loggedFieldUpdates'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { checkTownshipAllowance, TOWNSHIP_REMARK } from '../../../shared/townshipAllowanceCheck'
 import type {
   TownshipCheckApplyResult,
@@ -53,7 +54,19 @@ async function buildContext() {
     (row) => String(row[aCol.batch] ?? '').trim() === '001'
   )
   const rowByIdCard = new Map<string, Row>()
-  for (const row of activeRows) rowByIdCard.set(normalizeIdCard(row[aCol.idCard]), row)
+  const duplicateIdCards = new Set<string>()
+  const duplicateLabels = new Map<string, string>()
+  for (const row of activeRows) {
+    const idCard = normalizeIdCard(row[aCol.idCard])
+    if (!idCard) continue
+    if (rowByIdCard.has(idCard)) {
+      duplicateIdCards.add(idCard)
+      duplicateLabels.set(idCard, `${text(row[aCol.name]) || '未填姓名'}（${idCard}）`)
+    } else {
+      rowByIdCard.set(idCard, row)
+    }
+  }
+  for (const idCard of duplicateIdCards) rowByIdCard.delete(idCard)
 
   const settings = await readMonthlyPayrollSettings()
   const result = checkTownshipAllowance({
@@ -70,9 +83,12 @@ async function buildContext() {
         otherOne: numberOrNull(row[aCol.otherOne]) ?? 0,
         remark1: text(row[aCol.remark1])
       }))
-      .filter((row) => row.idCard),
+      .filter((row) => row.idCard && !duplicateIdCards.has(row.idCard)),
     remoteStandard: settings.remoteTownshipAllowance
   })
+  if (duplicateIdCards.size > 0) {
+    result.warnings.push(`在职工资（001批次）存在重复证件号码，已跳过核对与写入：${[...duplicateLabels.values()].join('、')}`)
+  }
   const increase = await all<{ value: string | null }>(database, 'SELECT value FROM app_settings WHERE key = ?', [ANNUAL_INCREASE_KEY])
   const period = await resolveCurrentSalaryPeriod()
   // R-GZ-20261014-15：不能把旧勾选套在变化后的补贴金额上。
@@ -103,7 +119,11 @@ export async function previewTownshipCheck(): Promise<TownshipCheckPreview> {
 }
 
 /** 写入前重新比对：只写仍然存在的差异，避免照着过期的预览改。 */
-export async function applyTownshipCheck(input: { selectedKeys: string[] }): Promise<TownshipCheckApplyResult> {
+export function applyTownshipCheck(input: { selectedKeys: string[] }): Promise<TownshipCheckApplyResult> {
+  return withExclusiveBusinessOperation('写入乡镇补贴核对结果', () => applyTownshipCheckUnlocked(input))
+}
+
+async function applyTownshipCheckUnlocked(input: { selectedKeys: string[] }): Promise<TownshipCheckApplyResult> {
   const ctx = await buildContext()
   const selected = new Set((input.selectedKeys ?? []).map(String))
   const chosen = ctx.result.changes.filter((change) => selected.has(change.key))

@@ -189,15 +189,18 @@ function uniquePath(dir: string, fileName: string): string {
   return candidate
 }
 
+const ALLOWED_MOBILE_ATTACHMENT_EXTS = new Set(['.pdf', '.ofd', '.jpg', '.jpeg', '.png', '.webp', '.bmp'])
+
 function attachmentExt(attachment: any): string {
   const ext = path.extname(text(attachment?.file_name)).toLowerCase()
-  if (ext) return ext
+  if (ext && ALLOWED_MOBILE_ATTACHMENT_EXTS.has(ext)) return ext
   const mime = text(attachment?.mime_type).toLowerCase()
   if (mime.includes('jpeg') || mime.includes('jpg')) return '.jpg'
   if (mime.includes('png')) return '.png'
   if (mime.includes('webp')) return '.webp'
   if (mime.includes('bmp')) return '.bmp'
   if (mime.includes('pdf')) return '.pdf'
+  if (mime.includes('ofd')) return '.ofd'
   return '.bin'
 }
 

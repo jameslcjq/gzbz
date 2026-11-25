@@ -180,6 +180,7 @@ class InvoiceProcessorWorkerClient {
       try {
         this.child!.stdin.write(JSON.stringify({ id, filePath, command }) + '\n')
       } catch (error) {
+        clearTimeout(timer)
         this.pending.delete(id)
         reject(error as Error)
       }
@@ -220,6 +221,7 @@ class InvoiceProcessorWorkerClient {
         stdio: ['pipe', 'pipe', 'pipe'],
       })
       this.child = child
+      this.registerQuitCleanup()
       lowerProcessPriority(child.pid, 'BelowNormal')
 
       const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity })
@@ -251,6 +253,7 @@ class InvoiceProcessorWorkerClient {
       })
 
       child.on('exit', (code, signal) => {
+        if (this.child !== child) return
         const wasReady = this.ready
         this.ready = false
         this.starting = null
@@ -266,6 +269,16 @@ class InvoiceProcessorWorkerClient {
       })
     })
     return this.starting
+  }
+
+  private quitHooked = false
+
+  private registerQuitCleanup() {
+    if (this.quitHooked) return
+    this.quitHooked = true
+    process.once('exit', () => {
+      try { this.child?.kill() } catch {}
+    })
   }
 
   private restartAfterTimeout() {

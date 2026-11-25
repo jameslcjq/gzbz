@@ -685,46 +685,55 @@ async function archiveMonthlyPayrollRunExclusive(id: number): Promise<MonthlyPay
   )
   archivedFiles.push(manifestPath)
 
-  await run(
-    database,
-    `UPDATE monthly_payroll_runs
-       SET archived_at = ?,
-           archive_dir = ?,
-           archive_manifest = ?,
-           insurance_import_path = ?,
-           salary_import_path = ?,
-           payroll_backpay_path = ?,
-           voucher_import_path = ?,
-           retired_salary_import_path = ?,
-           retired_backpay_path = ?,
-           report_snapshot = ?
-     WHERE id = ?`,
-    [
-      archivedAt,
-      archiveDir,
-      JSON.stringify(archivedFiles),
-      archivedGeneratedPaths.insuranceImportPath,
-      archivedGeneratedPaths.salaryImportPath,
-      archivedGeneratedPaths.payrollBackpayPath,
-      archivedGeneratedPaths.voucherImportPath,
-      archivedGeneratedPaths.retiredSalaryImportPath,
-      archivedGeneratedPaths.retiredBackpayPath,
-      stringifyReportSnapshotWithArchivePaths(finalRun.reportSnapshot, archivedGeneratedPaths),
-      finalRun.id
-    ]
-  )
-  await run(
-    database,
-    `UPDATE monthly_payroll_runs
-        SET insurance_import_path = NULL,
-            salary_import_path = NULL,
-            payroll_backpay_path = NULL,
-            voucher_import_path = NULL,
-            retired_salary_import_path = NULL,
-            retired_backpay_path = NULL
-      WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 1`,
-    [finalRun.year, finalRun.month]
-  )
+  // 将本次归档状态写入与过期运行路径清理合并在同一事务，避免半提交留下悬空路径。
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    await run(
+      database,
+      `UPDATE monthly_payroll_runs
+         SET archived_at = ?,
+             archive_dir = ?,
+             archive_manifest = ?,
+             insurance_import_path = ?,
+             salary_import_path = ?,
+             payroll_backpay_path = ?,
+             voucher_import_path = ?,
+             retired_salary_import_path = ?,
+             retired_backpay_path = ?,
+             report_snapshot = ?
+       WHERE id = ?`,
+      [
+        archivedAt,
+        archiveDir,
+        JSON.stringify(archivedFiles),
+        archivedGeneratedPaths.insuranceImportPath,
+        archivedGeneratedPaths.salaryImportPath,
+        archivedGeneratedPaths.payrollBackpayPath,
+        archivedGeneratedPaths.voucherImportPath,
+        archivedGeneratedPaths.retiredSalaryImportPath,
+        archivedGeneratedPaths.retiredBackpayPath,
+        stringifyReportSnapshotWithArchivePaths(finalRun.reportSnapshot, archivedGeneratedPaths),
+        finalRun.id
+      ]
+    )
+    await run(
+      database,
+      `UPDATE monthly_payroll_runs
+          SET insurance_import_path = NULL,
+              salary_import_path = NULL,
+              payroll_backpay_path = NULL,
+              voucher_import_path = NULL,
+              retired_salary_import_path = NULL,
+              retired_backpay_path = NULL
+        WHERE year = ? AND month = ? AND archived_at IS NULL AND is_outdated = 1`,
+      [finalRun.year, finalRun.month]
+    )
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    await unlink(manifestPath).catch(() => undefined)
+    throw error
+  }
 
   const updatedRows = await all<Record<string, unknown>>(
     database,

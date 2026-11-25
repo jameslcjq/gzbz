@@ -3,6 +3,7 @@ import { quoteIdentifier } from '../db/schema'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { invalidateWorksheetPayrollRuns } from './monthly-payroll/invalidateWorksheetPayrollRuns'
+import { withExclusiveBusinessOperation } from './businessOperationGate'
 
 /**
  * 带留痕的逐格改写与撤销。调资简表、乡镇补贴核对共用。
@@ -18,7 +19,17 @@ export type LoggedRowUpdate = {
   after: Record<string, string | number | null>
 }
 
-export async function applyLoggedUpdates(input: {
+export function applyLoggedUpdates(input: {
+  kind: string
+  targetName: string
+  reason: string
+  meta?: Record<string, unknown>
+  updates: LoggedRowUpdate[]
+}): Promise<number> {
+  return withExclusiveBusinessOperation(input.reason || '写入工资字段变更', () => applyLoggedUpdatesUnlocked(input))
+}
+
+async function applyLoggedUpdatesUnlocked(input: {
   kind: string
   targetName: string
   reason: string
@@ -75,7 +86,16 @@ export type LoggedRevertResult = {
   message: string
 }
 
-export async function revertLatestLoggedUpdates(input: {
+export function revertLatestLoggedUpdates(input: {
+  applyKind: string
+  revertKind: string
+  reason: string
+  emptyMessage: string
+}): Promise<LoggedRevertResult> {
+  return withExclusiveBusinessOperation(input.reason || '撤销工资字段变更', () => revertLatestLoggedUpdatesUnlocked(input))
+}
+
+async function revertLatestLoggedUpdatesUnlocked(input: {
   applyKind: string
   revertKind: string
   reason: string

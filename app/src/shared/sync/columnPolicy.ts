@@ -16,7 +16,8 @@ const INTERNAL_COLUMNS = new Set([
   'md_status',
   'md_status_changed_at',
   'md_status_reason',
-  'md_updated_at'
+  'md_updated_at',
+  '人员状态'
 ])
 
 const LOCAL_ONLY_COLUMNS_BY_TABLE: ReadonlyMap<string, ReadonlySet<string>> = new Map([

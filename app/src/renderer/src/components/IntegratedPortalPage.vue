@@ -1482,7 +1482,11 @@ onMounted(() => {
   )
   if (pendingPushQueue.value.length > 0) {
     void nextTick(() => {
-      window.setTimeout(() => void processPushQueue(), 800)
+      if (pushQueueInitTimer !== null) window.clearTimeout(pushQueueInitTimer)
+      pushQueueInitTimer = window.setTimeout(() => {
+        pushQueueInitTimer = null
+        void processPushQueue()
+      }, 800)
     })
   }
   stopDownloadDoneListener = window.salaryApi.onWebviewDownloadDone((payload: {
@@ -1545,7 +1549,13 @@ onMounted(() => {
     openNewTab(payload.url, true, { partition: sourcePartition })
   })
 })
+let pushQueueInitTimer: number | null = null
+
 onBeforeUnmount(() => {
+  if (pushQueueInitTimer !== null) {
+    window.clearTimeout(pushQueueInitTimer)
+    pushQueueInitTimer = null
+  }
   for (const tabId of portalAutomationInstallStates.keys()) {
     clearPortalAutomationInstallState(tabId)
   }

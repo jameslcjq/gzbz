@@ -6,6 +6,7 @@ import type { RuleResult } from '../../../shared/types'
 import { failRule, okRule } from '../ruleResult'
 import { findColumnByName, getWorksheetByName, tableNameOf } from '../worksheetTable'
 import { getDataOutputPath, getUniqueDataOutputPath } from '../../config/paths'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
 
 const N = {
   integratedActive: '\u5728\u804c\u5de5\u8d44',
@@ -100,7 +101,11 @@ export async function fillTownshipAllowanceIdCards(): Promise<RuleResult> {
   }
 }
 
-export async function increaseTownshipYears(now = new Date()): Promise<RuleResult> {
+export function increaseTownshipYears(now = new Date()): Promise<RuleResult> {
+  return withExclusiveBusinessOperation('更新乡镇补贴年限', () => increaseTownshipYearsUnlocked(now))
+}
+
+async function increaseTownshipYearsUnlocked(now = new Date()): Promise<RuleResult> {
   try {
     const allowance = getWorksheetByName(N.allowance)
     const workYearsColumn = findColumnByName(allowance, F.workYears)
@@ -316,7 +321,16 @@ async function applyTownshipAllowanceFromLookup(): Promise<{
   return { affectedRows: matchedCount, warnings }
 }
 
-async function applyTownshipAllowanceIdCards(): Promise<{
+function applyTownshipAllowanceIdCards(): Promise<{
+  updatedRows: number
+  skippedExistingRows: number
+  warnings: string[]
+  reportPath?: string
+}> {
+  return withExclusiveBusinessOperation('补齐乡镇补贴身份证号', () => applyTownshipAllowanceIdCardsUnlocked())
+}
+
+async function applyTownshipAllowanceIdCardsUnlocked(): Promise<{
   updatedRows: number
   skippedExistingRows: number
   warnings: string[]

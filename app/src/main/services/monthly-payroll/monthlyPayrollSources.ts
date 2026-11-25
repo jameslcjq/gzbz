@@ -10,6 +10,7 @@ import type {
   MonthlyPayrollSourceVersion,
   MonthlyPayrollWorkflowInput
 } from '../../../shared/types'
+import type { PersonallyPaidPayrollTax } from '../temporary-payroll/temporaryStaffOutputScope'
 import type { SalarySummary, SocialSecuritySummary, TaxSummary } from './monthlyPayrollTypes'
 import { normalizeMonthlyPayrollDataSourceMode } from './monthlyPayrollRuns'
 import { num, roundMoney } from './monthlyPayrollUtils'
@@ -18,6 +19,7 @@ type ParsedSourceSummaries = {
   salary?: SalarySummary
   socialSecurity?: SocialSecuritySummary
   tax?: TaxSummary
+  personallyPaidTax?: PersonallyPaidPayrollTax
 }
 
 type SourceCandidate = {
@@ -42,9 +44,12 @@ export async function registerMonthlyPayrollSources(
   const database = await getDatabase()
   for (const candidate of candidates) {
     const file = await fileSnapshot(candidate.filePath)
-    const current = await all<{ id: number; sha256: string; archive_path: string | null }>(
+    if (candidate.kind === 'tax' && summaries.personallyPaidTax && summaries.personallyPaidTax.sourceSha256 !== file.sha256) {
+      throw new Error('个税来源已变化，请重新核对本人已缴情形')
+    }
+    const current = await all<{ id: number; sha256: string; archive_path: string | null; summary_json: string | null }>(
       database,
-      `SELECT id, sha256, archive_path
+      `SELECT id, sha256, archive_path, summary_json
          FROM monthly_payroll_source_versions
         WHERE year = ? AND month = ? AND kind = ? AND status = 'current'
         ORDER BY created_at DESC LIMIT 1`,
@@ -65,6 +70,20 @@ export async function registerMonthlyPayrollSources(
           `UPDATE monthly_payroll_source_versions SET archive_path = ? WHERE id = ?`,
           [archivePath, current[0].id]
         )
+      }
+      if (candidate.kind === 'tax' &&
+          parseSummary(current[0].summary_json).personallyPaidTaxToken !== candidate.summary.personallyPaidTaxToken) {
+        await run(database, 'BEGIN TRANSACTION')
+        try {
+          await run(database, 'UPDATE monthly_payroll_source_versions SET summary_json = ? WHERE id = ?', [
+            JSON.stringify(candidate.summary), current[0].id
+          ])
+          await markMonthlyPayrollRunsOutdatedForSourceChange(database, year, month, candidate.kind)
+          await run(database, 'COMMIT')
+        } catch (error) {
+          await run(database, 'ROLLBACK')
+          throw error
+        }
       }
       continue
     }
@@ -274,15 +293,24 @@ function buildSourceCandidates(
     })
   }
   if (input.taxWorkbookPath && summaries.tax) {
+    const personallyPaid = summaries.personallyPaidTax
+    const rowCount = summaries.tax.rows.length + (personallyPaid?.rows.length ?? 0)
+    const totalTax = roundMoney(summaries.tax.totalTax + (personallyPaid?.total ?? 0))
     candidates.push({
       kind: 'tax',
       filePath: input.taxWorkbookPath,
-      rowCount: summaries.tax.rows.length,
-      totalAmount: summaries.tax.totalTax,
+      rowCount,
+      totalAmount: totalTax,
       summary: {
-        rowCount: summaries.tax.rows.length,
+        rowCount,
         missingIdCards: summaries.tax.missingIdCards.length,
-        totalTax: summaries.tax.totalTax
+        totalTax,
+        ...(personallyPaid ? {
+          personallyPaidTaxToken: personallyPaid.token,
+          personallyPaidTaxPeriod: personallyPaid.period,
+          personallyPaidTaxRows: personallyPaid.rows,
+          personallyPaidTaxTotal: personallyPaid.total
+        } : {})
       }
     })
   }

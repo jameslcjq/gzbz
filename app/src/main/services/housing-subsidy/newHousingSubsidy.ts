@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx'
 import { basename } from 'node:path'
 import { getUniqueDataOutputPath } from '../../config/paths'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import type {
   RetireeHousingApplyInput,
   RetireeHousingApplyResult,
@@ -175,7 +176,11 @@ export async function previewRetireeHousing(input: { filePath: string }): Promis
 /**
  * 写入前重新比对：只写仍在差异里的人；已经是目标值的自动不在其中，重复写入不会出错。
  */
-export async function applyRetireeHousing(input: RetireeHousingApplyInput): Promise<RetireeHousingApplyResult> {
+export function applyRetireeHousing(input: RetireeHousingApplyInput): Promise<RetireeHousingApplyResult> {
+  return withExclusiveBusinessOperation('调整退休房补', () => applyRetireeHousingUnlocked(input))
+}
+
+async function applyRetireeHousingUnlocked(input: RetireeHousingApplyInput): Promise<RetireeHousingApplyResult> {
   const ctx = await buildContext(input.filePath)
   const selected = new Set((input.selectedKeys ?? []).map(String))
   const chosen = ctx.changes.filter((change) => selected.has(change.key))

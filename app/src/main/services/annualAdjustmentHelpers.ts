@@ -1114,8 +1114,12 @@ export async function readAnnualSources(input: AnnualAdjustmentPreviewInput): Pr
 
 export async function readAnnualSalaryRowsFromWorkbook(filePath: string): Promise<{ unitName: string; salaryRows: AnnualSalaryRow[] }> {
   const workbook = (await readWorkbookFromFile(filePath))
-  const unitName = workbook.Sheets['汇总'] ? text(workbook.Sheets['汇总']['A4']?.v) : ''
-  const sheet = workbook.Sheets['公办在职'] ?? workbook.Sheets[workbook.SheetNames[0]]
+  const findSheetByName = (target: string) =>
+    workbook.Sheets[target] ??
+    workbook.Sheets[workbook.SheetNames.find((name) => name.replace(/\s+/g, '') === target) ?? '']
+  const summarySheet = findSheetByName('汇总')
+  const unitName = summarySheet ? text(summarySheet['A4']?.v) : ''
+  const sheet = findSheetByName('公办在职') ?? workbook.Sheets[workbook.SheetNames[0]]
   if (!sheet) throw new Error('工资表没有可读取的工作表')
   const rows = sheetToRows(sheet)
   const salaryRows = readAnnualSalaryRowsByHeader(rows)
@@ -1748,7 +1752,14 @@ try {
   $xl.DisplayAlerts = $false
   $xl.ScreenUpdating = $false
   $wb = $xl.Workbooks.Open($OutputPath, 3, $false)
-  try { $ws = $wb.Sheets.Item('公办在职') } catch { $ws = $wb.Sheets.Item(1) }
+  $ws = $null
+  try { $ws = $wb.Sheets.Item('公办在职') } catch {}
+  if ($null -eq $ws) {
+    foreach ($s in $wb.Sheets) {
+      if (([string]$s.Name -replace '\s+', '') -eq '公办在职') { $ws = $s; break }
+    }
+  }
+  if ($null -eq $ws) { $ws = $wb.Sheets.Item(1) }
   $h = FindHeader $ws
   $idCol = Col $h.Headers @('证件号码','身份证号','身份证')
   $fieldCols = @{

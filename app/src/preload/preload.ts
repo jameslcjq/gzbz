@@ -81,8 +81,6 @@ import type {
   SocialBaseExportInput,
   SocialBaseApplyResult,
   FullBackupSummary,
-  UnifiedSyncAutoResult,
-  UnifiedSyncAutoSettings,
   SalaryBriefApplyInput,
   SalaryBriefApplyResult,
   SalaryBriefPreview,
@@ -214,15 +212,6 @@ const salaryApi = {
     ipcRenderer.invoke('sync:choose-media'),
   runUnifiedSync: (): Promise<UnifiedSyncRunResult> =>
     ipcRenderer.invoke('sync:run'),
-  getAutoSyncSettings: (): Promise<UnifiedSyncAutoSettings> => ipcRenderer.invoke('sync:get-auto-settings'),
-  setAutoSyncSettings: (input: Partial<UnifiedSyncAutoSettings>): Promise<UnifiedSyncAutoSettings> =>
-    ipcRenderer.invoke('sync:set-auto-settings', input),
-  // 自动同步有结果（收到数据、冲突、失败）时主进程推过来；返回取消订阅函数。
-  onAutoSyncResult: (handler: (result: UnifiedSyncAutoResult) => void): (() => void) => {
-    const listener = (_event: unknown, result: UnifiedSyncAutoResult): void => handler(result)
-    ipcRenderer.on('unified-sync:auto-result', listener)
-    return () => ipcRenderer.removeListener('unified-sync:auto-result', listener)
-  },
   resetUnifiedSync: (): Promise<UnifiedSyncStatus> =>
     ipcRenderer.invoke('sync:reset'),
   listUnifiedSyncConflicts: (): Promise<UnifiedSyncConflict[]> =>

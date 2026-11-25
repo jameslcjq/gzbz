@@ -130,6 +130,10 @@ function newConfig() {
   resetEditing()
 }
 
+function plainEditingConfig(): PivotConfig {
+  return JSON.parse(JSON.stringify(editing)) as PivotConfig
+}
+
 async function runPivot() {
   if (!editing.primaryWorksheetId) {
     ElMessage.warning('请先选择主表')
@@ -141,7 +145,7 @@ async function runPivot() {
   }
   running.value = true
   try {
-    result.value = await window.salaryApi.runPivot(editing)
+    result.value = await window.salaryApi.runPivot(plainEditingConfig())
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '透视计算失败')
   } finally {
@@ -160,7 +164,7 @@ async function saveConfig() {
   }
   saving.value = true
   try {
-    const saved = await window.salaryApi.savePivotConfig(editing)
+    const saved = await window.salaryApi.savePivotConfig(plainEditingConfig())
     Object.assign(editing, saved)
     ElMessage.success('已保存')
     await loadConfigs()
@@ -195,7 +199,7 @@ async function exportToExcel() {
   exporting.value = true
   try {
     const summary = await window.salaryApi.exportPivot(
-      editing,
+      plainEditingConfig(),
       `${editing.name || '透视结果'}.xlsx`
     )
     if (summary) ElMessage.success(`已导出 ${summary.rowCount} 行`)

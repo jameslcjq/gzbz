@@ -356,8 +356,12 @@ function reconcileInsuranceVoucherTotal(
       issues
     }
   }
+  const arrearsTotal = roundMoney(
+    (socialSecurity.arrearsImportItems ?? []).reduce((sum, [, amount]) => sum + num(amount), 0)
+  )
   const sourceValue = roundMoney(
     Object.values(socialSecurity.byItem).reduce((sum, amount) => sum + amount, 0) +
+      arrearsTotal +
       (tax?.totalTax ?? 0) +
       activeAggregates.公积金 * 2
   )

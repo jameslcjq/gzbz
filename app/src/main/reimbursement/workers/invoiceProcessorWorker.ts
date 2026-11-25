@@ -20,6 +20,12 @@ function logStderr(msg: string) {
   }
 }
 
+let activeJobId = ''
+
+rl.on('close', () => {
+  _originalExit(0)
+})
+
 rl.on('line', async (line) => {
   const text = line.trim()
   if (!text) return
@@ -37,13 +43,16 @@ rl.on('line', async (line) => {
   }
 
   const id = String(message.id || '')
+  activeJobId = id
   try {
     const filePath = String(message.filePath || '')
     const result = message.command === 'parse-only'
       ? await parseInvoiceFile(filePath)
       : await parseInvoiceFileInWorker(filePath)
+    if (activeJobId === id) activeJobId = ''
     send({ id, ok: true, result })
   } catch (error: any) {
+    if (activeJobId === id) activeJobId = ''
     send({ id, ok: false, error: error?.message || String(error) })
   }
 })
@@ -63,6 +72,11 @@ process.exit = function (code?: number) {
 process.on('uncaughtException', (err) => {
   try {
     logStderr(`uncaughtException: ${String(err?.message || err)}\n${String(err?.stack || '')}`)
+    if (activeJobId) {
+      const failedId = activeJobId
+      activeJobId = ''
+      send({ id: failedId, ok: false, error: `后台识别异常：${String(err?.message || err)}` })
+    }
   } catch {
     // 即使 logStderr 抛错也不能让 handler 崩溃（极端情况）
   }
@@ -71,6 +85,11 @@ process.on('uncaughtException', (err) => {
 process.on('unhandledRejection', (reason: any) => {
   try {
     logStderr(`unhandledRejection: ${String(reason?.message || reason)}`)
+    if (activeJobId) {
+      const failedId = activeJobId
+      activeJobId = ''
+      send({ id: failedId, ok: false, error: `后台识别异步异常：${String(reason?.message || reason)}` })
+    }
   } catch {
     // 同上
   }

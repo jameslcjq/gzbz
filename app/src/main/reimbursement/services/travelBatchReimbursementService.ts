@@ -8,6 +8,8 @@ import type {
 } from '../../../shared/travelReimbursement'
 import { TRAVEL_SUBJECT_ERROR, isTravelReimbursementSubject } from '../../../shared/travelReimbursement'
 import { getDb } from '../db/client'
+import { assertUnderAnyRoot } from '../security/paths'
+import { getReimbursementExportDir } from '../paths'
 import { saveSourceReimbursementItem, sourceAlreadyReimbursed } from './sourceReimbursementService'
 import {
   buildReimbursementPackage,
@@ -226,11 +228,14 @@ export async function confirmTravelReimbursement(
   if (data.missingBanks.length) {
     throw new Error('以下人员仍缺银行信息：' + data.missingBanks.map((one: { payeeName: string }) => one.payeeName).join('、'))
   }
-  if (generated?.reportFingerprint && generated.reportFingerprint !== reportFingerprint(data)) {
+  if (generated?.importPath && generated.reportFingerprint !== reportFingerprint(data)) {
     throw new Error('差旅登记金额、银行信息或记账科目已改变，请重新生成报账表')
   }
-  const importPath = generated?.importPath && fs.existsSync(generated.importPath)
-    ? generated.importPath
+  const safeGeneratedImportPath = generated?.importPath
+    ? assertUnderAnyRoot(generated.importPath, [getReimbursementExportDir()], '报账导入表')
+    : ''
+  const importPath = safeGeneratedImportPath && fs.existsSync(safeGeneratedImportPath)
+    ? safeGeneratedImportPath
     : await writeImportWorkbook(data)
 
   // 落批次就是报账这件事的全部。差旅系统不记录报账状态（登记+打印模式），

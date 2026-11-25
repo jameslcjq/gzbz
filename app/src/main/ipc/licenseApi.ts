@@ -1,4 +1,4 @@
-import { assertDevelopmentFilePath } from '../config/developmentIsolation'
+import { assertDevelopmentFilePath, assertDevelopmentIpc } from '../config/developmentIsolation'
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import type { OpenDialogOptions, SaveDialogOptions } from 'electron'
 import { assertTrustedIpcSender } from './ipcGuard'
@@ -30,6 +30,7 @@ export function registerLicenseIpc(): void {
       getIpcChannelPolicy(channel)
       rawHandle(channel, async (event, ...args) => {
         assertTrustedIpcSender(event)
+        assertDevelopmentIpc(channel, args)
         return listener(event, ...args)
       })
     }

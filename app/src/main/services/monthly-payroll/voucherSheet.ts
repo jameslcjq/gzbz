@@ -6,6 +6,7 @@ import type { SocialSecuritySummary } from './monthlyPayrollTypes'
 type VoucherSocialSecuritySummary = {
   byItem: Record<string, number>
   rowCount: number
+  arrearsImportItems?: Array<[string, number]>
   schoolHire?: SocialSecuritySummary['schoolHire']
 }
 
@@ -86,8 +87,20 @@ export function buildVoucherSheet(
   const { unit, today, active, activeTax } = input
   const school = input.socialSecurity?.schoolHire
   const socialSecurity = school ? { ...input.socialSecurity!, byItem: school.regularByItem } : input.socialSecurity
-  const schoolTotal = school ? roundMoney(school.personal + school.employer + school.tax) : 0
-  const insuranceTax = roundMoney((input.insuranceTax ?? activeTax) - (school?.tax ?? 0))
+  const arrearsItems = (input.socialSecurity?.arrearsImportItems ?? []).filter(([, amount]) => num(amount) !== 0)
+  const regularArrearsItems = arrearsItems.filter(([item]) => !item.startsWith('校聘'))
+  const schoolArrearsItems = arrearsItems.filter(([item]) => item.startsWith('校聘'))
+  const schoolArrearsPersonal = roundMoney(
+    schoolArrearsItems.filter(([item]) => item.includes('个人')).reduce((sum, [, amount]) => sum + num(amount), 0)
+  )
+  const schoolArrearsEmployer = roundMoney(
+    schoolArrearsItems.filter(([item]) => !item.includes('个人')).reduce((sum, [, amount]) => sum + num(amount), 0)
+  )
+  const schoolPersonalTotal = roundMoney((school?.personal ?? 0) + schoolArrearsPersonal)
+  const schoolEmployerTotal = roundMoney((school?.employer ?? 0) + schoolArrearsEmployer)
+  const schoolTaxTotal = roundMoney(school?.tax ?? 0)
+  const schoolTotal = roundMoney(schoolPersonalTotal + schoolEmployerTotal + schoolTaxTotal)
+  const insuranceTax = roundMoney((input.insuranceTax ?? activeTax) - schoolTaxTotal)
   const regularInsuranceTotal = roundMoney(input.insuranceVoucherTotal - schoolTotal)
   const date = lastDayOfPayrollMonth(today)
   const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -161,6 +174,18 @@ export function buildVoucherSheet(
     { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: housingFund, summary: '住房公积金（个人）', partyCode: '996', partyName: '扣住房公积金' },
     { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: housingFund, summary: '住房公积金（单位）', hasDifference: true },
     { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: insuranceTax, summary: '个人所得税', partyCode: 994, partyName: '扣个人所得税' },
+    ...regularArrearsItems.map(([item, amount]): VoucherEntry => {
+      const isPersonal = item.includes('个人')
+      if (isPersonal) {
+        const party = item.includes('养老')
+          ? { partyCode: '999', partyName: '新养老保险' }
+          : item.includes('年金')
+            ? { partyCode: '998', partyName: '新职业年金' }
+            : { partyCode: '997', partyName: '新四险' }
+        return { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: num(amount), summary: item, ...party }
+      }
+      return { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: num(amount), summary: item, hasDifference: true }
+    }),
     { voucherNo: '3', subjectCode: '400101', subjectName: '一般公共预算财政拨款', credit: regularInsuranceTotal, summary: '五险一金、个税等', hasDifference: true },
     // 平行预算会计
     { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insurancePersonalPension, summary: '养老保险（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
@@ -175,24 +200,44 @@ export function buildVoucherSheet(
     { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: housingFund, summary: '住房公积金（个人）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
     { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: housingFund, summary: '住房公积金（单位）', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30113', econName: '住房公积金', hasDifference: true },
     { voucherNo: '3', subjectCode: '7201010101', subjectName: '财政拨款支出', debit: insuranceTax, summary: '个人所得税', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', econCode: '30101', econName: '基本工资', hasDifference: true },
+    ...regularArrearsItems.map(([item, amount]): VoucherEntry => {
+      const econ = departmentEconomicSubjectForSocialItem(item)
+      return {
+        voucherNo: '3',
+        subjectCode: '7201010101',
+        subjectName: '财政拨款支出',
+        debit: num(amount),
+        summary: item,
+        budgetCode: unit.budgetActiveCode,
+        budgetName: '人员支出',
+        functionCode: unit.functionCode,
+        functionName: unit.schoolLevel,
+        fundCode: '111',
+        fundName: '一般公共预算资金',
+        econCode: econ.code,
+        econName: econ.name,
+        hasDifference: true
+      }
+    }),
     { voucherNo: '3', subjectCode: '60010101', subjectName: '财政拨款预算收入', credit: regularInsuranceTotal, summary: '五险一金、个税等', budgetCode: unit.budgetActiveCode, budgetName: '人员支出', functionCode: unit.functionCode, functionName: unit.schoolLevel, fundCode: '111', fundName: '一般公共预算资金', hasDifference: true }
     )
   }
 
-  if (options.includeInsuranceVoucher && schoolTotal !== 0 && school) {
+  if (options.includeInsuranceVoucher && schoolTotal !== 0) {
     // 与用户提供的已入账凭证一致：校聘个人冲往来、单位另记费用，资金与在职分开。
     if (unit.unitFullName !== '沭阳塘沟高级中学') throw new Error('本单位缺少经确认的校聘保险/个税凭证编码，已停止生成')
     const summary = '缴校聘本期保险、个税'
     const budget = { voucherNo: '3' as const, budgetCode: '321322220000100002079', budgetName: '其他对个人和家庭补助', functionCode: '2050204', functionName: '高中教育', fundCode: '2', fundName: '财政专户管理资金', hasDifference: true, summary }
     entries.push(
-      { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: school.personal, partyCode: '001031', partyName: '校聘养老医疗工伤失业险', summary: '冲校聘个人保险代扣' },
-      { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: school.employer, summary: '缴校聘单位保险' },
-      { voucherNo: '3', subjectCode: '210207', subjectName: '应交个人所得税', debit: school.tax, summary: '缴校聘个税' },
+      { voucherNo: '3', subjectCode: '2307', subjectName: '其他应付款', debit: schoolPersonalTotal, partyCode: '001031', partyName: '校聘养老医疗工伤失业险', summary: '冲校聘个人保险代扣' },
+      { voucherNo: '3', subjectCode: '500101', subjectName: '工资福利费用', debit: schoolEmployerTotal, summary: '缴校聘单位保险' },
+      { voucherNo: '3', subjectCode: '210207', subjectName: '应交个人所得税', debit: schoolTaxTotal, summary: '缴校聘个税' },
       { voucherNo: '3', subjectCode: '410102', subjectName: '其他事业收入', credit: schoolTotal, summary },
       { ...budget, subjectCode: '7201010103', subjectName: '其他资金支出', debit: schoolTotal, econCode: '30199', econName: '其他工资福利支出' },
       { ...budget, subjectCode: '61010202', subjectName: '非专项资金收入', credit: schoolTotal }
     )
   }
+  assertVoucherBalanced(entries)
   const rows = entries.map((e) =>
     voucherRow(
       {
@@ -205,6 +250,20 @@ export function buildVoucherSheet(
     )
   )
   return { name: '凭证', columns: VOUCHER_COLUMNS, rows }
+}
+
+function assertVoucherBalanced(entries: VoucherEntry[]): void {
+  for (const voucherNo of ['1', '3'] as const) {
+    for (const isBudget of [false, true]) {
+      const group = entries.filter((e) => e.voucherNo === voucherNo && /^[67]/.test(e.subjectCode) === isBudget)
+      if (group.length === 0) continue
+      const debit = roundMoney(group.reduce((sum, e) => sum + num(e.debit), 0))
+      const credit = roundMoney(group.reduce((sum, e) => sum + num(e.credit), 0))
+      if (Math.abs(debit - credit) > 0.005) {
+        throw new Error(`凭证 ${voucherNo}（${isBudget ? '预算会计' : '财务会计'}）借贷不平：借方 ${debit.toFixed(2)} 元，贷方 ${credit.toFixed(2)} 元`)
+      }
+    }
+  }
 }
 
 function voucherRow(e: VoucherEntry, dateStr: string): Array<string | number> {
@@ -272,7 +331,8 @@ export function buildInsuranceVoucherUsage(
         ['生育保险', sumSocialByCanonicalName(socialSecurity, '生育保险')],
         ['失业保险（单位）', sumSocialByCanonicalName(socialSecurity, '失业保险单位')],
         ['失业保险（个人）', sumSocialByCanonicalName(socialSecurity, '失业保险个人')],
-        ['工伤保险', sumSocialByCanonicalName(socialSecurity, '工伤保险')]
+        ['工伤保险', sumSocialByCanonicalName(socialSecurity, '工伤保险')],
+        ...(socialSecurity.arrearsImportItems ?? [])
       ]
     : []
   rows.push(

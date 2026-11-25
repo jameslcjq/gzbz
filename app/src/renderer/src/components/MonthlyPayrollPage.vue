@@ -165,6 +165,8 @@ let voucherPageSummaryRequestId = 0
 let historyReportRequestId = 0
 const currentDate = ref(new Date())
 let currentDateTimer: ReturnType<typeof setInterval> | null = null
+let pushingVoucherResetTimer: number | null = null
+let pushingSalaryResetTimer: number | null = null
 
 onMounted(() => {
   currentDate.value = new Date()
@@ -178,6 +180,8 @@ onMounted(() => {
 onUnmounted(() => {
   if (currentDateTimer) clearInterval(currentDateTimer)
   if (salaryPreviewTimer) clearTimeout(salaryPreviewTimer)
+  if (pushingVoucherResetTimer !== null) window.clearTimeout(pushingVoucherResetTimer)
+  if (pushingSalaryResetTimer !== null) window.clearTimeout(pushingSalaryResetTimer)
   salaryPreviewRequestId += 1
   voucherPageSummaryRequestId += 1
 })
@@ -515,7 +519,9 @@ async function pushVoucherToIntegrated(row: MonthlyPayrollRun): Promise<void> {
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
-    setTimeout(() => {
+    if (pushingVoucherResetTimer !== null) window.clearTimeout(pushingVoucherResetTimer)
+    pushingVoucherResetTimer = window.setTimeout(() => {
+      pushingVoucherResetTimer = null
       if (pushingVoucherRunId.value === row.id) pushingVoucherRunId.value = null
     }, 800)
   }
@@ -538,7 +544,9 @@ async function pushSalaryImportsToIntegrated(row: MonthlyPayrollRun): Promise<vo
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
-    setTimeout(() => {
+    if (pushingSalaryResetTimer !== null) window.clearTimeout(pushingSalaryResetTimer)
+    pushingSalaryResetTimer = window.setTimeout(() => {
+      pushingSalaryResetTimer = null
       if (pushingSalaryRunId.value === row.id) pushingSalaryRunId.value = null
     }, 800)
   }
@@ -587,13 +595,17 @@ async function deleteHistoryRun(row: MonthlyPayrollRun) {
       '删除历史记录',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
     )
+  } catch {
+    return
+  }
+  try {
     const removed = await window.salaryApi.deleteMonthlyPayrollRun(row.id)
     if (removed) {
       ElMessage.success('历史记录已删除')
       await refreshHistory()
     }
-  } catch {
-    // 用户取消
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '删除历史记录失败')
   }
 }
 
@@ -601,6 +613,7 @@ const detected = computed(() => props.importWatcher?.monthlyPayroll)
 
 // 临时人员不是所有单位都有。开关在单位信息里，关闭时这条链路整个不出现。
 const hasTemporaryStaff = ref(false)
+const schoolHireSalaryPeriodMode = ref<'current-month' | 'previous-month'>('previous-month')
 let temporaryOptionRequestId = 0
 async function loadTemporaryStaffOption(): Promise<void> {
   const requestId = ++temporaryOptionRequestId
@@ -611,6 +624,9 @@ async function loadTemporaryStaffOption(): Promise<void> {
     const settings = await window.salaryApi.getUnitSettings()
     if (requestId !== temporaryOptionRequestId) return
     hasTemporaryStaff.value = Boolean(settings.hasTemporaryStaff)
+    schoolHireSalaryPeriodMode.value = settings.schoolHireSalaryPeriodMode === 'current-month'
+      ? 'current-month'
+      : 'previous-month'
     await refreshTemporaryPayrollState()
   } catch (error) {
     if (requestId !== temporaryOptionRequestId) return
@@ -634,7 +650,10 @@ const schoolHireEntryPeriod = computed(() => {
   }).sort().at(-1)
   const reportPeriod = next && next > selectedPeriodText.value ? next : selectedPeriodText.value
   const [year, month] = reportPeriod.split('-').map(Number)
-  return { reportPeriod, salaryPeriod: new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7) }
+  const salaryPeriod = schoolHireSalaryPeriodMode.value === 'current-month'
+    ? reportPeriod
+    : new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7)
+  return { reportPeriod, salaryPeriod }
 })
 let schoolHireHistorySequence = 0
 const schoolHireMonthOutputs = computed(() => schoolHireOutputs.value.filter(item => item.reportPeriod === selectedPeriodText.value))
@@ -791,6 +810,7 @@ watch(pushInProgress, (active) => { if (!active) void refreshSchoolHireHistory()
 const schoolHireReporter = ref<InstanceType<typeof TemporaryPayrollPage> | null>(null)
 const temporaryStateError = ref('')
 const temporarySalaryPeriod = computed(() => {
+  if (schoolHireSalaryPeriodMode.value === 'current-month') return selectedPeriodText.value
   const [year, month] = selectedPeriodText.value.split('-').map(Number)
   return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, '0')}`
 })
@@ -1285,9 +1305,45 @@ async function confirmMonthlyPayrollIdentityFallback(
   }
 }
 
+let personallyPaidTaxToken: string | undefined
+watch(selectedPeriodText, () => {
+  personallyPaidTaxToken = undefined
+})
+
 async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayload): Promise<WorkflowRunResult> {
   const inputSignature = JSON.stringify(currentPayload())
-  const result = await window.salaryApi.runWorkflow(name, payload)
+  let reviewedPayload = { ...payload, monthlyPayroll: { ...payload.monthlyPayroll, personallyPaidTaxToken } }
+  let result = await window.salaryApi.runWorkflow(name, reviewedPayload)
+  const taxReview = result.monthlyPayrollPersonalTaxReview
+  if (taxReview) {
+    try {
+      await ElMessageBox.confirm(h('div', {}, [
+        h('p', {}, `${taxReview.period} 所属期，以下人员本次工资未代扣个税。请确认名单和本人缴款情况。`),
+        h('ul', { style: { maxHeight: '45vh', overflow: 'auto' } }, taxReview.rows.map(row =>
+          h('li', { key: row.rowNumber }, `${row.name}　${formatMoney(row.amount)} 元　本人已缴`)
+        ))
+      ]), '核对未代扣个税', {
+        confirmButtonText: '确认本人已缴并继续',
+        cancelButtonText: '返回核对',
+        closeOnClickModal: false
+      })
+    } catch {
+      personallyPaidTaxToken = undefined
+      return { ...result, warnings: ['这批未代扣个税仍待核对'] }
+    }
+    if (JSON.stringify(currentPayload()) !== inputSignature) {
+      personallyPaidTaxToken = undefined
+      throw new Error('界面工资期或来源选择已变化，请重新预览')
+    }
+    personallyPaidTaxToken = taxReview.token
+    reviewedPayload = { ...reviewedPayload, monthlyPayroll: { ...reviewedPayload.monthlyPayroll, personallyPaidTaxToken } }
+    try {
+      result = await window.salaryApi.runWorkflow(name, reviewedPayload)
+    } catch (error) {
+      personallyPaidTaxToken = undefined
+      throw error
+    }
+  }
   const review = result.payrollWriteReview
   if (!review) return result
   const headings = ['姓名','证件号码','工资批次','字段','原值','新值','说明']
@@ -1297,12 +1353,21 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
       h('p',{},review.period+'：全部 '+review.rows.length+' 项差异。取消不会写入；包含其他批次清零和重算合计。'),
       h('div',{style:{maxHeight:'60vh',overflow:'auto'}},[h('table',{style:{borderCollapse:'collapse',width:'100%'}},[h('thead',{},[h('tr',{},headings.map(value=>h('th',{},value)))]),h('tbody',{},rows)])])
     ]),'核对工资回写的完整差异',{confirmButtonText:'确认全部差异并写入',cancelButtonText:'取消',customClass:'payroll-full-diff-dialog',closeOnClickModal:false})
-  } catch { return {...result,warnings:['已取消，未写入工资差异']} }
-  if (JSON.stringify(currentPayload())!==inputSignature) throw new Error('界面工资期或来源选择已变化，请重新预览')
-  return window.salaryApi.runWorkflow(name,{...payload,monthlyPayroll:{...payload.monthlyPayroll,payrollReviewToken:review.token}})
+  } catch {
+    personallyPaidTaxToken = undefined
+    return {...result,warnings:['已取消，未写入工资差异']}
+  }
+  if (JSON.stringify(currentPayload())!==inputSignature) {
+    personallyPaidTaxToken = undefined
+    throw new Error('界面工资期或来源选择已变化，请重新预览')
+  }
+  return window.salaryApi.runWorkflow(name,{...reviewedPayload,monthlyPayroll:{...reviewedPayload.monthlyPayroll,payrollReviewToken:review.token}})
 }
 
+let preprocessConfirming = false
+
 async function runPreprocess(): Promise<void> {
+  if (running.value || generating.value || preprocessConfirming) return
   if (!isSelectedMonthCurrent.value) {
     ElMessage.warning('工资报账只能处理当月业务，请切回当前月份')
     return
@@ -1315,7 +1380,13 @@ async function runPreprocess(): Promise<void> {
     ElMessage.warning(isSelectedMonthArchived.value ? `${selectedMonthDisplay.value}已月结` : '当前月份暂不可处理')
     return
   }
-  const confirmedMode = await confirmMonthlyPayrollPreprocess()
+  preprocessConfirming = true
+  let confirmedMode: boolean
+  try {
+    confirmedMode = await confirmMonthlyPayrollPreprocess()
+  } finally {
+    preprocessConfirming = false
+  }
   if (!confirmedMode) return
 
   running.value = true

@@ -228,18 +228,31 @@ export function setupImportIpc() {
           const placeholders = keys.map(() => '?').join(', ')
           const values = keys.map(k => rowObj[k])
 
-          // For simplicity, handle duplicate strategy by try-catch or INSERT OR IGNORE
           const tableSql = quoteIdent(tableName)
+          if (duplicateStrategy === 'overwrite') {
+            if (tableName === 'invoice') {
+              assertInvoiceOverwriteAllowed(db, rowObj)
+            }
+            const existingId = findExistingRowIdByUniqueIndex(db, tableName, rowObj)
+            if (existingId != null) {
+              const updatableKeys = keys.filter((k) => k !== 'id' && k !== 'sync_uid' && !k.startsWith('md_'))
+              if (updatableKeys.length > 0) {
+                const setClause = updatableKeys.map((k) => `${quoteIdent(k)} = ?`).join(', ')
+                const updateValues = updatableKeys.map((k) => rowObj[k])
+                const result = db.prepare(`UPDATE ${tableSql} SET ${setClause} WHERE id = ?`).run(...updateValues, existingId)
+                if (result.changes > 0) insertedCount++
+                else skippedCount++
+              } else {
+                skippedCount++
+              }
+              continue
+            }
+          }
+
           let sql = `INSERT INTO ${tableSql} (${cols}) VALUES (${placeholders})`
           if (duplicateStrategy === 'skip') {
-             sql = `INSERT OR IGNORE INTO ${tableSql} (${cols}) VALUES (${placeholders})`
-          } else if (duplicateStrategy === 'overwrite') {
-             if (tableName === 'invoice') {
-               assertInvoiceOverwriteAllowed(db, rowObj)
-             }
-             sql = `INSERT OR REPLACE INTO ${tableSql} (${cols}) VALUES (${placeholders})`
+            sql = `INSERT OR IGNORE INTO ${tableSql} (${cols}) VALUES (${placeholders})`
           }
-          
           const result = db.prepare(sql).run(...values)
           if (result.changes > 0) insertedCount++
           else skippedCount++
@@ -255,4 +268,30 @@ export function setupImportIpc() {
       return { success: false, error: error.message }
     }
   })
+}
+
+function findExistingRowIdByUniqueIndex(
+  db: ReturnType<typeof getDb>,
+  tableName: string,
+  rowObj: Record<string, any>
+): number | null {
+  const tableSql = quoteIdent(tableName)
+  if (rowObj.id != null && rowObj.id !== '') {
+    const byId = db.prepare(`SELECT id FROM ${tableSql} WHERE id = ? LIMIT 1`).get(rowObj.id) as { id: number } | undefined
+    if (byId?.id != null) return byId.id
+  }
+  const indexes = db.prepare(`PRAGMA index_list(${tableSql})`).all() as Array<{ name: string; unique: number }>
+  for (const idx of indexes) {
+    if (!idx.unique) continue
+    const cols = (db.prepare(`PRAGMA index_info(${quoteIdent(idx.name)})`).all() as Array<{ name: string | null }>)
+      .map((c) => c.name)
+      .filter((name): name is string => Boolean(name) && name !== 'sync_uid')
+    if (cols.length === 0) continue
+    if (cols.some((col) => rowObj[col] === undefined || rowObj[col] === null || rowObj[col] === '')) continue
+    const whereClause = cols.map((col) => `${quoteIdent(col)} = ?`).join(' AND ')
+    const values = cols.map((col) => rowObj[col])
+    const found = db.prepare(`SELECT id FROM ${tableSql} WHERE ${whereClause} LIMIT 1`).get(...values) as { id: number } | undefined
+    if (found?.id != null) return found.id
+  }
+  return null
 }

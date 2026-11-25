@@ -206,6 +206,7 @@ async function importExcelFile(filePath: string): Promise<void> {
 async function importExcelFileUnguarded(filePath: string): Promise<void> {
   const extension = extname(filePath).toLowerCase()
   if (!importableExtensions.has(extension) || basename(filePath).startsWith('~$')) return
+  let commitAttempted = false
   try {
   if (await isReimbursementInvoiceWorkbookFile(filePath)) {
     // 发票登记工作簿由报账模块只读取“发票登记”表；工资导入监控器不要抢先判失败。
@@ -226,6 +227,7 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
     // 已有行一律不动。下载阶段已按内容确认了工作簿；期间护栏阻止旧文件回滚/异常未来数据，
     // 在职/退休换表的人在写入前整份拦下，然后直接落库，不弹出字段差异确认。
     if (directImportMonthlyPayrollWorksheetNames.has(worksheet.name)) {
+      commitAttempted = true
       const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
         integratedAutoConfirm: true,
         backgroundImport: true
@@ -245,6 +247,7 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
     }
 
     // 其他表维持默认，需人工确认更新。
+    commitAttempted = true
     const summary = await commitExcelImport(filePath, worksheet.worksheetId, {
       integratedAutoConfirm: false,
       backgroundImport: true
@@ -282,7 +285,9 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
       message,
       createdAt: new Date().toISOString()
     })
-    await persistFailedLog(basename(filePath), message)
+    if (!commitAttempted) {
+      await persistFailedLog(basename(filePath), message)
+    }
   }
 }
 
@@ -421,7 +426,7 @@ async function waitForStableImportFile(filePath: string): Promise<boolean> {
     await sleep(250)
   }
 
-  return true
+  return false
 }
 
 function sleep(ms: number): Promise<void> {
@@ -439,8 +444,18 @@ function moveProcessedFile(filePath: string, marker: 'imported' | 'failed'): voi
       mkdirSync(targetFolder, { recursive: true })
       renameSync(filePath, targetPath)
     }
-  } catch {
-    // If a user removes the file during import, leave only the log record.
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'ENOENT') return
+    const reason = error instanceof Error ? error.message : String(error)
+    console.warn(`[excel-import-watcher] 移动已处理文件失败（${filePath}）：${reason}`)
+    pushMemoryLog({
+      fileName: basename(filePath),
+      ok: false,
+      importedRows: 0,
+      message: `文件已处理但无法移动到「${marker === 'imported' ? '已导入' : '导入失败'}」（可能正被 Excel 占用），请关闭文件后手动移走：${reason}`,
+      createdAt: new Date().toISOString()
+    })
   }
 }
 
@@ -620,13 +635,14 @@ async function isAnnualAdjustmentFile(filePath: string): Promise<boolean> {
 }
 
 export async function classifyMonthlyPayrollFile(filePath: string): Promise<MonthlyPayrollFileKind | undefined> {
-  if ((await isAnnualAdjustmentFile(filePath))) return undefined
+  // 先按工作簿内容判断是否为月度工资/社保/个税/校聘源文件，避免文件名启发式误拦月度文件。
   const facts = (await getWorkbookFacts(filePath))
   // 临时人员工资表放在最前：它同时含「姓名」「证件号码」，别的判定不该抢走它。
   if (facts.looksLikeTemporaryPayroll) return 'temporary-payroll'
   if (facts.looksLikeSalary) return 'salary'
   if (facts.looksLikeSocial) return 'social'
   if (facts.looksLikeTax) return 'tax'
+  if ((await isAnnualAdjustmentFile(filePath))) return undefined
   return undefined
 }
 

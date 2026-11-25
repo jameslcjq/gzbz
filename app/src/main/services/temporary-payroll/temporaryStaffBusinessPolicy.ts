@@ -48,7 +48,10 @@ export function partitionPayrollTax<T extends { idCard: string; name: string; ta
       if (row.taxAmount < 0) uncertain(`${location}校聘退税${row.taxAmount.toFixed(2)}元，需核实退税凭据，不能直接冲减本期付款`)
       result.school.push(row)
     }
-    else if (row.taxAmount !== 0) uncertain(`${location}税额${row.taxAmount.toFixed(2)}元，证件号码无法匹配在职或校聘名册`)
+    else if (row.taxAmount !== 0) {
+      const withholdingNote = row.taxAmount > 0 ? '，本次工资未代扣。请核对人员归属及缴款状态' : ''
+      uncertain(`${location}税额${row.taxAmount.toFixed(2)}元，证件号码无法匹配在职或校聘名册${withholdingNote}`)
+    }
   }
   return result
 }

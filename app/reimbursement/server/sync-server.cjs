@@ -31,14 +31,23 @@ function nowIso() {
   return new Date().toISOString()
 }
 
+const ALLOWED_ATTACHMENT_EXTS = new Set(['.pdf', '.ofd', '.jpg', '.jpeg', '.png', '.webp', '.bmp'])
+
+function corsHeaders() {
+  const allowedOrigin = process.env.FPGL_CORS_ORIGIN || 'http://127.0.0.1'
+  return {
+    'access-control-allow-origin': allowedOrigin,
+    'access-control-allow-headers': 'authorization, content-type, x-tenant-id',
+    'access-control-allow-methods': 'GET, POST, OPTIONS'
+  }
+}
+
 function jsonResponse(res, statusCode, body) {
   const text = JSON.stringify(body)
   res.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(text),
-    'access-control-allow-origin': '*',
-    'access-control-allow-headers': 'authorization, content-type, x-tenant-id',
-    'access-control-allow-methods': 'GET, POST, OPTIONS'
+    ...corsHeaders()
   })
   res.end(text)
 }
@@ -47,16 +56,19 @@ function readJson(req) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
+    let rejected = false
     req.on('data', (chunk) => {
+      if (rejected) return
       size += chunk.length
       if (size > 2 * 1024 * 1024) {
+        rejected = true
         reject(new HttpError(413, 'Payload too large'))
-        req.destroy()
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (rejected) return
       const raw = Buffer.concat(chunks).toString('utf8').trim()
       if (!raw) {
         resolve({})
@@ -68,7 +80,9 @@ function readJson(req) {
         reject(new HttpError(400, 'Invalid JSON body'))
       }
     })
-    req.on('error', reject)
+    req.on('error', (err) => {
+      if (!rejected) reject(err)
+    })
   })
 }
 
@@ -76,17 +90,23 @@ function readRequestBuffer(req, maxBytes = 10 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
+    let rejected = false
     req.on('data', (chunk) => {
+      if (rejected) return
       size += chunk.length
       if (size > maxBytes) {
+        rejected = true
         reject(new HttpError(413, '文件不能超过 10MB'))
-        req.destroy()
         return
       }
       chunks.push(chunk)
     })
-    req.on('end', () => resolve(Buffer.concat(chunks)))
-    req.on('error', reject)
+    req.on('end', () => {
+      if (!rejected) resolve(Buffer.concat(chunks))
+    })
+    req.on('error', (err) => {
+      if (!rejected) reject(err)
+    })
   })
 }
 
@@ -248,16 +268,51 @@ function sanitizeFileName(name) {
 
 function extensionFromFile(fileName, mimeType) {
   const ext = path.extname(fileName || '').toLowerCase()
-  if (ext) return ext
+  if (ext) {
+    if (!ALLOWED_ATTACHMENT_EXTS.has(ext)) {
+      throw new HttpError(400, `不支持的附件格式「${ext}」，仅允许 PDF、OFD 或常见图片`)
+    }
+    return ext
+  }
   const map = {
     'image/jpeg': '.jpg',
     'image/jpg': '.jpg',
     'image/png': '.png',
     'image/webp': '.webp',
     'image/bmp': '.bmp',
-    'application/pdf': '.pdf'
+    'application/pdf': '.pdf',
+    'application/ofd': '.ofd'
   }
-  return map[String(mimeType || '').toLowerCase()] || '.bin'
+  const resolved = map[String(mimeType || '').toLowerCase()]
+  if (!resolved) {
+    throw new HttpError(400, '不支持的附件类型，仅允许 PDF、OFD 或常见图片')
+  }
+  return resolved
+}
+
+function streamAttachmentFile(res, filePath, row, disposition) {
+  const safeContentType = ALLOWED_ATTACHMENT_EXTS.has(path.extname(filePath).toLowerCase())
+    ? (row.mime_type || 'application/octet-stream')
+    : 'application/octet-stream'
+  const safeDisposition = safeContentType.startsWith('image/') || safeContentType === 'application/pdf'
+    ? disposition
+    : 'attachment'
+  const stat = fs.statSync(filePath)
+  res.writeHead(200, {
+    'content-type': safeContentType,
+    'content-length': stat.size,
+    'x-content-type-options': 'nosniff',
+    'content-disposition': `${safeDisposition}; filename="${encodeURIComponent(row.file_name || row.id)}"`
+  })
+  const stream = fs.createReadStream(filePath)
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      jsonResponse(res, 500, { ok: false, error: '附件读取失败' })
+    } else {
+      res.destroy()
+    }
+  })
+  stream.pipe(res)
 }
 
 function attachmentStorageKey(tenantId, captureId, attachmentId, ext) {
@@ -1286,12 +1341,7 @@ function handleDesktopDownloadAttachment(_req, res, ctx, desktop, captureId, att
   if (!row) throw new HttpError(404, '附件不存在')
   const filePath = attachmentAbsolutePath(ctx, row.storage_key)
   if (!fs.existsSync(filePath)) throw new HttpError(404, '附件文件不存在')
-  res.writeHead(200, {
-    'content-type': row.mime_type || 'application/octet-stream',
-    'content-length': fs.statSync(filePath).size,
-    'content-disposition': `attachment; filename="${encodeURIComponent(row.file_name || row.id)}"`
-  })
-  fs.createReadStream(filePath).pipe(res)
+  streamAttachmentFile(res, filePath, row, 'attachment')
 }
 
 async function handleDesktopAck(req, res, ctx, desktop, id) {
@@ -1554,12 +1604,7 @@ function handleAdminDownloadAttachment(_req, res, ctx, captureId, attachmentId) 
   if (!row) throw new HttpError(404, '附件不存在')
   const filePath = attachmentAbsolutePath(ctx, row.storage_key)
   if (!fs.existsSync(filePath)) throw new HttpError(404, '附件文件不存在')
-  res.writeHead(200, {
-    'content-type': row.mime_type || 'application/octet-stream',
-    'content-length': fs.statSync(filePath).size,
-    'content-disposition': `inline; filename="${encodeURIComponent(row.file_name || row.id)}"`
-  })
-  fs.createReadStream(filePath).pipe(res)
+  streamAttachmentFile(res, filePath, row, 'inline')
 }
 
 function createApp(options = {}) {
@@ -1592,7 +1637,8 @@ function createApp(options = {}) {
   const server = http.createServer(async (req, res) => {
     try {
       if (req.method === 'OPTIONS') {
-        jsonResponse(res, 204, {})
+        res.writeHead(204, corsHeaders())
+        res.end()
         return
       }
 

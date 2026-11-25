@@ -19,6 +19,7 @@ import { parsePeriodText } from './temporaryPayrollWorkbook'
 
 export interface DeclarationParseRow extends DeclarationRow {
   sourceSheet: string
+  serialNumber?: string
   contributionWage: number
   contributionBase: number
   rate: number
@@ -75,6 +76,7 @@ export function parseDeclarationSheet(rows: CellValue[][], sheetName: string): D
   const supplementIndex = column('应补（退）费额(元)', '应补(退)费额(元)', '应补（退）费额', '应补(退)费额')
   const offsetIndex = column('抵缴金额(元)', '抵缴金额')
   const actualIndex = column('实际应缴纳费额(元)', '实际应缴纳费额')
+  const serialNumberIndex = column('社保流水号', '流水号')
 
   const amountChoice = AMOUNT_COLUMN_CANDIDATES.map((candidates) => ({
     label: candidates[0],
@@ -102,6 +104,7 @@ export function parseDeclarationSheet(rows: CellValue[][], sheetName: string): D
     parsed.push({
       rowIndex: index + 1,
       sourceSheet: sheetName ?? '',
+      serialNumber: serialNumberIndex >= 0 ? text(row[serialNumberIndex]) : '',
       unitCode: unitCodeIndex >= 0 ? text(row[unitCodeIndex]) : '',
       periodStart,
       periodEnd,

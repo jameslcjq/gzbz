@@ -46,12 +46,21 @@ const activeSalaryFields = [
   '实发工资合计'
 ]
 
+function findWorkbookSheet(workbook: XLSX.WorkBook, candidates: readonly string[]): XLSX.WorkSheet | undefined {
+  for (const name of candidates) {
+    if (workbook.Sheets[name]) return workbook.Sheets[name]
+  }
+  const normalizedTargets = new Set(candidates.map(normalizeHeader))
+  const matchedName = workbook.SheetNames.find((name) => normalizedTargets.has(normalizeHeader(name)))
+  return matchedName ? workbook.Sheets[matchedName] : undefined
+}
+
 export async function parseSalaryWorkbook(filePath: string): Promise<SalarySummary> {
   const workbook = await readWorkbook(filePath)
-  const activeSheet = workbook.Sheets['公办在职']
+  const activeSheet = findWorkbookSheet(workbook, ['公办在职'])
   if (!activeSheet) throw new Error('工资表缺少“公办在职”工作表')
 
-  const survivorSheet = workbook.Sheets['遗补'] ?? workbook.Sheets['遗属补助']
+  const survivorSheet = findWorkbookSheet(workbook, ['遗补', '遗属补助'])
   const activeRows = sheetToAoa(activeSheet)
   const survivorRows = survivorSheet ? sheetToAoa(survivorSheet) : []
 

@@ -25,8 +25,15 @@ export type WorksheetMeta = {
 
 export type PayrollWriteReview = { token: string; rows: SocialBaseReviewRow[]; period: string }
 
+export type MonthlyPayrollPersonalTaxReview = {
+  token: string
+  period: string
+  rows: Array<{ name: string; rowNumber: number; amount: number }>
+}
+
 export type RuleResult = {
   payrollWriteReview?: PayrollWriteReview
+  monthlyPayrollPersonalTaxReview?: MonthlyPayrollPersonalTaxReview
   ok: boolean
   affectedRows: number
   messages: string[]
@@ -50,6 +57,7 @@ export type MonthlyPayrollDataSourceMode = 'integrated' | 'salary-workbook'
 
 export type MonthlyPayrollWorkflowInput = {
   payrollReviewToken?: string
+  personallyPaidTaxToken?: string
   salaryWorkbookPath?: string
   socialSecurityWorkbookPath?: string
   taxWorkbookPath?: string
@@ -562,6 +570,8 @@ export type UnitSettings = {
    * ——单位随时可能开始或停止用临时人员，锁死它等于让开关不可用。
    */
   hasTemporaryStaff?: boolean
+  /** 月度报账时，校聘工资及其保险金额对应报账当月还是上月。 */
+  schoolHireSalaryPeriodMode?: 'current-month' | 'previous-month'
   /**
    * 职工大额医疗互助保险的每人每月标准，单位元。当前是 5 元。
    *

@@ -62,7 +62,7 @@ function normalizeRequest(input: TemporaryPayrollReportRequest, excel = false): 
   if (input.document !== undefined && !['ledger', 'salary-package', 'salary-sheet', 'salary-voucher'].includes(input.document)) throw new Error('校聘工资输出内容无效')
   if (input.reportPeriod !== undefined && (typeof input.reportPeriod !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.reportPeriod))) throw new Error('报账月份无效')
   return {
-    reportPeriod: input.reportPeriod ?? (input.document && input.document !== 'ledger' ? new Date(Date.UTC(Number(input.period.slice(0, 4)), Number(input.period.slice(5)), 1)).toISOString().slice(0, 7) : undefined),
+    reportPeriod: input.reportPeriod,
     document: input.document ?? 'ledger',
     period: input.period, version: input.version,
     includeEmployer: input.includeEmployer ?? excel,
@@ -78,7 +78,13 @@ function assertCurrent(request: Request, isCurrent: boolean): void {
 }
 
 async function loadReport(request: Request): Promise<Context> {
-  if ((await readUnitSettings()).hasTemporaryStaff !== true) throw new Error('本单位未启用临时人员，不能生成、导出或打印临时工资。')
+  const unitSettings = await readUnitSettings()
+  if (unitSettings.hasTemporaryStaff !== true) throw new Error('本单位未启用临时人员，不能生成、导出或打印临时工资。')
+  if (!request.reportPeriod && request.document !== 'ledger') {
+    request.reportPeriod = unitSettings.schoolHireSalaryPeriodMode === 'current-month'
+      ? request.period
+      : new Date(Date.UTC(Number(request.period.slice(0, 4)), Number(request.period.slice(5)), 1)).toISOString().slice(0, 7)
+  }
   const ledger = await getTemporaryPayrollLedger({ period: request.period, version: request.version })
   if (ledger.period !== request.period || ledger.importVersion !== request.version) throw new Error('临时工资月份或版本发生变化，请刷新')
   assertCurrent(request, ledger.isCurrent)
@@ -349,7 +355,7 @@ export async function getTemporaryPayrollOutputBundle(outputId: number): Promise
     if (!row) throw new Error('校聘记录已变化')
     const meta = JSON.parse(row.voucher_json)
     if (meta.numberingVersion !== 2) throw new Error('校聘凭证仍为旧编号，请重新生成后合并；原文件保留')
-    if (!item.filePath || createHash('sha256').update(readFileSync(item.filePath)).digest('hex') !== meta.fileHash) throw new Error('校聘记账凭证缺失或已变化，请核实后重新生成')
+    if (!item.filePath || !existsSync(item.filePath) || createHash('sha256').update(readFileSync(item.filePath)).digest('hex') !== meta.fileHash) throw new Error('校聘记账凭证缺失或已变化，请核实后重新生成')
     const book = await readExternalWorkbook(item.filePath)
     if (!book.Sheets['凭证']) throw new Error('校聘记账凭证缺少标准工作表')
     const rows = XLSX.utils.sheet_to_json<Array<string | number>>(book.Sheets['凭证'], { header: 1, defval: '', raw: true })
@@ -397,13 +403,13 @@ export async function exportCombinedPayrollReport(input: PayrollCombinedExportRe
 export async function generateTemporaryPayrollAccounting(input: TemporaryPayrollReportRequest): Promise<TemporaryPayrollAccountingResult> {
   return withExclusiveBusinessOperation('生成校聘工资报账', async () => {
     const context = await loadReport(normalizeRequest({ ...input, document: 'salary-package', requireCurrent: true, includeEmployer: false }))
-    const reportPeriod = context.request.reportPeriod ?? new Date(Date.UTC(Number(input.period.slice(0, 4)), Number(input.period.slice(5)), 1)).toISOString().slice(0, 7)
+    const reportPeriod = context.request.reportPeriod!
     context.request.reportPeriod = reportPeriod
     const accounting = buildSchoolHireAccountingVoucher(context.snapshot, reportPeriod)
     const existing = (await listTemporaryPayrollOutputs()).find(row => row.period === input.period && row.version === input.version && row.reportPeriod === reportPeriod && !row.outdated && row.hasAccountingVoucher)
     if (existing) {
       const saved = await get<{ voucher_json: string }>(await getDatabase(), 'SELECT voucher_json FROM temporary_payroll_outputs WHERE id=?', [existing.id])
-      if (saved && JSON.parse(saved.voucher_json).numberingVersion === 2 && existing.filePath && existing.salaryFilePath && createHash('sha256').update(readFileSync(existing.filePath)).digest('hex') === JSON.parse(saved.voucher_json).fileHash) {
+      if (saved && JSON.parse(saved.voucher_json).numberingVersion === 2 && existing.filePath && existing.salaryFilePath && existsSync(existing.filePath) && existsSync(existing.salaryFilePath) && createHash('sha256').update(readFileSync(existing.filePath)).digest('hex') === JSON.parse(saved.voucher_json).fileHash) {
         return { outputId: existing.id, voucherFilePath: existing.filePath, salaryFilePath: existing.salaryFilePath! }
       }
       if (existing.pushStatus === 'queued') throw new Error('已有校聘凭证正在推送，请先核实结果')

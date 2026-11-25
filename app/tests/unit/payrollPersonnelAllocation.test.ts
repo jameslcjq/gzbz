@@ -7,12 +7,34 @@ import fixture from '../fixtures/payroll-scope-current.json'
 import { buildVoucherSheet, departmentEconomicSubjectForSocialItem } from '../../src/main/services/monthly-payroll/voucherSheet'
 import type { UnitSettings } from '../../src/shared/types'
 import type { SocialSecuritySummary, TaxSummary } from '../../src/main/services/monthly-payroll/monthlyPayrollTypes'
-const scopeState = vi.hoisted(() => ({ noCurrent: false, periods: [] as string[] }))
+const scopeState = vi.hoisted(() => ({
+  missingInsurancePeriod: '' as string,
+  periods: [] as string[],
+  salaryPeriodMode: 'previous-month' as 'current-month' | 'previous-month',
+  extraArrearsRows: [] as Array<Record<string, unknown>>
+}))
 vi.mock('../../src/main/services/temporary-payroll/activeSideTotals', () => ({ loadActiveSideTotals: async () => active }))
-vi.mock('../../src/main/services/temporary-payroll/declarationWorkbook', () => ({ parseDeclarationWorkbook: async () => ({ rows: declarations() }) }))
+vi.mock('../../src/main/services/temporary-payroll/declarationWorkbook', () => ({
+  parseDeclarationWorkbook: async () => ({
+    rows: [
+      ...declarations(),
+      { ...declarations()[0], periodStart: '2026-09', periodEnd: '2026-09', amount: 7.25, contributionBase: 90450, serialNumber: 'SN-ACT' },
+      ...scopeState.extraArrearsRows
+    ]
+  })
+}))
 vi.mock('../../src/main/services/temporary-payroll/temporaryPayrollLedgerService', () => ({
-  readTemporaryPayrollUnitContext: async () => ({ enabled: true, unitKey: 'fixture', unitName: '沭阳塘沟高级中学' }),
-  readTemporaryPayrollStoredPeriod: async (_unit: string, period: string) => { scopeState.periods.push(period); return scopeState.noCurrent && period === '2026-10' ? undefined : { id: 1 } },
+  readTemporaryPayrollUnitContext: async () => ({
+    enabled: true,
+    unitKey: 'fixture',
+    unitName: '沭阳塘沟高级中学',
+    schoolHireSalaryPeriodMode: scopeState.salaryPeriodMode
+  }),
+  readTemporaryPayrollStoredPeriod: async (_unit: string, period: string) => {
+    const previousReads = scopeState.periods.filter(value => value === period).length
+    scopeState.periods.push(period)
+    return scopeState.missingInsurancePeriod === period && previousReads > 0 ? undefined : { id: 1 }
+  },
   readTemporaryPayrollLedgerRows: async () => schoolRows()
 }))
 import { assertPayrollOutputPersonnelScope } from '../../src/main/services/temporary-payroll/temporaryStaffOutputScope'
@@ -78,18 +100,130 @@ describe('R-GZ-20261019-SCOPE 本期人员分流', () => {
     }
     expect(departmentEconomicSubjectForSocialItem('校聘企业职工养老保险个人').code).toBe('30199')
   })
-  it('uses the tax salary month and current insurance month separately, preserving the original combined tax for payment checks', async () => {
-    scopeState.noCurrent = false; scopeState.periods = []
+  it('uses the configured school-hire salary month for both tax and insurance allocation', async () => {
+    scopeState.missingInsurancePeriod = ''; scopeState.periods = []; scopeState.salaryPeriodMode = 'previous-month'
     const tax: TaxSummary = { rows: [{ idCard: 'A', name: '虚构甲', taxAmount: 12, rowNumber: 2 }, { idCard: 'C', name: '虚构丙', taxAmount: 3, rowNumber: 3 }], totalTax: 15, missingIdCards: [], periods: [] }
     const social: SocialSecuritySummary = { byItem: {}, rowCount: 0, periods: [] }
     await assertPayrollOutputPersonnelScope('2026-10', '/fixture.xls', tax, undefined, social)
-    expect(scopeState.periods).toEqual(['2026-09', '2026-10'])
+    expect(scopeState.periods).toEqual(['2026-09', '2026-09'])
     expect(tax.totalTax).toBe(15)
     expect(tax.rows).toHaveLength(2)
     expect(tax.schoolHireTax).toBe(3)
+    expect(social.arrearsImportItems).toEqual([[`补缴${INSURANCE_ITEMS.find(item => item.key === fixture.items[0][0])!.label}（个人）`, 7.25]])
     expect(social.schoolHire).toMatchObject({ personal: 10, employer: 21, tax: 3 })
-    scopeState.noCurrent = true
-    await expect(assertPayrollOutputPersonnelScope('2026-10', '/fixture.xls', tax)).rejects.toThrow('不能使用2026-09工资中的保险金额替代本期依据')
-    scopeState.noCurrent = false
+
+    // 校验带补缴行的凭证 3 财务会计与预算会计双平衡，且在职补缴不误标校聘
+    const unit = { unitFullName: '沭阳塘沟高级中学', budgetActiveCode: 'FORMAL', functionCode: '2050204', schoolLevel: '高中教育' } as UnitSettings
+    const voucherWithArrears = buildVoucherSheet(
+      {
+        unit,
+        today: new Date(2026, 9, 1),
+        active: {},
+        socialSecurity: social,
+        activeTax: 12,
+        insuranceTax: 15,
+        actualPay: 0,
+        basicActual: 0,
+        teachingAge: 0,
+        ruralTotal: 0,
+        housing: 0,
+        performance: 0,
+        traffic: 0,
+        survivorTotal: 0,
+        retiredHousing: 0,
+        salaryReimburseTotal: 0,
+        insuranceVoucherTotal: 168 + 7.25,
+        withholdingTotal: 0,
+        salaryVoucherInsurance: 0
+      },
+      { includeSalaryVoucher: false, includeInsuranceVoucher: true }
+    )
+    expect(voucherWithArrears.rows.some(r => String(r[7]).includes('补缴机关事业单位基本养老保险（个人）'))).toBe(true)
+    for (const budget of [false, true]) {
+      const rows = voucherWithArrears.rows.filter(r => /^[67]/.test(String(r[3])) === budget)
+      expect(rows.reduce((sum, r) => sum + Number(r[5]) - Number(r[6]), 0)).toBeCloseTo(0, 2)
+    }
+
+    // 凭证 1 借贷不平时必须报错拦截
+    expect(() => buildVoucherSheet(
+      {
+        unit,
+        today: new Date(2026, 9, 1),
+        active: {},
+        activeTax: 0,
+        actualPay: 1800,
+        basicActual: 0,
+        teachingAge: 0,
+        ruralTotal: 0,
+        housing: 0,
+        performance: 0,
+        traffic: 0,
+        survivorTotal: 0,
+        retiredHousing: 2000,
+        salaryReimburseTotal: 2000,
+        insuranceVoucherTotal: 0,
+        withholdingTotal: 0,
+        salaryVoucherInsurance: 0
+      },
+      { includeSalaryVoucher: true, includeInsuranceVoucher: false }
+    )).toThrow('借贷不平')
+    scopeState.periods = []; scopeState.salaryPeriodMode = 'current-month'
+    await assertPayrollOutputPersonnelScope('2026-10', '/fixture.xls', tax)
+    expect(scopeState.periods).toEqual(['2026-09', '2026-10'])
+
+    scopeState.missingInsurancePeriod = '2026-09'; scopeState.periods = []; scopeState.salaryPeriodMode = 'previous-month'
+    await expect(assertPayrollOutputPersonnelScope('2026-10', '/fixture.xls', tax)).rejects.toThrow('2026-09校聘工资台账未保存')
+    scopeState.missingInsurancePeriod = ''
+  })
+
+  it('attributes shared-scope arrears by same-period batch/serial and defaults unmatched shared arrears to regular with warning', async () => {
+    scopeState.missingInsurancePeriod = ''
+    scopeState.periods = []
+    scopeState.salaryPeriodMode = 'previous-month'
+    scopeState.extraArrearsRows = [
+      // 同所属期 2026-09、同人数(2)+基数(90450) 对齐机关养老 → 自动归在职，无提醒
+      {
+        rowIndex: 91,
+        unitCode: 'TEST',
+        periodStart: '2026-09',
+        periodEnd: '2026-09',
+        headcount: 2,
+        contributionBase: 90450,
+        serialNumber: 'SN-UNEMP',
+        chargeType: '正常应缴',
+        projectName: '失业保险费',
+        itemName: '失业保险(个人缴纳)',
+        amount: 452.34
+      },
+      // 同所属期 2026-09、无养老对照的 1 人医保 → 默认归在职并输出提醒
+      {
+        rowIndex: 92,
+        unitCode: 'TEST',
+        periodStart: '2026-09',
+        periodEnd: '2026-09',
+        headcount: 1,
+        contributionBase: 5025,
+        serialNumber: 'SN-MED-ONLY',
+        chargeType: '正常应缴',
+        projectName: '基本医疗保险费',
+        itemName: '职工基本医疗保险(个人缴纳)',
+        amount: 100.5
+      }
+    ]
+    try {
+      const social: SocialSecuritySummary = { byItem: {}, rowCount: 0, periods: [] }
+      await assertPayrollOutputPersonnelScope('2026-10', '/fixture.xls', undefined, undefined, social)
+      expect(social.arrearsImportItems).toEqual([
+        [`补缴${INSURANCE_ITEMS.find(item => item.key === fixture.items[0][0])!.label}（个人）`, 7.25],
+        ['补缴失业保险（个人）', 452.34],
+        ['补缴职工基本医疗保险（个人）', 100.5]
+      ])
+      expect(social.arrearsWarnings).toHaveLength(1)
+      expect(social.arrearsWarnings![0]).toContain('100.50')
+      expect(social.arrearsWarnings![0]).toContain('已默认按在职补缴处理')
+      expect(social.arrearsWarnings![0]).not.toContain('452.34')
+    } finally {
+      scopeState.extraArrearsRows = []
+    }
   })
 })

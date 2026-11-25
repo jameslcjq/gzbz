@@ -64,7 +64,8 @@ function getDbPath(): string {
 }
 
 function buildUrl(host = getHost(), port = getPort()): string {
-  return `http://${host}:${port}`
+  const connectableHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
+  return `http://${connectableHost}:${port}`
 }
 
 function normalizeStatus(error = lastError): MobileSyncServerStatus {

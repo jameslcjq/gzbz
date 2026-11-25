@@ -1,13 +1,39 @@
+import { classifyDeclarationRow, type DeclarationRow } from '../../../shared/insuranceDeclaration'
+import { INSURANCE_ITEMS, type InsuranceItemDefinition } from '../../../shared/temporaryPayroll'
 import { loadActiveSideTotals } from './activeSideTotals'
-import { parseDeclarationWorkbook } from './declarationWorkbook'
+import { parseDeclarationWorkbook, type DeclarationParseRow } from './declarationWorkbook'
 import { partitionPayrollTax } from './temporaryStaffBusinessPolicy'
 import { readTemporaryPayrollUnitContext, readTemporaryPayrollStoredPeriod, readTemporaryPayrollLedgerRows } from './temporaryPayrollLedgerService'
 import { allocateCurrentInsurance } from '../monthly-payroll/monthlyPayrollInsuranceAllocation'
-import { roundMoney } from '../monthly-payroll/monthlyPayrollUtils'
+import { formatMoney, roundMoney } from '../monthly-payroll/monthlyPayrollUtils'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import type { MonthlyPayrollPersonalTaxReview } from '../../../shared/types'
 import type { TemporaryPayrollLedgerRow } from '../../../shared/temporaryPayrollLedger'
 import type { SalarySummary, SocialSecuritySummary, TaxSummary } from '../monthly-payroll/monthlyPayrollTypes'
+
+export type PersonallyPaidPayrollTax = MonthlyPayrollPersonalTaxReview & { sourceSha256: string; total: number }
+
+type PayrollTaxConfirmation = {
+  sourceSha256: string
+  token?: string
+}
+
+export class PayrollPersonalTaxReviewRequired extends Error {
+  constructor(readonly review: MonthlyPayrollPersonalTaxReview) {
+    super('请核对未从工资代扣的个税是否由本人缴纳')
+  }
+}
+
+export function payrollTaxSourceFingerprint(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+export function personallyPaidTaxMessage(confirmation: PersonallyPaidPayrollTax | undefined): string {
+  if (!confirmation) return ''
+  const details = confirmation.rows.map(row => `${row.name} ${formatMoney(row.amount)} 元`).join('、')
+  return `个税本人已缴（${confirmation.period}所属期）：${details}`
+}
 
 const normalize = (id: string): string => id.replace(/[\s,]/g, '').toUpperCase()
 
@@ -50,17 +76,134 @@ export async function readSavedPayrollTaxScope(period: string): Promise<TaxSumma
   const [{ parseTaxWorkbook }, { validateMonthlyPayrollSourcePeriods }] = await Promise.all([import('../monthly-payroll/monthlyPayrollParsers'), import('../monthly-payroll/monthlyPayrollPeriodChecks')])
   const version = versions[0]
   const path = version.archivePath!
-  const fingerprint = () => createHash('sha256').update(readFileSync(path)).digest('hex')
+  const fingerprint = () => payrollTaxSourceFingerprint(path)
   if (fingerprint() !== version.sha256) throw new Error('本期个税依据副本已变化，请重新预处理')
   const tax = await parseTaxWorkbook(path)
   validateMonthlyPayrollSourcePeriods({ year, month }, undefined, tax)
   if (fingerprint() !== version.sha256) throw new Error('读取期间个税依据已变化，请重新核对')
-  await assertPayrollOutputPersonnelScope(period, undefined, tax)
+  await assertPayrollOutputPersonnelScope(period, undefined, tax, undefined, undefined, { sourceSha256: version.sha256 })
   return tax
 }
 
+type ClassifiedArrearsRow = {
+  row: DeclarationParseRow
+  definition: InsuranceItemDefinition
+  side: 'personal' | 'employer'
+}
+
+/**
+ * 往期补缴归属（两层判定）：
+ * 1) 专属险种（机关养老/职业年金→在职，企业养老→校聘），以及同所属期内与专属险种
+ *    同流水号或同（人数+缴费基数）的共有险种，自动确定归属；
+ * 2) 仍无法自动区分的共有险种（如仅补缴医保/生育且无养老行），默认归在职并生成醒目提醒。
+ */
+function partitionDeclarationArrears(
+  rows: readonly DeclarationParseRow[],
+  period: string,
+  schoolHireEnabled: boolean
+): {
+  currentRows: DeclarationRow[]
+  arrearsImportItems: Array<[string, number]>
+  arrearsWarnings: string[]
+} {
+  const currentRows: DeclarationRow[] = []
+  const arrearsRows: ClassifiedArrearsRow[] = []
+
+  for (const row of rows) {
+    const historical = Boolean(row.periodStart && row.periodEnd && row.periodEnd < period)
+    const markedArrears = row.periodStart === period && row.periodEnd === period && row.chargeType.includes('补缴')
+    if (!historical && !markedArrears) {
+      currentRows.push(row)
+      continue
+    }
+    if (row.amount === 0) continue
+    const classified = classifyDeclarationRow(row)
+    if (!classified.ok) throw new Error(`社保第${row.rowIndex}行补缴项目「${row.itemName}」无法确定险种或缴费方`)
+    const definition = INSURANCE_ITEMS.find(item => item.key === classified.item)!
+    arrearsRows.push({ row, definition, side: classified.side })
+  }
+
+  const periodKeyOf = (row: DeclarationParseRow) => `${row.periodStart || ''}~${row.periodEnd || ''}`
+  const serialKeyOf = (row: DeclarationParseRow) => row.serialNumber ? `${periodKeyOf(row)}|serial:${row.serialNumber}` : ''
+  const batchKeyOf = (row: DeclarationParseRow) =>
+    row.headcount > 0 && (row.contributionBase ?? 0) > 0
+      ? `${periodKeyOf(row)}|batch:${row.headcount}|${roundMoney(row.contributionBase)}`
+      : ''
+
+  const activeSerials = new Set<string>()
+  const schoolSerials = new Set<string>()
+  const activeBatches = new Set<string>()
+  const schoolBatches = new Set<string>()
+
+  if (schoolHireEnabled) {
+    for (const entry of arrearsRows) {
+      if (entry.definition.scope === 'active-only') {
+        const s = serialKeyOf(entry.row)
+        const b = batchKeyOf(entry.row)
+        if (s) activeSerials.add(s)
+        if (b) activeBatches.add(b)
+      } else if (entry.definition.scope === 'temporary-only') {
+        const s = serialKeyOf(entry.row)
+        const b = batchKeyOf(entry.row)
+        if (s) schoolSerials.add(s)
+        if (b) schoolBatches.add(b)
+      }
+    }
+  }
+
+  const arrearsImportItems: Array<[string, number]> = []
+  const defaultedDetails: string[] = []
+  let defaultedTotal = 0
+
+  for (const { row, definition, side } of arrearsRows) {
+    let cohort = ''
+    if (schoolHireEnabled) {
+      if (definition.scope === 'temporary-only') {
+        cohort = '校聘'
+      } else if (definition.scope === 'shared') {
+        const s = serialKeyOf(row)
+        const b = batchKeyOf(row)
+        const bySerialActive = Boolean(s && activeSerials.has(s))
+        const bySerialSchool = Boolean(s && schoolSerials.has(s))
+        const byBatchActive = Boolean(b && activeBatches.has(b))
+        const byBatchSchool = Boolean(b && schoolBatches.has(b))
+
+        if (bySerialSchool && !bySerialActive) {
+          cohort = '校聘'
+        } else if (bySerialActive && !bySerialSchool) {
+          cohort = ''
+        } else if (byBatchSchool && !byBatchActive) {
+          cohort = '校聘'
+        } else if (byBatchActive && !byBatchSchool) {
+          cohort = ''
+        } else {
+          cohort = ''
+          const periodLabel = row.periodStart === row.periodEnd ? row.periodStart : `${row.periodStart}~${row.periodEnd}`
+          defaultedTotal = roundMoney(defaultedTotal + row.amount)
+          defaultedDetails.push(`${periodLabel} ${row.itemName}（${row.headcount}人，${formatMoney(row.amount)}元）`)
+        }
+      }
+    }
+    const sideLabel = side === 'personal' ? '个人' : '单位'
+    arrearsImportItems.push([`${cohort}补缴${definition.label}（${sideLabel}）`, row.amount])
+  }
+
+  const arrearsWarnings = defaultedDetails.length
+    ? [`往期社保共有险种补缴共 ${defaultedDetails.length} 笔（合计 ${formatMoney(defaultedTotal)} 元）无同批养老/年金对照，已默认按在职补缴处理，如含校聘人员请人工核对：${defaultedDetails.join('；')}`]
+    : []
+
+  return { currentRows, arrearsImportItems, arrearsWarnings }
+}
+
 /** Validate before any payroll recomputation or output, for both source modes. */
-export async function assertPayrollOutputPersonnelScope(period: string, declarationPath: string | undefined, tax: TaxSummary | undefined, salary?: SalarySummary, socialSecurity?: SocialSecuritySummary): Promise<void> {
+export async function assertPayrollOutputPersonnelScope(
+  period: string,
+  declarationPath: string | undefined,
+  tax: TaxSummary | undefined,
+  salary?: SalarySummary,
+  socialSecurity?: SocialSecuritySummary,
+  confirmation?: PayrollTaxConfirmation
+): Promise<PersonallyPaidPayrollTax | undefined> {
   if (!declarationPath && !tax) return
   const active = salary ? {
     headcount: new Set(salary.activePeople.map(person => person.idCard.replace(/[\s,]/g, '').toUpperCase()).filter(Boolean)).size,
@@ -72,31 +215,77 @@ export async function assertPayrollOutputPersonnelScope(period: string, declarat
   const [year, month] = period.split('-').map(Number)
   const previous = new Date(year, month - 2, 1)
   const taxPeriod = `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, '0')}`
+  const schoolHireSalaryPeriod = unit.schoolHireSalaryPeriodMode === 'current-month' ? period : taxPeriod
   const taxLedger = unit.enabled && tax ? await readTemporaryPayrollStoredPeriod(unit.unitKey, taxPeriod) : undefined
   const taxPeople = taxLedger ? await readTemporaryPayrollLedgerRows(taxLedger.id) : []
   // 正式入口已按申报所属期验证为上月；再次核验，避免独立核对绕过期间约束。
   if (tax?.periods.length && tax.periods.some(range => range.startMonth !== taxPeriod || range.endMonth !== taxPeriod)) throw new Error(`个税所属期与${taxPeriod}校聘工资不一致`)
-  const split = tax ? classifyPayrollTax(tax, active.idCards, taxPeople, taxPeriod) : undefined
+  const regularIds = new Set(active.idCards.map(normalize))
+  const schoolIds = new Set(taxPeople.map(row => normalize(row.idCard)))
+  const candidates = confirmation ? (tax?.rows ?? []).filter(row => {
+    const id = normalize(row.idCard)
+    return id && !regularIds.has(id) && !schoolIds.has(id) && Number.isFinite(row.taxAmount) && row.taxAmount > 0
+  }) : []
+  const candidateSet = new Set(candidates)
+  // 暂用零额核对完整名单，保留重复证件、校聘已扣金额等校验。
+  const checkedTax = tax && candidates.length ? {
+    ...tax,
+    rows: tax.rows.map(row => candidateSet.has(row) ? { ...row, taxAmount: 0 } : row)
+  } : tax
+  const split = checkedTax ? classifyPayrollTax(checkedTax, active.idCards, taxPeople, taxPeriod) : undefined
+  let personallyPaid: PersonallyPaidPayrollTax | undefined
+  if (confirmation && candidates.length) {
+    const token = createHash('sha256').update(JSON.stringify([
+      taxPeriod,
+      confirmation.sourceSha256,
+      candidates.map(row => [normalize(row.idCard), row.taxAmount, row.rowNumber])
+    ])).digest('hex')
+    const rows = candidates.map(row => ({ name: row.name, rowNumber: row.rowNumber, amount: row.taxAmount }))
+    const review = { token, period: taxPeriod, rows }
+    if (confirmation.token !== token) {
+      const { listMonthlyPayrollSourceVersions } = await import('../monthly-payroll/monthlyPayrollSources')
+      const versions = await listMonthlyPayrollSourceVersions(year, month)
+      const saved = versions.find(version => version.kind === 'tax' && version.status === 'current' && version.sha256 === confirmation.sourceSha256)
+      if (saved?.summary.personallyPaidTaxToken !== token) throw new PayrollPersonalTaxReviewRequired(review)
+    }
+    personallyPaid = {
+      ...review,
+      sourceSha256: confirmation.sourceSha256,
+      total: roundMoney(candidates.reduce((sum, row) => sum + row.taxAmount, 0))
+    }
+    const candidateIds = new Set(candidates.map(row => normalize(row.idCard)))
+    if (split) split.unmatched = split.unmatched.filter(row => !candidateIds.has(normalize(row.idCard)))
+  }
   const schoolTax = roundMoney(split?.school.reduce((sum, row) => sum + row.taxAmount, 0) ?? 0)
   let scopedSocial: SocialSecuritySummary | undefined
   if (declarationPath) {
     const parsed = await parseDeclarationWorkbook(declarationPath)
-    const insuranceLedger = unit.enabled ? await readTemporaryPayrollStoredPeriod(unit.unitKey, period) : undefined
+    const { currentRows, arrearsImportItems, arrearsWarnings } = partitionDeclarationArrears(parsed.rows, period, unit.enabled)
+    const insuranceLedger = unit.enabled ? await readTemporaryPayrollStoredPeriod(unit.unitKey, schoolHireSalaryPeriod) : undefined
     const insurancePeople = insuranceLedger ? await readTemporaryPayrollLedgerRows(insuranceLedger.id) : []
     if (unit.enabled && !insurancePeople.length) {
       // 先展示本期在职与申报的具体差异，不能拿上月工资替代本期保险。
-      try { allocateCurrentInsurance(parsed.rows, period, active, [], schoolTax) }
-      catch (error) { throw new Error(`${error instanceof Error ? error.message : String(error)}\n${period}校聘保险台账未保存，不能使用${taxPeriod}工资中的保险金额替代本期依据。`) }
+      try { allocateCurrentInsurance(currentRows, period, active, [], schoolTax) }
+      catch (error) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}\n${schoolHireSalaryPeriod}校聘工资台账未保存，不能取得本期校聘保险金额。`)
+      }
     }
-    scopedSocial = allocateCurrentInsurance(parsed.rows, period, active, insurancePeople, schoolTax)
+    scopedSocial = allocateCurrentInsurance(currentRows, period, active, insurancePeople, schoolTax)
+    scopedSocial.arrearsImportItems = arrearsImportItems
+    if (arrearsWarnings.length) scopedSocial.arrearsWarnings = arrearsWarnings
     if (schoolTax && !scopedSocial.schoolHire) scopedSocial.schoolHire = { byItem: {}, regularByItem: { ...scopedSocial.byItem }, personal: 0, employer: 0, tax: schoolTax }
     if (scopedSocial.schoolHire && scopedSocial.schoolHire.personal + scopedSocial.schoolHire.employer + schoolTax !== 0 && unit.unitName !== '沭阳塘沟高级中学') throw new Error('本单位缺少经确认的校聘保险/个税凭证编码，已停止生成')
   }
   // 全部验证通过才把内存输入换成核验结果，不写工资台账或覆盖原始文件。
   if (tax && split) {
-    // 保留原申报全额供最终付款勾稽；工资与凭证按schoolHireTax明确区分。
+    // 原文件留作申报依据，报账金额只包含学校应缴部分。
+    if (personallyPaid) {
+      tax.rows = tax.rows.filter(row => !candidateSet.has(row))
+      tax.totalTax = roundMoney(tax.totalTax - personallyPaid.total)
+    }
     tax.schoolHireTax = schoolTax
     tax.personnelScope = split
   }
   if (socialSecurity && scopedSocial) Object.assign(socialSecurity, scopedSocial)
+  return personallyPaid
 }
