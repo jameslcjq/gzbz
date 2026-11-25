@@ -8,7 +8,12 @@ import { allocateCurrentInsurance } from '../monthly-payroll/monthlyPayrollInsur
 import { formatMoney, roundMoney } from '../monthly-payroll/monthlyPayrollUtils'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import type { MonthlyPayrollPersonalTaxReview } from '../../../shared/types'
+import type {
+  MonthlyPayrollArrearsAttributionReview,
+  MonthlyPayrollArrearsAttributionRow,
+  MonthlyPayrollArrearsAttributionSelection,
+  MonthlyPayrollPersonalTaxReview
+} from '../../../shared/types'
 import type { TemporaryPayrollLedgerRow } from '../../../shared/temporaryPayrollLedger'
 import type { SalarySummary, SocialSecuritySummary, TaxSummary } from '../monthly-payroll/monthlyPayrollTypes'
 
@@ -19,9 +24,20 @@ type PayrollTaxConfirmation = {
   token?: string
 }
 
+type PayrollArrearsAttributionOptions = {
+  requireReview?: boolean
+  selection?: MonthlyPayrollArrearsAttributionSelection
+}
+
 export class PayrollPersonalTaxReviewRequired extends Error {
   constructor(readonly review: MonthlyPayrollPersonalTaxReview) {
     super('请核对未从工资代扣的个税是否由本人缴纳')
+  }
+}
+
+export class PayrollArrearsAttributionReviewRequired extends Error {
+  constructor(readonly review: MonthlyPayrollArrearsAttributionReview) {
+    super('请确认无法自动区分的往期社保补缴归属（在职或校聘）')
   }
 }
 
@@ -100,7 +116,8 @@ type ClassifiedArrearsRow = {
 function partitionDeclarationArrears(
   rows: readonly DeclarationParseRow[],
   period: string,
-  schoolHireEnabled: boolean
+  schoolHireEnabled: boolean,
+  arrearsOptions?: PayrollArrearsAttributionOptions
 ): {
   currentRows: DeclarationRow[]
   arrearsImportItems: Array<[string, number]>
@@ -151,12 +168,19 @@ function partitionDeclarationArrears(
     }
   }
 
-  const arrearsImportItems: Array<[string, number]> = []
-  const defaultedDetails: string[] = []
-  let defaultedTotal = 0
+  const resolvedEntries: Array<{
+    entry: ClassifiedArrearsRow
+    cohort: '' | '校聘'
+    ambiguousKey?: string
+    periodLabel?: string
+  }> = []
+  const ambiguousRows: MonthlyPayrollArrearsAttributionRow[] = []
 
-  for (const { row, definition, side } of arrearsRows) {
-    let cohort = ''
+  for (const entry of arrearsRows) {
+    const { row, definition } = entry
+    let cohort: '' | '校聘' = ''
+    let ambiguousKey: string | undefined
+    let periodLabel: string | undefined
     if (schoolHireEnabled) {
       if (definition.scope === 'temporary-only') {
         cohort = '校聘'
@@ -177,12 +201,55 @@ function partitionDeclarationArrears(
         } else if (byBatchActive && !byBatchSchool) {
           cohort = ''
         } else {
-          cohort = ''
-          const periodLabel = row.periodStart === row.periodEnd ? row.periodStart : `${row.periodStart}~${row.periodEnd}`
-          defaultedTotal = roundMoney(defaultedTotal + row.amount)
-          defaultedDetails.push(`${periodLabel} ${row.itemName}（${row.headcount}人，${formatMoney(row.amount)}元）`)
+          periodLabel = row.periodStart === row.periodEnd ? row.periodStart : `${row.periodStart}~${row.periodEnd}`
+          ambiguousKey = `row:${row.rowIndex}:${periodLabel}:${row.itemName}:${formatMoney(row.amount)}`
+          ambiguousRows.push({
+            key: ambiguousKey,
+            rowIndex: row.rowIndex,
+            period: periodLabel,
+            itemName: row.itemName,
+            headcount: row.headcount,
+            amount: row.amount,
+            defaultCohort: 'regular'
+          })
         }
       }
+    }
+    resolvedEntries.push({ entry, cohort, ambiguousKey, periodLabel })
+  }
+
+  const selection = arrearsOptions?.selection
+  let selectionApplied = false
+  if (ambiguousRows.length) {
+    const token = createHash('sha256').update(JSON.stringify([
+      period,
+      ambiguousRows.map(row => [row.key, row.headcount, row.amount])
+    ])).digest('hex')
+    const decisions = selection?.token === token ? selection.decisions : undefined
+    const allDecided = Boolean(
+      decisions &&
+      ambiguousRows.every(row => decisions[row.key] === 'regular' || decisions[row.key] === 'school')
+    )
+    if (allDecided && decisions) {
+      selectionApplied = true
+      for (const item of resolvedEntries) {
+        if (!item.ambiguousKey) continue
+        item.cohort = decisions[item.ambiguousKey] === 'school' ? '校聘' : ''
+      }
+    } else if (arrearsOptions?.requireReview) {
+      throw new PayrollArrearsAttributionReviewRequired({ token, period, rows: ambiguousRows })
+    }
+  }
+
+  const arrearsImportItems: Array<[string, number]> = []
+  const defaultedDetails: string[] = []
+  let defaultedTotal = 0
+
+  for (const { entry, cohort, ambiguousKey, periodLabel } of resolvedEntries) {
+    const { row, definition, side } = entry
+    if (ambiguousKey && !selectionApplied) {
+      defaultedTotal = roundMoney(defaultedTotal + row.amount)
+      defaultedDetails.push(`${periodLabel} ${row.itemName}（${row.headcount}人，${formatMoney(row.amount)}元）`)
     }
     const sideLabel = side === 'personal' ? '个人' : '单位'
     arrearsImportItems.push([`${cohort}补缴${definition.label}（${sideLabel}）`, row.amount])
@@ -202,7 +269,8 @@ export async function assertPayrollOutputPersonnelScope(
   tax: TaxSummary | undefined,
   salary?: SalarySummary,
   socialSecurity?: SocialSecuritySummary,
-  confirmation?: PayrollTaxConfirmation
+  confirmation?: PayrollTaxConfirmation,
+  arrearsOptions?: PayrollArrearsAttributionOptions
 ): Promise<PersonallyPaidPayrollTax | undefined> {
   if (!declarationPath && !tax) return
   const active = salary ? {
@@ -260,7 +328,7 @@ export async function assertPayrollOutputPersonnelScope(
   let scopedSocial: SocialSecuritySummary | undefined
   if (declarationPath) {
     const parsed = await parseDeclarationWorkbook(declarationPath)
-    const { currentRows, arrearsImportItems, arrearsWarnings } = partitionDeclarationArrears(parsed.rows, period, unit.enabled)
+    const { currentRows, arrearsImportItems, arrearsWarnings } = partitionDeclarationArrears(parsed.rows, period, unit.enabled, arrearsOptions)
     const insuranceLedger = unit.enabled ? await readTemporaryPayrollStoredPeriod(unit.unitKey, schoolHireSalaryPeriod) : undefined
     const insurancePeople = insuranceLedger ? await readTemporaryPayrollLedgerRows(insuranceLedger.id) : []
     if (unit.enabled && !insurancePeople.length) {
@@ -273,8 +341,10 @@ export async function assertPayrollOutputPersonnelScope(
     scopedSocial = allocateCurrentInsurance(currentRows, period, active, insurancePeople, schoolTax)
     scopedSocial.arrearsImportItems = arrearsImportItems
     if (arrearsWarnings.length) scopedSocial.arrearsWarnings = arrearsWarnings
-    if (schoolTax && !scopedSocial.schoolHire) scopedSocial.schoolHire = { byItem: {}, regularByItem: { ...scopedSocial.byItem }, personal: 0, employer: 0, tax: schoolTax }
-    if (scopedSocial.schoolHire && scopedSocial.schoolHire.personal + scopedSocial.schoolHire.employer + schoolTax !== 0 && unit.unitName !== '沭阳塘沟高级中学') throw new Error('本单位缺少经确认的校聘保险/个税凭证编码，已停止生成')
+    const hasSchoolArrears = arrearsImportItems.some(([label, amount]) => label.startsWith('校聘') && amount !== 0)
+    if ((schoolTax || hasSchoolArrears) && !scopedSocial.schoolHire) scopedSocial.schoolHire = { byItem: {}, regularByItem: { ...scopedSocial.byItem }, personal: 0, employer: 0, tax: schoolTax }
+    const schoolArrearsTotal = roundMoney(arrearsImportItems.filter(([label]) => label.startsWith('校聘')).reduce((sum, [, amount]) => sum + amount, 0))
+    if (scopedSocial.schoolHire && scopedSocial.schoolHire.personal + scopedSocial.schoolHire.employer + schoolTax + schoolArrearsTotal !== 0 && unit.unitName !== '沭阳塘沟高级中学') throw new Error('本单位缺少经确认的校聘保险/个税凭证编码，已停止生成')
   }
   // 全部验证通过才把内存输入换成核验结果，不写工资台账或覆盖原始文件。
   if (tax && split) {

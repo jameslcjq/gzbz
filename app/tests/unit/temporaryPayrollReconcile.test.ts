@@ -170,6 +170,26 @@ describe('申报汇总', () => {
     expect(summary.maternity).toMatchObject({ personal: 0, employer: 14883.39 })
   })
 
+  it('同一险种同一缴费方当期分多批申报时，按缴费方累加人数（246+18=264）而不误报冲突', () => {
+    const 多批 = summarizeDeclaration(
+      partitionDeclarationRows(
+        [
+          九月申报[2], // 失业个人 246 人
+          { ...九月申报[2], rowIndex: 101, headcount: 18, amount: 452.34 }, // 失业个人另批 18 人
+          九月申报[3], // 失业单位 246 人
+          { ...九月申报[3], rowIndex: 102, headcount: 18, amount: 452.34 }, // 失业单位另批 18 人
+          九月申报[4], // 工伤单位 246 人
+          { ...九月申报[4], rowIndex: 103, headcount: 18, amount: 361.8 } // 工伤单位另批 18 人
+        ],
+        九月
+      ).current
+    )
+    expect(多批.unemployment?.headcount).toBe(264)
+    expect(多批.unemployment?.headcountConflict).toBeUndefined()
+    expect(多批.injury?.headcount).toBe(264)
+    expect(多批.injury?.headcountConflict).toBeUndefined()
+  })
+
   it('同一险种各行人数不一致时记为冲突，绝不相加', () => {
     const 冲突 = summarizeDeclaration(
       partitionDeclarationRows(

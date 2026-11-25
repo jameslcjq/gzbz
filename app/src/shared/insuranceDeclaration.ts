@@ -189,12 +189,14 @@ export type DeclarationSummary = Partial<Record<InsuranceItemKey, DeclarationIte
 /**
  * 逐险种汇总。
  *
- * 人数**不能跨行相加**：9 月医疗那组四行（基本单位、基本个人、大额单位、大额个人）
- * 都是 246 人，直接加就是 984。同一险种的各行人数应当相同，取其一；不同则记为冲突。
+ * 人数**不能跨缴费方相加**（9 月医疗个人 246 人、单位 246 人，应取 246 而不是 492），
+ * 但同一险种、同一缴费方在当期分多批申报（例如正常批 246 人 + 另批 18 人）时，
+ * 各批人数应当按缴费方累加（个人 246+18=264，单位 246+18=264）；若个人总人数与
+ * 单位总人数不一致，则记为冲突。
  */
 export function summarizeDeclaration(rows: readonly ClassifiedDeclarationRow[]): DeclarationSummary {
   const summary: DeclarationSummary = {}
-  const headcounts = new Map<InsuranceItemKey, Set<number>>()
+  const sideHeadcounts = new Map<InsuranceItemKey, Map<InsuranceSide, number>>()
   const unitCodes = new Map<InsuranceItemKey, Set<string>>()
   const sides = new Map<InsuranceItemKey, Set<InsuranceSide>>()
 
@@ -211,7 +213,8 @@ export function summarizeDeclaration(rows: readonly ClassifiedDeclarationRow[]):
     else entry.employer += row.amount
     ;(sides.get(row.item) ?? sides.set(row.item, new Set()).get(row.item)!).add(row.side)
     if (Number.isFinite(row.headcount) && row.headcount > 0) {
-      ;(headcounts.get(row.item) ?? headcounts.set(row.item, new Set()).get(row.item)!).add(row.headcount)
+      const bySide = sideHeadcounts.get(row.item) ?? sideHeadcounts.set(row.item, new Map()).get(row.item)!
+      bySide.set(row.side, (bySide.get(row.side) ?? 0) + row.headcount)
     }
     if (String(row.unitCode ?? '').trim()) {
       ;(unitCodes.get(row.item) ?? unitCodes.set(row.item, new Set()).get(row.item)!).add(String(row.unitCode).trim())
@@ -222,7 +225,8 @@ export function summarizeDeclaration(rows: readonly ClassifiedDeclarationRow[]):
     if (!entry) continue
     entry.personal = roundCent(entry.personal)
     entry.employer = roundCent(entry.employer)
-    const counts = [...(headcounts.get(entry.item) ?? [])]
+    const bySide = sideHeadcounts.get(entry.item)
+    const counts = bySide ? [...new Set(bySide.values())] : []
     entry.headcount = counts[0] ?? 0
     if (counts.length > 1) entry.headcountConflict = counts
     entry.sidesPresent = [...(sides.get(entry.item) ?? [])]

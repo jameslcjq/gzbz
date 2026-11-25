@@ -576,7 +576,7 @@ function buildSchoolHireImportConfirmation(preview: TemporaryPayrollImportPrevie
     `工资金额 ${temporaryPayrollMoney(preview.grossPay)}；本次扣款 ${temporaryPayrollMoney(preview.deductionTotal)}；实发 ${temporaryPayrollMoney(preview.netPay)}`,
     `单位承担 ${temporaryPayrollMoney(preview.employerTotal)}；个税 ${temporaryPayrollMoney(preview.personalTax)}`,
     preview.hasManualEdits ? '本月已有人工修改，请核对全部旧值与新值。' : '',
-    '本次按文件所属月份保存，空白金额按0；未提供的字段和未出现人员保留，旧版本保留。',
+    '本次按文件所属月份整月覆盖名单，空白金额按0；未出现人员将从本月移除，旧版本保留。',
     `新增人员：${preview.addedPeople.join('、') || '无'}`, `被移除人员：${preview.removedPeople.join('、') || '无'}`]
   for (const person of preview.personDifferences) {
     lines.push(`${{ added: '新增', changed: '修改', removed: '移除' }[person.kind]}：${person.name}`)
@@ -621,10 +621,10 @@ async function importWorkbook(): Promise<void> {
     }
     await ElMessageBox.confirm(
       h('div', { style: { whiteSpace: 'pre-wrap', maxHeight: '55vh', overflow: 'auto' } }, buildSchoolHireImportConfirmation(preview)),
-      preview.hasManualEdits ? '增量更新人工修改，请确认' : '确认校聘工资导入',
+      preview.hasManualEdits ? '整月覆盖人工修改，请确认' : '确认校聘工资导入',
       {
         type: preview.hasManualEdits ? 'warning' : 'info',
-        confirmButtonText: preview.existingVersion ? '增量更新，保留旧版' : '确认导入',
+        confirmButtonText: preview.existingVersion ? '整月覆盖，保留旧版' : '确认导入',
         cancelButtonText: '取消', distinguishCancelAndClose: true
       }
     )

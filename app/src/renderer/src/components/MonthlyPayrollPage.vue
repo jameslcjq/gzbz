@@ -56,6 +56,8 @@ import {
 } from '../monthly-payroll/reportPresentation'
 import type {
   ImportWatcherStatus,
+  MonthlyPayrollArrearsAttributionCohort,
+  MonthlyPayrollArrearsAttributionSelection,
   MonthlyPayrollDataSourceMode,
   MonthlyPayrollSettings,
   MonthlyPayrollReconciliationResult,
@@ -1306,13 +1308,22 @@ async function confirmMonthlyPayrollIdentityFallback(
 }
 
 let personallyPaidTaxToken: string | undefined
+let arrearsAttributionSelection: MonthlyPayrollArrearsAttributionSelection | undefined
 watch(selectedPeriodText, () => {
   personallyPaidTaxToken = undefined
+  arrearsAttributionSelection = undefined
 })
 
 async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayload): Promise<WorkflowRunResult> {
   const inputSignature = JSON.stringify(currentPayload())
-  let reviewedPayload = { ...payload, monthlyPayroll: { ...payload.monthlyPayroll, personallyPaidTaxToken } }
+  let reviewedPayload = {
+    ...payload,
+    monthlyPayroll: {
+      ...payload.monthlyPayroll,
+      personallyPaidTaxToken,
+      arrearsAttribution: arrearsAttributionSelection
+    }
+  }
   let result = await window.salaryApi.runWorkflow(name, reviewedPayload)
   const taxReview = result.monthlyPayrollPersonalTaxReview
   if (taxReview) {
@@ -1333,6 +1344,7 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
     }
     if (JSON.stringify(currentPayload()) !== inputSignature) {
       personallyPaidTaxToken = undefined
+      arrearsAttributionSelection = undefined
       throw new Error('界面工资期或来源选择已变化，请重新预览')
     }
     personallyPaidTaxToken = taxReview.token
@@ -1341,6 +1353,86 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
       result = await window.salaryApi.runWorkflow(name, reviewedPayload)
     } catch (error) {
       personallyPaidTaxToken = undefined
+      throw error
+    }
+  }
+  const arrearsReview = result.monthlyPayrollArrearsAttributionReview
+  if (arrearsReview) {
+    const decisions = reactive<Record<string, MonthlyPayrollArrearsAttributionCohort>>(
+      Object.fromEntries(arrearsReview.rows.map(row => [row.key, row.defaultCohort]))
+    )
+    const setAll = (cohort: MonthlyPayrollArrearsAttributionCohort) => {
+      for (const row of arrearsReview.rows) decisions[row.key] = cohort
+    }
+    try {
+      await ElMessageBox.confirm(
+        () => h('div', {}, [
+          h('p', { style: { marginBottom: '8px' } }, `以下 ${arrearsReview.rows.length} 笔往期社保补缴缺少同批养老/年金对照，无法自动区分在职与校聘。请逐笔选择归属（默认在职）：`),
+          h('div', { style: { display: 'flex', gap: '8px', marginBottom: '8px' } }, [
+            h('button', { type: 'button', style: { padding: '2px 10px', cursor: 'pointer' }, onClick: () => setAll('regular') }, '全部选在职'),
+            h('button', { type: 'button', style: { padding: '2px 10px', cursor: 'pointer' }, onClick: () => setAll('school') }, '全部选校聘')
+          ]),
+          h('div', { style: { maxHeight: '50vh', overflow: 'auto' } }, [
+            h('table', { style: { borderCollapse: 'collapse', width: '100%', fontSize: '13px' } }, [
+              h('thead', {}, [
+                h('tr', {}, ['所属期', '补缴项目', '人数', '金额（元）', '归属'].map(title =>
+                  h('th', { style: { padding: '6px', border: '1px solid #ddd', background: '#f5f7fa', textAlign: 'left' } }, title)
+                ))
+              ]),
+              h('tbody', {}, arrearsReview.rows.map(row =>
+                h('tr', { key: row.key }, [
+                  h('td', { style: { padding: '6px', border: '1px solid #ddd', whiteSpace: 'nowrap' } }, row.period),
+                  h('td', { style: { padding: '6px', border: '1px solid #ddd' } }, row.itemName),
+                  h('td', { style: { padding: '6px', border: '1px solid #ddd', textAlign: 'right' } }, String(row.headcount)),
+                  h('td', { style: { padding: '6px', border: '1px solid #ddd', textAlign: 'right', whiteSpace: 'nowrap' } }, formatMoney(row.amount)),
+                  h('td', { style: { padding: '6px', border: '1px solid #ddd', whiteSpace: 'nowrap' } }, [
+                    h('label', { style: { marginRight: '10px', cursor: 'pointer' } }, [
+                      h('input', {
+                        type: 'radio',
+                        name: `arrears_${row.key}`,
+                        checked: decisions[row.key] === 'regular',
+                        onChange: () => { decisions[row.key] = 'regular' }
+                      }),
+                      ' 在职'
+                    ]),
+                    h('label', { style: { cursor: 'pointer' } }, [
+                      h('input', {
+                        type: 'radio',
+                        name: `arrears_${row.key}`,
+                        checked: decisions[row.key] === 'school',
+                        onChange: () => { decisions[row.key] = 'school' }
+                      }),
+                      ' 校聘'
+                    ])
+                  ])
+                ])
+              ))
+            ])
+          ])
+        ]),
+        '确认往期社保补缴归属',
+        {
+          confirmButtonText: '确认归属并继续',
+          cancelButtonText: '取消',
+          customClass: 'payroll-full-diff-dialog',
+          closeOnClickModal: false
+        }
+      )
+    } catch {
+      arrearsAttributionSelection = undefined
+      return { ...result, warnings: ['这批往期社保补缴归属仍待确认'] }
+    }
+    if (JSON.stringify(currentPayload()) !== inputSignature) {
+      personallyPaidTaxToken = undefined
+      arrearsAttributionSelection = undefined
+      throw new Error('界面工资期或来源选择已变化，请重新预览')
+    }
+    arrearsAttributionSelection = { token: arrearsReview.token, decisions: { ...decisions } }
+    reviewedPayload = { ...reviewedPayload, monthlyPayroll: { ...reviewedPayload.monthlyPayroll, arrearsAttribution: arrearsAttributionSelection } }
+    try {
+      result = await window.salaryApi.runWorkflow(name, reviewedPayload)
+    } catch (error) {
+      arrearsAttributionSelection = undefined
       throw error
     }
   }
@@ -1355,10 +1447,12 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
     ]),'核对工资回写的完整差异',{confirmButtonText:'确认全部差异并写入',cancelButtonText:'取消',customClass:'payroll-full-diff-dialog',closeOnClickModal:false})
   } catch {
     personallyPaidTaxToken = undefined
+    arrearsAttributionSelection = undefined
     return {...result,warnings:['已取消，未写入工资差异']}
   }
   if (JSON.stringify(currentPayload())!==inputSignature) {
     personallyPaidTaxToken = undefined
+    arrearsAttributionSelection = undefined
     throw new Error('界面工资期或来源选择已变化，请重新预览')
   }
   return window.salaryApi.runWorkflow(name,{...reviewedPayload,monthlyPayroll:{...reviewedPayload.monthlyPayroll,payrollReviewToken:review.token}})

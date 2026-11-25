@@ -31,9 +31,33 @@ export type MonthlyPayrollPersonalTaxReview = {
   rows: Array<{ name: string; rowNumber: number; amount: number }>
 }
 
+export type MonthlyPayrollArrearsAttributionCohort = 'regular' | 'school'
+
+export type MonthlyPayrollArrearsAttributionRow = {
+  key: string
+  rowIndex: number
+  period: string
+  itemName: string
+  headcount: number
+  amount: number
+  defaultCohort: MonthlyPayrollArrearsAttributionCohort
+}
+
+export type MonthlyPayrollArrearsAttributionReview = {
+  token: string
+  period: string
+  rows: MonthlyPayrollArrearsAttributionRow[]
+}
+
+export type MonthlyPayrollArrearsAttributionSelection = {
+  token: string
+  decisions: Record<string, MonthlyPayrollArrearsAttributionCohort>
+}
+
 export type RuleResult = {
   payrollWriteReview?: PayrollWriteReview
   monthlyPayrollPersonalTaxReview?: MonthlyPayrollPersonalTaxReview
+  monthlyPayrollArrearsAttributionReview?: MonthlyPayrollArrearsAttributionReview
   ok: boolean
   affectedRows: number
   messages: string[]
@@ -58,6 +82,7 @@ export type MonthlyPayrollDataSourceMode = 'integrated' | 'salary-workbook'
 export type MonthlyPayrollWorkflowInput = {
   payrollReviewToken?: string
   personallyPaidTaxToken?: string
+  arrearsAttribution?: MonthlyPayrollArrearsAttributionSelection
   salaryWorkbookPath?: string
   socialSecurityWorkbookPath?: string
   taxWorkbookPath?: string

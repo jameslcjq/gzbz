@@ -1,5 +1,6 @@
 import {
   assertPayrollOutputPersonnelScope,
+  PayrollArrearsAttributionReviewRequired,
   PayrollPersonalTaxReviewRequired,
   payrollTaxSourceFingerprint,
   payrollTaxWarnings,
@@ -252,7 +253,8 @@ async function preprocessMonthlyPayrollExclusive(
       tax,
       isIntegratedDataSource(input) ? undefined : rawSalary,
       socialSecurity,
-      taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined
+      taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined,
+      { requireReview: true, selection: input.arrearsAttribution }
     )
     const taxSettlementMessage = personallyPaidTaxMessage(personallyPaidTax)
     const taxByIdCard = buildTaxByIdCardFromSummary(tax)
@@ -536,6 +538,9 @@ async function preprocessMonthlyPayrollExclusive(
     if (error instanceof PayrollPersonalTaxReviewRequired) {
       return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollPersonalTaxReview: error.review }
     }
+    if (error instanceof PayrollArrearsAttributionReviewRequired) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollArrearsAttributionReview: error.review }
+    }
     if (error instanceof PayrollWriteReviewRequired) return {ok:false,affectedRows:0,messages:[],warnings:[error.message],payrollWriteReview:error.preview}
     return failRule(workflowName, error)
   }
@@ -576,6 +581,9 @@ export async function generateMonthlyPayrollReports(
   } catch (error) {
     if (error instanceof PayrollPersonalTaxReviewRequired) {
       return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollPersonalTaxReview: error.review }
+    }
+    if (error instanceof PayrollArrearsAttributionReviewRequired) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollArrearsAttributionReview: error.review }
     }
     if (error instanceof PayrollWriteReviewRequired) return {ok:false,affectedRows:0,messages:[],warnings:[error.message],payrollWriteReview:error.preview}
     return failRule(generateWorkflowName, error)
@@ -626,7 +634,8 @@ async function generateMonthlyPayrollReportViewExclusive(
     tax,
     isIntegratedDataSource(input) ? undefined : rawSalary,
     socialSecurity,
-    taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined
+    taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined,
+    { requireReview: true, selection: input.arrearsAttribution }
   )
   const taxSettlementMessage = personallyPaidTaxMessage(personallyPaidTax)
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()

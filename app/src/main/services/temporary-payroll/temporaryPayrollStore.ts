@@ -198,7 +198,14 @@ async function previewTemporaryPayrollImportUnlocked(
   const incomingRows = importedLedgerRows(parsed)
   const oldRows = existing ? await readTemporaryPayrollLedgerRows(existing.id) : []
   let mergedRows = incomingRows
-  try { mergedRows = normalizeTemporaryPayrollLedgerRows(mergeTemporaryPayrollImportRows(oldRows, incomingRows)) } catch (error) { blockers.push(error instanceof Error ? error.message : String(error)) }
+  try {
+    // 整月覆盖导入：以本次导入表的人员名单为准（未出现在新表的人员从本月移除，旧版本仍完整保留）；
+    // 同时对新表中保留的人员沿用其未提供的补充字段与稳定行号。
+    const incomingIds = new Set(incomingRows.map(row => row.idCard ? `id:${row.idCard}` : `name:${row.name}`))
+    const mergedAll = mergeTemporaryPayrollImportRows(oldRows, incomingRows)
+    const replaced = mergedAll.filter(row => incomingIds.has(row.idCard ? `id:${row.idCard}` : `name:${row.name}`))
+    mergedRows = normalizeTemporaryPayrollLedgerRows(replaced)
+  } catch (error) { blockers.push(error instanceof Error ? error.message : String(error)) }
   for (const source of parsed.rows) {
     const merged = mergedRows.find(row => source.idCard ? row.idCard === source.idCard : !row.idCard && row.name === source.name)
     if (!merged) continue
@@ -237,6 +244,7 @@ async function previewTemporaryPayrollImportUnlocked(
         '重名区分不了，与在职人员的身份重叠检测也随之降级'
     )
   }
+  const personDifferences = temporaryPayrollPersonDifferences(oldRows, mergedRows)
   return {
     previewId,
     period,
@@ -245,7 +253,7 @@ async function previewTemporaryPayrollImportUnlocked(
     existingVersion: existing?.import_version ?? 0,
     hasManualEdits,
     sourceContentHash,
-    personDifferences: temporaryPayrollPersonDifferences(oldRows, mergedRows),
+    personDifferences,
     existingPeopleCount: existingPeople.length,
     rowCount: summary.rowCount,
     peopleCount: summary.peopleCount,
@@ -255,8 +263,8 @@ async function previewTemporaryPayrollImportUnlocked(
     netPay: summary.netPay,
     employerTotal: summary.employerTotal,
     personalTax: summary.personalTax,
-    addedPeople: temporaryPayrollPersonDifferences(oldRows, mergedRows).filter(item => item.kind === 'added').map(item => `${item.name}|${item.idCard}`),
-    removedPeople: [],
+    addedPeople: personDifferences.filter(item => item.kind === 'added').map(item => `${item.name}|${item.idCard}`),
+    removedPeople: personDifferences.filter(item => item.kind === 'removed').map(item => `${item.name}|${item.idCard}`),
     rowsWithoutIdCard: summary.rowsWithoutIdCard,
     warnings,
     blockers,

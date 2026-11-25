@@ -37,7 +37,7 @@ vi.mock('../../src/main/services/temporary-payroll/temporaryPayrollLedgerService
   },
   readTemporaryPayrollLedgerRows: async () => schoolRows()
 }))
-import { assertPayrollOutputPersonnelScope } from '../../src/main/services/temporary-payroll/temporaryStaffOutputScope'
+import { assertPayrollOutputPersonnelScope, PayrollArrearsAttributionReviewRequired } from '../../src/main/services/temporary-payroll/temporaryStaffOutputScope'
 
 const active = { headcount: 2, idCards: ['A', 'B'], personal: { 'pension-institution': 20, annuity: 10, unemployment: 2 }, medicalPersonalMerged: 8 }
 const school = (): TemporaryPayrollLedgerRowInput => ({ rowIndex: 1, idCard: 'C', name: '虚构丙', department: '', jobTitle: '', businessType: '', bankName: '', bankAccount: '', taxIncomeCategory: '', earnings: {}, personalInsurance: { ...fixture.schoolPersonal }, employerInsurance: { ...fixture.schoolEmployer }, otherDeductions: { personalTax: 3 }, coverage: { pension: true, medical: true, unemployment: true, injury: true, maternity: true }, bases: {}, remark: '' })
@@ -222,6 +222,66 @@ describe('R-GZ-20261019-SCOPE 本期人员分流', () => {
       expect(social.arrearsWarnings![0]).toContain('100.50')
       expect(social.arrearsWarnings![0]).toContain('已默认按在职补缴处理')
       expect(social.arrearsWarnings![0]).not.toContain('452.34')
+
+      // 开启交互确认模式时，仅对无法自动区分的 100.50 医保行要求人工选择，并支持选择归属「校聘」
+      let reviewError: unknown
+      try {
+        await assertPayrollOutputPersonnelScope('2026-10', '/fixture.xls', undefined, undefined, { byItem: {}, rowCount: 0, periods: [] }, undefined, { requireReview: true })
+      } catch (err) {
+        reviewError = err
+      }
+      expect(reviewError).toBeInstanceOf(PayrollArrearsAttributionReviewRequired)
+      const review = (reviewError as PayrollArrearsAttributionReviewRequired).review
+      expect(review.rows).toHaveLength(1)
+      expect(review.rows[0]).toMatchObject({ period: '2026-09', itemName: '职工基本医疗保险(个人缴纳)', headcount: 1, amount: 100.5, defaultCohort: 'regular' })
+
+      const schoolSocial: SocialSecuritySummary = { byItem: {}, rowCount: 0, periods: [] }
+      await assertPayrollOutputPersonnelScope(
+        '2026-10',
+        '/fixture.xls',
+        undefined,
+        undefined,
+        schoolSocial,
+        undefined,
+        { requireReview: true, selection: { token: review.token, decisions: { [review.rows[0].key]: 'school' } } }
+      )
+      expect(schoolSocial.arrearsImportItems).toEqual([
+        [`补缴${INSURANCE_ITEMS.find(item => item.key === fixture.items[0][0])!.label}（个人）`, 7.25],
+        ['补缴失业保险（个人）', 452.34],
+        ['校聘补缴职工基本医疗保险（个人）', 100.5]
+      ])
+      expect(schoolSocial.arrearsWarnings).toBeUndefined()
+
+      // 校聘补缴进入凭证 3 时，财务会计与预算会计均保持借贷平衡
+      const unit = { unitFullName: '沭阳塘沟高级中学', budgetActiveCode: 'FORMAL', functionCode: '2050204', schoolLevel: '高中教育' } as UnitSettings
+      const voucher = buildVoucherSheet(
+        {
+          unit,
+          today: new Date(2026, 9, 1),
+          active: {},
+          socialSecurity: schoolSocial,
+          activeTax: 0,
+          insuranceTax: 0,
+          actualPay: 0,
+          basicActual: 0,
+          teachingAge: 0,
+          ruralTotal: 0,
+          housing: 0,
+          performance: 0,
+          traffic: 0,
+          survivorTotal: 0,
+          retiredHousing: 0,
+          salaryReimburseTotal: 0,
+          insuranceVoucherTotal: 153 + 7.25 + 452.34 + 100.5,
+          withholdingTotal: 0,
+          salaryVoucherInsurance: 0
+        },
+        { includeSalaryVoucher: false, includeInsuranceVoucher: true }
+      )
+      for (const budget of [false, true]) {
+        const rows = voucher.rows.filter(r => /^[67]/.test(String(r[3])) === budget)
+        expect(rows.reduce((sum, r) => sum + Number(r[5]) - Number(r[6]), 0)).toBeCloseTo(0, 2)
+      }
     } finally {
       scopeState.extraArrearsRows = []
     }

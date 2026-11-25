@@ -241,24 +241,24 @@ describe('临时人员工资表导入', () => {
     expect(totals.headcount['pension-enterprise']).toBe(5)
   })
 
-  it('同月再导入：增量更新、旧版本保留，金额不累加', async () => {
+  it('同月再导入：整月覆盖名单、旧版本保留，金额不累加', async () => {
     seedActiveFrom241(241)
     registerWorkbook('/t1.xlsx', templateWith('2026-09', ...临时五人), '临时人员工资')
     await commitTemporaryPayrollImport('/t1.xlsx')
 
-    // 第二版少一个人：缺席者保留，已有四人不重复插入。
+    // 第二版少一个人：按新表整月覆盖名单，缺席者从当月移除，旧版本仍完整保留。
     registerWorkbook('/t2.xlsx', templateWith('2026-09', ...临时五人.slice(0, 4)), '临时人员工资')
     const second = await commitTemporaryPayrollImport('/t2.xlsx')
-    expect(second).toMatchObject({ importVersion: 2, peopleCount: 5, replacedVersion: 1 })
+    expect(second).toMatchObject({ importVersion: 2, peopleCount: 4, replacedVersion: 1 })
 
     const totals = await readTemporaryPayrollTotals('2026-09')
-    expect(totals.peopleCount).toBe(5)
-    expect(totals.personal['pension-enterprise']).toBe(1980.8)
+    expect(totals.peopleCount).toBe(4)
+    expect(totals.personal['pension-enterprise']).toBe(1584.64)
 
     const retained = state.db!.prepare(
       'SELECT name, pension_personal FROM temporary_payroll_records WHERE period_id=(SELECT id FROM temporary_payroll_periods WHERE is_current=1) AND id_card=?'
     ).get(临时五人[4].证件号码)
-    expect(retained).toEqual({ name: '戊', pension_personal: 396.16 })
+    expect(retained).toBeUndefined()
 
     // 旧版本原样留着，只是不再生效。
     const versions = state.db!
@@ -266,7 +266,7 @@ describe('临时人员工资表导入', () => {
       .all() as Array<{ import_version: number; is_current: number; people_count: number }>
     expect(versions).toEqual([
       { import_version: 1, is_current: 0, people_count: 5 },
-      { import_version: 2, is_current: 1, people_count: 5 }
+      { import_version: 2, is_current: 1, people_count: 4 }
     ])
     // 同月只能有一条生效版本，靠部分唯一索引兜着。
     expect(versions.filter((row) => row.is_current === 1)).toHaveLength(1)
@@ -284,7 +284,7 @@ describe('临时人员工资表导入', () => {
     )
     const preview = await previewTemporaryPayrollImport('/t2.xlsx')
     expect(preview.addedPeople).toEqual(['新来|320000199001010061'])
-    expect(preview.removedPeople).toEqual([]) // 未出现的原人员保留
+    expect(preview.removedPeople).toEqual([`${临时五人[4].姓名}|${临时五人[4].证件号码}`])
     expect(preview.existingVersion).toBe(1)
   })
 
@@ -350,7 +350,7 @@ describe('临时人员工资表导入', () => {
 
     const periods = await listTemporaryPayrollPeriods()
     expect(periods).toHaveLength(1)
-    expect(periods[0]).toMatchObject({ period: '2026-09', importVersion: 2, peopleCount: 5, status: 'draft' })
+    expect(periods[0]).toMatchObject({ period: '2026-09', importVersion: 2, peopleCount: 3, status: 'draft' })
   })
 })
 
@@ -726,7 +726,7 @@ describe('R-GZ-20261018-DIFF 增量净额保存与确认', () => {
     await commitTemporaryPayrollImport('/diff-initial.xlsx',period)
   }
   const options=(p:Awaited<ReturnType<typeof previewTemporaryPayrollImport>>)=>({previewId:p.previewId,expectedVersion:p.existingVersion,sourceContentHash:p.sourceContentHash,confirmReplaceManualEdits:true})
-  it('重排稳定身份、金额空白归零、口径保留、缺席与旧版保留、token一次性',async()=>{
+  it('重排稳定身份、金额空白归零、口径保留、整月覆盖移除缺席者并保留旧版、token一次性',async()=>{
     await seed()
     const before=await ledger(),first=before.rows.find(r=>r.idCard==='TEST-DIFF-A')!,second=before.rows.find(r=>r.name==='虚构无证乙')!,legacy=before.rows.find(r=>r.idCard==='TEST-DIFF-C')!
     expect(legacy).toMatchObject({preTaxNetPay:null,netHousingIncluded:null,totals:{netPay:300}})
@@ -736,20 +736,21 @@ describe('R-GZ-20261018-DIFF 增量净额保存与确认', () => {
     ])
     const preview=await previewTemporaryPayrollImport('/diff-update.xlsx',period)
     expect(preview.blockers).toEqual([]);expect(preview.issues).toEqual([])
-    expect(preview).toMatchObject({existingVersion:1,peopleCount:3,addedPeople:[],removedPeople:[],netPay:1280})
+    expect(preview).toMatchObject({existingVersion:1,peopleCount:2,addedPeople:[],removedPeople:['虚构旧丙|TEST-DIFF-C'],netPay:980})
     expect(preview.personDifferences).toEqual(expect.arrayContaining([
       expect.objectContaining({idCard:'TEST-DIFF-A',kind:'changed',changes:expect.arrayContaining([
         {field:'otherDeductions.personalTax',before:10,after:20},{field:'totals.netPay',before:940,after:980}
       ])}),
       expect.objectContaining({name:'虚构无证乙',kind:'changed',changes:expect.arrayContaining([
         {field:'preTaxNetPay',before:200,after:0},{field:'netHousingIncluded',before:true,after:false}
-      ])})
+      ])}),
+      expect.objectContaining({idCard:'TEST-DIFF-C',kind:'removed'})
     ]))
-    await expect(commitRawTemporaryImport('/diff-update.xlsx',period,options(preview))).resolves.toMatchObject({importVersion:2,replacedVersion:1,peopleCount:3})
+    await expect(commitRawTemporaryImport('/diff-update.xlsx',period,options(preview))).resolves.toMatchObject({importVersion:2,replacedVersion:1,peopleCount:2})
     const after=await ledger()
     expect(after.rows.find(r=>r.idCard==='TEST-DIFF-A')).toMatchObject({rowIndex:first.rowIndex,preTaxNetPay:1000,netHousingIncluded:false,personalInsurance:{housing:0},employerInsurance:{'pension-enterprise':0},otherDeductions:{personalTax:20},totals:{netPay:980,complete:{netPay:true}}})
     expect(after.rows.find(r=>r.name==='虚构无证乙')).toMatchObject({rowIndex:second.rowIndex,preTaxNetPay:0,netHousingIncluded:false,totals:{netPay:0,complete:{netPay:true}}})
-    expect(after.rows.find(r=>r.idCard==='TEST-DIFF-C')).toEqual(legacy)
+    expect(after.rows.find(r=>r.idCard==='TEST-DIFF-C')).toBeUndefined()
     expect((await ledger(1)).rows).toEqual(before.rows)
     await expect(commitRawTemporaryImport('/diff-update.xlsx',period,options(preview))).rejects.toThrow('旧预览或无预览不可提交')
     expect((await ledger()).rows).toEqual(after.rows)
@@ -760,7 +761,7 @@ describe('R-GZ-20261018-DIFF 增量净额保存与确认', () => {
     await seed();const before=await ledger()
     registerWorkbook('/diff-good.xlsx', [['所属月份',period], ['姓名','证件号码','基本工资','实发工资'], ['虚构甲','TEST-DIFF-A',0,940]], '临时人员工资')
     const good=await previewTemporaryPayrollImport('/diff-good.xlsx',period)
-    expect(good.blockers).toEqual([]);expect(good.issues).toEqual([]);expect(good.netPay).toBe(1440)
+    expect(good.blockers).toEqual([]);expect(good.issues).toEqual([]);expect(good.netPay).toBe(940)
     registerWorkbook('/diff-bad.xlsx', [['所属月份',period], ['姓名','证件号码','基本工资','实发工资'], ['虚构甲','TEST-DIFF-A',0,0]], '临时人员工资')
     const bad=await previewTemporaryPayrollImport('/diff-bad.xlsx',period)
     expect(bad.issues.map(i=>i.code)).toContain('net-pay-mismatch')
