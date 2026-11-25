@@ -1,5 +1,13 @@
 # 已知问题与踩坑记录
 
+## R-GZ-20261125-VOUCHER1-BACKPAY：本地一体化模式凭证 1 漏计在职补发工资导致借贷不平
+
+- 现象：实例 1 本地一体化模式生成 2026-11 报表报 `凭证 1（财务会计）借贷不平：借方 1782430.38 元，贷方 1956431.70 元`，差额 `174,001.32` 元与 `在职工资` 表中 `补发工资` 合计完全一致。
+- 根因：本地一体化模式下 `loadIntegratedActiveAggregates` 的 `基本工资` 仅含 `岗位工资 + 薪级工资`（不含 `补发工资`），而 `应发工资` 与 `实发合计` 包含 `补发工资`；`monthlyPayroll.ts` 的 `summaryBasic` 与 `autoBasicActual` 未加回 `integratedActive.补发工资`（初始版本即存在，2.6.59 补齐 `assertVoucherBalanced` 后首次拦截）。
+- 修复：`monthlyPayroll.ts` 在 `useIntegrated` 分支将 `integratedActive.补发工资` 并入 `summaryBasic` 和 `autoBasicActual`，与工资表模式 `应发基础工资` 及汇总表「其中在职补发数」口径对齐；凭证 1 财会/预算双平衡且与实发合计一致。
+- 范围：1 个业务文件（`monthlyPayroll.ts`）、回归测试与本记录；无数据库结构、同步表分类、IPC/授权、导入识别、三张工资表写入或生产数据变更。
+- 回滚：代码回退本提交即可；无数据或配置迁移；发布回退按项目规则须回退代码后升更高版本号并双端一致安装，不得降级。
+
 ## R-GZ-20261125-SOCIAL-DIFF：在职社保差异弹窗确认与零税未匹配降级
 
 - 现象：实例 1 出现调出人员单独缴纳社保/减员时间差（医保、失业个人合计差额 `-324.91` 元），且个税表含本期应补税额为 0 的已调出人员。原 2.6.60 的本机 `social-reconcile-relax.json` 只放行了分摊第一关，`buildPersonalInsuranceCheck` 仍将差异写入 `warnings`；叠加 0 元未匹配个税 `warnings`，导致前端预处理通过但停止自动生成报表。

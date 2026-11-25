@@ -1156,7 +1156,11 @@ function buildReportSheets(
   const integratedRetired = integratedAggregates?.retired
   const integratedOther = integratedAggregates?.other
   const summaryActiveCount = useIntegrated ? integratedActive!.count : salary.activePeople.length
-  const summaryBasic = useIntegrated ? integratedActive!.基本工资 : num(active['应发基础工资'])
+  // 本地一体化模式下「补发工资」独立存放，汇总表末列为「其中在职补发数」，
+  // 因此基本工资列与自动生成/凭证 1 借方均须并入补发工资，与工资表模式「应发基础工资」同口径。
+  const summaryBasic = useIntegrated
+    ? roundMoney(integratedActive!.基本工资 + integratedActive!.补发工资)
+    : num(active['应发基础工资'])
   const summaryTeachingAge = useIntegrated ? integratedActive!.教龄津贴 : num(active['教龄津贴'])
   const summaryRural = useIntegrated ? integratedActive!.其他一 : num(active['乡镇补贴'])
   const summaryRemote = useIntegrated ? 0 : num(active['边远乡镇补贴'])
@@ -1216,7 +1220,7 @@ function buildReportSheets(
   const ruralTotal = useIntegrated
     ? integratedActive!.其他一
     : roundMoney(num(active['乡镇补贴']) + num(active['边远乡镇补贴']))
-  // 自动生成中的"基本工资"=在职工资(岗位+薪级) - 个人代扣(含个税)；其它项保持原口径
+  // 自动生成中的"基本工资"=在职工资(岗位+薪级+补发) - 个人代扣(含个税)；其它项保持原口径
   const autoActiveWithholding = useIntegrated
     ? roundMoney(
         integratedActive!.养老保险 +
@@ -1228,7 +1232,7 @@ function buildReportSheets(
       )
     : activeWithholdingTotal
   const autoBasicActual = useIntegrated
-    ? roundMoney(integratedActive!.基本工资 - autoActiveWithholding)
+    ? roundMoney(integratedActive!.基本工资 + integratedActive!.补发工资 - autoActiveWithholding)
     : basicActual
   const autoSurvivorTotal = useIntegrated ? integratedOther!.实发合计 : survivorTotal
   const autoRetiredHousing = useIntegrated ? integratedRetired!.实发合计 : retiredHousing
