@@ -201,6 +201,9 @@ export function validateMonthlyPayrollSourcePeriods(
   if (tax) {
     const expectedKey = periodKey(previousPayrollPeriod(targetDate))
     const expectedLabel = periodLabelFromKey(expectedKey)
+    if (tax.rows.length === 0 && (tax.blankTaxRows?.length ?? 0) === 0) {
+      throw new Error('个税文件未包含任何有效人员税额记录，不能覆盖或清除原有个税，请核实申报文件是否完整。')
+    }
     if (tax.invalidPeriodRows?.length) {
       const examples = tax.invalidPeriodRows.slice(0, 3).map((row) => `第${row.rowNumber}行${row.name ? `（${row.name}）` : ''}`)
       throw new Error(`个税文件有税额记录缺少有效的税款所属期：${examples.join('、')}。请补全所属期后重试。`)

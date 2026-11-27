@@ -70,6 +70,8 @@
     StrCmp $R1 "工资数据2" remove_next
     StrCmp $R1 "数据输出" remove_next
     StrCmp $R1 "数据输出2" remove_next
+    ; 保留手动放置的一体化登录辅助工具目录，避免覆盖升级时被删除。
+    StrCmp $R1 "native" remove_next
 
     IfFileExists "$INSTDIR\$R1\*.*" remove_dir remove_file
     remove_dir:

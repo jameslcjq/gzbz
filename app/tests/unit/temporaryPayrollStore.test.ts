@@ -39,13 +39,17 @@ vi.mock('../../src/main/db/connection', () => ({
 }))
 const taxScope = vi.hoisted(() => ({ value: undefined as any }))
 vi.mock('../../src/main/services/temporary-payroll/temporaryStaffOutputScope', async importOriginal => { const actual=await importOriginal<typeof import('../../src/main/services/temporary-payroll/temporaryStaffOutputScope')>(); return {...actual,readSavedPayrollTaxScope:async()=>taxScope.value} })
-const unitState = vi.hoisted(() => ({ largeMedicalMonthlyRate: 5 }))
+const unitState = vi.hoisted(() => ({
+  largeMedicalMonthlyRate: 5,
+  schoolHireSalaryPeriodMode: 'current-month' as 'current-month' | 'previous-month'
+}))
 vi.mock('../../src/main/services/unitSettings', () => ({
   readUnitSettings: async () => ({
     unitImportCode: '019124',
     unitFullName: '沭阳塘沟高级中学',
     hasTemporaryStaff: true,
-    largeMedicalMonthlyRate: unitState.largeMedicalMonthlyRate
+    largeMedicalMonthlyRate: unitState.largeMedicalMonthlyRate,
+    schoolHireSalaryPeriodMode: unitState.schoolHireSalaryPeriodMode
   })
 }))
 vi.mock('../../src/main/services/historySalary', () => ({

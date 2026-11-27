@@ -42,7 +42,7 @@ const sheet = buildVoucherSheet(
       五险一金: 300
     },
     activeTax: 40,
-    actualPay: 1000,
+    actualPay: 1460,
     // 基本工资是扣完个人代扣（含个税 40）后的净额：应发基础 1260 - 代扣 300
     basicActual: 960,
     teachingAge: 20,

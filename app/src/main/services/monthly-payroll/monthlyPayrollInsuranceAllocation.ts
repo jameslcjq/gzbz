@@ -40,7 +40,90 @@ export function allocateCurrentInsurance(
     byItem[key] = roundCent((byItem[key] ?? 0) + row.amount)
   }
   const result: SocialSecuritySummary = { byItem, rowCount: partition.current.length, periods: [{ startMonth: period, endMonth: period, rowCount: partition.current.length }] }
-  if (!schoolRows.length) { assertRegularDeclarationScope(summary, active); return result }
+  if (!schoolRows.length) {
+    const allowActiveDiff = options?.allowActiveDiff === true
+    const collectActiveDiffs = options?.collectActiveDiffs === true
+    if (!allowActiveDiff && !collectActiveDiffs) {
+      assertRegularDeclarationScope(summary, active)
+      return result
+    }
+    const entries = Object.values(summary).filter(entry => entry !== undefined)
+    if (!entries.length || !Number.isSafeInteger(active.headcount) || active.headcount <= 0 || !Number.isFinite(active.medicalPersonalMerged) || Object.values(active.personal).some(amount => !Number.isFinite(amount))) {
+      throw new Error('本期申报无法可靠分离，已停止生成：缺少有效的在职人数或个人代扣依据。')
+    }
+    const regularBlockers: string[] = []
+    const regularDiffs: string[] = []
+    const regularWarnings: string[] = []
+    const recordDiff = (msg: string, confirmedNote: string): void => {
+      if (allowActiveDiff) regularWarnings.push(`${msg}（${confirmedNote}）`)
+      else regularDiffs.push(msg)
+    }
+    for (const entry of entries) {
+      const definition = INSURANCE_ITEMS.find(item => item.key === entry.item)
+      const label = definition?.label ?? entry.item
+      if (!Number.isFinite(entry.personal) || !Number.isFinite(entry.employer) || entry.personal < 0 || entry.employer < 0) {
+        regularBlockers.push(`${label}申报金额无效`)
+        continue
+      }
+      if (entry.item === 'pension-enterprise') {
+        regularBlockers.push('企业职工养老含校聘部分，但未启用校聘人员或缺少本期拆分依据')
+        continue
+      }
+      if (definition) {
+        for (const side of definition.sides) {
+          if (!entry.sidesPresent.includes(side)) {
+            regularBlockers.push(`${label}${side === 'personal' ? '个人' : '单位'}缺少本期申报行`)
+          }
+        }
+      }
+      if (entry.headcountConflict?.length) {
+        regularBlockers.push(`${label}申报各行人数冲突：${entry.headcountConflict.join('、')}`)
+      } else if (entry.headcount !== active.headcount) {
+        recordDiff(
+          `${label}人数不符：申报${entry.headcount}人，在职名册${active.headcount}人，差${entry.headcount - active.headcount}人`,
+          '已人工确认，按实际社保申报入账，不修改个人工资代扣'
+        )
+      }
+      if (entry.item === 'medical-basic' || entry.item === 'medical-large') continue
+      const regularPersonal = active.personal[entry.item]
+      if (entry.personal !== 0 && regularPersonal === undefined) {
+        regularBlockers.push(`${label}个人申报${entry.personal.toFixed(2)}元，缺少在职工资代扣依据`)
+      } else if (regularPersonal !== undefined && Math.abs(entry.personal - regularPersonal) >= 0.005) {
+        const diff = roundCent(entry.personal - regularPersonal)
+        recordDiff(
+          `${label}个人金额不符：申报${entry.personal.toFixed(2)}元，在职工资代扣${regularPersonal.toFixed(2)}元，差${diff.toFixed(2)}元`,
+          `已人工确认，按实际社保申报金额 ${entry.personal.toFixed(2)} 元入账，不修改个人工资代扣`
+        )
+      }
+    }
+    const medicalDeclared = roundCent((summary['medical-basic']?.personal ?? 0) + (summary['medical-large']?.personal ?? 0))
+    const hasMedicalDeclared = Boolean(summary['medical-basic'] || summary['medical-large'])
+    if (active.medicalPersonalMerged > 0 && !hasMedicalDeclared) {
+      regularBlockers.push(`医疗个人缺少本期申报行（在职工资代扣${active.medicalPersonalMerged.toFixed(2)}元）`)
+    } else if (Math.abs(medicalDeclared - active.medicalPersonalMerged) >= 0.005) {
+      const diff = roundCent(medicalDeclared - active.medicalPersonalMerged)
+      recordDiff(
+        `医疗个人合计金额不符：申报${medicalDeclared.toFixed(2)}元，在职工资代扣${active.medicalPersonalMerged.toFixed(2)}元，差${diff.toFixed(2)}元`,
+        `已人工确认，按实际社保申报金额 ${medicalDeclared.toFixed(2)} 元入账，不修改个人工资代扣`
+      )
+    }
+    for (const [itemKey, amount] of Object.entries(active.personal)) {
+      const regularAmount = amount ?? 0
+      const entry = entries.find(e => e.item === itemKey)
+      if (!entry && Math.abs(regularAmount) >= 0.005) {
+        const label = INSURANCE_ITEMS.find(item => item.key === itemKey)?.label ?? itemKey
+        regularBlockers.push(`${label}个人缺少本期申报行（在职工资代扣${regularAmount.toFixed(2)}元）`)
+      }
+    }
+    if (regularBlockers.length) {
+      throw new Error(`本期申报无法可靠分离，已停止生成：\n${regularBlockers.join('\n')}`)
+    }
+    if (regularDiffs.length) {
+      throw new SocialActiveDiffPendingError(period, regularDiffs)
+    }
+    if (regularWarnings.length) result.allocationWarnings = regularWarnings
+    return result
+  }
   if (!Number.isSafeInteger(active.headcount) || active.headcount <= 0 || !Number.isFinite(active.medicalPersonalMerged) || Object.values(active.personal).some(v => !Number.isFinite(v))) throw new Error('本期在职人数或个人保险金额依据不完整，已停止生成')
   const personal: Partial<Record<InsuranceItemKey, number>> = {}, employer: Partial<Record<InsuranceItemKey, number>> = {}, counts: Partial<Record<InsuranceItemKey, number>> = {}
   const seen = new Set<string>(), activeIds = new Set(active.idCards.map(id => id.replace(/[\s,]/g, '').toUpperCase()))

@@ -1,7 +1,7 @@
 import { assertDevelopmentExternalAction } from '../config/developmentIsolation'
 import { readExternalWorkbook } from './readExternalWorkbook'
 import { shell } from 'electron'
-import { mkdirSync, readdirSync, renameSync, statSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, statSync } from 'node:fs'
 import { basename, extname, join, normalize } from 'node:path'
 import type { FSWatcher } from 'chokidar'
 import * as XLSX from 'xlsx'
@@ -270,6 +270,19 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
       deferredImportFiles.add(filePath)
       return
     }
+    if (existsSync(filePath) && isTransientFileLockError(error, filePath)) {
+      if (!deferredImportFiles.has(filePath)) {
+        pushMemoryLog({
+          fileName: basename(filePath),
+          ok: false,
+          importedRows: 0,
+          message: '文件正被写入或被 Excel 占用，已转入后台等待解除占用后自动重试',
+          createdAt: new Date().toISOString()
+        })
+      }
+      deferredImportFiles.add(filePath)
+      return
+    }
     deferredImportFiles.delete(filePath)
     const reservedWorkflowNameAfterFailure = (await reservedWorkflowWorksheetName(filePath))
     if (reservedWorkflowNameAfterFailure) {
@@ -310,6 +323,17 @@ function enqueueImportFile(filePath: string): void {
     try {
       if (await waitForStableImportFile(filePath)) {
         await importExcelFile(filePath)
+      } else if (existsSync(filePath)) {
+        if (!deferredImportFiles.has(filePath)) {
+          pushMemoryLog({
+            fileName: basename(filePath),
+            ok: false,
+            importedRows: 0,
+            message: '文件仍在写入或被占用，已转入后台定时复检并自动重试导入',
+            createdAt: new Date().toISOString()
+          })
+        }
+        deferredImportFiles.add(filePath)
       }
     } finally {
       await sleep(importQueueCooldownMs)
@@ -560,7 +584,10 @@ async function detectAnnualAdjustmentFiles(path: string): Promise<AnnualAdjustme
   const files = listRootImportableFiles(path)
   const salaryCandidates = await Promise.all(files.map(async filePath => ({ filePath, matches: await isSalaryWorkbook(filePath) })))
   const salary = pickLatestFile(salaryCandidates.filter(item => item.matches).map(item => item.filePath))
-  const housingAccount = pickLatestFile(files.filter((filePath) => isHousingAccountWorkbook(filePath)))
+  const housingCandidates = await Promise.all(
+    files.map(async (filePath) => ({ filePath, matches: await isHousingAccountWorkbook(filePath) }))
+  )
+  const housingAccount = pickLatestFile(housingCandidates.filter((item) => item.matches).map((item) => item.filePath))
   const insuranceDetails = files
     .filter((filePath) => isPersonalInsuranceDetailWorkbook(filePath))
     .map((filePath) => ({ filePath, mtimeMs: safeMtimeMs(filePath) }))
@@ -625,7 +652,7 @@ export async function reservedWorkflowWorksheetName(filePath: string): Promise<s
 
 async function isAnnualAdjustmentFile(filePath: string): Promise<boolean> {
   return (
-    isHousingAccountWorkbook(filePath) ||
+    (await isHousingAccountWorkbook(filePath)) ||
     isPersonalInsuranceDetailWorkbook(filePath) ||
     isPersonalTaxTemplateWorkbook(filePath) ||
     isSocialBaseTemplateWorkbook(filePath) ||
@@ -636,13 +663,19 @@ async function isAnnualAdjustmentFile(filePath: string): Promise<boolean> {
 
 export async function classifyMonthlyPayrollFile(filePath: string): Promise<MonthlyPayrollFileKind | undefined> {
   // 先按工作簿内容判断是否为月度工资/社保/个税/校聘源文件，避免文件名启发式误拦月度文件。
-  const facts = (await getWorkbookFacts(filePath))
+  let facts = (await getWorkbookFacts(filePath))
   // 临时人员工资表放在最前：它同时含「姓名」「证件号码」，别的判定不该抢走它。
   if (facts.looksLikeTemporaryPayroll) return 'temporary-payroll'
   if (facts.looksLikeSalary) return 'salary'
   if (facts.looksLikeSocial) return 'social'
   if (facts.looksLikeTax) return 'tax'
   if ((await isAnnualAdjustmentFile(filePath))) return undefined
+  // 首次读取遇到临时占用失败未缓存时，若后续内容判别已重试成功并入缓存，复核分类结果。
+  facts = (await getWorkbookFacts(filePath))
+  if (facts.looksLikeTemporaryPayroll) return 'temporary-payroll'
+  if (facts.looksLikeSalary) return 'salary'
+  if (facts.looksLikeSocial) return 'social'
+  if (facts.looksLikeTax) return 'tax'
   return undefined
 }
 
@@ -650,6 +683,7 @@ export async function classifyMonthlyPayrollFile(filePath: string): Promise<Mont
 // 会周期性卡住主进程。这里按“路径 + 大小 + mtime”缓存所有由工作簿内容推导出的判定，
 // 文件未变化时直接命中缓存，只有新增/修改的文件才重新解析一次。
 type WorkbookFacts = {
+  isHousingAccount: boolean
   isHousingBaseAdjustment: boolean
   looksLikeSalary: boolean
   looksLikeSocial: boolean
@@ -661,6 +695,7 @@ type WorkbookFacts = {
 }
 
 const emptyWorkbookFacts: WorkbookFacts = {
+  isHousingAccount: false,
   isHousingBaseAdjustment: false,
   looksLikeSalary: false,
   looksLikeSocial: false,
@@ -700,6 +735,7 @@ async function computeWorkbookFacts(filePath: string): Promise<WorkbookFacts | u
   const workbook = (await readWorkbookSample(filePath))
   if (!workbook) return undefined
   return {
+    isHousingAccount: workbookLooksLikeHousingAccount(workbook),
     isHousingBaseAdjustment: workbookLooksLikeHousingBaseAdjustment(workbook),
     looksLikeSalary: looksLikeSalaryWorkbook(workbook),
     looksLikeSocial: looksLikeSocialSecurityWorkbook(workbook),
@@ -762,6 +798,10 @@ function pruneWorkbookFactsCache(currentPaths: string[]): void {
 
 async function isDirectImportMonthlyPayrollWorkbook(filePath: string): Promise<boolean> {
   try {
+    const facts = await getWorkbookFacts(filePath)
+    if ((facts.isHousingAccount || facts.isHousingBaseAdjustment) && !facts.looksLikeIntegrated) {
+      return false
+    }
     const result = (await inferWorksheet(filePath))
     return result.worksheet ? directImportMonthlyPayrollWorksheetNames.has(result.worksheet.name) : false
   } catch {
@@ -899,8 +939,42 @@ async function isSalaryWorkbook(filePath: string): Promise<boolean> {
   return (await classifyMonthlyPayrollFile(filePath)) === 'salary'
 }
 
-function isHousingAccountWorkbook(filePath: string): boolean {
-  return basename(filePath).toLowerCase().startsWith('grxxlist')
+function isTransientFileLockError(error: unknown, filePath: string): boolean {
+  const code = String((error as NodeJS.ErrnoException | undefined)?.code ?? '').toUpperCase()
+  if (['EBUSY', 'EACCES', 'EPERM', 'EMFILE', 'ENFILE', 'EAGAIN'].includes(code)) {
+    return true
+  }
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  if (/EBUSY|EACCES|EPERM|resource busy|locked|sharing violation|being used by another process/i.test(message)) {
+    return true
+  }
+  try {
+    const fd = openSync(filePath, 'r')
+    closeSync(fd)
+    return false
+  } catch (probeError) {
+    const probeCode = String((probeError as NodeJS.ErrnoException | undefined)?.code ?? '').toUpperCase()
+    return ['EBUSY', 'EACCES', 'EPERM', 'EMFILE', 'ENFILE', 'EAGAIN'].includes(probeCode)
+  }
+}
+
+async function isHousingAccountWorkbook(filePath: string): Promise<boolean> {
+  return (await getWorkbookFacts(filePath)).isHousingAccount
+}
+
+function workbookLooksLikeHousingAccount(workbook: XLSX.WorkBook): boolean {
+  const strip = (value: unknown): string => normalizeHeader(text(value)).replace(/[（）()]/g, '')
+  return workbook.SheetNames.some((sheetName) =>
+    sheetToRows(workbook.Sheets[sheetName])
+      .slice(0, 30)
+      .some((row) => {
+        const headers = row.map(strip)
+        const hasId = headers.some((header) => ['证件号码', '身份证号', '身份证'].includes(header))
+        const hasAccount = headers.includes('个人账号')
+        const hasBase = headers.some((header) => ['个人缴存基数', '缴存基数'].includes(header))
+        return hasId && hasAccount && hasBase
+      })
+  )
 }
 
 async function isHousingBaseAdjustmentWorkbook(filePath: string): Promise<boolean> {

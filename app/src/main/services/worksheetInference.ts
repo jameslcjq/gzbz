@@ -11,26 +11,15 @@ const N = {
   activeSalary: '\u5728\u804c\u5de5\u8d44',
   retiredSalary: '\u9000\u4f11\u5de5\u8d44',
   otherSalary: '\u5176\u4ed6\u5de5\u8d44',
-  townshipAllowance: '\u4e61\u9547\u8865\u8d34',
-  hrDetail: '\u5728\u7f16\u6559\u804c\u5de5\u57fa\u672c\u4fe1\u606f',
-  hrInfo: '\u4eba\u4e8b\u4fe1\u606f'
+  townshipAllowance: '\u4e61\u9547\u8865\u8d34'
 }
 
 const F = {
-  unitFullName: '\u5355\u4f4d\u5168\u79f0',
-  unitName: '\u5355\u4f4d\u540d\u79f0',
   salaryTypeName: '\u5de5\u8d44\u7c7b\u522b\u540d\u79f0',
   remark1: '\u5907\u6ce8\u4e00',
 }
 
-const headerAliases: Record<string, Record<string, string>> = {
-  [N.hrDetail]: {
-    [F.unitFullName]: F.unitName
-  },
-  [N.hrInfo]: {
-    [F.unitFullName]: F.unitName
-  }
-}
+const headerAliases: Record<string, Record<string, string>> = {}
 
 // \u6587\u4ef6\u540d\u522b\u540d\u53ea\u662f\u5019\u9009\uff0c\u547d\u4e2d\u540e\u4ecd\u8981\u6309\u5185\u5bb9\u786e\u8ba4\uff08AGENTS.md \u5bfc\u5165\u89c4\u5219 \u00a77\uff09\u3002
 // \u5de5\u8d44\u5e74\u62a5\u66fe\u662f\u552f\u4e00\u4e00\u6761\uff0c\u8be5\u6a21\u5757\u5df2\u4e8e 2026-09-22 \u5220\u9664\u3002
@@ -56,62 +45,8 @@ export const multiRowConfigs: MultiRowConfig[] = [
     leafHeaderRow: 3,
     dataStartRow: 4,
     firstColumnMustBeNumeric: true
-  },
-  {
-    // \u9644\u4ef61\uff1a\u5728\u7f16\u6559\u804c\u5de5\u57fa\u672c\u4fe1\u606f\u767b\u8bb0\u8868
-    // \u884c0: "\u9644\u4ef61"\uff0c\u884c1: "\u6cad\u9633\u53bf20xx\u5e74\u5728\u7f16\u6559\u804c\u5de5\u57fa\u672c\u4fe1\u606f\u767b\u8bb0\u8868"\uff0c\u884c2: \u5355\u4f4d\u540d\u79f0
-    // \u884c3-5: \u591a\u7ea7\u8868\u5934\uff0c\u884c6: \u5e8f\u53f7\u5217\uff0c\u884c7+: \u6570\u636e
-    worksheetName: N.hrDetail,
-    titleRow: 1,
-    titleKeyword: '\u5728\u7f16\u6559\u804c\u5de5',
-    leafHeaderRow: 3,
-    dataStartRow: 7,
-    firstColumnMustBeNumeric: true,
-    hardcodedHeaders: [
-      '\u5e8f\u53f7',           // 0
-      '\u5355\u4f4d\u5168\u79f0',       // 1
-      '\u59d3\u540d',           // 2
-      '\u6027\u522b',           // 3
-      '\u8eab\u4efd\u8bc1\u53f7\u7801',     // 4
-      '\u6c11\u65cf',           // 5
-      '\u7c4d\u8d2f',           // 6
-      '\u653f\u6cbb\u9762\u8c8c',       // 7
-      '\u5165\u515a\u65f6\u95f4',       // 8
-      '\u4eba\u5458\u6027\u8d28',       // 9
-      '',               // 10 \u5168\u65e5\u5236\u5b66\u5386\u53ca\u4e13\u4e1a\uff08\u4e0d\u5728\u5b57\u6bb5\u5217\u8868\uff09
-      '',               // 11 \u6700\u9ad8\u5b66\u5386\u53ca\u4e13\u4e1a\uff08\u4e0d\u5728\u5b57\u6bb5\u5217\u8868\uff09
-      '\u672c\u53bf\u5165\u7f16\u65f6\u95f4',   // 12
-      '\u804c\u79f0',           // 13
-      '\u804c\u79f0\u5b66\u79d1',       // 14 \u804c\u79f0-\u5b66\u79d1
-      '\u804c\u79f0\u83b7\u5f97\u65f6\u95f4',   // 15 \u804c\u79f0-\u83b7\u5f97\u65f6\u95f4
-      '',               // 16 \u6559\u5e08\u8d44\u683c\u8bc1-\u5b66\u6bb5
-      '',               // 17 \u6559\u5e08\u8d44\u683c\u8bc1-\u5b66\u79d1
-      '',               // 18 \u6559\u5e08\u8d44\u683c\u8bc1-\u8bc1\u4e66\u53f7\u7801
-      '',               // 19 \u6559\u5e08\u8d44\u683c\u8bc1-\u6ce8\u518c\u6709\u6548\u671f
-      '\u5c97\u4f4d\u804c\u52a1',       // 20 \u804c\u52a1-\u5c97\u4f4d\u804c\u52a1
-      '\u4efb\u547d\u5355\u4f4d',       // 21
-      '\u6279\u590d\u6587\u53f7',       // 22
-      '\u5728\u73b0\u5355\u4f4d\u4efb\u73b0\u804c\u65f6\u95f4', // 23
-      '\u662f\u5426\u5728\u5c97',       // 24
-      '\u5c97\u4f4d',           // 25 \u5728\u5c97\u60c5\u51b5-\u5c97\u4f4d
-      '',               // 26 \u5728\u5c97\u60c5\u51b5-\u4efb\u6559\u73ed\u7ea7\u5b66\u79d1\u8282\u6570
-      '\u603b\u5468\u8bfe\u65f6\u6570',     // 27
-      '\u662f\u5426\u4efb\u73ed\u4e3b\u4efb',   // 28
-      '\u4e0d\u5728\u5c97\u539f\u56e0',     // 29 \u4e0d\u5728\u5c97\u60c5\u51b5-\u539f\u56e0
-      '\u4e0d\u5728\u5c97\u8d77\u59cb\u65f6\u95f4', // 30 \u4e0d\u5728\u5c97\u60c5\u51b5-\u8d77\u59cb\u65f6\u95f4
-      '\u4e0d\u5728\u5c97\u73b0\u5728\u4f55\u5904', // 31 \u4e0d\u5728\u5c97\u60c5\u51b5-\u73b0\u5728\u4f55\u5904
-      '\u73b0\u4f4f\u5740',         // 32
-      '\u8054\u7cfb\u7535\u8bdd',       // 33
-      '',               // 34 \u5de5\u4f5c\u5c65\u5386\uff08\u4e0d\u5728\u5b57\u6bb5\u5217\u8868\uff09
-      '\u5907\u6ce8'            // 35
-    ]
   }
 ]
-
-const hrDetailMultiRowConfig = multiRowConfigs.find((item) => item.worksheetName === N.hrDetail)
-if (hrDetailMultiRowConfig) {
-  multiRowConfigs.push({ ...hrDetailMultiRowConfig, worksheetName: N.hrInfo })
-}
 
 export function getHeaderAliases(worksheetName: string): Record<string, string> {
   return headerAliases[worksheetName] ?? {}

@@ -94,9 +94,14 @@ export function nextBatchNo(dateStr: string): string {
   return `${prefix}${String(seq).padStart(3, '0')}`
 }
 
-/** 生成与确认之间的防改动指纹：金额、银行信息、科目变了就得重新出表。 */
-export function reportFingerprint(data: { date: string; batchNo: string; detailRows: unknown }): string {
-  return createHash('sha256').update(JSON.stringify([data.date, data.batchNo, data.detailRows])).digest('hex')
+/** 生成与确认之间的防改动指纹：人员明细、金额、收款人、银行信息、科目、日期变了就得重新出表。 */
+export function reportFingerprint(
+  data: { date: string; batchNo: string; detailRows: unknown; importRows?: unknown },
+  extra?: unknown
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify([data.date, data.batchNo, data.detailRows, data.importRows ?? null, extra ?? null]))
+    .digest('hex')
 }
 
 /**

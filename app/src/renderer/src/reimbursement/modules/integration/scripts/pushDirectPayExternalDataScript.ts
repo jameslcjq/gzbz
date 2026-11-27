@@ -34,6 +34,9 @@ export function buildPushDirectPayExternalDataScript(
   const MENUID = ${JSON.stringify(PAY_VOUCHER_MENUID)}
   var TRACE = []
   var TRACE_T0 = Date.now()
+  // SUBMITTED：报账记录已发给一体化；REJECTED：服务端明确拒绝、没有保存。
+  var SUBMITTED = false
+  var REJECTED = false
 
   function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms) }) }
   function normalize(value) { return String(value || '').replace(/\\s+/g, '') }
@@ -353,7 +356,7 @@ export function buildPushDirectPayExternalDataScript(
     if (!RECORDS.length && !OPEN_ONLY) {
       status('没有可推送的报账记录', 'err')
       clearStatusLater(5000)
-      return { ok: false, reason: '记录为空', trace: TRACE, traceText: TRACE.join('\\n') }
+      return { ok: false, outcome: 'failed', submitted: false, rejected: false, reason: '记录为空', trace: TRACE, traceText: TRACE.join('\\n') }
     }
 
     var root = window.top || window
@@ -386,6 +389,9 @@ export function buildPushDirectPayExternalDataScript(
       clearStatusLater(10000)
       return {
         ok: false,
+        outcome: 'failed',
+        submitted: false,
+        rejected: false,
         reason: MENU_ONLY
           ? '未能通过原一体化菜单框架打开“直接支付外部数据”页。请确认当前账号有该菜单权限。'
           : '未能打开“直接支付外部数据”页：菜单导航与页内 iframe 直达都失败。',
@@ -417,13 +423,19 @@ export function buildPushDirectPayExternalDataScript(
       throw new Error('无法在“直接支付外部数据”页面上下文发起推送，请手动打开该页面后重试。')
     }
 
+    // 从这里起记录已经发给一体化。「直接支付外部数据」是追加导入，重复提交会多出一份待支付记录，
+    // 除服务端明确拒绝（4xx / 业务失败码）外，任何断网、5xx、返回页面、进度未完成均算结果不明，禁止自动重试。
+    SUBMITTED = true
     var postRes = await fetchFn(postUrl, {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json;charset=UTF-8' },
       body: JSON.stringify({ data: JSON.stringify(RECORDS) })
     })
-    if (!postRes.ok) throw new Error('savePayRawData HTTP ' + postRes.status)
+    if (!postRes.ok) {
+      if (postRes.status >= 400 && postRes.status < 500) REJECTED = true
+      throw new Error('savePayRawData HTTP ' + postRes.status)
+    }
     var postText = ''
     try { postText = await postRes.text() } catch (error) { postText = '' }
     var postJson = null
@@ -441,6 +453,7 @@ export function buildPushDirectPayExternalDataScript(
       throw new Error('savePayRawData 未返回明确成功结果，不能确认数据已保存：' + JSON.stringify(postJson).slice(0, 500))
     }
     if (postCode && postCode !== '200' && postCode !== '0000') {
+      REJECTED = true
       throw new Error('savePayRawData 返回 ' + postJson.status_code + ': ' + (postJson.reason || postJson.message || ''))
     }
 
@@ -463,6 +476,11 @@ export function buildPushDirectPayExternalDataScript(
           lastPct = pct
         }
         var progressText = String(pJson.progress_text || pJson.message || '')
+        var explicitFail = pJson.success === false || pJson.ok === false || /失败|错误/.test(progressText)
+        if (explicitFail) {
+          completed = false
+          break
+        }
         if (pct === '100%' || pct === '100' || pJson.success === true || /完成|成功/.test(progressText)) {
           completed = true
           break
@@ -481,7 +499,8 @@ export function buildPushDirectPayExternalDataScript(
     var msg = error && error.message ? error.message : String(error)
     status(msg, 'err')
     clearStatusLater(12000)
-    return { ok: false, reason: msg, batchNo: BATCH_NO, trace: TRACE, traceText: TRACE.join('\\n') }
+    var outcome = SUBMITTED && !REJECTED ? 'unknown' : 'failed'
+    return { ok: false, outcome: outcome, submitted: SUBMITTED, rejected: REJECTED, reason: msg, batchNo: BATCH_NO, trace: TRACE, traceText: TRACE.join('\\n') }
   }
 })()
 `

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { notifySyncDataChanged } from '../syncDataRefresh'
 import AutoVoucherGenerateRulesPage from './AutoVoucherGenerateRulesPage.vue'
-import ConsistencyAuditPage from './ConsistencyAuditPage.vue'
 import { buildRecycleBinRestoreNotice } from '../utils/recycleBinRestoreMessage'
 import {
   internalToolsEnabled,
@@ -538,11 +538,21 @@ async function revertRetirement(row: RecycleBinBatch) {
 async function wipeAll() {
   try {
     await ElMessageBox.confirm(
-      '将清空普通工作表数据、报账发票/档案、银行账号、报账批次、一体化直接支付数据、手机扫码暂存、导入批次、工资报账记录和摆渡包记录。不会清空历史工资、校聘人员工资、差旅申请主本、基础对照、单位设置、规则库和授权信息。本次清空会写入永久操作留痕。建议先建一份备份。确定继续吗？',
-      '清空主要业务数据',
+      [
+        '【请务必先点击上方“立即备份”留存全量备份再继续】',
+        '本次将彻底清空本机以下业务数据：',
+        '· 正式三张工资表、历史工资、校聘工资；',
+        '· 报账批次、本地发票、银行账号、月结/导入记录、差旅本地编辑记录及单位学校锁定信息（清空后可重新设置学校名称和单位编码）；',
+        '· 清除本地同步记录并自动解除原双机同步配对（严防将本机清空传播至另一台电脑）。',
+        '',
+        '以下内容完整保留，不会删除：',
+        '· 软件授权、登录辅助工具、打印设置、外部网站地址、基础对照与规则库；',
+        '· 云端原始差旅申请与手机扫码原始记录、另一台配对电脑数据。'
+      ].join('\n'),
+      '清空本机全部业务数据',
       {
         type: 'error',
-        confirmButtonText: '执行清空',
+        confirmButtonText: '已备份，继续清空',
         cancelButtonText: '取消',
         confirmButtonClass: 'el-button--danger'
       }
@@ -573,8 +583,9 @@ async function wipeAll() {
   wiping.value = true
   try {
     const summary = await window.salaryApi.wipeAllData()
-    ElMessage.success(`已清空 ${summary.tables} 张业务表/记录表，共 ${summary.rows} 行；页面列明的保留数据未清空`)
+    ElMessage.success(`已清空 ${summary.tables} 张业务表/记录表，共 ${summary.rows} 行，并已解除原双机同步配对`)
     unitSettingsLock.value = await window.salaryApi.getUnitSettingsLockState()
+    notifySyncDataChanged()
     emit('changed')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '清空失败')
@@ -1300,12 +1311,6 @@ function formatSize(bytes: number): string {
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="一致性审计" name="audit">
-        <div class="settings-audit-pane">
-          <ConsistencyAuditPage />
-        </div>
-      </el-tab-pane>
-
       <el-tab-pane label="规则库" name="voucher-rules">
         <div class="settings-section voucher-rule-toolbar">
           <div>
@@ -1594,10 +1599,8 @@ function formatSize(bytes: number): string {
       <el-tab-pane label="基础对照表" name="lookups">
         <div class="settings-section">
           <h4>基础对照表</h4>
-          <p>岗位、薪级、乡镇工作年限、学校对照属于基础数据，一键清空时会自动保留。</p>
+          <p>乡镇工作年限、学校对照属于基础数据，一键清空时会自动保留。</p>
           <div class="lookup-actions">
-            <el-button @click="openLookupWorksheet('岗位工资对照')">岗位工资对照</el-button>
-            <el-button @click="openLookupWorksheet('薪级工资对照')">薪级工资对照</el-button>
             <el-button @click="openLookupWorksheet('乡镇工作年限对照')">乡镇工作年限对照</el-button>
             <el-button @click="openLookupWorksheet('学校对照表')">学校对照表</el-button>
           </div>

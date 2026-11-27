@@ -57,9 +57,17 @@ type BatchReportUpsert = GeneratedBatchFiles & {
 type PushResultPayload = {
   batchNo: string
   success: boolean
+  status?: 'success' | 'failed' | 'unknown'
   message?: string
   result?: any
   logPath?: string
+}
+
+function invoiceFingerprintExtra(invoiceRows: any[]) {
+  return invoiceRows.map(row => ({
+    id: Number(row.id),
+    reimburserName: String(row.reimburser_name || '').trim(),
+  }))
 }
 
 type DirectPayRawRecord = {
@@ -164,6 +172,12 @@ function buildPackageData(invoiceRows: any[], dateStr: string, batchNo: string, 
     if (!item.payeeBank) errors.push(`${prefix}缺收款人开户行`)
     if (!item.payeeAccount) errors.push(`${prefix}缺收款人账号`)
     if (!item.deptEcoClass) errors.push(`${prefix}缺部门经济科目代码`)
+    if (
+      String(row.payee_match_status || '').trim() === 'bank_conflict' ||
+      String(row.notes || '').includes('银行收款信息冲突，待人工核实')
+    ) {
+      errors.push(`${prefix}存在银行收款信息冲突（待人工核实），请先核实修正收款人或账号后再生成报账支付数据`)
+    }
     return item
   })
 
@@ -265,8 +279,20 @@ function markBatchReadyForPush(db: any, batchNo: string, importPath: string, reg
   ).run(regenerated ? '导入表已重建，等待推送' : '导入表已准备，等待推送', batchNo)
 }
 
-function markBatchPushResult(db: any, payload: PushResultPayload) {
-  const success = Boolean(payload.success)
+function resolvePushStatus(payload: PushResultPayload): 'success' | 'failed' | 'unknown' {
+  if (payload.status === 'unknown' || payload.status === 'success' || payload.status === 'failed') {
+    return payload.status
+  }
+  return payload.success ? 'success' : 'failed'
+}
+
+function markBatchPushResult(db: any, payload: PushResultPayload): 'success' | 'failed' | 'unknown' {
+  const nextStatus = resolvePushStatus(payload)
+  const defaultMsg = nextStatus === 'success'
+    ? '导入表已推送'
+    : nextStatus === 'unknown'
+    ? '直接支付推送结果不明，请先到一体化门户核实后再操作'
+    : '导入表推送失败'
   const resultJson = payload.result === undefined ? '' : JSON.stringify(payload.result)
   db.prepare(
     `UPDATE reimbursement_batch
@@ -280,13 +306,14 @@ function markBatchPushResult(db: any, payload: PushResultPayload) {
          updated_at = datetime('now')
      WHERE batch_no = ?`
   ).run(
-    success ? 'success' : 'failed',
-    payload.message || (success ? '导入表已推送' : '导入表推送失败'),
+    nextStatus,
+    payload.message || defaultMsg,
     resultJson,
     payload.logPath || '',
-    success ? '' : (payload.message || '导入表推送失败'),
+    nextStatus === 'success' ? '' : (payload.message || defaultMsg),
     payload.batchNo,
   )
+  return nextStatus
 }
 
 function getArchivedRowsByBatchNo(db: any, batchNo: string): any[] {
@@ -418,7 +445,7 @@ export function setupReimbursementIpc() {
       }
 
       const importPath = await writeImportWorkbook(data)
-      return { success: true, data: { ...data, importPath, reportFingerprint: reportFingerprint(data) } }
+      return { success: true, data: { ...data, importPath, reportFingerprint: reportFingerprint(data, invoiceFingerprintExtra(invoiceRows)) } }
     } catch (error: any) {
       return { success: false, error: error.message }
     }
@@ -430,6 +457,9 @@ export function setupReimbursementIpc() {
         return { success: false, error: '未选择发票' }
       }
       if (!batchNo) return { success: false, error: '批次号为空，请重新生成报账表' }
+      if (!generatedFiles?.importPath || !generatedFiles?.reportFingerprint) {
+        return { success: false, error: '缺少已生成的报账导入表或报表指纹，请重新生成报账表' }
+      }
       const db = getDb()
       if (invoiceIds.length > 100 || new Set(invoiceIds.map(Number)).size !== invoiceIds.length) throw new Error('每批最多100张且不能重复选择')
       const occupied = db.prepare('SELECT COUNT(*) as c FROM reimbursement_batch WHERE batch_no = ?').get(batchNo) as any
@@ -441,16 +471,17 @@ export function setupReimbursementIpc() {
       const invalid = invoiceRows.find(row => row.status && row.status !== '待报销')
       if (invalid) return { success: false, error: `发票 #${invalid.id} 当前状态不是待报销` }
       const batchData = buildPackageData(invoiceRows, dateStr, batchNo, overrides)
-      if (generatedFiles?.importPath && generatedFiles.reportFingerprint !== reportFingerprint(batchData)) {
-        throw new Error('发票内容或剩余金额已改变，请重新生成报账表')
+      if (generatedFiles.reportFingerprint !== reportFingerprint(batchData, invoiceFingerprintExtra(invoiceRows))) {
+        throw new Error('报账人员及明细、金额、收款人、开户行/账号、记账科目或报账日期已改变，请重新生成报账表')
       }
       if (batchData.errors.length) {
         return { success: false, error: batchData.errors.slice(0, 8).join('；') + (batchData.errors.length > 8 ? `；另有${batchData.errors.length - 8}项` : '') }
       }
 
-      const safeImportPath = generatedFiles?.importPath
-        ? assertUnderAnyRoot(generatedFiles.importPath, [getReimbursementExportDir()], '报账导入表')
-        : ''
+      const safeImportPath = assertUnderAnyRoot(generatedFiles.importPath, [getReimbursementExportDir()], '报账导入表')
+      if (!fs.existsSync(safeImportPath)) {
+        throw new Error('原生成的报账导入表文件已缺失，请重新生成报账表')
+      }
       const txn = db.transaction(() => {
         for (const row of batchData.detailRows) {
           saveInstallment(db, row.id, dateStr, batchNo, row)
@@ -551,6 +582,13 @@ export function setupReimbursementIpc() {
     try {
       if (!batchNo) return { success: false, error: '批次号为空' }
       const db = getDb()
+      const existing = getBatchReportRecord(db, batchNo)
+      if (existing.pushStatus === 'unknown') {
+        return {
+          success: false,
+          error: '该批次上次推送结果不明（待人工核实），请先到一体化门户核实是否已生成记录，再决定标为已核实成功或重新推送'
+        }
+      }
       const reports = await ensureBatchImportFile(batchNo)
       const data = buildArchivedBatchReportData(batchNo)
       const records = buildDirectPayRawRecords(data)
@@ -579,8 +617,8 @@ export function setupReimbursementIpc() {
     try {
       if (!payload?.batchNo) return { success: false, error: '批次号为空' }
       const db = getDb()
-      markBatchPushResult(db, payload)
-      return { success: true, data: { batchNo: payload.batchNo, pushStatus: payload.success ? 'success' : 'failed' } }
+      const pushStatus = markBatchPushResult(db, payload)
+      return { success: true, data: { batchNo: payload.batchNo, pushStatus } }
     } catch (error: any) {
       return { success: false, error: error.message }
     }
@@ -595,13 +633,13 @@ export function setupReimbursementIpc() {
       }
       const db = getDb()
       const batch = db.prepare('SELECT push_status FROM reimbursement_batch WHERE batch_no = ?').get(batchNo) as { push_status?: string } | undefined
-      const wasPushed = batch?.push_status === 'success'
+      const wasPushed = batch?.push_status === 'success' || batch?.push_status === 'unknown'
       const affected = cancelInstallmentBatch(db, batchNo)
-      // 推送状态保持 success（它记录的是一体化里确实有这批数据），只在消息里留痕，
+      // 推送状态保持原值（记录一体化里可能已有这批数据），只在消息里留痕，
       // 事后对账时能看出这批是"推送后又在本地撤销"的。
       if (wasPushed && affected > 0) {
         db.prepare(`UPDATE reimbursement_batch SET push_message = ?, updated_at = datetime('now') WHERE batch_no = ?`)
-          .run(`已在本地撤销（${new Date().toLocaleString('zh-CN')}）；撤销前已推送到一体化，需在一体化删除对应记录`, batchNo)
+          .run(`已在本地撤销（${new Date().toLocaleString('zh-CN')}）；撤销前已推送或待核实，需在一体化核对并删除对应记录`, batchNo)
       }
       return { success: true, data: { affected, wasPushed } }
     } catch (error: any) {

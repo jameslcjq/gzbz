@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { watchSyncDataRefresh } from '@renderer/syncDataRefresh'
 import PageTipsButton from '@renderer/components/PageTipsButton.vue'
 import type {
   TravelApplication,
@@ -496,6 +497,18 @@ onMounted(async () => {
   await loadStatus()
   if (status.value.licensed) await loadList()
 })
+
+watchSyncDataRefresh(
+  () => true,
+  async () => {
+    if (editVisible.value) return
+    await loadStatus()
+    if (status.value.licensed) await loadList()
+  },
+  (error) => {
+    console.warn("同步后刷新差旅费列表失败", error)
+  }
+)
 </script>
 
 <template>

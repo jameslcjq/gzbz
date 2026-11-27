@@ -103,7 +103,7 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   },
   { table: 'lookup_failures', syncClass: 'local', note: '对照查找失败诊断记录，本机诊断用途。' },
   { table: 'personnel_status_index', syncClass: 'derived', note: '人员状态索引，每次启动按三张工资表全量重算（connection.ts）。' },
-  { table: 'pivot_configs', syncClass: 'sync', note: '透视配置，作为共享业务配置同步（业务确认：需同步）。' },
+  { table: 'pivot_configs', syncClass: 'sync', deprecated: true, note: '历史透视配置；统计分析模块已移除，旧数据继续保留。' },
   { table: 'mail_accounts', syncClass: 'local', deprecated: true, note: '历史邮件附件功能账户；功能已删除，旧数据仅留存，不再读取。' },
   { table: 'mail_download_rules', syncClass: 'local', deprecated: true, note: '历史邮件附件下载规则；功能已删除，旧数据仅留存。' },
   { table: 'mail_download_records', syncClass: 'local', deprecated: true, note: '历史邮件附件去重记录；功能已删除，旧数据仅留存。' },
@@ -226,6 +226,17 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   // 工资年报同理（2026-09-22 删除模块、保留数据）：已从 worksheets-retained.json 移除，
   // 必须静态登记，否则老库里这张表会让启动校验拦停程序。
   { table: '工资年报', syncClass: 'sync', deprecated: true, note: '历史工资年报数据；年报模块已移除，旧数据继续保留。' },
+  // 人事管理七表及两张工资等级对照表（2026-11-27 剥离移除，表与旧数据保留）：
+  // 已从 worksheets-retained.json 移除，必须静态登记，否则升级老库在启动严格校验下无法进入。
+  { table: '人事信息', syncClass: 'sync', deprecated: true, note: '历史人事信息主表；人事管理模块已剥离，旧数据继续保留。' },
+  { table: '在编教职工基本信息', syncClass: 'sync', deprecated: true, note: '历史在编教职工登记表；人事管理模块已剥离，旧数据继续保留。' },
+  { table: '教职工学历', syncClass: 'sync', deprecated: true, note: '历史教职工学历子表；人事管理模块已剥离，旧数据继续保留。' },
+  { table: '教职工教师资格', syncClass: 'sync', deprecated: true, note: '历史教职工教师资格子表；人事管理模块已剥离，旧数据继续保留。' },
+  { table: '教职工任教信息', syncClass: 'sync', deprecated: true, note: '历史教职工任教信息子表；人事管理模块已剥离，旧数据继续保留。' },
+  { table: '教职工工作履历', syncClass: 'sync', deprecated: true, note: '历史教职工工作履历子表；人事管理模块已剥离，旧数据继续保留。' },
+  { table: '职级简历', syncClass: 'sync', deprecated: true, note: '历史职级简历表；人事管理模块已剥离，旧数据继续保留。' },
+  { table: '岗位工资对照', syncClass: 'sync', deprecated: true, note: '历史岗位工资对照表；随人事管理模块剥离一并停用，旧数据继续保留。' },
+  { table: '薪级工资对照', syncClass: 'sync', deprecated: true, note: '历史薪级工资对照表；随人事管理模块剥离一并停用，旧数据继续保留。' },
 
   // ── 历史遗留表（本版本已不再创建，只存在于升级上来的旧库）──────────────
   //

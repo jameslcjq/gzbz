@@ -1,5 +1,105 @@
 # 已知问题与踩坑记录
 
+## R-STRIP-HR-STAT-20261127：剥离「统计分析」与「人事管理」模块（2.6.63）
+
+- **背景**：按业务规划将「统计分析」（统计报表 + 自定义透视）、「人事管理」（人事信息及教职工子表）、「一致性审计」以及仅服务于人事推导的「岗位工资对照 / 薪级工资对照」整体从本软件剥离下线，保留「调资简表比对」按钮并解耦人事依赖。
+- **方案（分两批执行，遵循删功能、留表、静态登记 deprecated 规则）**：
+  1. **第 1 批（剥离统计分析）**：移除顶层 `pivot` 模块、`StatReportPage.vue`、`PivotPage.vue`、`statReports.ts`、`pivot.ts`、`pivotExport.ts` 及 `pivot:*`、`stat-report:*` 共 10 个 IPC 通道；`pivot_configs` 在 `syncTableRegistry.ts` 标记 `deprecated: true`。
+  2. **第 2 批（解耦并剥离人事管理、一致性审计与两张对照表）**：绩效工资后月缺失人员去向改由三张工资表身份集合判定；调资简表比对改按在职工资姓名匹配 + 人工指定；乡镇补贴补身份证号/单位名只查在职工资与退休工资；删除 `ConsistencyAuditPage.vue`、`consistencyAudit.ts`、`hrMasterSync.ts`、`teacherDetailHrSync.ts`、`masterSyncConfirmation.ts`、`syncDiffHelpers.ts`、`educationNormalize.ts`、`salaryLevelNormalize.ts` 及对应 9 个 IPC 通道；从 `worksheets-retained.json`、`worksheets.json` 与 `lookup-seeds.json` 移除 7 张人事表 + 2 张工资对照表并在 `syncTableRegistry.ts` 全部静态登记 `deprecated: true`。
+- **回滚**：代码可按提交回退；SQLite 库表及既有记录零删除；发布回退按项目规则不得降级，须回退代码后再通过 `npm.cmd version` 升新版本号双端一致安装。
+
+## R-AUDIT-20261126-FINAL：第 10 项测试桩恢复与全仓 28 项整改终验全绿
+
+- **现象**：全仓审查基线（`2.6.62`）下 28 项清单中的第 10 项 `monthlyPayrollReconcileOrder.test.ts`（8 条用例）全部失败，报错 `ReferenceError: preprocessConfirming is not defined` 及 `temporarySalaryImported is not defined`。
+- **根因**：`MonthlyPayrollPage.vue` 真实业务逻辑本身正常，后续迭代新增了页面级防重变量 `preprocessConfirming` 与校聘工资期间状态 `temporarySalaryImported` / `temporarySalaryPeriod`，但该测试以 AST 抽取三函数并手工构造 `new Function` 作用域，测试桩 `bindings` 未同步补充这三项引用。另 `integrationBalanceQuota.test.ts` 在 233 文件高并发全量运行下偶尔接近默认 5s 超时（单跑约 4.3s）。
+- **防护**：仅补充 `monthlyPayrollReconcileOrder.test.ts` 测试桩的 `preprocessConfirming`、`temporarySalaryImported`、`temporarySalaryPeriod` 绑定（零业务代码改动、零测试断言删改），并为 `integrationBalanceQuota.test.ts` 的 5 工作簿写入用例显式设置 15s 超时避免并发假失败。
+- **范围**：2 个测试文件（`monthlyPayrollReconcileOrder.test.ts`、`integrationBalanceQuota.test.ts`）与本记录；全仓 4 批 + 终验均保持零数据库结构变更、零 `syncTableRegistry.ts` 变更、零 IPC 通道与授权变更、未修改版本号与生产数据。
+- **验证**：`npm.cmd run build`（含 `vue-tsc --noEmit`）0 错误、`npm.cmd run check:scripts` 31/31、`npm.cmd run test:local-master-cycle` 3/3 文件 100/100、`git diff --check` 0 错误、`npm.cmd run test` 双环境全绿（`[unit:host]` 233/233 文件 1871/1871 通过，`[unit:electron]` 2/2 文件 72/72 通过）。真实内网门户、UI 人工交互、手机局域网扫码与 NSIS 实机覆盖安装未执行。
+- **回滚**：两个测试文件可直接 `git checkout` 回退；无数据/配置/发布影响。
+
+## R-AUDIT-20261126-BATCH4：手机扫码冲突防护、导入保护与门户队列/导出/审计/清空修复（第 12、13、17、18、19、20、21、22、23、24 项）
+
+- **现象**：
+  1. 手机扫码同步发票遇到同银行卡号对应不同收款人时覆盖既有账户持有人，且下载附件未计算 `file_hash` 纳入硬查重；
+  2. 后台通用导入接口对 20 位无发票代码的数电发票仅靠 `(invoice_code, invoice_no)` 无法命中查重，且覆盖已报销/已归档/分期中发票保护不严；
+  3. 同步数据后门户页仍沿用内存中旧 `pendingPushAutomation` 载荷；直接把项推入 `pendingPushQueue` 绕过统一控制器；仅通过 `pendingPushQueue` 挂载时未按 `pendingPushAutomation` 模式补启；
+  4. 一体化门户下载工资明细按本机自然月区分当期与历史工资，月初仍在办上月未月结工资时误把上月工资判为历史工资；
+  5. 导入目录遇到被占用/写入中文件在稳定等待超时或读取报共享锁错误时直接移入「导入失败」；`classifyMonthlyPayrollFile` 在首次读取临时失败后未复核已重试成功的缓存（`workbookFactsRetry.test.ts` 失败）；
+  6. 统计报表导出页直接向 IPC 传递 Vue 响应式 `Proxy` 对象，且导出 Excel 丢失分级缩进前缀；
+  7. 公积金个人信息表在导入监听里依赖 `grxxlist` 文件名识别，改名后无法保留给社保个税年调；
+  8. 0 行空 Excel 导入未区分必需非空核心表与允许无人员表；
+  9. 一致性审计回写未纳入导入排队与业务独占锁、改完工资表未标未月结报表过期；部分页面未订阅同步刷新信号或系统设置保存后未广播刷新，`MonthlyPayrollPage` 快速切月可能被慢返回的 `refreshSourceVersions` 覆盖；
+  10. 「清空全部业务数据」漏清历史工资、校聘工资、差旅本地修改与学校单位锁定键，且未清除同步台账并解除原双机配对（有把清空传播给对端风险）；主实例与实例 2 安装脚本 `customRemoveFiles` 白名单未保留 `native` 登录工具目录。
+- **根因**：
+  1. `mobileInvoiceSyncService.ts` 同卡号直接 `UPDATE bank_account SET payee_name = ...`，且未在下载附件后写 `file_hash` 或走 `findHardDuplicate`；`reimbursement.ts` 打包支付数据未拦截银行冲突发票；
+  2. `import.ts` 缺少面向 `invoice` 的空串规整与数电发票无代码查重，且 `assertInvoiceOverwriteAllowed` 未综合检查 `status === '已报销'`、`batch_no` 与分期记录；
+  3. `IntegratedPortalPage.vue` 未监听 `watchSyncDataRefresh` 失效旧内存载荷，`ArchivedInvoiceList.vue` 绕过 `enqueueIntegratedPush`；
+  4. `portalDownloadClassifier.ts` 使用 `new Date()` 自然月而不是本地三张工资表在办期间；
+  5. `excelImportWatcher.ts` 未识别临时文件锁错误并延后重试、`waitForStableImportFile` 超时直接放弃且未入 `deferredImportFiles`、`classifyMonthlyPayrollFile` 缺少复核缓存；
+  6. `StatReportPage.vue` 未对 `result.value` 脱壳、`statReports.ts` 写表未拼接 `indent` 前缀；
+  7. `excelImportWatcher.ts` 用文件名 `grxxlist` 判断公积金个人信息表，且 `isDirectImportMonthlyPayrollWorkbook` 未排除公积金表；
+  8. `excelImport.ts` 未按表类别区分 0 行异常空表与允许无人员空表；
+  9. `consistencyAudit.ts` 缺少排队/独占锁/标过期逻辑，`App.vue` 设置变更未通知刷新，多页未接 `watchSyncDataRefresh`，`MonthlyPayrollPage.vue` `refreshSourceVersions` 缺少请求序号防竞态；
+  10. `worksheetRecords.ts` 清空范围不全且未抑制同步捕获/清同步台账解配对，`installer.nsh` / `installer.copy2.nsh` 白名单缺 `native`。
+- **防护**：
+  1. `mobileInvoiceSyncService.ts` 遇同卡号不同收款人不覆盖原账户，发票正常入库并标 `payee_match_status = 'bank_conflict'` 与 `[银行收款信息冲突，待人工核实]`，下载附件计算 SHA-256 `file_hash` 参与硬查重；`reimbursement.ts` 打包支付前拦截冲突发票；`crud.ts` 人工修正核实后自动清除冲突标记；
+  2. `import.ts` 与 `invoiceInstallmentService.ts` 补齐空串规整、20 位无代码数电发票及 `qr_raw`/`file_hash` 查重，严禁覆盖已报销/已归档/分期中发票；
+  3. `IntegratedPortalPage.vue` 订阅 `watchSyncDataRefresh` 清空非在途旧载荷并统一挂载启动条件，`ArchivedInvoiceList.vue` 改走 `enqueueIntegratedPush`；
+  4. `portalDownloadClassifier.ts` 优先依据 `localSalaryCycle.ts`（本地三张工资表在办期间）判定当期/历史工资，三表期间冲突返回 `unknown` 交人工核实，仅三表全空或离线无库时回退自然月；
+  5. `excelImportWatcher.ts` 新增 `isTransientFileLockError` 并将占用/超时文件转入 `deferredImportFiles` 自动重试，补齐 `classifyMonthlyPayrollFile` 复核（修复 `workbookFactsRetry.test.ts`），公积金个人信息表改为按内容字段（证件号码/身份证号 + 个人账号 + 个人缴存基数）识别并在 `isDirectImportMonthlyPayrollWorkbook` 排除；
+  6. `StatReportPage.vue` 导出前深拷贝脱壳 `Proxy`，`statReports.ts` 导出保留分级缩进；
+  7. `excelImport.ts` 对 `在职工资`/`人事信息`/`在编教职工基本信息` 0 行判异常空表报错拒导，对 `退休工资`/`其他工资` 等允许无人员表返回 `「表名」本期无人员数据（未变更已有数据）` 且不改动既有记录；
+  8. `consistencyAudit.ts` 接入 `withPayrollImportQueue` + `withExclusiveBusinessOperation` 并在改工资表后标未月结报表 `is_outdated = 1` / `needs-repush`；`App.vue`、`SettingsDialog.vue`、`HistorySalaryPage.vue`、`AnnualAdjustmentPage.vue`、`AccountSubjectList.vue`、`BankAccountList.vue`、`TravelReimbursementList.vue`、`MonthlyPayrollPage.vue` 补齐同步刷新与 `sourceVersionsRequestId` 竞态保护；
+  9. `worksheetRecords.ts` 在独占锁与暂停手机同步服务下彻底清空本机业务数据（含历史工资、校聘、差旅本地修改、学校单位锁定）、清空全部同步台账并解除原双机配对，保留基础对照表、授权、打印/外部网址/规则库；`installer.nsh` 与 `installer.copy2.nsh` 白名单保留 `native`。
+- **范围**：23 个业务/安装脚本文件、2 个既有 SFC 测试的模块加载桩补充（`annualAdjustmentMounted.test.ts`、`insuranceAssessmentMounted.test.ts`）、2 个新增回归测试（`batch4InvoiceAndPortal.test.ts`、`batch4ImportReportAuditAndWipe.test.ts`）与本记录；零数据库结构变更、零同步表分类变更、零新增 IPC/授权变更、未改版本号与生产数据。
+- **验证**：Batch 4 关联测试 7 文件 28/28 全通过（含 `workbookFactsRetry.test.ts` 转绿）；`npm.cmd run build`（含 `vue-tsc --noEmit`）0 错误，`npm.cmd run check:scripts` 31/31 通过，`npm.cmd run test:local-master-cycle` 3/3 文件 100/100 通过，`git diff --check` 0 错误；全量单测 `[unit:electron]` 72/72 通过，`[unit:host]` 232/233 文件 1863/1871 通过（全仓仅余最终收尾第 10 项既有测试桩失败 `monthlyPayrollReconcileOrder.test.ts` 8 项，零新增回归）。真实内网门户、UI 人工交互与 NSIS 覆盖安装未执行。
+- **回滚**：代码可按本批 23 个文件独立回退（共用文件注意保留前 3 批改动）；零 schema/配置变更；发布回退须回退代码后升更高版本号并双端一致安装，不得降级。
+
+## R-AUDIT-20261126-BATCH3：历史工资导入校验、反月结二次中断恢复与双机同步稳定性修复（第 06、09、25、26、27、28 项）
+
+- **现象**：
+  1. 历史工资文件导入未校验单位归属、未按「备注一」拆分退休与历史其他工资、缺姓名或证件号码但带金额的行直接带病入库、未封存外部同月历史被静默覆盖；
+  2. 反月结后再次月结中途失败时，撤销未完成月结会串用上一轮已反月结的归档搬移记录和 `period-advance` 批次，且未清理本轮半成品归档文件与空目录；
+  3. 双机同步（首次基线、增量落库、冲突采用对端）完成后未刷新 `personnel_status_index` 与目标表派生人员状态，且 `connection.ts` 内 `refreshPersonnelStatusesWithoutSyncNoise` 误查不存在的 `sync_runtime_state`；
+  4. 两台机器各自独立首次新建同一设置项（如 `app_settings` 同 `key`）时因 `sync_uid` 不同触发 `UNIQUE` 约束报错，导致整包回滚阻断同包其他业务表同步；
+  5. 历史工资同内容重导仅更换明细 `sync_uid` 时 `R-GZ-20261017-11` 未入队统一身份；整月冲突人工解决后未作废冲突前未确认旧日志，同包发给对端时产生“提示有冲突、列表为空”的虚假冲突；
+  6. 普通表同步冲突处理缺少 `withExclusiveBusinessOperation` 并发互斥保护、列表展示过期本机快照、核对期间本机被修改仍按旧决定覆盖，且接收端重新导入首次同步包时 `clearBaselineTables` 未清理旧 `sync_peer_cursors`、`sync_received_changes` 与 `sync_conflicts`。
+- **根因**：
+  1. `historySalaryFileImport.ts` 直接将缺省单位回落本校、所有退休行直落 `file-退休工资`、`!name || !idCard` 仍推入 `records`，且仅校验 `assertHistoryPeriodsWritable`；
+  2. `monthlyPayrollRuns.ts` 中 `readCompletedArchiveMoves` 仅截断 `cancel-incomplete` 漏掉 `cancel-month-close`，`latestArchiveOperationBatch` 未做反月结截断且 `EXISTS(period-advance)` 排序把已反月结旧批次顶到最前，`cancelIncompleteMonthClose` 未清理半成品归档副本；
+  3. `connection.ts` 将 `sync_runtime_flags`/`suppress_capture` 错写为 `sync_runtime_state`/`capture_suppressed`，`syncEngine.ts` 三条落库路径均未在提交后触发人员状态刷新；
+  4. `syncEngine.ts` 未区分设置类唯一键撞车与防重复记账类业务唯一键撞车，统一整包回滚；
+  5. `historyMonthSync.ts` `refresh()` 未检测仅 `identity` 变化、`prepareHistoryMonthChanges()` 未跳过 `open` 冲突月、`resolveHistoryMonth()` 入队前未作废未确认旧整月日志，`applyIncomingChanges()` 累加了同包随即被覆盖的临时冲突数；
+  6. `syncEngine.ts` 普通表 `resolveUnifiedSyncConflict` 未包独占锁、未比对核对前后本机最新内容/版本、`keep-local` 用 `UPDATE` 而非 upsert `sync_record_revisions`，且 `clearBaselineTables` 漏清游标/已收台账/冲突表与本机序号。
+- **防护**：
+  1. `historySalaryFileImport.ts` 严格拦截外校单位文件，缺单位信息旧文件与未封存外部同月覆盖均弹窗展示差异经人工确认后放行（零新增 IPC），退休文件按 `备注一` 非空或类别含 `其他|遗属|遗补` 拆入 `file-其他工资`，全空白行静默跳过、缺姓名/证件号/月份但有金额的行明确列出文件名、行号与金额整批阻断；
+  2. `monthlyPayrollRuns.ts` 将 `cancel-month-close` 建批移入事务内，并在 `readCompletedArchiveMoves` / `latestArchiveOperationBatch` 统一按最新 `cancel-month-close` / `cancel-incomplete`（排除当前进行中撤销批次）截断；`cancelIncompleteMonthClose` 提交后清理本轮半成品生成文件、已安全复原的源归档副本及空归档目录；
+  3. `connection.ts` 修正并导出 `refreshPersonnelStatusesWithoutSyncNoise`（改用 `sync_runtime_flags`/`suppress_capture`），`syncEngine.ts` 在基线完成、增量涉及工资/人事表及冲突采用对端提交后自动无噪音刷新人员状态且不触碰历史表；
+  4. `syncEngine.ts` 仅对设置白名单表（`app_settings`、`monthly_payroll_identity_aliases`）按自然唯一键实现同内容确定性 `sync_uid` 自动合并、异内容转入 `sync_conflicts` 人工选择而不阻断无关表；资金/账户/报账单据表继续整包回滚；`UnifiedSyncDialog.vue` 补充中文表名显示；
+  5. `historyMonthSync.ts` 修复仅明细 `sync_uid` 变化时的入队逻辑（修复 `R-GZ-20261017-11`）、跳过未解决冲突月入队、冲突解决前作废未确认旧整月日志；`syncEngine.ts` 按事务结束时实际仍为 `open` 的新增冲突计数；
+  6. `syncEngine.ts` 将 `resolveUnifiedSyncConflict` 整体纳入 `withExclusiveBusinessOperation`，列表实时刷新本机最新快照，提交时拦截核对期间本机变化并要求刷新重选，`keep-local` 使用 `INSERT ... ON CONFLICT DO UPDATE` 推进版本，`clearBaselineTables` 彻底清空旧游标、已收台账、冲突记录并重置本机序号。
+- **范围**：6 个业务文件（`historySalaryFileImport.ts`、`monthlyPayrollRuns.ts`、`connection.ts`、`historyMonthSync.ts`、`syncEngine.ts`、`UnifiedSyncDialog.vue`）、1 个既有测试补充单位字段（`historySalaryFileImportMerge.test.ts`）、2 个新增回归测试（`batch3HistoryImportAndMonthClose.test.ts`、`batch3SyncFixes.test.ts`）与本记录；零数据库结构变更、零同步表分类变更、零新增 IPC/授权变更、未改版本号与生产数据。
+- **验证**：`npm.cmd run build`（含 `vue-tsc --noEmit`）0 错误，`npm.cmd run check:scripts` 31/31 通过，`npm.cmd run test:local-master-cycle` 3/3 文件 100/100 通过，`git diff --check` 通过；专项回归 5 文件 63/63 通过（`historyMonthSyncPersistence.test.ts` 12/12 全绿，原 `R-GZ-20261017-11` 失败修复，`syncSalaryInvalidation.test.ts` 36/36、`integrationBalanceQuota.test.ts` 2/2、`monthlyPayrollLifecyclePersistence.test.ts` 84/84 全通过）；全量单测 `[unit:electron]` 72/72 通过，`[unit:host]` 228/231 文件 1848 passed / 10 failed（除后续批次既有失败 `monthlyPayrollReconcileOrder` 8 项、`workbookFactsRetry` 1 项外，`integrationBalanceQuota.test.ts` 在高并发全量运行下 5017ms 触及默认 5s 超时，单独运行 4.29s 通过）。真实生产双机与 UI 人工交互未执行。
+- **回滚**：代码可按本批 6 个业务文件独立回退（注意保留 `monthlyPayrollRuns.ts` 中的第 1 批改动）；零 schema 变更与配置变更；发布回退须回退代码后升更高版本号并双端一致安装，不得降级。
+
+## R-AUDIT-20261126-BATCH1：报账确认防绕过、额度净差额扣减与门户推送防重（第 11、14、15、16 项）
+
+- **现象**：
+  1. 差旅与普通发票报账确认时若省略 `generated`/`importPath` 参数或删除原导入表文件，可绕过 `reportFingerprint` 校验甚至静默重建文件入账；
+  2. 一体化支付数据（`integration` 表）导入时在真正写入前就累加 `balance.reimbursed_this_time`，导致重复跳过仍扣额度、覆盖更新按全额重复扣减、不更新 `remaining` 且存在浮点尾差；
+  3. 报账直接支付推送、正式工资凭证推送在请求发出后超时/断网/5xx 或进度接口显式返回 `success: false` 时，未能标记 `unknown`（「待人工核实」）并停止自动重试，导致门户重复生成待支付记录或重复记账凭证。
+- **根因**：
+  1. `travelBatchReimbursementService.ts` 与 `reimbursement.ts` 的指纹校验带有 `generated?.importPath` 前置豁免，且 `reportFingerprint` 未覆盖差旅行程明细、发票经办人及 `importRows`；
+  2. `import.ts` 提前调用 `balanceService.ts` 的 `integrationService.beforeInsert`，未在真实 `INSERT`/`UPDATE`/`DELETE` 成功后按分精度计算净差额与跨科目移转；
+  3. `pushDirectPayExternalDataScript.ts`、`pushVoucherScript.ts` 缺少 `SUBMITTED`/`REJECTED` 追踪，进度循环未先判 `success: false`，`IntegratedPortalPage.vue` 队列重试未对追加写入类步骤收紧为“仅明确未发送才重试”，且缺少 `unknown` 状态持久化与人工核实门禁。
+- **防护**：
+  1. 取消差旅与普通发票确认的一切豁免条件：强制要求 `importPath` 与 `reportFingerprint` 均非空、导入表文件磁盘存在（不静默重建）且实时重算指纹一致；指纹覆盖报账人员及明细、金额、收款人、开户行/账号、记账科目、报账日期与 `importRows`；
+  2. `balanceService.ts`、`import.ts`、`crud.ts` 改为写入后按分（整数 cent）同步更新 `reimbursed_this_time` 与 `remaining`：首次扣减、重复跳过不变、覆盖按差额/换科目恢复旧科目扣新科目、有效撤销恢复额度；
+  3. `pushDirectPayExternalDataScript.ts`、`pushVoucherScript.ts`、`pushInsuranceScript.ts`、`IntegratedPortalPage.vue`、`ArchivedInvoiceList.vue`、`integratedPushController.ts`、`pushStatusAggregation.ts`、`reimbursement.ts`、`monthlyPayrollRuns.ts`、`temporaryPayrollOutputService.ts`、`temporaryIndependentMonthCloseService.ts` 统一落地 `SUBMITTED`/`REJECTED`/`unknown` 判定：追加写入类步骤仅在明确未发送（`retryable: true`）时自动重试，结果不明一律停重试并落库 `unknown`（「待人工核实」），再推送前须人工在门户核实选「标为成功」或经二次确认重推；已成功推送的凭证在后续步骤失败后自动跳过不重传。
+- **范围**：确认计划内的 20 个业务源码文件、2 个既有测试文件更新、3 个新增回归测试（`batchConfirmGuard.test.ts`、`integrationBalanceQuota.test.ts`、`portalPushIdempotency.test.ts`）与本记录；零数据库结构变更、零同步表分类变更、零新增 IPC 通道与授权分类变更，未改版本号与生产数据。
+- **验证**：`typecheck` 0 错误，`check:scripts` 31/31 通过，`npm.cmd run build` 通过；8 组针对性回归 82/82 通过，`pendingSafety.test.ts` 中 `R-GZ-20261014-33/34/35` 9/9 通过；全量单测 `[unit:host]` 1817 passed / 12 failed（基线 1793 passed / 13 failed，修复原 `travelLocalCopy.test.ts` 失败且零新增回归），`[unit:electron]` 72/72 通过。真实内网门户与生产数据未执行。
+- **回滚**：代码可按本批独立回退；零 schema 迁移，回退前须将已产生的 `unknown` 状态人工核实为 `success`/`failed`；已写入外部财政门户的记录及历史错误额度不可通过代码回滚撤销；发布回退须回退代码后升更高版本号并双端一致安装，不得降级。
+
 ## R-GZ-20261125-VOUCHER1-BACKPAY：本地一体化模式凭证 1 漏计在职补发工资导致借贷不平
 
 - 现象：实例 1 本地一体化模式生成 2026-11 报表报 `凭证 1（财务会计）借贷不平：借方 1782430.38 元，贷方 1956431.70 元`，差额 `174,001.32` 元与 `在职工资` 表中 `补发工资` 合计完全一致。
@@ -893,3 +993,23 @@ syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayroll
 - app 下执行 `npm.cmd run dist` 退出 0，含本轮类型检查及构建。实例 1 安装包：`E:\工资报账\app\release\老九工资报账系统安装包-2.6.57.exe`，2026-10-28 11:08:04（北京时间），118326989 字节，Authenticode 为 NotSigned。SHA256：`9C7D8C3A1BFDBE32B2F032D82FE062FD33D6F64FDF8134AA39AA1D2CCF1D991B`。
 - 当前包内 65 个构建文件与本地构建一致，4 个关键资源一致；实际 NSIS 解出 `app-64.7z` 完整性检测通过，里面的 app.asar 和 4 个资源与已核验构建一致。桌面 app.asar 与 2026-10-27 交付相同，本轮功能变更全部在网页侧。实例 1 路径仍为 `D:\laojiu\gzbz\gongzibaozhang`，未安装或改生产数据。
 - 发布阶段沿用上一轮同一源码的 157 项差旅专项、网页全部测试、完整测试最终 1831 通过 / 10 项原有失败；无新业务代码修改，未重复整套测试。安装包、部署、公网及最终 Git 状态校验记录保存在 `app/release/2.6.57-instance1-20261028-发布校验.json` 及同前缀资料；这些产物不提交 Git。既有旧包清理在上一轮被自动审批以 blocked by policy 拒绝，本轮未重试或绕过，旧产物仍保留。
+
+
+### R-AUDIT-20261126-BATCH2 全仓业务问题整改第 2 批（01、02、03、04、05、07、08）（2026-11-26）
+
+- **整改范围**：对应 [审查问题业务说明-2026-11-25.md](审查问题业务说明-2026-11-25.md) 第 `01、02、03、04、05、07、08` 项（含已确认的 02 空白个税弹窗确认按 0 元/退回修改细则、04 无校聘单位社保差异确认细则）。
+- **核心改动**：
+  1. `01`：`monthlyPayrollDataLoaders.ts` 汇总 6 个暂不使用扩展工资项目（`绩效工资`、`工作性津贴`、`特岗性津补贴`、`基础绩效奖`、`其他二`、`其他三`）的非零人数与合计，`monthlyPayroll.ts` 在生成报表前拦截并列出「项目名称、涉及人数、合计金额」（不自动清零）；修正 `app/scripts/monthly-payroll-voucher-sheet.test.ts` 样本 `actualPay: 1000 -> 1460`，保留双借贷平衡硬校验。
+  2. `02`：`monthlyPayrollParsers.ts` 拦截个税表非数字文本、乱码与 Excel 错误公式并列出人员与原内容，同时将有人员但税额空白的行归集至 `blankTaxRows`；`monthlyPayrollPeriodChecks.ts` 增加空表完整性校验；`temporaryStaffOutputScope.ts`、`monthlyPayrollSources.ts`、`monthlyPayroll.ts`、`MonthlyPayrollPage.vue` 接入 `PayrollBlankTaxReviewRequired` 人工确认与 `blankTaxZeroToken` 留痕复用，并将 `clearTaxWhenMissing` 修正为仅在提供最新完整有效个税文件时生效、未提供新个税文件时保留原税额；`integratedPayroll.ts` 在无新个税文件但合计发生变更时仍保留写库预览确认；`temporaryPayrollTaxReview.ts` 与 `TemporaryPayrollPage.vue` 同步统一校聘换表清旧税与空白税额人工确认规则。
+  3. `03`：`temporaryPayrollLedgerService.ts`、`temporaryPayrollReconcileService.ts`、`temporaryStaffOutputScope.ts` 与 `MonthlyPayrollPage.vue` 统一按 `schoolHireSalaryPeriodMode` 解析校聘工资所属月份（首次空库兜底自然月，其余按正式工资当前期推算，跨年 `2027-01 -> 2026-12` 正确），个税所属期仍严格按实际发放月上一月核对。
+  4. `04`：`monthlyPayrollInsuranceAllocation.ts` 为无校聘人员单位开放人数与个人四险双向差异的 `SocialActiveDiffPendingError` 人工确认与按实际申报入账路径（不修改个人工资代扣、不转入校聘/学校承担；企业养老冲突、缺行、人数冲突、负数金额仍硬阻断），复用于 `monthly_payroll_source_versions` 的 `socialActiveDiffToken` 留痕。
+  5. `05`：`loggedFieldUpdates.ts` 在写入与撤销同一事务内对 `在职工资`、`退休工资`、`其他工资` 当场调用 `applyIntegratedComputedFieldsForUpdate` 重算应发/代扣/实发合计（保留业务分项撤销比对与未月结报表过期标记）。
+  6. `07`：`activeSideTotals.ts` 修正历史月份保险补缴查询常量为 `DEDUCTION_CLASSIFICATION_KIND`（`monthly-payroll.deduction-classification`），按历史所属期剔除保险补缴后再核对个税。
+  7. `08`：`monthlyPayrollIdentityAliases.ts` 提供冲突安全的已确认身份证别名映射并统一接入人员分流、个税核对、工资表/在职库扣税与回写、自动复核及网页/Excel 打印；同名未确认绝不自动匹配，多条冲突直接拦截。
+- **验证结果（隔离环境，未操作生产数据）**：
+  - 定向 12 套单元测试（含新增 `batch2TaxAndAliases`、`batch2LoggedTotalsAndHistoryArrears`、`batch2SchoolHirePeriod`）：**169/169 通过**；`run-monthly-payroll-voucher-sheet-test.mjs` 通过；
+  - `npm.cmd run build`（含 `vue-tsc --noEmit`）：0 错误；`npm.cmd run check:scripts`：31/31 通过；
+  - `npm.cmd run test:local-master-cycle`：3/3 文件、100/100 通过；
+  - `npm.cmd run test`：`[unit:host]` 226 通过 / 3 失败（1835 通过 / 10 失败，基线由 12 失败降至 10 失败，新增 0 回归；剩余 3 文件为后续批次既有失败：`monthlyPayrollReconcileOrder` 8、`workbookFactsRetry` 1、`historyMonthSyncPersistence` 1）；`[unit:electron]` 2/2 文件、72/72 通过；
+  - `git diff --check` 通过。
+- **零结构与配置变更**：未改数据库 schema、未改 `syncTableRegistry.ts`、未增删 IPC 通道或 `licenseFree`、未改 `app/package.json` 版本号（仍为 `2.6.62`）。

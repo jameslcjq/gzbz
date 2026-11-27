@@ -154,7 +154,7 @@ These rules are part of the repository and apply to AI coding agents and human m
 Three top-level, sibling business folders (do not bury outputs back inside `gzbzdata`):
 
 1. `数据导入` — inputs (monitor root; `下载待识别` staging under it).
-2. `数据输出` — every generated output **except** monthly payroll: 社保个税 / 绩效 / 统计报表 /
+2. `数据输出` — every generated output **except** monthly payroll: 社保个税 / 绩效 /
    乡镇补贴 / 回传一体化 / 凭证合并 PDF / 报账业务导出. **Flat — no subdirectories**,
    so producers must embed period/timestamp in the filename and never overwrite (auto `(n)` suffix
    via `getUniqueDataOutputPath`). **No exceptions.** (经费年报模块已于 2026-08-08 删除，只保留
@@ -189,6 +189,16 @@ old-format `.zip` packages, and that restore must write both roots back.
 - 门户下载到的预算人员表现在只落「下载待识别」，不再自动入库，界面提示改为让用户取给 VBS。
 
 要恢复预算模块就是重新加入口，属于新功能，按功能冻结规则先确认。
+
+---
+
+## 统计分析与人事管理模块已剥离（2026-11-27）
+
+统计分析与人事管理两块业务已从本系统整体剥离移除，做法沿用经费年报、预算模块与工资年报先例：**删功能、留表、静态登记 `deprecated`**。
+
+- 已删除：顶层「统计分析」（统计报表 + 自定义透视）、「人事管理」模块及对应 IPC 通道、系统设置「一致性审计」页签、在职工资/在编教职工/乡镇补贴向人事主表同步弹窗、在编教职工四子表拆分入库与详情页签、设置页基础对照表中的「岗位工资对照 / 薪级工资对照」入口。
+- 已解耦保留功能：绩效工资后月缺失人员去向改由三张工资表直接判定；在职工资工具栏「调资」（调资简表比对）保留并改按在职工资姓名匹配 + 人工指定，不再读写人事信息；乡镇补贴按姓名补身份证号/单位名只查在职工资与退休工资。
+- 保留：`pivot_configs` 系统表，以及从 `docs/data/worksheets-retained.json` 移除的 `人事信息`、`在编教职工基本信息`、`教职工学历`、`教职工教师资格`、`教职工任教信息`、`教职工工作履历`、`职级简历`、`岗位工资对照`、`薪级工资对照` 九张表的历史数据，全部在 `syncTableRegistry.ts` 的 `STATIC_TABLE_RULES` 中静态登记为 `deprecated: true`，确保升级老库启动严格校验通过且不丢历史数据。
 
 ---
 
@@ -394,7 +404,7 @@ Retiree housing / writeback code (plan: `docs/已实施-退休转换与一体化
 - `app/src/main/services/monthly-payroll/retireeHousingChangeFile.ts` (退休房补变动文件，对比上月封存)
 - `app/src/shared/backpayPushLedger.ts` + `monthly-payroll/salaryPushPreparation.ts` (补发累加导入的防重复；`monthly_payroll_runs.push_file_results` 逐文件结果参与同步)
 - `app/src/shared/retirementImportConflict.ts` (在职/退休换表的导入冲突，写入前整份拦下)
-- `app/src/shared/salaryBrief.ts` + `app/src/main/services/salaryBrief/salaryBriefAdjustment.ts` (调资简表比对：人员编号记进人事信息，本地数据模式写在职工资，工资表模式只导出差异清单)
+- `app/src/shared/salaryBrief.ts` + `app/src/main/services/salaryBrief/salaryBriefAdjustment.ts` (调资简表比对：按在职工资姓名匹配 + 人工指定，本地数据模式写在职工资，工资表模式只导出差异清单)
 - `app/src/shared/townshipAllowanceCheck.ts` + `app/src/main/services/township-allowance/townshipAllowanceCheck.ts` (乡镇补贴核对：新标准 + 边远补贴对比在职工资其他一)
 - `app/src/main/services/loggedFieldUpdates.ts` (上面两项共用的带留痕写入与防覆盖撤销)
 - 人员明细导出不再入库（2.6.43）：「调整房补」直接读电子表格；「新房补」表也停用（比对后直接写退休工资），两张表只保留旧数据

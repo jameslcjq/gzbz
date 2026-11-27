@@ -1,8 +1,7 @@
 import { getVisibleViews } from '../worksheetViews'
 import type { ActiveRetirementRevertPreview, ActiveRetirementRevertResult, ActiveRetirementTransferPreview, ActiveRetirementTransferResult, AppSummary, IntegratedSalaryInitializationFile, IntegratedSalaryInitializationResult, RecycleBinBatch, RecycleBinRestoreResult, WorksheetField, WorksheetMutationResult, WorksheetRecordValue, WorksheetRecordsQuery, WorksheetRecordsResult } from '../../../shared/types'
 import type { IpcMain } from 'electron'
-import type { PersonnelChildRecords } from '../../services/worksheetRecords'
-import { clearWorksheet, createRecord, deleteRecord, deleteRecords, listPersonnelChildRecords, listRecords, updateRecord, wipeAllWorksheetData } from '../../services/worksheetRecords'
+import { clearWorksheet, createRecord, deleteRecord, deleteRecords, listRecords, updateRecord, wipeAllWorksheetData } from '../../services/worksheetRecords'
 import { exportWorksheetToExcel } from '../../services/worksheetExport'
 import { getDatabasePath } from '../../db/connection'
 import { listRecycleBinBatches, restoreRecycleBinBatch } from '../../services/operationLog'
@@ -112,13 +111,6 @@ export function registerWorksheetDataIpc(ipcMain: Pick<IpcMain, 'handle'>): void
     'integrated-salary:initialize',
     (_event, files: IntegratedSalaryInitializationFile[]): Promise<IntegratedSalaryInitializationResult> => {
       return initializeIntegratedSalaryData(files)
-    }
-  )
-
-  ipcMain.handle(
-    'worksheet:personnel-child-records',
-    (_event, idCardValue: string): Promise<PersonnelChildRecords[]> => {
-      return listPersonnelChildRecords(idCardValue)
     }
   )
 

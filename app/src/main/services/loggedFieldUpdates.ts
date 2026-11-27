@@ -3,7 +3,32 @@ import { quoteIdentifier } from '../db/schema'
 import { createOperationBatch, logRecordSnapshots } from './operationLog'
 import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { invalidateWorksheetPayrollRuns } from './monthly-payroll/invalidateWorksheetPayrollRuns'
+import {
+  applyIntegratedComputedFieldsForUpdate,
+  isIntegratedComputedWorksheet
+} from './monthly-payroll/integratedPayrollRules'
 import { withExclusiveBusinessOperation } from './businessOperationGate'
+import type { WorksheetMeta, WorksheetRecordValue } from '../../shared/types'
+
+async function recomputeSalaryTotalsInTransaction(
+  database: Awaited<ReturnType<typeof getDatabase>>,
+  worksheet: WorksheetMeta,
+  recordId: number,
+  now: string
+): Promise<void> {
+  if (!isIntegratedComputedWorksheet(worksheet.name) || !Array.isArray(worksheet.fields) || worksheet.fields.length === 0) {
+    return
+  }
+  const computed: Record<string, WorksheetRecordValue> = {}
+  await applyIntegratedComputedFieldsForUpdate(database, worksheet, recordId, computed, '补扣工资')
+  const computedColumns = Object.keys(computed)
+  if (computedColumns.length === 0) return
+  database.prepare(
+    `UPDATE ${tableNameOf(worksheet)}
+        SET ${computedColumns.map((column) => `${quoteIdentifier(column)} = ?`).join(', ')}, "md_updated_at" = ?
+      WHERE "id" = ?`
+  ).run(...computedColumns.map((column) => computed[column]), now, recordId)
+}
 
 /**
  * 带留痕的逐格改写与撤销。调资简表、乡镇补贴核对共用。
@@ -70,6 +95,7 @@ async function applyLoggedUpdatesUnlocked(input: {
           WHERE "id" = ?${beforeColumns.map(column => ` AND ${quoteIdentifier(column)} IS ?`).join('')}`
       ).run(...columns.map(column => update.after[column]), now, update.row.id, ...beforeColumns.map(column => update.row[column] ?? null))
       if (Number(result.changes) !== 1) throw new Error('数据已变化，本次写入已取消，请重新预览确认')
+      await recomputeSalaryTotalsInTransaction(database, worksheet, update.row.id, now)
     }
     await run(database, 'COMMIT')
     return batchId
@@ -166,6 +192,7 @@ async function revertLatestLoggedUpdatesUnlocked(input: {
          WHERE sync_uid = ?${columns.map(column => ` AND ${quoteIdentifier(column)} IS ?`).join('')}`
       ).run(...columns.map(column => before[column] ?? null), now, before.sync_uid, ...columns.map(column => current[column] ?? null))
       if (Number(result.changes) !== 1) throw new Error('撤销期间记录发生变化，本批已取消，请重新核对')
+      await recomputeSalaryTotalsInTransaction(database, getWorksheetByName(log.table_name), Number(current.id), now)
       restored += 1
     }
     await run(database, 'COMMIT')

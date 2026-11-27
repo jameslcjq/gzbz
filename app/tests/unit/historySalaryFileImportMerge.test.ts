@@ -32,6 +32,8 @@ vi.mock('../../src/main/services/excelWorkbookRows', () => ({
   readWorkbookRows: async () => [{
     业务年度: 2025,
     月份: 12,
+    单位编码: 'fictional-unit',
+    单位名称: '测试学校',
     姓名: '测试退休人员',
     证件号码: 'TEST-RETIRED-001',
     工资类别名称: '退休'

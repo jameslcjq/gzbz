@@ -1,12 +1,27 @@
 import { invoiceInstallments, invoiceProgress, moneyCents } from '../../../shared/invoiceInstallments'
 import { activeSourceBatchDetails, cancelSourceReimbursementBatch } from './sourceReimbursementService'
 
-export function assertInvoiceOverwriteAllowed(db: any, row: any): void {
-  const matches = db.prepare(`SELECT * FROM invoice WHERE
-    invoice_no = NULLIF(?, '') OR file_hash = NULLIF(?, '') OR qr_raw = NULLIF(?, '')`)
-    .all(row.invoice_no ?? null, row.file_hash ?? null, row.qr_raw ?? null)
-  if (matches.some((invoice: any) => invoiceInstallments(invoice).some(entry => !entry.cancelled))) {
-    throw new Error('发票已有报账记录，不能覆盖导入；请跳过重复发票或先撤销相关批次')
+export function assertInvoiceOverwriteAllowed(db: any, row: any, matchedId?: number | null): void {
+  const invoiceNo = String(row.invoice_no ?? '').trim()
+  const invoiceCode = String(row.invoice_code ?? '').trim()
+  const fileHash = String(row.file_hash ?? '').trim()
+  const qrRaw = String(row.qr_raw ?? '').trim()
+  const byId = matchedId != null
+    ? (db.prepare('SELECT * FROM invoice WHERE id = ?').all(matchedId) as any[])
+    : []
+  const byKeys = db.prepare(`
+    SELECT * FROM invoice WHERE
+      (NULLIF(?, '') IS NOT NULL AND invoice_no = ? AND (NULLIF(?, '') IS NULL OR COALESCE(invoice_code, '') = ?))
+      OR (NULLIF(?, '') IS NOT NULL AND file_hash = ?)
+      OR (NULLIF(?, '') IS NOT NULL AND qr_raw = ?)
+  `).all(invoiceNo, invoiceNo, invoiceCode, invoiceCode, fileHash, fileHash, qrRaw, qrRaw) as any[]
+  const matches = [...byId, ...byKeys]
+  const isReimbursed = (invoice: any): boolean =>
+    String(invoice?.status ?? '').trim() === '已报销' ||
+    Boolean(String(invoice?.batch_no ?? '').trim()) ||
+    invoiceInstallments(invoice).some((entry) => !entry.cancelled)
+  if (matches.some(isReimbursed)) {
+    throw new Error('发票已报销或已有报账记录，不能覆盖导入；请跳过重复发票或先撤销相关批次')
   }
 }
 

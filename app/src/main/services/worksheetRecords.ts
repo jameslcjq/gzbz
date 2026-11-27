@@ -250,13 +250,42 @@ export async function clearWorksheet(
 }
 
 export async function wipeAllWorksheetData(): Promise<{ tables: number; rows: number }> {
+  const { withExclusiveBusinessOperation } = await import('./businessOperationGate')
+  return withExclusiveBusinessOperation('清空本机业务数据', async () => {
+    let resumeMobile: (() => Promise<void>) | undefined
+    try {
+      const { pauseMobileSyncServerForDatabaseWork } = await import('../reimbursement/services/mobileSyncServer')
+      resumeMobile = await pauseMobileSyncServerForDatabaseWork()
+    } catch {
+      // 隔离测试环境或未启用手机接收服务时继续执行。
+    }
+    try {
+      return await wipeAllWorksheetDataUnlocked()
+    } finally {
+      if (resumeMobile) {
+        await resumeMobile().catch((error) => console.error('清空业务数据结束，但手机接收服务未恢复，请手动启动', error))
+      }
+    }
+  })
+}
+
+async function wipeAllWorksheetDataUnlocked(): Promise<{ tables: number; rows: number }> {
   const database = await getDatabase()
   const worksheets = readWorksheetMetadata()
-  const retainedBaseTables = new Set(['岗位工资对照', '薪级工资对照', '乡镇工作年限对照', '学校对照表'])
+  const retainedBaseTables = new Set(['乡镇工作年限对照', '学校对照表'])
   const businessRecordTables = [
     { tableName: 'monthly_payroll_runs', label: '工资报账记录' },
     { tableName: 'monthly_payroll_source_versions', label: '工资报账源文件版本' },
-    { tableName: 'exchange_packages', label: '工资报账摆渡包记录' }
+    { tableName: 'monthly_payroll_backpay_push_ledger', label: '补发工资推送防重账本' },
+    { tableName: 'monthly_payroll_identity_aliases', label: '工资身份证对应关系' },
+    { tableName: 'exchange_packages', label: '工资报账摆渡包记录' },
+    { tableName: 'history_salary_records', label: '历史工资明细' },
+    { tableName: 'history_salary_periods', label: '历史工资期间' },
+    { tableName: 'temporary_payroll_records', label: '校聘工资明细' },
+    { tableName: 'temporary_payroll_outputs', label: '校聘工资报账输出' },
+    { tableName: 'temporary_payroll_reconcile_states', label: '校聘工资核对状态' },
+    { tableName: 'temporary_payroll_periods', label: '校聘工资期间' },
+    { tableName: 'travel_application_edit', label: '差旅本地编辑记录' }
   ]
   const reimbursementBusinessTables = [
     { tableName: 'invoice', label: '报账发票登记' },
@@ -278,64 +307,82 @@ export async function wipeAllWorksheetData(): Promise<{ tables: number; rows: nu
     { tableName: 'invoice_captures', label: '手机扫码服务记录' },
     { tableName: 'sync_events', label: '手机同步事件' }
   ]
+  const syncStateTables = [
+    'sync_change_log',
+    'sync_peer_cursors',
+    'sync_received_changes',
+    'sync_conflicts',
+    'sync_record_revisions',
+    'sync_baseline_progress',
+    'sync_runs',
+    'sync_local_state'
+  ]
 
   let totalRows = 0
   let clearedTables = 0
   await run(database, 'BEGIN TRANSACTION')
   try {
+    if (await tableExists(database, 'sync_runtime_flags')) {
+      await run(
+        database,
+        `INSERT INTO sync_runtime_flags (key, value) VALUES ('suppress_capture', '1')
+         ON CONFLICT(key) DO UPDATE SET value = '1'`
+      )
+    }
     const batchId = await createOperationBatch(database, {
       kind: 'system.wipe-all',
       targetType: 'system',
       targetName: 'all-worksheet-data',
-      reason: '手动一键清空所有业务数据'
+      reason: '手动一键清空本机全部业务数据并解除原双机同步配对'
     })
     for (const worksheet of worksheets) {
       if (retainedBaseTables.has(worksheet.name)) continue
       const tableName = quoteIdentifier(worksheet.name)
-      const totalRow = await get<{ total: number }>(
-        database,
-        `SELECT COUNT(*) AS total FROM ${tableName}`
-      )
+      const totalRow = await get<{ total: number }>(database, `SELECT COUNT(*) AS total FROM ${tableName}`)
       totalRows += totalRow?.total ?? 0
       clearedTables += 1
-      await logRowsBeforeDelete(database, {
-        batchId,
-        tableName: worksheet.name,
-        worksheetName: worksheet.name,
-        action: 'wipe'
-      })
+      await logRowsBeforeDelete(database, { batchId, tableName: worksheet.name, worksheetName: worksheet.name, action: 'wipe' })
       await run(database, `DELETE FROM ${tableName}`)
     }
     for (const table of businessRecordTables) {
-      const totalRow = await get<{ total: number }>(
-        database,
-        `SELECT COUNT(*) AS total FROM ${quoteIdentifier(table.tableName)}`
-      )
+      if (!(await tableExists(database, table.tableName))) continue
+      const totalRow = await get<{ total: number }>(database, `SELECT COUNT(*) AS total FROM ${quoteIdentifier(table.tableName)}`)
       totalRows += totalRow?.total ?? 0
       clearedTables += 1
-      await logRowsBeforeDelete(database, {
-        batchId,
-        tableName: table.tableName,
-        worksheetName: table.label,
-        action: 'wipe'
-      })
+      await logRowsBeforeDelete(database, { batchId, tableName: table.tableName, worksheetName: table.label, action: 'wipe' })
       await run(database, `DELETE FROM ${quoteIdentifier(table.tableName)}`)
     }
     for (const table of reimbursementBusinessTables) {
       if (!(await tableExists(database, table.tableName))) continue
-      const totalRow = await get<{ total: number }>(
-        database,
-        `SELECT COUNT(*) AS total FROM ${quoteIdentifier(table.tableName)}`
-      )
+      const totalRow = await get<{ total: number }>(database, `SELECT COUNT(*) AS total FROM ${quoteIdentifier(table.tableName)}`)
       totalRows += totalRow?.total ?? 0
       clearedTables += 1
-      await logRowsBeforeDelete(database, {
-        batchId,
-        tableName: table.tableName,
-        worksheetName: table.label,
-        action: 'wipe'
-      })
+      await logRowsBeforeDelete(database, { batchId, tableName: table.tableName, worksheetName: table.label, action: 'wipe' })
       await run(database, `DELETE FROM ${quoteIdentifier(table.tableName)}`)
+    }
+    if (await tableExists(database, 'app_settings')) {
+      await run(
+        database,
+        `DELETE FROM app_settings
+          WHERE key IN ('unit', 'unit_code', 'unit_name', 'unit_short')
+             OR key LIKE 'monthly-payroll.salary-import-scope.%'
+             OR key LIKE 'local.month-close-receipt.%'`
+      )
+    }
+    for (const syncTable of syncStateTables) {
+      if (await tableExists(database, syncTable)) {
+        await run(database, `DELETE FROM ${quoteIdentifier(syncTable)}`)
+      }
+    }
+    if (await tableExists(database, 'sync_nodes')) {
+      await run(database, `DELETE FROM sync_nodes WHERE role = 'peer'`)
+      await run(
+        database,
+        `UPDATE sync_nodes
+            SET sync_pair_id = NULL, key_ref = NULL, last_sequence = 0, paired_at = NULL, updated_at = ?
+          WHERE role = 'self'`,
+        [new Date().toISOString()]
+      )
     }
     await run(database, `DELETE FROM import_batch_rows`)
     await run(database, `DELETE FROM import_batches`)
@@ -493,47 +540,6 @@ function getIntegratedBatchViewCondition(worksheet: WorksheetMeta, view: string)
   )
   if (!batchColumn) return ''
   return `${quoteIdentifier(batchColumn.columnName)} = '${code}'`
-}
-
-export type PersonnelChildRecords = {
-  worksheetName: string
-  fields: Array<{ name: string; columnName: string }>
-  rows: WorksheetRecord[]
-}
-
-export async function listPersonnelChildRecords(
-  idCardValue: string
-): Promise<PersonnelChildRecords[]> {
-  if (!idCardValue) return []
-
-  const childIds = ['local-hr-edu', 'local-hr-cert', 'local-hr-teach', 'local-hr-work']
-  const allWorksheets = readWorksheetMetadata()
-  const database = await getDatabase()
-  const results: PersonnelChildRecords[] = []
-
-  for (const childId of childIds) {
-    const worksheet = allWorksheets.find((item) => item.worksheetId === childId)
-    if (!worksheet) continue
-
-    const columns = getWorksheetLocalColumns(worksheet)
-    const idColumn = columns.find((column) => column.field.name === '教职工身份证号')
-    if (!idColumn) continue
-
-    const tableName = quoteIdentifier(worksheet.name)
-    const rows = await all<WorksheetRecord>(
-      database,
-      `SELECT * FROM ${tableName} WHERE ${quoteIdentifier(idColumn.columnName)} = ? ORDER BY "id"`,
-      [idCardValue]
-    )
-
-    const fields = columns
-      .filter((column) => column.field.name !== '教职工身份证号')
-      .map((column) => ({ name: column.field.name, columnName: column.columnName }))
-
-    results.push({ worksheetName: worksheet.name, fields, rows })
-  }
-
-  return results
 }
 
 function clamp(value: number, min: number, max: number): number {

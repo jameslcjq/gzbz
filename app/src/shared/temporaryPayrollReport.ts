@@ -93,7 +93,7 @@ export interface TemporaryPayrollOutputHistory {
   filePath: string
   salaryFilePath?: string
   hasAccountingVoucher?: boolean
-  pushStatus?: 'pending' | 'queued' | 'success' | 'failed'
+  pushStatus?: 'pending' | 'queued' | 'success' | 'failed' | 'unknown'
   peopleCount?: number
   grossPay?: number
   personalDeduction?: number
@@ -123,6 +123,7 @@ export interface TemporaryPayrollTaxReview {
   sourceFileName: string
   matchedCount: number
   differences: Array<{ rowIndex: number; name: string; oldTax: number; newTax: number; oldNet: number; newNet: number }>
+  blankTaxRows?: Array<{ rowIndex: number; name: string; idCard: string; sourceRowNumber: number; oldTax: number; oldNet: number; newNet: number }>
   unmatched: Array<{ rowIndex: number; name: string; reason: string }>
   warnings: string[]
   blockers: string[]
@@ -131,10 +132,11 @@ export interface TemporaryPayrollAccountingRequest extends TemporaryPayrollRepor
   taxReviewId: string
   selectedTaxRowIndexes: number[]
   confirmUnmatched: boolean
+  confirmBlankTaxAsZero?: boolean
 }
 export interface TemporaryPayrollVoucherPushInput {
   outputId: number
-  status: 'queued' | 'success' | 'failed'
+  status: 'queued' | 'success' | 'failed' | 'unknown'
   attemptId?: string
   confirmRepeat?: boolean
 }

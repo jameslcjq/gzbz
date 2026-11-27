@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Search, View } from '@element-plus/icons-vue'
+import { watchSyncDataRefresh } from '../syncDataRefresh'
 import type {
   HistorySalaryFieldColumn,
   HistorySalaryPeriod,
@@ -355,6 +356,14 @@ async function showRecord(record: HistorySalaryRecord): Promise<void> {
 const headerActionBusy = computed(() => clearing.value || resyncing.value || importingFiles.value || syncing.value)
 
 onMounted(load)
+watchSyncDataRefresh(
+  () => true,
+  async () => {
+    if (headerActionBusy.value) return
+    await load()
+  },
+  (error) => ElMessage.error(error instanceof Error ? error.message : '同步后刷新历史工资失败')
+)
 </script>
 
 <template>

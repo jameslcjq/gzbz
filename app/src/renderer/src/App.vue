@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch, nex
 import { ALL_PAGE_SIZE, noticeKindText, notificationStatusText } from './appShellHelpers'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { watchSyncDataRefresh } from './syncDataRefresh'
+import { notifySyncDataChanged } from './syncDataRefresh'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import {
   Bell,
@@ -30,9 +31,7 @@ const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/Month
 const TemporaryPayrollPage = defineAsyncComponent(() => import('./components/TemporaryPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
 const HistorySalaryPage = defineAsyncComponent(() => import('./components/HistorySalaryPage.vue'))
-const PivotPage = defineAsyncComponent(() => import('./components/PivotPage.vue'))
 const ReimbursementWorkspace = defineAsyncComponent(() => import('./components/ReimbursementWorkspace.vue'))
-const StatReportPage = defineAsyncComponent(() => import('./components/StatReportPage.vue'))
 import { internalToolsEnabled } from './internalToolsMode'
 import type {
   BudgetProjectCodeResult,
@@ -45,22 +44,12 @@ import {
   nonWorksheetModuleKeys
 } from './appModules'
 import type { PermissionId } from '@shared/permissions'
-import {
-  appendSyncSummaryWarnings,
-  buildHrMasterSyncWarnings,
-  buildTeacherDetailMasterSyncWarnings,
-  buildTownshipMasterSyncWarnings,
-  flattenSyncDiffRows,
-  toMasterSyncSelection,
-  type SyncDiffTableRow
-} from './syncDiffHelpers'
 import type {
   AppSummary,
   ExcelImportLog,
   ImportWatcherStatus,
   IntegratedSalaryInitializationResult,
   LookupFailureEntry,
-  MasterSyncSelectionItem,
   TownshipIdCardFillResult,
   WorkflowDefinition,
   WorkflowRunResult,
@@ -137,10 +126,9 @@ const appVersion = ref('dev')
 const activeModuleKey = ref((visibleModules[0] ?? modules[0]).key)
 const hasVisitedPayrollModule = ref(activeModuleKey.value === 'payroll')
 const hasVisitedIntegrationModule = ref(activeModuleKey.value === 'integration')
-const hasVisitedPivotModule = ref(activeModuleKey.value === 'pivot')
 const hasVisitedReimbursementModule = ref(activeModuleKey.value === 'reimbursement')
-// 工资表格大块（工资数据/年报/乡镇/房补/人事）共用一个 WorksheetView；
-// 一体化、工资业务、统计分析这三个模块没有自己的工作表侧栏。
+// 工资表格大块（工资数据/乡镇/房补）共用一个 WorksheetView；
+// 一体化、工资业务、报账业务这三个模块没有自己的工作表侧栏。
 const showWorksheetGroup = computed(() => !nonWorksheetModuleKeys.has(activeModuleKey.value))
 const hasVisitedWorksheetGroup = ref(showWorksheetGroup.value)
 const selectedWorksheetId = ref('')
@@ -167,22 +155,7 @@ const workflowNoticeLogs = ref<ExcelImportLog[]>([])
 const seenImportLogKeys = new Set<string>()
 let importWatcherInitialized = false
 let importWatcherTimer: ReturnType<typeof setInterval> | undefined
-let hrMasterSyncPrompting = false
 let townshipSyncPrompting = false
-let teacherDetailSyncPrompting = false
-
-const syncDiffDialogVisible = ref(false)
-const syncDiffDialogTitle = ref('')
-const syncDiffDialogSummary = ref('')
-const syncDiffRows = ref<SyncDiffTableRow[]>([])
-let syncDiffResolver: ((value: MasterSyncSelectionItem[] | null) => void) | undefined
-
-const syncDiffSelectedCount = computed(
-  () => syncDiffRows.value.filter((row) => row.selected).length
-)
-const syncDiffAllSelected = computed(
-  () => syncDiffRows.value.length > 0 && syncDiffRows.value.every((row) => row.selected)
-)
 
 const settingsDialogVisible = ref(false)
 const unifiedSyncDialogVisible = ref(false)
@@ -199,7 +172,6 @@ const lookupFailureDialogVisible = ref(false)
 const lookupFailureLoading = ref(false)
 const lookupFailureTitle = ref('')
 const lookupFailureRows = ref<LookupFailureEntry[]>([])
-const pivotSubTab = ref<'reports' | 'pivot'>('reports')
 type PayrollSubTab =
   | 'monthly'
   | 'performance'
@@ -220,9 +192,7 @@ const modulePermissionMap: Record<string, PermissionId[]> = {
   reimbursement: ['reimbursement.view'],
   budget: ['payroll.view'],
   township: ['payroll.view'],
-  housing: ['payroll.view'],
-  pivot: ['payroll.view'],
-  hr: ['payroll.view']
+  housing: ['payroll.view']
 }
 
 function canUsePermission(permission: PermissionId): boolean {
@@ -383,9 +353,6 @@ watch(activeModuleKey, () => {
   }
   if (activeModuleKey.value === 'integration') {
     hasVisitedIntegrationModule.value = true
-  }
-  if (activeModuleKey.value === 'pivot') {
-    hasVisitedPivotModule.value = true
   }
   if (activeModuleKey.value === 'reimbursement') {
     hasVisitedReimbursementModule.value = true
@@ -927,146 +894,9 @@ async function exportCurrentWorksheet() {
 }
 
 async function handleImportedWorksheetName(worksheetName?: string) {
-  if (worksheetName === '在职工资') {
-    await promptHrMasterSync()
-    return
-  }
   if (worksheetName === '乡镇补贴') {
     await handleTownshipImported()
-    return
   }
-  if (worksheetName === '在编教职工基本信息') {
-    await promptTeacherDetailMasterSync()
-  }
-}
-
-async function promptHrMasterSync() {
-  if (hrMasterSyncPrompting) return
-  hrMasterSyncPrompting = true
-  try {
-    const preview = await window.salaryApi.previewHrMasterSyncFromIntegrated()
-    const warnings = buildHrMasterSyncWarnings(preview)
-    if (preview.updatableRows === 0) {
-      await showIdCardLookupNotice(`${displayWorksheetName('在职工资')}身份证匹配提醒`, warnings)
-      return
-    }
-
-    const isEmptyMaster = preview.masterRows === 0
-    if (isEmptyMaster) {
-      const result = await window.salaryApi.applyHrMasterSyncFromIntegrated(
-        flattenSyncDiffRows(displayWorksheetName('在职工资'), preview.diffs, 'sourceRecordId')
-          .map(toMasterSyncSelection)
-      )
-      ElMessage.success(
-        `已更新人事信息：新增 ${result.insertedRows} 人，更新 ${result.updatedRows} 人`
-      )
-      await loadSummary()
-      await loadRecords()
-      return
-    }
-
-    const title = '发现人事信息差异'
-    const selections = await openSyncDiffDialog(
-      title,
-      appendSyncSummaryWarnings(`${displayWorksheetName('在职工资')}：新增 ${preview.insertRows} 人，更新 ${preview.updateRows} 人`, warnings),
-      flattenSyncDiffRows(displayWorksheetName('在职工资'), preview.diffs, 'sourceRecordId')
-    )
-    if (!selections) return
-
-    const result = await window.salaryApi.applyHrMasterSyncFromIntegrated(selections)
-    ElMessage.success(
-      `已更新人事信息：新增 ${result.insertedRows} 人，更新 ${result.updatedRows} 人`
-    )
-    await loadSummary()
-    await loadRecords()
-  } catch (error) {
-    if (error === 'cancel' || error === 'close') return
-    ElMessage.error(error instanceof Error ? error.message : '人事信息更新失败')
-  } finally {
-    hrMasterSyncPrompting = false
-  }
-}
-
-async function promptTeacherDetailMasterSync() {
-  if (teacherDetailSyncPrompting) return
-  teacherDetailSyncPrompting = true
-  try {
-    const preview = await window.salaryApi.previewTeacherDetailMasterSync()
-    const warnings = buildTeacherDetailMasterSyncWarnings(preview)
-    if (preview.updatableRows === 0) {
-      await showIdCardLookupNotice('在编教职工身份证匹配提醒', warnings)
-      return
-    }
-
-    const title = preview.masterRows === 0 ? '更新人事信息主表' : '发现人事信息差异'
-    const selections = await openSyncDiffDialog(
-      title,
-      appendSyncSummaryWarnings(`在编教职工基本信息：新增 ${preview.insertRows} 人，更新 ${preview.updateRows} 人`, warnings),
-      flattenSyncDiffRows('在编教职工基本信息', preview.diffs, 'sourceRecordId')
-    )
-    if (!selections) return
-
-    const result = await window.salaryApi.applyTeacherDetailMasterSync(selections)
-    ElMessage.success(
-      `已更新人事信息：新增 ${result.insertedRows} 人，更新 ${result.updatedRows} 人`
-    )
-    await loadRecords()
-  } catch (error) {
-    if (error === 'cancel' || error === 'close') return
-    ElMessage.error(error instanceof Error ? error.message : '在编教职工信息同步失败')
-  } finally {
-    teacherDetailSyncPrompting = false
-  }
-}
-
-function openSyncDiffDialog(
-  title: string,
-  summaryText: string,
-  rows: SyncDiffTableRow[]
-): Promise<MasterSyncSelectionItem[] | null> {
-  syncDiffDialogTitle.value = title
-  syncDiffDialogSummary.value = summaryText
-  syncDiffRows.value = rows.map((row) => ({ ...row, selected: true }))
-  syncDiffDialogVisible.value = true
-  return new Promise((resolve) => {
-    syncDiffResolver = resolve
-  })
-}
-
-async function showIdCardLookupNotice(title: string, warnings: string[]): Promise<void> {
-  if (warnings.length === 0) return
-  await ElMessageBox.alert(
-    warnings.map((warning) => `<p>${escapeHtml(warning)}</p>`).join(''),
-    title,
-    {
-      type: 'warning',
-      confirmButtonText: '知道了',
-      dangerouslyUseHTMLString: true
-    }
-  )
-}
-
-function confirmSyncDiffDialog() {
-  const selected = syncDiffRows.value.filter((row) => row.selected)
-  if (selected.length === 0) {
-    ElMessage.warning('请至少勾选一条差异')
-    return
-  }
-  syncDiffDialogVisible.value = false
-  syncDiffResolver?.(
-    selected.map(toMasterSyncSelection)
-  )
-  syncDiffResolver = undefined
-}
-
-function cancelSyncDiffDialog() {
-  syncDiffDialogVisible.value = false
-  syncDiffResolver?.(null)
-  syncDiffResolver = undefined
-}
-
-function setAllSyncDiffRows(selected: boolean) {
-  syncDiffRows.value = syncDiffRows.value.map((row) => ({ ...row, selected }))
 }
 
 function escapeHtml(value: string): string {
@@ -1084,7 +914,7 @@ async function handleTownshipImported() {
   try {
     const fillResult = await window.salaryApi.fillTownshipIdCardsByHrName()
     if (fillResult.updatedRows > 0) {
-      ElMessage.success(`已根据人事信息补全乡镇补贴身份证号：${fillResult.updatedRows} 条`)
+      ElMessage.success(`已根据在职/退休工资补全乡镇补贴身份证号：${fillResult.updatedRows} 条`)
       await loadRecords()
     }
     if (fillResult.issues.length > 0) {
@@ -1094,27 +924,9 @@ async function handleTownshipImported() {
         dangerouslyUseHTMLString: true
       })
     }
-
-    const preview = await window.salaryApi.previewTownshipMasterSync()
-    const warnings = buildTownshipMasterSyncWarnings(preview)
-    if (preview.updatableRows === 0) {
-      await showIdCardLookupNotice('乡镇补贴身份证匹配提醒', warnings)
-      return
-    }
-
-    const selections = await openSyncDiffDialog(
-      '发现人事信息差异',
-      appendSyncSummaryWarnings(`乡镇补贴：更新 ${preview.updatableRows} 人`, warnings),
-      flattenSyncDiffRows('乡镇补贴', preview.diffs, 'townshipRecordId')
-    )
-    if (!selections) return
-
-    const result = await window.salaryApi.applyTownshipMasterSync(selections)
-    ElMessage.success(`已更新人事信息：${result.updatedRows} 人`)
-    await loadRecords()
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
-    ElMessage.error(error instanceof Error ? error.message : '乡镇补贴同步失败')
+    ElMessage.error(error instanceof Error ? error.message : '乡镇补贴身份证号补全失败')
   } finally {
     townshipSyncPrompting = false
   }
@@ -1305,7 +1117,7 @@ async function bootstrapSignedInApp() {
   await loadTemporaryStaffOption()
   await loadSummary()
   await loadWorkflows()
-  await refreshImportWatcher().then(() => promptPendingMasterSyncs())
+  await refreshImportWatcher()
 }
 
 async function bootstrapAuth() {
@@ -1368,8 +1180,8 @@ function buildTownshipNameIssueMessage(result: TownshipIdCardFillResult): string
   const rows = result.issues.slice(0, 30).map((issue) => {
     const reason =
       issue.reason === 'duplicate'
-        ? `人事信息/${displayWorksheetName('在职工资')}/${displayWorksheetName('退休工资')}中有 ${issue.matchedCount} 个同名不同证件号`
-        : `人事信息/${displayWorksheetName('在职工资')}/${displayWorksheetName('退休工资')}中未查到`
+        ? `${displayWorksheetName('在职工资')}/${displayWorksheetName('退休工资')}中有 ${issue.matchedCount} 个同名不同证件号`
+        : `${displayWorksheetName('在职工资')}/${displayWorksheetName('退休工资')}中未查到`
     return `<li>${escapeHtml(issue.name || `第 ${issue.rowId} 行`)}：${escapeHtml(reason)}</li>`
   })
   const more = result.issues.length > 30 ? `<p>仅显示前 30 条，另有 ${result.issues.length - 30} 条未展示。</p>` : ''
@@ -1380,31 +1192,13 @@ function buildTownshipNameIssueMessage(result: TownshipIdCardFillResult): string
   ].join('')
 }
 
-async function promptPendingMasterSyncs() {
-  try {
-    const preview = await window.salaryApi.previewHrMasterSyncFromIntegrated()
-    if (preview.masterRows === 0 && preview.updatableRows > 0) {
-      await promptHrMasterSync()
-    }
-  } catch {
-    // 启动补偿检查只做机会性提醒，缺表或对照数据未准备好时不打断主界面。
-  }
-  try {
-    const preview = await window.salaryApi.previewTeacherDetailMasterSync()
-    if (preview.masterRows === 0 && preview.updatableRows > 0) {
-      await promptTeacherDetailMasterSync()
-    }
-  } catch {
-    // 同上：在编教职工基本信息尚未导入时不打断主界面。
-  }
-}
-
 async function onSettingsChanged() {
   await refreshImportWatcher()
   monthlyPayrollRefreshKey.value += 1
   await bootstrapLicense()
   await loadTemporaryStaffOption()
   await loadRecords()
+  notifySyncDataChanged()
 }
 
 async function openSettingsWorksheet(name: string) {
@@ -1647,27 +1441,6 @@ onUnmounted(() => {
     </header>
 
     <div class="md-main">
-      <div v-if="hasVisitedPivotModule" v-show="activeModuleKey === 'pivot'" class="md-pivot-wrapper">
-        <div class="md-pivot-tabs">
-          <button
-            class="md-pivot-tab"
-            :class="{ active: pivotSubTab === 'reports' }"
-            @click="pivotSubTab = 'reports'"
-          >
-            统计报表
-          </button>
-          <button
-            class="md-pivot-tab"
-            :class="{ active: pivotSubTab === 'pivot' }"
-            @click="pivotSubTab = 'pivot'"
-          >
-            自定义透视
-          </button>
-        </div>
-        <StatReportPage v-if="pivotSubTab === 'reports'" />
-        <PivotPage v-else :summary="summary" source-worksheet-id="local-hr-info" />
-      </div>
-
       <IntegratedPortalPage
         ref="integratedPortalPageRef"
         v-if="hasVisitedIntegrationModule"
@@ -1900,59 +1673,6 @@ onUnmounted(() => {
       :saving="fieldSaving"
       @save="saveFields"
     />
-
-    <el-dialog
-      v-model="syncDiffDialogVisible"
-      :title="syncDiffDialogTitle"
-      width="1180px"
-      :close-on-click-modal="false"
-      @closed="cancelSyncDiffDialog"
-    >
-      <div class="md-sync-diff-toolbar">
-        <span>{{ syncDiffDialogSummary }}，共 {{ syncDiffRows.length }} 项差异，已选 {{ syncDiffSelectedCount }} 项</span>
-        <div>
-          <el-button size="small" @click="setAllSyncDiffRows(true)">全选</el-button>
-          <el-button size="small" @click="setAllSyncDiffRows(false)">全不选</el-button>
-        </div>
-      </div>
-      <el-table :data="syncDiffRows" border stripe height="460" size="small">
-        <el-table-column width="54" align="center">
-          <template #header>
-            <el-checkbox
-              :model-value="syncDiffAllSelected"
-              :indeterminate="syncDiffSelectedCount > 0 && !syncDiffAllSelected"
-              @change="(value: boolean) => setAllSyncDiffRows(Boolean(value))"
-            />
-          </template>
-          <template #default="{ row }">
-            <el-checkbox v-model="row.selected" />
-          </template>
-        </el-table-column>
-        <el-table-column prop="sourceName" label="来源表" width="150" />
-        <el-table-column prop="action" label="操作" width="80">
-          <template #default="{ row }">{{ row.action === 'insert' ? '新增' : '更新' }}</template>
-        </el-table-column>
-        <el-table-column prop="name" label="姓名" width="120" show-overflow-tooltip />
-        <el-table-column prop="idCard" label="身份证号" width="190" show-overflow-tooltip />
-        <el-table-column prop="fieldName" label="字段" width="140" show-overflow-tooltip />
-        <el-table-column prop="currentValue" label="人事信息当前值" min-width="210" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.currentValue || '空' }}</template>
-        </el-table-column>
-        <el-table-column prop="nextValue" label="来源表新值" min-width="210" show-overflow-tooltip />
-      </el-table>
-      <template #footer>
-        <el-button @click="cancelSyncDiffDialog">暂不更新</el-button>
-        <el-button
-          type="primary"
-          :disabled="syncDiffSelectedCount === 0"
-          @click="confirmSyncDiffDialog"
-        >
-          更新已选 {{ syncDiffSelectedCount }} 项
-        </el-button>
-      </template>
-    </el-dialog>
-
-
 
     <el-dialog v-model="lookupFailureDialogVisible" :title="lookupFailureTitle" width="980px">
       <el-table
@@ -2574,60 +2294,11 @@ onUnmounted(() => {
   font-size: 13px;
 }
 
-.md-pivot-wrapper {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-}
-
 .md-integration-wrapper {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   min-width: 0;
-}
-
-.md-pivot-tabs {
-  display: flex;
-  gap: 2px;
-  padding: 8px 16px 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-  flex-shrink: 0;
-}
-
-.md-pivot-tab {
-  padding: 7px 18px;
-  border: 0;
-  border-radius: 6px 6px 0 0;
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-  font: inherit;
-  position: relative;
-}
-
-.md-pivot-tab:hover {
-  color: var(--text);
-  background: var(--gray-soft);
-}
-
-.md-pivot-tab.active {
-  color: var(--primary);
-  font-weight: 600;
-  background: var(--primary-soft);
-}
-
-.md-pivot-tab.active::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  background: var(--primary);
 }
 </style>

@@ -89,7 +89,22 @@ export function splitTemporaryPayrollPeriod(period: string): { year: number; mon
   return { year: Number(match[1]), month: Number(match[2]) }
 }
 
-/** 校聘月结留痕推进工作月份，不依赖复制下月台账；首次打开建议上一个自然月。 */
+export function shiftYearMonth(period: string, deltaMonths: number): string {
+  const { year, month } = splitTemporaryPayrollPeriod(period)
+  const total = year * 12 + (month - 1) + deltaMonths
+  const nextYear = Math.floor(total / 12)
+  const nextMonth = ((total % 12) + 12) % 12 + 1
+  return `${nextYear}-${String(nextMonth).padStart(2, '0')}`
+}
+
+export function resolveSchoolHireSalaryPeriod(
+  reportPeriod: string,
+  mode: 'current-month' | 'previous-month'
+): string {
+  return mode === 'current-month' ? reportPeriod : shiftYearMonth(reportPeriod, -1)
+}
+
+/** 校聘月结留痕推进工作月份，不依赖复制下月台账；首次打开按正式工资当前期与发放模式推算，不取电脑月份。 */
 export async function currentTemporaryPayrollPeriod(): Promise<string> {
   const unit = await readTemporaryPayrollUnitContext()
   const database = await getDatabase()
@@ -104,12 +119,20 @@ export async function currentTemporaryPayrollPeriod(): Promise<string> {
   const latest = await get<{ year: number; month: number }>(await getDatabase(),
     "SELECT year,month FROM temporary_payroll_periods WHERE unit_key=? AND is_current=1 ORDER BY CASE WHEN status='archived' THEN 1 ELSE 0 END,year DESC,month DESC LIMIT 1", [unit.unitKey])
   if (latest) return `${latest.year}-${String(latest.month).padStart(2, '0')}`
-  const now = new Date()
-  if (unit.schoolHireSalaryPeriodMode === 'current-month') {
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  let basePeriod: string
+  try {
+    const formal = await resolveCurrentSalaryPeriod()
+    basePeriod = `${formal.year}-${String(formal.month).padStart(2, '0')}`
+  } catch (error) {
+    // 首次空库（三张工资表尚未导入任何数据）允许按自然月推算建议月份；其他数据库错误照常抛出。
+    if (error instanceof Error && /没有数据|无法判断当前月份|no such table/i.test(error.message)) {
+      const now = new Date()
+      basePeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+    } else {
+      throw error
+    }
   }
-  const previous = new Date(now.getFullYear(), now.getMonth() - 1, 1)
-  return `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, '0')}`
+  return resolveSchoolHireSalaryPeriod(basePeriod, unit.schoolHireSalaryPeriodMode)
 }
 
 /** 校聘月份独立；已有归档保留只读，正式工资封存不再限制校聘补录。 */
@@ -437,7 +460,7 @@ export async function getTemporaryPayrollLedger(input: GetTemporaryPayrollLedger
       'SELECT checked_at,result_json FROM temporary_payroll_reconciliations WHERE period_id=? ORDER BY id DESC LIMIT 1', [record.id]) : undefined
     const report = reconciliation ? json(reconciliation.result_json, '临时工资核对快照') : {}
     const hasReport = Object.keys(report).length > 0
-    if (hasReport && (report.period !== period || typeof report.passed !== 'boolean' || !Array.isArray(report.blockers) ||
+    if (hasReport && ((report.period !== period && report.salaryPeriod !== period) || typeof report.passed !== 'boolean' || !Array.isArray(report.blockers) ||
       (report.importVersion !== undefined && report.importVersion !== record?.import_version))) {
       throw new Error('临时工资核对快照格式或版本无效，请核实数据后重试')
     }

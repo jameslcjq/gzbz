@@ -132,10 +132,35 @@ function inspectSalaryWorkbook(workbook: XLSX.WorkBook): {
   return { hasSalaryHeader: true, period: { year, month } }
 }
 
-function isBeforeCurrentMonth(period: { year: number; month: number }): boolean {
+function isBeforePeriod(period: { year: number; month: number }, baseline: { year: number; month: number }): boolean {
+  return period.year * 12 + period.month < baseline.year * 12 + baseline.month
+}
+
+function isBeforeCalendarMonth(period: { year: number; month: number }): boolean {
   const now = new Date()
-  const current = now.getFullYear() * 12 + now.getMonth() + 1
-  return period.year * 12 + period.month < current
+  return isBeforePeriod(period, { year: now.getFullYear(), month: now.getMonth() + 1 })
+}
+
+type LocalCycleResolution =
+  | { kind: 'period'; period: { year: number; month: number } }
+  | { kind: 'empty' }
+  | { kind: 'conflict'; reason: string }
+
+async function resolveLocalSalaryCycleForDownload(): Promise<LocalCycleResolution> {
+  try {
+    const { resolveCurrentSalaryPeriod } = await import('./localSalaryCycle')
+    const period = await resolveCurrentSalaryPeriod()
+    return { kind: 'period', period }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (/同时存在多个月份|无效的业务年度或月份|状态异常/.test(message)) {
+      return { kind: 'conflict', reason: message }
+    }
+    if (/没有数据|no such table|Cannot find module|Cannot read properties|getPath|not a function/i.test(message)) {
+      return { kind: 'empty' }
+    }
+    return { kind: 'conflict', reason: message }
+  }
 }
 
 /**
@@ -171,9 +196,23 @@ export async function classifyPortalDownloadWorkbook(filePath: string): Promise<
 
   const salary = inspectSalaryWorkbook(workbook)
   if (salary.period) {
+    const localCycle = await resolveLocalSalaryCycleForDownload()
+    if (localCycle.kind === 'conflict') {
+      return {
+        kind: 'unknown',
+        reason: `本地三张工资表期间存在冲突，需人工核实，未自动导入：${localCycle.reason}`,
+        period: salary.period,
+        sheetNames: workbook.SheetNames
+      }
+    }
+    const isHistory = localCycle.kind === 'period'
+      ? isBeforePeriod(salary.period, localCycle.period)
+      : isBeforeCalendarMonth(salary.period)
     return {
-      kind: isBeforeCurrentMonth(salary.period) ? 'history-salary' : 'salary-current',
-      reason: `识别到一体化工资明细表头，业务期间为 ${salary.period.year}年${salary.period.month}月`,
+      kind: isHistory ? 'history-salary' : 'salary-current',
+      reason: localCycle.kind === 'period'
+        ? `识别到一体化工资明细表头，业务期间为 ${salary.period.year}年${salary.period.month}月（当前本地在办期间：${localCycle.period.year}年${localCycle.period.month}月）`
+        : `识别到一体化工资明细表头，业务期间为 ${salary.period.year}年${salary.period.month}月`,
       period: salary.period,
       sheetNames: workbook.SheetNames
     }

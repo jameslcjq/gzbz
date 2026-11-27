@@ -96,6 +96,7 @@ it('R-GZ-20261018-06: assessment mounts after the existing annual page content',
   if(id==='element-plus')return {ElMessage:messages}
   if(id.endsWith('InsuranceAssessmentPanel.vue'))return {__esModule:true,default:{render:()=>Vue.h('assessment-marker')}}
   if(id.endsWith('PageTipsButton.vue'))return {__esModule:true,default:{render:()=>null}}
+  if(id.endsWith('syncDataRefresh'))return {watchSyncDataRefresh:()=>()=>{}}
   return require(id)
  })
  vi.stubGlobal('window',{salaryApi:{readMonthlyPayrollSettings:vi.fn(async()=>({dataSourceMode:'integrated'}))}})

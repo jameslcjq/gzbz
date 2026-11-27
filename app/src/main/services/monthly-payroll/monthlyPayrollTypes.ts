@@ -32,6 +32,8 @@ export type TaxSummary = {
   personnelScope?: { period: string; regular: TaxPerson[]; school: TaxPerson[]; unmatched: TaxPerson[] }
   totalTax: number
   rows: TaxPerson[]
+  /** 表内存在人员但税额单元格为空白的行，需人工确认按 0 元处理或返回修正原文件。 */
+  blankTaxRows?: TaxPerson[]
   missingIdCards: TaxPerson[]
   /** 有税额但所属期起止均无法解析的行。 */
   invalidPeriodRows?: TaxPerson[]
@@ -90,9 +92,12 @@ export type IntegratedActiveAggregates = {
   绩效工资: number
   工作性津贴: number
   特岗性津补贴: number
+  基础绩效奖?: number
   补发工资: number
   其他二: number
   其他三: number
+  /** 暂未纳入工资凭证科目的扩展工资项目中存在非零金额的明细。 */
+  unsupportedExtendedPayItems?: Array<{ fieldName: string; count: number; total: number }>
   应发工资: number
   个税: number
   实发合计: number

@@ -324,7 +324,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import voucherTemplateBackgroundUrl from '../../../assets/reimbursement-voucher.background.jpg'
-import { pendingPushQueue, requestSwitchToIntegration } from '@renderer/automation/portalPushQueue'
+import { enqueueIntegratedPush } from '@renderer/integration/integratedPushController'
 import { buildExpenseSubjectSummary, displayActualPayee, formatAmount, formatGridAmount, formatImportCell, reimbursementVoucherTemplateItems, voucherTemplateItemStyle, voucherTemplateItemText } from './invoiceListHelpers'
 import type { VoucherTemplateItem } from './invoiceListHelpers'
 import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementImportPrintStyle, vReimbursementPrintPreview, reimbursementPrinting, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
@@ -479,7 +479,7 @@ function pushStatusLabel(status?: string) {
     case 'pushing':
       return '推送中'
     case 'unknown':
-      return '待核对'
+      return '待人工核实'
     case 'pending':
     default:
       return '待推送'
@@ -493,9 +493,8 @@ function pushStatusTagType(status?: string): 'success' | 'warning' | 'danger' | 
     case 'failed':
       return 'danger'
     case 'pushing':
-      return 'warning'
     case 'unknown':
-      return 'info'
+      return 'warning'
     case 'pending':
     default:
       return 'info'
@@ -590,6 +589,56 @@ async function openBatchImport(targetBatchNo: string) {
 
 async function prepareBatchPush(targetBatchNo: string) {
   if (!targetBatchNo) return
+  const meta = batchMeta(targetBatchNo)
+  if (meta?.push_status === 'unknown') {
+    try {
+      await ElMessageBox.confirm(
+        `批次 ${targetBatchNo} 上次推送结果不明（待人工核实）。为防止在财政一体化生成重复待支付记录，请先登录一体化门户「直接支付外部数据」核实该批次是否已经生成：`,
+        '推送结果待人工核实',
+        {
+          type: 'warning',
+          distinguishCancelAndClose: true,
+          confirmButtonText: '门户已生成，标为成功',
+          cancelButtonText: '门户未生成，重新推送',
+        }
+      )
+      const markRes = await window.api.reimbursement.markBatchImportPushResult({
+        batchNo: targetBatchNo,
+        success: true,
+        status: 'success',
+        message: '人工核实门户已生成，确认为已推送',
+      })
+      if (!markRes.success) {
+        ElMessage.error('更新核实状态失败: ' + markRes.error)
+      } else {
+        ElMessage.success(`批次 ${targetBatchNo} 已人工确认为推送成功`)
+      }
+      await loadBatches()
+      return
+    } catch (action) {
+      if (action !== 'cancel') return
+      try {
+        await ElMessageBox.confirm(
+          `请再次确认：您已登录一体化门户核实，确认批次 ${targetBatchNo} 尚未生成待支付记录，现在重新推送？`,
+          '二次确认重新推送',
+          { type: 'warning', confirmButtonText: '确认重新推送', cancelButtonText: '取消' }
+        )
+      } catch {
+        return
+      }
+      const resetRes = await window.api.reimbursement.markBatchImportPushResult({
+        batchNo: targetBatchNo,
+        success: false,
+        status: 'failed',
+        message: '人工核实门户未生成，允许重新推送',
+      })
+      if (!resetRes.success) {
+        ElMessage.error('重置核实状态失败: ' + resetRes.error)
+        return
+      }
+      await loadBatches()
+    }
+  }
   preparingBatchPush.value = true
   try {
     const res = await window.api.reimbursement.prepareBatchImportPush(targetBatchNo)
@@ -598,17 +647,22 @@ async function prepareBatchPush(targetBatchNo: string) {
       return
     }
     const data = res.data
-    requestSwitchToIntegration()
-    pendingPushQueue.value.push({
-      kind: 'direct-pay',
-      batchNo: data?.batchNo || targetBatchNo,
-      importPath: data?.importPath || '',
-      regenerated: Boolean(data?.regenerated),
-      importFileHash: data?.importFileHash || '',
-      recordCount: Number(data?.recordCount || data?.records?.length || 0),
-      records: data?.records || [],
-      label: `报账批次 ${data?.batchNo || targetBatchNo}`,
-    })
+    const batchLabel = `报账批次 ${data?.batchNo || targetBatchNo}`
+    const accepted = enqueueIntegratedPush(
+      [{
+        kind: 'direct-pay',
+        batchNo: data?.batchNo || targetBatchNo,
+        importPath: data?.importPath || '',
+        regenerated: Boolean(data?.regenerated),
+        importFileHash: data?.importFileHash || '',
+        recordCount: Number(data?.recordCount || data?.records?.length || 0),
+        records: data?.records || [],
+        label: batchLabel,
+      }],
+      [`直接支付 ${Number(data?.recordCount || data?.records?.length || 0)} 条`],
+      batchLabel
+    )
+    if (!accepted) return
     ElMessage.success(data?.regenerated ? '导入表已重建，正在打开一体化系统推送' : '导入表已准备，正在打开一体化系统推送')
     await loadBatches()
   } catch (error: any) {
@@ -620,9 +674,9 @@ async function prepareBatchPush(targetBatchNo: string) {
 
 async function revertBatch() {
   if (!batchNo.value) return
-  // 已推送的批次在一体化「直接支付外部数据」里已经有记录，本地撤销不会去删它；
-  // 不先在一体化删掉就重新报账，同一笔钱会在一体化里出现两次。
-  const pushed = selectedBatch.value?.push_status === 'success'
+  // 已推送或待核实的批次在一体化「直接支付外部数据」里可能已经有记录，本地撤销不会去删它；
+  // 不先在一体化核实删掉就重新报账，同一笔钱会在一体化里出现两次。
+  const pushed = selectedBatch.value?.push_status === 'success' || selectedBatch.value?.push_status === 'unknown'
   const pushedWarning = pushed
     ? '【注意：该批次已推送到一体化系统，本地撤销不会删除一体化里的记录，请先到一体化「直接支付外部数据」删除这批记录，否则重新报账会重复。】'
     : ''

@@ -34,6 +34,7 @@ new Function('module', 'exports', 'require', js)(module, module.exports, (id: st
   if (id === 'element-plus') return { ElMessage: messages }
   if (id.endsWith('InsuranceAssessmentPanel.vue')) return { default: { render: () => null } }
   if (id.endsWith('PageTipsButton.vue')) return { default: { render: () => null } }
+  if (id.endsWith('syncDataRefresh')) return { watchSyncDataRefresh: () => () => {} }
   return require(id)
 })
 const pendingApps: any[] = []

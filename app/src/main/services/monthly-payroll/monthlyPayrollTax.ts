@@ -2,6 +2,12 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { getMonthlyPayrollTempPath } from '../../config/paths'
 import { writeTaxToSalaryWorkbookViaExcel } from './printSalaryViaExcel'
+import {
+  buildIdentityAliasIndex,
+  readConfirmedIdentityAliasMap,
+  resolveConfirmedAliasToTargetSet,
+  type ConfirmedIdentityAliasMap
+} from './monthlyPayrollIdentityAliases'
 import type { SalarySummary, TaxPerson, TaxSummary } from './monthlyPayrollTypes'
 import { normalizeIdCard, num, roundMoney } from './monthlyPayrollUtils'
 
@@ -21,12 +27,56 @@ export function taxRowsForActivePayroll(
   })
 }
 
-export function buildTaxByIdCardFromSummary(tax: TaxSummary | undefined): Record<string, number> {
+export function buildTaxByIdCardFromSummary(
+  tax: TaxSummary | undefined,
+  confirmedAliases?: ConfirmedIdentityAliasMap,
+  targetIds?: ReadonlySet<string>
+): Record<string, number> {
   const map: Record<string, number> = {}
   if (!tax) return map
+  const aliasIndex = buildIdentityAliasIndex(confirmedAliases)
   for (const row of tax.rows) {
-    if (!row.idCard) continue
-    map[row.idCard] = row.taxAmount
+    const rawId = normalizeIdCard(row.idCard)
+    if (!rawId) continue
+    const resolvedId = targetIds
+      ? resolveConfirmedAliasToTargetSet(rawId, targetIds, aliasIndex, '个税映射')
+      : (aliasIndex.sourceToTarget.get(rawId) ?? rawId)
+    if (Object.prototype.hasOwnProperty.call(map, resolvedId)) {
+      throw new Error(`个税表中存在重复或身份别名冲突的证件号码（${row.name || rawId}），请人工核对后再继续`)
+    }
+    map[resolvedId] = row.taxAmount
+  }
+  return map
+}
+
+/**
+ * 为工资表 Excel（核对、回写、网页打印、Excel 打印）构建按工资表证件号索引的个税表：
+ * 统一应用已人工确认的身份证别名（支持工资表笔误或个税表笔误两个方向），冲突即阻断。
+ */
+export async function buildWorkbookTaxByIdCardMap(
+  salary: SalarySummary,
+  tax: TaxSummary | undefined,
+  options: { confirmedAliases?: ConfirmedIdentityAliasMap; clearTaxWhenMissing?: boolean } = {}
+): Promise<Record<string, number>> {
+  const map: Record<string, number> = {}
+  if (!tax) return map
+  const aliases = options.confirmedAliases ?? await readConfirmedIdentityAliasMap('在职工资')
+  const aliasIndex = buildIdentityAliasIndex(aliases)
+  const salaryIds = new Set(salary.activePeople.map((person) => normalizeIdCard(person.idCard)).filter(Boolean))
+  for (const row of tax.rows) {
+    const rawId = normalizeIdCard(row.idCard)
+    if (!rawId) continue
+    const matchedId = resolveConfirmedAliasToTargetSet(rawId, salaryIds, aliasIndex, '工资表个税匹配')
+    if (!salaryIds.has(matchedId)) continue
+    if (Object.prototype.hasOwnProperty.call(map, matchedId)) {
+      throw new Error(`工资表与个税表身份别名映射冲突（${row.name || rawId}），请人工核对后再继续`)
+    }
+    map[matchedId] = row.taxAmount
+  }
+  if (options.clearTaxWhenMissing) {
+    for (const id of salaryIds) {
+      if (!Object.prototype.hasOwnProperty.call(map, id)) map[id] = 0
+    }
   }
   return map
 }

@@ -4,7 +4,12 @@ import { ensureTemporaryPayrollSchema } from '../../db/temporaryPayrollSchema'
 import { loadActiveSideTotals, type ActiveSideTotals } from './activeSideTotals'
 import { parseDeclarationWorkbook, type DeclarationParseRow } from './declarationWorkbook'
 import { readTemporaryPayrollTotals } from './temporaryPayrollStore'
-import { assertTemporaryPayrollPeriodWritable, readTemporaryPayrollStoredPeriod, readTemporaryPayrollUnitContext } from './temporaryPayrollLedgerService'
+import {
+  assertTemporaryPayrollPeriodWritable,
+  readTemporaryPayrollStoredPeriod,
+  readTemporaryPayrollUnitContext,
+  resolveSchoolHireSalaryPeriod
+} from './temporaryPayrollLedgerService'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { readUnitSettings } from '../unitSettings'
 import {
@@ -55,8 +60,9 @@ async function runTemporaryPayrollReconcileUnlocked(
   const partition = partitionDeclarationRows(relevantRows, period)
   const summary = summarizeDeclaration(partition.current)
 
+  const salaryPeriod = resolveSchoolHireSalaryPeriod(period, originalUnit.schoolHireSalaryPeriodMode)
   const active = await loadActiveSideTotals(period)
-  const temporary = await readTemporaryPayrollTotals(period)
+  const temporary = await readTemporaryPayrollTotals(salaryPeriod)
   const taxSource = await readSavedPayrollTaxScope(period)
   const schoolTax = taxSource?.personnelScope?.school.reduce((sum, row) => sum + row.taxAmount, 0)
   const taxDifference = taxSource && active.personalTax !== null
@@ -200,7 +206,7 @@ async function runTemporaryPayrollReconcileUnlocked(
 
   // ⑦ 临时人员本月没有数据：缺依据不能显示核对通过。
   if (!temporary.found) {
-    blockers.push(`${period} 还没有导入临时人员工资表；没有这份依据就拆不出在职金额`)
+    blockers.push(`${salaryPeriod} 还没有导入临时人员工资表；没有这份依据就拆不出在职金额`)
   }
 
   if (taxDifference !== undefined && taxDifference !== 0) blockers.push(`个税合计与申报不一致：差额${taxDifference.toFixed(2)}元，请核对在职和校聘扣税`)
@@ -211,6 +217,7 @@ async function runTemporaryPayrollReconcileUnlocked(
   ].filter(Boolean).join('；')
   const report: TemporaryPayrollReconcileReport = {
     period,
+    salaryPeriod,
     importVersion: temporary.importVersion,
     ledgerAmounts: {
       largeMedicalPersonal: temporary.personal['medical-large'] ?? 0,
@@ -250,13 +257,13 @@ async function runTemporaryPayrollReconcileUnlocked(
     const database = await getDatabase()
     await run(database, 'BEGIN IMMEDIATE')
     try {
-      await assertTemporaryPayrollPeriodWritable(period)
+      await assertTemporaryPayrollPeriodWritable(salaryPeriod)
       const currentUnit = await readTemporaryPayrollUnitContext()
       if (currentUnit.unitKey !== originalUnit.unitKey || currentUnit.unitKey !== temporary.unitKey) {
         throw new Error('核对期间单位已变化，请重新核对')
       }
       if (!currentUnit.enabled) throw new Error('临时人员工资功能已停用，不能保存核对结果')
-      const current = await readTemporaryPayrollStoredPeriod(currentUnit.unitKey, period)
+      const current = await readTemporaryPayrollStoredPeriod(currentUnit.unitKey, salaryPeriod)
       if (!current || current.id !== temporary.periodId || current.import_version !== temporary.importVersion) {
         throw new Error('临时工资版本已变化，本次核对结果不能标记为当前；请重新核对')
       }

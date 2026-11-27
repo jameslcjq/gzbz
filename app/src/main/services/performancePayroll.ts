@@ -2,18 +2,15 @@ import { readExternalWorkbook } from './readExternalWorkbook'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
 import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
-import { all, getDatabase } from '../db/connection'
-import { quoteIdentifier } from '../db/schema'
+import { getDatabase, loadPersonnelStatusIdentitySets } from '../db/connection'
 import { readUnitSettings } from './unitSettings'
 import { listHistorySalaryRecords } from './historySalary'
 import {
-  getIdentityColumnName,
-  getPersonnelStatusColumnName,
   normalizeIdentityValue,
+  resolvePersonnelStatus,
   retiredPersonnelStatus,
   transferredPersonnelStatus
 } from './personnelStatus'
-import { getWorksheetByName, tableNameOf } from './worksheetTable'
 import { isEligiblePerformanceSalaryRecord } from '../../shared/performancePayrollEligibility'
 import type {
   IntegratedHistorySalaryDataset,
@@ -43,11 +40,7 @@ type OutputRow = {
 
 type PerformancePayrollOptions = {
   personnelStatusByIdCard?: ReadonlyMap<string, string>
-}
-
-type PersonnelStatusRow = {
-  id_card: unknown
-  personnel_status: unknown
+  resolveStatusByIdCard?: (idCard: string) => string
 }
 
 const headers = [
@@ -94,10 +87,10 @@ export async function generatePerformancePayrollFromHistory(
     )
   }
   const unit = await readUnitSettings()
-  const personnelStatusByIdCard = await loadPersonnelStatusByIdCard()
+  const resolveStatusByIdCard = await loadPersonnelStatusResolver()
   return generatePerformancePayroll(
     { unitName: unit.unitFullName, first: localFirst!, second: localSecond! },
-    { personnelStatusByIdCard }
+    { resolveStatusByIdCard }
   )
 }
 
@@ -143,14 +136,14 @@ export async function generatePerformancePayrollFromLocal(
   const unit = await readUnitSettings()
   const first = (await readLocalHistoryWorkbook(input.firstWorkbookPath, input.firstPeriod))
   const second = (await readLocalHistoryWorkbook(input.secondWorkbookPath, input.secondPeriod))
-  const personnelStatusByIdCard = await loadPersonnelStatusByIdCard()
+  const resolveStatusByIdCard = await loadPersonnelStatusResolver()
   return generatePerformancePayroll(
     {
       unitName: unit.unitFullName,
       first,
       second
     },
-    { personnelStatusByIdCard }
+    { resolveStatusByIdCard }
   )
 }
 
@@ -177,7 +170,7 @@ export function generatePerformancePayroll(
       outputRows.push(toOutputRow(
         first,
         '',
-        secondMissingRemark(first.idCard, options.personnelStatusByIdCard)
+        secondMissingRemark(first.idCard, options)
       ))
       continue
     }
@@ -230,35 +223,24 @@ export function generatePerformancePayroll(
   }
 }
 
-async function loadPersonnelStatusByIdCard(): Promise<Map<string, string>> {
-  const worksheet = getWorksheetByName('人事信息')
-  const idColumn = getIdentityColumnName(worksheet)
-  const statusColumn = getPersonnelStatusColumnName(worksheet)
-  if (!idColumn || !statusColumn) {
-    throw new Error('人事信息缺少身份证号码或人员状态字段，无法判断后月缺失人员的去向')
-  }
-
+async function loadPersonnelStatusResolver(): Promise<(idCard: string) => string> {
   const database = await getDatabase()
-  const rows = await all<PersonnelStatusRow>(
-    database,
-    `SELECT ${quoteIdentifier(idColumn)} AS id_card,
-            ${quoteIdentifier(statusColumn)} AS personnel_status
-     FROM ${tableNameOf(worksheet)}
-     ORDER BY "id"`
-  )
-  const result = new Map<string, string>()
-  for (const row of rows) {
-    const idCard = normalizeIdentityValue(row.id_card)
-    if (idCard) result.set(idCard, text(row.personnel_status))
+  const { activeIds, retiredIds, otherIds } = await loadPersonnelStatusIdentitySets(database)
+  if (activeIds.size === 0 && retiredIds.size === 0 && otherIds.size === 0) {
+    return () => ''
   }
-  return result
+  return (idCard: string) => resolvePersonnelStatus(normalizeIdentityValue(idCard), activeIds, retiredIds, otherIds)
 }
 
 function secondMissingRemark(
   idCard: string,
-  personnelStatusByIdCard: ReadonlyMap<string, string> | undefined
+  options: PerformancePayrollOptions
 ): string {
-  const status = text(personnelStatusByIdCard?.get(normalizeIdCard(idCard)))
+  const normalized = normalizeIdCard(idCard)
+  const status = text(
+    options.personnelStatusByIdCard?.get(normalized) ??
+    options.resolveStatusByIdCard?.(normalized)
+  )
   if (status.includes(retiredPersonnelStatus)) return retiredPersonnelStatus
   if (status.includes(transferredPersonnelStatus)) return transferredPersonnelStatus
   return '缺失'

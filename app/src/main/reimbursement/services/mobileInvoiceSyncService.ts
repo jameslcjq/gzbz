@@ -1,11 +1,13 @@
 import { assertDevelopmentExternalAction, isIsolatedDevelopment } from '../../config/developmentIsolation'
 import { remoteSyncToken } from './mobileSyncSecrets'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getDb, runInTransaction } from '../db/client'
 import { repos } from '../repositories'
 import { getInvoiceArchiveDir } from '../paths'
 import { getSetting } from './settingsService'
+import { findHardDuplicate, normalizeBlanksForInsert } from './invoiceDedup'
 import { extractMobileProxyPayeeName, resolveMobileVendorPayeeName } from './mobileInvoicePayee'
 import { splitBankAccount } from '../../../shared/invoiceRules'
 
@@ -43,6 +45,7 @@ type DownloadedAttachment = {
   mimeType: string
   fileSize: number
   localPath?: string
+  fileHash?: string
   error?: string
 }
 
@@ -257,19 +260,40 @@ function exactBankAccount(payeeName: string): { payee_bank?: string; payee_accou
   return row || null
 }
 
-function upsertBankAccount(payeeName: string, bank?: string, account?: string) {
-  if (!payeeName || !account) return
+type BankReconcileResult =
+  | { conflict: false }
+  | { conflict: true; existingOwner: string }
+
+/**
+ * 银行账号与发票入库解耦：
+ * - 同收款人同卡号：沿用（缺开户行则补全）
+ * - 同收款人不同卡号：允许新增另一账户记录，不覆写原有卡号
+ * - 同卡号不同收款人：严禁覆盖原持有人，返回冲突由发票标记「银行收款信息冲突，待人工核实」
+ */
+function reconcileMobileBankAccount(payeeName: string, bank?: string, account?: string): BankReconcileResult {
+  const cleanPayee = text(payeeName)
+  const cleanBank = text(bank)
+  const cleanAccount = text(account)
+  if (!cleanPayee || !cleanAccount) return { conflict: false }
   const db = getDb()
-  const existing = db.prepare('SELECT id, payee_bank, payee_account FROM bank_account WHERE payee_name = ? LIMIT 1').get(payeeName) as any
-  if (existing) {
-    db.prepare('UPDATE bank_account SET payee_bank = ?, payee_account = ? WHERE id = ?')
-      .run(bank || existing.payee_bank || '', account || existing.payee_account || '', existing.id)
-    return
+  const existingByAccount = db.prepare(
+    'SELECT id, payee_name, payee_bank, payee_account FROM bank_account WHERE payee_account = ? LIMIT 1'
+  ).get(cleanAccount) as { id: number; payee_name?: string; payee_bank?: string; payee_account?: string } | undefined
+  if (existingByAccount) {
+    const owner = text(existingByAccount.payee_name)
+    if (owner && owner !== cleanPayee) {
+      return { conflict: true, existingOwner: owner }
+    }
+    if (!text(existingByAccount.payee_bank) && cleanBank) {
+      db.prepare('UPDATE bank_account SET payee_bank = ? WHERE id = ?').run(cleanBank, existingByAccount.id)
+    }
+    return { conflict: false }
   }
   db.prepare(`
     INSERT INTO bank_account (payee_name, payee_bank, payee_account, created_at, source)
     VALUES (?, ?, ?, datetime('now', 'localtime'), 'mobile_sync')
-  `).run(payeeName, bank || '', account || '')
+  `).run(cleanPayee, cleanBank, cleanAccount)
+  return { conflict: false }
 }
 
 function defaultSubjectSummary(subjectName: string): string {
@@ -723,6 +747,7 @@ async function downloadCaptureAttachments(capture: any): Promise<DownloadedAttac
       fs.writeFileSync(target, buffer)
       info.localPath = target
       info.fileSize = buffer.length
+      info.fileHash = createHash('sha256').update(buffer).digest('hex')
     } catch (error: any) {
       info.error = error?.message || String(error)
     }
@@ -836,12 +861,14 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
     summary: subject?.summary || '',
     remark: itemListToRemark(verifyResult, text(capture.remark)),
     file_path: savedAttachments[0]?.localPath || '',
+    file_hash: savedAttachments[0]?.fileHash || null,
     payee_type: payeeType,
     reimburser_name: reimburserName,
     payee_name: payeeName,
     pay_amount: totalAmount ?? amountWithoutTax,
     payee_bank: payeeBank,
     payee_account: payeeAccount,
+    payee_match_status: '',
     qr_raw: text(capture.qr_raw),
     ocr_raw: JSON.stringify({
       source: 'mobile_sync',
@@ -881,11 +908,38 @@ async function importMobileCaptureRow(capture: any, options: ImportOptions): Pro
   }
 
   const downloadedAttachments = await downloadCaptureAttachments(capture)
-  const data = buildInvoiceData(capture, options, downloadedAttachments)
+  const data = normalizeBlanksForInsert(buildInvoiceData(capture, options, downloadedAttachments))
+  const hardDup = findHardDuplicate({
+    qrRaw: data.qr_raw,
+    fileHash: data.file_hash,
+    invoiceNo: data.invoice_no,
+    invoiceCode: data.invoice_code
+  })
+  if (hardDup?.existing?.id) {
+    const reusedId = Number(hardDup.existing.id)
+    markMobileCaptureImported(capture.id, reusedId)
+    let ackError = ''
+    try {
+      await ackRemoteImport(capture, reusedId, options)
+    } catch (error: any) {
+      getDb().prepare(`
+        UPDATE mobile_invoice_captures
+        SET sync_state = 'ack_failed'
+        WHERE id = ?
+      `).run(capture.id)
+      ackError = error.message || String(error)
+    }
+    return { invoiceId: reusedId, ackError, reused: true }
+  }
   const invoiceId = runInTransaction(() => {
+    const bankResult = reconcileMobileBankAccount(data.payee_name, data.payee_bank, data.payee_account)
+    if (bankResult.conflict) {
+      data.payee_match_status = 'bank_conflict'
+      const conflictNote = `[银行收款信息冲突，待人工核实] 卡号"${data.payee_account}"已登记于"${bankResult.existingOwner}"，与当前收款人"${data.payee_name}"不一致，核实修正前禁止生成报账支付数据。`
+      data.notes = data.notes ? `${data.notes}\n${conflictNote}` : conflictNote
+    }
     const id = Number((repos as any).invoice.insert(data))
     markMobileCaptureImported(capture.id, id)
-    upsertBankAccount(data.payee_name, data.payee_bank, data.payee_account)
     return id
   })
 

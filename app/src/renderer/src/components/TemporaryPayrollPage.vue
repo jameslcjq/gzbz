@@ -59,6 +59,7 @@ const taxReviewVisible = ref(false)
 const taxReviewRequest = shallowRef<TemporaryPayrollReportRequest | null>(null)
 const selectedTaxRows = ref<number[]>([])
 const confirmUnmatchedTax = ref(false)
+const confirmBlankTaxAsZero = ref(false)
 
 // 主界面按 v3 模板；其他历史字段只放入补充资料，保存时完整保留。
 const schoolHireEarningColumns = temporaryEarningColumns.filter(column => ['basicSalary', 'otherSalary'].includes(column.key))
@@ -261,17 +262,19 @@ async function openSalaryReport(period: string, reportPeriod?: string): Promise<
     taxReviewRequest.value = request
     selectedTaxRows.value = taxReview.value.differences.map(row => row.rowIndex)
     confirmUnmatchedTax.value = false
+    confirmBlankTaxAsZero.value = false
     taxReviewVisible.value = true
   } catch (error) { ElMessage.error(errorMessage(error, '核对校聘个税失败')) }
   finally { outputBusy.value = false }
 }
 async function confirmTaxAndGenerate(): Promise<void> {
   if (!taxReview.value || !taxReviewRequest.value || outputBusy.value || taxReview.value.blockers.length) return
+  if ((taxReview.value.blankTaxRows?.length ?? 0) > 0 && !confirmBlankTaxAsZero.value) return
   if ((taxReview.value.unmatched.length || taxReview.value.warnings.length) && !confirmUnmatchedTax.value) return
   outputBusy.value = true
   try {
     await window.salaryApi.generateTemporaryPayrollAccounting({ ...taxReviewRequest.value,
-      taxReviewId: taxReview.value.reviewId, selectedTaxRowIndexes: [...selectedTaxRows.value], confirmUnmatched: confirmUnmatchedTax.value })
+      taxReviewId: taxReview.value.reviewId, selectedTaxRowIndexes: [...selectedTaxRows.value], confirmUnmatched: confirmUnmatchedTax.value, confirmBlankTaxAsZero: confirmBlankTaxAsZero.value })
     taxReviewVisible.value = false
     await loadMonth()
     emit('changed')
@@ -958,6 +961,15 @@ async function openExport(): Promise<void> {
           </div>
         </el-checkbox-group>
         <p v-if="!taxReview.differences.length && !taxReview.blockers.length">没有可调整的个税差异。</p>
+        <div v-if="taxReview.blankTaxRows?.length" style="max-height:220px;overflow:auto;margin:12px 0;padding:8px 10px;border:1px solid #f0c78a;background:#fdf6ec">
+          <strong>以下人员在个税表中税额为空白（不自动清零，也不沿用旧税额）：</strong>
+          <div v-for="row in taxReview.blankTaxRows" :key="row.rowIndex">
+            第{{ row.rowIndex }}行 {{ row.name }}（个税表第{{ row.sourceRowNumber }}行空白）：原个税 {{ temporaryPayrollMoney(row.oldTax) }} → 按 0.00 元处理；实发 {{ temporaryPayrollMoney(row.oldNet) }} → {{ temporaryPayrollMoney(row.newNet) }}
+          </div>
+          <el-checkbox v-model="confirmBlankTaxAsZero" :disabled="outputBusy" data-testid="schoolhire-tax-blank-ack" style="margin-top:6px">
+            已人工核对以上空白税额记录，确认按 0 元处理（如需补填请点取消返回修改申报文件）
+          </el-checkbox>
+        </div>
         <div v-if="taxReview.unmatched.length" style="max-height:220px;overflow:auto;margin:12px 0">
           <strong>以下记录未匹配，保留原个税：</strong>
           <div v-for="row in taxReview.unmatched" :key="row.rowIndex">第{{ row.rowIndex }}行 {{ row.name }}：{{ row.reason }}</div>
@@ -966,7 +978,7 @@ async function openExport(): Promise<void> {
       </template>
       <template #footer>
         <el-button :disabled="outputBusy" @click="taxReviewVisible = false">取消</el-button>
-        <el-button type="primary" :loading="outputBusy" :disabled="!taxReview || !!taxReview.blockers.length || (!!(taxReview.unmatched.length || taxReview.warnings.length) && !confirmUnmatchedTax)" data-testid="schoolhire-tax-confirm" @click="confirmTaxAndGenerate">{{ selectedTaxRows.length ? '确认调整，保存新版本并生成' : '保留原值并生成' }}</el-button>
+        <el-button type="primary" :loading="outputBusy" :disabled="!taxReview || !!taxReview.blockers.length || (!!taxReview.blankTaxRows?.length && !confirmBlankTaxAsZero) || (!!(taxReview.unmatched.length || taxReview.warnings.length) && !confirmUnmatchedTax)" data-testid="schoolhire-tax-confirm" @click="confirmTaxAndGenerate">{{ (selectedTaxRows.length || (taxReview?.blankTaxRows?.length && confirmBlankTaxAsZero)) ? '确认调整，保存新版本并生成' : '保留原值并生成' }}</el-button>
       </template>
     </el-dialog>
     <el-dialog :model-value="previewVisible && active" title="校聘工资预览与输出" width="min(1440px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!outputBusy" :show-close="!outputBusy" class="temporary-output-dialog" data-testid="ledger-output-dialog" @update:model-value="previewVisible = $event">

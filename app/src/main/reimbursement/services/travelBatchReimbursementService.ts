@@ -189,6 +189,26 @@ async function loadUnreimbursed(applicationIds: number[]): Promise<TravelApplica
   }
 }
 
+function travelFingerprintExtra(apps: TravelApplication[]) {
+  return apps.map(app => ({
+    id: Number(app.id),
+    application_no: String(app.application_no || ''),
+    applicant_name: String(app.applicant_name || ''),
+    department: String(app.department || ''),
+    transport: String(app.transport || ''),
+    traveler_count: Number(app.traveler_count || 0),
+    total_days: Number(app.total_days || 0),
+    total_amount: Number(app.total_amount || 0),
+    remark: String(app.remark || ''),
+    lines: Array.isArray(app.lines) ? app.lines : [],
+  }))
+}
+
+function orderedTravelApps(result: TravelApplicationListResult, applicationIds: number[]): TravelApplication[] {
+  const byId = new Map(result.applications.map(app => [Number(app.id), app]))
+  return applicationIds.map(id => byId.get(Number(id))).filter(Boolean) as TravelApplication[]
+}
+
 export async function prepareTravelReimbursement(
   applicationIds: number[],
   dateStr: string,
@@ -197,14 +217,16 @@ export async function prepareTravelReimbursement(
   if (!Array.isArray(applicationIds) || !applicationIds.length) throw new Error('未选择差旅登记')
   if (applicationIds.length > 100) throw new Error('单次报账最多100条，请拆分批次')
   if (new Set(applicationIds.map(Number)).size !== applicationIds.length) throw new Error('差旅登记不能重复选择')
-  const result = await loadUnreimbursed(applicationIds)
+  const ids = applicationIds.map(Number)
+  const result = await loadUnreimbursed(ids)
   const batchNo = nextBatchNo(dateStr)
-  const data = buildTravelPackage(result, applicationIds.map(Number), dateStr, batchNo, subjectSelections)
+  const data = buildTravelPackage(result, ids, dateStr, batchNo, subjectSelections)
   if (data.errors.length) throw new Error(data.errors.slice(0, 8).join('；') + (data.errors.length > 8 ? `；另有${data.errors.length - 8}项` : ''))
   // 只差银行信息时不报错退出：把缺的人交回界面补录，补完再重试即可。
   if (data.missingBanks.length) return { needsBankInfo: true, missingBanks: data.missingBanks, batchNo, date: dateStr }
   const importPath = await writeImportWorkbook(data)
-  return { ...data, importPath, reportFingerprint: reportFingerprint(data) }
+  const extra = travelFingerprintExtra(orderedTravelApps(result, ids))
+  return { ...data, importPath, reportFingerprint: reportFingerprint(data, extra) }
 }
 
 export async function confirmTravelReimbursement(
@@ -216,27 +238,31 @@ export async function confirmTravelReimbursement(
 ): Promise<{ batchNo: string; count: number }> {
   if (!Array.isArray(applicationIds) || !applicationIds.length) throw new Error('未选择差旅登记')
   if (!batchNo) throw new Error('批次号为空，请重新生成报账表')
+  if (!generated?.importPath || !generated?.reportFingerprint) {
+    throw new Error('缺少已生成的报账导入表或报表指纹，请重新生成报账表')
+  }
   const db = getDb()
   const occupied = db.prepare('SELECT COUNT(*) AS c FROM reimbursement_batch WHERE batch_no = ?').get(batchNo) as any
   if (Number(occupied?.c || 0) > 0) throw new Error(`批次号 ${batchNo} 已存在，请重新生成报账表`)
 
-  const result = await loadUnreimbursed(applicationIds)
-  const data = buildTravelPackage(result, applicationIds.map(Number), dateStr, batchNo, subjectSelections)
+  const ids = applicationIds.map(Number)
+  const result = await loadUnreimbursed(ids)
+  const data = buildTravelPackage(result, ids, dateStr, batchNo, subjectSelections)
   if (data.errors.length) throw new Error(data.errors.slice(0, 8).join('；') + (data.errors.length > 8 ? `；另有${data.errors.length - 8}项` : ''))
   // 银行信息在 prepare 阶段是「交回界面补录」，到确认这一步必须已经补齐 ——
   // 否则批次会带着空的开户行/账号落库，导入表也是空的。
   if (data.missingBanks.length) {
     throw new Error('以下人员仍缺银行信息：' + data.missingBanks.map((one: { payeeName: string }) => one.payeeName).join('、'))
   }
-  if (generated?.importPath && generated.reportFingerprint !== reportFingerprint(data)) {
-    throw new Error('差旅登记金额、银行信息或记账科目已改变，请重新生成报账表')
+  const extra = travelFingerprintExtra(orderedTravelApps(result, ids))
+  if (generated.reportFingerprint !== reportFingerprint(data, extra)) {
+    throw new Error('差旅报账人员及明细、金额、收款人、开户行/账号、记账科目或报账日期已改变，请重新生成报账表')
   }
-  const safeGeneratedImportPath = generated?.importPath
-    ? assertUnderAnyRoot(generated.importPath, [getReimbursementExportDir()], '报账导入表')
-    : ''
-  const importPath = safeGeneratedImportPath && fs.existsSync(safeGeneratedImportPath)
-    ? safeGeneratedImportPath
-    : await writeImportWorkbook(data)
+  const safeGeneratedImportPath = assertUnderAnyRoot(generated.importPath, [getReimbursementExportDir()], '报账导入表')
+  if (!fs.existsSync(safeGeneratedImportPath)) {
+    throw new Error('原生成的报账导入表文件已缺失，请重新生成报账表')
+  }
+  const importPath = safeGeneratedImportPath
 
   // 落批次就是报账这件事的全部。差旅系统不记录报账状态（登记+打印模式），
   // 不往回写，也就没有"回写失败"这种半成品状态要处理。

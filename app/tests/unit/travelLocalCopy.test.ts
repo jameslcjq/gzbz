@@ -263,7 +263,7 @@ describe('差旅登记本地修改', () => {
     saveTravelEdit(4, editInput())
     state.fail = '离线'
     const pkg = await prepareTravelReimbursement([4], '2026-10-07')
-    await confirmTravelReimbursement([4], '2026-10-07', pkg.batchNo, { reportFingerprint: pkg.reportFingerprint })
+    await confirmTravelReimbursement([4], '2026-10-07', pkg.batchNo, { importPath: pkg.importPath, reportFingerprint: pkg.reportFingerprint })
     const source = state.db.prepare("SELECT payee_name, amount FROM reimbursement_source_item WHERE source_type = 'travel' AND source_id = 4 AND cancelled = 0").get()
     expect(source).toMatchObject({ payee_name: '李毅', amount: 1840 })
     expect(() => saveTravelEdit(4, editInput())).toThrow('已进入报账批次')
@@ -275,7 +275,7 @@ describe('差旅登记本地修改', () => {
     saveTravelEdit(4, editInput())
     const pkg = await prepareTravelReimbursement([4], '2026-10-07')
     saveTravelEdit(4, editInput({ lines: [{ ...realLine, hotel_fee: 500 }] }))
-    await expect(confirmTravelReimbursement([4], '2026-10-07', pkg.batchNo, { reportFingerprint: pkg.reportFingerprint })).rejects.toThrow('请重新生成报账表')
+    await expect(confirmTravelReimbursement([4], '2026-10-07', pkg.batchNo, { importPath: pkg.importPath, reportFingerprint: pkg.reportFingerprint })).rejects.toThrow('请重新生成报账表')
     expect(state.db.prepare('SELECT COUNT(*) AS n FROM reimbursement_batch').get().n).toBe(0)
   })
 

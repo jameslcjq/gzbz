@@ -771,19 +771,6 @@ async function cancelMonthlyPayrollMonthCloseExclusive(id: number): Promise<Mont
   )
   await assertMonthCloseCanBeReversed(database, targetRun.year, targetRun.month)
   const monthRunList = monthRows.map(mapRunRow)
-  const operationBatchId = await createOperationBatch(database, {
-    kind: 'monthly-payroll.cancel-month-close',
-    targetType: 'monthly-payroll',
-    targetName: `${targetRun.year}-${String(targetRun.month).padStart(2, '0')}`,
-    reason: '取消月结并清理生成文件',
-    meta: { id, year: targetRun.year, month: targetRun.month }
-  })
-  await logRecordSnapshots(database, {
-    batchId: operationBatchId,
-    tableName: 'monthly_payroll_runs',
-    action: 'cancel-archive',
-    rows: monthRows
-  })
   const completedArchiveMoves = await readCompletedArchiveMoves(
     database,
     targetRun.year,
@@ -791,9 +778,23 @@ async function cancelMonthlyPayrollMonthCloseExclusive(id: number): Promise<Mont
   )
   // 先恢复月结时前滚过且未被后续导入修改的期间；随后恢复补发/补扣并重算，避免
   // 重算刷新 md_updated_at 后把所有期间恢复都误判成冲突。
+  let operationBatchId = 0
   await run(database, 'BEGIN TRANSACTION')
   try {
     await assertMonthCloseCanBeReversed(database, targetRun.year, targetRun.month)
+    operationBatchId = await createOperationBatch(database, {
+      kind: 'monthly-payroll.cancel-month-close',
+      targetType: 'monthly-payroll',
+      targetName: `${targetRun.year}-${String(targetRun.month).padStart(2, '0')}`,
+      reason: '取消月结并清理生成文件',
+      meta: { id, year: targetRun.year, month: targetRun.month }
+    })
+    await logRecordSnapshots(database, {
+      batchId: operationBatchId,
+      tableName: 'monthly_payroll_runs',
+      action: 'cancel-archive',
+      rows: monthRows
+    })
     await restoreMonthCloseWorksheetPeriods(database, operationBatchId, targetRun.year, targetRun.month)
     await restoreMonthCloseAdjustmentFields(database, operationBatchId, targetRun.year, targetRun.month)
     // 提交前只复制源文件，任何失败都保留完整归档，供重试或继续查看。
@@ -849,10 +850,11 @@ async function cancelIncompleteMonthClose(database: Awaited<ReturnType<typeof ge
   await assertRecoverable()
   const monthRows = await all<Record<string, unknown>>(database, 'SELECT * FROM monthly_payroll_runs WHERE year=? AND month=?', [target.year, target.month])
   const moves = await readCompletedArchiveMoves(database, target.year, target.month)
+  let batchId = 0
   await run(database, 'BEGIN TRANSACTION')
   try {
     await assertRecoverable()
-    const batchId = await createOperationBatch(database, { kind: 'monthly-payroll.cancel-incomplete', targetType: 'monthly-payroll',
+    batchId = await createOperationBatch(database, { kind: 'monthly-payroll.cancel-incomplete', targetType: 'monthly-payroll',
       targetName: monthlyPayrollOperationTargetName(target.year, target.month), reason: '撤销未完成月结，保留当前工资，重新生成报表' })
     await logRecordSnapshots(database, { batchId, tableName: 'monthly_payroll_runs', action: 'cancel-archive', rows: monthRows })
     // 保留归档原件；复制失败时历史及恢复留痕均保持不变，可重试。
@@ -868,6 +870,9 @@ async function cancelIncompleteMonthClose(database: Awaited<ReturnType<typeof ge
     await run(database, 'ROLLBACK')
     throw error
   }
+  // 事务提交且源文件已复制回原位后，再清理本轮半成品归档文件与空目录，不误删未恢复的源文件。
+  await cleanupPartiallyArchivedGeneratedFiles(database, batchId, moves)
+  await cleanupPartiallyArchivedRestoredSources(database, batchId, moves, monthlyPayrollArchiveDir(target))
   return { ...target, isOutdated: true, canCancelIncompleteMonthClose: false }
 }
 
@@ -1386,6 +1391,7 @@ function normalizeMonthlyPayrollPushStatus(value: unknown): MonthlyPayrollPushSt
   return value === 'queued' ||
     value === 'success' ||
     value === 'failed' ||
+    value === 'unknown' ||
     value === 'needs-repush'
     ? value
     : 'not-pushed'
@@ -1552,7 +1558,7 @@ async function readCompletedArchiveMoves(
        JOIN operation_batches batch_log ON batch_log.id = file_log.batch_id
       WHERE batch_log.kind = 'monthly-payroll.archive-month'
         AND batch_log.target_name = ?
-        AND batch_log.id > COALESCE((SELECT MAX(id) FROM operation_batches WHERE kind='monthly-payroll.cancel-incomplete' AND target_name=batch_log.target_name),0)
+        AND batch_log.id > COALESCE((SELECT MAX(id) FROM operation_batches WHERE kind IN ('monthly-payroll.cancel-month-close', 'monthly-payroll.cancel-incomplete') AND target_name=batch_log.target_name),0)
         AND file_log.action = 'move-to-archive'
         AND file_log.target_path IS NOT NULL
       ORDER BY file_log.id DESC`,
@@ -1925,7 +1931,7 @@ async function restoreMonthCloseWorksheetPeriods(
   year: number,
   month: number
 ): Promise<void> {
-  const archiveBatch = await latestArchiveOperationBatch(database, year, month)
+  const archiveBatch = await latestArchiveOperationBatch(database, year, month, batchId)
   if (!archiveBatch) return
 
   const logs = await all<{
@@ -2073,7 +2079,7 @@ async function restoreMonthCloseAdjustmentFields(
   year: number,
   month: number
 ): Promise<void> {
-  const archiveBatch = await latestArchiveOperationBatch(database, year, month)
+  const archiveBatch = await latestArchiveOperationBatch(database, year, month, batchId)
   if (!archiveBatch) return
 
   const logs = await all<{
@@ -2212,17 +2218,26 @@ async function recomputeMonthlyPayrollWorksheetsAfterAdjustmentChange(): Promise
 async function latestArchiveOperationBatch(
   database: Awaited<ReturnType<typeof getDatabase>>,
   year: number,
-  month: number
+  month: number,
+  excludeCancelBatchId?: number
 ): Promise<{ id: number; metaJson: string | null } | null> {
+  const targetName = monthlyPayrollOperationTargetName(year, month)
   const rows = await all<{ id: number; metaJson: string | null }>(
     database,
     `SELECT id, meta_json AS metaJson
        FROM operation_batches
       WHERE kind = 'monthly-payroll.archive-month'
         AND target_name = ?
+        AND id > COALESCE((
+          SELECT MAX(id)
+            FROM operation_batches
+           WHERE kind IN ('monthly-payroll.cancel-month-close', 'monthly-payroll.cancel-incomplete')
+             AND target_name = ?
+             AND id <> ?
+        ), 0)
       ORDER BY EXISTS (SELECT 1 FROM record_change_logs l WHERE l.batch_id = operation_batches.id AND l.action = 'period-advance') DESC, created_at DESC, id DESC
       LIMIT 1`,
-    [monthlyPayrollOperationTargetName(year, month)]
+    [targetName, targetName, excludeCancelBatchId ?? -1]
   )
   return rows[0] ?? null
 }
@@ -2337,6 +2352,45 @@ export async function cleanupPartiallyArchivedGeneratedFiles(
       fileLabel: move.label
     })
     await unlink(developmentCheckedPath(move.targetPath))
+  }
+}
+
+async function cleanupPartiallyArchivedRestoredSources(
+  database: Awaited<ReturnType<typeof getDatabase>>,
+  batchId: number,
+  completedMoves: CompletedArchiveMove[],
+  archiveDir: string
+): Promise<void> {
+  const sourceLabels = new Set(['原始工资表', '工资表', '写入个税工资表', '社保', '个税'])
+  const candidateDirs = new Set<string>()
+  if (archiveDir) candidateDirs.add(archiveDir)
+  for (const move of completedMoves) {
+    if (move.targetPath) candidateDirs.add(dirname(move.targetPath))
+    if (!sourceLabels.has(move.label)) continue
+    if (!move.targetPath || move.targetPath === move.sourcePath) continue
+    if (!existsSync(move.targetPath) || !existsSync(move.sourcePath)) continue
+    try {
+      await logFileOperation(database, {
+        batchId,
+        action: 'delete-partial-archive-source',
+        filePath: move.targetPath,
+        fileLabel: move.label
+      })
+      await unlink(developmentCheckedPath(move.targetPath))
+    } catch (error) {
+      console.warn(`清理未完成月结源归档副本失败：${move.targetPath}`, error)
+    }
+  }
+  for (const dir of candidateDirs) {
+    if (!dir || !existsSync(dir)) continue
+    try {
+      const remaining = await readdir(dir)
+      if (remaining.length === 0) {
+        await rmdir(developmentCheckedPath(dir))
+      }
+    } catch (error) {
+      console.warn(`清理未完成月结空归档目录失败：${dir}`, error)
+    }
   }
 }
 

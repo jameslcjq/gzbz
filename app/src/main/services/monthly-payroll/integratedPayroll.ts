@@ -390,12 +390,13 @@ async function applyTaxAndRecomputeIntegratedActiveExclusive(
       if (changed) statements.push({sql:'UPDATE '+targetTable+' SET '+[...proposed.keys()].map(column=>quoteIdentifier(column)+' = ?').concat('"md_updated_at" = ?').join(', ')+' WHERE "id" = ?',params:[...proposed.values(),now,id],id,worksheetName})
     }
   }
-  const target = externalWrite || review?.input.payrollReviewToken ? await readSocialBaseTargetSnapshot() : undefined
-  if (externalWrite && (!target?.period || target.sealed)) throw new Error('当前工资期为空或已封存，禁止回写')
+  const reviewRequired = Boolean(review) && (externalWrite || statements.length > 0 || Boolean(review?.input.payrollReviewToken))
+  const target = reviewRequired ? await readSocialBaseTargetSnapshot() : undefined
+  if (reviewRequired && (!target?.period || target.sealed)) throw new Error('当前工资期为空或已封存，禁止回写')
   if (externalWrite && !review) throw new Error('外部个税回写必须先预览确认，旧接口不能直接写入')
   const request = reviewHash({taxByIdCard,options,backpayDeductionByIdCard,activeWriteBackPlan:review?.activeWriteBackPlan,input:review?{...review.input,payrollReviewToken:undefined}:undefined})
   const plan = reviewHash(statements.map(({sql,params,id,worksheetName})=>({sql,params:params.slice(0,-2),id,worksheetName})))
-  if (review && (externalWrite || review.input.payrollReviewToken)) {
+  if (review && reviewRequired) {
     if (payrollReviewSourceHash(review.input)!==review.sourceHash) throw new Error('来源文件已变化，请重新预览')
     if (target?.period && (target.period.year !== review.input.year || target.period.month !== review.input.month)) throw new Error('工资期间已变化，请重新预览')
     const draft = review.input.payrollReviewToken ? taxReviewDrafts.get(review.input.payrollReviewToken) : undefined
@@ -409,14 +410,14 @@ async function applyTaxAndRecomputeIntegratedActiveExclusive(
   if (statements.length) {
     await run(database,'SAVEPOINT recompute_active')
     try {
-      if (externalWrite && review && ((await readSocialBaseTargetSnapshot()).fingerprint!==target!.fingerprint || payrollReviewSourceHash(review.input)!==review.sourceHash)) throw new Error('工资或文件已变化，请重新预览')
+      if (reviewRequired && review && ((await readSocialBaseTargetSnapshot()).fingerprint!==target!.fingerprint || payrollReviewSourceHash(review.input)!==review.sourceHash)) throw new Error('工资或文件已变化，请重新预览')
       if (review?.activeWriteBackPlan?.changes.length && target?.period) await rememberSalaryImportScope(database,target.period,buildSalaryImportDiff(review.activeWriteBackPlan))
       for (const statement of statements) await run(database,statement.sql,statement.params)
-      if (externalWrite) for (const worksheetName of new Set(statements.map(item=>item.worksheetName))) {
+      if (reviewRequired) for (const worksheetName of new Set(statements.map(item=>item.worksheetName))) {
         const ids = statements.filter(item=>item.worksheetName===worksheetName).map(item=>item.id)
         await invalidateWorksheetPayrollRuns(database,getWorksheetByName(worksheetName),'"id" IN ('+ids.map(()=>'?').join(',')+')',ids)
       }
-      if (externalWrite && review && payrollReviewSourceHash(review.input)!==review.sourceHash) throw new Error('来源文件已变化，请重新预览')
+      if (reviewRequired && review && payrollReviewSourceHash(review.input)!==review.sourceHash) throw new Error('来源文件已变化，请重新预览')
       await run(database,'RELEASE SAVEPOINT recompute_active')
     } catch(error) {
       await run(database,'ROLLBACK TO SAVEPOINT recompute_active')

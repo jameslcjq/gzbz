@@ -26,7 +26,6 @@ import {
   allFieldTabs,
   genericPersonTabs,
   nonSortableFields,
-  personnelDetailTabs,
   personnelDrawerTables,
   plainAllFieldTables
 } from './worksheetViewConfig'
@@ -132,19 +131,11 @@ const visibleFields = computed(() =>
     .sort((left, right) => (left.displayOrder ?? 0) - (right.displayOrder ?? 0))
 )
 
-const visibleFieldNames = computed(() => new Set(visibleFields.value.map((field) => field.name)))
-
-type ChildTable = { worksheetName: string; fields: Array<{ name: string; columnName: string }>; rows: Record<string, unknown>[] }
-const childTables = ref<ChildTable[]>([])
-const childTablesLoading = ref(false)
-
-const isPersonnelDetail = computed(() => props.worksheet.worksheetId === 'local-hr-detail')
 const isPersonnelDrawerStyle = computed(() => personnelDrawerTables.has(props.worksheet.name))
 const isPlainAllFieldTable = computed(() => plainAllFieldTables.has(props.worksheet.name))
 
 const activeTab = ref('basic')
 const detailTabs = computed(() => {
-  if (isPersonnelDetail.value) return personnelDetailTabs
   if (isPlainAllFieldTable.value) return allFieldTabs
   return genericPersonTabs
 })
@@ -154,29 +145,8 @@ function defaultDetailTab(): string {
   return isPlainAllFieldTable.value ? 'all' : 'basic'
 }
 
-watch(selectedRecord, async (record, _previous, onCleanup) => {
-  let current = true
-  onCleanup(() => { current = false })
+watch(selectedRecord, () => {
   activeTab.value = defaultDetailTab()
-  childTables.value = []
-  childTablesLoading.value = false
-  if (!record || !isPersonnelDetail.value) {
-    childTables.value = []
-    return
-  }
-  const idField = props.worksheet.fields.find(
-    (f) => f.name === '身份证号码' || f.name.includes('身份证') || f.name.includes('证件号')
-  )
-  if (!idField) { childTables.value = []; return }
-  const key = localColumnNames.value.get(idField.fieldId) ?? idField.fieldId
-  const idValue = (record as Record<string, unknown>)[key]
-  if (!idValue || typeof idValue !== 'string') { childTables.value = []; return }
-  childTablesLoading.value = true
-  try {
-    const tables = await window.salaryApi.listPersonnelChildRecords(idValue)
-    if (current) childTables.value = tables
-  } catch { if (current) childTables.value = [] }
-  finally { if (current) childTablesLoading.value = false }
 })
 
 // 切换工作表时清空选中详情
@@ -426,10 +396,6 @@ const personStatus = computed(() => firstValue(['人员状态', '是否在岗', 
 const personSalaryGrade = computed(() => firstValue(['薪级', '工资薪级', '薪级等级']))
 const personStartTime = computed(() => firstValue(['本县入编时间', '参加工作时间', '入编时间', '任职时间']))
 
-function visibleNames(names: string[]): string[] {
-  return names.filter((name) => visibleFieldNames.value.has(name))
-}
-
 function detailFieldsByKeywords(keywords: string[]): WorksheetField[] {
   const used = new Set<string>()
   const fields: WorksheetField[] = []
@@ -492,14 +458,6 @@ function copyVal(text: string) {
   if (!text) return
   navigator.clipboard?.writeText(text).catch(() => {})
 }
-
-const pdEduRows    = computed(() => childTables.value.find(t => t.worksheetName === '教职工学历')?.rows ?? [])
-const pdEduFields  = computed(() => childTables.value.find(t => t.worksheetName === '教职工学历')?.fields ?? [])
-const pdCertRows   = computed(() => childTables.value.find(t => t.worksheetName === '教职工教师资格')?.rows ?? [])
-const pdCertFields = computed(() => childTables.value.find(t => t.worksheetName === '教职工教师资格')?.fields ?? [])
-const pdTeachRows  = computed(() => childTables.value.find(t => t.worksheetName === '教职工任教信息')?.rows ?? [])
-const pdTeachFields= computed(() => childTables.value.find(t => t.worksheetName === '教职工任教信息')?.fields ?? [])
-const pdWorkRows   = computed(() => childTables.value.find(t => t.worksheetName === '教职工工作履历')?.rows ?? [])
 
 const moduleWorkflows = computed(() => {
   const worksheetWorkflowMap: Record<string, string[]> = {
@@ -1001,162 +959,43 @@ function workflowDisabled(workflow: WorkflowDefinition) {
 
                 <!-- Tab: 基本信息 -->
                 <div v-if="activeTab === 'basic'" class="pd-pane">
-                  <template v-if="!isPersonnelDetail">
-                    <div class="pd-section">
-                      <h3 class="pd-section-title">基本信息</h3>
-                      <div v-if="genericDetailFields('basic').length === 0" class="pd-muted pd-empty-tip">暂无可展示字段</div>
-                      <div v-else class="pd-kv-grid pd-kv-grid-wide">
-                        <div v-for="field in genericDetailFields('basic')" :key="field.fieldId" class="pd-kv">
-                          <span class="pd-k">{{ field.name }}</span>
-                          <span :class="['pd-v', recordVal(selectedRecord, field.fieldId) === '—' ? 'pd-muted' : '']">{{ recordVal(selectedRecord, field.fieldId) }}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </template>
-                  <template v-else>
                   <div class="pd-section">
                     <h3 class="pd-section-title">基本信息</h3>
-                    <div class="pd-kv-grid">
-                      <div v-for="n in visibleNames(['民族','籍贯','政治面貌','入党时间','出生日期','人员性质','现住址','联系电话'])" :key="n" class="pd-kv">
-                        <span class="pd-k">{{ n }}</span>
-                        <span :class="['pd-v', !fval(n) ? 'pd-muted' : '']">{{ fval(n) || '—' }}</span>
+                    <div v-if="genericDetailFields('basic').length === 0" class="pd-muted pd-empty-tip">暂无可展示字段</div>
+                    <div v-else class="pd-kv-grid pd-kv-grid-wide">
+                      <div v-for="field in genericDetailFields('basic')" :key="field.fieldId" class="pd-kv">
+                        <span class="pd-k">{{ field.name }}</span>
+                        <span :class="['pd-v', recordVal(selectedRecord, field.fieldId) === '—' ? 'pd-muted' : '']">{{ recordVal(selectedRecord, field.fieldId) }}</span>
                       </div>
                     </div>
                   </div>
-                  <div class="pd-section">
-                    <h3 class="pd-section-title">入编与岗位</h3>
-                    <div class="pd-kv-grid">
-                      <div v-for="n in visibleNames(['本县入编时间','岗位职务','任命单位','批复文号','在现单位任现职时间','是否在岗','岗位','总周课时数','是否任班主任'])" :key="n" class="pd-kv">
-                        <span class="pd-k">{{ n }}</span>
-                        <span :class="['pd-v', !fval(n) ? 'pd-muted' : '']">{{ fval(n) || '—' }}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div v-if="fval('不在岗原因') || fval('不在岗起始时间') || fval('不在岗现在何处')" class="pd-section">
-                    <h3 class="pd-section-title">不在岗信息</h3>
-                    <div class="pd-kv-grid">
-                      <div v-for="n in ['不在岗原因','不在岗起始时间','不在岗现在何处']" :key="n" class="pd-kv">
-                        <span class="pd-k">{{ n }}</span>
-                        <span :class="['pd-v', !fval(n) ? 'pd-muted' : '']">{{ fval(n) || '—' }}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div v-if="fval('备注')" class="pd-section">
-                    <h3 class="pd-section-title">备注</h3>
-                    <div class="pd-remark">{{ fval('备注') }}</div>
-                  </div>
-                  </template>
                 </div>
 
                 <!-- Tab: 学历职称 -->
                 <div v-if="activeTab === 'edu'" class="pd-pane">
-                  <template v-if="!isPersonnelDetail">
-                    <div class="pd-section">
-                      <h3 class="pd-section-title">学历职称</h3>
-                      <div v-if="genericDetailFields('edu').length === 0" class="pd-muted pd-empty-tip">暂无可展示字段</div>
-                      <div v-else class="pd-kv-grid pd-kv-grid-wide">
-                        <div v-for="field in genericDetailFields('edu')" :key="field.fieldId" class="pd-kv">
-                          <span class="pd-k">{{ field.name }}</span>
-                          <span :class="['pd-v', recordVal(selectedRecord, field.fieldId) === '—' ? 'pd-muted' : '']">{{ recordVal(selectedRecord, field.fieldId) }}</span>
-                        </div>
+                  <div class="pd-section">
+                    <h3 class="pd-section-title">学历职称</h3>
+                    <div v-if="genericDetailFields('edu').length === 0" class="pd-muted pd-empty-tip">暂无可展示字段</div>
+                    <div v-else class="pd-kv-grid pd-kv-grid-wide">
+                      <div v-for="field in genericDetailFields('edu')" :key="field.fieldId" class="pd-kv">
+                        <span class="pd-k">{{ field.name }}</span>
+                        <span :class="['pd-v', recordVal(selectedRecord, field.fieldId) === '—' ? 'pd-muted' : '']">{{ recordVal(selectedRecord, field.fieldId) }}</span>
                       </div>
                     </div>
-                  </template>
-                  <template v-else>
-                  <div class="pd-section">
-                    <h3 class="pd-section-title">学历记录</h3>
-                    <div v-if="childTablesLoading" class="pd-loading">加载中...</div>
-                    <div v-else-if="pdEduRows.length === 0" class="pd-muted pd-empty-tip">暂无学历记录</div>
-                    <div v-else class="pd-table-wrap">
-                      <table class="pd-table">
-                        <thead><tr><th v-for="f in pdEduFields" :key="f.columnName">{{ f.name }}</th></tr></thead>
-                        <tbody>
-                          <tr v-for="(row, i) in pdEduRows" :key="i">
-                            <td v-for="f in pdEduFields" :key="f.columnName">{{ row[f.columnName] ?? '—' }}</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                  <div class="pd-section">
-                    <h3 class="pd-section-title">职称信息</h3>
-                    <div class="pd-kv-grid">
-                    <div v-for="n in visibleNames(['职称','职称学科','职称获得时间'])" :key="n" class="pd-kv">
-                      <span class="pd-k">{{ n }}</span>
-                      <span :class="['pd-v', !fval(n) ? 'pd-muted' : '']">{{ fval(n) || '—' }}</span>
-                    </div>
-                    </div>
-                  </div>
-                  </template>
-                </div>
-
-                <!-- Tab: 教师资格 -->
-                <div v-if="activeTab === 'cert'" class="pd-pane">
-                  <div class="pd-section">
-                    <h3 class="pd-section-title">教师资格</h3>
-                    <div v-if="childTablesLoading" class="pd-loading">加载中...</div>
-                    <div v-else-if="pdCertRows.length === 0" class="pd-muted pd-empty-tip">无教师资格记录</div>
-                    <div v-else class="pd-table-wrap">
-                      <table class="pd-table">
-                        <thead><tr><th v-for="f in pdCertFields" :key="f.columnName">{{ f.name }}</th></tr></thead>
-                        <tbody>
-                          <tr v-for="(row, i) in pdCertRows" :key="i">
-                            <td v-for="f in pdCertFields" :key="f.columnName">{{ row[f.columnName] ?? '—' }}</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
                   </div>
                 </div>
 
-                <!-- Tab: 任教 -->
-                <div v-if="activeTab === 'teach'" class="pd-pane">
-                  <div class="pd-section">
-                    <h3 class="pd-section-title">任教信息</h3>
-                    <div v-if="childTablesLoading" class="pd-loading">加载中...</div>
-                    <div v-else-if="pdTeachRows.length === 0" class="pd-muted pd-empty-tip">无任教记录</div>
-                    <div v-else class="pd-table-wrap">
-                      <table class="pd-table">
-                        <thead><tr><th v-for="f in pdTeachFields" :key="f.columnName">{{ f.name }}</th></tr></thead>
-                        <tbody>
-                          <tr v-for="(row, i) in pdTeachRows" :key="i">
-                            <td v-for="f in pdTeachFields" :key="f.columnName">{{ row[f.columnName] ?? '—' }}</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                    <div v-if="fval('总周课时数')" class="pd-teach-footer">
-                      合计周课时：<b>{{ fval('总周课时数') }}</b>
-                      <span v-if="fval('是否任班主任')" class="pd-teach-footer-extra">班主任：<b>{{ fval('是否任班主任') }}</b></span>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Tab: 工作履历 -->
+                <!-- Tab: 岗位薪酬 -->
                 <div v-if="activeTab === 'career'" class="pd-pane">
                   <div class="pd-section">
-                    <h3 class="pd-section-title">工作履历</h3>
-                    <template v-if="!isPersonnelDetail">
-                      <div v-if="genericDetailFields('career').length === 0" class="pd-muted pd-empty-tip">暂无可展示字段</div>
-                      <div v-else class="pd-kv-grid pd-kv-grid-wide">
-                        <div v-for="field in genericDetailFields('career')" :key="field.fieldId" class="pd-kv">
-                          <span class="pd-k">{{ field.name }}</span>
-                          <span :class="['pd-v', recordVal(selectedRecord, field.fieldId) === '—' ? 'pd-muted' : '']">{{ recordVal(selectedRecord, field.fieldId) }}</span>
-                        </div>
+                    <h3 class="pd-section-title">岗位薪酬</h3>
+                    <div v-if="genericDetailFields('career').length === 0" class="pd-muted pd-empty-tip">暂无可展示字段</div>
+                    <div v-else class="pd-kv-grid pd-kv-grid-wide">
+                      <div v-for="field in genericDetailFields('career')" :key="field.fieldId" class="pd-kv">
+                        <span class="pd-k">{{ field.name }}</span>
+                        <span :class="['pd-v', recordVal(selectedRecord, field.fieldId) === '—' ? 'pd-muted' : '']">{{ recordVal(selectedRecord, field.fieldId) }}</span>
                       </div>
-                    </template>
-                    <div v-else-if="childTablesLoading" class="pd-loading">加载中...</div>
-                    <div v-else-if="pdWorkRows.length === 0" class="pd-muted pd-empty-tip">暂无工作履历</div>
-                    <ul v-else class="pd-timeline">
-                      <li v-for="(row, i) in pdWorkRows" :key="i" class="pd-tl-item">
-                        <span class="pd-tl-when">{{ row['开始时间'] }}{{ row['结束时间'] ? ' — ' + row['结束时间'] : '' }}</span>
-                        <div class="pd-tl-body">
-                          <span class="pd-tl-where">{{ row['工作单位'] || '—' }}</span>
-                          <span v-if="row['职务岗位']" class="pd-tl-role"> · {{ row['职务岗位'] }}</span>
-                          <div v-if="row['说明']" class="pd-tl-note">{{ row['说明'] }}</div>
-                        </div>
-                      </li>
-                    </ul>
+                    </div>
                   </div>
                 </div>
 

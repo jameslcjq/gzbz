@@ -75,10 +75,26 @@ export async function reconcileMonthlyPayrollReport(
     readConfirmedIdentityAliasMap('在职工资')
   ])
   const activeIdCards = new Set(activeRows.map((row) => normalizeIdCard(row.idCard)).filter(Boolean))
+  const targetToSources = new Map<string, string[]>()
+  for (const [source, target] of activeIdentityAliases.entries()) {
+    const s = normalizeIdCard(source)
+    const t = normalizeIdCard(target)
+    if (!s || !t || s === t) continue
+    const list = targetToSources.get(t) ?? []
+    if (!list.includes(s)) list.push(s)
+    targetToSources.set(t, list)
+  }
   const resolveActiveIdCard: ActiveBackpayIdCardResolver = (idCard) => {
-    const sourceIdCard = normalizeIdCard(idCard)
-    const confirmedIdCard = activeIdentityAliases.get(sourceIdCard)
-    return confirmedIdCard && activeIdCards.has(confirmedIdCard) ? confirmedIdCard : sourceIdCard
+    const normalized = normalizeIdCard(idCard)
+    if (!normalized || activeIdCards.has(normalized)) return normalized
+    const confirmedTarget = activeIdentityAliases.get(normalized)
+    if (confirmedTarget && activeIdCards.has(confirmedTarget)) return confirmedTarget
+    const reverseMatches = (targetToSources.get(normalized) ?? []).filter((source) => activeIdCards.has(source))
+    if (reverseMatches.length === 1) return reverseMatches[0]
+    if (reverseMatches.length > 1) {
+      throw new Error(`工资复核发现证件号码 ${normalized} 存在多条已确认身份别名冲突（${reverseMatches.join('、')}），请人工核对后再继续`)
+    }
+    return normalized
   }
 
   const issues: MonthlyPayrollReconciliationIssue[] = []

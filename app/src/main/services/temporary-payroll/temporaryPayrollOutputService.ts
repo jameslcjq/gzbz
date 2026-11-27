@@ -455,7 +455,7 @@ export async function generateTemporaryPayrollAccounting(input: TemporaryPayroll
 
 /** 使用独立输出ID和尝试ID回写，不借用正式工资runId。 */
 export async function setTemporaryPayrollVoucherPush(input: TemporaryPayrollVoucherPushInput): Promise<TemporaryPayrollVoucherPushResult> {
-  if (!input || !Number.isSafeInteger(input.outputId) || input.outputId < 1 || !['queued', 'success', 'failed'].includes(input.status)) throw new Error('校聘凭证状态参数无效')
+  if (!input || !Number.isSafeInteger(input.outputId) || input.outputId < 1 || !['queued', 'success', 'failed', 'unknown'].includes(input.status)) throw new Error('校聘凭证状态参数无效')
   return withExclusiveBusinessOperation('登记校聘凭证推送', async () => {
     const db = await getDatabase()
     const unit = await readTemporaryPayrollUnitContext()
@@ -472,14 +472,17 @@ export async function setTemporaryPayrollVoucherPush(input: TemporaryPayrollVouc
       if (!row.is_current || row.outdated) throw new Error('校聘凭证已过期，请重新生成')
       if (meta.pushStatus === 'queued' && input.attemptId !== meta.attemptId) throw new Error('该校聘凭证正在推送，请先核实已有任务')
       if (meta.pushStatus === 'success' && input.confirmRepeat !== true) throw new Error('该校聘凭证已推送，须明确确认后才能重复推送')
+      if (meta.pushStatus === 'unknown' && input.confirmRepeat !== true) throw new Error('该校聘凭证上次推送结果待人工核实，请先核对门户后再明确确认重推')
       if (!local || !existsSync(local.absolute_path)) throw new Error('本机没有校聘凭证文件，请重新生成')
       const contents = readFileSync(local.absolute_path)
       if (createHash('sha256').update(contents).digest('hex') !== meta.fileHash) throw new Error('校聘凭证文件内容已变化，请重新生成')
       fileBase64 = contents.toString('base64'); fileSize = contents.length
       if (meta.pushStatus !== 'queued') meta.attemptId = randomUUID()
+    } else if (meta.pushStatus === 'unknown' && input.status === 'success' && input.confirmRepeat === true) {
+      // 人工到门户核实已生成后直接确认成功，不再重推。
     } else {
       if (!input.attemptId || input.attemptId !== meta.attemptId) throw new Error('校聘凭证推送尝试已变化，不能覆盖状态')
-      if (meta.pushStatus === 'success' && input.status === 'failed') return { attemptId: meta.attemptId, filePath: local?.absolute_path ?? '', unitName: unit.unitName, unitImportCode: unit.unitCode }
+      if (meta.pushStatus === 'success' && (input.status === 'failed' || input.status === 'unknown')) return { attemptId: meta.attemptId, filePath: local?.absolute_path ?? '', unitName: unit.unitName, unitImportCode: unit.unitCode }
       if (meta.pushStatus !== 'queued') throw new Error('该校聘凭证没有待回写推送')
     }
     meta.pushStatus = input.status; meta.updatedAt = new Date().toISOString()

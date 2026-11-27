@@ -15,8 +15,6 @@ import { registerUnifiedSyncIpc } from './handlers/unifiedSyncIpc'
 import { getDatabase, getDatabasePath, run } from '../db/connection'
 import { readWorksheetMetadata } from '../db/metadata'
 
-import { applyConsistencyAuditUpdates, runConsistencyAudit } from '../services/consistencyAudit'
-
 
 import {
   clearImportWatcherLogs,
@@ -58,10 +56,6 @@ import { readPersonnelExpensePlanPrefill } from '../services/personnelExpensePla
 
 import type {
   AppSummary,
-  ConsistencyAuditApplyDirection,
-  ConsistencyAuditApplyResult,
-  ConsistencyAuditIssue,
-  ConsistencyAuditResult,
   ImportWatcherStatus,
   WorkflowDefinition,
   WorkflowRunResult,
@@ -159,21 +153,6 @@ export function registerAppIpc(): void {
   ipcMain.handle('automation:open-debug-folder', (): Promise<string> => {
     return openAutomationDebugFolder()
   })
-
-  ipcMain.handle('consistency-audit:run', (): Promise<ConsistencyAuditResult> => {
-    return runConsistencyAudit()
-  })
-
-  ipcMain.handle(
-    'consistency-audit:apply',
-    (
-      _event,
-      direction: ConsistencyAuditApplyDirection,
-      issues: ConsistencyAuditIssue[]
-    ): Promise<ConsistencyAuditApplyResult> => {
-      return applyConsistencyAuditUpdates(direction, issues)
-    }
-  )
 
   ipcMain.handle('import-watcher:get-status', (): Promise<ImportWatcherStatus> => {
     return getImportWatcherStatus()

@@ -15,30 +15,13 @@ import type {
 import type {
   AppSummary,
   BackupSummary,
-  ConsistencyAuditApplyDirection,
-  ConsistencyAuditApplyResult,
-  ConsistencyAuditIssue,
-  ConsistencyAuditResult,
   AutomationCaptureResult,
   AutomationHelperStatus,
   ImportWatcherStatus,
-  HrMasterSyncApplyResult,
-  HrMasterSyncPreview,
-  MasterSyncSelectionItem,
-  StatReportDef,
-  StatReportDrillResult,
-  StatReportFilterClause,
-  StatReportResult,
-  TeacherDetailMasterSyncApplyResult,
-  TeacherDetailMasterSyncPreview,
   TownshipIdCardFillResult,
-  TownshipMasterSyncApplyResult,
-  TownshipMasterSyncPreview,
   LookupFailureEntry,
   PersonnelExpensePlanPrefillResult,
   SalaryQuotaMatchLocalSummary,
-  PivotConfig,
-  PivotResult,
   WorkflowDefinition,
   MonthlyPayrollImportFileResult,
   MonthlyPayrollReportResult,
@@ -132,15 +115,6 @@ const instanceArg = process.argv.find(value => value.startsWith('--payroll-insta
 if (!instanceArg) throw new Error('缺少安装实例信息')
 const appInstance: PayrollInstanceSummary = JSON.parse(decodeURIComponent(instanceArg.slice('--payroll-instance-summary='.length)))
 
-type PivotConfigSummary = {
-  id: number
-  name: string
-  primaryWorksheetId: string
-  primaryWorksheetName: string
-  createdAt: string
-  updatedAt: string
-}
-
 type LookupFailureQuery = {
   workflow?: string
   worksheet?: string
@@ -167,13 +141,6 @@ const salaryApi = {
     ipcRenderer.invoke('license:exportMachineRequest', licenseKey),
   licenseImportOffline: () => ipcRenderer.invoke('license:importOffline'),
   getSummary: (): Promise<AppSummary> => ipcRenderer.invoke('app:get-summary'),
-  runConsistencyAudit: (): Promise<ConsistencyAuditResult> =>
-    ipcRenderer.invoke('consistency-audit:run'),
-  applyConsistencyAudit: (
-    direction: ConsistencyAuditApplyDirection,
-    issues: ConsistencyAuditIssue[]
-  ): Promise<ConsistencyAuditApplyResult> =>
-    ipcRenderer.invoke('consistency-audit:apply', direction, issues),
   getAutomationHelperStatus: (): Promise<AutomationHelperStatus> =>
     ipcRenderer.invoke('automation:helper-status'),
   collectIntegrationLoginKey: (): Promise<AutomationCaptureResult> =>
@@ -612,10 +579,6 @@ const salaryApi = {
     ipcRenderer.invoke('worksheet:retire-active-employee', recordId),
   clearWorksheet: (worksheetId: string): Promise<WorksheetMutationResult> =>
     ipcRenderer.invoke('worksheet:clear', worksheetId),
-  listPersonnelChildRecords: (
-    idCardValue: string
-  ): Promise<Array<{ worksheetName: string; fields: Array<{ name: string; columnName: string }>; rows: Record<string, unknown>[] }>> =>
-    ipcRenderer.invoke('worksheet:personnel-child-records', idCardValue),
   exportWorksheet: (
     worksheetId: string,
     view?: string
@@ -634,67 +597,18 @@ const salaryApi = {
   saveWorksheetFields: (worksheetId: string, fields: WorksheetField[]): Promise<AppSummary> =>
     ipcRenderer.invoke('worksheet:save-fields', worksheetId, fields),
 
-  previewHrMasterSyncFromIntegrated: (): Promise<HrMasterSyncPreview> =>
-    ipcRenderer.invoke('hr-master-sync:preview-integrated'),
-  applyHrMasterSyncFromIntegrated: (
-    selections?: MasterSyncSelectionItem[]
-  ): Promise<HrMasterSyncApplyResult> =>
-    ipcRenderer.invoke('hr-master-sync:apply-integrated', selections),
-  previewTeacherDetailMasterSync: (): Promise<TeacherDetailMasterSyncPreview> =>
-    ipcRenderer.invoke('teacher-detail-sync:preview-master'),
-  applyTeacherDetailMasterSync: (
-    selections?: MasterSyncSelectionItem[]
-  ): Promise<TeacherDetailMasterSyncApplyResult> =>
-    ipcRenderer.invoke('teacher-detail-sync:apply-master', selections),
   fillTownshipIdCardsByHrName: (): Promise<TownshipIdCardFillResult> =>
     ipcRenderer.invoke('township-sync:fill-id-cards'),
-  previewTownshipMasterSync: (): Promise<TownshipMasterSyncPreview> =>
-    ipcRenderer.invoke('township-sync:preview-master'),
-  applyTownshipMasterSync: (
-    selections?: MasterSyncSelectionItem[]
-  ): Promise<TownshipMasterSyncApplyResult> =>
-    ipcRenderer.invoke('township-sync:apply-master', selections),
   listFullBackups: (): Promise<BackupSummary[]> => ipcRenderer.invoke('backup:list-full'),
   createFullBackup: (): Promise<FullBackupSummary | null> =>
     ipcRenderer.invoke('backup:create-full'),
   restoreFullBackup: (fileName?: string): Promise<FullBackupSummary | null> =>
     ipcRenderer.invoke('backup:restore-full', fileName),
 
-  listPivotConfigs: (): Promise<PivotConfigSummary[]> =>
-    ipcRenderer.invoke('pivot:list-configs'),
-  getPivotConfig: (id: number): Promise<PivotConfig | undefined> =>
-    ipcRenderer.invoke('pivot:get-config', id),
-  savePivotConfig: (config: PivotConfig): Promise<PivotConfig> =>
-    ipcRenderer.invoke('pivot:save-config', config),
-  deletePivotConfig: (id: number): Promise<void> =>
-    ipcRenderer.invoke('pivot:delete-config', id),
-  runPivot: (config: PivotConfig): Promise<PivotResult> =>
-    ipcRenderer.invoke('pivot:run', config),
-  exportPivot: (
-    config: PivotConfig,
-    defaultName: string
-  ): Promise<{ filePath: string; rowCount: number } | null> =>
-    ipcRenderer.invoke('pivot:export', config, defaultName),
-
   listLookupFailures: (
     query?: LookupFailureQuery
   ): Promise<{ total: number; rows: LookupFailureEntry[] }> =>
     ipcRenderer.invoke('archive:list-lookup-failures', query ?? {}),
-
-  listStatReports: (): Promise<StatReportDef[]> => ipcRenderer.invoke('stat-report:list'),
-  runStatReport: (id: string): Promise<StatReportResult> =>
-    ipcRenderer.invoke('stat-report:run', id),
-  exportStatReport: (
-    result: StatReportResult
-  ): Promise<{ filePath: string; rowCount: number }> =>
-    ipcRenderer.invoke('stat-report:export', result),
-  drillStatReport: (
-    filters: StatReportFilterClause[],
-    filterDesc: string,
-    columnKey?: string,
-    columnLabel?: string
-  ): Promise<StatReportDrillResult> =>
-    ipcRenderer.invoke('stat-report:drill', filters, filterDesc, columnKey, columnLabel),
 
   // === 报账业务 · 差旅审批集成（走授权中心中转，凭已有授权拉取）===
   getTravelIntegrationStatus: (): Promise<TravelIntegrationStatus> =>

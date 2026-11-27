@@ -52,6 +52,7 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
+import { watchSyncDataRefresh } from '@renderer/syncDataRefresh'
 import ImportDialog from '@/components/ImportDialog.vue'
 
 const tableData = ref<any[]>([])
@@ -138,6 +139,17 @@ function handleImportFinished() {
 }
 
 onMounted(fetchData)
+watchSyncDataRefresh(
+  () => true,
+  async () => {
+    if (dialogVisible.value) {
+      ElMessage.info('数据已更新，请保存或关闭当前银行账号编辑弹窗后刷新')
+      return
+    }
+    await fetchData()
+  },
+  () => undefined
+)
 </script>
 
 <style scoped>

@@ -18,20 +18,6 @@ const baseModules: ModuleGroup[] = [
     label: '退休房补',
     tables: ['新房补'],
     hidden: true
-  },
-  { key: 'pivot', label: '统计分析', tables: [] },
-  {
-    key: 'hr',
-    label: '人事管理',
-    tables: [
-      '人事信息',
-      '在编教职工基本信息',
-      '教职工学历',
-      '教职工教师资格',
-      '教职工任教信息',
-      '教职工工作履历',
-      '职级简历'
-    ]
   }
 ]
 
@@ -44,7 +30,7 @@ export const modules: ModuleGroup[] = baseModules.map((module) =>
 
 export const visibleModules = modules.filter((module) => !module.hidden)
 
-export const nonWorksheetModuleKeys = new Set(['integration', 'payroll', 'reimbursement', 'pivot'])
+export const nonWorksheetModuleKeys = new Set(['integration', 'payroll', 'reimbursement'])
 
 const worksheetDisplayNames: Record<string, string> = {
   在职工资: '在职工资',

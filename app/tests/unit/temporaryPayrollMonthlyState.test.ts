@@ -184,13 +184,20 @@ describe('R-SCHOOLHIRE-VIEW-20261019: 报账月与校聘工资所属月份分开
     await state.runTemporaryReconcile()
     expect(salaryApi.reconcileTemporaryPayroll).toHaveBeenCalledWith('2026-10', '虚构社保.xlsx')
   })
-  it('1月默认读取上年12月校聘工资，未保存当期保险不能改用上月工资核对', async () => {
+  it('R-AUDIT-20261126-03: 1月发放上月工资模式按上年12月校聘工资核对，未保存12月时不触发核对', async () => {
     const { state, salaryApi, period } = screen()
     period.value = '2027-01'
     salaryApi.getTemporaryPayrollLedger.mockImplementation(async ({ period }) => saved(period === '2027-01' ? 0 : 3, period))
     await state.loadTemporaryStaffOption()
     expect(state.temporarySalaryImported.value).toMatchObject({ period: '2026-12', importVersion: 3 })
     expect(state.temporaryImported.value).toBeNull()
+    await state.runTemporaryReconcile()
+    expect(salaryApi.reconcileTemporaryPayroll).toHaveBeenCalledWith('2027-01', '虚构社保.xlsx')
+
+    salaryApi.reconcileTemporaryPayroll.mockClear()
+    salaryApi.getTemporaryPayrollLedger.mockImplementation(async ({ period }) => saved(period === '2026-12' ? 0 : 2, period))
+    await state.refreshTemporaryPayrollState()
+    expect(state.temporarySalaryImported.value).toBeNull()
     await state.runTemporaryReconcile()
     expect(salaryApi.reconcileTemporaryPayroll).not.toHaveBeenCalled()
     expect(period.value).toBe('2027-01')

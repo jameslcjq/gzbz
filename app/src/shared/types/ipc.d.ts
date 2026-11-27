@@ -255,6 +255,7 @@ declare global {
         markBatchImportPushResult: (payload: {
           batchNo: string;
           success: boolean;
+          status?: 'success' | 'failed' | 'unknown';
           message?: string;
           result?: any;
           logPath?: string;

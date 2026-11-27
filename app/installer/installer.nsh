@@ -60,6 +60,8 @@
     ; 这几条是防御性的，万一将来改成装在 D:\laojiu\gzbz 根下也不会删数据。
     StrCmp $R1 "工资数据" remove_next
     StrCmp $R1 "数据输出" remove_next
+    ; 保留手动放置的一体化登录辅助工具目录，避免覆盖升级时被删除。
+    StrCmp $R1 "native" remove_next
 
     IfFileExists "$INSTDIR\$R1\*.*" remove_dir remove_file
     remove_dir:

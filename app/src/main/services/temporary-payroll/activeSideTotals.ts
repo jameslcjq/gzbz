@@ -1,4 +1,13 @@
-import { readPayrollDeductionClassifications, classifiedInsuranceForPerson, insuranceArrearsTotal, splitClassifiedDeduction } from '../monthly-payroll/payrollDeductionClassification'
+import {
+  DEDUCTION_CLASSIFICATION_KIND,
+  readPayrollDeductionClassifications,
+  classifiedInsuranceForPerson,
+  deductionIdentity,
+  insuranceArrearsTotal,
+  parseDeductionEvidence,
+  splitClassifiedDeduction,
+  type DeductionClassification
+} from '../monthly-payroll/payrollDeductionClassification'
 import { all, getDatabase } from '../../db/connection'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -132,32 +141,31 @@ async function loadFromHistory(period: string): Promise<ActiveSideTotals> {
     if (field === '补扣工资') {
       const batches = await all<{ meta_json: string }>(
         database,
-        `SELECT meta_json FROM operation_batches WHERE kind = 'payroll-deduction-classification' ORDER BY id`
+        'SELECT meta_json FROM operation_batches WHERE kind = ? ORDER BY id',
+        [DEDUCTION_CLASSIFICATION_KIND]
       ).catch((error) => {
         if (error instanceof Error && /no such table/i.test(error.message)) return [] as Array<{ meta_json: string }>
         throw error
       })
-      const entriesByKey = new Map<string, { idCard: string; insurance: Record<string, number> }>()
+      const entriesByKey = new Map<string, DeductionClassification>()
       for (const batch of batches) {
-        const evidence = safeParse(batch.meta_json)
-        if (evidence.unitName !== unit.unitFullName || evidence.period !== period || !Array.isArray(evidence.entries)) continue
-        for (const entry of evidence.entries as Array<{ idCard?: string; batchCode?: string; insurance?: Record<string, number> }>) {
-          const idCard = normalizeIdCard(entry.idCard)
-          if (!idCard) continue
-          entriesByKey.set(`${idCard}::${String(entry.batchCode ?? '').trim()}`, { idCard, insurance: entry.insurance ?? {} })
+        const evidence = parseDeductionEvidence(batch.meta_json)
+        if (evidence.unitName !== unit.unitFullName || evidence.period !== period) continue
+        for (const entry of evidence.entries) {
+          const key = deductionIdentity(entry.idCard, entry.batchCode)
+          const previous = entriesByKey.get(key)
+          if (previous && JSON.stringify(previous) !== JSON.stringify(entry)) {
+            throw new Error(`历史月份 ${period} 存在冲突的保险补缴分类（${entry.name}），请核对操作记录`)
+          }
+          entriesByKey.set(key, entry)
         }
       }
+      const classifiedList = [...entriesByKey.values()]
       const classifiedInsurance = roundMoney(
-        people.reduce((sum, person) => {
-          const id = normalizeIdCard(person.idCard)
-          let personTotal = 0
-          for (const entry of entriesByKey.values()) {
-            if (entry.idCard === id) {
-              personTotal += Object.values(entry.insurance).reduce((s, v) => s + num(v), 0)
-            }
-          }
-          return sum + personTotal
-        }, 0)
+        people.reduce(
+          (sum, person) => sum + insuranceArrearsTotal(classifiedInsuranceForPerson(classifiedList, person.idCard)),
+          0
+        )
       )
       tax = { personalTax: splitClassifiedDeduction(rawTax, classifiedInsurance).tax }
     } else {

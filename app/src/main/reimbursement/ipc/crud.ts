@@ -6,6 +6,7 @@ import {
   type CrudOperation
 } from '../security/crudPolicy'
 import { repos } from '../repositories'
+import { integrationService } from '../services/balanceService'
 import { paymentService } from '../services/paymentService'
 import { schedulePushAccountSubjects } from '../services/mobileInvoiceSyncService'
 
@@ -58,6 +59,9 @@ export function setupCrudIpc() {
       assertCrudAllowed(normalizedRepoName, 'insert')
       if (normalizedRepoName === 'paymentVoucher') {
         id = paymentService.createVoucher(data)
+      } else if (normalizedRepoName === 'integration') {
+        const repo = getRepo(normalizedRepoName, 'insert')
+        id = integrationService.insertWithQuota((payload) => repo.insert(payload), data)
       } else {
         const repo = getRepo(normalizedRepoName, 'insert')
         id = repo.insert(data)
@@ -77,9 +81,32 @@ export function setupCrudIpc() {
       assertCrudAllowed(normalizedRepoName, 'update')
       if (normalizedRepoName === 'paymentVoucher') {
         paymentService.updateVoucher(id, data)
+      } else if (normalizedRepoName === 'integration') {
+        const repo = getRepo(normalizedRepoName, 'update')
+        integrationService.updateWithQuota((rowId, payload) => repo.update(rowId, payload), id, data)
       } else {
         const repo = getRepo(normalizedRepoName, 'update')
-        repo.update(id, data)
+        let payload = data
+        if (normalizedRepoName === 'invoice' && data && typeof data === 'object' && ('payee_name' in data || 'payee_account' in data)) {
+          const current = repo.findById ? repo.findById(id) : null
+          if (current && String(current.payee_match_status || '').trim() === 'bank_conflict') {
+            const nextPayee = String(data.payee_name ?? current.payee_name ?? '').trim()
+            const nextAccount = String(data.payee_account ?? current.payee_account ?? '').trim()
+            const { getDb } = await import('../db/client')
+            const ownerRow = nextAccount
+              ? (getDb().prepare('SELECT payee_name FROM bank_account WHERE payee_account = ? LIMIT 1').get(nextAccount) as { payee_name?: string } | undefined)
+              : undefined
+            const owner = String(ownerRow?.payee_name || '').trim()
+            if (!owner || owner === nextPayee) {
+              const cleanedNotes = String(data.notes ?? current.notes ?? '')
+                .split('\n')
+                .filter((line) => !line.includes('[银行收款信息冲突，待人工核实]'))
+                .join('\n')
+              payload = { ...data, payee_match_status: '', notes: cleanedNotes }
+            }
+          }
+        }
+        repo.update(id, payload)
       }
       writeCrudAudit('update', normalizedRepoName, true, { repoName: normalizedRepoName, id })
       pushSubjectsIfNeeded(normalizedRepoName)

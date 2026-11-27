@@ -1,12 +1,14 @@
 import {
   assertPayrollOutputPersonnelScope,
   PayrollArrearsAttributionReviewRequired,
+  PayrollBlankTaxReviewRequired,
   PayrollPersonalTaxReviewRequired,
   PayrollSocialDiffReviewRequired,
   payrollTaxSourceFingerprint,
   payrollTaxWarnings,
   payrollZeroUnmatchedTaxMessages,
   personallyPaidTaxMessage,
+  type ConfirmedBlankTaxZero,
   type ConfirmedSocialActiveDiff
 } from '../temporary-payroll/temporaryStaffOutputScope'
 import { PayrollWriteReviewRequired, payrollReviewSourceHash } from './integratedPayroll'
@@ -150,11 +152,16 @@ import {
   buildSalarySummaryFromIntegratedAggregates,
   buildSalaryWorkbookBusinessSummary
 } from './monthlyPayrollBusinessSummary'
-import { saveConfirmedIdentityAliases } from './monthlyPayrollIdentityAliases'
+import {
+  readConfirmedIdentityAliasMap,
+  saveConfirmedIdentityAliases,
+  type ConfirmedIdentityAliasMap
+} from './monthlyPayrollIdentityAliases'
 import {
   applyTaxToSalarySummary,
   backupAndWriteTaxToSalaryWorkbook,
   buildTaxByIdCardFromSummary,
+  buildWorkbookTaxByIdCardMap,
   taxRowsForActivePayroll
 } from './monthlyPayrollTax'
 import {
@@ -254,6 +261,7 @@ async function preprocessMonthlyPayrollExclusive(
     if (input.socialSecurityWorkbookPath && payrollTaxSourceFingerprint(input.socialSecurityWorkbookPath) !== socialSourceSha) {
       throw new Error('社保来源已变化，请重新选择并核对')
     }
+    let confirmedBlankTaxZero: ConfirmedBlankTaxZero | undefined
     let confirmedSocialActiveDiff: ConfirmedSocialActiveDiff | undefined
     const personallyPaidTax = await assertPayrollOutputPersonnelScope(
       `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`,
@@ -261,7 +269,14 @@ async function preprocessMonthlyPayrollExclusive(
       tax,
       isIntegratedDataSource(input) ? undefined : rawSalary,
       socialSecurity,
-      taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined,
+      taxSourceSha
+        ? {
+            sourceSha256: taxSourceSha,
+            token: input.personallyPaidTaxToken,
+            blankTaxZeroToken: input.blankTaxZeroToken,
+            onBlankTaxConfirmed: (confirmed) => { confirmedBlankTaxZero = confirmed }
+          }
+        : undefined,
       { requireReview: true, selection: input.arrearsAttribution },
       socialSourceSha
         ? {
@@ -272,15 +287,23 @@ async function preprocessMonthlyPayrollExclusive(
         : undefined
     )
     const taxSettlementMessage = personallyPaidTaxMessage(personallyPaidTax)
-    const taxByIdCard = buildTaxByIdCardFromSummary(tax)
+    const activeIdentityAliases = await readConfirmedIdentityAliasMap('在职工资')
+    const hasCompleteValidTax = Boolean(tax && tax.missingIdCards.length === 0)
+    const taxByIdCard = buildTaxByIdCardFromSummary(tax, activeIdentityAliases)
+    const workbookTaxByIdCard = rawSalary
+      ? await buildWorkbookTaxByIdCardMap(rawSalary, tax, {
+          confirmedAliases: activeIdentityAliases,
+          clearTaxWhenMissing: hasCompleteValidTax
+        })
+      : {}
     const monthlyPayrollSettings = await readMonthlyPayrollSettings()
     const taxField = monthlyPayrollSettings.taxField
 
     const salary = rawSalary
       ? applyTaxToSalarySummary(
           rawSalary,
-          taxByIdCard,
-          { clearTaxWhenMissing: !tax }
+          workbookTaxByIdCard,
+          { clearTaxWhenMissing: hasCompleteValidTax }
         )
       : undefined
     // 身份、来源和完整金额计划必须在业务写入前准备完成。
@@ -313,12 +336,14 @@ async function preprocessMonthlyPayrollExclusive(
     }
     const confirmedActiveRecompute = await applyTaxAndRecomputeIntegratedActive(
       taxByIdCard,
-      isIntegratedDataSource(input) ? { clearTaxWhenMissing: !tax } : { clearTaxWhenMissing: !tax, recomputeBackpayInTaxCol: true },
-      isIntegratedDataSource(input) ? {} : buildActiveBackpayDeductionMap(salary),
+      isIntegratedDataSource(input)
+        ? { clearTaxWhenMissing: hasCompleteValidTax, preserveExistingTaxField: !tax }
+        : { clearTaxWhenMissing: hasCompleteValidTax, preserveExistingTaxField: !tax, recomputeBackpayInTaxCol: Boolean(tax) },
+      isIntegratedDataSource(input) ? {} : buildActiveBackpayDeductionMap(salary, activeIdentityAliases),
       { input, sourceHash, activeWriteBackPlan: preparedWriteBackPlan }
     )
     const savedIdentityAliasCount = input.confirmIdentityFallback ? await saveConfirmedIdentityAliases(confirmableIdentityReviews) : 0
-    await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax, confirmedSocialActiveDiff })
+    await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax, confirmedBlankTaxZero, confirmedSocialActiveDiff })
     const integratedOtherPaySummary = preparedWriteBackPlan.changes.some(change => change.worksheetName === '其他工资')
       ? await summarizeIntegratedOtherLikeWorksheet('其他工资') : await recomputeIntegratedOtherLikeWorksheet('其他工资')
     const integratedRetiredPaySummary = await recomputeIntegratedOtherLikeWorksheet('退休工资')
@@ -565,6 +590,9 @@ async function preprocessMonthlyPayrollExclusive(
     result.messageTooltips = messageTooltips
     return result
   } catch (error) {
+    if (error instanceof PayrollBlankTaxReviewRequired) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollBlankTaxReview: error.review }
+    }
     if (error instanceof PayrollPersonalTaxReviewRequired) {
       return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollPersonalTaxReview: error.review }
     }
@@ -612,6 +640,9 @@ export async function generateMonthlyPayrollReports(
     result.monthlyPayrollReport = report
     return result
   } catch (error) {
+    if (error instanceof PayrollBlankTaxReviewRequired) {
+      return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollBlankTaxReview: error.review }
+    }
     if (error instanceof PayrollPersonalTaxReviewRequired) {
       return { ok: false, affectedRows: 0, messages: [], warnings: [error.message], monthlyPayrollPersonalTaxReview: error.review }
     }
@@ -668,6 +699,7 @@ async function generateMonthlyPayrollReportViewExclusive(
   if (input.socialSecurityWorkbookPath && payrollTaxSourceFingerprint(input.socialSecurityWorkbookPath) !== socialSourceSha) {
     throw new Error('社保来源已变化，请重新选择并核对')
   }
+  let confirmedBlankTaxZero: ConfirmedBlankTaxZero | undefined
   let confirmedSocialActiveDiff: ConfirmedSocialActiveDiff | undefined
   const personallyPaidTax = await assertPayrollOutputPersonnelScope(
     `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`,
@@ -675,7 +707,14 @@ async function generateMonthlyPayrollReportViewExclusive(
     tax,
     isIntegratedDataSource(input) ? undefined : rawSalary,
     socialSecurity,
-    taxSourceSha ? { sourceSha256: taxSourceSha, token: input.personallyPaidTaxToken } : undefined,
+    taxSourceSha
+      ? {
+          sourceSha256: taxSourceSha,
+          token: input.personallyPaidTaxToken,
+          blankTaxZeroToken: input.blankTaxZeroToken,
+          onBlankTaxConfirmed: (confirmed) => { confirmedBlankTaxZero = confirmed }
+        }
+      : undefined,
     { requireReview: true, selection: input.arrearsAttribution },
     socialSourceSha
       ? {
@@ -692,16 +731,24 @@ async function generateMonthlyPayrollReportViewExclusive(
   const useIntegratedDataSource = dataSourceMode === 'integrated'
   // 两种数据源都会读写本地工资表，必须在重算前核对期间。
   await assertIntegratedTablesMatchPeriod(targetDate)
-  const taxByIdCard = buildTaxByIdCardFromSummary(tax)
+  const activeIdentityAliases = await readConfirmedIdentityAliasMap('在职工资')
+  const hasCompleteValidTax = Boolean(tax && tax.missingIdCards.length === 0)
+  const taxByIdCard = buildTaxByIdCardFromSummary(tax, activeIdentityAliases)
+  const workbookTaxByIdCard = rawSalary
+    ? await buildWorkbookTaxByIdCardMap(rawSalary, tax, {
+        confirmedAliases: activeIdentityAliases,
+        clearTaxWhenMissing: hasCompleteValidTax
+      })
+    : {}
   const salary = rawSalary
-    ? applyTaxToSalarySummary(rawSalary, taxByIdCard, { clearTaxWhenMissing: !tax })
+    ? applyTaxToSalarySummary(rawSalary, workbookTaxByIdCard, { clearTaxWhenMissing: hasCompleteValidTax })
     : undefined
   const integratedActiveSummary = await applyTaxAndRecomputeIntegratedActive(
     taxByIdCard,
     useIntegratedDataSource
-      ? { clearTaxWhenMissing: !tax }
-      : { clearTaxWhenMissing: !tax, recomputeBackpayInTaxCol: true },
-    useIntegratedDataSource ? {} : buildActiveBackpayDeductionMap(salary), {input,sourceHash}
+      ? { clearTaxWhenMissing: hasCompleteValidTax, preserveExistingTaxField: !tax }
+      : { clearTaxWhenMissing: hasCompleteValidTax, preserveExistingTaxField: !tax, recomputeBackpayInTaxCol: Boolean(tax) },
+    useIntegratedDataSource ? {} : buildActiveBackpayDeductionMap(salary, activeIdentityAliases), { input, sourceHash }
   )
   const integratedOtherPaySummary = await recomputeIntegratedOtherLikeWorksheet('其他工资')
   const integratedRetiredPaySummary = await recomputeIntegratedOtherLikeWorksheet('退休工资')
@@ -744,6 +791,16 @@ async function generateMonthlyPayrollReportViewExclusive(
       `在职工资「支出一/二/三」合计 ${formatMoney(integratedActiveAggregates.支出合计)} 元。` +
         '这部分已从实发中扣除，但工资凭证还没有对应的代扣科目，生成的凭证会借贷不平。' +
         '请先把这几列清零后生成，或联系维护人员配置该款项的入账科目。'
+    )
+  }
+  const unsupportedExtendedPayItems = integratedActiveAggregates.unsupportedExtendedPayItems ?? []
+  if (useIntegratedDataSource && input.processScope !== 'social' && unsupportedExtendedPayItems.length > 0) {
+    const details = unsupportedExtendedPayItems
+      .map((item) => `「${item.fieldName}」（涉及 ${item.count} 人，合计 ${formatMoney(item.total)} 元）`)
+      .join('；')
+    throw new Error(
+      `在职工资存在暂未纳入工资凭证科目的扩展工资项目：${details}。` +
+        '继续生成会导致工资凭证借贷不平，已停止生成报表（未自动清零或改动任何工资金额）。请核实上述项目或联系维护人员配置会计科目后再生成。'
     )
   }
   const integratedAggregates = {
@@ -880,14 +937,14 @@ async function generateMonthlyPayrollReportViewExclusive(
     ? await backupAndWriteTaxToSalaryWorkbook(
         input.salaryWorkbookPath,
         rawSalary,
-        taxByIdCard,
+        workbookTaxByIdCard,
         period,
         stamp,
         existingSalaryOriginalPath
       )
     : null
   const sourceSalaryOriginalPath = taxWriteBackupPath ?? existingSalaryOriginalPath
-  await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax, confirmedSocialActiveDiff })
+  await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax, confirmedBlankTaxZero, confirmedSocialActiveDiff })
   const previousRun = await findSameMonthlyPayrollRun(
     period.year,
     period.month,
@@ -1927,11 +1984,15 @@ function buildBackpayRows(
 }
 
 // 工资表口径下，按身份证汇总每人补发负数(补扣)，供重算补扣工资 = 补发负数 + 个税(文件)
-function buildActiveBackpayDeductionMap(salary: SalarySummary | undefined): Record<string, number> {
+function buildActiveBackpayDeductionMap(
+  salary: SalarySummary | undefined,
+  confirmedAliases?: ConfirmedIdentityAliasMap
+): Record<string, number> {
   const map: Record<string, number> = {}
   for (const person of salary?.activePeople ?? []) {
-    const id = normalizeIdCard(person.idCard)
-    if (!id) continue
+    const rawId = normalizeIdCard(person.idCard)
+    if (!rawId) continue
+    const id = confirmedAliases?.get(rawId) ?? rawId
     map[id] = roundMoney((map[id] ?? 0) + activeBackpayAdjustmentTotals(person).deductionTotal)
   }
   return map

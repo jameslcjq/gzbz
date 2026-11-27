@@ -1,12 +1,10 @@
 /**
  * 调资简表（人社/编办导出的「工资简表」）与本地在职工资的比对。纯规则，不碰数据库。
  *
- * 简表没有身份证号，只有人员编号和姓名。人员编号唯一且不变，所以对人的顺序是：
+ * 简表没有身份证号，只有人员编号和姓名。对人的顺序是：
  *   1. 人工指定（本次页面上选的）；
- *   2. 人事信息里已经记下的人员编号；
- *   3. 姓名在「在职工资」001 批次里唯一；
- * 对不上、重名、编号冲突的，列出来交人工指定。确认后把人员编号写进人事信息，
- * 第二年起全按编号对，简表里的错别字（如「慧晶晶 / 惠晶晶」）只需处理一次。
+ *   2. 姓名在「在职工资」001 批次里唯一；
+ * 对不上、重名的，列出来交人工指定，并给出同名或只差一个字的候选。
  *
  * 只比 4 项：职务工资→岗位工资、级别工资→薪级工资、义教津贴→岗位津贴、义教补贴→生活补贴
  * （4 项之和等于简表的工资总额）。
@@ -115,10 +113,6 @@ export type SalaryBriefMatchInput = {
   records: SalaryBriefRecord[]
   /** 在职工资 001 批次，每人一行。 */
   active: SalaryBriefLocalPerson[]
-  /** 人事信息里已记下的人员编号：编号 → 证件号码。 */
-  codeToIdCard: ReadonlyMap<string, string>
-  /** 人事信息里每人现有的人员编号：证件号码 → 编号。 */
-  idCardToCode: ReadonlyMap<string, string>
   /** 页面上人工指定：人员编号 → 证件号码。 */
   assignments: Readonly<Record<string, string>>
 }
@@ -126,7 +120,7 @@ export type SalaryBriefMatchInput = {
 export type SalaryBriefMatch = {
   record: SalaryBriefRecord
   person: SalaryBriefLocalPerson
-  via: 'assigned' | 'code' | 'name'
+  via: 'assigned' | 'name'
 }
 
 export type SalaryBriefUnmatched = {
@@ -154,7 +148,7 @@ export function matchSalaryBrief(input: SalaryBriefMatchInput): SalaryBriefMatch
   const matches: SalaryBriefMatch[] = []
   const unmatched: SalaryBriefUnmatched[] = []
 
-  // 先处理人工指定和编号，再处理姓名：姓名匹配不能抢走已经由编号确定的人。
+  // 先处理人工指定，再处理姓名：姓名匹配不能抢走已经由人工指定确定的人。
   const pending: SalaryBriefRecord[] = []
   for (const record of input.records) {
     const assigned = input.assignments[record.personCode]
@@ -168,21 +162,6 @@ export function matchSalaryBrief(input: SalaryBriefMatchInput): SalaryBriefMatch
       }
       continue
     }
-    const byCode = input.codeToIdCard.get(record.personCode)
-    if (byCode) {
-      const person = activeByIdCard.get(byCode)
-      if (person && !taken.has(person.idCard)) {
-        taken.set(person.idCard, record.personCode)
-        matches.push({ record, person, via: 'code' })
-      } else {
-        unmatched.push({
-          record,
-          reason: person ? '人员编号对应的人已被简表里另一行占用' : '人事信息里这个人员编号对应的人不在在职工资里（可能已调出或退休）',
-          candidates: []
-        })
-      }
-      continue
-    }
     pending.push(record)
   }
 
@@ -190,15 +169,6 @@ export function matchSalaryBrief(input: SalaryBriefMatchInput): SalaryBriefMatch
     const sameName = (activeByName.get(record.name) ?? []).filter((person) => !taken.has(person.idCard))
     if (sameName.length === 1) {
       const person = sameName[0]
-      const existingCode = input.idCardToCode.get(person.idCard)
-      if (existingCode && existingCode !== record.personCode) {
-        unmatched.push({
-          record,
-          reason: `姓名对上了 ${person.name}，但人事信息里此人的人员编号是 ${existingCode}，与简表 ${record.personCode} 不一致`,
-          candidates: [{ idCard: person.idCard, name: person.name }]
-        })
-        continue
-      }
       taken.set(person.idCard, record.personCode)
       matches.push({ record, person, via: 'name' })
       continue

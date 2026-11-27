@@ -68,7 +68,7 @@ export async function previewTemporaryPayrollTax(input: TemporaryPayrollReportRe
     const result: TemporaryPayrollTaxReview = {
       reviewId: randomUUID(), period: ledger.period, reportPeriod, version: ledger.importVersion,
       sourceFileName: sources.map(source => source.fileName).join('、'), matchedCount: 0,
-      differences: [], unmatched: [], warnings: [], blockers: []
+      differences: [], blankTaxRows: [], unmatched: [], warnings: [], blockers: []
     }
     if (sources.length > 1) result.blockers.push('导入目录存在多份个税表，请只保留本次申报使用的一份后重新核对。')
     if (!sources.length) result.warnings.push('未检测到个税表，无法核对；继续生成将使用台账原有个税。')
@@ -84,21 +84,66 @@ export async function previewTemporaryPayrollTax(input: TemporaryPayrollReportRe
           const id = normalizeIdCard(row.idCard)
           if (id) taxById.set(id, [...(taxById.get(id) ?? []), row])
         }
+        const blankById = new Map<string, typeof tax.rows>()
+        for (const row of tax.blankTaxRows ?? []) {
+          const id = normalizeIdCard(row.idCard)
+          if (id) blankById.set(id, [...(blankById.get(id) ?? []), row])
+        }
         if (tax.missingIdCards.length) result.warnings.push(`个税表有${tax.missingIdCards.length}行缺少证件号码，不能按姓名回填。`)
         const counts = new Map<string, number>()
         for (const row of ledger.rows) { const id = normalizeIdCard(row.idCard); counts.set(id, (counts.get(id) ?? 0) + 1) }
         for (const row of ledger.rows) {
-          const id = normalizeIdCard(row.idCard), candidates = taxById.get(id) ?? []
-          let reason = !id ? '工资记录缺少证件号码' : counts.get(id)! > 1 ? '工资记录证件号码重复，不能分摊个税' : !candidates.length ? '个税表无对应税额记录（空白不作0）' : candidates.length > 1 ? '个税表证件号码重复' : candidates[0].name.trim() !== row.name.trim() ? '证件号码相同但姓名不同' : ''
-          if (reason) { result.unmatched.push({ rowIndex: row.rowIndex, name: row.name, reason }); continue }
-          const newTax = candidates[0].taxAmount
-          if (newTax < 0) { result.blockers.push(`${row.name}本次税额为负数，需先确认退税处理，不能直接写入工资代扣。`); continue }
-          const changed = { ...row, otherDeductions: { ...row.otherDeductions, personalTax: newTax } }
+          const id = normalizeIdCard(row.idCard)
+          const candidates = taxById.get(id) ?? []
+          const blankCandidates = blankById.get(id) ?? []
+          if (!id) { result.unmatched.push({ rowIndex: row.rowIndex, name: row.name, reason: '工资记录缺少证件号码' }); continue }
+          if (counts.get(id)! > 1) { result.unmatched.push({ rowIndex: row.rowIndex, name: row.name, reason: '工资记录证件号码重复，不能分摊个税' }); continue }
+          if (candidates.length + blankCandidates.length > 1) {
+            result.unmatched.push({ rowIndex: row.rowIndex, name: row.name, reason: '个税表证件号码重复' }); continue
+          }
+          if (blankCandidates.length === 1) {
+            if (blankCandidates[0].name.trim() && blankCandidates[0].name.trim() !== row.name.trim()) {
+              result.unmatched.push({ rowIndex: row.rowIndex, name: row.name, reason: '证件号码相同但姓名不同' }); continue
+            }
+            const oldTax = row.otherDeductions.personalTax ?? 0
+            const totalsAtZero = computeTemporaryPayrollLedgerRowTotals({ ...row, otherDeductions: { ...row.otherDeductions, personalTax: 0 } })
+            result.blankTaxRows!.push({
+              rowIndex: row.rowIndex,
+              name: row.name,
+              idCard: row.idCard,
+              sourceRowNumber: blankCandidates[0].rowNumber,
+              oldTax,
+              oldNet: row.totals.netPay,
+              newNet: totalsAtZero.netPay
+            })
+            continue
+          }
+          if (candidates.length === 1) {
+            if (candidates[0].name.trim() !== row.name.trim()) {
+              result.unmatched.push({ rowIndex: row.rowIndex, name: row.name, reason: '证件号码相同但姓名不同' }); continue
+            }
+            const newTax = candidates[0].taxAmount
+            if (newTax < 0) { result.blockers.push(`${row.name}本次税额为负数，需先确认退税处理，不能直接写入工资代扣。`); continue }
+            const changed = { ...row, otherDeductions: { ...row.otherDeductions, personalTax: newTax } }
+            const totals = computeTemporaryPayrollLedgerRowTotals(changed)
+            if (totals.netPay < 0) { result.blockers.push(`${row.name}核对后实发为负数，请检查税额和工资。`); continue }
+            result.matchedCount++
+            const oldTax = row.otherDeductions.personalTax ?? 0
+            if (roundMoney(oldTax) !== newTax) result.differences.push({ rowIndex: row.rowIndex, name: row.name, oldTax, newTax, oldNet: row.totals.netPay, newNet: totals.netPay })
+            continue
+          }
+          // 最新完整有效申报文件中不存在该人员：若文件无缺证件号行，按 0 元清除旧税额；若存在缺证件号行则保守转未匹配。
+          if (tax.missingIdCards.length > 0) {
+            result.unmatched.push({ rowIndex: row.rowIndex, name: row.name, reason: '个税表无对应税额记录且存在缺证件号行' })
+            continue
+          }
+          const changed = { ...row, otherDeductions: { ...row.otherDeductions, personalTax: 0 } }
           const totals = computeTemporaryPayrollLedgerRowTotals(changed)
-          if (totals.netPay < 0) { result.blockers.push(`${row.name}核对后实发为负数，请检查税额和工资。`); continue }
           result.matchedCount++
           const oldTax = row.otherDeductions.personalTax ?? 0
-          if (roundMoney(oldTax) !== newTax) result.differences.push({ rowIndex: row.rowIndex, name: row.name, oldTax, newTax, oldNet: row.totals.netPay, newNet: totals.netPay })
+          if (roundMoney(oldTax) !== 0) {
+            result.differences.push({ rowIndex: row.rowIndex, name: row.name, oldTax, newTax: 0, oldNet: row.totals.netPay, newNet: totals.netPay })
+          }
         }
       } catch (error) {
         result.blockers.push(error instanceof Error ? error.message : String(error))
@@ -129,22 +174,32 @@ export async function generateTemporaryPayrollAfterTaxReview(input: TemporaryPay
       if (sourceStamp(await taxSources()) !== review.sourceStamp) throw new Error('个税来源文件已变化，请重新核对')
     }
     await validate()
+    if ((result.blankTaxRows?.length ?? 0) > 0 && input.confirmBlankTaxAsZero !== true) {
+      throw new Error('个税表存在空白税额记录，请人工核对并确认按 0 元处理，或返回修改申报文件')
+    }
     if ((result.unmatched.length || result.warnings.length) && input.confirmUnmatched !== true) throw new Error('请确认未匹配记录保留原个税后继续')
     if (!Array.isArray(input.selectedTaxRowIndexes) || new Set(input.selectedTaxRowIndexes).size !== input.selectedTaxRowIndexes.length || input.selectedTaxRowIndexes.some(index => !Number.isSafeInteger(index) || !result.differences.some(row => row.rowIndex === index))) throw new Error('个税差异选择无效，请重新核对')
     const selected = result.differences.filter(row => input.selectedTaxRowIndexes.includes(row.rowIndex))
+    const confirmedBlankZeroRows = input.confirmBlankTaxAsZero === true
+      ? (result.blankTaxRows ?? []).filter(row => roundMoney(row.oldTax) !== 0)
+      : []
+    const taxUpdates = new Map<number, number>([
+      ...selected.map((item) => [item.rowIndex, item.newTax] as const),
+      ...confirmedBlankZeroRows.map((item) => [item.rowIndex, 0] as const)
+    ])
     let version = ledger.importVersion
-    if (selected.length) {
+    if (taxUpdates.size) {
       assertPermission('payroll.edit')
       const sourceFiles = await taxSources()
       if (sourceStamp(sourceFiles) !== review.sourceStamp) throw new Error('个税来源文件已变化，请重新核对')
       const rows = ledger.rows.map(row => {
-        const difference = selected.find(item => item.rowIndex === row.rowIndex)
-        return difference ? { ...row, otherDeductions: { ...row.otherDeductions, personalTax: difference.newTax } } : row
+        const nextTax = taxUpdates.get(row.rowIndex)
+        return nextTax !== undefined ? { ...row, otherDeductions: { ...row.otherDeductions, personalTax: nextTax } } : row
       })
       const saved = await persistTemporaryPayrollLedgerVersion({
         period: ledger.period, expectedVersion: version, unit,
         rows: withTemporaryPayrollAmountSources(rows, 'manual', ledger.rows), versionSource: 'manual', hasManualEdits: true,
-        remark: [ledger.remark, `个税核对：${result.sourceFileName}；报账月份${result.reportPeriod.replace('-', '')}；确认${selected.length}行`].filter(Boolean).join('\n'),
+        remark: [ledger.remark, `个税核对：${result.sourceFileName}；报账月份${result.reportPeriod.replace('-', '')}；确认${taxUpdates.size}行`].filter(Boolean).join('\n'),
         validatePreview: validate,
         validateSourceBeforeCommit: () => {
           // 分类与完整目录已在事务中复核；提交前再检查核对来源字节。
@@ -155,6 +210,6 @@ export async function generateTemporaryPayrollAfterTaxReview(input: TemporaryPay
     }
     reviews.delete(input.taxReviewId)
     try { return await generateTemporaryPayrollAccounting({ ...input, version }) }
-    catch (error) { throw new Error(`${selected.length ? `个税已保存第${version}版；` : ''}报表生成失败：${error instanceof Error ? error.message : String(error)}`) }
+    catch (error) { throw new Error(`${taxUpdates.size ? `个税已保存第${version}版；` : ''}报表生成失败：${error instanceof Error ? error.message : String(error)}`) }
   })
 }

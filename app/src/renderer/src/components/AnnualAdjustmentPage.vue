@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { watchSyncDataRefresh } from '../syncDataRefresh'
 import PageTipsButton from './PageTipsButton.vue'
 import InsuranceAssessmentPanel from './InsuranceAssessmentPanel.vue'
 import type {
@@ -97,14 +98,28 @@ const previewLoading = ref(false)
 const applyLoading = ref(false)
 let requestGeneration = 0
 
-onMounted(async () => {
+async function loadAnnualSettings(): Promise<void> {
   try {
     const settings = await window.salaryApi.getMonthlyPayrollSettings()
     dataSourceMode.value = settings.dataSourceMode
   } catch {
     // 读不到就维持默认口径（工资表）
   }
-})
+}
+
+onMounted(loadAnnualSettings)
+
+watchSyncDataRefresh(
+  () => true,
+  async () => {
+    if (previewLoading.value || applyLoading.value || Boolean(preview.value)) {
+      ElMessage.info('数据或设置已更新，完成或取消当前年度调整预览后可重新读取最新数据')
+      return
+    }
+    await loadAnnualSettings()
+  },
+  () => undefined
+)
 
 // 导入目录里识别到的文件作为默认值；用户手动选过的优先。
 const salaryWorkbookPath = computed(() => salaryWorkbookFile.value?.filePath ?? detectedFiles.value?.salaryWorkbookPath)

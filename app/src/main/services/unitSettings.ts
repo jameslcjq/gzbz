@@ -10,7 +10,7 @@ import type {
 import { ensureSchoolLookupSeed } from './schoolLookup'
 
 const STORAGE_KEY = 'unit'
-const retainedBaseTables = new Set(['岗位工资对照', '薪级工资对照', '乡镇工作年限对照', '学校对照表'])
+const retainedBaseTables = new Set(['乡镇工作年限对照', '学校对照表'])
 const businessLockTables = [
   { table: 'invoice', name: '发票登记' },
   { table: 'reimbursement_batch', name: '报账批次' },

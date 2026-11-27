@@ -17,10 +17,8 @@ import {
 const WORKSHEET_TABLES = new Set<string>([
   '在职工资', '退休工资', '其他工资',
   '绩效工资', '乡镇补贴', '新房补',
-  '岗位工资对照', '薪级工资对照', '乡镇工作年限对照', '学校对照表',
+  '乡镇工作年限对照', '学校对照表',
   '人员明细导出',
-  '在编教职工基本信息', '人事信息', '教职工学历', '教职工教师资格',
-  '教职工任教信息', '教职工工作履历', '职级简历',
   '社保明细', '个税明细', '公积金明细'
 ])
 
@@ -81,6 +79,26 @@ describe('同步表分类登记', () => {
     }
   })
 
+  it('已剥离的人事管理七表与岗位/薪级对照表必须保持静态登记，且标记为已停用', () => {
+    const removed = [
+      '人事信息',
+      '在编教职工基本信息',
+      '教职工学历',
+      '教职工教师资格',
+      '教职工任教信息',
+      '教职工工作履历',
+      '职级简历',
+      '岗位工资对照',
+      '薪级工资对照'
+    ]
+    expect(findUnclassifiedTables(removed, WORKSHEET_TABLES)).toEqual([])
+    for (const table of removed) {
+      const rule = classifySyncTable(table, WORKSHEET_TABLES)
+      expect(rule, `${table} 必须仍有静态登记`).toBeTruthy()
+      expect(rule?.deprecated, `${table} 应标记为已停用`).toBe(true)
+    }
+  })
+
   it('未登记的新表会被检出', () => {
     const live = ['在职工资', 'some_new_unregistered_table']
     expect(findUnclassifiedTables(live, WORKSHEET_TABLES)).toEqual(['some_new_unregistered_table'])
@@ -119,9 +137,8 @@ describe('同步表分类登记', () => {
     expect(classifySyncTable('personnel_status_index', WORKSHEET_TABLES)?.syncClass).toBe('derived')
   })
 
-  it('业务确认需同步的表：透视配置、操作日志三件套、扫码发票、人员明细导出、比对结果', () => {
+  it('业务确认需同步的表：操作日志三件套、扫码发票、人员明细导出、比对结果', () => {
     for (const table of [
-      'pivot_configs',
       'workflow_runs',
       'operation_batches',
       'record_change_logs',
@@ -132,6 +149,12 @@ describe('同步表分类登记', () => {
     ]) {
       expect(classifySyncTable(table, WORKSHEET_TABLES)?.syncClass).toBe('sync')
     }
+  })
+
+  it('已下线统计分析模块的 pivot_configs 保持静态登记并标记 deprecated', () => {
+    const rule = classifySyncTable('pivot_configs', WORKSHEET_TABLES)
+    expect(rule?.syncClass).toBe('sync')
+    expect(rule?.deprecated).toBe(true)
   })
 
   it('一体化直接支付两张表暂缓，不进同步（归 local）', () => {

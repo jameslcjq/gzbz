@@ -3,8 +3,18 @@ import { INSURANCE_ITEMS, type InsuranceItemDefinition } from '../../../shared/t
 import { loadActiveSideTotals } from './activeSideTotals'
 import { parseDeclarationWorkbook, type DeclarationParseRow } from './declarationWorkbook'
 import { partitionPayrollTax } from './temporaryStaffBusinessPolicy'
-import { readTemporaryPayrollUnitContext, readTemporaryPayrollStoredPeriod, readTemporaryPayrollLedgerRows } from './temporaryPayrollLedgerService'
+import {
+  readTemporaryPayrollUnitContext,
+  readTemporaryPayrollStoredPeriod,
+  readTemporaryPayrollLedgerRows
+} from './temporaryPayrollLedgerService'
 import { allocateCurrentInsurance, SocialActiveDiffPendingError } from '../monthly-payroll/monthlyPayrollInsuranceAllocation'
+import {
+  buildIdentityAliasIndex,
+  readConfirmedIdentityAliasMap,
+  resolveConfirmedAliasToTargetSet,
+  type ConfirmedIdentityAliasMap
+} from '../monthly-payroll/monthlyPayrollIdentityAliases'
 import { formatMoney, roundMoney } from '../monthly-payroll/monthlyPayrollUtils'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -12,6 +22,7 @@ import type {
   MonthlyPayrollArrearsAttributionReview,
   MonthlyPayrollArrearsAttributionRow,
   MonthlyPayrollArrearsAttributionSelection,
+  MonthlyPayrollBlankTaxReview,
   MonthlyPayrollPersonalTaxReview,
   MonthlyPayrollSocialDiffReview
 } from '../../../shared/types'
@@ -19,11 +30,14 @@ import type { TemporaryPayrollLedgerRow } from '../../../shared/temporaryPayroll
 import type { SalarySummary, SocialSecuritySummary, TaxSummary } from '../monthly-payroll/monthlyPayrollTypes'
 
 export type PersonallyPaidPayrollTax = MonthlyPayrollPersonalTaxReview & { sourceSha256: string; total: number }
+export type ConfirmedBlankTaxZero = MonthlyPayrollBlankTaxReview & { sourceSha256: string }
 export type ConfirmedSocialActiveDiff = MonthlyPayrollSocialDiffReview & { sourceSha256: string }
 
 type PayrollTaxConfirmation = {
   sourceSha256: string
   token?: string
+  blankTaxZeroToken?: string
+  onBlankTaxConfirmed?: (confirmed: ConfirmedBlankTaxZero) => void
 }
 
 type PayrollSocialDiffConfirmation = {
@@ -40,6 +54,12 @@ type PayrollArrearsAttributionOptions = {
 export class PayrollPersonalTaxReviewRequired extends Error {
   constructor(readonly review: MonthlyPayrollPersonalTaxReview) {
     super('请核对未从工资代扣的个税是否由本人缴纳')
+  }
+}
+
+export class PayrollBlankTaxReviewRequired extends Error {
+  constructor(readonly review: MonthlyPayrollBlankTaxReview) {
+    super('个税表存在人员税额空白记录，请人工核对确认按 0 元处理或返回修改原申报文件')
   }
 }
 
@@ -67,9 +87,37 @@ export function personallyPaidTaxMessage(confirmation: PersonallyPaidPayrollTax 
 
 const normalize = (id: string): string => id.replace(/[\s,]/g, '').toUpperCase()
 
-export function classifyPayrollTax(tax: TaxSummary, regularIds: string[], schoolRows: TemporaryPayrollLedgerRow[], period: string): NonNullable<TaxSummary['personnelScope']> {
-  const split = partitionPayrollTax(tax.rows, regularIds, schoolRows.map(row => row.idCard))
-  const declared = new Set(tax.rows.map(row => normalize(row.idCard)).filter(Boolean))
+function shiftYearMonth(period: string, deltaMonths: number): string {
+  const [year, month] = period.split('-').map(Number)
+  const total = year * 12 + (month - 1) + deltaMonths
+  const nextYear = Math.floor(total / 12)
+  const nextMonth = ((total % 12) + 12) % 12 + 1
+  return `${nextYear}-${String(nextMonth).padStart(2, '0')}`
+}
+
+function resolveSchoolHireSalaryPeriod(
+  reportPeriod: string,
+  mode: 'current-month' | 'previous-month'
+): string {
+  return mode === 'current-month' ? reportPeriod : shiftYearMonth(reportPeriod, -1)
+}
+
+export function classifyPayrollTax(
+  tax: TaxSummary,
+  regularIds: string[],
+  schoolRows: TemporaryPayrollLedgerRow[],
+  period: string,
+  confirmedAliases?: ConfirmedIdentityAliasMap
+): NonNullable<TaxSummary['personnelScope']> {
+  const regularIdSet = new Set(regularIds.map(normalize).filter(Boolean))
+  const aliasIndex = buildIdentityAliasIndex(confirmedAliases)
+  const resolvedRows = tax.rows.map(row => ({
+    original: row,
+    resolved: { ...row, idCard: resolveConfirmedAliasToTargetSet(row.idCard, regularIdSet, aliasIndex, '个税人员归属核对') }
+  }))
+  const originalByResolved = new Map(resolvedRows.map(item => [item.resolved, item.original]))
+  const split = partitionPayrollTax(resolvedRows.map(item => item.resolved), regularIds, schoolRows.map(row => row.idCard))
+  const declared = new Set(resolvedRows.map(item => normalize(item.resolved.idCard)).filter(Boolean))
   for (const row of schoolRows) {
     const deducted = row.otherDeductions.personalTax
     if (deducted != null && (!Number.isFinite(deducted) || (deducted !== 0 && !declared.has(normalize(row.idCard))))) {
@@ -84,8 +132,15 @@ export function classifyPayrollTax(tax: TaxSummary, regularIds: string[], school
       throw new Error(`校聘个税差异：${person.name}，申报${person.taxAmount.toFixed(2)}元，${period}校聘工资已扣${deducted == null ? '未填' : deducted.toFixed(2)}元；请先核对校聘工资，不重复扣入在职工资。`)
     }
   }
-  const matched = new Set([...split.regular, ...split.school].map(row => normalize(row.idCard)))
-  return { period, ...split, unmatched: tax.rows.filter(row => !matched.has(normalize(row.idCard))) }
+  const regularOriginals = split.regular.map(row => originalByResolved.get(row) ?? row)
+  const schoolOriginals = split.school.map(row => originalByResolved.get(row) ?? row)
+  const matched = new Set([...regularOriginals, ...schoolOriginals])
+  return {
+    period,
+    regular: regularOriginals,
+    school: schoolOriginals,
+    unmatched: tax.rows.filter(row => !matched.has(row))
+  }
 }
 
 export function payrollTaxWarnings(tax: TaxSummary | undefined, missingCount: number): string[] {
@@ -303,17 +358,58 @@ export async function assertPayrollOutputPersonnelScope(
   } : await loadActiveSideTotals(period)
   const unit = await readTemporaryPayrollUnitContext()
   const [year, month] = period.split('-').map(Number)
-  const previous = new Date(year, month - 2, 1)
-  const taxPeriod = `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, '0')}`
-  const schoolHireSalaryPeriod = unit.schoolHireSalaryPeriodMode === 'current-month' ? period : taxPeriod
+  const taxPeriod = shiftYearMonth(period, -1)
+  const schoolHireSalaryPeriod = resolveSchoolHireSalaryPeriod(period, unit.schoolHireSalaryPeriodMode)
   const taxLedger = unit.enabled && tax ? await readTemporaryPayrollStoredPeriod(unit.unitKey, taxPeriod) : undefined
   const taxPeople = taxLedger ? await readTemporaryPayrollLedgerRows(taxLedger.id) : []
   // 正式入口已按申报所属期验证为上月；再次核验，避免独立核对绕过期间约束。
   if (tax?.periods.length && tax.periods.some(range => range.startMonth !== taxPeriod || range.endMonth !== taxPeriod)) throw new Error(`个税所属期与${taxPeriod}校聘工资不一致`)
-  const regularIds = new Set(active.idCards.map(normalize))
-  const schoolIds = new Set(taxPeople.map(row => normalize(row.idCard)))
+
+  // 人员存在但税额空白：必须人工核对确认按 0 元处理或返回修改原申报文件，绝不静默清零或沿用旧税。
+  if (tax && tax.blankTaxRows && tax.blankTaxRows.length > 0) {
+    const blankToken = createHash('sha256').update(JSON.stringify([
+      taxPeriod,
+      confirmation?.sourceSha256 ?? '',
+      tax.blankTaxRows.map(row => [normalize(row.idCard), row.name, row.rowNumber])
+    ])).digest('hex')
+    const blankReview: MonthlyPayrollBlankTaxReview = {
+      token: blankToken,
+      period: taxPeriod,
+      rows: tax.blankTaxRows.map(row => ({
+        name: row.name || row.idCard || '未命名',
+        idCard: row.idCard,
+        rowNumber: row.rowNumber
+      }))
+    }
+    let blankConfirmed = Boolean(confirmation && confirmation.blankTaxZeroToken === blankToken)
+    if (!blankConfirmed && confirmation) {
+      const { listMonthlyPayrollSourceVersions } = await import('../monthly-payroll/monthlyPayrollSources')
+      const versions = await listMonthlyPayrollSourceVersions(year, month)
+      const saved = versions.find(version => version.kind === 'tax' && version.status === 'current' && version.sha256 === confirmation.sourceSha256)
+      blankConfirmed = saved?.summary.blankTaxZeroToken === blankToken
+    }
+    if (!blankConfirmed) throw new PayrollBlankTaxReviewRequired(blankReview)
+    const confirmedBlankRows = tax.blankTaxRows.map(row => ({ ...row, taxAmount: 0 }))
+    tax.rows = [...tax.rows, ...confirmedBlankRows]
+    tax.blankTaxRows = []
+    if (confirmation) {
+      confirmation.onBlankTaxConfirmed?.({ ...blankReview, sourceSha256: confirmation.sourceSha256 })
+    }
+  }
+
+  const confirmedActiveAliases = tax
+    ? await readConfirmedIdentityAliasMap('在职工资').catch((error) => {
+        if (error instanceof Error && /Cannot read properties of undefined|getName|no such table/i.test(error.message)) {
+          return new Map<string, string>()
+        }
+        throw error
+      })
+    : new Map<string, string>()
+  const activeAliasIndex = buildIdentityAliasIndex(confirmedActiveAliases)
+  const regularIds = new Set(active.idCards.map(normalize).filter(Boolean))
+  const schoolIds = new Set(taxPeople.map(row => normalize(row.idCard)).filter(Boolean))
   const candidates = confirmation ? (tax?.rows ?? []).filter(row => {
-    const id = normalize(row.idCard)
+    const id = resolveConfirmedAliasToTargetSet(row.idCard, regularIds, activeAliasIndex, '个税人员归属核对')
     return id && !regularIds.has(id) && !schoolIds.has(id) && Number.isFinite(row.taxAmount) && row.taxAmount > 0
   }) : []
   const candidateSet = new Set(candidates)
@@ -322,7 +418,7 @@ export async function assertPayrollOutputPersonnelScope(
     ...tax,
     rows: tax.rows.map(row => candidateSet.has(row) ? { ...row, taxAmount: 0 } : row)
   } : tax
-  const split = checkedTax ? classifyPayrollTax(checkedTax, active.idCards, taxPeople, taxPeriod) : undefined
+  const split = checkedTax ? classifyPayrollTax(checkedTax, active.idCards, taxPeople, taxPeriod, confirmedActiveAliases) : undefined
   let personallyPaid: PersonallyPaidPayrollTax | undefined
   if (confirmation && candidates.length) {
     const token = createHash('sha256').update(JSON.stringify([

@@ -729,12 +729,7 @@ async function ensurePerformanceIndexes(database: DatabaseConnection): Promise<v
 
 const identityUniqueFieldNames = new Set(['\u8eab\u4efd\u8bc1\u53f7\u7801', '\u8eab\u4efd\u8bc1\u53f7', '\u8bc1\u4ef6\u53f7\u7801*', '\u8bc1\u4ef6\u53f7\u7801'])
 
-const identityNonUniqueWorksheetIds = new Set([
-  'local-hr-edu',
-  'local-hr-cert',
-  'local-hr-teach',
-  'local-hr-work'
-])
+const identityNonUniqueWorksheetIds = new Set<string>()
 
 const identityCompositeFieldNames = new Map<string, string[]>([
   ['在职工资', ['\u5de5\u8d44\u6279\u6b21\u7f16\u7801']],
@@ -1062,33 +1057,44 @@ export async function refreshWorksheetPersonnelStatus(
   }
 }
 
-async function refreshPersonnelStatusesWithoutSyncNoise(database: DatabaseConnection): Promise<void> {
-  const hasSyncState = await get<{ name: string }>(
+export async function refreshPersonnelStatusesWithoutSyncNoise(database: DatabaseConnection): Promise<void> {
+  const hasPersonnelIndex = await get<{ name: string }>(
     database,
-    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_runtime_state'`
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'personnel_status_index'`
   )
-  if (!hasSyncState) {
+  if (!hasPersonnelIndex) return
+  const hasSyncFlags = await get<{ name: string }>(
+    database,
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sync_runtime_flags'`
+  )
+  if (!hasSyncFlags) {
     await refreshAllPersonnelStatuses(database)
     return
   }
   const previous = await get<{ value: string }>(
     database,
-    `SELECT value FROM sync_runtime_state WHERE key = 'capture_suppressed'`
+    `SELECT value FROM sync_runtime_flags WHERE key = 'suppress_capture'`
   )
   await run(
     database,
-    `INSERT INTO sync_runtime_state (key, value) VALUES ('capture_suppressed', '1')
+    `INSERT INTO sync_runtime_flags (key, value) VALUES ('suppress_capture', '1')
      ON CONFLICT(key) DO UPDATE SET value = '1'`
   )
   try {
     await refreshAllPersonnelStatuses(database)
   } finally {
-    const restoreValue = previous?.value ?? '0'
-    await run(
-      database,
-      `INSERT INTO sync_runtime_state (key, value) VALUES ('capture_suppressed', ?)
-       ON CONFLICT(key) DO UPDATE SET value = ?`,
-      [restoreValue, restoreValue]
-    ).catch(() => undefined)
+    if (previous?.value !== undefined) {
+      await run(
+        database,
+        `INSERT INTO sync_runtime_flags (key, value) VALUES ('suppress_capture', ?)
+         ON CONFLICT(key) DO UPDATE SET value = ?`,
+        [previous.value, previous.value]
+      ).catch(() => undefined)
+    } else {
+      await run(
+        database,
+        `DELETE FROM sync_runtime_flags WHERE key = 'suppress_capture'`
+      ).catch(() => undefined)
+    }
   }
 }

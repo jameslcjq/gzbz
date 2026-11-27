@@ -227,7 +227,9 @@ async function importInitialPackage(): Promise<void> {
 // 冲突界面里的表名和记录摘要。大多数表直接列前几个字段就看得懂；
 // 差旅本地修改的内容是一整段 JSON，要单独翻译成人话，否则没法判断保留哪边。
 const conflictTableLabels: Record<string, string> = {
-  travel_application_edit: '差旅登记'
+  travel_application_edit: '差旅登记',
+  app_settings: '系统设置',
+  monthly_payroll_identity_aliases: '身份证核对对应关系'
 }
 
 function conflictTableLabel(tableName: string): string {

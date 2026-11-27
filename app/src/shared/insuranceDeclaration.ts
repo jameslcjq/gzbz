@@ -455,6 +455,8 @@ export function isReconcilePassed(result: ReconcileResult): boolean {
 
 export interface TemporaryPayrollReconcileReport {
   period: string
+  /** 本次核对对应的校聘工资所属月份（与报账月份分开管理）。 */
+  salaryPeriod?: string
   /** 本次核对所用临时工资版本；旧快照可能没有此字段。 */
   importVersion?: number
   /** 台账保存值与核对推算分开列出；推算不写回个人工资或单位承担明细。 */

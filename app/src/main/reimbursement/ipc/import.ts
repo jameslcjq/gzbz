@@ -11,6 +11,7 @@ import { schedulePushAccountSubjects } from '../services/mobileInvoiceSyncServic
 
 import { historicalInvoiceEntries } from '../../../shared/invoiceInstallments'
 import { assertInvoiceOverwriteAllowed } from '../services/invoiceInstallmentService'
+import { normalizeBlanksForInsert, nullIfBlank } from '../services/invoiceDedup'
 
 const IMPORT_TABLE_COLUMNS: Record<string, Set<string>> = {
   payment_voucher: new Set([
@@ -218,11 +219,19 @@ export function setupImportIpc() {
             }
           } else if (tableName === 'account_subject' && 'is_common' in rowObj) {
             rowObj['is_common'] = toIntegerFlag(rowObj['is_common'])
-          } else if (tableName === 'integration') {
-            integrationService.beforeInsert(rowObj)
+          } else if (tableName === 'integration' && 'dept_eco_class' in rowObj) {
+            // 只读解析关联额度行，额度扣减延后至实际写入/覆盖成功后按净差额生效。
+            rowObj['balance_id'] = integrationService.resolveBalanceId(db, rowObj['dept_eco_class'])
           }
 
-          if (tableName === 'invoice' && rowObj.status === '已报销') rowObj.reimbursement_entries = historicalInvoiceEntries(rowObj)
+          if (tableName === 'invoice') {
+            const normalized = normalizeBlanksForInsert(rowObj)
+            Object.assign(rowObj, normalized)
+            if ('invoice_code' in rowObj) {
+              rowObj.invoice_code = nullIfBlank(rowObj.invoice_code) ?? ''
+            }
+            if (rowObj.status === '已报销') rowObj.reimbursement_entries = historicalInvoiceEntries(rowObj)
+          }
           const keys = Object.keys(rowObj)
           const cols = keys.map(quoteIdent).join(', ')
           const placeholders = keys.map(() => '?').join(', ')
@@ -230,18 +239,36 @@ export function setupImportIpc() {
 
           const tableSql = quoteIdent(tableName)
           if (duplicateStrategy === 'overwrite') {
-            if (tableName === 'invoice') {
-              assertInvoiceOverwriteAllowed(db, rowObj)
-            }
             const existingId = findExistingRowIdByUniqueIndex(db, tableName, rowObj)
+            if (tableName === 'invoice') {
+              assertInvoiceOverwriteAllowed(db, rowObj, existingId)
+            }
             if (existingId != null) {
+              const beforeIntegration = tableName === 'integration'
+                ? (db.prepare('SELECT balance_id, dept_eco_class, pay_amount FROM integration WHERE id = ?').get(existingId) as {
+                    balance_id: number | null
+                    dept_eco_class: string | null
+                    pay_amount: number | null
+                  } | undefined)
+                : undefined
               const updatableKeys = keys.filter((k) => k !== 'id' && k !== 'sync_uid' && !k.startsWith('md_'))
               if (updatableKeys.length > 0) {
                 const setClause = updatableKeys.map((k) => `${quoteIdent(k)} = ?`).join(', ')
                 const updateValues = updatableKeys.map((k) => rowObj[k])
                 const result = db.prepare(`UPDATE ${tableSql} SET ${setClause} WHERE id = ?`).run(...updateValues, existingId)
-                if (result.changes > 0) insertedCount++
-                else skippedCount++
+                if (result.changes > 0) {
+                  if (tableName === 'integration' && beforeIntegration) {
+                    const afterIntegration = {
+                      balance_id: 'balance_id' in rowObj ? rowObj.balance_id : beforeIntegration.balance_id,
+                      dept_eco_class: 'dept_eco_class' in rowObj ? rowObj.dept_eco_class : beforeIntegration.dept_eco_class,
+                      pay_amount: 'pay_amount' in rowObj ? rowObj.pay_amount : beforeIntegration.pay_amount,
+                    }
+                    integrationService.applyUpdated(db, beforeIntegration, afterIntegration)
+                  }
+                  insertedCount++
+                } else {
+                  skippedCount++
+                }
               } else {
                 skippedCount++
               }
@@ -256,6 +283,9 @@ export function setupImportIpc() {
           const result = db.prepare(sql).run(...values)
           if (result.changes > 0) insertedCount++
           else skippedCount++
+          if (result.changes > 0 && tableName === 'integration') {
+            integrationService.applyInserted(db, rowObj)
+          }
         }
       })
 
@@ -270,6 +300,38 @@ export function setupImportIpc() {
   })
 }
 
+function findExistingInvoiceRowId(
+  db: ReturnType<typeof getDb>,
+  rowObj: Record<string, any>
+): number | null {
+  const qrRaw = nullIfBlank(rowObj.qr_raw)
+  if (qrRaw) {
+    const byQr = db.prepare('SELECT id FROM invoice WHERE qr_raw = ? LIMIT 1').get(qrRaw) as { id: number } | undefined
+    if (byQr?.id != null) return byQr.id
+  }
+  const fileHash = nullIfBlank(rowObj.file_hash)
+  if (fileHash) {
+    const byHash = db.prepare('SELECT id FROM invoice WHERE file_hash = ? LIMIT 1').get(fileHash) as { id: number } | undefined
+    if (byHash?.id != null) return byHash.id
+  }
+  const invoiceNo = nullIfBlank(rowObj.invoice_no)
+  if (invoiceNo) {
+    const invoiceCode = nullIfBlank(rowObj.invoice_code) ?? ''
+    const byCodeNo = db.prepare(
+      `SELECT id FROM invoice WHERE invoice_no = ? AND COALESCE(invoice_code, '') = ? LIMIT 1`
+    ).get(invoiceNo, invoiceCode) as { id: number } | undefined
+    if (byCodeNo?.id != null) return byCodeNo.id
+    // 20 位数电发票不要求发票代码；按规范化完整 20 位号码兜底匹配。
+    if (!invoiceCode && /^\d{20}$/.test(invoiceNo)) {
+      const byDigitalNo = db.prepare(
+        `SELECT id FROM invoice WHERE invoice_no = ? LIMIT 1`
+      ).get(invoiceNo) as { id: number } | undefined
+      if (byDigitalNo?.id != null) return byDigitalNo.id
+    }
+  }
+  return null
+}
+
 function findExistingRowIdByUniqueIndex(
   db: ReturnType<typeof getDb>,
   tableName: string,
@@ -279,6 +341,9 @@ function findExistingRowIdByUniqueIndex(
   if (rowObj.id != null && rowObj.id !== '') {
     const byId = db.prepare(`SELECT id FROM ${tableSql} WHERE id = ? LIMIT 1`).get(rowObj.id) as { id: number } | undefined
     if (byId?.id != null) return byId.id
+  }
+  if (tableName === 'invoice') {
+    return findExistingInvoiceRowId(db, rowObj)
   }
   const indexes = db.prepare(`PRAGMA index_list(${tableSql})`).all() as Array<{ name: string; unique: number }>
   for (const idx of indexes) {

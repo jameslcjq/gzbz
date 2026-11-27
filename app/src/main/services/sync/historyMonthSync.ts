@@ -36,6 +36,9 @@ function fingerprint(snapshot: Pick<HistoryMonthSnapshot, 'key' | 'period' | 're
   return hash({ key: snapshot.key, period: snapshot.period ? business(snapshot.period) : null,
     records: snapshot.records.map(business).map(canonicalizeForHash).sort() })
 }
+function identity(snapshot: HistoryMonthSnapshot): string {
+  return canonicalizeForHash([snapshot.period?.sync_uid, snapshot.records.map(r => r.sync_uid).sort()])
+}
 async function available(db: DatabaseConnection): Promise<boolean> {
   return !!await get(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='history_salary_periods'")
 }
@@ -61,6 +64,9 @@ async function refresh(db: DatabaseConnection, key: HistoryMonthSnapshot['key'],
   let pending = stored?.pending ?? false
   if ((!stored && !seed && current.period) || (stored && current.hash !== stored.snapshot.hash)) {
     current.clock = { ...current.clock, [self.node_id]: (current.clock[self.node_id] ?? 0) + 1 }
+    pending = true
+  } else if (stored && !seed && identity(current) !== identity(stored.snapshot)) {
+    // R-GZ-20261017-11：同内容重导仅更换明细 sync_uid 时，不改业务版本但需入队统一两端身份。
     pending = true
   }
   const state = { snapshot: current, pending }
@@ -95,6 +101,12 @@ export async function prepareHistoryMonthChanges(db: DatabaseConnection): Promis
   for (const row of raw) await run(db, 'UPDATE sync_change_log SET voided=1 WHERE node_id=? AND sequence=?', [self.node_id, row.sequence])
   for (const state of states) {
     if (!state.pending) continue
+    const openConflict = await get<{ id: number }>(
+      db,
+      "SELECT id FROM sync_conflicts WHERE status='open' AND sync_uid=? LIMIT 1",
+      [keyOf(state.snapshot.key)]
+    )
+    if (openConflict) continue
     await enqueue(db, state.snapshot)
     await save(db, { ...state, pending: false })
   }
@@ -169,7 +181,6 @@ export async function receiveHistoryMonth(db: DatabaseConnection, change: SyncCh
   if (localDominates && !peerDominates) return 'skipped'
   await supersedeLegacyConflicts(db, current, incoming)
   const same = current.hash === incoming.hash
-  const identity = (s: HistoryMonthSnapshot) => canonicalizeForHash([s.period?.sync_uid, s.records.map(r => r.sync_uid).sort()])
   let selected: HistoryMonthSnapshot | undefined
   if (same) {
     // 相同业务内容也统一身份，不能在未来又因两套行号重现同月冲突。
@@ -213,6 +224,21 @@ export async function resolveHistoryMonth(db: DatabaseConnection, conflictId: nu
   validate(selected)
   await replace(db, selected)
   await save(db, { snapshot: selected, pending: false })
+  const peer = await get<{ node_id: string }>(db, "SELECT node_id FROM sync_nodes WHERE role='peer' LIMIT 1")
+  const peerCursor = peer
+    ? ((await get<{ cursor: number }>(
+        db,
+        'SELECT cursor FROM sync_peer_cursors WHERE peer_node_id=? AND source_node_id=?',
+        [peer.node_id, self.node_id]
+      ))?.cursor ?? 0)
+    : 0
+  await run(
+    db,
+    `UPDATE sync_change_log
+        SET voided = 1
+      WHERE node_id = ? AND table_name = ? AND sync_uid = ? AND sequence > ? AND voided = 0`,
+    [self.node_id, tables[0], keyOf(selected.key), peerCursor]
+  )
   await enqueue(db, selected)
   await run(db, 'UPDATE sync_conflicts SET status=?,resolved_at=? WHERE id=?', [decision === 'keep-local' ? 'kept-local' : 'took-peer', now(), conflictId])
 }

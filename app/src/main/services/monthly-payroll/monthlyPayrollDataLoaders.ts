@@ -47,6 +47,15 @@ import {
   text
 } from './monthlyPayrollUtils'
 
+export const UNSUPPORTED_EXTENDED_ACTIVE_PAY_FIELDS = [
+  '绩效工资',
+  '工作性津贴',
+  '特岗性津补贴',
+  '基础绩效奖',
+  '其他二',
+  '其他三'
+] as const
+
 const integratedActivePayableFields = [
   '岗位工资',
   '薪级工资',
@@ -192,9 +201,17 @@ export async function loadIntegratedActiveAggregates(
     绩效工资: roundMoney(sumField('绩效工资')),
     工作性津贴: roundMoney(sumField('工作性津贴')),
     特岗性津补贴: roundMoney(sumField('特岗性津补贴')),
+    基础绩效奖: roundMoney(sumField('基础绩效奖')),
     补发工资: roundMoney(sumField('补发工资')),
     其他二: roundMoney(sumField('其他二')),
     其他三: roundMoney(sumField('其他三')),
+    unsupportedExtendedPayItems: UNSUPPORTED_EXTENDED_ACTIVE_PAY_FIELDS
+      .map((fieldName) => {
+        const count = rows.filter((row) => Math.abs(num(row.values[fieldName])) >= 0.005).length
+        const total = roundMoney(sumField(fieldName))
+        return { fieldName, count, total }
+      })
+      .filter((item) => item.count > 0 || Math.abs(item.total) >= 0.005),
     应发工资: roundMoney(
       integratedActivePayableFields.reduce((sum, name) => sum + sumField(name), 0)
     ),

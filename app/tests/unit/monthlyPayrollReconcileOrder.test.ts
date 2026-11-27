@@ -33,13 +33,14 @@ function screen(branch: 'normal' | 'identity' | 'writeback' | 'both' = 'normal',
   }))
   const bindings = {
     isSelectedMonthCurrent: ref(true), isSelectedMonthArchived: ref(false), selectedMonthDisplay: ref('2026年10月'), canRun: ref(true),
-    running, generating, result: ref(null), generateResult: ref(null), report: ref(null), selectedReportRunId: ref(null),
+    running, generating, preprocessConfirming: false, result: ref(null), generateResult: ref(null), report: ref(null), selectedReportRunId: ref(null),
     selectedPeriodText: period, selectedPeriod: { get value() { const [year, month] = period.value.split('-').map(Number); return { year, month } } },
     selectedMonth: ref('2026-10'), selectedMonthLabel: ref('2026-10'),
     confirmMonthlyPayrollPreprocess: vi.fn(async () => true), confirmMonthlyPayrollIdentityFallback: vi.fn(async () => true), confirmMonthlyPayrollWriteBack: vi.fn(async () => true),
     currentPayload: () => ({ monthlyPayroll: { period: period.value } }), runReviewedPayrollWorkflow: workflow,
     refreshSourceVersions: vi.fn(async () => {}), emit: vi.fn(), ElMessage: messages,
     hasTemporaryStaff: ref(enabled), detected: ref({ socialSecurityWorkbookName: '虚构本期社保.xlsx' }), temporaryImported: ref({ period: '2026-10' }),
+    temporarySalaryImported: ref({ period: '2026-10' }), temporarySalaryPeriod: ref('2026-10'),
     temporaryReconcileRequestId: 0, temporaryStateRequestId: 0, temporaryReconciling: ref(false), temporaryReconcile: reconciliation,
     window: { salaryApi: { reconcileTemporaryPayroll: reconcile } },
     showReportSnapshot: showReport, refreshHistory: vi.fn(async () => []), pickLatestMonthRun: () => undefined

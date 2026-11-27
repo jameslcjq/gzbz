@@ -129,7 +129,6 @@ const applyLabel = computed(() =>
       <div class="preview-summary">
         <span>{{ preview.title || preview.fileName }}</span>
         <span>简表 {{ preview.briefCount }} 人，对上 {{ preview.matchedCount }} 人（其中按姓名 {{ preview.matchedByName }} 人）</span>
-        <span>将记下人员编号 {{ preview.codesToSave }} 人</span>
         <el-tag :type="preview.mode === 'integrated' ? 'success' : 'warning'" effect="plain">
           {{ preview.mode === 'integrated' ? '本地数据模式：写入在职工资' : '工资表模式：只导出差异清单' }}
         </el-tag>
@@ -172,7 +171,7 @@ const applyLabel = computed(() =>
       <div class="preview-section">
         <div class="panel-title-row">
           <strong>差异（{{ preview.changes.length }} 项，已勾选 {{ selectedKeys.length }}）</strong>
-          <el-button type="primary" :loading="applyLoading" :disabled="!preview.changes.length && !preview.codesToSave" @click="apply">
+          <el-button type="primary" :loading="applyLoading" :disabled="!preview.changes.length" @click="apply">
             {{ applyLabel }}
           </el-button>
         </div>

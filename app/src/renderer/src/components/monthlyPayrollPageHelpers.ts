@@ -155,19 +155,20 @@ export function reconciliationTagType(
   return 'info'
 }
 
-export function pushStatusText(status: MonthlyPayrollRun['insurancePushStatus']): string {
+export function pushStatusText(status: MonthlyPayrollRun['insurancePushStatus'] | 'pending'): string {
   if (status === 'queued') return '推送中'
   if (status === 'success') return '已推送'
+  if (status === 'unknown') return '待人工核实'
   if (status === 'failed') return '推送失败'
   if (status === 'needs-repush') return '需重推'
   return '未推送'
 }
 
 export function pushStatusTagType(
-  status: MonthlyPayrollRun['insurancePushStatus']
+  status: MonthlyPayrollRun['insurancePushStatus'] | 'pending'
 ): 'success' | 'warning' | 'danger' | 'info' {
   if (status === 'success') return 'success'
-  if (status === 'queued' || status === 'needs-repush') return 'warning'
+  if (status === 'queued' || status === 'needs-repush' || status === 'unknown') return 'warning'
   if (status === 'failed') return 'danger'
   return 'info'
 }

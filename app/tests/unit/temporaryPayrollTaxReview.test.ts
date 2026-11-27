@@ -98,9 +98,8 @@ describe('R-SCHOOLHIRE-TAX-20261019: 报账前核对及另存版本', () => {
   it.each([
     [[['虚构人员甲', 'TEST-IDENTITY-001', 20], ['虚构人员甲', 'TEST-IDENTITY-001', 30]], '重复'],
     [[['另一个姓名', 'TEST-IDENTITY-001', 20]], '姓名不同'],
-    [[['虚构人员乙', 'TEST-IDENTITY-002', 20]], '无对应'],
     [[['虚构人员甲', '', 20]], '无对应']
-  ])('重复、错名及未匹配只提示，不能按姓名或最后一行自动覆盖 %#', async (rows, reason) => {
+  ])('重复、错名及缺证件号未匹配只提示，不能按姓名或最后一行自动覆盖 %#', async (rows, reason) => {
     taxFile(rows)
     const review = await previewTemporaryPayrollTax(request)
     expect(review.differences).toEqual([])
@@ -108,6 +107,30 @@ describe('R-SCHOOLHIRE-TAX-20261019: 报账前核对及另存版本', () => {
     await expect(confirm(review, { confirmUnmatched: false })).rejects.toThrow('未匹配')
     await confirm(review)
     expect((await getTemporaryPayrollLedger({ period: request.period })).importVersion).toBe(1)
+  })
+  it('R-AUDIT-20261126-02: 最新完整有效个税表无此人时生成清零差异；空白税额需人工确认按0处理', async () => {
+    // 1. 完整有效个税表不含虚构人员甲（仅有他人），生成 10 -> 0 差异以清除旧税
+    taxFile([['虚构人员乙', 'TEST-IDENTITY-002', 20]])
+    const absentReview = await previewTemporaryPayrollTax(request)
+    expect(absentReview.unmatched).toEqual([])
+    expect(absentReview.differences).toEqual([expect.objectContaining({ rowIndex: 1, oldTax: 10, newTax: 0, newNet: 1000 })])
+    await confirm(absentReview)
+    expect((await getTemporaryPayrollLedger({ period: request.period })).rows[0].otherDeductions.personalTax).toBe(0)
+
+    // 2. 人员在表内但税额空白：先恢复原税额 10，再核对空白表必须经人工确认才能按 0 处理
+    const current = await getTemporaryPayrollLedger({ period: request.period })
+    await saveTemporaryPayrollLedger({
+      period: request.period,
+      expectedVersion: current.importVersion,
+      rows: [{ ...current.rows[0], otherDeductions: { ...current.rows[0].otherDeductions, personalTax: 10 } }],
+      funding: current.funding
+    })
+    taxFile([['虚构人员甲', 'TEST-IDENTITY-001', '']])
+    const blankReview = await previewTemporaryPayrollTax({ ...request, version: 3 })
+    expect(blankReview.blankTaxRows).toHaveLength(1)
+    await expect(confirm(blankReview, { version: 3, confirmBlankTaxAsZero: false })).rejects.toThrow('空白税额')
+    await confirm(blankReview, { version: 3, confirmBlankTaxAsZero: true })
+    expect((await getTemporaryPayrollLedger({ period: request.period })).rows[0].otherDeductions.personalTax).toBe(0)
   })
   it('无个税表也必须明确确认保留原值，不能把未匹配当0写入', async () => {
     const review = await previewTemporaryPayrollTax(request)

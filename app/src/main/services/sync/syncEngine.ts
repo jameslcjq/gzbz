@@ -127,6 +127,208 @@ type CollapsedChange = StoredChangeRow & {
 const BASELINE_CHUNK_ROWS = 300
 let activeRun: Promise<UnifiedSyncRunResult> | undefined
 
+/**
+ * 仅设置类表允许在“双机各自独立首次新建同业务键”时走自动合并/人工冲突而不回滚整包。
+ * 资金、发票、报账批次、银行账号等业务唯一约束绝不加入此白名单，继续整包回滚防重复记账。
+ */
+const SETTING_UNIQUE_KEY_COLUMNS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['app_settings', ['key']],
+  ['monthly_payroll_identity_aliases', ['worksheet_name', 'source_id_card', 'target_id_card']]
+])
+
+const PERSONNEL_STATUS_RELATED_TABLES = new Set([
+  '在职工资',
+  '退休工资',
+  '其他工资'
+])
+
+async function refreshPersonnelStatusesAfterSync(
+  database: DatabaseConnection,
+  touchedTables?: ReadonlySet<string>
+): Promise<void> {
+  if (
+    touchedTables &&
+    !Array.from(touchedTables).some((tableName) => PERSONNEL_STATUS_RELATED_TABLES.has(tableName))
+  ) {
+    return
+  }
+  const connectionModule = await import('../../db/connection')
+  if (!('refreshPersonnelStatusesWithoutSyncNoise' in connectionModule)) return
+  const refreshFn = connectionModule.refreshPersonnelStatusesWithoutSyncNoise
+  if (typeof refreshFn === 'function') {
+    await refreshFn(database)
+  }
+}
+
+function normalizeSettingValuesForCompare(values: Record<string, unknown>): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (key === 'updated_at' || key === 'created_at') continue
+    normalized[key] = value ?? null
+  }
+  return normalized
+}
+
+function stripConflictMetaPayload(rawJson: string | null | undefined): {
+  payload: SyncRowPayload | null
+  localSyncUid?: string
+  explicitDeleted?: boolean
+} {
+  if (!rawJson) return { payload: null }
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown> | null
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { payload: null }
+    const localSyncUid = typeof parsed.localSyncUid === 'string' && parsed.localSyncUid ? parsed.localSyncUid : undefined
+    const explicitDeleted = parsed.deleted === true
+    if (!('values' in parsed) || !parsed.values || typeof parsed.values !== 'object') {
+      return { payload: null, localSyncUid, explicitDeleted }
+    }
+    const payload: SyncRowPayload = {
+      values: parsed.values as Record<string, unknown>,
+      ...(parsed.references && typeof parsed.references === 'object'
+        ? { references: parsed.references as SyncRowPayload['references'] }
+        : {})
+    }
+    return { payload, localSyncUid }
+  } catch {
+    return { payload: null }
+  }
+}
+
+function encodeConflictLocalPayload(
+  payload: SyncRowPayload | undefined | null,
+  localSyncUid?: string | null,
+  conflictSyncUid?: string
+): string {
+  if (!payload) return JSON.stringify({ deleted: true })
+  if (localSyncUid && conflictSyncUid && localSyncUid !== conflictSyncUid) {
+    return JSON.stringify({ ...payload, localSyncUid })
+  }
+  return JSON.stringify(payload)
+}
+
+async function findSettingKeyCollisionRow(
+  database: DatabaseConnection,
+  tableName: string,
+  values: Record<string, unknown>,
+  incomingSyncUid: string
+): Promise<{ rowid: number; localSyncUid: string | null } | null> {
+  const keyColumns = SETTING_UNIQUE_KEY_COLUMNS.get(tableName)
+  if (!keyColumns) return null
+  const params: unknown[] = []
+  for (const col of keyColumns) {
+    const value = values[col]
+    if (value === undefined || value === null) return null
+    params.push(value)
+  }
+  const where = keyColumns.map((col) => `${quoteIdentifier(col)} = ?`).join(' AND ')
+  const found = await get<{ rowid: number; sync_uid: string | null }>(
+    database,
+    `SELECT rowid, sync_uid FROM ${quoteIdentifier(tableName)} WHERE ${where} LIMIT 1`,
+    params
+  )
+  if (!found || found.sync_uid === incomingSyncUid) return null
+  return { rowid: Number(found.rowid), localSyncUid: found.sync_uid ?? null }
+}
+
+async function serializeSyncRowByRowid(
+  database: DatabaseConnection,
+  registration: SyncableTableRegistration,
+  rowid: number,
+  syncTables: ReadonlySet<string>
+): Promise<SyncRowPayload | undefined> {
+  const row = await get<Record<string, unknown>>(
+    database,
+    `SELECT * FROM ${quoteIdentifier(registration.tableName)} WHERE rowid = ? LIMIT 1`,
+    [rowid]
+  )
+  if (!row) return undefined
+  if (
+    registration.keyWhitelistSplit &&
+    !isSyncableSettingKey(String(row.key ?? ''))
+  ) {
+    return undefined
+  }
+  const columns = await listSynchronizedBusinessColumns(database, registration)
+  const values: Record<string, unknown> = {}
+  for (const column of columns) values[column.name] = row[column.name]
+  const references = await resolveForeignReferences(
+    database,
+    registration.tableName,
+    row,
+    syncTables
+  )
+  for (const column of Object.keys(references)) delete values[column]
+  return {
+    values,
+    ...(Object.keys(references).length ? { references } : {})
+  }
+}
+
+async function findConflictLocalRow(
+  database: DatabaseConnection,
+  registration: SyncableTableRegistration,
+  conflictSyncUid: string,
+  storedLocalSyncUid: string | undefined,
+  incomingValues: Record<string, unknown> | undefined,
+  syncTables: ReadonlySet<string>
+): Promise<{ localSyncUid: string | null; rowid: number | null; payload: SyncRowPayload | undefined; revision: number }> {
+  const direct = await get<{ rowid: number }>(
+    database,
+    `SELECT rowid FROM ${quoteIdentifier(registration.tableName)} WHERE sync_uid = ? LIMIT 1`,
+    [conflictSyncUid]
+  )
+  if (direct) {
+    const payload = await serializeSyncRow(database, registration, conflictSyncUid, syncTables)
+    const rev = await get<RevisionRow>(
+      database,
+      `SELECT revision FROM sync_record_revisions WHERE table_name = ? AND sync_uid = ?`,
+      [registration.tableName, conflictSyncUid]
+    )
+    return { localSyncUid: conflictSyncUid, rowid: Number(direct.rowid), payload, revision: rev?.revision ?? 0 }
+  }
+  if (SETTING_UNIQUE_KEY_COLUMNS.has(registration.tableName)) {
+    if (storedLocalSyncUid) {
+      const byStored = await get<{ rowid: number }>(
+        database,
+        `SELECT rowid FROM ${quoteIdentifier(registration.tableName)} WHERE sync_uid = ? LIMIT 1`,
+        [storedLocalSyncUid]
+      )
+      if (byStored) {
+        const payload = await serializeSyncRow(database, registration, storedLocalSyncUid, syncTables)
+        const rev = await get<RevisionRow>(
+          database,
+          `SELECT revision FROM sync_record_revisions WHERE table_name = ? AND sync_uid = ?`,
+          [registration.tableName, storedLocalSyncUid]
+        )
+        return { localSyncUid: storedLocalSyncUid, rowid: Number(byStored.rowid), payload, revision: rev?.revision ?? 0 }
+      }
+    }
+    if (incomingValues) {
+      const byKey = await findSettingKeyCollisionRow(database, registration.tableName, incomingValues, conflictSyncUid)
+      if (byKey) {
+        const payload = byKey.localSyncUid
+          ? await serializeSyncRow(database, registration, byKey.localSyncUid, syncTables)
+          : await serializeSyncRowByRowid(database, registration, byKey.rowid, syncTables)
+        const rev = byKey.localSyncUid
+          ? await get<RevisionRow>(
+              database,
+              `SELECT revision FROM sync_record_revisions WHERE table_name = ? AND sync_uid = ?`,
+              [registration.tableName, byKey.localSyncUid]
+            )
+          : undefined
+        return { localSyncUid: byKey.localSyncUid, rowid: byKey.rowid, payload, revision: rev?.revision ?? 0 }
+      }
+    }
+  }
+  const rev = await get<RevisionRow>(
+    database,
+    `SELECT revision FROM sync_record_revisions WHERE table_name = ? AND sync_uid = ?`,
+    [registration.tableName, conflictSyncUid]
+  )
+  return { localSyncUid: null, rowid: null, payload: undefined, revision: rev?.revision ?? 0 }
+}
+
 export interface UnifiedSyncRuntimeOverrides {
   mediaFolder?: string
   pairingKey?: Buffer
@@ -453,11 +655,17 @@ export async function applyIncomingChanges(
 ): Promise<{ applied: number; skipped: number; conflicts: number }> {
   assertDevelopmentExternalAction('统一同步')
   const byName = registrationMap(registrations)
+  const syncTableNames = new Set(byName.keys())
   // 工资表落库不触发本地写路径上的失效钩子，期间与收到的报表在这里逐条收集，提交前统一判断一次。
   const salaryPeriods = new SyncSalaryPeriodCollector()
+  const touchedTables = new Set<string>()
   let applied = 0
   let skipped = 0
   let conflicts = 0
+  const maxConflictIdBefore = (await get<{ max_id: number }>(
+    database,
+    `SELECT COALESCE(MAX(id), 0) AS max_id FROM sync_conflicts`
+  ))?.max_id ?? 0
   await run(database, 'BEGIN TRANSACTION')
   try {
     await setSyncCaptureSuppressed(database, true)
@@ -506,7 +714,7 @@ export async function applyIncomingChanges(
           database,
           registration,
           change.syncUid,
-          new Set(byName.keys())
+          syncTableNames
         )
         await run(
           database,
@@ -522,13 +730,107 @@ export async function applyIncomingChanges(
             change.baseRevision,
             localRevision?.revision ?? 0,
             JSON.stringify(change),
-            JSON.stringify(localPayload ?? null),
+            encodeConflictLocalPayload(localPayload),
             now()
           ]
         )
         await recordReceivedChange(database, change.nodeId, change.sequence, false)
         conflicts++
         continue
+      }
+      // 设置类表在两端各自独立新建同业务键时：同内容按确定性 sync_uid 自动合并，不同内容转人工冲突，不阻断无关业务表。
+      if (
+        change.operation !== 'delete' &&
+        SETTING_UNIQUE_KEY_COLUMNS.has(change.tableName) &&
+        change.payload &&
+        'values' in change.payload
+      ) {
+        const existingByUid = await get<{ rowid: number }>(
+          database,
+          `SELECT rowid FROM ${quoteIdentifier(change.tableName)} WHERE sync_uid = ? LIMIT 1`,
+          [change.syncUid]
+        )
+        if (!existingByUid) {
+          const incomingPayload = change.payload as unknown as SyncRowPayload
+          const incomingResolved = await resolveIncomingValues(database, registration, incomingPayload)
+          const collision = await findSettingKeyCollisionRow(
+            database,
+            change.tableName,
+            incomingResolved,
+            change.syncUid
+          )
+          if (collision) {
+            const localPayload = collision.localSyncUid
+              ? await serializeSyncRow(database, registration, collision.localSyncUid, syncTableNames)
+              : await serializeSyncRowByRowid(database, registration, collision.rowid, syncTableNames)
+            const localKeyRev = collision.localSyncUid
+              ? await get<RevisionRow>(
+                  database,
+                  `SELECT revision FROM sync_record_revisions WHERE table_name = ? AND sync_uid = ?`,
+                  [change.tableName, collision.localSyncUid]
+                )
+              : undefined
+            const sameContent = Boolean(localPayload) &&
+              canonicalizeForHash(normalizeSettingValuesForCompare(localPayload!.values)) ===
+                canonicalizeForHash(normalizeSettingValuesForCompare(incomingResolved))
+            if (sameContent) {
+              const adoptIncomingUid = !collision.localSyncUid || change.syncUid < collision.localSyncUid
+              if (adoptIncomingUid) {
+                const selfNode = await ensureLocalSyncNode(database)
+                await run(
+                  database,
+                  `UPDATE ${quoteIdentifier(change.tableName)} SET sync_uid = ? WHERE rowid = ?`,
+                  [change.syncUid, collision.rowid]
+                )
+                if (collision.localSyncUid) {
+                  await run(
+                    database,
+                    `UPDATE sync_change_log SET voided = 1
+                     WHERE node_id = ? AND table_name = ? AND sync_uid = ? AND voided = 0`,
+                    [selfNode.node_id, change.tableName, collision.localSyncUid]
+                  )
+                  await run(
+                    database,
+                    `DELETE FROM sync_record_revisions WHERE table_name = ? AND sync_uid = ?`,
+                    [change.tableName, collision.localSyncUid]
+                  )
+                }
+                const mergedRevision = Math.max(localKeyRev?.revision ?? 0, change.newRevision)
+                await writeIncomingRevision(
+                  database,
+                  { ...change, newRevision: mergedRevision },
+                  false
+                )
+                applied++
+              } else {
+                skipped++
+              }
+              await recordReceivedChange(database, change.nodeId, change.sequence, false)
+              continue
+            }
+            await run(
+              database,
+              `INSERT INTO sync_conflicts
+                 (table_name, sync_uid, source_node_id, sequence, base_revision, local_revision,
+                  incoming_payload_json, local_payload_json, status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+              [
+                change.tableName,
+                change.syncUid,
+                change.nodeId,
+                change.sequence,
+                change.baseRevision,
+                localKeyRev?.revision ?? 0,
+                JSON.stringify(change),
+                encodeConflictLocalPayload(localPayload, collision.localSyncUid, change.syncUid),
+                now()
+              ]
+            )
+            await recordReceivedChange(database, change.nodeId, change.sequence, false)
+            conflicts++
+            continue
+          }
+        }
       }
       // 删除与改期间都会让原期间查不到，所以写之前先记一次原期间。
       await salaryPeriods.note(database, change.tableName, change.syncUid)
@@ -550,8 +852,15 @@ export async function applyIncomingChanges(
       }
       await writeIncomingRevision(database, change, change.operation === 'delete')
       await recordReceivedChange(database, change.nodeId, change.sequence, false)
+      touchedTables.add(change.tableName)
       applied++
     }
+    // 以本包落库后仍处于 open 状态的实际新增冲突为准，不把同包内已被更高版本覆盖的临时冲突算作虚假冲突。
+    conflicts = (await get<{ count: number }>(
+      database,
+      `SELECT COUNT(*) AS count FROM sync_conflicts WHERE id > ? AND status = 'open'`,
+      [maxConflictIdBefore]
+    ))?.count ?? 0
     // 与工资写入同一笔事务：要么都落，要么都不落，不会出现"行改了、报表没标过期"。
     // 放在全部变更落库之后：同包里的报表要拿最终数据去比指纹。
     await salaryPeriods.flush(database)
@@ -561,6 +870,9 @@ export async function applyIncomingChanges(
     await run(database, 'ROLLBACK').catch(() => undefined)
     await setSyncCaptureSuppressed(database, false).catch(() => undefined)
     throw error
+  }
+  if (applied > 0) {
+    await refreshPersonnelStatusesAfterSync(database, touchedTables)
   }
   return { applied, skipped, conflicts }
 }
@@ -658,6 +970,10 @@ async function clearBaselineTables(
   }
   await run(database, `DELETE FROM sync_record_revisions`)
   await run(database, `DELETE FROM sync_change_log`)
+  await run(database, `DELETE FROM sync_peer_cursors`)
+  await run(database, `DELETE FROM sync_received_changes`)
+  await run(database, `DELETE FROM sync_conflicts`)
+  await run(database, `UPDATE sync_nodes SET last_sequence = 0 WHERE role = 'self'`)
   await run(database, "DELETE FROM sync_local_state WHERE key LIKE 'history-month.v1.%'")
 }
 
@@ -742,7 +1058,10 @@ async function applyBaselineChunk(
     }
     await setSyncCaptureSuppressed(database, false)
     await run(database, 'COMMIT')
-    if (completed) await ensureSyncCaptureTriggers(database)
+    if (completed) {
+      await ensureSyncCaptureTriggers(database)
+      await refreshPersonnelStatusesAfterSync(database)
+    }
   } catch (error) {
     await run(database, 'ROLLBACK').catch(() => undefined)
     await setSyncCaptureSuppressed(database, false).catch(() => undefined)
@@ -1771,14 +2090,44 @@ async function listUnifiedSyncConflictsExclusive(
      WHERE status = 'open'
      ORDER BY created_at DESC, id DESC`
   )
+  const registrations = await listSyncableTableRegistrations(database).catch(() => [])
+  const byName = registrationMap(registrations)
+  const syncTableNames = new Set(byName.keys())
   return Promise.all(rows.map(async (row) => {
     const incoming = parseJsonObject(row.incoming_payload_json)
     const incomingPayload = incoming.payload && typeof incoming.payload === 'object'
       ? incoming.payload as Record<string, unknown>
       : {}
-    const localPayload = parseJsonObject(row.local_payload_json)
     const peerMonth = incomingPayload.historyMonth as HistoryMonthSnapshot | undefined
     const month = peerMonth ? historyConflictView(await refreshHistoryConflict(database, row.id, peerMonth), peerMonth) : undefined
+    let localValues: Record<string, unknown> = {}
+    let localRevision = row.local_revision ?? 0
+    if (!peerMonth) {
+      const storedMeta = stripConflictMetaPayload(row.local_payload_json)
+      const registration = byName.get(row.table_name)
+      if (registration) {
+        const live = await findConflictLocalRow(
+          database,
+          registration,
+          row.sync_uid,
+          storedMeta.localSyncUid,
+          incomingPayload.values && typeof incomingPayload.values === 'object'
+            ? incomingPayload.values as Record<string, unknown>
+            : undefined,
+          syncTableNames
+        )
+        localValues = live.payload?.values ?? {}
+        localRevision = live.revision
+        const nextLocalJson = encodeConflictLocalPayload(live.payload, live.localSyncUid, row.sync_uid)
+        await run(
+          database,
+          `UPDATE sync_conflicts SET local_payload_json = ?, local_revision = ? WHERE id = ? AND status = 'open'`,
+          [nextLocalJson, localRevision, row.id]
+        )
+      } else {
+        localValues = storedMeta.payload?.values ?? {}
+      }
+    }
     return {
       ...(month ? { historyMonth: month } : {}),
       id: row.id,
@@ -1787,7 +2136,7 @@ async function listUnifiedSyncConflictsExclusive(
       sourceNodeId: row.source_node_id,
       sequence: row.sequence,
       baseRevision: row.base_revision ?? 0,
-      localRevision: row.local_revision ?? 0,
+      localRevision,
       status: row.status,
       createdAt: row.created_at,
       incomingOperation: incoming.operation === 'delete'
@@ -1795,9 +2144,7 @@ async function listUnifiedSyncConflictsExclusive(
         : incoming.operation === 'insert'
           ? 'insert' as const
           : 'update' as const,
-      localValues: localPayload.values && typeof localPayload.values === 'object'
-        ? localPayload.values as Record<string, unknown>
-        : {},
+      localValues,
       incomingValues: incomingPayload.values && typeof incomingPayload.values === 'object'
         ? incomingPayload.values as Record<string, unknown>
         : {}
@@ -1811,23 +2158,24 @@ export async function resolveUnifiedSyncConflict(
   decision: 'keep-local' | 'take-peer'
 ): Promise<void> {
   assertDevelopmentExternalAction('统一同步')
-  const conflict = await get<{
-    id: number
-    table_name: string
-    sync_uid: string
-    incoming_payload_json: string | null
-    local_revision: number | null
-    status: string
-  }>(
-    database,
-    `SELECT id, table_name, sync_uid, incoming_payload_json, local_revision, status
-     FROM sync_conflicts WHERE id = ?`,
-    [conflictId]
-  )
-  if (!conflict || conflict.status !== 'open') throw new Error('同步冲突不存在或已经处理')
-  const parsed = parseJsonObject(conflict.incoming_payload_json)
-  if ((parsed.payload as Record<string, unknown> | undefined)?.historyMonth) {
-    return withExclusiveBusinessOperation('选择整月历史', async () => {
+  return withExclusiveBusinessOperation('处理同步冲突', async () => {
+    const conflict = await get<{
+      id: number
+      table_name: string
+      sync_uid: string
+      incoming_payload_json: string | null
+      local_payload_json: string | null
+      local_revision: number | null
+      status: string
+    }>(
+      database,
+      `SELECT id, table_name, sync_uid, incoming_payload_json, local_payload_json, local_revision, status
+       FROM sync_conflicts WHERE id = ?`,
+      [conflictId]
+    )
+    if (!conflict || conflict.status !== 'open') throw new Error('同步冲突不存在或已经处理')
+    const parsed = parseJsonObject(conflict.incoming_payload_json)
+    if ((parsed.payload as Record<string, unknown> | undefined)?.historyMonth) {
       await run(database, 'BEGIN TRANSACTION')
       try {
         await setSyncCaptureSuppressed(database, true)
@@ -1835,121 +2183,201 @@ export async function resolveUnifiedSyncConflict(
         await setSyncCaptureSuppressed(database, false)
         await run(database, 'COMMIT')
       } catch (error) {
-        await run(database, 'ROLLBACK')
+        await run(database, 'ROLLBACK').catch(() => undefined)
+        await setSyncCaptureSuppressed(database, false).catch(() => undefined)
         throw error
       }
-    })
-  }
-  if (['history_salary_periods', 'history_salary_records'].includes(conflict.table_name)) {
-    throw new Error('历史工资必须按整月核对，不能逐行选择。请保留两端备份，确定完整基准后重建首次同步。')
-  }
-  const change = parseJsonObject(conflict.incoming_payload_json) as unknown as SyncChange
-  const registrations = await listSyncableTableRegistrations(database)
-  const registration = registrationMap(registrations).get(conflict.table_name)
-  if (!registration) throw new Error(`冲突数据表不在同步范围：${conflict.table_name}`)
-  await run(database, 'BEGIN TRANSACTION')
-  try {
-    await setSyncCaptureSuppressed(database, true)
-    const self = await ensureLocalSyncNode(database)
-    await run(
-      database,
-      `UPDATE sync_change_log
-       SET voided = 1
-       WHERE node_id = ? AND table_name = ? AND sync_uid = ? AND voided = 0`,
-      [self.node_id, conflict.table_name, conflict.sync_uid]
-    )
-    if (decision === 'take-peer') {
-      // 「采用对方」是另一条写入路径，同样要补做本机报表失效，否则工资换成了对方的，
-      // 按本机旧数据生成的报表还显示有效、还能推送。
-      const salaryPeriods = new SyncSalaryPeriodCollector()
-      await salaryPeriods.note(database, conflict.table_name, conflict.sync_uid)
-      if (change.operation === 'delete') {
-        await deleteIncomingRow(database, conflict.table_name, conflict.sync_uid)
-      } else {
-        await upsertIncomingRow(
-          database,
-          registration,
-          conflict.sync_uid,
-          change.payload as unknown as SyncRowPayload
-        )
-        await salaryPeriods.note(database, conflict.table_name, conflict.sync_uid)
-        salaryPeriods.noteRun(conflict.table_name, conflict.sync_uid)
-      }
-      await salaryPeriods.flush(database)
-      await writeIncomingRevision(database, change, change.operation === 'delete')
-      await run(
+      return
+    }
+    if (['history_salary_periods', 'history_salary_records'].includes(conflict.table_name)) {
+      throw new Error('历史工资必须按整月核对，不能逐行选择。请保留两端备份，确定完整基准后重建首次同步。')
+    }
+    const change = parseJsonObject(conflict.incoming_payload_json) as unknown as SyncChange
+    const registrations = await listSyncableTableRegistrations(database)
+    const registration = registrationMap(registrations).get(conflict.table_name)
+    if (!registration) throw new Error(`冲突数据表不在同步范围：${conflict.table_name}`)
+    const syncTableNames = new Set(registrations.map((item) => item.tableName))
+    const storedMeta = stripConflictMetaPayload(conflict.local_payload_json)
+    const incomingValues = change.payload && typeof change.payload === 'object' && 'values' in change.payload
+      ? (change.payload as unknown as SyncRowPayload).values
+      : undefined
+    let staleLocalSnapshot: { json: string; revision: number } | null = null
+
+    await run(database, 'BEGIN TRANSACTION')
+    try {
+      await setSyncCaptureSuppressed(database, true)
+      const currentConflict = await get<{ status: string }>(
         database,
-        `UPDATE sync_conflicts SET status = 'took-peer', resolved_at = ? WHERE id = ?`,
-        [now(), conflictId]
+        `SELECT status FROM sync_conflicts WHERE id = ?`,
+        [conflictId]
       )
-    } else {
-      const currentPayload = await serializeSyncRow(
+      if (!currentConflict || currentConflict.status !== 'open') {
+        throw new Error('同步冲突不存在或已经处理')
+      }
+      const liveLocal = await findConflictLocalRow(
         database,
         registration,
         conflict.sync_uid,
-        new Set(registrations.map((item) => item.tableName))
+        storedMeta.localSyncUid,
+        incomingValues,
+        syncTableNames
       )
-      const baseRevision = Math.max(1, Number(change.newRevision) || 1)
-      const nextRevision = Math.max(1, conflict.local_revision ?? 1, baseRevision) + 1
+      const liveHash = canonicalizeForHash(liveLocal.payload ?? null)
+      const shownHash = canonicalizeForHash(storedMeta.payload ?? null)
+      const hasShownSnapshot = storedMeta.payload !== null || Boolean(storedMeta.explicitDeleted)
+      const localChanged = liveLocal.revision !== (conflict.local_revision ?? 0) ||
+        (hasShownSnapshot && liveHash !== shownHash)
+      if (localChanged) {
+        staleLocalSnapshot = {
+          json: encodeConflictLocalPayload(liveLocal.payload, liveLocal.localSyncUid, conflict.sync_uid),
+          revision: liveLocal.revision
+        }
+        throw new Error('本机记录在核对期间已发生变化，请刷新冲突列表核对最新差异后再确认')
+      }
+      const self = await ensureLocalSyncNode(database)
       await run(
         database,
-        `UPDATE sync_nodes SET last_sequence = last_sequence + 1, updated_at = ?
-         WHERE node_id = ? AND role = 'self'`,
-        [now(), self.node_id]
+        `UPDATE sync_change_log
+         SET voided = 1
+         WHERE node_id = ? AND table_name = ? AND sync_uid = ? AND voided = 0`,
+        [self.node_id, conflict.table_name, conflict.sync_uid]
       )
-      const sequence = (await get<{ last_sequence: number }>(
-        database,
-        `SELECT last_sequence FROM sync_nodes WHERE node_id = ?`,
-        [self.node_id]
-      ))?.last_sequence
-      if (!sequence) throw new Error('无法分配冲突处理变更序号')
-      const operation: SyncOperation = currentPayload ? 'update' : 'delete'
-      const contentHash = currentPayload
-        ? sha256Hex(Buffer.from(canonicalizeForHash(currentPayload), 'utf-8'))
-        : ''
-      await run(
-        database,
-        `INSERT INTO sync_change_log
-           (node_id, sequence, table_name, sync_uid, operation, base_revision,
-            new_revision, content_hash, changed_at, payload_json, voided)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
-        [
-          self.node_id,
-          sequence,
-          conflict.table_name,
+      if (liveLocal.localSyncUid && liveLocal.localSyncUid !== conflict.sync_uid) {
+        await run(
+          database,
+          `UPDATE sync_change_log
+           SET voided = 1
+           WHERE node_id = ? AND table_name = ? AND sync_uid = ? AND voided = 0`,
+          [self.node_id, conflict.table_name, liveLocal.localSyncUid]
+        )
+        await run(
+          database,
+          `DELETE FROM sync_record_revisions WHERE table_name = ? AND sync_uid = ?`,
+          [conflict.table_name, liveLocal.localSyncUid]
+        )
+      }
+      if (decision === 'take-peer') {
+        // 「采用对方」是另一条写入路径，同样要补做本机报表失效，否则工资换成了对方的，
+        // 按本机旧数据生成的报表还显示有效、还能推送。
+        const salaryPeriods = new SyncSalaryPeriodCollector()
+        await salaryPeriods.note(database, conflict.table_name, conflict.sync_uid)
+        if (liveLocal.rowid !== null && liveLocal.localSyncUid !== conflict.sync_uid) {
+          await run(
+            database,
+            `DELETE FROM ${quoteIdentifier(conflict.table_name)} WHERE rowid = ?`,
+            [liveLocal.rowid]
+          )
+        }
+        if (change.operation === 'delete') {
+          await deleteIncomingRow(database, conflict.table_name, conflict.sync_uid)
+        } else {
+          await upsertIncomingRow(
+            database,
+            registration,
+            conflict.sync_uid,
+            change.payload as unknown as SyncRowPayload
+          )
+          await salaryPeriods.note(database, conflict.table_name, conflict.sync_uid)
+          salaryPeriods.noteRun(conflict.table_name, conflict.sync_uid)
+        }
+        await salaryPeriods.flush(database)
+        await writeIncomingRevision(database, change, change.operation === 'delete')
+        await run(
+          database,
+          `UPDATE sync_conflicts SET status = 'took-peer', resolved_at = ? WHERE id = ?`,
+          [now(), conflictId]
+        )
+      } else {
+        if (liveLocal.rowid !== null && liveLocal.localSyncUid !== conflict.sync_uid) {
+          await run(
+            database,
+            `UPDATE ${quoteIdentifier(conflict.table_name)} SET sync_uid = ? WHERE rowid = ?`,
+            [conflict.sync_uid, liveLocal.rowid]
+          )
+        }
+        const currentPayload = await serializeSyncRow(
+          database,
+          registration,
           conflict.sync_uid,
-          operation,
-          baseRevision,
-          nextRevision,
-          contentHash,
-          now()
-        ]
-      )
-      await run(
-        database,
-        `UPDATE sync_record_revisions
-         SET revision = ?, content_hash = ?, deleted = ?, updated_at = ?
-         WHERE table_name = ? AND sync_uid = ?`,
-        [
-          nextRevision,
-          contentHash,
-          currentPayload ? 0 : 1,
-          now(),
-          conflict.table_name,
-          conflict.sync_uid
-        ]
-      )
-      await run(
-        database,
-        `UPDATE sync_conflicts SET status = 'kept-local', resolved_at = ? WHERE id = ?`,
-        [now(), conflictId]
-      )
+          syncTableNames
+        )
+        const baseRevision = Math.max(1, Number(change.newRevision) || 1)
+        const nextRevision = Math.max(1, liveLocal.revision, baseRevision) + 1
+        await run(
+          database,
+          `UPDATE sync_nodes SET last_sequence = last_sequence + 1, updated_at = ?
+           WHERE node_id = ? AND role = 'self'`,
+          [now(), self.node_id]
+        )
+        const sequence = (await get<{ last_sequence: number }>(
+          database,
+          `SELECT last_sequence FROM sync_nodes WHERE node_id = ?`,
+          [self.node_id]
+        ))?.last_sequence
+        if (!sequence) throw new Error('无法分配冲突处理变更序号')
+        const operation: SyncOperation = currentPayload ? 'update' : 'delete'
+        const contentHash = currentPayload
+          ? sha256Hex(Buffer.from(canonicalizeForHash(currentPayload), 'utf-8'))
+          : ''
+        await run(
+          database,
+          `INSERT INTO sync_change_log
+             (node_id, sequence, table_name, sync_uid, operation, base_revision,
+              new_revision, content_hash, changed_at, payload_json, voided)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)`,
+          [
+            self.node_id,
+            sequence,
+            conflict.table_name,
+            conflict.sync_uid,
+            operation,
+            baseRevision,
+            nextRevision,
+            contentHash,
+            now()
+          ]
+        )
+        await run(
+          database,
+          `INSERT INTO sync_record_revisions
+             (table_name, sync_uid, revision, content_hash, deleted, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(table_name, sync_uid) DO UPDATE SET
+             revision = excluded.revision,
+             content_hash = excluded.content_hash,
+             deleted = excluded.deleted,
+             updated_at = excluded.updated_at`,
+          [
+            conflict.table_name,
+            conflict.sync_uid,
+            nextRevision,
+            contentHash,
+            currentPayload ? 0 : 1,
+            now()
+          ]
+        )
+        await run(
+          database,
+          `UPDATE sync_conflicts SET status = 'kept-local', resolved_at = ? WHERE id = ?`,
+          [now(), conflictId]
+        )
+      }
+      await setSyncCaptureSuppressed(database, false)
+      await run(database, 'COMMIT')
+    } catch (error) {
+      await run(database, 'ROLLBACK').catch(() => undefined)
+      await setSyncCaptureSuppressed(database, false).catch(() => undefined)
+      if (staleLocalSnapshot) {
+        await run(
+          database,
+          `UPDATE sync_conflicts SET local_payload_json = ?, local_revision = ? WHERE id = ? AND status = 'open'`,
+          [staleLocalSnapshot.json, staleLocalSnapshot.revision, conflictId]
+        ).catch(() => undefined)
+      }
+      throw error
     }
-    await setSyncCaptureSuppressed(database, false)
-    await run(database, 'COMMIT')
-  } catch (error) {
-    await run(database, 'ROLLBACK').catch(() => undefined)
-    await setSyncCaptureSuppressed(database, false).catch(() => undefined)
-    throw error
-  }
+    if (decision === 'take-peer') {
+      await refreshPersonnelStatusesAfterSync(database, new Set([conflict.table_name]))
+    }
+  })
 }

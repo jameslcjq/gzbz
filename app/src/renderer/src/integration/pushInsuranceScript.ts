@@ -409,7 +409,7 @@ export function buildPushInsuranceScript(
     if (!RECORDS.length && !OPEN_ONLY) {
       status('❌ 没有可推送的记录', 'err')
       clearStatusLater(5000)
-      return { ok: false, reason: '记录为空', trace: TRACE, traceText: TRACE.join('\\n') }
+      return { ok: false, outcome: 'failed', submitted: false, rejected: false, reason: '记录为空', trace: TRACE, traceText: TRACE.join('\\n') }
     }
 
     var root = window.top || window
@@ -444,6 +444,9 @@ export function buildPushInsuranceScript(
       clearStatusLater(10000)
       return {
         ok: false,
+        outcome: 'failed',
+        submitted: false,
+        rejected: false,
         reason: MENU_ONLY
           ? '未能通过原一体化菜单框架打开“直接支付外部数据”页。请确认当前已登录 0101 账号，并能从“预算执行 → 集中支付 → 支付管理”看到该菜单。'
           : '未能打开"直接支付外部数据"页：菜单导航与页内 iframe 直达都失败（一体化可能已升级为 SmartFin，需按新菜单适配；详见日志"门户结构诊断"）',
@@ -532,6 +535,11 @@ export function buildPushInsuranceScript(
           lastPct = pct
         }
         var progressText = String(pJson.progress_text || pJson.message || '')
+        var explicitFail = pJson.success === false || pJson.ok === false || /失败|错误/.test(progressText)
+        if (explicitFail) {
+          completed = false
+          break
+        }
         if (pct === '100%' || pct === '100' || pJson.success === true || /完成|成功/.test(progressText)) {
           completed = true
           break
@@ -551,7 +559,7 @@ export function buildPushInsuranceScript(
     status('❌ ' + msg, 'err')
     clearStatusLater(12000)
     var outcome = SUBMITTED && !REJECTED ? 'unknown' : 'failed'
-    return { ok: false, outcome: outcome, reason: msg, trace: TRACE, traceText: TRACE.join('\\n') }
+    return { ok: false, outcome: outcome, submitted: SUBMITTED, rejected: REJECTED, reason: msg, trace: TRACE, traceText: TRACE.join('\\n') }
   }
 })()
 `

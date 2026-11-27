@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   activeIds: new Set<string>(),
   workbookReads: 0,
   activeMonth: 9,
+  salaryPeriodMode: 'current-month' as 'current-month' | 'previous-month',
   activeError: '', beforeStatement: undefined as ((sql: string) => void) | undefined
 }))
 vi.mock('../../src/main/db/connection', () => ({
@@ -36,7 +37,8 @@ vi.mock('../../src/main/services/unitSettings', () => ({
     unitImportCode: state.unitCode,
     unitFullName: '虚构临时工资单位',
     hasTemporaryStaff: state.enabled,
-    largeMedicalMonthlyRate: 5
+    largeMedicalMonthlyRate: 5,
+    schoolHireSalaryPeriodMode: state.salaryPeriodMode
   })
 }))
 vi.mock('../../src/main/services/historySalary', () => ({
@@ -124,6 +126,7 @@ beforeEach(async () => {
   state.workbookReads = 0
   state.activeError = ''
   state.activeMonth = 9
+  state.salaryPeriodMode = 'current-month'
   state.beforeStatement = undefined
   await ensureHistorySalarySchema(state.db as never)
   await ensureTemporaryPayrollSchema(state.db as never)
@@ -147,6 +150,7 @@ describe('临时工资月度台账：版本保存与独立核算', () => {
   it('R-SCHOOLHIRE-20261018: 首次空库不读取三张表，建议上月且跨年正确', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2027, 0, 12))
+    state.salaryPeriodMode = 'previous-month'
     state.activeError = '三张工资表里没有数据，无法判断当前月份。'
     try {
       const ledger = await getTemporaryPayrollLedger({})

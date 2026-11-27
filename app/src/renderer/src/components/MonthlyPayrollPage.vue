@@ -81,6 +81,7 @@ import type {
 import { findMonthlyPayrollArchivedSourcePaths } from '@shared/monthlyPayrollArchiveNaming'
 import { resolveMonthlyPayrollSourceVersion } from '../monthly-payroll/sourceVersionSelection'
 import { canRequestImportFileRebuild, shouldEnsureImportFiles } from '../monthly-payroll/importFileAvailability'
+import { watchSyncDataRefresh } from '../syncDataRefresh'
 
 const props = defineProps<{
   importWatcher?: ImportWatcherStatus | null
@@ -165,6 +166,7 @@ const voucherPrintTotalPages = ref<number | null>(null)
 const voucherPrintTotalPagesLoading = ref(false)
 let voucherPageSummaryRequestId = 0
 let historyReportRequestId = 0
+let sourceVersionsRequestId = 0
 const currentDate = ref(new Date())
 let currentDateTimer: ReturnType<typeof setInterval> | null = null
 let pushingVoucherResetTimer: number | null = null
@@ -186,6 +188,7 @@ onUnmounted(() => {
   if (pushingSalaryResetTimer !== null) window.clearTimeout(pushingSalaryResetTimer)
   salaryPreviewRequestId += 1
   voucherPageSummaryRequestId += 1
+  sourceVersionsRequestId += 1
 })
 
 watch(
@@ -198,6 +201,23 @@ watch(
     void loadTemporaryStaffOption()
     // 权威来源与个税规则现在也在系统设置里改，同样要跟着重读，否则改完口径这边还是旧值。
     void loadMonthlyPayrollSettings()
+  }
+)
+
+watchSyncDataRefresh(
+  () => true,
+  async () => {
+    if (running.value || generating.value) return
+    await Promise.all([
+      refreshHistory(),
+      refreshSourceVersions(),
+      loadTemporaryStaffOption(),
+      loadMonthlyPayrollSettings(),
+      refreshTemporaryPayrollState()
+    ])
+  },
+  (error) => {
+    console.warn('同步后刷新工资报账页失败', error)
   }
 )
 
@@ -361,12 +381,15 @@ async function refreshHistory(options: { autoOpenCurrentMonth?: boolean } = {}):
 }
 
 async function refreshSourceVersions(): Promise<void> {
+  const requestId = ++sourceVersionsRequestId
   try {
     const period = selectedPeriod.value
-    sourceVersions.value = await window.salaryApi.listMonthlyPayrollSourceVersions(
+    const nextVersions = await window.salaryApi.listMonthlyPayrollSourceVersions(
       period.year,
       period.month
     )
+    if (requestId !== sourceVersionsRequestId) return
+    sourceVersions.value = nextVersions
   } catch (error) {
     console.warn('读取本月数据源版本失败', error)
   }
@@ -852,7 +875,10 @@ async function refreshTemporaryPayrollState(): Promise<void> {
       peopleCount: ledger.totals.peopleCount,
       replacedVersion: 0
     } : null
-    temporaryReconcile.value = ledger.lastReconciliation?.report ?? null
+    const salaryReconcile = salaryLedger.lastReconciliation?.report
+    const periodReconcile = ledger.lastReconciliation?.report
+    temporaryReconcile.value = (salaryReconcile && salaryReconcile.period === period ? salaryReconcile : null)
+      ?? (periodReconcile && periodReconcile.period === period ? periodReconcile : null)
   } catch (error) {
     if (requestId !== temporaryStateRequestId || period !== selectedPeriodText.value) return
     temporaryImported.value = null
@@ -867,7 +893,7 @@ async function refreshTemporaryPayrollState(): Promise<void> {
 async function runTemporaryReconcile(): Promise<boolean> {
   const declarationName = detected.value?.socialSecurityWorkbookName
   // 不适用独立核对时仍由生成端检查所需依据，保持原有适用范围。
-  if (!hasTemporaryStaff.value || !declarationName || !temporaryImported.value || temporaryImported.value.period !== selectedPeriodText.value) return true
+  if (!hasTemporaryStaff.value || !declarationName || !temporarySalaryImported.value || temporarySalaryImported.value.period !== temporarySalaryPeriod.value) return true
   const period = selectedPeriodText.value
   if (!period) return false
   const requestId = ++temporaryReconcileRequestId
@@ -1308,10 +1334,12 @@ async function confirmMonthlyPayrollIdentityFallback(
 }
 
 let personallyPaidTaxToken: string | undefined
+let blankTaxZeroToken: string | undefined
 let arrearsAttributionSelection: MonthlyPayrollArrearsAttributionSelection | undefined
 let socialActiveDiffToken: string | undefined
 watch(selectedPeriodText, () => {
   personallyPaidTaxToken = undefined
+  blankTaxZeroToken = undefined
   arrearsAttributionSelection = undefined
   socialActiveDiffToken = undefined
 })
@@ -1323,11 +1351,46 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
     monthlyPayroll: {
       ...payload.monthlyPayroll,
       personallyPaidTaxToken,
+      blankTaxZeroToken,
       arrearsAttribution: arrearsAttributionSelection,
       socialActiveDiffToken
     }
   }
   let result = await window.salaryApi.runWorkflow(name, reviewedPayload)
+  const blankTaxReview = result.monthlyPayrollBlankTaxReview
+  if (blankTaxReview) {
+    try {
+      await ElMessageBox.confirm(h('div', {}, [
+        h('p', { style: { marginBottom: '8px' } }, `${blankTaxReview.period} 所属期个税表中以下人员税额为空白（未填数字，不自动按 0 处理也不沿用旧税额）。请核对原申报文件：`),
+        h('ul', { style: { maxHeight: '45vh', overflow: 'auto', paddingLeft: '18px' } }, blankTaxReview.rows.map(row =>
+          h('li', { key: row.rowNumber }, `第 ${row.rowNumber} 行 · ${row.name}${row.idCard ? `（${row.idCard}）` : ''}：税额为空白`)
+        ))
+      ]), '核对空白个税记录', {
+        confirmButtonText: '确认按 0 元处理并继续',
+        cancelButtonText: '返回修改申报文件',
+        customClass: 'payroll-full-diff-dialog',
+        closeOnClickModal: false
+      })
+    } catch {
+      blankTaxZeroToken = undefined
+      return { ...result, warnings: ['个税表空白税额记录待人工核对'] }
+    }
+    if (JSON.stringify(currentPayload()) !== inputSignature) {
+      personallyPaidTaxToken = undefined
+      blankTaxZeroToken = undefined
+      arrearsAttributionSelection = undefined
+      socialActiveDiffToken = undefined
+      throw new Error('界面工资期或来源选择已变化，请重新预览')
+    }
+    blankTaxZeroToken = blankTaxReview.token
+    reviewedPayload = { ...reviewedPayload, monthlyPayroll: { ...reviewedPayload.monthlyPayroll, blankTaxZeroToken } }
+    try {
+      result = await window.salaryApi.runWorkflow(name, reviewedPayload)
+    } catch (error) {
+      blankTaxZeroToken = undefined
+      throw error
+    }
+  }
   const taxReview = result.monthlyPayrollPersonalTaxReview
   if (taxReview) {
     try {
@@ -1444,7 +1507,7 @@ async function runReviewedPayrollWorkflow(name: string, payload: WorkflowRunPayl
   if (socialDiffReview) {
     try {
       await ElMessageBox.confirm(h('div', {}, [
-        h('p', { style: { marginBottom: '8px' } }, `${socialDiffReview.period} 本期在职社保申报与工资表存在以下差异（如调出/退休人员单独缴纳社保或减员时间差）。默认不允许直接生成；确认后将按实际社保申报金额扣减校聘入账并继续生成报表：`),
+        h('p', { style: { marginBottom: '8px' } }, `${socialDiffReview.period} 本期在职社保申报与工资表存在以下差异（如调出/退休人员单独缴纳社保或减员时间差）。默认不允许直接生成；确认后将按实际社保申报金额入账并继续生成报表（不修改个人工资代扣）：`),
         h('ul', { style: { maxHeight: '45vh', overflow: 'auto', paddingLeft: '18px' } }, socialDiffReview.items.map((item, idx) =>
           h('li', { key: idx, style: { marginBottom: '4px' } }, item)
         ))

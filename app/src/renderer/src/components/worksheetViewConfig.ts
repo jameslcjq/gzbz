@@ -7,8 +7,6 @@ export const nonSortableFields = new Set([
 ])
 
 export const personnelDrawerTables = new Set([
-  '人事信息',
-  '在编教职工基本信息',
   '在职工资',
   '退休工资',
   '其他工资'
@@ -19,15 +17,6 @@ export const plainAllFieldTables = new Set([
   '退休工资',
   '其他工资'
 ])
-
-export const personnelDetailTabs = [
-  { id: 'basic', label: '基本信息' },
-  { id: 'edu', label: '学历职称' },
-  { id: 'cert', label: '教师资格' },
-  { id: 'teach', label: '任教' },
-  { id: 'career', label: '工作履历' },
-  { id: 'all', label: '字段详情' }
-]
 
 export const genericPersonTabs = [
   { id: 'basic', label: '基本信息' },

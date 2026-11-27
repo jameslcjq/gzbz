@@ -287,16 +287,69 @@ export type PushAllPlan = {
  * 工资业务页和一体化系统页的“全部推送”入口共用。
  * 返回 null = 用户取消或没有任何要做的事。
  */
+async function resolveUnknownPushTargets(
+  row: MonthlyPayrollRun,
+  targets: MonthlyPayrollPushTarget[]
+): Promise<{ ok: boolean; resolvedSuccess: MonthlyPayrollPushTarget[]; remaining: MonthlyPayrollPushTarget[] }> {
+  const resolvedSuccess: MonthlyPayrollPushTarget[] = []
+  const remaining: MonthlyPayrollPushTarget[] = []
+  for (const target of targets) {
+    if (pushStatusForTarget(row, target) !== 'unknown') {
+      remaining.push(target)
+      continue
+    }
+    const targetName = pushTargetText(target)
+    try {
+      await ElMessageBox.confirm(
+        `「${targetName}」上次推送结果不明（待人工核实），请先登录一体化门户核实是否已经生成对应记录，避免重复记账或重复支付：`,
+        `${targetName}推送结果待人工核实`,
+        {
+          type: 'warning',
+          distinguishCancelAndClose: true,
+          confirmButtonText: '门户已生成，标为已推送',
+          cancelButtonText: '门户未生成，重新推送'
+        }
+      )
+      await window.salaryApi.updateMonthlyPayrollPushStatus(row.id, target, 'success')
+      ElMessage.success(`已人工确认「${targetName}」推送成功，本次不再重推`)
+      resolvedSuccess.push(target)
+    } catch (action) {
+      if (action !== 'cancel') return { ok: false, resolvedSuccess, remaining: [] }
+      try {
+        await ElMessageBox.confirm(
+          `请再次确认：您已到一体化门户核实「${targetName}」尚未生成记录，允许重新推送吗？`,
+          '二次确认重新推送',
+          { type: 'warning', confirmButtonText: '确认重新推送', cancelButtonText: '取消' }
+        )
+        remaining.push(target)
+      } catch {
+        return { ok: false, resolvedSuccess, remaining: [] }
+      }
+    }
+  }
+  return { ok: true, resolvedSuccess, remaining }
+}
+
 export async function planPushAll(
   row: MonthlyPayrollRun,
   label: string
 ): Promise<PushAllPlan | null> {
   const targets = pushTargetsForRow(row)
   const skipped = targets.filter((target) => pushStatusForTarget(row, target) === 'success')
-  const pending = targets.filter((target) => pushStatusForTarget(row, target) !== 'success')
+  let pending = targets.filter((target) => pushStatusForTarget(row, target) !== 'success')
   const skipSendReview = row.salaryReviewStatus === 'success'
   if (!pending.length && skipSendReview) {
     ElMessage.info('这条记录的推送和工资送审都已完成，无需再全部推送；要重推某一项请用对应的单项推送按钮')
+    return null
+  }
+  const unknownResolution = await resolveUnknownPushTargets(row, pending)
+  if (!unknownResolution.ok) return null
+  if (unknownResolution.resolvedSuccess.length) {
+    skipped.push(...unknownResolution.resolvedSuccess)
+    pending = unknownResolution.remaining
+  }
+  if (!pending.length && skipSendReview) {
+    ElMessage.info('所有待核实项目已确认为已推送，且工资送审已完成，无需继续推送')
     return null
   }
   if (!(await confirmPushTargets(row, pending))) return null
@@ -328,6 +381,11 @@ export async function confirmPushTargets(
     )
     return false
   }
+  const unknownTargets = targets.filter((target) => pushStatusForTarget(row, target) === 'unknown')
+  if (unknownTargets.length) {
+    const resolved = await resolveUnknownPushTargets(row, targets)
+    if (!resolved.ok || resolved.remaining.length === 0) return false
+  }
   const repushTargets = targets.filter((target) => {
     const status = pushStatusForTarget(row, target)
     return status === 'success' || status === 'needs-repush'
@@ -352,8 +410,39 @@ export async function pushSchoolHireVoucher(output: import('@shared/temporaryPay
   if (!output.hasAccountingVoucher) throw new Error('尚未生成校聘记账凭证')
   schoolHirePreparing = true
   try {
-    await ElMessageBox.confirm(output.pushStatus === 'success' ? '此校聘凭证已成功推送。确认仍要重复推送吗？' : output.pushStatus === 'failed' ? '上次校聘凭证未确认成功，请先核对门户中是否已入账，避免重复。确认推送吗？' : `推送${output.period.replace('-', '')}校聘工资第${output.version}版记账凭证？`, '推送校聘凭证', { type: 'warning', confirmButtonText: '确认推送', cancelButtonText: '取消' })
-    const prepared = await window.salaryApi.setTemporaryPayrollVoucherPush({ outputId: output.id, status: 'queued', confirmRepeat: output.pushStatus === 'success' })
+    let confirmRepeat = output.pushStatus === 'success'
+    if (output.pushStatus === 'unknown') {
+      try {
+        await ElMessageBox.confirm(
+          '上次校聘凭证推送结果不明（待人工核实），请先登录一体化门户账务凭证列表核实是否已经生成：',
+          '校聘凭证推送结果待人工核实',
+          {
+            type: 'warning',
+            distinguishCancelAndClose: true,
+            confirmButtonText: '门户已生成，标为已推送',
+            cancelButtonText: '门户未生成，重新推送'
+          }
+        )
+        await window.salaryApi.setTemporaryPayrollVoucherPush({
+          outputId: output.id,
+          status: 'success',
+          confirmRepeat: true
+        })
+        ElMessage.success('已人工确认校聘凭证推送成功')
+        return
+      } catch (action) {
+        if (action !== 'cancel') throw action
+        await ElMessageBox.confirm(
+          '请再次确认：您已到一体化门户核实该校聘凭证尚未生成，现在重新推送？',
+          '二次确认重新推送',
+          { type: 'warning', confirmButtonText: '确认重新推送', cancelButtonText: '取消' }
+        )
+        confirmRepeat = true
+      }
+    } else {
+      await ElMessageBox.confirm(output.pushStatus === 'success' ? '此校聘凭证已成功推送。确认仍要重复推送吗？' : output.pushStatus === 'failed' ? '上次校聘凭证未确认成功，请先核对门户中是否已入账，避免重复。确认推送吗？' : `推送${output.period.replace('-', '')}校聘工资第${output.version}版记账凭证？`, '推送校聘凭证', { type: 'warning', confirmButtonText: '确认推送', cancelButtonText: '取消' })
+    }
+    const prepared = await window.salaryApi.setTemporaryPayrollVoucherPush({ outputId: output.id, status: 'queued', confirmRepeat })
     try {
       if (pushInProgress.value || pendingPushQueue.value.length || pendingPushAutomation.value) throw new Error('已有推送任务，请等待完成')
       if (!prepared.fileBase64 || !prepared.fileSize) throw new Error('没有取得经过校验的校聘凭证内容')

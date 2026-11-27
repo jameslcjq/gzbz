@@ -65,8 +65,8 @@ describe('对人', () => {
     local('ID-CHEN', '陈春建', [2915, 2173, 1000, 985])
   ]
 
-  it('第一年没有编号：按姓名对；错别字对不上时给出只差一个字的候选', () => {
-    const result = matchSalaryBrief({ records, active, codeToIdCard: new Map(), idCardToCode: new Map(), assignments: {} })
+  it('按姓名唯一匹配；错别字对不上时给出只差一个字的候选', () => {
+    const result = matchSalaryBrief({ records, active, assignments: {} })
     expect(result.matches.map((item) => [item.record.name, item.person.idCard, item.via])).toEqual([
       ['叶志中', 'ID-YE', 'name'],
       ['陈春建', 'ID-CHEN', 'name']
@@ -76,44 +76,24 @@ describe('对人', () => {
     expect(result.unmatched[0].candidates).toEqual([{ idCard: 'ID-HUI', name: '惠晶晶' }])
   })
 
-  it('人工指定后对上；第二年按编号对，姓名写错也不影响', () => {
-    const assigned = matchSalaryBrief({ records, active, codeToIdCard: new Map(), idCardToCode: new Map(), assignments: { '6182010254': 'ID-HUI' } })
+  it('人工指定后对上，且优先于姓名匹配', () => {
+    const assigned = matchSalaryBrief({ records, active, assignments: { '6182010254': 'ID-HUI' } })
     expect(assigned.unmatched).toEqual([])
-    const byCode = matchSalaryBrief({
-      records,
-      active,
-      codeToIdCard: new Map([['6182010254', 'ID-HUI']]),
-      idCardToCode: new Map([['ID-HUI', '6182010254']]),
-      assignments: {}
-    })
-    expect(byCode.matches.find((item) => item.record.name === '慧晶晶')?.via).toBe('code')
+    expect(assigned.matches.find((item) => item.record.name === '慧晶晶')?.via).toBe('assigned')
   })
 
   it('重名不猜，交人工指定', () => {
     const dup = [...active, local('ID-YE2', '叶志中', [0, 0, 0, 0])]
-    const result = matchSalaryBrief({ records, active: dup, codeToIdCard: new Map(), idCardToCode: new Map(), assignments: {} })
+    const result = matchSalaryBrief({ records, active: dup, assignments: {} })
     const item = result.unmatched.find((entry) => entry.record.name === '叶志中')
     expect(item?.reason).toContain('同名')
     expect(item?.candidates.map((candidate) => candidate.idCard).sort()).toEqual(['ID-YE', 'ID-YE2'])
-  })
-
-  it('姓名对上了但人事信息里记的编号不同：不对，交人工', () => {
-    const result = matchSalaryBrief({
-      records,
-      active,
-      codeToIdCard: new Map([['9999', 'ID-YE']]),
-      idCardToCode: new Map([['ID-YE', '9999']]),
-      assignments: {}
-    })
-    expect(result.unmatched.find((entry) => entry.record.name === '叶志中')?.reason).toContain('不一致')
   })
 
   it('本地有、简表没有的人单独列出', () => {
     const result = matchSalaryBrief({
       records: records.filter((record) => record.name !== '陈春建'),
       active,
-      codeToIdCard: new Map(),
-      idCardToCode: new Map(),
       assignments: { '6182010254': 'ID-HUI' }
     })
     expect(result.localOnly.map((person) => person.name)).toEqual(['陈春建'])
@@ -128,7 +108,7 @@ describe('差异', () => {
       local('ID-HUI', '惠晶晶', [2398, 0, 578, 985]),
       local('ID-CHEN', '陈春建', [2915, 2173, 1000, 985])
     ]
-    const matches = matchSalaryBrief({ records, active, codeToIdCard: new Map(), idCardToCode: new Map(), assignments: { '6182010254': 'ID-HUI' } }).matches
+    const matches = matchSalaryBrief({ records, active, assignments: { '6182010254': 'ID-HUI' } }).matches
     const changes = diffSalaryBrief(matches)
     expect(changes.map((change) => [change.name, change.field, change.localValue, change.briefValue, change.flag])).toEqual([
       ['叶志中', '薪级工资', 1100, 1196, 'normal'],

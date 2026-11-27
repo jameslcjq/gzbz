@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { invoiceProgress, selectInstallmentAmount, historicalInvoiceEntries } from '../../src/shared/invoiceInstallments'
 import { activeBatchDetails, assertInvoiceOverwriteAllowed, cancelInstallmentBatch, saveInstallment } from '../../src/main/reimbursement/services/invoiceInstallmentService'
 import { saveSourceReimbursementItem, sourceAlreadyReimbursed } from '../../src/main/reimbursement/services/sourceReimbursementService'
 
-const state = vi.hoisted(() => ({ db: null as any, handlers: new Map<string, (...args: any[]) => any>() }))
+const state = vi.hoisted(() => ({ db: null as any, dir: '', handlers: new Map<string, (...args: any[]) => any>() }))
 vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: any) => state.handlers.set(name, fn) }, shell: {} }))
 vi.mock('../../src/main/reimbursement/db/client', () => ({ getDb: () => state.db }))
-vi.mock('../../src/main/reimbursement/paths', () => ({ getReimbursementExportDir: () => '', getUniqueReimbursementExportPath: (name: string) => require('node:path').join('', name) }))
+vi.mock('../../src/main/reimbursement/paths', () => ({ getReimbursementExportDir: () => state.dir, getUniqueReimbursementExportPath: (name: string) => join(state.dir, name) }))
 // 真实实现从 app_settings 的 unit 这个 JSON 里取单位信息，测试里照做，
 // 这样「有没有设置单位代码」能在用例里控制（原来固定返回空串，等于永远走不到真实取值）。
 vi.mock('../../src/main/reimbursement/services/settingsService', () => ({
@@ -47,13 +49,26 @@ const detail = (amount = 50000) => ({ amount, invoiceNo: 'test-001', payeeName: 
 const call = (name: string, ...args: any[]) => state.handlers.get(`reimbursement:${name}`)!(null, ...args)
 beforeEach(() => {
   state.db = makeDb()
+  state.dir = mkdtempSync(join(tmpdir(), 'invoice-installments-'))
   state.db.exec(`INSERT INTO invoice (id,invoice_no,total_amount,pay_amount,payee_name,payee_bank,payee_account,reimbursement_subject,summary,dept_eco_class)
     VALUES(1,'test-001',150000,150000,'单位','银行','123','办公费','支付办公费','30201');`)
   state.db.exec(`INSERT INTO app_settings (key, value) VALUES ('unit', '{"unitFullName":"沭阳塘沟高级中学","unitImportCode":"019124","unitShort":"塘沟高中"}')`)
   state.db.exec(readFileSync('src/main/reimbursement/db/migrations/032_invoice_installments.sql', 'utf8'))
   setupReimbursementIpc()
 })
-afterEach(() => state.db.close())
+afterEach(() => {
+  state.db.close()
+  rmSync(state.dir, { recursive: true, force: true })
+})
+
+async function prepareAndConfirm(invoiceIds: number[], dateStr: string, overrides?: Record<string, any>) {
+  const prepared = await call('prepareBatchPackage', invoiceIds, dateStr, overrides)
+  if (!prepared.success) return prepared
+  return call('confirmBatch', invoiceIds, dateStr, prepared.data.batchNo, overrides, {
+    importPath: prepared.data.importPath,
+    reportFingerprint: prepared.data.reportFingerprint,
+  })
+}
 
 describe('报账导入表的单位代码', () => {
   // 单位设置写在 app_settings 的 unit 这个 JSON 里；这里原先直接读扁平的 unit_code 行，
@@ -137,7 +152,7 @@ describe('分批报账完整流程', () => {
   })
   it('15万分三笔5万，第三次才进入已报，原金额不变，各批独立保留', async () => {
     for (let n = 1; n <= 3; n++) {
-      const result = await call('confirmBatch', [1], '2026-09-15', `2026091500${n}`, { 1: { amount: 50000 } })
+      const result = await prepareAndConfirm([1], '2026-09-15', { 1: { amount: 50000 } })
       expect(result.success, result.error).toBe(true)
       expect(row().status).toBe(n === 3 ? '已报销' : '待报销')
       expect(invoiceProgress(row()).remaining).toBe((3 - n) * 5000000)
@@ -153,29 +168,40 @@ describe('分批报账完整流程', () => {
   // 所以批次报表只能按发票 ID 读时回补——老批次靠的就是这条路。
   it('批次报表带出登记时填的备注，且报账后改备注也跟着更新', async () => {
     state.db.exec(`UPDATE invoice SET notes = '一共两张  暂付1300' WHERE id = 1`)
-    expect((await call('confirmBatch', [1], '2026-09-15', 'N1', { 1: { amount: 50000 } })).success).toBe(true)
+    const confirmed = await prepareAndConfirm([1], '2026-09-15', { 1: { amount: 50000 } })
+    expect(confirmed.success).toBe(true)
+    const batchNo = confirmed.data.batchNo
 
-    const report = await call('getBatchReport', 'N1')
+    const report = await call('getBatchReport', batchNo)
     expect(report.data.detailRows[0].notes).toBe('一共两张  暂付1300')
 
     // report_json 里不留备注：它是当前值的副本，存进去只会过期，还会让同步的
     // 批次行因为改一条备注而产生无谓变更。
-    const cached = state.db.prepare("SELECT report_json FROM reimbursement_batch WHERE batch_no = 'N1'").get() as any
+    const cached = state.db.prepare('SELECT report_json FROM reimbursement_batch WHERE batch_no = ?').get(batchNo) as any
     expect(JSON.parse(cached.report_json).detailRows[0]).not.toHaveProperty('notes')
 
     state.db.exec(`UPDATE invoice SET notes = '改过的备注' WHERE id = 1`)
-    expect((await call('getBatchReport', 'N1')).data.detailRows[0].notes).toBe('改过的备注')
+    expect((await call('getBatchReport', batchNo)).data.detailRows[0].notes).toBe('改过的备注')
   })
 
   it('撤销中间批次只释放5万，重新报完恢复归档，撤销的批次不能重复使用', async () => {
-    for (let n = 1; n <= 3; n++) await call('confirmBatch', [1], '2026-09-15', `B${n}`, { 1: { amount: 50000 } })
-    expect(cancelInstallmentBatch(state.db, 'B2')).toBe(1)
-    expect(cancelInstallmentBatch(state.db, 'B2')).toBe(0)
+    const batchNos: string[] = []
+    for (let n = 1; n <= 3; n++) {
+      const res = await prepareAndConfirm([1], '2026-09-15', { 1: { amount: 50000 } })
+      expect(res.success).toBe(true)
+      batchNos.push(res.data.batchNo)
+    }
+    expect(cancelInstallmentBatch(state.db, batchNos[1])).toBe(1)
+    expect(cancelInstallmentBatch(state.db, batchNos[1])).toBe(0)
     expect(row().status).toBe('待报销')
     expect(invoiceProgress(row()).remaining).toBe(5000000)
-    expect((await call('getBatchReport', 'B2')).success).toBe(false)
-    expect((await call('confirmBatch', [1], '2026-09-15', 'B2', { 1: { amount: 50000 } })).success).toBe(false)
-    expect((await call('confirmBatch', [1], '2026-09-15', 'B4', { 1: { amount: 50000 } })).success).toBe(true)
+    expect((await call('getBatchReport', batchNos[1])).success).toBe(false)
+    const prepForReuse = await call('prepareBatchPackage', [1], '2026-09-15', { 1: { amount: 50000 } })
+    expect((await call('confirmBatch', [1], '2026-09-15', batchNos[1], { 1: { amount: 50000 } }, {
+      importPath: prepForReuse.data.importPath,
+      reportFingerprint: prepForReuse.data.reportFingerprint,
+    })).success).toBe(false)
+    expect((await prepareAndConfirm([1], '2026-09-15', { 1: { amount: 50000 } })).success).toBe(true)
     expect(row().status).toBe('已报销')
     expect(activeBatchDetails(state.db).reduce((sum, d) => sum + d.amount, 0)).toBe(150000)
   })
@@ -242,22 +268,25 @@ describe('撤销已推送到一体化的批次', () => {
   // 回测发现：批次推送成功后在本地撤销，一体化里那批记录还在，界面却没有任何提示；
   // 发票退回「待报销」后再报一次，同一笔钱在一体化里就有两条。
   it('撤销已推送批次时返回 wasPushed，并在批次记录上留痕', async () => {
-    expect((await call('confirmBatch', [1], '2026-09-15', 'P1', { 1: { amount: 50000 } })).success).toBe(true)
-    state.db.exec(`UPDATE reimbursement_batch SET push_status = 'success', push_message = '已推送 1 条' WHERE batch_no = 'P1'`)
-    const res = await call('revertBatch', 'P1', 'ok')
+    const confirmed = await prepareAndConfirm([1], '2026-09-15', { 1: { amount: 50000 } })
+    expect(confirmed.success).toBe(true)
+    const batchNo = confirmed.data.batchNo
+    state.db.prepare(`UPDATE reimbursement_batch SET push_status = 'success', push_message = '已推送 1 条' WHERE batch_no = ?`).run(batchNo)
+    const res = await call('revertBatch', batchNo, 'ok')
     expect(res.success).toBe(true)
     expect(res.data).toEqual({ affected: 1, wasPushed: true })
-    const batch = state.db.prepare(`SELECT push_status, push_message FROM reimbursement_batch WHERE batch_no = 'P1'`).get()
+    const batch = state.db.prepare(`SELECT push_status, push_message FROM reimbursement_batch WHERE batch_no = ?`).get(batchNo)
     expect(batch.push_status).toBe('success')
-    expect(batch.push_message).toContain('需在一体化删除对应记录')
+    expect(batch.push_message).toContain('需在一体化核对并删除对应记录')
     expect(row().status).toBe('待报销')
   })
 
   it('未推送批次撤销不打推送标记', async () => {
-    await call('confirmBatch', [1], '2026-09-15', 'P2', { 1: { amount: 50000 } })
-    const res = await call('revertBatch', 'P2', 'ok')
+    const confirmed = await prepareAndConfirm([1], '2026-09-15', { 1: { amount: 50000 } })
+    const batchNo = confirmed.data.batchNo
+    const res = await call('revertBatch', batchNo, 'ok')
     expect(res.data).toEqual({ affected: 1, wasPushed: false })
-    const batch = state.db.prepare(`SELECT push_message FROM reimbursement_batch WHERE batch_no = 'P2'`).get()
+    const batch = state.db.prepare(`SELECT push_message FROM reimbursement_batch WHERE batch_no = ?`).get(batchNo)
     expect(String(batch?.push_message ?? '')).not.toContain('一体化')
   })
 })

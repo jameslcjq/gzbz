@@ -31,7 +31,7 @@ export async function closeTemporaryPayrollMonth(input: { outputId: number }): P
       if (!output || !output.is_current || output.outdated) throw new Error('校聘报表已过期或不属于当前单位，请重新生成后月结')
       const meta = JSON.parse(output.voucher_json)
       if (meta.accounting !== true) throw new Error('请先生成完整的校聘工资报账报表和记账凭证')
-      if (meta.pushStatus === 'queued') throw new Error('校聘凭证正在推送，请核实结果后再月结')
+      if (meta.pushStatus === 'queued' || meta.pushStatus === 'unknown') throw new Error('校聘凭证正在推送或结果待核实，请核实结果后再月结')
       const period = `${output.year}-${String(output.month).padStart(2, '0')}`
       const snapshot = parseTemporaryPayrollReportSnapshot(output.report_json, period, output.import_version)
       const reportPeriod = JSON.parse(output.report_json).outputOptions?.reportPeriod

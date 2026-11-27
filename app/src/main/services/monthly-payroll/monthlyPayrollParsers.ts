@@ -155,35 +155,72 @@ export async function parseTaxWorkbook(filePath: string): Promise<TaxSummary> {
   const periodEndIndex = findHeaderIndex(headers, ['税款所属期止', '税款所属期终', '税款所属期结束', '所得期间止'])
   const periodIndex = findHeaderIndex(headers, ['税款所属期', '所得期间'])
   const taxRows: TaxPerson[] = []
+  const blankTaxRows: TaxPerson[] = []
   const missingIdCards: TaxPerson[] = []
   const invalidPeriodRows: TaxPerson[] = []
   const periods = new Map<string, PayrollPeriodRange>()
+  const sheetOrigin = XLSX.utils.decode_range(sheet['!ref'] ?? 'A1').s
 
   for (let index = headerIndex + 1; index < rows.length; index += 1) {
     const row = rows[index]
+    const name = text(row[nameIndex])
+    const idCard = normalizeIdCard(row[idIndex])
     const rawTaxAmount = text(row[amountIndex])
-    // 空白表示文件没有提供税额；明确的 0 必须保留，用来清掉工资表中的旧税额。
-    if (!rawTaxAmount) continue
-    const taxAmount = num(row[amountIndex])
+    const compactName = name.replace(/\s+/g, '')
+    // 跳过完全空白行和表尾合计/小计行
+    if (!name && !idCard && !rawTaxAmount) continue
+    if (!idCard && /^(合计|小计|总计|汇总)/.test(compactName)) continue
+
+    const rawCell = sheet[XLSX.utils.encode_cell({ r: sheetOrigin.r + index, c: sheetOrigin.c + amountIndex })] as XLSX.CellObject | undefined
+    if (rawCell?.t === 'e' || (rawCell?.f && rawCell.v == null)) {
+      const detail = String(rawCell?.w ?? rawCell?.v ?? '公式错误')
+      throw new Error(`个税文件第${index + 1}行（${name || idCard || '未命名'}）税额公式错误或缺少计算结果（${detail}），已阻止报账，请在 Excel 中核查后重新保存`)
+    }
+
+    const periodStartValue = periodStartIndex >= 0
+      ? mergedCellValue(sheet, rows, index, periodStartIndex)
+      : periodIndex >= 0
+        ? mergedCellValue(sheet, rows, index, periodIndex)
+        : undefined
+    const periodEndValue = periodEndIndex >= 0
+      ? mergedCellValue(sheet, rows, index, periodEndIndex)
+      : periodIndex >= 0
+        ? mergedCellValue(sheet, rows, index, periodIndex)
+        : undefined
+
+    // 人员存在但金额为空白：不自动按 0 覆盖，也不沿用旧税额，记入 blankTaxRows 转人工核对。
+    if (!rawTaxAmount) {
+      if (!name && !idCard) continue
+      const blankItem: TaxPerson = {
+        idCard,
+        name,
+        taxAmount: 0,
+        rowNumber: index + 1
+      }
+      blankTaxRows.push(blankItem)
+      const hasPeriod = addPeriodRange(periods, { startValue: periodStartValue, endValue: periodEndValue })
+      if (!hasPeriod && (periodStartIndex >= 0 || periodEndIndex >= 0 || periodIndex >= 0)) {
+        invalidPeriodRows.push(blankItem)
+      }
+      continue
+    }
+
+    const cleanedAmount = rawTaxAmount.replace(/[,\s]/g, '')
+    if (!/^-?\d+(\.\d+)?$/.test(cleanedAmount) || !Number.isFinite(Number(cleanedAmount)) || !Number.isSafeInteger(Math.round(Number(cleanedAmount) * 100))) {
+      throw new Error(`个税文件第${index + 1}行（${name || idCard || '未命名'}）税额内容「${rawTaxAmount}」不是有效金额，已阻止报账，请核实原申报文件`)
+    }
+    const taxAmount = Number(cleanedAmount)
     const item = {
-      idCard: normalizeIdCard(row[idIndex]),
-      name: text(row[nameIndex]),
+      idCard,
+      name,
       taxAmount: roundMoney(taxAmount),
       rowNumber: index + 1
     }
     taxRows.push(item)
     if (!item.idCard) missingIdCards.push(item)
     const hasPeriod = addPeriodRange(periods, {
-      startValue: periodStartIndex >= 0
-        ? mergedCellValue(sheet, rows, index, periodStartIndex)
-        : periodIndex >= 0
-          ? mergedCellValue(sheet, rows, index, periodIndex)
-          : undefined,
-      endValue: periodEndIndex >= 0
-        ? mergedCellValue(sheet, rows, index, periodEndIndex)
-        : periodIndex >= 0
-          ? mergedCellValue(sheet, rows, index, periodIndex)
-          : undefined
+      startValue: periodStartValue,
+      endValue: periodEndValue
     })
     if (!hasPeriod) invalidPeriodRows.push(item)
   }
@@ -191,6 +228,7 @@ export async function parseTaxWorkbook(filePath: string): Promise<TaxSummary> {
   return {
     totalTax: roundMoney(taxRows.reduce((sum, row) => sum + row.taxAmount, 0)),
     rows: taxRows,
+    blankTaxRows,
     missingIdCards,
     invalidPeriodRows,
     periods: Array.from(periods.values())

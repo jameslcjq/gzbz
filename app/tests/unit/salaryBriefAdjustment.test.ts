@@ -64,13 +64,8 @@ function addActive(idCard: string, name: string, amounts: [number, number, numbe
     .run(name, idCard, batch, ...amounts)
 }
 
-function addHr(idCard: string, name: string, code = ''): void {
-  state.db!.prepare(`INSERT INTO "人事信息" ("姓名","身份证号码","人员编号") VALUES (?,?,?)`).run(name, idCard, code)
-}
-
 const active = (idCard: string) =>
   state.db!.prepare(`SELECT "岗位工资","薪级工资" FROM "在职工资" WHERE "证件号码" = ? AND "工资批次编码" = '001'`).get(idCard) as { 岗位工资: number; 薪级工资: number }
-const hrCode = (idCard: string) => (state.db!.prepare(`SELECT "人员编号" AS c FROM "人事信息" WHERE "身份证号码" = ?`).get(idCard) as { c: string }).c
 
 beforeEach(() => {
   state.root = mkdtempSync(join(tmpdir(), 'gzbz-brief-'))
@@ -78,7 +73,6 @@ beforeEach(() => {
   state.db = new DatabaseSync(':memory:')
   state.db.exec(`
     CREATE TABLE "在职工资" (id INTEGER PRIMARY KEY, "姓名" TEXT, "证件号码" TEXT, "工资批次编码" TEXT, "业务年度" TEXT DEFAULT '2026', "月份" TEXT DEFAULT '10', "岗位工资" REAL, "薪级工资" REAL, "岗位津贴" REAL, "生活补贴" REAL, md_updated_at TEXT); ALTER TABLE "在职工资" ADD COLUMN sync_uid TEXT; CREATE TRIGGER "uid_在职工资" AFTER INSERT ON "在职工资" BEGIN UPDATE "在职工资" SET sync_uid='test-'||NEW.id WHERE id=NEW.id; END;
-    CREATE TABLE "人事信息" (id INTEGER PRIMARY KEY, "姓名" TEXT, "身份证号码" TEXT, "人员编号" TEXT, md_updated_at TEXT); ALTER TABLE "人事信息" ADD COLUMN sync_uid TEXT; CREATE TRIGGER "uid_人事信息" AFTER INSERT ON "人事信息" BEGIN UPDATE "人事信息" SET sync_uid='test-'||NEW.id WHERE id=NEW.id; END;
     CREATE TABLE operation_batches (id INTEGER PRIMARY KEY, sync_uid TEXT, kind TEXT, target_type TEXT, target_name TEXT, reason TEXT, meta_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TRIGGER batch_uid AFTER INSERT ON operation_batches WHEN NEW.sync_uid IS NULL BEGIN UPDATE operation_batches SET sync_uid='test-batch-'||NEW.id WHERE id=NEW.id; END;
     CREATE TABLE record_change_logs (id INTEGER PRIMARY KEY, batch_id INTEGER, table_name TEXT, worksheet_name TEXT, record_id INTEGER, action TEXT, before_values TEXT, after_values TEXT);
@@ -88,8 +82,6 @@ beforeEach(() => {
   addActive('A', '叶志中', [2404, 1100, 882, 985])
   addActive('A', '叶志中', [0, 0, 0, 0], '002') // 数币批次不参加比对
   addActive('H', '惠晶晶', [2398, 0, 578, 985])
-  addHr('A', '叶志中')
-  addHr('H', '惠晶晶')
 })
 afterEach(() => {
   state.db?.close()
@@ -101,25 +93,19 @@ const rows = [
   [2, '测试学校', '254', '慧晶晶', '见习试用', 1563, 0, 0, 578, 985]
 ]
 
-describe('R-GZ-20261014-16 重复人员编号不得自动选人', () => {
-  it.each([false, true])('不受人事记录顺序影响，reverse=%s', async (reverse) => {
-    state.db!.exec('DELETE FROM "人事信息"; DELETE FROM "在职工资";')
+describe('在职工资同名人员不得自动猜选', () => {
+  it('同名时列为未匹配交人工指定，人工指定后准确写入目标人', async () => {
+    state.db!.exec('DELETE FROM "在职工资";')
     addActive('TEST-A', '虚构甲', [100, 0, 0, 0])
-    addActive('TEST-B', '虚构乙', [100, 0, 0, 0])
-    for (const id of reverse ? ['TEST-B', 'TEST-A'] : ['TEST-A', 'TEST-B']) addHr(id, id)
-    state.db!.exec(`UPDATE "人事信息" SET "人员编号"='DUP'`)
-    const filePath = writeBrief([[1, '虚构单位', 'DUP', '虚构乙', '测试级别', 150, 150, 0, 0, 0]])
+    addActive('TEST-B', '虚构甲', [100, 0, 0, 0])
+    const filePath = writeBrief([[1, '虚构单位', 'CODE-1', '虚构甲', '测试级别', 150, 150, 0, 0, 0]])
     const preview = await previewSalaryBrief({ filePath })
     expect(preview.changes).toEqual([])
     expect(preview.unmatched).toHaveLength(1)
-    expect(preview.unmatched[0].reason).toContain('重复')
-    const result = await applySalaryBrief({ filePath, selectedKeys: ['TEST-A|岗位工资', 'TEST-B|岗位工资'] })
-    expect(result.updatedFields).toBe(0)
-    expect(active('TEST-A').岗位工资).toBe(100)
-    expect(active('TEST-B').岗位工资).toBe(100)
-    const assigned = await previewSalaryBrief({ filePath, assignments: { DUP: 'TEST-B' } })
+    expect(preview.unmatched[0].reason).toContain('同名')
+    const assigned = await previewSalaryBrief({ filePath, assignments: { 'CODE-1': 'TEST-B' } })
     expect(assigned.changes).toHaveLength(1)
-    await applySalaryBrief({ filePath, assignments: { DUP: 'TEST-B' }, selectedKeys: assigned.changes.map(c => c.key) })
+    await applySalaryBrief({ filePath, assignments: { 'CODE-1': 'TEST-B' }, selectedKeys: assigned.changes.map(c => c.key) })
     expect(active('TEST-A').岗位工资).toBe(100)
     expect(active('TEST-B').岗位工资).toBe(150)
   })
@@ -152,7 +138,7 @@ describe('调资简表写入（本地数据模式）', () => {
     expect(result.updatedFields).toBe(0)
     expect(active('A').薪级工资).toBe(1100)
   })
-  it('预览：按姓名对上的记编号；错别字给候选；清零默认要人确认', async () => {
+  it('预览：按姓名匹配；错别字给候选；清零默认要人确认', async () => {
     const path = writeBrief(rows)
     const preview = await previewSalaryBrief({ filePath: path })
     expect(preview.mode).toBe('integrated')
@@ -162,7 +148,7 @@ describe('调资简表写入（本地数据模式）', () => {
     expect(preview.changes.map((change) => [change.name, change.field, change.flag])).toEqual([['叶志中', '薪级工资', 'normal']])
   })
 
-  it('写入只改勾选的项、只改 001 批次；人员编号记进人事信息；第二年按编号对', async () => {
+  it('写入只改勾选的项、只改 001 批次并标记当月未月结报表过期', async () => {
     const path = writeBrief(rows)
     const assignments = { '254': 'H' }
     const preview = await previewSalaryBrief({ filePath: path, assignments })
@@ -174,14 +160,7 @@ describe('调资简表写入（本地数据模式）', () => {
     expect(result.updatedFields).toBe(1)
     expect(active('A')).toEqual({ 岗位工资: 2404, 薪级工资: 1196 })
     expect(active('H').岗位工资).toBe(2398) // 清零没勾，不动
-    expect(hrCode('A')).toBe('001')
-    expect(hrCode('H')).toBe('254')
     expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get()!.is_outdated).toBe(1)
-
-    // 第二年：不用再指定，按编号对上
-    const next = await previewSalaryBrief({ filePath: path })
-    expect(next.unmatched).toEqual([])
-    expect(next.changes.map((change) => change.name)).toEqual(['惠晶晶'])
   })
 
   it('撤销上次写入：只恢复写入后没再改过的格子', async () => {
@@ -196,38 +175,13 @@ describe('调资简表写入（本地数据模式）', () => {
     expect(active('A').薪级工资).toBe(1100)
     expect(active('H').岗位工资).toBe(100) // 写入后被改过：不覆盖
     expect(reverted.skippedRows).toBe(1)
-    expect(hrCode('A')).toBe('')
     expect(state.db!.prepare('SELECT is_outdated FROM monthly_payroll_runs WHERE id=1').get()!.is_outdated).toBe(1)
     await expect(revertLastSalaryBrief()).rejects.toThrow('没有可撤销')
   })
 })
 
-describe('人员编号唯一', () => {
-  it('编号记在已调出的人名下：人工指定给别人时不写，提示更正', async () => {
-    addHr('X', '已调出的人', '001') // 不在在职工资里
-    const path = writeBrief(rows)
-    const first = await previewSalaryBrief({ filePath: path })
-    expect(first.unmatched.find((item) => item.personCode === '001')?.reason).toContain('不在在职工资里')
-    const assignments = { '001': 'A', '254': 'H' }
-    const preview = await previewSalaryBrief({ filePath: path, assignments })
-    expect(preview.warnings.join(' ')).toContain('已记在人事信息的另一人名下')
-    await applySalaryBrief({ filePath: path, assignments, selectedKeys: [] })
-    expect(hrCode('A')).toBe('')
-    expect(hrCode('H')).toBe('254')
-  })
-
-  it('此人已有不同的编号：不改，提示核实', async () => {
-    state.db!.exec(`UPDATE "人事信息" SET "人员编号" = '999' WHERE "身份证号码" = 'A'`)
-    const path = writeBrief(rows)
-    const preview = await previewSalaryBrief({ filePath: path, assignments: { '001': 'A', '254': 'H' } })
-    expect(preview.warnings.join(' ')).toContain('已记人员编号 999，与简表 001 不一致')
-    await applySalaryBrief({ filePath: path, assignments: { '001': 'A', '254': 'H' }, selectedKeys: [] })
-    expect(hrCode('A')).toBe('999')
-  })
-})
-
 describe('工资表模式', () => {
-  it('不改在职工资，只导出差异清单；人员编号照样记下', async () => {
+  it('不改在职工资，只导出差异清单', async () => {
     state.mode = 'salary-workbook'
     const path = writeBrief(rows)
     const preview = await previewSalaryBrief({ filePath: path, assignments: { '254': 'H' } })
@@ -241,6 +195,5 @@ describe('工资表模式', () => {
       ['叶志中', '薪级工资', ''],
       ['惠晶晶', '岗位工资', '简表为 0']
     ])
-    expect(hrCode('H')).toBe('254')
   })
 })

@@ -1,7 +1,4 @@
-import { readWorkbookBuffer } from './readExternalWorkbook'
-import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
-import * as XLSX from 'xlsx'
 import {
   all,
   get,
@@ -20,17 +17,11 @@ import { getWorksheetLocalColumns, quoteIdentifier } from '../db/schema'
 import { readWorksheetMetadata } from '../db/metadata'
 import {
   getHeaderAliases,
-  getMultiRowConfig,
   getSplitConfig,
   inferWorksheet,
   type SplitConfig
 } from './worksheetInference'
-import {
-  findSheetForWorksheet,
-  isNumericCell,
-  readWorkbookRows,
-  shouldUseMultiRowConfig
-} from './excelWorkbookRows'
+import { readWorkbookRows } from './excelWorkbookRows'
 import { normalizeTownshipAllowanceImportedRows } from './township-allowance/townshipAllowance'
 import {
   normalizeRankResumeImportedRows,
@@ -38,10 +29,6 @@ import {
 } from './rankResumeImport'
 import { readUnitSettings } from './unitSettings'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
-import {
-  assertExternalArchiveForRead,
-  withExternalReadTimeout
-} from '../security/externalFileGuard'
 import { applyIntegratedComputedFieldsToRows } from './monthly-payroll/integratedPayrollRules'
 import { markIntegratedPeriodRunsOutdated } from './monthly-payroll/monthlyPayrollRuns'
 import { invalidateWorksheetPayrollRuns } from './monthly-payroll/invalidateWorksheetPayrollRuns'
@@ -49,7 +36,6 @@ import { assertIntegratedAutoImportPeriod } from './monthly-payroll/integratedAu
 import { assertNoRetirementImportConflict } from './monthly-payroll/retirementImportConflictGuard'
 import type { PayrollPeriod } from './monthly-payroll/payrollPeriod'
 import { createOperationBatch, logRowsBeforeDelete } from './operationLog'
-import { parseEducationCell, parseWorkHistoryLine } from './hrDetailChildParsers'
 import {
   getIdentityColumnName,
   getPersonnelStatusColumnName,
@@ -223,7 +209,6 @@ export async function previewExcelFile(
   let sanitizedRows = dedupeRowsByUniqueKey(rawRows, columnHeaderMap, uniqueColumnName, partitionColumnNames)
   await applyTownshipIdCardsToRows(database, worksheet, columns, sanitizedRows)
   sanitizedRows = dedupeMappedRowsByUniqueKey(sanitizedRows, uniqueColumnName, partitionColumnNames)
-  applyHrDetailDerivedFields(worksheet, columns, sanitizedRows)
   await applyTownshipUnitFullNames(database, worksheet, columns, sanitizedRows)
   sanitizeRetainedImportRows(worksheet, columns, sanitizedRows)
   await applyPersonnelStatusToRows(database, worksheet, sanitizedRows)
@@ -299,6 +284,32 @@ async function commitExcelImportInternal(
 
 
   const rows = await readWorkbookRows(filePath, worksheet)
+  if (rows.length === 0) {
+    const mandatoryNonEmptyWorksheets = new Set(['在职工资'])
+    if (mandatoryNonEmptyWorksheets.has(worksheet.name)) {
+      throw new Error(`${worksheet.name} 中没有有效人员数据（0 行），判定为异常空表，未导入`)
+    }
+    const emptyMessage = `${worksheet.name} 本期无人员数据（未变更已有数据）`
+    const database = await getDatabase()
+    await run(
+      database,
+      `INSERT INTO import_logs (file_name, worksheet_name, ok, imported_rows, message) VALUES (?, ?, 1, 0, ?)`,
+      [sourceName, worksheet.name, emptyMessage]
+    )
+    return {
+      id: 0,
+      sourceName,
+      worksheetName: worksheet.name,
+      worksheetId: worksheet.worksheetId,
+      status: 'imported',
+      rowCount: 0,
+      insertedRows: 0,
+      updatedRows: 0,
+      unchangedRows: 0,
+      message: emptyMessage,
+      createdAt: new Date().toISOString()
+    }
+  }
   const splitConfig = getSplitConfig(worksheet.name)
 
   // 一体化导出的三张工资表：本地三张表是权威来源，导入只追加新人新批次（insertRowsAsBatch 里过滤掉
@@ -320,14 +331,6 @@ async function commitExcelImportInternal(
 
   if (!splitConfig) {
     const summary = await insertRowsAsBatch(sourceName, worksheet, rows, effectiveOptions)
-    if (worksheet.worksheetId === 'local-hr-detail') {
-      try {
-        await extractAndInsertHrDetailChildRows(filePath, worksheet, summary.id)
-      } catch (err) {
-        // 子表写入失败不影响主表导入结果，但记录日志
-        console.error('[hr-detail child import]', err instanceof Error ? err.message : err)
-      }
-    }
     await markIntegratedImportPeriodOutdated(integratedPeriod)
     return summary
   }
@@ -539,7 +542,6 @@ async function insertRowsAsBatch(
   let sanitizedRows = dedupeRowsByUniqueKey(rows, headerMap, uniqueColumnName, partitionColumnNames)
   await applyTownshipIdCardsToRows(database, worksheet, columns, sanitizedRows)
   sanitizedRows = dedupeMappedRowsByUniqueKey(sanitizedRows, uniqueColumnName, partitionColumnNames)
-  applyHrDetailDerivedFields(worksheet, columns, sanitizedRows)
   await applyTownshipUnitFullNames(database, worksheet, columns, sanitizedRows)
   const retainedImportCleanup = sanitizeRetainedImportRows(worksheet, columns, sanitizedRows)
   await applyPersonnelStatusToRows(database, worksheet, sanitizedRows)
@@ -759,43 +761,6 @@ async function insertRowsAsBatch(
   }
 }
 
-function applyHrDetailDerivedFields(
-  worksheet: ReturnType<typeof readWorksheetMetadata>[number],
-  columns: Array<{ field: WorksheetMeta['fields'][number]; columnName: string }>,
-  rows: Array<Record<string, WorksheetRecordValue>>
-): void {
-  if (worksheet.worksheetId !== 'local-hr-detail' && worksheet.name !== '在编教职工基本信息') return
-
-  const idColumn = columns.find((column) => column.field.name === '身份证号码')?.columnName
-  const birthDateColumn = columns.find((column) => column.field.name === '出生日期')?.columnName
-  if (!idColumn || !birthDateColumn) return
-
-  for (const row of rows) {
-    if (cleanText(row[birthDateColumn])) continue
-    const birthDate = birthDateFromIdentity(row[idColumn])
-    if (birthDate) row[birthDateColumn] = birthDate
-  }
-}
-
-function birthDateFromIdentity(value: unknown): string {
-  const normalized = cleanText(value).replace(/[\s,]/g, '').toUpperCase()
-  const match = normalized.match(/^\d{6}(\d{8})\d{3}[\dX]$/)
-  if (!match) return ''
-  const date = match[1]
-  const year = Number(date.slice(0, 4))
-  const month = Number(date.slice(4, 6))
-  const day = Number(date.slice(6, 8))
-  const parsed = new Date(Date.UTC(year, month - 1, day))
-  if (
-    parsed.getUTCFullYear() !== year ||
-    parsed.getUTCMonth() !== month - 1 ||
-    parsed.getUTCDate() !== day
-  ) {
-    return ''
-  }
-  return date
-}
-
 function cleanText(value: unknown): string {
   return value === null || value === undefined ? '' : String(value).trim()
 }
@@ -863,11 +828,6 @@ async function loadTownshipIdCardsByName(
       nameFields: ['姓名', '姓名*']
     },
     {
-      worksheetName: '人事信息',
-      idFields: ['身份证号码', '身份证号'],
-      nameFields: ['姓名']
-    },
-    {
       worksheetName: '退休工资',
       idFields: ['证件号码'],
       nameFields: ['姓名', '姓名*']
@@ -918,12 +878,6 @@ async function loadTownshipUnitNameLookup(
       idFields: ['证件号码'],
       unitFields: ['单位名称', '单位名称*', '单位全称', '单位'],
       nameFields: ['姓名', '姓名*']
-    },
-    {
-      worksheetName: '人事信息',
-      idFields: ['身份证号码', '身份证号'],
-      unitFields: ['单位名称', '单位全称', '单位'],
-      nameFields: ['姓名']
     }
   ]
   const byIdCard = new Map<string, string>()
@@ -1408,218 +1362,4 @@ function coerceValue(value: unknown): WorksheetRecordValue {
 
 function normalizeHeader(value: string): string {
   return value.trim().replace(/\s+/g, '').toLowerCase()
-}
-
-// ===== 在编教职工基本信息：同步写入四张子表 =====
-// Excel 硬编码列位置（0-indexed）：
-//  4  身份证号码 (FK)
-// 10  全日制学历及专业   → 教职工学历 (学历类别='全日制')
-// 11  最高学历及专业     → 教职工学历 (学历类别='最高')
-// 16  教师资格证-学段   ⎫
-// 17  教师资格证-学科   ⎬ → 教职工教师资格
-// 18  教师资格证-证书号码⎭
-// 19  教师资格证-注册有效期
-// 26  任教班级学科节数   → 教职工任教信息
-// 34  工作履历          → 教职工工作履历
-
-type HrChildRow = {
-  idCard: string
-  name: string
-  eduQuan?: string      // col 10
-  eduMax?: string       // col 11
-  certXueduan?: string  // col 16
-  certXueke?: string    // col 17
-  certZhengshu?: string // col 18
-  certYouxiaoqi?: string// col 19
-  renjiaoRaw?: string   // col 26
-  lvliRaw?: string      // col 34
-}
-
-type HrChildWriteStats = {
-  insertedRows: number
-  updatedRows: number
-  unchangedRows: number
-}
-
-async function extractAndInsertHrDetailChildRows(
-  filePath: string,
-  worksheet: WorksheetMeta,
-  batchId: number
-): Promise<void> {
-  await assertExternalArchiveForRead(filePath, 'Excel 文件')
-  const buffer = await withExternalReadTimeout(() => readFile(filePath), 'Excel 文件')
-  const workbook = (await readWorkbookBuffer(buffer, { cellDates: false, type: 'buffer' }))
-  const sheet = findSheetForWorksheet(workbook, worksheet)
-  if (!sheet) return
-
-  const multiConfig = getMultiRowConfig(worksheet.name)
-  if (!multiConfig || !shouldUseMultiRowConfig(sheet, multiConfig)) return
-
-  const aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null, raw: false })
-
-  const childRows: HrChildRow[] = []
-  for (let r = multiConfig.dataStartRow; r < aoa.length; r++) {
-    const row = aoa[r] as unknown[] | undefined
-    if (!row) continue
-    if (!isNumericCell(row[0])) continue
-    const idCard = String(row[4] ?? '').trim().replace(/\s/g, '')
-    if (!idCard) continue
-    const col = (i: number): string => { const v = row[i]; return v ? String(v).trim() : '' }
-    childRows.push({
-      idCard,
-      name: col(2),
-      eduQuan:      col(10) || undefined,
-      eduMax:       col(11) || undefined,
-      certXueduan:  col(16) || undefined,
-      certXueke:    col(17) || undefined,
-      certZhengshu: col(18) || undefined,
-      certYouxiaoqi:col(19) || undefined,
-      renjiaoRaw:   col(26) || undefined,
-      lvliRaw:      col(34) || undefined,
-    })
-  }
-  if (childRows.length === 0) return
-
-  const database = await getDatabase()
-  const now = new Date().toISOString()
-  const { activeIds, retiredIds, otherIds } = await loadPersonnelStatusIdentitySets(database)
-  const statusColumnsByTable = new Map(
-    readWorksheetMetadata()
-      .filter(isPersonnelStatusTargetWorksheet)
-      .map((item) => [item.name, getPersonnelStatusColumnName(item)])
-      .filter((item): item is [string, string] => Boolean(item[1]))
-  )
-  const stats: HrChildWriteStats = { insertedRows: 0, updatedRows: 0, unchangedRows: 0 }
-
-  await run(database, 'BEGIN TRANSACTION')
-  try {
-    const upsertChild = async (tbl: string, vals: Record<string, unknown>, keyFields: string[]): Promise<void> => {
-      const statusColumn = statusColumnsByTable.get(tbl)
-      if (statusColumn && vals['教职工身份证号'] && !vals[statusColumn]) {
-        vals[statusColumn] = resolvePersonnelStatus(vals['教职工身份证号'], activeIds, retiredIds, otherIds)
-      }
-      const cols = Object.keys(vals).filter(k => vals[k] != null && vals[k] !== '')
-      if (!cols.includes('教职工身份证号')) return
-      const keyColumns = keyFields.filter((field) => vals[field] != null && vals[field] !== '')
-      if (!keyColumns.includes('教职工身份证号')) keyColumns.unshift('教职工身份证号')
-      const existing = await findExistingHrChildRow(database, tbl, vals, keyColumns)
-      if (!existing) {
-        const sql = `INSERT INTO ${quoteIdentifier(tbl)} (${cols.map(quoteIdentifier).join(', ')}, "md_created_at", "md_updated_at") VALUES (${cols.map(() => '?').join(', ')}, ?, ?)`
-        const params = [...cols.map(k => vals[k]), now, now]
-        const { lastId } = await runWithLastId(database, sql, params)
-        await run(
-          database,
-          `INSERT INTO import_batch_rows (batch_id, worksheet_name, record_id, action, previous_values) VALUES (?, ?, ?, 'insert', NULL)`,
-          [batchId, tbl, lastId]
-        )
-        stats.insertedRows += 1
-        return
-      }
-
-      const changedValues: Record<string, WorksheetRecordValue> = {}
-      const previousValues: Record<string, WorksheetRecordValue> = {}
-      for (const col of cols) {
-        const currentValue = coerceValue(existing[col])
-        const nextValue = coerceValue(vals[col])
-        if (sameImportValue(currentValue, nextValue)) continue
-        changedValues[col] = nextValue
-        previousValues[col] = currentValue
-      }
-      const changedColumns = Object.keys(changedValues)
-      if (changedColumns.length === 0) {
-        stats.unchangedRows += 1
-        return
-      }
-      const assignments = changedColumns
-        .map((column) => `${quoteIdentifier(column)} = ?`)
-        .concat('"md_updated_at" = ?')
-        .join(', ')
-      await run(
-        database,
-        `UPDATE ${quoteIdentifier(tbl)} SET ${assignments} WHERE "id" = ?`,
-        [...changedColumns.map((column) => changedValues[column]), now, existing.id]
-      )
-      await run(
-        database,
-        `INSERT INTO import_batch_rows (batch_id, worksheet_name, record_id, action, previous_values) VALUES (?, ?, ?, 'update', ?)`,
-        [batchId, tbl, existing.id, JSON.stringify(previousValues)]
-      )
-      stats.updatedRows += 1
-    }
-
-    for (const row of childRows) {
-      // 教职工学历
-      if (row.eduQuan) {
-        await upsertChild('教职工学历', {
-          '教职工身份证号': row.idCard,
-          '姓名': row.name,
-          '学历类别': '全日制',
-          ...parseEducationCell(row.eduQuan)
-        }, ['教职工身份证号', '学历类别'])
-      }
-      if (row.eduMax) {
-        await upsertChild('教职工学历', {
-          '教职工身份证号': row.idCard,
-          '姓名': row.name,
-          '学历类别': '最高',
-          ...parseEducationCell(row.eduMax)
-        }, ['教职工身份证号', '学历类别'])
-      }
-
-      // 教职工教师资格
-      if (row.certXueduan || row.certXueke || row.certZhengshu || row.certYouxiaoqi) {
-        await upsertChild('教职工教师资格', {
-          '教职工身份证号': row.idCard,
-          '姓名': row.name,
-          '学段': row.certXueduan   ?? null,
-          '学科': row.certXueke     ?? null,
-          '证书号码': row.certZhengshu ?? null,
-          '定期注册有效期': row.certYouxiaoqi ?? null,
-        }, row.certZhengshu ? ['教职工身份证号', '证书号码'] : ['教职工身份证号', '学段', '学科'])
-      }
-
-      // 教职工任教信息（按换行/分号拆分）
-      if (row.renjiaoRaw) {
-        for (const line of row.renjiaoRaw.split(/[\n；;]/).map(s => s.trim()).filter(Boolean)) {
-          await upsertChild('教职工任教信息', { '教职工身份证号': row.idCard, '姓名': row.name, '任教班级': line }, ['教职工身份证号', '任教班级'])
-        }
-      }
-
-      // 教职工工作履历（按换行/分号拆分，尝试提取年份范围）
-      if (row.lvliRaw) {
-        for (const line of row.lvliRaw.split(/[\n；;]/).map(s => s.trim()).filter(Boolean)) {
-          const parsed = parseWorkHistoryLine(line)
-          await upsertChild('教职工工作履历', {
-            '教职工身份证号': row.idCard,
-            '姓名': row.name,
-            ...parsed
-          }, ['教职工身份证号', '开始时间', '结束时间', '工作单位', '职务岗位', '说明'])
-        }
-      }
-    }
-
-    await run(database, 'COMMIT')
-    if (stats.insertedRows + stats.updatedRows + stats.unchangedRows > 0) {
-      console.info(
-        `[hr-detail child import] 子表增量写入：新增 ${stats.insertedRows}，更新 ${stats.updatedRows}，未变化 ${stats.unchangedRows}`
-      )
-    }
-  } catch (err) {
-    await run(database, 'ROLLBACK')
-    throw err
-  }
-}
-
-async function findExistingHrChildRow(
-  database: Awaited<ReturnType<typeof getDatabase>>,
-  tableName: string,
-  values: Record<string, unknown>,
-  keyFields: string[]
-): Promise<Record<string, unknown> | undefined> {
-  const predicates = keyFields.map((field) => `COALESCE(CAST(${quoteIdentifier(field)} AS TEXT), '') = COALESCE(CAST(? AS TEXT), '')`)
-  return get<Record<string, unknown>>(
-    database,
-    `SELECT * FROM ${quoteIdentifier(tableName)} WHERE ${predicates.join(' AND ')} ORDER BY "id" DESC LIMIT 1`,
-    keyFields.map((field) => values[field] ?? null)
-  )
 }

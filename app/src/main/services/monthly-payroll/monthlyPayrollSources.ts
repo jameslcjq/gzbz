@@ -10,7 +10,11 @@ import type {
   MonthlyPayrollSourceVersion,
   MonthlyPayrollWorkflowInput
 } from '../../../shared/types'
-import type { ConfirmedSocialActiveDiff, PersonallyPaidPayrollTax } from '../temporary-payroll/temporaryStaffOutputScope'
+import type {
+  ConfirmedBlankTaxZero,
+  ConfirmedSocialActiveDiff,
+  PersonallyPaidPayrollTax
+} from '../temporary-payroll/temporaryStaffOutputScope'
 import type { SalarySummary, SocialSecuritySummary, TaxSummary } from './monthlyPayrollTypes'
 import { normalizeMonthlyPayrollDataSourceMode } from './monthlyPayrollRuns'
 import { num, roundMoney } from './monthlyPayrollUtils'
@@ -20,6 +24,7 @@ type ParsedSourceSummaries = {
   socialSecurity?: SocialSecuritySummary
   tax?: TaxSummary
   personallyPaidTax?: PersonallyPaidPayrollTax
+  confirmedBlankTaxZero?: ConfirmedBlankTaxZero
   confirmedSocialActiveDiff?: ConfirmedSocialActiveDiff
 }
 
@@ -47,6 +52,9 @@ export async function registerMonthlyPayrollSources(
     const file = await fileSnapshot(candidate.filePath)
     if (candidate.kind === 'tax' && summaries.personallyPaidTax && summaries.personallyPaidTax.sourceSha256 !== file.sha256) {
       throw new Error('个税来源已变化，请重新核对本人已缴情形')
+    }
+    if (candidate.kind === 'tax' && summaries.confirmedBlankTaxZero && summaries.confirmedBlankTaxZero.sourceSha256 !== file.sha256) {
+      throw new Error('个税来源已变化，请重新核对空白税额情形')
     }
     if (candidate.kind === 'social' && summaries.confirmedSocialActiveDiff && summaries.confirmedSocialActiveDiff.sourceSha256 !== file.sha256) {
       throw new Error('社保来源已变化，请重新核对在职社保差异')
@@ -76,7 +84,8 @@ export async function registerMonthlyPayrollSources(
         )
       }
       if ((candidate.kind === 'tax' &&
-          parseSummary(current[0].summary_json).personallyPaidTaxToken !== candidate.summary.personallyPaidTaxToken) ||
+          (parseSummary(current[0].summary_json).personallyPaidTaxToken !== candidate.summary.personallyPaidTaxToken ||
+           parseSummary(current[0].summary_json).blankTaxZeroToken !== candidate.summary.blankTaxZeroToken)) ||
           (candidate.kind === 'social' &&
           parseSummary(current[0].summary_json).socialActiveDiffToken !== candidate.summary.socialActiveDiffToken)) {
         await run(database, 'BEGIN TRANSACTION')
@@ -306,6 +315,7 @@ function buildSourceCandidates(
   }
   if (input.taxWorkbookPath && summaries.tax) {
     const personallyPaid = summaries.personallyPaidTax
+    const blankTaxZero = summaries.confirmedBlankTaxZero
     const rowCount = summaries.tax.rows.length + (personallyPaid?.rows.length ?? 0)
     const totalTax = roundMoney(summaries.tax.totalTax + (personallyPaid?.total ?? 0))
     candidates.push({
@@ -322,6 +332,11 @@ function buildSourceCandidates(
           personallyPaidTaxPeriod: personallyPaid.period,
           personallyPaidTaxRows: personallyPaid.rows,
           personallyPaidTaxTotal: personallyPaid.total
+        } : {}),
+        ...(blankTaxZero ? {
+          blankTaxZeroToken: blankTaxZero.token,
+          blankTaxZeroPeriod: blankTaxZero.period,
+          blankTaxZeroRows: blankTaxZero.rows
         } : {})
       }
     })

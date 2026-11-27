@@ -42,6 +42,9 @@ export function buildPushVoucherScript(
   const IMPORT_PARAM = ${JSON.stringify(VOUCHER_IMPORT_PARAM)}
   var TRACE = []
   var TRACE_T0 = Date.now()
+  // SUBMITTED：凭证文件已发给一体化；REJECTED：服务端明确拒绝且确认未生成凭证。
+  var SUBMITTED = false
+  var REJECTED = false
 
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms) }) }
   function normalize(v) { return String(v || '').replace(/\\s+/g, '') }
@@ -674,12 +677,17 @@ export function buildPushVoucherScript(
     formData.append('file', '')
     formData.append('param', JSON.stringify(param))
     var url = '/gld-account-server/importAccount/gl_import_file_json?menuid=' + MENUID
+    // 凭证导入是追加写入：一旦发出请求，除明确拒绝外任何断网/5xx/非JSON均按结果不明处理，不得自动重试。
+    SUBMITTED = true
     var res = await fetchFn(url, {
       method: 'POST',
       credentials: 'include',
       body: formData
     })
-    if (!res.ok) throw new Error('gl_import_file_json HTTP ' + res.status)
+    if (!res.ok) {
+      if (res.status >= 400 && res.status < 500) REJECTED = true
+      throw new Error('gl_import_file_json HTTP ' + res.status)
+    }
     var text = ''
     try { text = await res.text() } catch (e) { text = '' }
     var json
@@ -853,6 +861,9 @@ export function buildPushVoucherScript(
       clearStatusLater(15000)
       return {
         ok: false,
+        outcome: 'failed',
+        submitted: false,
+        rejected: false,
         reason: switchRes.reason,
         trace: TRACE,
         traceText: TRACE.join('\\n')
@@ -872,6 +883,9 @@ export function buildPushVoucherScript(
         clearStatusLater(10000)
         return {
           ok: false,
+          outcome: 'failed',
+          submitted: false,
+          rejected: false,
           reason: '未能打开“凭证录入”页面：菜单中未找到入口，页内直接打开(iframe)也未成功（一体化可能已升级为 SmartFin，需按新菜单适配；详见日志“门户结构诊断”）',
           trace: TRACE,
           traceText: TRACE.join('\\n')
@@ -922,6 +936,7 @@ export function buildPushVoucherScript(
     for (var ai = 0; ai < attempts.length; ai++) {
       var attempt = attempts[ai]
       var modelLabel = attempt.param.currentModelId || '无模板ID'
+      REJECTED = false
       status('⏳ 上传中（服务端处理可能需要 20-30 秒）... 模板ID：' + modelLabel + '，尝试 ' + (ai + 1) + '/' + attempts.length)
       var posted = await postVoucherImport(fetchFn, FormDataCtor, file, attempt.param)
       text = posted.text
@@ -935,6 +950,7 @@ export function buildPushVoucherScript(
       }
 
       if (json && json.status_code && String(json.status_code) !== '200' && String(json.status_code) !== '0000') {
+        REJECTED = true
         var reason = json.reason || json.message || JSON.stringify(json)
         lastImportError = '凭证导入失败：' + reason + '；模板ID=' + modelLabel + '；一体化返回：' + shortText(JSON.stringify(json))
         if (/获取导入模板失败|模板/.test(String(reason)) && ai < attempts.length - 1) {
@@ -997,7 +1013,10 @@ export function buildPushVoucherScript(
     var rawText = JSON.stringify(json)
     if (rawText && rawText.length > 240) rawText = rawText.slice(0, 240) + '...'
 
-    if ((totalCount !== null && totalCount <= 0) || (failCount !== null && failCount > 0)) {
+    if ((totalCount !== null && totalCount <= 0) || (okCount !== null && okCount <= 0) || (failCount !== null && failCount > 0)) {
+      if (typeof REJECTED !== 'undefined' && (okCount === null || okCount <= 0)) {
+        REJECTED = true
+      }
       throw new Error(
         '凭证导入未真正成功：' + (detailText || '一体化返回成功 0 条 / 存在失败行') +
         '\\n模板ID：' + (usedImportParam.currentModelId || '无模板ID') +
@@ -1017,7 +1036,8 @@ export function buildPushVoucherScript(
     var msg = error && error.message ? error.message : String(error)
     status('❌ ' + msg, 'err')
     clearStatusLater(12000)
-    return { ok: false, reason: msg, trace: TRACE, traceText: TRACE.join('\\n') }
+    var outcome = SUBMITTED && !REJECTED ? 'unknown' : 'failed'
+    return { ok: false, outcome: outcome, submitted: SUBMITTED, rejected: REJECTED, reason: msg, trace: TRACE, traceText: TRACE.join('\\n') }
   }
 })()
 `

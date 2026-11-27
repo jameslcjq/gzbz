@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { watchSyncDataRefresh } from '../syncDataRefresh'
 import {
   Close,
   Download,
@@ -713,14 +714,15 @@ async function execStepScript(
 
 async function markDirectPaymentPushResult(
   step: DirectPayPushStep,
-  success: boolean,
+  status: 'success' | 'failed' | 'unknown',
   message: string,
   result: unknown
 ): Promise<void> {
   try {
     const res = await window.api.reimbursement.markBatchImportPushResult({
       batchNo: step.batchNo,
-      success,
+      success: status === 'success',
+      status,
       message,
       result
     })
@@ -750,79 +752,127 @@ async function runOneStep(
   if (step.kind === 'insurance') {
     ElMessage.info(`【保险】开始：${step.label}（${step.records.length} 条）`)
     const verifyHint = `请到一体化「直接支付外部数据」核对是否已有这 ${step.records.length} 条，确认没有再手动重推，避免重复支付`
-    let r: { ok: boolean; outcome?: 'failed' | 'unknown'; reason?: string; recordCount?: number; trace?: string[]; traceText?: string }
+    let r: { ok: boolean; outcome?: 'failed' | 'unknown'; submitted?: boolean; rejected?: boolean; reason?: string; recordCount?: number; trace?: string[]; traceText?: string }
     try {
       r = (await execStepScript(wv, buildPushInsuranceScript(step.records), '保险')) as typeof r
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       // 页面没就绪时脚本没有注入，可以重来；超时/页面跳转时记录可能已经提交。
-      if (message.includes('页面未就绪')) throw error
-      throw noRetryError(`保险推送结果不明（${message}），已停止自动重试。${verifyHint}`)
+      if (message.includes('页面未就绪')) throw retryableError(message)
+      throw unknownOutcomeError(`保险推送结果不明（${message}），已停止自动重试。${verifyHint}`)
     }
     maybeLogStepTrace(runId, '保险', r?.trace, r?.traceText)
     if (r?.ok) {
       ElMessage.success(`✅ 保险已推送 ${r.recordCount} 条 / ${step.label}`)
     } else if (r?.outcome === 'unknown') {
       // 保险是新增导入：已提交后说不清结果时再推一次就会多出一份待支付记录。
-      throw noRetryError(`保险推送结果不明（${r.reason || '未知错误'}），已停止自动重试。${verifyHint}`)
+      throw unknownOutcomeError(`保险推送结果不明（${r.reason || '未知错误'}），已停止自动重试。${verifyHint}`)
+    } else if (r?.rejected) {
+      throw noRetryError(`保险推送被门户拒绝：${r?.reason || '未知错误'}`)
+    } else if (r?.submitted === false) {
+      throw retryableError(`保险推送失败（尚未提交）：${r?.reason || '未知错误'}`)
     } else {
-      throw new Error(`保险推送失败：${r?.reason || '未知错误'}`)
+      throw unknownOutcomeError(`保险推送结果不明（${r?.reason || '未知错误'}），已停止自动重试。${verifyHint}`)
     }
   } else if (step.kind === 'voucher') {
     ElMessage.info(`【凭证】开始：${step.label}（${step.fileName}）`)
-    const r = (await execStepScript(
-      wv,
-      buildPushVoucherScript(step.fileName, step.fileBase64, step.label, {
-        unitFullName: step.targetUnitFullName,
-        unitImportCode: step.targetUnitImportCode
-      }),
-      '凭证'
-    )) as { ok: boolean; reason?: string; trace?: string[]; traceText?: string }
+    const verifyHint = '请先到一体化账务「凭证列表」核实是否已生成对应凭证，确认未生成再手动重推，避免重复记账'
+    let r: { ok: boolean; outcome?: 'failed' | 'unknown'; submitted?: boolean; rejected?: boolean; reason?: string; trace?: string[]; traceText?: string }
+    try {
+      r = (await execStepScript(
+        wv,
+        buildPushVoucherScript(step.fileName, step.fileBase64, step.label, {
+          unitFullName: step.targetUnitFullName,
+          unitImportCode: step.targetUnitImportCode
+        }),
+        '凭证'
+      )) as typeof r
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (message.includes('页面未就绪')) throw retryableError(message)
+      throw unknownOutcomeError(`凭证推送结果不明（${message}），已停止自动重试。${verifyHint}`)
+    }
     maybeLogStepTrace(runId, '凭证', r?.trace, r?.traceText)
     if (r?.ok) {
       ElMessage.success(`✅ 凭证已导入 / ${step.label}`)
+    } else if (r?.outcome === 'unknown') {
+      throw unknownOutcomeError(`凭证推送结果不明（${r.reason || '未知错误'}），已停止自动重试。${verifyHint}`)
+    } else if (r?.rejected) {
+      throw noRetryError(`凭证推送被门户拒绝：${r?.reason || '未知错误'}`)
+    } else if (r?.submitted === false) {
+      throw retryableError(`凭证推送失败（尚未上传）：${r?.reason || '未知错误'}`)
     } else {
-      throw new Error(`凭证推送失败：${r?.reason || '未知错误'}`)
+      throw unknownOutcomeError(`凭证推送结果不明（${r?.reason || '未知错误'}），已停止自动重试。${verifyHint}`)
     }
   } else if (step.kind === 'direct-pay') {
     if (!step.records.length) {
       const message = '当前批次没有可推送的导入数据'
-      await markDirectPaymentPushResult(step, false, message, { ok: false, reason: message })
-      throw new Error(message)
+      await markDirectPaymentPushResult(step, 'failed', message, { ok: false, reason: message })
+      throw noRetryError(message)
     }
 
     ElMessage.info(`【报账】开始：${step.label}（${step.records.length} 条）`)
+    const verifyHint = `请先到一体化「直接支付外部数据」核实批次 ${step.batchNo} 是否已生成，避免重复支付`
     let resultMarked = false
     try {
-      const r = (await execStepScript(
-        wv,
-        buildPushDirectPayExternalDataScript(step.records, { batchNo: step.batchNo }),
-        '报账'
-      )) as {
+      let r: {
         ok: boolean
+        outcome?: 'failed' | 'unknown'
+        submitted?: boolean
+        rejected?: boolean
         reason?: string
         recordCount?: number
         batchNo?: string
         trace?: string[]
         traceText?: string
       }
+      try {
+        r = (await execStepScript(
+          wv,
+          buildPushDirectPayExternalDataScript(step.records, { batchNo: step.batchNo }),
+          '报账'
+        )) as typeof r
+      } catch (execError) {
+        const message = execError instanceof Error ? execError.message : String(execError)
+        if (message.includes('页面未就绪')) {
+          await markDirectPaymentPushResult(step, 'failed', message, { ok: false, reason: message })
+          resultMarked = true
+          throw retryableError(message)
+        }
+        const unknownMsg = `报账推送结果不明（${message}），已停止自动重试。${verifyHint}`
+        await markDirectPaymentPushResult(step, 'unknown', unknownMsg, { ok: false, outcome: 'unknown', reason: message })
+        resultMarked = true
+        throw unknownOutcomeError(unknownMsg)
+      }
       maybeLogStepTrace(runId, '报账', r?.trace, r?.traceText)
       if (r?.ok) {
         const count = Number(r.recordCount || step.records.length || 0)
         const message = `已推送 ${count} 条到直接支付外部数据`
-        await markDirectPaymentPushResult(step, true, message, r)
+        await markDirectPaymentPushResult(step, 'success', message, r)
         resultMarked = true
         ElMessage.success(`✅ 报账已推送 ${count} 条 / ${step.label}`)
-      } else {
-        const reason = r?.reason || '推送失败，未返回成功结果'
-        await markDirectPaymentPushResult(step, false, reason, r || { ok: false, reason })
+      } else if (r?.outcome === 'unknown' || (r?.submitted !== false && !r?.rejected)) {
+        const reason = r?.reason || '推送结果不明，未返回明确结果'
+        const unknownMsg = `报账推送结果不明（${reason}），已停止自动重试。${verifyHint}`
+        await markDirectPaymentPushResult(step, 'unknown', unknownMsg, r || { ok: false, outcome: 'unknown', reason })
         resultMarked = true
-        throw new Error(`报账推送失败：${reason}`)
+        throw unknownOutcomeError(unknownMsg)
+      } else if (r?.rejected) {
+        const reason = r?.reason || '门户拒绝了本次直接支付数据'
+        await markDirectPaymentPushResult(step, 'failed', reason, r)
+        resultMarked = true
+        throw noRetryError(`报账推送被门户拒绝：${reason}`)
+      } else {
+        const reason = r?.reason || '推送失败（尚未提交）'
+        await markDirectPaymentPushResult(step, 'failed', reason, r || { ok: false, reason })
+        resultMarked = true
+        throw retryableError(`报账推送失败：${reason}`)
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (!resultMarked) {
-        await markDirectPaymentPushResult(step, false, message, { ok: false, reason: message })
+        const status = (error as { outcome?: string }).outcome === 'unknown' ? 'unknown' : 'failed'
+        await markDirectPaymentPushResult(step, status, message, { ok: false, outcome: status, reason: message })
       }
       throw error
     }
@@ -838,9 +888,19 @@ const SALARY_IMPORT_STEP_NAMES: Record<SalarySystemImportPushStep['fileKind'], s
   'retired-backpay': '退休补发'
 }
 
-/** 带这个标记的错误不走自动重试：补发结果不明时再传一次就可能补两份。 */
+/** 带这个标记的错误不走自动重试：追加导入类请求结果不明或被业务拒绝时不得自动重传。 */
 function noRetryError(message: string): Error {
   return Object.assign(new Error(message), { noRetry: true })
+}
+
+/** 仅在明确确认请求尚未发出（如页面未就绪、尚未提交）时允许自动重试。 */
+function retryableError(message: string): Error {
+  return Object.assign(new Error(message), { retryable: true })
+}
+
+/** 请求已发出但结果不明：停止自动重试并回写“待人工核实（unknown）”状态。 */
+function unknownOutcomeError(message: string): Error {
+  return Object.assign(new Error(message), { noRetry: true, outcome: 'unknown' as const })
 }
 
 async function runSalarySystemImportStep(
@@ -886,9 +946,9 @@ async function runSalarySystemImportStep(
     const outcome: MonthlyPayrollPushFileOutcome = step.mode === 'backpay' && !notInjected ? 'unknown' : 'failed'
     await recordSalaryImportFileResult(runId, step, outcome, message)
     if (outcome === 'unknown') {
-      throw noRetryError(`${name}上传结果不明（${message}）。补发在一体化里是累加的，已停止自动重试，请到一体化核实是否已导入`)
+      throw unknownOutcomeError(`${name}上传结果不明（${message}）。补发在一体化里是累加的，已停止自动重试，请到一体化核实是否已导入`)
     }
-    throw error
+    throw notInjected ? retryableError(message) : error
   }
   maybeLogStepTrace(runId, name, r?.trace, r?.traceText)
   if (r?.ok) {
@@ -900,7 +960,7 @@ async function runSalarySystemImportStep(
   const outcome: MonthlyPayrollPushFileOutcome = step.mode === 'backpay' && r?.outcome === 'unknown' ? 'unknown' : 'failed'
   await recordSalaryImportFileResult(runId, step, outcome, r?.message || '未知错误')
   const message = `${name}失败：${r?.message || '未知错误'}`
-  throw outcome === 'unknown' ? noRetryError(message) : new Error(message)
+  throw outcome === 'unknown' ? unknownOutcomeError(message) : new Error(message)
 }
 
 async function recordSalaryImportFileResult(
@@ -934,7 +994,7 @@ async function recordSalaryImportFileResult(
 
 async function markPushStatus(step: PushStep, status: MonthlyPayrollPushStatus): Promise<void> {
   if (step.kind === 'voucher' && step.schoolHireOutputId) {
-    if (status !== 'queued' && status !== 'success' && status !== 'failed') throw new Error('校聘推送状态无效')
+    if (status !== 'queued' && status !== 'success' && status !== 'failed' && status !== 'unknown') throw new Error('校聘推送状态无效')
     await window.salaryApi.setTemporaryPayrollVoucherPush({ outputId: step.schoolHireOutputId, attemptId: step.schoolHireAttemptId, status })
     logPush(currentPushRunId, 'info', '状态回写', `校聘凭证 → ${status}（输出 ${step.schoolHireOutputId}）`)
     return
@@ -1213,8 +1273,22 @@ async function processPushQueue(): Promise<void> {
             await runOneStep(wv, step, runId)
             break
           } catch (stepError) {
-            // 补发上传结果不明时不重试：再传一次就可能补两份。
-            if ((step.kind === 'voucher' && step.schoolHireOutputId) || attempt >= MAX_STEP_ATTEMPTS || (stepError as { noRetry?: boolean }).noRetry) throw stepError
+            // 追加写入类步骤（凭证/保险/直接支付/补发）仅在明确确认尚未发出请求（retryable=true）时才自动重试；
+            // 任何结果不明、超时或未标可重试异常均立即停止自动重试，杜绝重复支付与重复记账。
+            const errMeta = stepError as { noRetry?: boolean; retryable?: boolean }
+            const isAppendOnlyStep =
+              step.kind === 'voucher' ||
+              step.kind === 'insurance' ||
+              step.kind === 'direct-pay' ||
+              (step.kind === 'salary-system-import' && step.mode === 'backpay')
+            if (
+              (step.kind === 'voucher' && step.schoolHireOutputId) ||
+              attempt >= MAX_STEP_ATTEMPTS ||
+              errMeta.noRetry ||
+              (isAppendOnlyStep && !errMeta.retryable)
+            ) {
+              throw stepError
+            }
             const m = stepError instanceof Error ? stepError.message : String(stepError)
             logPush(
               runId,
@@ -1231,9 +1305,10 @@ async function processPushQueue(): Promise<void> {
         logPush(runId, 'ok', '完成', `${name}：完成`)
         succeeded.push(name)
       } catch (error) {
-	        const failureStatus = pushStatusAggregation.finish(step, false)
+	        const isUnknown = (error as { outcome?: string }).outcome === 'unknown'
+	        const failureStatus = pushStatusAggregation.finish(step, isUnknown ? 'unknown' : 'failed')
 	        if (step.kind === 'voucher' && step.schoolHireOutputId) {
-              try { await markPushStatus(step, 'failed'); schoolHireCompleted.add(step.schoolHireOutputId) } catch (writeError) { logPush(runId, 'warn', '状态回写', String(writeError)) }
+              try { await markPushStatus(step, isUnknown ? 'unknown' : 'failed'); schoolHireCompleted.add(step.schoolHireOutputId) } catch (writeError) { logPush(runId, 'warn', '状态回写', String(writeError)) }
             } else if (failureStatus) await markPushStatus(step, failureStatus)
         const msg = error instanceof Error ? error.message : String(error)
         failed.push({ name, msg })
@@ -1470,6 +1545,25 @@ function unmountRecorderDevTools(): void {
   stopRecorderDevTools = null
 }
 
+function invalidatePortalAutomationPayloads(): void {
+  for (const state of portalAutomationInstallStates.values()) {
+    state.payloadToken += 1
+    state.payload = undefined
+  }
+}
+
+watchSyncDataRefresh(
+  () => true,
+  async () => {
+    invalidatePortalAutomationPayloads()
+    // 修改设置不打扰正在执行的在途推送批次，仅刷新后续新建任务的单位与规则配置。
+    if (!pushInProgress.value) {
+      await loadPortalUnitSettings()
+    }
+  },
+  () => undefined
+)
+
 onMounted(() => {
   void loadPortalUnitSettings()
   if (showInternalTools.value) void mountRecorderDevTools()
@@ -1480,7 +1574,7 @@ onMounted(() => {
       else unmountRecorderDevTools()
     }
   )
-  if (pendingPushQueue.value.length > 0) {
+  if (pendingPushQueue.value.length > 0 || pendingPushAutomation.value?.mode === 'full-auto') {
     void nextTick(() => {
       if (pushQueueInitTimer !== null) window.clearTimeout(pushQueueInitTimer)
       pushQueueInitTimer = window.setTimeout(() => {

@@ -25,6 +25,7 @@ import {
   type SalaryPrintPaper
 } from './salaryPrintHtml'
 import { parseSalaryWorkbook, parseTaxWorkbook } from './monthlyPayrollParsers'
+import { buildWorkbookTaxByIdCardMap } from './monthlyPayrollTax'
 import { getUniqueDataOutputPath } from '../../config/paths'
 import type { MonthlyPayrollSalaryPrintPageSummary } from '../../../shared/types'
 import { resolveExistingSalaryPrintSourcePath } from './salaryPrintSourcePaths'
@@ -260,13 +261,7 @@ async function buildTaxByIdCardMap(
     parseSalaryWorkbook(salaryWorkbookPath),
     parseTaxWorkbook(taxWorkbookPath)
   ])
-  const salaryIdCards = new Set(salary.activePeople.map((person) => person.idCard))
-  const map: Record<string, number> = {}
-  for (const row of tax.rows) {
-    if (!row.idCard || !salaryIdCards.has(row.idCard)) continue
-    map[row.idCard] = row.taxAmount
-  }
-  return map
+  return buildWorkbookTaxByIdCardMap(salary, tax)
 }
 
 function buildPdfFileName(request: SalaryHtmlRequest): string {
