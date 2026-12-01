@@ -222,6 +222,22 @@ function getValue(row: unknown[], headerMap: Partial<Record<InvoiceWorkbookField
   return index === undefined ? '' : row[index]
 }
 
+function normalizeWorkbookDateCandidate(rawValue: unknown, displayValue: unknown): unknown {
+  if (rawValue instanceof Date && !Number.isNaN(rawValue.getTime())) {
+    // SheetJS cellDates:true 将 Excel 日期时间写为 UTC 时间戳；加 30 秒容差消除毫秒浮点抖动后取 UTC 年月日，避免 16:00 后跨日。
+    const shifted = new Date(rawValue.getTime() + 30_000)
+    return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`
+  }
+  if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
+    if (rawValue > 0 && rawValue < 19000101) {
+      return Math.floor(rawValue + 1e-6)
+    }
+    return rawValue
+  }
+  const candidate = text(rawValue) ? String(rawValue).trim() : String(displayValue ?? '').trim()
+  return candidate.replace(/(?:\s+|T)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/, '').trim()
+}
+
 function parseAmount(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return Math.round(value * 100) / 100
@@ -277,7 +293,10 @@ export function extractInvoiceWorkbookRows(workbook: XLSX.WorkBook): InvoiceWork
   for (const row of rows.slice(headerIndex + 1)) {
     const payeeName = text(getValue(row.values, candidate.headerMap, 'payee_name'))
     const subjectName = text(getValue(row.values, candidate.headerMap, 'reimbursement_subject'))
-    const amount = parseAmount(getValue(row.values, candidate.headerMap, 'pay_amount'))
+    const rawAmt = getValue(row.rawValues, candidate.headerMap, 'pay_amount')
+    const amount = typeof rawAmt === 'number'
+      ? parseAmount(rawAmt)
+      : parseAmount(getValue(row.values, candidate.headerMap, 'pay_amount'))
     const optionalValues = [
       'summary',
       'payee_account',
@@ -302,9 +321,8 @@ export function extractInvoiceWorkbookRows(workbook: XLSX.WorkBook): InvoiceWork
     // 针对单张票的**有意**例外，而这里一个空单元格多半是漏填，
     // 放行就等于悄悄灌进一批没有查重保护的发票。
     const rawDate = getValue(row.rawValues, candidate.headerMap, 'invoice_date')
-    const dateResult = parseInvoiceDate(
-      text(rawDate) ? rawDate : getValue(row.values, candidate.headerMap, 'invoice_date')
-    )
+    const displayDate = getValue(row.values, candidate.headerMap, 'invoice_date')
+    const dateResult = parseInvoiceDate(normalizeWorkbookDateCandidate(rawDate, displayDate))
     if (!dateResult.ok) {
       skippedCount += 1
       missingDateCount += 1

@@ -309,8 +309,15 @@ async function loadMonth(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const nextLedger = await window.salaryApi.getTemporaryPayrollLedger(requestedPeriod.value ? { period: requestedPeriod.value } : {})
+    let nextLedger = await window.salaryApi.getTemporaryPayrollLedger(requestedPeriod.value ? { period: requestedPeriod.value } : {})
     if (sequence !== loadSequence) return
+    if (!props.reportOnly && requestedPeriod.value && (nextLedger.status === 'archived' || !nextLedger.isCurrent)) {
+      const currentLedger = await window.salaryApi.getTemporaryPayrollLedger({})
+      if (sequence !== loadSequence) return
+      if (currentLedger.period !== nextLedger.period || currentLedger.isCurrent) {
+        nextLedger = currentLedger
+      }
+    }
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(nextLedger.period)) throw new Error('读取的当前工资月份无效，请重新读取。')
     selectedPeriod.value = nextLedger.period
     requestedPeriod.value = nextLedger.period
@@ -385,6 +392,9 @@ async function refreshAfterChange(): Promise<void> {
   if (hasUnsavedChanges.value || editorVisible.value || mutating.value || previewVisible.value) {
     incomingChanges.value = true
     return
+  }
+  if (!props.reportOnly) {
+    requestedPeriod.value = ''
   }
   await loadMonth()
 }
@@ -836,6 +846,7 @@ async function openExport(): Promise<void> {
 
     <el-dialog :model-value="editorVisible && active" :title="!editable ? '本月人员详情' : editingRowIndex === null ? '新增本月人员' : '编辑本月人员'" width="min(1080px, 94vw)" :close-on-click-modal="false" :before-close="closeEditor" data-testid="ledger-editor" @update:model-value="editorVisible = $event">
       <template v-if="editorRow">
+        <el-alert v-if="saveError" :title="saveError" type="error" :closable="false" show-icon style="margin-bottom: 12px" />
         <el-form label-position="top" class="editor-form" :disabled="!editable" data-testid="ledger-editor-form">
           <div class="editor-grid">
             <el-form-item label="业务年度"><el-input :model-value="editorPeriod.slice(0, 4)" disabled /></el-form-item>

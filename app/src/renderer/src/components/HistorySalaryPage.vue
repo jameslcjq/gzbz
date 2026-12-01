@@ -136,6 +136,7 @@ async function loadPeriods(): Promise<void> {
 }
 
 let loadRecordsRequestId = 0
+const loadedFullRawRecordIds = new Set<number>()
 
 async function loadRecords(): Promise<void> {
   const requestId = ++loadRecordsRequestId
@@ -149,6 +150,7 @@ async function loadRecords(): Promise<void> {
     pageSize: pageSize.value
   })
   if (requestId !== loadRecordsRequestId) return
+  loadedFullRawRecordIds.clear()
   records.value = result.records
   total.value = result.total
   page.value = result.page
@@ -236,7 +238,10 @@ async function importHistorySalaryFromFiles(): Promise<void> {
   try {
     const result = await window.salaryApi.importHistorySalaryFiles()
     await loadPeriods()
-    if (result.syncedPeriods[0]) selectedPeriodKey.value = periodKey(result.syncedPeriods[0])
+    if (result.syncedPeriods[0]) {
+      selectedPeriodKey.value = periodKey(result.syncedPeriods[0])
+      page.value = 1
+    }
     await loadRecords()
     ElMessage.success(`已从文件导入 ${result.syncedPeriods.length} 个月、${result.syncedRows} 条历史工资`)
     if (result.warnings.length) ElMessage.warning(result.warnings[0])
@@ -332,7 +337,7 @@ async function showRecord(record: HistorySalaryRecord): Promise<void> {
   const requestId = ++showRecordRequestId
   selectedRecord.value = record
   detailVisible.value = true
-  if (Object.keys(record.rawValues).length > 0) {
+  if (loadedFullRawRecordIds.has(record.id)) {
     rawLoading.value = false
     return
   }
@@ -342,6 +347,7 @@ async function showRecord(record: HistorySalaryRecord): Promise<void> {
     // 同一条再打开也不必重取。
     const rawValues = await window.salaryApi.getHistorySalaryRecordRaw(record.id)
     record.rawValues = rawValues
+    loadedFullRawRecordIds.add(record.id)
   } catch (error) {
     if (requestId === showRecordRequestId) {
       ElMessage.error(error instanceof Error ? error.message : '读取原始字段失败')

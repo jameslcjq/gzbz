@@ -93,8 +93,8 @@ async function loadRetiredPeopleRows(
   snapshot?: IntegratedTablesSnapshot
 ): Promise<Array<{ idCard: string; name: string; values: Record<string, unknown> }>> {
   const rows = await loadIntegratedRows('退休工资', {}, snapshot)
-  // 人数口径保持不变：身份证不合法的行不计入退休人数。
-  return rows.filter((row) => isValidIdCard(row.idCard))
+  // 与 loadIntegratedSimpleAggregates('退休工资') 同口径：保留 15 位老身份证或离休证号等非空有效证件人员，避免退休房补附表与凭证差人差钱。
+  return rows.filter((row) => Boolean(text(row.idCard)) && !/^(无|-|—|null|undefined)$/i.test(text(row.idCard)))
 }
 
 export async function loadRetiredSummary(snapshot?: IntegratedTablesSnapshot): Promise<RetiredSummary> {

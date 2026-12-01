@@ -18,7 +18,14 @@
   const MODAL_ID = 'salary-plan-input-modal'
   const STATUS_ID = 'salary-plan-input-status'
   const DRAFT_KEY = '__salary_plan_input_draft_v1__'
-  const DEFAULT_SUMMARY = '2026年第三季度人员经费'
+  function buildDefaultQuarterlySummary(now = new Date()) {
+    const year = now.getFullYear()
+    const quarterNames = ['第一季度', '第二季度', '第三季度', '第四季度']
+    const quarter = quarterNames[Math.floor(now.getMonth() / 3)] || '第一季度'
+    return year + '年' + quarter + '人员经费'
+  }
+
+  const DEFAULT_SUMMARY = buildDefaultQuarterlySummary()
   const DEFAULT_PREFILL = window.__SALARY_PLAN_INPUT_PREFILL || { ok: false, rows: [] }
   // 单位设置里配置的单位（系统有多个单位时，只录这个单位的行）。{ name, code }
   const UNIT = window.__SALARY_PLAN_INPUT_UNIT || { name: '', code: '' }
@@ -709,8 +716,15 @@
 
   function findMatches(selected) {
     const allRows = getGridRows('grid')
-    // 多单位场景：只在"单位设置"配置单位的行里匹配；该单位一行都没有时退回全部，避免单单位被误伤。
+    const hasConfiguredUnit = Boolean((UNIT && UNIT.code) || (UNIT && UNIT.name))
+    const hasRowAgencyField = allRows.some(({ row }) => Boolean(getCellText(row, 'agency_code') || getCellText(row, 'agency_name') || getCellText(row, 'en_code') || getCellText(row, 'en_name')))
     const unitRows = allRows.filter(({ row }) => rowAgencyMatchesUnit(row))
+    if (hasConfiguredUnit && hasRowAgencyField && unitRows.length === 0 && allRows.length > 0) {
+      return {
+        matched: [],
+        errors: ['当前页面指标列表未匹配到本单位（' + [UNIT.code, UNIT.name].filter(Boolean).join(' ') + '），请核对是否误插外校 UKey 或尚未筛选到本单位']
+      }
+    }
     const rows = unitRows.length ? unitRows : allRows
     const usedIndexes = new Set()
     const matched = []
@@ -923,6 +937,7 @@
 
     const rows = getGridRows('batchInputGrid')
     if (!rows.length) {
+      window.__salaryPlanBatchApplied = false
       status('批量录入页没有读到指标行，请稍后刷新或手动录入。', 'err')
       return
     }
@@ -952,10 +967,20 @@
     }
 
     const total = filled.reduce((sum, item) => sum + Number(item.amount || 0), 0)
-    status('批量录入页已填写 ' + filled.length + ' 项，合计 ' + formatAmount(total) + '。\n请核对页面金额和摘要。', 'ok')
+    const activeSummary = (filled[0] && filled[0].summary) || draft.summary || DEFAULT_SUMMARY
+    status('批量录入页已填写 ' + filled.length + ' 项，合计 ' + formatAmount(total) + '。\n请核对页面金额和摘要后确认送审。', 'ok')
     getStore().removeItem(DRAFT_KEY)
 
-    // 直接送审（不再询问"是否送审"），送审后提示用户到"已送审"核对。
+    const confirmSend = window.confirm(
+      '已自动填写 ' + filled.length + ' 项人员经费用款计划，合计 ' + formatAmount(total) + ' 元。\n' +
+      '摘要：' + activeSummary + '\n\n' +
+      '请核对无误后点击【确定】执行保存并送审；点击【取消】将仅保留已填表格供您人工核对后再手动送审。'
+    )
+    if (!confirmSend) {
+      status('已填写 ' + filled.length + ' 项（合计 ' + formatAmount(total) + '），未自动送审；请核对后手动点击“保存并送审”。', 'ok')
+      return
+    }
+
     let submitted = false
     try {
       if (typeof window.inputInfoBatchSave === 'function') {

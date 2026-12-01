@@ -45,7 +45,7 @@ npm.cmd run test
 npm.cmd run build
 ```
 
-`npm.cmd run build` 会先构建 `tools/laojiu-automation-helper` 的 .NET 单文件助手，再执行类型检查、Vite 构建和报账 worker import 修补。
+`npm.cmd run build` 会清理构建目录，依次执行类型检查、Vite 构建和报账 worker import 修补；如需重新编译 `tools/laojiu-automation-helper` 的 .NET 单文件助手，请单独执行 `npm.cmd run build:helper`。
 
 ## 文档索引
 

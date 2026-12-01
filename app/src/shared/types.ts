@@ -1139,6 +1139,7 @@ export type ImportBatchSummary = {
   unchangedRows?: number
   message?: string
   createdAt: string
+  splitSummaries?: ImportBatchSummary[]
 }
 
 export type ImportPreviewChange = {

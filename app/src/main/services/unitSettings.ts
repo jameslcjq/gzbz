@@ -76,9 +76,15 @@ export async function readUnitSettings(): Promise<UnitSettings> {
   } catch (error) {
     throw new Error(`单位设置数据损坏，请检查配置或从备份恢复：${error instanceof Error ? error.message : String(error)}`)
   }
+  const parsedRate = parsed.largeMedicalMonthlyRate === null || parsed.largeMedicalMonthlyRate === undefined || String(parsed.largeMedicalMonthlyRate).trim() === ''
+    ? NaN
+    : Number(parsed.largeMedicalMonthlyRate)
   return {
     ...defaultUnitSettings,
     ...parsed,
+    largeMedicalMonthlyRate: Number.isFinite(parsedRate) && parsedRate >= 0
+      ? Math.round(parsedRate * 100) / 100
+      : defaultUnitSettings.largeMedicalMonthlyRate,
     schoolHireSalaryPeriodMode: parsed.schoolHireSalaryPeriodMode === 'current-month'
       ? 'current-month'
       : 'previous-month'
@@ -102,8 +108,16 @@ async function writeUnitSettingsUnlocked(settings: UnitSettings): Promise<UnitSe
   if (settings.schoolHireSalaryPeriodMode !== 'current-month' && settings.schoolHireSalaryPeriodMode !== 'previous-month') {
     throw new Error('校聘工资发放月份设置无效')
   }
+  const rawRate = (settings as unknown as { largeMedicalMonthlyRate?: unknown }).largeMedicalMonthlyRate
+  const parsedRate = rawRate === null || rawRate === undefined || String(rawRate).trim() === ''
+    ? NaN
+    : Number(rawRate)
+  if (!Number.isFinite(parsedRate) || parsedRate < 0) {
+    throw new Error('大额医疗每人每月标准必须为不小于 0 的有效数字')
+  }
   const normalizedSettings: UnitSettings = {
     ...settings,
+    largeMedicalMonthlyRate: Math.round(parsedRate * 100) / 100,
   }
   const lockState = await getUnitSettingsLockState()
   if (lockState.locked) {

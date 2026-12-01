@@ -973,7 +973,7 @@ export function buildPushVoucherScript(
     var pickNum = function (obj, keys) {
       for (var ki = 0; ki < keys.length; ki++) {
         var v = obj ? obj[keys[ki]] : null
-        if (v !== null && v !== undefined && v !== '' && !isNaN(Number(v))) return Number(v)
+        if (typeof v !== 'boolean' && v !== null && v !== undefined && v !== '' && !isNaN(Number(v))) return Number(v)
       }
       return null
     }
@@ -1014,13 +1014,46 @@ export function buildPushVoucherScript(
     if (rawText && rawText.length > 240) rawText = rawText.slice(0, 240) + '...'
 
     if ((totalCount !== null && totalCount <= 0) || (okCount !== null && okCount <= 0) || (failCount !== null && failCount > 0)) {
-      if (typeof REJECTED !== 'undefined' && (okCount === null || okCount <= 0)) {
+      var confirmedZeroImported =
+        (okCount !== null && okCount <= 0 && (newCount === null || newCount <= 0)) ||
+        (totalCount !== null && totalCount <= 0) ||
+        (failCount !== null && totalCount !== null && totalCount > 0 && failCount >= totalCount)
+      if (typeof REJECTED !== 'undefined' && confirmedZeroImported) {
         REJECTED = true
       }
       throw new Error(
         '凭证导入未真正成功：' + (detailText || '一体化返回成功 0 条 / 存在失败行') +
         '\\n模板ID：' + (usedImportParam.currentModelId || '无模板ID') +
         '\\n一体化返回：' + rawText
+      )
+    }
+
+    var explicitErrorFlag = Boolean(
+      json && (
+        json.success === false ||
+        json.flag === false ||
+        (json.code !== undefined &&
+          json.code !== null &&
+          String(json.code) !== '' &&
+          String(json.code) !== '200' &&
+          String(json.code) !== '0000' &&
+          String(json.code) !== '0')
+      )
+    )
+    var hasPositiveStatus = !explicitErrorFlag && Boolean(
+      json && (
+        (json.status_code && (String(json.status_code) === '200' || String(json.status_code) === '0000')) ||
+        json.success === true ||
+        json.flag === true ||
+        /导入成功|保存成功|生成成功/.test(String(retMsg))
+      )
+    )
+    var hasPositiveCount = (okCount !== null && okCount > 0) || (newCount !== null && newCount > 0)
+    if (explicitErrorFlag || (!hasPositiveStatus && !hasPositiveCount)) {
+      throw new Error(
+        '凭证导入接口返回内容无法确认为入账成功，请到一体化凭证列表人工核实是否已生成：' +
+        (detailText || rawText || '无明确成功标识') +
+        '\\n模板ID：' + (usedImportParam.currentModelId || '无模板ID')
       )
     }
 

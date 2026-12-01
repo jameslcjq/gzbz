@@ -15,6 +15,7 @@ import { setupPrintIpc } from './ipc/print'
 import { setupReimbursementIpc } from './ipc/reimbursement'
 import { setupSettingsIpc } from './ipc/settings'
 import { withBusinessOperation } from '../services/businessOperationGate'
+import { waitForIdleWriteTx } from '../db/connection'
 
 const IPC_PREFIX = 'reimbursement:'
 
@@ -31,7 +32,10 @@ function registerWithReimbursementPrefix(register: () => void): void {
         writeAuditLog({ channel: prefixedChannel, module: policy.module, action: policy.action, args })
       }
       try {
-        const result = await withBusinessOperation(async () => listener(event, ...args))
+        const result = await withBusinessOperation(async () => {
+          await waitForIdleWriteTx()
+          return listener(event, ...args)
+        })
         if (policy.audit) {
           writeAuditLog({ channel: prefixedChannel, module: policy.module, action: policy.action, success: true })
         }

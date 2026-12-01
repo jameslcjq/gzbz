@@ -54,7 +54,13 @@ async function markRunsOutdated(
        insurance_push_status = CASE WHEN insurance_push_status = 'success' THEN 'needs-repush' ELSE insurance_push_status END,
        voucher_push_status = CASE WHEN voucher_push_status = 'success' THEN 'needs-repush' ELSE voucher_push_status END,
        salary_push_status = CASE WHEN salary_push_status = 'success' THEN 'needs-repush' ELSE salary_push_status END
-     WHERE archived_at IS NULL AND COALESCE(is_outdated, 0) = 0
+     WHERE archived_at IS NULL
+       AND (
+         COALESCE(is_outdated, 0) = 0
+         OR insurance_push_status = 'success'
+         OR voucher_push_status = 'success'
+         OR salary_push_status = 'success'
+       )
        AND (${scopeSql})`,
     [new Date().toISOString(), reason, ...scopeParams]
   )

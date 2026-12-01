@@ -37,7 +37,7 @@ function corsHeaders() {
   const allowedOrigin = process.env.FPGL_CORS_ORIGIN || 'http://127.0.0.1'
   return {
     'access-control-allow-origin': allowedOrigin,
-    'access-control-allow-headers': 'authorization, content-type, x-tenant-id',
+    'access-control-allow-headers': 'authorization, content-type, x-tenant-id, x-tenant-name, x-tenant-code',
     'access-control-allow-methods': 'GET, POST, OPTIONS'
   }
 }
@@ -204,11 +204,25 @@ function getBearer(req) {
   return match ? match[1].trim() : ''
 }
 
+function safeDecodePathParam(value) {
+  try {
+    return decodeURIComponent(String(value || ''))
+  } catch {
+    throw new HttpError(400, '请求路径编码无效')
+  }
+}
+
 function requireMiniProgramUser(req, ctx) {
   const token = getBearer(req)
   if (!token) throw new HttpError(401, 'Missing token')
   const payload = verifyToken(token, ctx.sessionSecret)
   if (payload.kind !== 'mp' || !payload.sub) throw new HttpError(401, 'Invalid mini program token')
+  if (payload.account_id) {
+    const account = ctx.db.prepare('SELECT status FROM mobile_accounts WHERE id = ?').get(payload.account_id)
+    if (!account || account.status !== 'active') {
+      throw new HttpError(401, '扫码账号已停用或不存在')
+    }
+  }
   return payload
 }
 
@@ -216,10 +230,36 @@ function requireDesktopClient(req, ctx) {
   const token = getBearer(req)
   const expected = ctx.desktopToken
   if (!token || token !== expected) throw new HttpError(401, 'Invalid desktop token')
+  const tenantId = ctx.allowDesktopTenantOverride
+    ? String(req.headers['x-tenant-id'] || ctx.desktopTenantId || DEFAULT_TENANT_ID)
+    : ctx.desktopTenantId || DEFAULT_TENANT_ID
+  const rawName = req.headers['x-tenant-name']
+  const rawCode = req.headers['x-tenant-code']
+  if (rawName) {
+    let decodedName = ''
+    try {
+      decodedName = decodeURIComponent(String(rawName)).trim()
+    } catch {
+      decodedName = String(rawName).trim()
+    }
+    if (decodedName) {
+      seedUnit(ctx.db, tenantId, decodedName, stringOrNull(rawCode, 80) || '')
+      ctx.db.prepare(`
+        UPDATE units
+        SET name = ?, code = CASE WHEN ? != '' THEN ? ELSE code END, updated_at = ?
+        WHERE id = ? AND (name = ? OR name = '')
+      `).run(
+        decodedName,
+        stringOrNull(rawCode, 80) || '',
+        stringOrNull(rawCode, 80) || '',
+        nowIso(),
+        tenantId,
+        DEFAULT_TENANT_NAME
+      )
+    }
+  }
   return {
-    tenant_id: ctx.allowDesktopTenantOverride
-      ? String(req.headers['x-tenant-id'] || ctx.desktopTenantId || DEFAULT_TENANT_ID)
-      : ctx.desktopTenantId || DEFAULT_TENANT_ID
+    tenant_id: tenantId
   }
 }
 
@@ -248,7 +288,7 @@ function numberOrNull(value) {
 }
 
 function normalizeStatus(value) {
-  const allowed = new Set(['pending', 'pulled', 'imported', 'duplicate', 'rejected', 'error'])
+  const allowed = new Set(['pending', 'buyer_mismatch', 'pulled', 'imported', 'duplicate', 'rejected', 'error'])
   const status = stringOrNull(value, 32) || 'pending'
   if (!allowed.has(status)) throw new HttpError(400, 'Invalid status')
   return status
@@ -679,19 +719,25 @@ function syncUserMembershipsFromAccount(db, userId, accountId) {
   return listUnitsForUser(db, userId)
 }
 
-function upsertUser(db, openid, unionid) {
+function upsertUser(db, openid, unionid, displayName) {
   const now = nowIso()
+  const safeName = stringOrNull(displayName, 80)
   const existing = db.prepare('SELECT * FROM users WHERE wechat_openid = ?').get(openid)
   if (existing) {
-    db.prepare('UPDATE users SET wechat_unionid = COALESCE(?, wechat_unionid), updated_at = ? WHERE id = ?')
-      .run(unionid || null, now, existing.id)
-    return existing
+    db.prepare(`
+      UPDATE users
+      SET wechat_unionid = COALESCE(?, wechat_unionid),
+          name = COALESCE(?, name),
+          updated_at = ?
+      WHERE id = ?
+    `).run(unionid || null, safeName, now, existing.id)
+    return db.prepare('SELECT * FROM users WHERE id = ?').get(existing.id)
   }
   const user = {
     id: randomId('usr'),
     wechat_openid: openid,
     wechat_unionid: unionid || null,
-    name: null,
+    name: safeName,
     phone: null,
     status: 'active',
     created_at: now,
@@ -716,7 +762,7 @@ function requestWechatSession(code, ctx) {
     url.searchParams.set('secret', ctx.wechatAppSecret)
     url.searchParams.set('js_code', String(code || ''))
     url.searchParams.set('grant_type', 'authorization_code')
-    https.get(url, (res) => {
+    const req = https.get(url, (res) => {
       const chunks = []
       res.on('data', (chunk) => chunks.push(chunk))
       res.on('end', () => {
@@ -731,7 +777,11 @@ function requestWechatSession(code, ctx) {
           reject(error)
         }
       })
-    }).on('error', reject)
+    })
+    req.setTimeout(10000, () => {
+      req.destroy(new HttpError(504, '微信登录验证超时'))
+    })
+    req.on('error', reject)
   })
 }
 
@@ -828,10 +878,13 @@ function normalizeVerifiedInvoice(raw, fallbackFields) {
 function buildShulianyunQuery(fields) {
   const invoiceNo = stringOrNull(fields.invoice_no, 80)
   const invoiceDate = stringOrNull(fields.issue_date, 20)
-  const invoiceAmt = fields.total_amount !== null && fields.total_amount !== undefined
-    ? String(fields.total_amount)
-    : fields.amount_without_tax !== null && fields.amount_without_tax !== undefined
-      ? String(fields.amount_without_tax)
+  const hasInvoiceCode = Boolean(stringOrNull(fields.invoice_code, 40))
+  const primaryAmount = hasInvoiceCode ? fields.amount_without_tax : fields.total_amount
+  const secondaryAmount = hasInvoiceCode ? fields.total_amount : fields.amount_without_tax
+  const invoiceAmt = primaryAmount !== null && primaryAmount !== undefined
+    ? String(primaryAmount)
+    : secondaryAmount !== null && secondaryAmount !== undefined
+      ? String(secondaryAmount)
       : ''
   if (!invoiceNo || !invoiceDate || !invoiceAmt) {
     return { error: '缺少发票号码、开票日期或查验金额' }
@@ -845,9 +898,9 @@ function buildShulianyunQuery(fields) {
   return { query }
 }
 
-function requestJson(url, headers = {}) {
+function requestJson(url, headers = {}, timeoutMs = 10000) {
   return new Promise((resolve, reject) => {
-    https.get(url, { headers }, (res) => {
+    const req = https.get(url, { headers }, (res) => {
       const chunks = []
       res.on('data', (chunk) => chunks.push(chunk))
       res.on('end', () => {
@@ -865,7 +918,11 @@ function requestJson(url, headers = {}) {
           reject(error)
         }
       })
-    }).on('error', reject)
+    })
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error('发票查验接口响应超时'))
+    })
+    req.on('error', reject)
   })
 }
 
@@ -1038,13 +1095,30 @@ function normalizeCaptureFields(payload) {
   }
 }
 
+function normalizeUnitCompareName(value) {
+  return String(value || '')
+    .replace(/\s+/g, '')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .trim()
+}
+
+function isBuyerMismatchForTenant(db, tenantId, buyerName) {
+  const buyer = normalizeUnitCompareName(buyerName)
+  if (!buyer) return false
+  const unit = db.prepare('SELECT name FROM units WHERE id = ?').get(tenantId)
+  const unitName = normalizeUnitCompareName(unit && unit.name)
+  if (!unitName) return false
+  return buyer !== unitName
+}
+
 async function handleMiniProgramSession(req, res, ctx) {
   const body = await readJson(req)
   const account = authenticateMobileAccount(ctx.db, body.account || body.username, body.password)
   if (!account) throw new HttpError(401, '账号或密码错误')
   const wxSession = await requestWechatSession(body.code, ctx)
   if (!wxSession.openid) throw new HttpError(401, 'Missing WeChat OpenID')
-  const user = upsertUser(ctx.db, wxSession.openid, wxSession.unionid)
+  const user = upsertUser(ctx.db, wxSession.openid, wxSession.unionid, account.display_name || account.username)
   const units = syncUserMembershipsFromAccount(ctx.db, user.id, account.id)
   if (!units.length) throw new HttpError(403, '账号未绑定单位')
   const token = signToken({
@@ -1115,40 +1189,83 @@ async function handleCreateCapture(req, res, ctx, user) {
     })
     return
   }
-  const duplicateHint = findDuplicateHint(ctx.db, tenantId, fields, qrRaw)
+  const verification = await verifyInvoiceWithProvider(fields, ctx)
+  const verifiedFields = verification && verification.fields ? verification.fields : {}
+  const finalFields = {
+    invoice_type: verifiedFields.invoice_type ?? fields.invoice_type,
+    invoice_code: verifiedFields.invoice_code ?? fields.invoice_code,
+    invoice_no: verifiedFields.invoice_no ?? fields.invoice_no,
+    issue_date: verifiedFields.issue_date ?? fields.issue_date,
+    check_code: verifiedFields.check_code ?? fields.check_code,
+    total_amount: verifiedFields.total_amount ?? fields.total_amount,
+    amount_without_tax: verifiedFields.amount_without_tax ?? fields.amount_without_tax,
+    tax_amount: verifiedFields.tax_amount ?? fields.tax_amount,
+    seller_name: verifiedFields.seller_name ?? fields.seller_name,
+    seller_tax_no: verifiedFields.seller_tax_no ?? fields.seller_tax_no,
+    buyer_name: verifiedFields.buyer_name ?? fields.buyer_name,
+    buyer_tax_no: verifiedFields.buyer_tax_no ?? fields.buyer_tax_no
+  }
+  const reusableAfterVerify = (finalFields.invoice_no && finalFields.invoice_no !== fields.invoice_no)
+    ? findReusableCapture(ctx.db, tenantId, finalFields, qrRaw)
+    : null
+  if (reusableAfterVerify) {
+    event(ctx.db, tenantId, 'invoice_capture', reusableAfterVerify.row.id, 'duplicate_reused', {
+      by: user.sub,
+      client_request_id: clientRequestId,
+      duplicate_hint: reusableAfterVerify.hint
+    })
+    jsonResponse(res, 200, {
+      ...captureView(reusableAfterVerify.row),
+      duplicate_hint: reusableAfterVerify.hint,
+      duplicate_reused: true
+    })
+    return
+  }
+
+  const duplicateHint = findDuplicateHint(ctx.db, tenantId, finalFields, qrRaw)
   const id = randomId('cap')
   const now = nowIso()
   const duplicateReason = duplicateHint ? JSON.stringify(duplicateHint) : null
+  const initialStatus = isBuyerMismatchForTenant(ctx.db, tenantId, finalFields.buyer_name)
+    ? 'buyer_mismatch'
+    : 'pending'
 
   ctx.db.prepare(`
     INSERT INTO invoice_captures (
       id, tenant_id, created_by, source, status, qr_raw, invoice_type, invoice_code, invoice_no,
       issue_date, check_code, total_amount, amount_without_tax, tax_amount, seller_name,
       seller_tax_no, buyer_name, buyer_tax_no, reimburser_name, account_subject, remark, client_request_id, duplicate_reason,
+      verify_status, verify_provider, verify_message, verify_raw, verified_at,
       version, created_at, updated_at
     ) VALUES (
-      @id, @tenant_id, @created_by, 'mini_program', 'pending', @qr_raw, @invoice_type,
+      @id, @tenant_id, @created_by, 'mini_program', @status, @qr_raw, @invoice_type,
       @invoice_code, @invoice_no, @issue_date, @check_code, @total_amount, @amount_without_tax,
       @tax_amount, @seller_name, @seller_tax_no, @buyer_name, @buyer_tax_no, @reimburser_name, @account_subject, @remark,
-      @client_request_id, @duplicate_reason, 1, @created_at, @updated_at
+      @client_request_id, @duplicate_reason,
+      @verify_status, @verify_provider, @verify_message, @verify_raw, @verified_at,
+      1, @created_at, @updated_at
     )
   `).run({
     id,
     tenant_id: tenantId,
     created_by: user.sub,
+    status: initialStatus,
     qr_raw: qrRaw,
-    ...fields,
+    ...finalFields,
     reimburser_name: stringOrNull(body.reimburser_name || body.advance_payee_name || body.paid_by, 120),
     account_subject: stringOrNull(body.account_subject || body.accountSubject, 120),
     remark: stringOrNull(body.remark, 500),
     client_request_id: clientRequestId,
     duplicate_reason: duplicateReason,
+    verify_status: verification ? verification.status : null,
+    verify_provider: verification ? verification.provider : null,
+    verify_message: verification ? verification.message : null,
+    verify_raw: verification && verification.raw ? JSON.stringify(verification.raw) : null,
+    verified_at: verification ? now : null,
     created_at: now,
     updated_at: now
   })
-  event(ctx.db, tenantId, 'invoice_capture', id, 'created', { by: user.sub, duplicate_hint: duplicateHint })
-  const verification = await verifyInvoiceWithProvider(fields, ctx)
-  updateCaptureVerification(ctx.db, id, tenantId, verification)
+  event(ctx.db, tenantId, 'invoice_capture', id, 'created', { by: user.sub, status: initialStatus, duplicate_hint: duplicateHint })
   if (verification) {
     event(ctx.db, tenantId, 'invoice_capture', id, 'verified', {
       provider: verification.provider,
@@ -1243,7 +1360,9 @@ async function handleUploadAttachment(req, res, ctx, url, user, id) {
   )
   ctx.db.prepare(`
     UPDATE invoice_captures
-    SET version = version + 1, updated_at = ?
+    SET status = CASE WHEN status = 'imported' THEN 'pending' ELSE status END,
+        version = version + 1,
+        updated_at = ?
     WHERE id = ? AND tenant_id = ?
   `).run(now, id, tenantId)
   event(ctx.db, tenantId, 'invoice_attachment', attachmentId, 'created', { capture_id: id, file_name: safeName })
@@ -1448,6 +1567,144 @@ function handleMpListAccountSubjects(req, res, ctx, url, user) {
   jsonResponse(res, 200, { subjects: listAccountSubjects(ctx.db, tenantId) })
 }
 
+function listMobileAccountsForTenant(db, tenantId) {
+  const rows = db.prepare(`
+    SELECT a.id, a.username, a.display_name, a.status AS account_status,
+           u.role, u.status AS binding_status, a.created_at, a.updated_at
+    FROM mobile_account_units u
+    JOIN mobile_accounts a ON a.id = u.account_id
+    WHERE u.tenant_id = ?
+    ORDER BY u.status ASC, a.created_at DESC
+  `).all(tenantId)
+  return rows.map((row) => {
+    const countRow = db.prepare(`
+      SELECT COUNT(1) AS cnt
+      FROM invoice_captures c
+      LEFT JOIN users usr ON usr.id = c.created_by
+      WHERE c.tenant_id = ?
+        AND (usr.name = ? OR usr.name = ?)
+    `).get(tenantId, row.display_name || '', row.username || '')
+    return {
+      id: row.id,
+      username: row.username,
+      display_name: row.display_name || '',
+      role: row.role || 'staff',
+      account_status: row.account_status,
+      binding_status: row.binding_status,
+      capture_count: Number(countRow?.cnt || 0),
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    }
+  })
+}
+
+function handleDesktopListMobileAccounts(_req, res, ctx, desktop) {
+  jsonResponse(res, 200, { accounts: listMobileAccountsForTenant(ctx.db, desktop.tenant_id) })
+}
+
+async function handleDesktopSaveMobileAccount(req, res, ctx, desktop) {
+  const body = await readJson(req)
+  const tenantId = desktop.tenant_id
+  seedUnit(ctx.db, tenantId, ctx.defaultTenantName, ctx.defaultTenantCode)
+  const editId = stringOrNull(body.id, 80)
+  const username = normalizeAccountName(body.username)
+  if (!username) throw new HttpError(400, '请输入手机号或账号名')
+  const displayName = stringOrNull(body.display_name || body.displayName, 80) || username
+  const rawPassword = stringOrNull(body.password, 200)
+  if (rawPassword && rawPassword.length < 6) throw new HttpError(400, '密码至少 6 位')
+  const role = stringOrNull(body.role, 32) || 'staff'
+  const now = nowIso()
+
+  let accountId = editId
+  if (editId) {
+    const bound = ctx.db.prepare(`
+      SELECT a.* FROM mobile_accounts a
+      JOIN mobile_account_units u ON u.account_id = a.id
+      WHERE a.id = ? AND u.tenant_id = ?
+    `).get(editId, tenantId)
+    if (!bound) throw new HttpError(404, '扫码账号不存在')
+    const conflict = ctx.db.prepare('SELECT id FROM mobile_accounts WHERE username = ? AND id != ?').get(username, editId)
+    if (conflict) throw new HttpError(409, '该手机号已被其他账号使用')
+    if (rawPassword) {
+      ctx.db.prepare(`
+        UPDATE mobile_accounts
+        SET username = ?, display_name = ?, password_hash = ?, status = 'active', updated_at = ?
+        WHERE id = ?
+      `).run(username, displayName, hashPassword(rawPassword), now, editId)
+    } else {
+      ctx.db.prepare(`
+        UPDATE mobile_accounts
+        SET username = ?, display_name = ?, status = 'active', updated_at = ?
+        WHERE id = ?
+      `).run(username, displayName, now, editId)
+    }
+  } else {
+    const existing = ctx.db.prepare('SELECT * FROM mobile_accounts WHERE username = ?').get(username)
+    if (existing) {
+      accountId = existing.id
+      if (rawPassword) {
+        ctx.db.prepare(`
+          UPDATE mobile_accounts
+          SET display_name = ?, password_hash = ?, status = 'active', updated_at = ?
+          WHERE id = ?
+        `).run(displayName, hashPassword(rawPassword), now, accountId)
+      } else {
+        ctx.db.prepare(`
+          UPDATE mobile_accounts
+          SET display_name = ?, status = 'active', updated_at = ?
+          WHERE id = ?
+        `).run(displayName, now, accountId)
+      }
+    } else {
+      accountId = randomId('acct')
+      const initialPassword = rawPassword || '123456'
+      ctx.db.prepare(`
+        INSERT INTO mobile_accounts (id, username, password_hash, display_name, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'active', ?, ?)
+      `).run(accountId, username, hashPassword(initialPassword), displayName, now, now)
+    }
+  }
+  ensureAccountUnitMembership(ctx.db, accountId, tenantId, role)
+  jsonResponse(res, 200, { accounts: listMobileAccountsForTenant(ctx.db, tenantId) })
+}
+
+async function handleDesktopResetMobileAccountPassword(req, res, ctx, desktop, accountId) {
+  const body = await readJson(req)
+  const rawPassword = stringOrNull(body.password, 200)
+  if (!rawPassword || rawPassword.length < 6) throw new HttpError(400, '密码至少 6 位')
+  const bound = ctx.db.prepare(`
+    SELECT a.id FROM mobile_accounts a
+    JOIN mobile_account_units u ON u.account_id = a.id
+    WHERE a.id = ? AND u.tenant_id = ?
+  `).get(accountId, desktop.tenant_id)
+  if (!bound) throw new HttpError(404, '扫码账号不存在')
+  ctx.db.prepare(`
+    UPDATE mobile_accounts SET password_hash = ?, updated_at = ? WHERE id = ?
+  `).run(hashPassword(rawPassword), nowIso(), accountId)
+  jsonResponse(res, 200, { accounts: listMobileAccountsForTenant(ctx.db, desktop.tenant_id) })
+}
+
+function handleDesktopDisableMobileAccount(_req, res, ctx, desktop, accountId) {
+  const bound = ctx.db.prepare(`
+    SELECT id FROM mobile_account_units WHERE account_id = ? AND tenant_id = ?
+  `).get(accountId, desktop.tenant_id)
+  if (!bound) throw new HttpError(404, '扫码账号不存在')
+  const now = nowIso()
+  ctx.db.prepare(`
+    UPDATE mobile_account_units SET status = 'disabled', updated_at = ?
+    WHERE account_id = ? AND tenant_id = ?
+  `).run(now, accountId, desktop.tenant_id)
+  const otherActive = ctx.db.prepare(`
+    SELECT 1 FROM mobile_account_units WHERE account_id = ? AND status = 'active' LIMIT 1
+  `).get(accountId)
+  if (!otherActive) {
+    ctx.db.prepare(`
+      UPDATE mobile_accounts SET status = 'disabled', updated_at = ? WHERE id = ?
+    `).run(now, accountId)
+  }
+  jsonResponse(res, 200, { accounts: listMobileAccountsForTenant(ctx.db, desktop.tenant_id) })
+}
+
 // ---------------------------------------------------------------------------
 // 管理端（跨单位只读查询，供 /admin-portal 使用）
 // ---------------------------------------------------------------------------
@@ -1642,7 +1899,12 @@ function createApp(options = {}) {
         return
       }
 
-      const url = new URL(req.url, 'http://127.0.0.1')
+      let url
+      try {
+        url = new URL(req.url || '/', 'http://127.0.0.1')
+      } catch {
+        throw new HttpError(400, 'Invalid URL')
+      }
       if (req.method === 'GET' && url.pathname === '/health') {
         jsonResponse(res, 200, { ok: true, time: nowIso() })
         return
@@ -1679,6 +1941,34 @@ function createApp(options = {}) {
         return
       }
 
+      if (url.pathname === '/api/fpgl/desktop/mobile-accounts' || url.pathname === '/api/desktop/mobile-accounts') {
+        const desktop = requireDesktopClient(req, ctx)
+        if (req.method === 'GET') {
+          handleDesktopListMobileAccounts(req, res, ctx, desktop)
+          return
+        }
+        if (req.method === 'POST') {
+          await handleDesktopSaveMobileAccount(req, res, ctx, desktop)
+          return
+        }
+      }
+
+      const resetPwdMatch = url.pathname.match(/^\/api\/fpgl\/desktop\/mobile-accounts\/([^/]+)\/reset-password$/) ||
+        url.pathname.match(/^\/api\/desktop\/mobile-accounts\/([^/]+)\/reset-password$/)
+      if (req.method === 'POST' && resetPwdMatch) {
+        const desktop = requireDesktopClient(req, ctx)
+        await handleDesktopResetMobileAccountPassword(req, res, ctx, desktop, safeDecodePathParam(resetPwdMatch[1]))
+        return
+      }
+
+      const disableAcctMatch = url.pathname.match(/^\/api\/fpgl\/desktop\/mobile-accounts\/([^/]+)\/disable$/) ||
+        url.pathname.match(/^\/api\/desktop\/mobile-accounts\/([^/]+)\/disable$/)
+      if (req.method === 'POST' && disableAcctMatch) {
+        const desktop = requireDesktopClient(req, ctx)
+        handleDesktopDisableMobileAccount(req, res, ctx, desktop, safeDecodePathParam(disableAcctMatch[1]))
+        return
+      }
+
       if (url.pathname === '/api/fpgl/mp/invoice-captures' || url.pathname === '/api/mp/invoice-captures') {
         const user = requireMiniProgramUser(req, ctx)
         if (req.method === 'POST') {
@@ -1695,7 +1985,7 @@ function createApp(options = {}) {
         url.pathname.match(/^\/api\/mp\/invoice-captures\/([^/]+)$/)
       if (req.method === 'GET' && mpCaptureMatch) {
         const user = requireMiniProgramUser(req, ctx)
-        handleGetCapture(req, res, ctx, url, user, decodeURIComponent(mpCaptureMatch[1]))
+        handleGetCapture(req, res, ctx, url, user, safeDecodePathParam(mpCaptureMatch[1]))
         return
       }
 
@@ -1703,7 +1993,7 @@ function createApp(options = {}) {
         url.pathname.match(/^\/api\/mp\/invoice-captures\/([^/]+)\/attachments$/)
       if (req.method === 'POST' && uploadMatch) {
         const user = requireMiniProgramUser(req, ctx)
-        await handleUploadAttachment(req, res, ctx, url, user, decodeURIComponent(uploadMatch[1]))
+        await handleUploadAttachment(req, res, ctx, url, user, safeDecodePathParam(uploadMatch[1]))
         return
       }
 
@@ -1717,7 +2007,7 @@ function createApp(options = {}) {
         url.pathname.match(/^\/api\/desktop\/invoice-captures\/([^/]+)\/attachments$/)
       if (req.method === 'POST' && desktopUploadMatch) {
         const desktop = requireDesktopClient(req, ctx)
-        await handleDesktopUploadAttachment(req, res, ctx, desktop, decodeURIComponent(desktopUploadMatch[1]))
+        await handleDesktopUploadAttachment(req, res, ctx, desktop, safeDecodePathParam(desktopUploadMatch[1]))
         return
       }
 
@@ -1730,8 +2020,8 @@ function createApp(options = {}) {
           res,
           ctx,
           desktop,
-          decodeURIComponent(downloadMatch[1]),
-          decodeURIComponent(downloadMatch[2])
+          safeDecodePathParam(downloadMatch[1]),
+          safeDecodePathParam(downloadMatch[2])
         )
         return
       }
@@ -1740,7 +2030,7 @@ function createApp(options = {}) {
         url.pathname.match(/^\/api\/desktop\/invoice-captures\/([^/]+)\/ack$/)
       if (req.method === 'POST' && ackMatch) {
         const desktop = requireDesktopClient(req, ctx)
-        await handleDesktopAck(req, res, ctx, desktop, decodeURIComponent(ackMatch[1]))
+        await handleDesktopAck(req, res, ctx, desktop, safeDecodePathParam(ackMatch[1]))
         return
       }
 
@@ -1768,8 +2058,8 @@ function createApp(options = {}) {
           req,
           res,
           ctx,
-          decodeURIComponent(adminAttachmentMatch[1]),
-          decodeURIComponent(adminAttachmentMatch[2])
+          safeDecodePathParam(adminAttachmentMatch[1]),
+          safeDecodePathParam(adminAttachmentMatch[2])
         )
         return
       }
@@ -1778,7 +2068,7 @@ function createApp(options = {}) {
         url.pathname.match(/^\/api\/admin\/invoice-captures\/([^/]+)$/)
       if (req.method === 'GET' && adminCaptureMatch) {
         requireAdminClient(req, ctx)
-        handleAdminGetCapture(req, res, ctx, decodeURIComponent(adminCaptureMatch[1]))
+        handleAdminGetCapture(req, res, ctx, safeDecodePathParam(adminCaptureMatch[1]))
         return
       }
 

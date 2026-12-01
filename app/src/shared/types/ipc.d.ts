@@ -293,6 +293,7 @@ declare global {
           advancePayeeName?: string;
           payeeBank?: string;
           payeeAccount?: string;
+          confirmedTotalAmount?: number;
         }) => Promise<IpcResponse<{ invoiceId: number; ackError?: string; items: any[] }>>;
         ignoreCapture: (captureId: string) => Promise<IpcResponse<{ items: any[] }>>;
         uploadAttachment: (captureId: string) => Promise<IpcResponse<{ canceled?: boolean; attachments?: any[]; items?: any[] }>>;

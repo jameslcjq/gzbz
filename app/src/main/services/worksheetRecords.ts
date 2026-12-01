@@ -11,7 +11,7 @@ import {
   applyIntegratedComputedFieldsForUpdate,
   applyIntegratedComputedFieldsToRows
 } from './monthly-payroll/integratedPayrollRules'
-import { createOperationBatch, logRowsBeforeDelete } from './operationLog'
+import { createOperationBatch, logRecordSnapshots, logRowsBeforeDelete } from './operationLog'
 import type {
   WorksheetMeta,
   WorksheetMutationResult,
@@ -68,6 +68,12 @@ export async function createRecord(
   }
 }
 
+const readOnlyIntegratedComputedFieldNames: Record<string, Set<string>> = {
+  在职工资: new Set(['应发工资', '代扣工资', '代扣合计', '实发合计']),
+  退休工资: new Set(['应发工资小计', '实发合计']),
+  其他工资: new Set(['应发工资小计', '实发合计']),
+}
+
 export async function updateRecord(
   worksheetId: string,
   recordId: number,
@@ -76,6 +82,18 @@ export async function updateRecord(
   const worksheet = getWorksheetById(worksheetId)
   const tableName = quoteIdentifier(worksheet.name)
   const sanitized = sanitizeValues(worksheet, values)
+  const readOnlyComputed = readOnlyIntegratedComputedFieldNames[worksheet.name]
+  if (readOnlyComputed && Object.keys(sanitized).length > 0) {
+    const columnToFieldName = new Map(
+      getWorksheetLocalColumns(worksheet).map((col) => [col.columnName, col.field.name])
+    )
+    const hasWritableField = Object.keys(sanitized).some(
+      (col) => !readOnlyComputed.has(columnToFieldName.get(col) ?? '')
+    )
+    if (!hasWritableField) {
+      throw new Error('汇总计算列由系统自动计算，不能直接手工修改')
+    }
+  }
   const database = await getDatabase()
   const monthlyPayrollSettings = await readMonthlyPayrollSettings()
   await applyIntegratedComputedFieldsForUpdate(
@@ -274,6 +292,7 @@ async function wipeAllWorksheetDataUnlocked(): Promise<{ tables: number; rows: n
   const worksheets = readWorksheetMetadata()
   const retainedBaseTables = new Set(['乡镇工作年限对照', '学校对照表'])
   const businessRecordTables = [
+    { tableName: 'monthly_payroll_backpay_push_ledger', label: '补发工资推送防重账本' },
     { tableName: 'monthly_payroll_runs', label: '工资报账记录' },
     { tableName: 'monthly_payroll_source_versions', label: '工资报账源文件版本' },
     { tableName: 'monthly_payroll_backpay_push_ledger', label: '补发工资推送防重账本' },
@@ -283,11 +302,17 @@ async function wipeAllWorksheetDataUnlocked(): Promise<{ tables: number; rows: n
     { tableName: 'history_salary_periods', label: '历史工资期间' },
     { tableName: 'temporary_payroll_records', label: '校聘工资明细' },
     { tableName: 'temporary_payroll_outputs', label: '校聘工资报账输出' },
+    { tableName: 'temporary_payroll_reconciliations', label: '校聘工资核对记录' },
     { tableName: 'temporary_payroll_reconcile_states', label: '校聘工资核对状态' },
+    { tableName: 'temporary_payroll_local_files', label: '校聘工资本地文件路径' },
     { tableName: 'temporary_payroll_periods', label: '校聘工资期间' },
     { tableName: 'travel_application_edit', label: '差旅本地编辑记录' }
   ]
   const reimbursementBusinessTables = [
+    { tableName: 'reimbursement_source_item', label: '差旅报账明细' },
+    { tableName: 'voucher_detail', label: '凭证明细' },
+    { tableName: 'comparison', label: '支付凭证对账' },
+    { tableName: 'payment_voucher', label: '支付凭证' },
     { tableName: 'invoice', label: '报账发票登记' },
     { tableName: 'payment_voucher', label: '支付凭证' },
     { tableName: 'voucher_detail', label: '凭证明细' },
@@ -318,6 +343,13 @@ async function wipeAllWorksheetDataUnlocked(): Promise<{ tables: number; rows: n
     'sync_local_state'
   ]
 
+  const seenWipeTables = new Set<string>()
+  const uniqueRecordTables = (items: Array<{ tableName: string; label: string }>) =>
+    items.filter((item) => {
+      if (seenWipeTables.has(item.tableName)) return false
+      seenWipeTables.add(item.tableName)
+      return true
+    })
   let totalRows = 0
   let clearedTables = 0
   await run(database, 'BEGIN TRANSACTION')
@@ -344,23 +376,25 @@ async function wipeAllWorksheetDataUnlocked(): Promise<{ tables: number; rows: n
       await logRowsBeforeDelete(database, { batchId, tableName: worksheet.name, worksheetName: worksheet.name, action: 'wipe' })
       await run(database, `DELETE FROM ${tableName}`)
     }
-    for (const table of businessRecordTables) {
+    for (const table of uniqueRecordTables(businessRecordTables)) {
       if (!(await tableExists(database, table.tableName))) continue
       const totalRow = await get<{ total: number }>(database, `SELECT COUNT(*) AS total FROM ${quoteIdentifier(table.tableName)}`)
       totalRows += totalRow?.total ?? 0
       clearedTables += 1
-      await logRowsBeforeDelete(database, { batchId, tableName: table.tableName, worksheetName: table.label, action: 'wipe' })
+      await logRowsBeforeDelete(database, { batchId, tableName: table.tableName, action: 'wipe' })
       await run(database, `DELETE FROM ${quoteIdentifier(table.tableName)}`)
     }
-    for (const table of reimbursementBusinessTables) {
+    for (const table of uniqueRecordTables(reimbursementBusinessTables)) {
       if (!(await tableExists(database, table.tableName))) continue
       const totalRow = await get<{ total: number }>(database, `SELECT COUNT(*) AS total FROM ${quoteIdentifier(table.tableName)}`)
       totalRows += totalRow?.total ?? 0
       clearedTables += 1
-      await logRowsBeforeDelete(database, { batchId, tableName: table.tableName, worksheetName: table.label, action: 'wipe' })
+      await logRowsBeforeDelete(database, { batchId, tableName: table.tableName, action: 'wipe' })
       await run(database, `DELETE FROM ${quoteIdentifier(table.tableName)}`)
     }
     if (await tableExists(database, 'app_settings')) {
+      const wipedSettings = await all<Record<string, unknown>>(database, "SELECT * FROM app_settings WHERE key IN ('unit', 'unit_code', 'unit_name', 'unit_short') OR key LIKE 'monthly-payroll.salary-import-scope.%' OR key LIKE 'local.month-close-receipt.%'")
+      if (wipedSettings.length > 0) await logRecordSnapshots(database, { batchId, tableName: 'app_settings', action: 'wipe', rows: wipedSettings })
       await run(
         database,
         `DELETE FROM app_settings

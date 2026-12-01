@@ -294,9 +294,22 @@ function deleteSelected() {
 const batchEditVisible = ref(false)
 const batchFieldId = ref('')
 const batchValue = ref('')
-const batchEditableFields = computed(() =>
-  props.worksheet.fields.filter((field) => field.name && field.name !== 'id')
-)
+const readOnlyComputedFieldNamesByWorksheet: Record<string, Set<string>> = {
+  在职工资: new Set(['应发工资', '代扣工资', '代扣合计', '实发合计', '人员状态', 'md_status']),
+  退休工资: new Set(['应发工资小计', '实发合计', '人员状态', 'md_status']),
+  其他工资: new Set(['应发工资小计', '实发合计', '人员状态', 'md_status']),
+}
+const readOnlyFormulaControlTypes = new Set([31, 32, 37, 38])
+const batchEditableFields = computed(() => {
+  const blockedNames = readOnlyComputedFieldNamesByWorksheet[props.worksheet.name]
+  return props.worksheet.fields.filter((field) => {
+    if (!field.name || field.name === 'id' || field.hidden) return false
+    if (field.name === '人员状态' || field.name === 'md_status') return false
+    if (readOnlyFormulaControlTypes.has(field.controlType)) return false
+    if (blockedNames?.has(field.name)) return false
+    return true
+  })
+})
 const batchFieldLabel = computed(
   () => batchEditableFields.value.find((field) => field.fieldId === batchFieldId.value)?.name ?? ''
 )
@@ -622,7 +635,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
       <div class="ws-title">
         <el-icon><ArrowUpBold /></el-icon>
         <h2>{{ worksheetTitle }}</h2>
-        <el-button v-if="!simpleActions" text :icon="Setting" size="small" @click="emit('show-fields')">
+        <el-button v-if="!simpleActions && !readOnly" text :icon="Setting" size="small" @click="emit('show-fields')">
           字段结构
         </el-button>
       </div>
@@ -646,8 +659,8 @@ function workflowDisabled(workflow: WorkflowDefinition) {
             </el-button>
           </el-tooltip>
         </div>
-        <SalaryAdjustmentActions :worksheet-name="props.worksheet.name" @changed="emit('refresh')" />
-        <el-dropdown v-if="isIntegratedSalaryWorksheet" trigger="click">
+        <SalaryAdjustmentActions v-if="!readOnly" :worksheet-name="props.worksheet.name" @changed="emit('refresh')" />
+        <el-dropdown v-if="isIntegratedSalaryWorksheet && !readOnly" trigger="click">
           <el-button :icon="MoreFilled">更多操作</el-button>
           <template #dropdown>
             <el-dropdown-menu>
@@ -745,7 +758,7 @@ function workflowDisabled(workflow: WorkflowDefinition) {
           </div>
         </el-popover>
         <el-button
-          v-if="isActiveSalaryWorksheet && selectedRows.length === 1"
+          v-if="isActiveSalaryWorksheet && selectedRows.length === 1 && !readOnly"
           size="small"
           type="warning"
           plain
@@ -880,18 +893,20 @@ function workflowDisabled(workflow: WorkflowDefinition) {
           <template v-else>
             <!-- 顶部工具条 -->
             <div class="pd-toolbar">
-              <el-button
-                v-if="isActiveSalaryWorksheet"
-                size="small"
-                type="warning"
-                plain
-                :icon="ArrowRight"
-                @click="emit('retire-active', selectedRecord)"
-              >
-                退休
-              </el-button>
-              <el-button size="small" type="primary" plain :icon="Edit" @click="emit('edit', selectedRecord)">编辑</el-button>
-              <el-button size="small" type="danger" plain :icon="Delete" @click="emit('delete', selectedRecord)">删除</el-button>
+              <template v-if="!readOnly">
+                <el-button
+                  v-if="isActiveSalaryWorksheet"
+                  size="small"
+                  type="warning"
+                  plain
+                  :icon="ArrowRight"
+                  @click="emit('retire-active', selectedRecord)"
+                >
+                  退休
+                </el-button>
+                <el-button size="small" type="primary" plain :icon="Edit" @click="emit('edit', selectedRecord)">编辑</el-button>
+                <el-button size="small" type="danger" plain :icon="Delete" @click="emit('delete', selectedRecord)">删除</el-button>
+              </template>
               <div class="pd-spacer"></div>
               <button class="pd-close-btn" @click="selectedRecord = null">
                 <el-icon><Close /></el-icon>

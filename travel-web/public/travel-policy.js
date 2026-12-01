@@ -59,24 +59,87 @@
     return Math.max(0, travelDays(startDate, endDate) - 1)
   }
 
+  const SUQIAN_OTHER_COUNTIES = ['宿城', '宿豫', '泗阳', '泗洪']
+  const JIANGSU_OTHER_CITIES = ['南京', '苏州', '无锡', '常州', '镇江', '徐州', '淮安', '盐城', '连云港', '扬州', '泰州', '南通']
+  const OUTSIDE_PROVINCE_KEYWORDS = [
+    ...PROVINCE_HOTEL.flatMap(([aliases]) => aliases),
+    ...CITY_HOTEL.flatMap((city) => city.aliases),
+    '香港', '澳门', '台湾'
+  ]
+
+  function containsPlaceName(text, keyword) {
+    let idx = text.indexOf(keyword)
+    while (idx !== -1) {
+      const rest = text.slice(idx + keyword.length)
+      // 排除道路街巷名误命中城市名（例如“上海市黄浦区南京东路”中的“南京东路”）
+      if (!/^(?:[东西南北中]?路|大道|街|巷|弄|胡同|桥)/.test(rest)) {
+        return true
+      }
+      idx = text.indexOf(keyword, idx + keyword.length)
+    }
+    return false
+  }
+
+  function hasExplicitOutsideJiangsuPrefix(place) {
+    const text = clean(place)
+    if (!text || text.includes('沭阳')) return false
+    if (text.startsWith('江苏') || text.startsWith('宿迁')) return false
+    const provMatch = /^([一-龥]{2,5}(?:省|自治区|特别行政区))/.exec(text)
+    if (provMatch && !provMatch[1].startsWith('江苏')) return true
+    if (OUTSIDE_PROVINCE_KEYWORDS.some((kw) => containsPlaceName(text, kw))) {
+      return true
+    }
+    const cityMatch = /^([一-龥]{2,5}(?:市|自治州|盟))/.exec(text)
+    if (cityMatch) {
+      const cityName = cityMatch[1].replace(/(?:市|自治州|盟)$/, '')
+      if (cityName !== '宿迁' && !JIANGSU_OTHER_CITIES.includes(cityName)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  function hasNonShuyangJurisdiction(place) {
+    const text = clean(place)
+    if (!text || text.includes('沭阳')) return false
+    if (hasExplicitOutsideJiangsuPrefix(text)) return true
+    if (SUQIAN_OTHER_COUNTIES.some((name) => containsPlaceName(text, name))) return true
+    if (JIANGSU_OTHER_CITIES.some((name) => containsPlaceName(text, name))) return true
+    const countyMatch = /^([一-龥]{2,5}(?:县|市|区))/.exec(text)
+    if (countyMatch && !countyMatch[1].startsWith('沭阳') && !SHUYANG_TOWNS.some((t) => countyMatch[1].startsWith(t))) {
+      return true
+    }
+    return false
+  }
+
   function townOf(place) {
     const text = clean(place)
-    return SHUYANG_TOWNS.find((name) => text.includes(name)) || ''
+    if (!text || hasNonShuyangJurisdiction(text)) return ''
+    return SHUYANG_TOWNS.find((name) => containsPlaceName(text, name)) || ''
   }
 
   function isShuyang(place) {
     const text = clean(place)
-    return text.includes('沭阳') || Boolean(townOf(text))
+    if (!text) return false
+    if (text.includes('沭阳')) return true
+    if (hasNonShuyangJurisdiction(text)) return false
+    return Boolean(townOf(text))
   }
 
   function isSuqian(place) {
     const text = clean(place)
-    return isShuyang(text) || ['宿迁', '宿城', '宿豫', '泗阳', '泗洪'].some((name) => text.includes(name))
+    if (!text) return false
+    if (isShuyang(text)) return true
+    if (hasExplicitOutsideJiangsuPrefix(text)) return false
+    return ['宿迁', ...SUQIAN_OTHER_COUNTIES].some((name) => containsPlaceName(text, name))
   }
 
   function isJiangsu(place) {
     const text = clean(place)
-    return isSuqian(text) || text.includes('江苏') || [...JIANGSU_380, ...JIANGSU_360].some((name) => text.includes(name))
+    if (!text) return false
+    if (isSuqian(text)) return true
+    if (hasExplicitOutsideJiangsuPrefix(text)) return false
+    return text.includes('江苏') || [...JIANGSU_380, ...JIANGSU_360].some((name) => containsPlaceName(text, name))
   }
 
   function classifyScope(startPlace, endPlace) {
@@ -117,17 +180,20 @@
     if (!text) return null
 
     if (isShuyang(text)) return null
+    const explicitOutside = hasExplicitOutsideJiangsuPrefix(text)
     for (const city of CITY_HOTEL) {
-      if (city.aliases.some((name) => text.includes(name))) {
+      if (city.aliases.some((name) => containsPlaceName(text, name))) {
         const peak = Array.isArray(city.months) && city.months.includes(month)
         return { daily: peak ? city.peak : city.normal, normal: city.normal, peak, source: city.aliases[0] }
       }
     }
-    if (JIANGSU_380.some((name) => text.includes(name))) return { daily: 380, normal: 380, peak: false, source: '江苏一类地区' }
-    if (JIANGSU_360.some((name) => text.includes(name))) return { daily: 360, normal: 360, peak: false, source: '江苏二类地区' }
+    if (!explicitOutside) {
+      if (JIANGSU_380.some((name) => containsPlaceName(text, name))) return { daily: 380, normal: 380, peak: false, source: '江苏一类地区' }
+      if (JIANGSU_360.some((name) => containsPlaceName(text, name))) return { daily: 360, normal: 360, peak: false, source: '江苏二类地区' }
+    }
 
     for (const [aliases, rate] of PROVINCE_HOTEL) {
-      if (aliases.some((name) => text.includes(name))) return { daily: rate, normal: rate, peak: false, source: aliases[0] }
+      if (aliases.some((name) => containsPlaceName(text, name))) return { daily: rate, normal: rate, peak: false, source: aliases[0] }
     }
     return null
   }

@@ -17,7 +17,7 @@ namespace Laojiu.AutomationHelper;
 internal static class Program
 {
     private const string DefaultScenario = "gongzi-login-key";
-    private const string DefaultOutRoot = @"D:\laojiu\gzdata\debug\automation";
+    private const string DefaultOutRoot = @"D:\laojiu\gzbz\gzbzdata\debug\automation";
     private const int DefaultTimeoutSeconds = 20;
     private const int DefaultMaxTreeDepth = 6;
     private const int DefaultMaxTreeNodes = 800;
@@ -67,11 +67,11 @@ internal static class Program
         name = "laojiu-automation-helper",
         commands = new[]
         {
-            "collect --timeout 20 --scenario gongzi-login-key --out D:\\laojiu\\gzdata\\debug\\automation",
+            "collect --timeout 20 --scenario gongzi-login-key --out D:\\laojiu\\gzbz\\gzbzdata\\debug\\automation",
             "list-windows",
             "dump-tree --hwnd 0x001F08A2",
             "find-combos --hwnd 0x001F08A2",
-            "screenshot --hwnd 0x001F08A2 --out D:\\laojiu\\gzdata\\debug\\automation"
+            "screenshot --hwnd 0x001F08A2 --out D:\\laojiu\\gzbz\\gzbzdata\\debug\\automation"
         }
     };
 
@@ -579,18 +579,37 @@ internal static class Program
 
     private static int ScoreLoginKeyWindow(WindowSummary window)
     {
+        var proc = (window.ProcessName ?? string.Empty).Trim().ToLowerInvariant();
+        var title = (window.Title ?? string.Empty).Trim();
+        var titleLower = title.ToLowerInvariant();
+        // 排除宿主 Electron/开发终端自身窗口，防止因标题含“登录”在 0ms 误命中应用主窗口
+        foreach (var excluded in new[] { "老九工资报账", "老九的工资系统", "工资报账", "gongzibaozhang", "gongzibaozhang2", "electron", "salary-system", "powershell", "pwsh", "cmd", "windowsterminal", "code", "devenv" })
+        {
+            if (proc.Contains(excluded) || titleLower.Contains(excluded)) return 0;
+        }
+
         var score = 0;
-        var haystack = $"{window.Title} {window.ClassName} {window.ProcessName}".ToLowerInvariant();
-        if (window.IsForeground) score += 25;
+        var haystack = $"{title} {window.ClassName} {proc}".ToLowerInvariant();
+        var hasStrongCertKeyword = false;
+        foreach (var keyword in new[] { "证书", "ukey", "u-key", "usbkey", "数字证书", "pin码", "口令" })
+        {
+            if (haystack.Contains(keyword))
+            {
+                score += 24;
+                hasStrongCertKeyword = true;
+            }
+        }
+        if (System.Text.RegularExpressions.Regex.IsMatch(haystack, @"(?<![a-z0-9])(key|ca|pin)(?![a-z0-9])"))
+        {
+            score += 20;
+            hasStrongCertKeyword = true;
+        }
+        foreach (var keyword in new[] { "登录", "登陆", "请选择" })
+        {
+            if (titleLower.Contains(keyword)) score += 10;
+        }
         if (window.ClassName == "#32770") score += 20;
-        foreach (var keyword in new[] { "证书", "ukey", "u-key", "key", "登录", "登陆", "ca", "请选择", "usbkey", "数字证书" })
-        {
-            if (haystack.Contains(keyword.ToLowerInvariant())) score += 18;
-        }
-        foreach (var keyword in new[] { "老九的工资系统", "electron", "salary-system" })
-        {
-            if (haystack.Contains(keyword.ToLowerInvariant())) score -= 35;
-        }
+        if (window.IsForeground && (hasStrongCertKeyword || window.ClassName == "#32770")) score += 15;
         if (window.Rect.Width is > 120 and < 1200 && window.Rect.Height is > 80 and < 900) score += 8;
         return Math.Clamp(score, 0, 100);
     }

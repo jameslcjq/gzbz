@@ -9,7 +9,7 @@ import type {
   IntegratedActiveRecomputeResult,
   IntegratedSimplePaySummary
 } from './integratedPayroll'
-import { formatMoney, num } from './monthlyPayrollUtils'
+import { formatMoney, num, roundMoney } from './monthlyPayrollUtils'
 
 type MonthlyPayrollBusinessSummary = {
   activeCount: number
@@ -85,7 +85,7 @@ export function buildSalarySummaryFromIntegratedAggregates(
       保险补缴年金: active.insuranceArrears?.annuity ?? 0,
       保险补缴医疗: active.insuranceArrears?.medical ?? 0,
       保险补缴失业: active.insuranceArrears?.unemployment ?? 0,
-      补扣工资: active.个税 + (insuranceArrearsTotal(active.insuranceArrears ?? emptyInsuranceArrears())),
+      补扣工资: roundMoney(active.个税 + insuranceArrearsTotal(active.insuranceArrears ?? emptyInsuranceArrears())),
       五险一金: active.五险一金合计,
       实发工资合计: active.实发合计
     },

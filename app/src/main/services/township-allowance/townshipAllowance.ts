@@ -1,26 +1,17 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
 import { all, getDatabase, run } from '../../db/connection'
 import { quoteIdentifier } from '../../db/schema'
-import * as XLSX from 'xlsx'
 import type { RuleResult } from '../../../shared/types'
 import { failRule, okRule } from '../ruleResult'
 import { findColumnByName, getWorksheetByName, tableNameOf } from '../worksheetTable'
-import { getDataOutputPath, getUniqueDataOutputPath } from '../../config/paths'
 import { withExclusiveBusinessOperation } from '../businessOperationGate'
 
 const N = {
-  integratedActive: '\u5728\u804c\u5de5\u8d44',
-  integratedRetired: '\u9000\u4f11\u5de5\u8d44',
   allowance: '\u4e61\u9547\u8865\u8d34',
   lookup: '\u4e61\u9547\u5de5\u4f5c\u5e74\u9650\u5bf9\u7167',
-  adjustWorkflow: '\u8c03\u6574\u4e61\u9547\u8865\u8d34',
-  fillIdCardWorkflow: '\u8865\u5168\u8eab\u4efd\u8bc1\u53f7'
+  adjustWorkflow: '\u8c03\u6574\u4e61\u9547\u8865\u8d34'
 }
 
 const F = {
-  name: '\u59d3\u540d',
-  idCard: '\u8eab\u4efd\u8bc1\u53f7',
-  certificateNo: '\u8bc1\u4ef6\u53f7\u7801',
   workYears: '\u5de5\u9f84',
   townshipYears: '\u4e61\u9547\u5de5\u4f5c\u5e74\u9650',
   newStandard: '\u65b0\u6807\u51c6',
@@ -34,39 +25,41 @@ const annualIncreaseSettingKey = 'township_allowance_last_annual_increase_year'
 export async function applyAnnualTownshipYearIncreaseIfNeeded(
   now = new Date()
 ): Promise<{ applied: boolean; year: number; affectedRows: number; messages: string[]; warnings: string[] }> {
-  const year = now.getFullYear()
-  const database = await getDatabase()
-  const setting = await all<{ value: string | null }>(
-    database,
-    `SELECT value FROM app_settings WHERE key = ?`,
-    [annualIncreaseSettingKey]
-  )
-  const lastAppliedYear = Number(setting[0]?.value ?? 0)
-  if (Number.isFinite(lastAppliedYear) && lastAppliedYear >= year) {
-    return { applied: false, year, affectedRows: 0, messages: [], warnings: [] }
-  }
+  return withExclusiveBusinessOperation('乡镇补贴年度递增', async () => {
+    const year = now.getFullYear()
+    const database = await getDatabase()
+    const setting = await all<{ value: string | null }>(
+      database,
+      `SELECT value FROM app_settings WHERE key = ?`,
+      [annualIncreaseSettingKey]
+    )
+    const lastAppliedYear = Number(setting[0]?.value ?? 0)
+    if (Number.isFinite(lastAppliedYear) && lastAppliedYear >= year) {
+      return { applied: false, year, affectedRows: 0, messages: [], warnings: [] }
+    }
 
-  const result = await increaseTownshipYears(now)
-  if (!result.ok) {
-    throw new Error([...result.messages, ...result.warnings].join('；') || '乡镇补贴年度递增失败')
-  }
+    const result = await increaseTownshipYears(now)
+    if (!result.ok) {
+      throw new Error([...result.messages, ...result.warnings].join('；') || '乡镇补贴年度递增失败')
+    }
 
-  await run(
-    database,
-    `
-      INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
-    `,
-    [annualIncreaseSettingKey, String(year)]
-  )
+    await run(
+      database,
+      `
+        INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+      `,
+      [annualIncreaseSettingKey, String(year)]
+    )
 
-  return {
-    applied: true,
-    year,
-    affectedRows: result.affectedRows,
-    messages: result.messages,
-    warnings: result.warnings
-  }
+    return {
+      applied: true,
+      year,
+      affectedRows: result.affectedRows,
+      messages: result.messages,
+      warnings: result.warnings
+    }
+  })
 }
 
 export async function onTownshipAllowanceChanged(): Promise<RuleResult> {
@@ -82,22 +75,6 @@ export async function onTownshipAllowanceChanged(): Promise<RuleResult> {
     )
   } catch (error) {
     return failRule(N.adjustWorkflow, error)
-  }
-}
-
-export async function fillTownshipAllowanceIdCards(): Promise<RuleResult> {
-  try {
-    const result = await applyTownshipAllowanceIdCards()
-    const messages = [
-      `\u5df2\u8865\u5168\u8eab\u4efd\u8bc1\u53f7 ${result.updatedRows} \u6761`,
-      `\u5df2\u8df3\u8fc7\u5df2\u6709\u8eab\u4efd\u8bc1\u53f7 ${result.skippedExistingRows} \u6761`
-    ]
-    if (result.reportPath) {
-      messages.push(`\u5f02\u5e38\u540d\u5355\u5df2\u5bfc\u51fa\uff1a${result.reportPath}`)
-    }
-    return okRule(N.fillIdCardWorkflow, result.updatedRows, messages, result.warnings)
-  } catch (error) {
-    return failRule(N.fillIdCardWorkflow, error)
   }
 }
 
@@ -321,197 +298,6 @@ async function applyTownshipAllowanceFromLookup(): Promise<{
   return { affectedRows: matchedCount, warnings }
 }
 
-function applyTownshipAllowanceIdCards(): Promise<{
-  updatedRows: number
-  skippedExistingRows: number
-  warnings: string[]
-  reportPath?: string
-}> {
-  return withExclusiveBusinessOperation('补齐乡镇补贴身份证号', () => applyTownshipAllowanceIdCardsUnlocked())
-}
-
-async function applyTownshipAllowanceIdCardsUnlocked(): Promise<{
-  updatedRows: number
-  skippedExistingRows: number
-  warnings: string[]
-  reportPath?: string
-}> {
-  const allowance = getWorksheetByName(N.allowance)
-  const active = getWorksheetByName(N.integratedActive)
-  const retired = getWorksheetByName(N.integratedRetired)
-
-  const allowanceNameColumn = findColumnByName(allowance, F.name)
-  const allowanceIdCardColumn = findColumnByName(allowance, F.idCard)
-  const activeNameColumn = findColumnByName(active, F.name)
-  const activeIdCardColumn = findColumnByName(active, F.certificateNo)
-  const retiredNameColumn = findColumnByName(retired, F.name)
-  const retiredIdCardColumn = findColumnByName(retired, F.certificateNo)
-
-  const allowanceTable = tableNameOf(allowance)
-  const activeTable = tableNameOf(active)
-  const retiredTable = tableNameOf(retired)
-  const database = await getDatabase()
-
-  const identityRows = [
-    ...(await loadNameIdentityRows(database, activeTable, activeNameColumn, activeIdCardColumn)),
-    ...(await loadNameIdentityRows(database, retiredTable, retiredNameColumn, retiredIdCardColumn))
-  ]
-
-  const idCardsByName = new Map<string, Set<string>>()
-  for (const row of identityRows) {
-    const name = normalizeName(row.name)
-    const idCard = normalizeIdCard(row.id_card)
-    if (!name || !idCard) continue
-    const list = idCardsByName.get(name) ?? new Set<string>()
-    list.add(idCard)
-    idCardsByName.set(name, list)
-  }
-
-  const allowanceRows = await all<{ id: number; name: string | null; id_card: string | null }>(
-    database,
-    `
-      SELECT
-        "id" AS id,
-        TRIM(CAST(${quoteIdentifier(allowanceNameColumn)} AS TEXT)) AS name,
-        TRIM(CAST(${quoteIdentifier(allowanceIdCardColumn)} AS TEXT)) AS id_card
-      FROM ${allowanceTable}
-      ORDER BY "id"
-    `
-  )
-
-  let updatedRows = 0
-  let skippedExistingRows = 0
-  const reportRows: Array<{
-    type: string
-    name: string
-    currentIdCard: string
-    matchedIdCards: string
-    remark: string
-  }> = []
-
-  await run(database, 'BEGIN TRANSACTION')
-  try {
-    for (const row of allowanceRows) {
-      const name = normalizeName(row.name)
-      const currentIdCard = normalizeIdCard(row.id_card)
-      if (currentIdCard) {
-        skippedExistingRows += 1
-        continue
-      }
-      if (!name) {
-        reportRows.push({
-          type: '\u59d3\u540d\u4e3a\u7a7a',
-          name: '',
-          currentIdCard,
-          matchedIdCards: '',
-          remark: '\u4e61\u9547\u8865\u8d34\u8bb0\u5f55\u7f3a\u5c11\u59d3\u540d'
-        })
-        continue
-      }
-
-      const matched = Array.from(idCardsByName.get(name) ?? [])
-      if (matched.length === 0) {
-        reportRows.push({
-          type: '\u67e5\u627e\u4e0d\u5230',
-          name,
-          currentIdCard,
-          matchedIdCards: '',
-          remark: '\u5728\u804c\u5de5\u8d44\u548c\u9000\u4f11\u5de5\u8d44\u4e2d\u6ca1\u6709\u627e\u5230\u8be5\u59d3\u540d'
-        })
-        continue
-      }
-      if (matched.length > 1) {
-        reportRows.push({
-          type: '\u91cd\u540d',
-          name,
-          currentIdCard,
-          matchedIdCards: matched.join('\u3001'),
-          remark: '\u5728\u804c\u5de5\u8d44/\u9000\u4f11\u5de5\u8d44\u4e2d\u540c\u540d\u5bf9\u5e94\u591a\u4e2a\u8bc1\u4ef6\u53f7\u7801'
-        })
-        continue
-      }
-
-      await run(
-        database,
-        `UPDATE ${allowanceTable} SET ${quoteIdentifier(allowanceIdCardColumn)} = ? WHERE "id" = ?`,
-        [matched[0], row.id]
-      )
-      updatedRows += 1
-    }
-    await run(database, 'COMMIT')
-  } catch (error) {
-    await run(database, 'ROLLBACK')
-    throw error
-  }
-
-  const reportPath = reportRows.length > 0 ? writeIdCardReport(reportRows) : undefined
-  const warnings =
-    reportRows.length > 0
-      ? [`\u6709 ${reportRows.length} \u6761\u8bb0\u5f55\u672a\u80fd\u81ea\u52a8\u8865\u5168\uff0c\u8bf7\u67e5\u770b\u62a5\u544a\uff1a${reportPath}`]
-      : []
-
-  return { updatedRows, skippedExistingRows, warnings, reportPath }
-}
-
-async function loadNameIdentityRows(
-  database: Awaited<ReturnType<typeof getDatabase>>,
-  tableName: string,
-  nameColumn: string,
-  idCardColumn: string
-): Promise<Array<{ name: string | null; id_card: string | null }>> {
-  return all<{ name: string | null; id_card: string | null }>(
-    database,
-    `
-      SELECT
-        TRIM(CAST(${quoteIdentifier(nameColumn)} AS TEXT)) AS name,
-        TRIM(CAST(${quoteIdentifier(idCardColumn)} AS TEXT)) AS id_card
-      FROM ${tableName}
-      WHERE ${quoteIdentifier(nameColumn)} IS NOT NULL
-        AND ${quoteIdentifier(idCardColumn)} IS NOT NULL
-        AND TRIM(CAST(${quoteIdentifier(nameColumn)} AS TEXT)) <> ''
-        AND TRIM(CAST(${quoteIdentifier(idCardColumn)} AS TEXT)) <> ''
-    `
-  )
-}
-
-function writeIdCardReport(
-  rows: Array<{
-    type: string
-    name: string
-    currentIdCard: string
-    matchedIdCards: string
-    remark: string
-  }>
-): string {
-  const reportFolder = getDataOutputPath()
-  mkdirSync(reportFolder, { recursive: true })
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const filePath = getUniqueDataOutputPath(
-    `\u4e61\u9547\u8865\u8d34-\u8eab\u4efd\u8bc1\u53f7\u8865\u5168\u63d0\u793a-${stamp}.xlsx`
-  )
-  const sheet = XLSX.utils.json_to_sheet(
-    rows.map((row) => ({
-      '\u7c7b\u578b': row.type,
-      '\u59d3\u540d': row.name,
-      '\u5f53\u524d\u8eab\u4efd\u8bc1\u53f7': row.currentIdCard,
-      '\u5339\u914d\u5230\u7684\u8bc1\u4ef6\u53f7\u7801': row.matchedIdCards,
-      '\u5907\u6ce8': row.remark
-    }))
-  )
-  const workbook = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(workbook, sheet, '\u672a\u8865\u5168\u540d\u5355')
-  writeFileSync(filePath, XLSX.write(workbook, { bookType: 'xlsx', type: 'buffer' }))
-  return filePath
-}
-
-function normalizeName(value: unknown): string {
-  return value === null || value === undefined ? '' : String(value).trim()
-}
-
-function normalizeIdCard(value: unknown): string {
-  return value === null || value === undefined ? '' : String(value).trim().toUpperCase()
-}
-
 async function refreshTownshipStandards(options: {
   allowanceTable: string
   lookupTable: string
@@ -554,6 +340,11 @@ async function refreshTownshipStandards(options: {
       WHERE ${quoteIdentifier(options.yearsColumn)} IS NOT NULL
         AND ${quoteIdentifier(options.yearsColumn)} <> ''
         ${filter}
+        AND EXISTS (
+          SELECT 1 FROM ${options.lookupTable}
+          WHERE CAST(${options.lookupTable}.${quoteIdentifier(options.lookupYearsColumn)} AS REAL) <=
+                CAST(${options.allowanceTable}.${quoteIdentifier(options.yearsColumn)} AS REAL)
+        )
     `
   )
 

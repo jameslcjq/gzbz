@@ -227,9 +227,7 @@ export function setupImportIpc() {
           if (tableName === 'invoice') {
             const normalized = normalizeBlanksForInsert(rowObj)
             Object.assign(rowObj, normalized)
-            if ('invoice_code' in rowObj) {
-              rowObj.invoice_code = nullIfBlank(rowObj.invoice_code) ?? ''
-            }
+            rowObj.invoice_code = nullIfBlank(rowObj.invoice_code) ?? ''
             if (rowObj.status === '已报销') rowObj.reimbursement_entries = historicalInvoiceEntries(rowObj)
           }
           const keys = Object.keys(rowObj)
@@ -273,6 +271,15 @@ export function setupImportIpc() {
                 skippedCount++
               }
               continue
+            }
+          } else if (tableName === 'invoice') {
+            const existingId = findExistingInvoiceRowId(db, rowObj)
+            if (existingId != null) {
+              if (duplicateStrategy === 'skip') {
+                skippedCount++
+                continue
+              }
+              throw new Error(`发票号码或指纹已存在（记录 #${existingId}），不能重复导入`)
             }
           }
 

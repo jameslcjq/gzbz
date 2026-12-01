@@ -308,8 +308,8 @@ async function openOutputFolder(path?: string): Promise<void> {
       <div v-if="taxResult" class="output-list">
         <button @click="openPath(taxResult.filePath)">个税导入：{{ taxResult.filePath }}</button>
         <small>
-          {{ taxResult.rowCount }} 人，本期收入合计 {{ taxResult.incomeTotal }}，五险一金合计
-          {{ taxResult.pensionTotal + taxResult.medicalTotal + taxResult.unemploymentTotal + taxResult.housingTotal + taxResult.annuityTotal }}
+          {{ taxResult.rowCount }} 人，本期收入合计 {{ Number(taxResult.incomeTotal.toFixed(2)) }}，五险一金合计
+          {{ Number((taxResult.pensionTotal + taxResult.medicalTotal + taxResult.unemploymentTotal + taxResult.housingTotal + taxResult.annuityTotal).toFixed(2)) }}
         </small>
       </div>
     </section>

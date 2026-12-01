@@ -23,9 +23,22 @@ export const RENDERER_SETTING_KEYS = new Set([
   'reimbursement.print.travel.forms',
 ])
 
+export const READONLY_RENDERER_SETTING_KEYS = new Set([
+  'unit_name',
+  'unit_code',
+  'unit_short'
+])
+
 export function assertRendererSettingKey(key: unknown): asserts key is string {
   if (typeof key !== 'string' || !RENDERER_SETTING_KEYS.has(key)) {
     throw new Error('该设置不允许通过通用接口访问')
+  }
+}
+
+export function assertWritableRendererSettingKey(key: unknown): asserts key is string {
+  assertRendererSettingKey(key)
+  if (READONLY_RENDERER_SETTING_KEYS.has(key)) {
+    throw new Error('单位基础信息受锁定规则保护，请通过「系统设置 → 单位设置」修改')
   }
 }
 

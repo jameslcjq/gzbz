@@ -9,7 +9,7 @@ const state = vi.hoisted(() => ({ root: '', db: null as any, handlers: new Map<s
 vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: any) => state.handlers.set(name, fn) }, dialog: { showOpenDialog: (...args: any[]) => state.choose(...args) }, BrowserWindow: {} }))
 vi.mock('../../src/main/reimbursement/db/client', () => ({ getDb: () => state.db }))
 vi.mock('../../src/main/reimbursement/paths', () => ({ getInvoiceArchiveDir: () => state.root, getWatchDir: () => state.root }))
-vi.mock('../../src/main/reimbursement/services/invoiceDedup', () => ({}))
+vi.mock('../../src/main/reimbursement/services/invoiceDedup', () => ({ findHardDuplicate: () => null }))
 vi.mock('../../src/main/reimbursement/services/pendingFileStore', () => ({}))
 vi.mock('../../src/main/core/audit/auditLog', () => ({ writeAuditLog: vi.fn() }))
 vi.mock('../../src/main/reimbursement/services/paymentService', () => ({ paymentService: {} }))

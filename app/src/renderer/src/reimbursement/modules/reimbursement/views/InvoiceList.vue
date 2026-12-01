@@ -786,9 +786,9 @@
       </el-form>
       </div>
       <template #footer>
-        <el-button @click="handleCancel">取消</el-button>
-        <el-button type="primary" @click="handleSave()">保存</el-button>
-        <el-button v-if="!editingId" type="success" @click="handleSave(true)">保存并新增</el-button>
+        <el-button :disabled="saving" @click="handleCancel">取消</el-button>
+        <el-button type="primary" :loading="saving" :disabled="saving" @click="handleSave()">保存</el-button>
+        <el-button v-if="!editingId" type="success" :loading="saving" :disabled="saving" @click="handleSave(true)">保存并新增</el-button>
       </template>
     </el-dialog>
 
@@ -1139,13 +1139,20 @@ function handleSelectionChange(rows: Invoice[]) {
   selectedRows.value = rows
 }
 
+function localTodayDateString(now = new Date()): string {
+  const yyyy = now.getFullYear()
+  const mm = String(now.getMonth() + 1).padStart(2, '0')
+  const dd = String(now.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
+
 async function handleBatchReimburse() {
   if (selectedRows.value.length === 0) return
   if (selectedRows.value.length > 100) {
     ElMessage.warning('单次报账最多100行，请拆分批次')
     return
   }
-  reimburseDate.value = new Date().toISOString().slice(0, 10)
+  reimburseDate.value = localTodayDateString()
   reimbursePackage.value = null
   reimburseDraftRows.value = selectedRows.value
     .filter(row => row.id)
@@ -1770,6 +1777,7 @@ async function importMobileItem(item: any) {
       advancePayeeName,
       payeeBank: item.payeeBank,
       payeeAccount: item.payeeAccount,
+      confirmedTotalAmount: item.confirmedTotalAmount,
     })
     if (!res.success) {
       ElMessage.error('写入失败: ' + res.error)
@@ -1874,7 +1882,14 @@ function handleCancel() {
   dialogVisible.value = false
 }
 
+const saving = ref(false)
+let savingLock = false
+
 async function handleSave(addAnother = false) {
+  if (savingLock || saving.value) return
+  savingLock = true
+  saving.value = true
+  try {
   const saveEditingId = editingId.value
   const data = { ...form }
   data.payee_type = data.payee_type === 'advance' ? 'advance' : 'vendor'
@@ -2001,27 +2016,27 @@ async function handleSave(addAnother = false) {
   if (data.payee_name && (data.payee_bank || data.payee_account)) {
     const baRes = await window.api.crud.search('bankAccount', { keyword: data.payee_name })
     const existing = baRes.success ? baRes.data?.find((r: any) => r.payee_name === data.payee_name) : null
-    if (existing) {
-      // 更新已有记录
-      await window.api.crud.update('bankAccount', existing.id, {
-        payee_bank: data.payee_bank || existing.payee_bank,
-        payee_account: data.payee_account || existing.payee_account,
-      })
+    const bankSaveRes = existing
+      ? await window.api.crud.update('bankAccount', existing.id, {
+          payee_bank: data.payee_bank || existing.payee_bank,
+          payee_account: data.payee_account || existing.payee_account,
+        })
+      : await window.api.crud.insert('bankAccount', {
+          payee_name: data.payee_name,
+          payee_bank: data.payee_bank || '',
+          payee_account: data.payee_account || '',
+        })
+    if (bankSaveRes?.success) {
+      // 仅在银行账号实际写入成功后清除备注中的银行账号提醒标记，且绑定本次保存冻结的记录 ID
+      const cleanNotes = data.notes ? data.notes.replace(/\[银行账号[^\]]*\]\s*/g, '').trim() : ''
+      const targetId = saveEditingId || insertedId
+      if (targetId && cleanNotes !== (data.notes || '')) {
+        await window.api.crud.update('invoice', targetId, { notes: cleanNotes })
+      }
+      await loadBankAccountMap()
     } else {
-      // 新增记录
-      await window.api.crud.insert('bankAccount', {
-        payee_name: data.payee_name,
-        payee_bank: data.payee_bank || '',
-        payee_account: data.payee_account || '',
-      })
+      ElMessage.warning('发票已保存，但同步写入银行账号失败：' + (bankSaveRes?.error || '该账号可能已绑定其他收款人'))
     }
-    // 清除备注中的银行账号提醒标记
-    const cleanNotes = data.notes ? data.notes.replace(/\[银行账号[^\]]*\]\s*/g, '').trim() : ''
-    const targetId = editingId.value || insertedId
-    if (targetId && cleanNotes !== (data.notes || '')) {
-      await window.api.crud.update('invoice', targetId, { notes: cleanNotes })
-    }
-    await loadBankAccountMap()
   }
 
   // 记住本次记账科目，供"保存并新增"的下一张和下次新增默认沿用。
@@ -2045,6 +2060,10 @@ async function handleSave(addAnother = false) {
 
   dialogVisible.value = false
   fetchData()
+  } finally {
+    savingLock = false
+    saving.value = false
+  }
 }
 
 async function handleDelete(row: Invoice) {
@@ -2185,7 +2204,7 @@ async function confirmDupWarning() {
   if (!row) return
   // 消除标记要留痕：否则习惯性点掉之后，没人知道这张票被谁在什么时候判成「不是重复」，
   // 这道防线也就废了。写进已有的 notes 列，不加列、跟着同步走。
-  const stamp = new Date().toISOString().slice(0, 10)
+  const stamp = localTodayDateString()
   const matched = dupMatches.value.length
     ? dupMatches.value.map((item) => `#${item.id}`).join('、')
     : `#${row.dup_warning_id ?? '?'}`
@@ -2633,7 +2652,7 @@ async function processFile(file: any) {
             ? JSON.parse(file.parsedData.mismatch_fields) : [])
       conflictFieldNames.value = mf || []
     } catch { /* ignore */ }
-    Object.assign(form, parsed)
+    resetForm(parsed)
     formShowMoreSubjects.value = false
     lastFormReimbursementSubject.value = form.reimbursement_subject || ''
     editingId.value = null
@@ -2663,7 +2682,7 @@ async function processFile(file: any) {
   updatePendingFile(file.path, { ...reason, parsedData: parsed })
   await persistPendingRecognition(file, reason, parsed)
 
-  Object.assign(form, parsed)
+  resetForm(parsed)
   formShowMoreSubjects.value = false
   lastFormReimbursementSubject.value = form.reimbursement_subject || ''
   editingId.value = null

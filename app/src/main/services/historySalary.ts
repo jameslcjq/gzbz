@@ -138,14 +138,13 @@ export async function queryHistorySalaryRecords(
      WHERE ${whereSql}`,
     params
   )
-  // 这里**不取 raw_json**：它平均 6.9 KB/行，一页 100 行就是 ~700 KB，解析完还要经 IPC
-  // 序列化给渲染层——而界面上只有「原始字段」面板会用它，且只用当前点开的那一条。
-  // 需要时由 readHistorySalaryRawValues 按 id 单条取。
-  // （不分页的 listHistorySalaryRecords 不能这么改：年报、绩效资格都要读 rawValues。）
+  // 这里不经 IPC 传输整份 raw_json（平均 6.9 KB/行，一页 100 行约 700 KB），但提取保留
+  // 字典引用列展示所需的轻量 *_codename / *_name 键值，使「原页面布局」能直接显示中文名称；
+  // 点开单条记录抽屉查看完整原始字段时，仍由 readHistorySalaryRawValues 按 id 单条读取。
   const rows = await all<StoredRecordRow>(
     database,
     `SELECT r.id, p.year, p.month, r.salary_type_id, r.salary_category, r.batch_id, r.batch_name,
-            r.unit_code, r.unit_name, r.name, r.id_card, r.values_json, '{}' AS raw_json,
+            r.unit_code, r.unit_name, r.name, r.id_card, r.values_json, r.raw_json,
             p.field_configs_json, p.raw_complete
      FROM history_salary_records r
      JOIN history_salary_periods p ON p.id = r.period_id
@@ -154,7 +153,12 @@ export async function queryHistorySalaryRecords(
      LIMIT ? OFFSET ?`,
     [...params, pageSize, (page - 1) * pageSize]
   )
-  const records = rows.map(toHistorySalaryRecord)
+  const records = rows.map((row) =>
+    toHistorySalaryRecord({
+      ...row,
+      raw_json: extractReferenceDisplayRawJson(row.raw_json)
+    })
+  )
   const fieldConfigWhere = ['p.unit_key = ?']
   const fieldConfigParams: unknown[] = [historyUnitKey(unit.unitImportCode, unit.unitFullName)]
   if (Number.isInteger(query.year) && Number.isInteger(query.month)) {
@@ -219,16 +223,15 @@ async function clearAllHistorySalaryUnlocked(): Promise<HistorySalaryClearResult
   const deletedRows = Number(recordCount[0]?.total ?? 0)
   const deletedSealedLocalPeriods = Number(sealedLocalCount[0]?.total ?? 0)
 
-  const batchId = await createOperationBatch(database, {
-    kind: 'history-salary.clear-all',
-    targetType: 'history-salary',
-    targetName: '全部月份',
-    reason: '清空全部历史工资档案',
-    meta: { deletedPeriods, deletedRows, deletedSealedLocalPeriods }
-  })
-
   await run(database, 'BEGIN TRANSACTION')
   try {
+    const batchId = await createOperationBatch(database, {
+      kind: 'history-salary.clear-all',
+      targetType: 'history-salary',
+      targetName: '全部月份',
+      reason: '清空全部历史工资档案',
+      meta: { deletedPeriods, deletedRows, deletedSealedLocalPeriods }
+    })
     // 先留快照再删：封存的本地月结档案一旦删掉就没有第二个来源了。
     await logRowsBeforeDelete(database, {
       batchId,
@@ -329,6 +332,78 @@ function isAmbiguousHistoryCategoryPair(left: string, right: string): boolean {
   const genericCategories = ['在职', '退休', '其他']
   return (genericCategories.includes(left) || genericCategories.includes(right)) &&
     historyCategoryGroup(left) === historyCategoryGroup(right)
+}
+
+function extractReferenceDisplayRawJson(rawJson: string): string {
+  const parsed = parseObject(rawJson)
+  const filtered: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(parsed)) {
+    if (/_(codename|name)$/i.test(key) && value !== undefined && value !== null && text(value) !== '') {
+      filtered[key] = value
+    }
+  }
+  return Object.keys(filtered).length > 0 ? JSON.stringify(filtered) : '{}'
+}
+
+export async function findUnsealedHistoryRecordsForReplacement(
+  unitKey: string,
+  period: HistorySalaryPeriod,
+  incomingRecords: Array<Pick<HistorySalarySnapshotRecord, 'salaryTypeId' | 'salaryCategory' | 'values' | 'rawValues'>>,
+  incomingConfigs: HistorySalaryFieldConfig[],
+  replaceSalaryTypeIds: string[]
+): Promise<Array<{ values: Record<string, unknown> }>> {
+  const database = await getDatabase()
+  if (!database) return []
+  const periods = await all<{ id: number; snapshot_source: string; sealed: number; field_configs_json: string }>(
+    database,
+    `SELECT id, snapshot_source, sealed, field_configs_json
+       FROM history_salary_periods
+      WHERE unit_key = ? AND year = ? AND month = ?
+      LIMIT 1`,
+    [unitKey, period.year, period.month]
+  )
+  const existingPeriod = periods[0]
+  if (!existingPeriod || Number(existingPeriod.sealed) === 1 || existingPeriod.snapshot_source === 'local') {
+    return []
+  }
+  const existingConfigs = parseFieldConfigs(existingPeriod.field_configs_json)
+  const categories = new Set<string>()
+  for (const typeId of replaceSalaryTypeIds) {
+    const incoming = incomingRecords
+      .filter((record) => record.salaryTypeId === typeId)
+      .map((record) => historyBusinessCategory(record, incomingConfigs))
+      .filter(Boolean)
+    const fallback = normalizeHistoryBusinessCategory(
+      incomingConfigs.find((config) => config.salaryTypeId === typeId)?.salaryCategory ??
+        existingConfigs.find((config) => config.salaryTypeId === typeId)?.salaryCategory
+    )
+    const typeCategories = incoming.length ? incoming : fallback ? [fallback] : []
+    for (const category of typeCategories) categories.add(category)
+  }
+  const existingRecords = await all<Pick<StoredRecordRow, 'salary_type_id' | 'salary_category' | 'values_json' | 'raw_json'>>(
+    database,
+    'SELECT salary_type_id, salary_category, values_json, raw_json FROM history_salary_records WHERE period_id = ?',
+    [existingPeriod.id]
+  )
+  const matched: Array<{ values: Record<string, unknown> }> = []
+  for (const row of existingRecords) {
+    if (row.salary_type_id === 'local-temporary') continue
+    const values = parseObject(row.values_json)
+    const rawValues = parseObject(row.raw_json)
+    const category = historyBusinessCategory(
+      { salaryTypeId: row.salary_type_id, salaryCategory: row.salary_category, values, rawValues },
+      existingConfigs
+    )
+    const isSameOrAmbiguous =
+      !replaceSalaryTypeIds.length ||
+      categories.has(category) ||
+      [...categories].some((incoming) => isAmbiguousHistoryCategoryPair(category, incoming)) ||
+      (!category && replaceSalaryTypeIds.includes(row.salary_type_id))
+    if (isSameOrAmbiguous) {
+      matched.push({ values })
+    }
+  }
+  return matched
 }
 
 export function savePeriod(

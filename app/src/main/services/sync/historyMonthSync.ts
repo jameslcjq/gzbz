@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { all, get, run, type DatabaseConnection } from '../../db/connection'
 import { quoteIdentifier } from '../../db/schema'
 import { canonicalizeForHash, type SyncChange } from '../../../shared/sync/changeLog'
+import { schoolHireCloseReceipts, SCHOOL_HIRE_HISTORY_BATCH_PREFIX, type HistorySalaryFieldConfig } from '../../../shared/historySalary'
 import { ensureLocalSyncNode } from './syncIdentity'
 
 type Row = Record<string, unknown>
@@ -154,6 +155,110 @@ async function replace(db: DatabaseConnection, snapshot: HistoryMonthSnapshot): 
   for (const row of snapshot.records) await insert(db, tables[1], row, { period_id: period.id })
 }
 function localSealed(snapshot: HistoryMonthSnapshot): boolean { return snapshot.period?.snapshot_source === 'local' && Number(snapshot.period.sealed) === 1 }
+function parseSnapshotFieldConfigs(period: Row | null): HistorySalaryFieldConfig[] {
+  if (!period || typeof period.field_configs_json !== 'string') return []
+  try {
+    const parsed = JSON.parse(period.field_configs_json)
+    return Array.isArray(parsed) ? parsed as HistorySalaryFieldConfig[] : []
+  } catch {
+    return []
+  }
+}
+function isIndependentSchoolHireRecord(record: Row): boolean {
+  return record.salary_type_id === 'local-temporary' &&
+    typeof record.batch_id === 'string' &&
+    record.batch_id.startsWith(SCHOOL_HIRE_HISTORY_BATCH_PREFIX)
+}
+/**
+ * R-GZ-20261025-01：当一端已完成同报账月的正式工资封存（localSealed），另一端仅完成独立校聘月结
+ * （snapshot_source='integrated', sealed=0，含 schoolHireCloses 留痕与 local-temporary 明细）时，
+ * 保留正式封存档案并合入缺失的独立校聘月结留痕与明细；若同源期校聘留痕哈希冲突则返回 undefined 交人工冲突。
+ */
+function mergeFormalWithIndependentSchoolHire(
+  formal: HistoryMonthSnapshot,
+  other: HistoryMonthSnapshot
+): HistoryMonthSnapshot | undefined {
+  if (!formal.period) return formal
+  const otherConfigs = parseSnapshotFieldConfigs(other.period)
+  const otherReceipts = schoolHireCloseReceipts(otherConfigs)
+  if (!otherReceipts.length) return formal
+  const formalConfigs = parseSnapshotFieldConfigs(formal.period)
+  const formalReceipts = schoolHireCloseReceipts(formalConfigs)
+  const formalByPeriod = new Map(formalReceipts.map((item) => [item.period, item]))
+  const missingReceipts = []
+  for (const receipt of otherReceipts) {
+    const existing = formalByPeriod.get(receipt.period)
+    if (!existing) {
+      missingReceipts.push(receipt)
+      continue
+    }
+    if (
+      existing.sourceHash !== receipt.sourceHash ||
+      existing.ledgerVersion !== receipt.ledgerVersion ||
+      existing.reportPeriod !== receipt.reportPeriod
+    ) {
+      return undefined
+    }
+  }
+  const existingBatchIds = new Set(
+    formal.records.filter(isIndependentSchoolHireRecord).map((r) => String(r.batch_id))
+  )
+  const incomingShRecords = other.records.filter(
+    (r) => isIndependentSchoolHireRecord(r) && !existingBatchIds.has(String(r.batch_id))
+  )
+  if (!missingReceipts.length && !incomingShRecords.length) return formal
+  const formalTempCfg = formalConfigs.find((cfg) => cfg.salaryTypeId === 'local-temporary')
+  const otherTempCfg = otherConfigs.find((cfg) => cfg.salaryTypeId === 'local-temporary')
+  const mergedColumns = [...(formalTempCfg?.columns ?? [])]
+  for (const col of otherTempCfg?.columns ?? []) {
+    if (!mergedColumns.some((item) => item.name === col.name)) {
+      mergedColumns.push({ ...col, order: mergedColumns.length, raw: { ...(col.raw ?? {}) } })
+    }
+  }
+  if (!mergedColumns.length) {
+    mergedColumns.push({ code: '姓名', name: '姓名', order: 0, raw: {} })
+  }
+  const combinedReceipts = [...formalReceipts, ...missingReceipts]
+  mergedColumns[0] = {
+    ...mergedColumns[0],
+    raw: { ...(mergedColumns[0].raw ?? {}), schoolHireCloses: combinedReceipts }
+  }
+  const mergedConfigs: HistorySalaryFieldConfig[] = [
+    ...formalConfigs.filter((cfg) => cfg.salaryTypeId !== 'local-temporary'),
+    {
+      salaryTypeId: 'local-temporary',
+      salaryCategory: formalTempCfg?.salaryCategory || otherTempCfg?.salaryCategory || '校聘工资',
+      columns: mergedColumns
+    }
+  ]
+  const formalPeriodId = formal.period.id
+  const mergedRecords: Row[] = [
+    ...formal.records,
+    ...incomingShRecords.map((r) => ({ ...r, period_id: formalPeriodId }))
+  ]
+  const validRowCount = mergedRecords.filter(
+    (r) => String(r.name ?? '').trim() !== '' && (String(r.id_card ?? '').trim() !== '' || r.salary_type_id === 'local-temporary')
+  ).length
+  const categories = Array.from(
+    new Set(mergedRecords.map((r) => String(r.salary_category ?? '').trim()).filter(Boolean))
+  ).sort()
+  const mergedPeriod: Row = {
+    ...formal.period,
+    row_count: mergedRecords.length,
+    valid_row_count: validRowCount,
+    salary_categories: JSON.stringify(categories),
+    field_configs_json: JSON.stringify(mergedConfigs)
+  }
+  const next: HistoryMonthSnapshot = {
+    key: formal.key,
+    period: mergedPeriod,
+    records: mergedRecords,
+    clock: formal.clock,
+    hash: ''
+  }
+  next.hash = fingerprint(next)
+  return next
+}
 async function retain(db: DatabaseConnection, change: SyncChange, local: HistoryMonthSnapshot, status: string): Promise<void> {
   await run(db, `INSERT INTO sync_conflicts(table_name,sync_uid,source_node_id,sequence,base_revision,local_revision,incoming_payload_json,local_payload_json,status,created_at)
     VALUES (?,?,?,?,0,0,?,?,?,?)`, [tables[0], keyOf(local.key), change.nodeId, change.sequence, JSON.stringify(change), JSON.stringify({ historyMonth: local }), status, now()])
@@ -186,9 +291,11 @@ export async function receiveHistoryMonth(db: DatabaseConnection, change: SyncCh
     // 相同业务内容也统一身份，不能在未来又因两套行号重现同月冲突。
     // R-GZ-20261017-11：同一期间重导会只更换明细身份，选定依据必须包含明细 UID。
     selected = identity(current) <= identity(incoming) ? current : incoming
-  } else if (localSealed(current) && incoming.period?.snapshot_source === 'integrated') selected = current
-  else if (localSealed(incoming) && current.period?.snapshot_source === 'integrated') selected = incoming
-  else if (peerDominates && !localDominates) selected = incoming
+  } else if (localSealed(current) && incoming.period?.snapshot_source === 'integrated') {
+    selected = mergeFormalWithIndependentSchoolHire(current, incoming)
+  } else if (localSealed(incoming) && current.period?.snapshot_source === 'integrated') {
+    selected = mergeFormalWithIndependentSchoolHire(incoming, current)
+  } else if (peerDominates && !localDominates) selected = incoming
   else if (!current.period && Object.keys(current.clock).length === 0) selected = incoming
   if (!selected) {
     // 新版本到达时替换待选版本，旧版本留存但不再可点选。
@@ -201,9 +308,16 @@ export async function receiveHistoryMonth(db: DatabaseConnection, change: SyncCh
     await retain(db, change, current, 'open')
     return 'conflict'
   }
-  const merged = { ...selected, clock: mergeClock(current.clock, incoming.clock) }
+  const nextClock = mergeClock(current.clock, incoming.clock)
+  if (selected.hash !== current.hash && selected.hash !== incoming.hash) {
+    const self = await ensureLocalSyncNode(db)
+    nextClock[self.node_id] = (nextClock[self.node_id] ?? 0) + 1
+  }
+  const merged = { ...selected, clock: nextClock }
   if (!same) await retain(db, change, current, 'auto-month')
-  if (selected !== current && (selected.hash !== current.hash || identity(selected) !== identity(current))) await replace(db, merged)
+  if (selected !== current || selected.hash !== current.hash || identity(selected) !== identity(current)) {
+    if (merged.hash !== current.hash || identity(merged) !== identity(current)) await replace(db, merged)
+  }
   const echo = identity(selected) !== identity(incoming) || selected.hash !== incoming.hash || !equalClock(merged.clock, incoming.clock)
   await save(db, { snapshot: merged, pending: echo })
   await run(db, "UPDATE sync_conflicts SET status='superseded-month',resolved_at=? WHERE status='open' AND sync_uid=?", [now(), keyOf(incoming.key)])

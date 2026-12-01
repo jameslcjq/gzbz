@@ -128,8 +128,9 @@ export async function previewTemporaryPayrollTax(input: TemporaryPayrollReportRe
             const totals = computeTemporaryPayrollLedgerRowTotals(changed)
             if (totals.netPay < 0) { result.blockers.push(`${row.name}核对后实发为负数，请检查税额和工资。`); continue }
             result.matchedCount++
-            const oldTax = row.otherDeductions.personalTax ?? 0
-            if (roundMoney(oldTax) !== newTax) result.differences.push({ rowIndex: row.rowIndex, name: row.name, oldTax, newTax, oldNet: row.totals.netPay, newNet: totals.netPay })
+            const rawOldTax = row.otherDeductions.personalTax
+            const oldTax = rawOldTax ?? 0
+            if (rawOldTax === null || roundMoney(oldTax) !== newTax) result.differences.push({ rowIndex: row.rowIndex, name: row.name, oldTax, newTax, oldNet: row.totals.netPay, newNet: totals.netPay })
             continue
           }
           // 最新完整有效申报文件中不存在该人员：若文件无缺证件号行，按 0 元清除旧税额；若存在缺证件号行则保守转未匹配。
@@ -140,8 +141,9 @@ export async function previewTemporaryPayrollTax(input: TemporaryPayrollReportRe
           const changed = { ...row, otherDeductions: { ...row.otherDeductions, personalTax: 0 } }
           const totals = computeTemporaryPayrollLedgerRowTotals(changed)
           result.matchedCount++
-          const oldTax = row.otherDeductions.personalTax ?? 0
-          if (roundMoney(oldTax) !== 0) {
+          const rawOldTax = row.otherDeductions.personalTax
+          const oldTax = rawOldTax ?? 0
+          if (rawOldTax === null || roundMoney(oldTax) !== 0) {
             result.differences.push({ rowIndex: row.rowIndex, name: row.name, oldTax, newTax: 0, oldNet: row.totals.netPay, newNet: totals.netPay })
           }
         }
@@ -180,8 +182,12 @@ export async function generateTemporaryPayrollAfterTaxReview(input: TemporaryPay
     if ((result.unmatched.length || result.warnings.length) && input.confirmUnmatched !== true) throw new Error('请确认未匹配记录保留原个税后继续')
     if (!Array.isArray(input.selectedTaxRowIndexes) || new Set(input.selectedTaxRowIndexes).size !== input.selectedTaxRowIndexes.length || input.selectedTaxRowIndexes.some(index => !Number.isSafeInteger(index) || !result.differences.some(row => row.rowIndex === index))) throw new Error('个税差异选择无效，请重新核对')
     const selected = result.differences.filter(row => input.selectedTaxRowIndexes.includes(row.rowIndex))
+    const ledgerRowByIndex = new Map(ledger.rows.map((row) => [row.rowIndex, row]))
     const confirmedBlankZeroRows = input.confirmBlankTaxAsZero === true
-      ? (result.blankTaxRows ?? []).filter(row => roundMoney(row.oldTax) !== 0)
+      ? (result.blankTaxRows ?? []).filter((row) =>
+          roundMoney(row.oldTax) !== 0 ||
+          ledgerRowByIndex.get(row.rowIndex)?.otherDeductions.personalTax === null
+        )
       : []
     const taxUpdates = new Map<number, number>([
       ...selected.map((item) => [item.rowIndex, item.newTax] as const),

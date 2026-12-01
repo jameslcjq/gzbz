@@ -78,7 +78,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { watchSyncDataRefresh } from '@renderer/syncDataRefresh'
 import ImportDialog from '@/components/ImportDialog.vue'
 
@@ -135,8 +135,22 @@ async function handleSave() {
 }
 
 async function handleDelete(row: any) {
+  try {
+    await ElMessageBox.confirm(`确定删除记账科目「${row.name || row.id}」吗？`, '删除确认', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
   const res = await window.api.crud.delete('accountSubject', row.id)
-  if (res.success) { ElMessage.success('已删除'); fetchData() }
+  if (!res.success) {
+    ElMessage.error('删除失败: ' + (res.error || '未知错误'))
+    return
+  }
+  ElMessage.success('已删除')
+  fetchData()
 }
 
 async function toggleCommon(row: any, value: string | number | boolean) {

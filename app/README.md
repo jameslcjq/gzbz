@@ -4,7 +4,7 @@
 
 ## 技术栈
 
-- Electron 30 + Vite + Vue 3 + TypeScript
+- Electron 42 + Vite + Vue 3 + TypeScript
 - Element Plus
 - SQLite via `better-sqlite3`
 - Excel 处理：`xlsx`、`exceljs`
@@ -37,8 +37,8 @@ npm.cmd run dist:copy2
 
 - `dev` 启动 Vite + Electron 开发版。
 - `typecheck` 只跑 `vue-tsc --noEmit`。
-- `test` 只收集 `tests/unit/**/*.test.ts`。
-- `build` 会清理构建目录、构建 .NET helper、类型检查、构建渲染端/主进程/worker，并修补报账 worker import。
+- `test` 通过 `scripts/run-unit-tests.mjs` 分别执行 `host` 与 `electron` 两组 `tests/unit/**/*.test.ts`。
+- `build` 会清理构建目录、类型检查、构建渲染端/主进程/worker，并修补报账 worker import（如需重新编译本地 .NET helper，请单独执行 `npm.cmd run build:helper`）。
 - `dist*` 在 `build` 之后生成 Windows NSIS 安装包。
 
 ## 业务模块
@@ -49,9 +49,7 @@ npm.cmd run dist:copy2
 - `工资数据`
 - `工资业务`
 - `报账业务`
-- `预算`
-- `统计分析`
-- `人事管理`
+（注：预算模块已于 2026-09-19 移除，统计分析与人事管理模块已于 2026-11-27 剥离，仅在数据库中保留静态 `deprecated` 兼容表。）
 
 构建期特性开关在 `vite.config.mts` 注入：
 

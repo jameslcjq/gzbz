@@ -88,81 +88,117 @@ export async function parseOfdInvoice(filePath: string, options?: ParseInvoiceOp
 
 function extractStructuredCustomData(docs: Array<{ name: string; xml: string; data?: unknown }>): Partial<InvoiceFields> {
   const fields: Partial<InvoiceFields> = {};
-  const candidates: Record<string, string> = {};
+  const exactCandidates: Record<string, string> = {};
+  const pathEntries: Array<{ path: string; leaf: string; value: string }> = [];
 
   for (const doc of docs) {
-    collectKeyValuePairs(doc.data, candidates);
-    collectKeyValuePairsFromXml(doc.xml, candidates);
+    collectStructuredEntries(doc.data, exactCandidates, pathEntries);
+    collectCustomDataAttributesFromXml(doc.xml, exactCandidates);
   }
 
-  const get = (...keys: string[]) => {
-    for (const key of keys) {
-      const value = lookupCandidate(candidates, key);
-      if (value) return value;
-    }
-    return undefined;
-  };
+  const get = (...keys: string[]) => lookupExactOrScoped(exactCandidates, pathEntries, keys);
+  const getScoped = (scopeRe: RegExp, leafKeys: string[], directKeys: string[]) =>
+    lookupExactOrScoped(exactCandidates, pathEntries, directKeys) ??
+    lookupByPathScope(pathEntries, scopeRe, leafKeys);
 
-  fields.invoiceType = get('发票类型', '票种', 'invoiceType') || undefined;
-  fields.invoiceCode = digits(get('发票代码', 'invoiceCode'), 10, 12);
+  fields.invoiceType = get('发票类型', '票种', 'invoiceType', 'invoicetypecode') || undefined;
+  fields.invoiceCode = digits(get('发票代码', 'invoiceCode', 'fpdm'), 10, 12);
   fields.invoiceNo = digits(get('发票号码', '发票号', 'invoiceNo', 'fphm'), 8, 20);
   fields.issueDate = dateLike(get('开票日期', '填开日期', 'issueDate', 'kprq'));
-  fields.checkCode = digits(get('校验码', 'checkCode'), 6, 30);
-  fields.buyerName = get('购买方名称', '购方名称', 'buyerName', 'gfmc');
-  fields.buyerTaxNo = taxNoLike(get('购买方纳税人识别号', '购方税号', 'buyerTaxNo', 'gfsh'));
-  fields.sellerName = get('销售方名称', '销方名称', '代开企业名称', '代开企业', 'sellerName', 'xfmc');
-  fields.sellerTaxNo = taxNoLike(get('销售方纳税人识别号', '销方税号', 'sellerTaxNo', 'xfsh'));
-  fields.amountWithoutTax = moneyLike(get('合计金额', '不含税金额', 'amountWithoutTax', 'hjje'));
-  fields.taxAmount = moneyLike(get('合计税额', 'taxAmount', 'hjse'));
-  fields.totalAmount = moneyLike(get('价税合计', '价税合计小写', 'totalAmount', 'jshj'));
-  fields.totalAmountCn = get('价税合计大写', '大写金额', 'totalAmountCn');
-  fields.drawer = get('开票人', 'drawer', 'kpr');
-  fields.reviewer = get('复核人', 'reviewer', 'fhr');
+  fields.checkCode = digits(get('校验码', 'checkCode', 'jym'), 6, 30);
+  fields.buyerName = getScoped(
+    /(?:^|\/)(?:buyer|purchaser|gmf|购买方|购方)(?:\/|$)/i,
+    ['name', 'mc', '名称', 'buyername', 'gfmc'],
+    ['购买方名称', '购方名称', 'buyerName', 'gfmc']
+  );
+  fields.buyerTaxNo = taxNoLike(
+    getScoped(
+      /(?:^|\/)(?:buyer|purchaser|gmf|购买方|购方)(?:\/|$)/i,
+      ['taxid', 'taxno', 'nsrsbh', '税号', '纳税人识别号', 'buyertaxid', 'buyertaxno', 'gfsh'],
+      ['购买方纳税人识别号', '购方税号', 'buyerTaxNo', 'buyerTaxId', 'gfsh']
+    )
+  );
+  fields.sellerName = getScoped(
+    /(?:^|\/)(?:seller|vendor|xsf|销售方|销方)(?:\/|$)/i,
+    ['name', 'mc', '名称', 'sellername', 'xfmc'],
+    ['销售方名称', '销方名称', '代开企业名称', '代开企业', 'sellerName', 'xfmc']
+  );
+  fields.sellerTaxNo = taxNoLike(
+    getScoped(
+      /(?:^|\/)(?:seller|vendor|xsf|销售方|销方)(?:\/|$)/i,
+      ['taxid', 'taxno', 'nsrsbh', '税号', '纳税人识别号', 'sellertaxid', 'sellertaxno', 'xfsh'],
+      ['销售方纳税人识别号', '销方税号', 'sellerTaxNo', 'sellerTaxId', 'xfsh']
+    )
+  );
+  fields.amountWithoutTax = moneyLike(
+    get('合计金额', '不含税金额', 'amountWithoutTax', 'taxexclusiveamount', 'totalamountwithouttax', 'hjje')
+  );
+  fields.taxAmount = moneyLike(get('合计税额', 'taxAmount', 'totaltaxamount', 'hjse'));
+  fields.totalAmount = moneyLike(
+    get('价税合计', '价税合计小写', 'totalAmount', 'taxinclusiveamount', 'jshj')
+  );
+  fields.totalAmountCn = get('价税合计大写', '大写金额', 'totalAmountCn', 'jshjdx');
+  fields.drawer = get('开票人', 'drawer', 'issuer', 'kpr');
+  fields.reviewer = get('复核人', 'reviewer', 'checker', 'fhr');
   // payee = 收款单位 = sellerName。OFD 里的 "收款人/skr" 字段是经办出纳人名。
   fields.payee = fields.sellerName;
-  fields.remarks = get('备注', 'remarks', 'bz');
+  fields.remarks = get('备注', 'remarks', 'note', 'bz');
 
-  const items = extractItemsFromCandidates(candidates);
+  const items = extractItemsFromStructured(exactCandidates, pathEntries);
   if (items.length) fields.items = items;
 
   return compact(fields);
 }
 
-function collectKeyValuePairs(node: unknown, out: Record<string, string>, parentKey = ''): void {
+function collectStructuredEntries(
+  node: unknown,
+  exactOut: Record<string, string>,
+  pathOut: Array<{ path: string; leaf: string; value: string }>,
+  ancestors: string[] = []
+): void {
   if (node === null || node === undefined) return;
   if (typeof node === 'string' || typeof node === 'number' || typeof node === 'boolean') {
-    const key = normalizeKey(parentKey);
     const value = String(node).trim();
-    if (key && value && value.length <= 500) out[key] = value;
+    if (!value || value.length > 500 || ancestors.length === 0) return;
+    const leaf = normalizeKey(ancestors[ancestors.length - 1]);
+    const fullPath = ancestors.map(normalizeKey).filter(Boolean).join('/');
+    if (leaf && fullPath) {
+      pathOut.push({ path: fullPath, leaf, value });
+    }
     return;
   }
   if (Array.isArray(node)) {
-    node.forEach((item, idx) => collectKeyValuePairs(item, out, `${parentKey}_${idx}`));
+    node.forEach((item, idx) => collectStructuredEntries(item, exactOut, pathOut, [...ancestors, String(idx)]));
     return;
   }
   if (typeof node === 'object') {
     const record = node as Record<string, unknown>;
-    const maybeName = stringValue(record['@_Name'] ?? record['@_name'] ?? record['Name'] ?? record['name'] ?? record['@_Key'] ?? record['Key']);
-    const maybeValue = stringValue(record['@_Value'] ?? record['Value'] ?? record['value'] ?? record['#text']);
-    if (maybeName && maybeValue) out[normalizeKey(maybeName)] = maybeValue;
+    const attrName = stringValue(record['@_Name'] ?? record['@_name'] ?? record['@_Key'] ?? record['@_key']);
+    const attrValue = stringValue(record['@_Value'] ?? record['@_value'] ?? record['#text']);
+    if (attrName && attrValue) {
+      exactOut[normalizeKey(attrName)] = attrValue;
+    }
     for (const [key, value] of Object.entries(record)) {
-      if (key.startsWith('@_')) continue;
-      collectKeyValuePairs(value, out, maybeName || key || parentKey);
+      if (key.startsWith('@_') || key === '#text') continue;
+      collectStructuredEntries(value, exactOut, pathOut, [...ancestors, stripXmlNamespace(key)]);
     }
   }
 }
 
-function collectKeyValuePairsFromXml(xml: string, out: Record<string, string>): void {
+function stripXmlNamespace(tag: string): string {
+  const idx = tag.indexOf(':');
+  return idx >= 0 ? tag.slice(idx + 1) : tag;
+}
+
+function collectCustomDataAttributesFromXml(xml: string, out: Record<string, string>): void {
   const attrPairs = xml.matchAll(/(?:Name|Key|name|key)=["']([^"']+)["'][^>]*(?:Value|value)=["']([^"']+)["']/g);
   for (const match of attrPairs) {
     out[normalizeKey(match[1])] = decodeXml(match[2]);
   }
-
-  const tagPairs = xml.matchAll(/<([^>\/\s:]+:)?([^>\/\s]+)[^>]*>([^<]{1,500})<\/([^>]+)>/g);
-  for (const match of tagPairs) {
-    const key = normalizeKey(match[2]);
-    const value = decodeXml(match[3]).trim();
-    if (key && value) out[key] = value;
+  const customTags = xml.matchAll(/<(?:[^>\/\s:]+:)?CustomDatum[^>]*\bName=["']([^"']+)["'][^>]*>([^<]{1,500})<\/(?:[^>\/\s:]+:)?CustomDatum>/gi);
+  for (const match of customTags) {
+    const val = decodeXml(match[2]).trim();
+    if (val) out[normalizeKey(match[1])] = val;
   }
 }
 
@@ -200,29 +236,78 @@ function xmlToPlainText(xml: string): string {
   );
 }
 
-function extractItemsFromCandidates(candidates: Record<string, string>): InvoiceItem[] {
+function extractItemsFromStructured(
+  exactCandidates: Record<string, string>,
+  pathEntries: Array<{ path: string; leaf: string; value: string }>
+): InvoiceItem[] {
   const rows: Record<string, InvoiceItem> = {};
-  for (const [key, value] of Object.entries(candidates)) {
-    const idx = key.match(/(?:明细|项目|item|mx|sp).*?(\d+)/i)?.[1] || key.match(/_(\d+)$/)?.[1];
-    if (!idx) continue;
+  const assignField = (idx: string, fieldHint: string, value: string) => {
     rows[idx] ||= {};
-    if (/名称|项目|货物|劳务|service|name|xmmc/i.test(key)) rows[idx].name = value;
-    else if (/规格|型号|spec/i.test(key)) rows[idx].spec = value;
-    else if (/单位|unit/i.test(key)) rows[idx].unit = value;
-    else if (/数量|quantity|sl/i.test(key)) rows[idx].quantity = value;
-    else if (/单价|unitprice|dj/i.test(key)) rows[idx].unitPrice = moneyLike(value) || value;
-    else if (/金额|amount|je/i.test(key)) rows[idx].amount = moneyLike(value) || value;
-    else if (/税率|rate|slv/i.test(key)) rows[idx].taxRate = value;
-    else if (/税额|tax/i.test(key)) rows[idx].taxAmount = moneyLike(value) || value;
+    if (/名称|项目|货物|劳务|service|name|item|xmmc/i.test(fieldHint)) rows[idx].name ||= value;
+    else if (/规格|型号|spec/i.test(fieldHint)) rows[idx].spec = value;
+    else if (/单位|measurement|unit/i.test(fieldHint) && !/price|单价/i.test(fieldHint)) rows[idx].unit = value;
+    else if (/数量|quantity|sl/i.test(fieldHint) && !/税率|rate|slv/i.test(fieldHint)) rows[idx].quantity = value;
+    else if (/单价|unitprice|price|dj/i.test(fieldHint)) rows[idx].unitPrice = moneyLike(value) || value;
+    else if (/金额|amount|je/i.test(fieldHint) && !/税|tax|se/i.test(fieldHint)) rows[idx].amount = moneyLike(value) || value;
+    else if (/税率|taxrate|rate|slv/i.test(fieldHint)) rows[idx].taxRate = value;
+    else if (/税额|taxamount|tax|se/i.test(fieldHint)) rows[idx].taxAmount = moneyLike(value) || value;
+  };
+
+  for (const [key, value] of Object.entries(exactCandidates)) {
+    const idx = key.match(/(?:明细|项目|item|mx|sp).*?(\d+)/i)?.[1] || key.match(/_(\d+)$/)?.[1];
+    if (idx) assignField(idx, key, value);
+  }
+  let fallbackGoodsSeq = 0;
+  for (const entry of pathEntries) {
+    if (!/(?:^|\/)(?:goodsinfo|goodsinfos|item|items|detail|mx|明细|项目)(?:\/|$)/i.test(entry.path)) continue;
+    const segIdx = entry.path.match(/\/(\d+)\/[^/]+$/)?.[1];
+    const idx = segIdx ?? String(fallbackGoodsSeq);
+    if (!segIdx && /item|name|xmmc|名称/.test(entry.leaf) && rows[idx]?.name) {
+      fallbackGoodsSeq += 1;
+      assignField(String(fallbackGoodsSeq), entry.leaf, entry.value);
+    } else {
+      assignField(idx, entry.leaf, entry.value);
+    }
   }
   return Object.values(rows).filter((item) => item.name || item.amount).slice(0, 100);
 }
 
-function lookupCandidate(candidates: Record<string, string>, key: string): string | undefined {
-  const normalized = normalizeKey(key);
-  if (candidates[normalized]) return candidates[normalized];
-  const found = Object.entries(candidates).find(([candidateKey]) => candidateKey.includes(normalized) || normalized.includes(candidateKey));
-  return found?.[1];
+function isNonHeaderScope(pathText: string): boolean {
+  return /(?:^|\/)(?:goodsinfo|goodsinfos|item|items|detail|mx|明细)(?:\/|$)/i.test(pathText);
+}
+
+function lookupExactOrScoped(
+  exactCandidates: Record<string, string>,
+  pathEntries: Array<{ path: string; leaf: string; value: string }>,
+  keys: string[]
+): string | undefined {
+  for (const key of keys) {
+    const normalized = normalizeKey(key);
+    if (!normalized) continue;
+    if (exactCandidates[normalized]) return exactCandidates[normalized];
+    const fromPath = pathEntries.find(
+      (entry) =>
+        !isNonHeaderScope(entry.path) &&
+        (entry.leaf === normalized || entry.path.endsWith(`/${normalized}`))
+    );
+    if (fromPath) return fromPath.value;
+  }
+  return undefined;
+}
+
+function lookupByPathScope(
+  pathEntries: Array<{ path: string; leaf: string; value: string }>,
+  scopeRe: RegExp,
+  leafKeys: string[]
+): string | undefined {
+  const normalizedLeaves = new Set(leafKeys.map(normalizeKey).filter(Boolean));
+  for (const entry of pathEntries) {
+    if (isNonHeaderScope(entry.path)) continue;
+    if (scopeRe.test(entry.path) && normalizedLeaves.has(entry.leaf)) {
+      return entry.value;
+    }
+  }
+  return undefined;
 }
 
 function normalizeKey(key: string): string {

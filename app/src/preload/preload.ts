@@ -190,10 +190,15 @@ const salaryApi = {
     ipcRenderer.invoke('sync:resolve-conflict', conflictId, decision),
   getPersonnelExpensePlanPrefill: (options?: { archive?: boolean }): Promise<PersonnelExpensePlanPrefillResult> =>
     ipcRenderer.invoke('personnel-expense-plan:prefill', options),
-  getSalaryQuotaMatchLocalSummary: (): Promise<SalaryQuotaMatchLocalSummary> =>
-    ipcRenderer.invoke('salary-quota-match:local-summary'),
-  prepareMonthlyPayrollSalaryPush: (runId: number): Promise<MonthlyPayrollSalaryPushPlan> =>
-    ipcRenderer.invoke('monthly-payroll:prepare-salary-push', runId),
+  getSalaryQuotaMatchLocalSummary: (
+    options?: { year?: number; month?: number; runId?: number }
+  ): Promise<SalaryQuotaMatchLocalSummary> =>
+    ipcRenderer.invoke('salary-quota-match:local-summary', options),
+  prepareMonthlyPayrollSalaryPush: (
+    runId: number,
+    options?: { confirmRetryUnknownBackpay?: boolean }
+  ): Promise<MonthlyPayrollSalaryPushPlan> =>
+    ipcRenderer.invoke('monthly-payroll:prepare-salary-push', runId, options),
   recordMonthlyPayrollPushFileResult: (runId: number, result: MonthlyPayrollPushFileResult): Promise<void> =>
     ipcRenderer.invoke('monthly-payroll:record-push-file-result', runId, result),
 

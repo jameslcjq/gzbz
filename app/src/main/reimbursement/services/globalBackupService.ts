@@ -196,12 +196,35 @@ function copyDataRestoreContents(sourceDataDir: string, targetDataDir: string): 
   return count
 }
 
-function copyWatchRestoreContents(sourceWatchRoot: string, targetWatchDir: string): number {
+const LEGACY_WRAPPER_DIR_NAMES = new Set([
+  'import',
+  'watch',
+  'salary-output',
+  'data-output',
+  '数据导入',
+  '数据导入2',
+  '工资数据',
+  '工资数据2',
+  '数据输出',
+  '数据输出2',
+  '监控目录'
+])
+
+export function copyWatchRestoreContents(sourceWatchRoot: string, targetWatchDir: string): number {
   if (!fs.existsSync(sourceWatchRoot)) return 0
   const entries = fs.readdirSync(sourceWatchRoot)
   if (entries.length === 1) {
-    const only = path.join(sourceWatchRoot, entries[0])
-    if (fs.existsSync(only) && fs.statSync(only).isDirectory()) {
+    const childName = entries[0]
+    const only = path.join(sourceWatchRoot, childName)
+    const targetBase = path.basename(path.resolve(targetWatchDir))
+    const isWrapperDir =
+      childName === targetBase || LEGACY_WRAPPER_DIR_NAMES.has(childName.toLowerCase())
+    const isProtectedSubdir =
+      childName === '已导入' ||
+      childName === '导入失败' ||
+      childName === '下载待识别' ||
+      /^\d{4}-\d{2}$/.test(childName)
+    if (!isProtectedSubdir && isWrapperDir && fs.existsSync(only) && fs.statSync(only).isDirectory()) {
       return copyRecursive(only, targetWatchDir)
     }
   }

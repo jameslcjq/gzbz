@@ -23,10 +23,6 @@ extraResources:
     to: templates
     filter:
       - "*"
-  - from: public/rules
-    to: rules
-    filter:
-      - "*"
   - from: src/main/reimbursement/db/migrations
     to: migrations/reimbursement
     filter:
@@ -37,10 +33,6 @@ extraResources:
       - "**/*"
   - from: reimbursement/server
     to: reimbursement/server
-    filter:
-      - "**/*"
-  - from: reimbursement/miniprogram
-    to: reimbursement/miniprogram
     filter:
       - "**/*"
 asarUnpack:

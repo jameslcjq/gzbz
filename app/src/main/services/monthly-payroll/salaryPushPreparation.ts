@@ -22,7 +22,10 @@ export type { MonthlyPayrollSalaryPushPlan }
  *
  * 放在主进程做，是因为判断要看本期所有记录的推送结果和本机恢复标记，渲染层拿不到这些。
  */
-export async function prepareMonthlyPayrollSalaryPush(runId: number): Promise<MonthlyPayrollSalaryPushPlan> {
+export async function prepareMonthlyPayrollSalaryPush(
+  runId: number,
+  options?: { confirmRetryUnknownBackpay?: boolean }
+): Promise<MonthlyPayrollSalaryPushPlan> {
   const payrollRun = await getMonthlyPayrollRunById(runId)
   if (!payrollRun) throw new Error('未找到该工资报账记录')
   const warnings: string[] = []
@@ -34,7 +37,12 @@ export async function prepareMonthlyPayrollSalaryPush(runId: number): Promise<Mo
     ? await splitSalaryChangeWorkbook(payrollRun.retiredSalaryImportPath, '退休房补变动', '', warnings)
     : []
 
-  const periodResults = await listPeriodPushFileResults(payrollRun.year, payrollRun.month)
+  const rawPeriodResults = await listPeriodPushFileResults(payrollRun.year, payrollRun.month)
+  const periodResults = options?.confirmRetryUnknownBackpay
+    ? rawPeriodResults.filter(
+        (item) => !((item.kind === 'backpay' || item.kind === 'retired-backpay') && item.outcome === 'unknown')
+      )
+    : rawPeriodResults
   const lastRestoreAt = readLastBusinessRestoreAt()
   const legacyPushedWithoutRecords = await hasLegacySalaryPush(payrollRun.year, payrollRun.month)
   const backpayFiles: BackpayPushFilePlan[] = []

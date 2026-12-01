@@ -255,20 +255,82 @@ async function appendSocialToMonthlyPayrollRun(
   payload: MonthlyPayrollRunInput,
   salaryTablesFingerprint: string | null
 ): Promise<void> {
-  const batchId = await createOperationBatch(database, {
-    kind: 'monthly-payroll.append-social',
-    targetType: 'monthly-payroll',
-    targetName: `${payload.year}-${String(payload.month).padStart(2, '0')}`,
-    reason: '社保补齐，追加更新本月工资阶段报账记录',
-    meta: { runId: previous.id, year: payload.year, month: payload.month }
-  })
-  await logRecordSnapshots(database, {
-    batchId,
-    tableName: 'monthly_payroll_runs',
-    action: 'update',
-    rows: [previousRow]
-  })
-  // 工资阶段的旧生成文件：本次重新生成了同类文件才替换删除；没重新生成就保留原文件（可能已推送过）。
+  const nextReportSnapshotJson = preserveInsuranceResults(previousRow.report_snapshot, payload.reportSnapshot)
+  const nextQuotaJson = payload.quotaMatchLocalSummary ? JSON.stringify(payload.quotaMatchLocalSummary) : null
+  let batchId = 0
+  await run(database, 'BEGIN TRANSACTION')
+  try {
+    batchId = await createOperationBatch(database, {
+      kind: 'monthly-payroll.append-social',
+      targetType: 'monthly-payroll',
+      targetName: `${payload.year}-${String(payload.month).padStart(2, '0')}`,
+      reason: '社保补齐，追加更新本月工资阶段报账记录',
+      meta: { runId: previous.id, year: payload.year, month: payload.month }
+    })
+    await logRecordSnapshots(database, {
+      batchId,
+      tableName: 'monthly_payroll_runs',
+      action: 'update',
+      rows: [previousRow]
+    })
+    // 只更新业务结果字段；id/created_at/推送状态/送审状态原样保留。
+    // 工资导入、补发工资本次没重新生成时保留原路径（COALESCE），旧文件仅在事务提交成功后再安全清理。
+    await run(
+      database,
+      `UPDATE monthly_payroll_runs SET
+          unit_full_name = ?,
+          active_count = ?, survivor_count = ?, retired_housing_count = ?,
+          salary_total = ?, withholding_total = ?, tax_total = ?, actual_pay = ?,
+          active_actual_pay = ?, survivor_actual_pay = ?, retired_housing_actual_pay = ?, retired_housing = ?,
+          source_salary_path = COALESCE(?, source_salary_path),
+          source_social_path = ?,
+          source_tax_path = COALESCE(?, source_tax_path),
+          insurance_import_path = ?,
+          voucher_import_path = COALESCE(?, voucher_import_path),
+          salary_import_path = COALESCE(?, salary_import_path),
+          payroll_backpay_path = COALESCE(?, payroll_backpay_path),
+          retired_salary_import_path = COALESCE(?, retired_salary_import_path),
+          retired_backpay_path = COALESCE(?, retired_backpay_path),
+          report_fingerprint = ?, tax_field = ?, data_source_mode = ?,
+          report_snapshot = ?, quota_match_local_summary = ?,
+          salary_tables_fingerprint = ?
+        WHERE id = ?`,
+      [
+        payload.unitFullName,
+        payload.activeCount,
+        payload.survivorCount,
+        payload.retiredHousingCount,
+        payload.salaryTotal,
+        payload.withholdingTotal,
+        payload.taxTotal,
+        payload.actualPay,
+        payload.activeActualPay,
+        payload.survivorActualPay,
+        payload.retiredHousingActualPay,
+        payload.retiredHousing,
+        payload.sourceSalaryPath,
+        payload.sourceSocialPath,
+        payload.sourceTaxPath,
+        payload.insuranceImportPath,
+        payload.voucherImportPath,
+        payload.salaryImportPath,
+        payload.payrollBackpayPath,
+        payload.retiredSalaryImportPath ?? null,
+        payload.retiredBackpayPath ?? null,
+        payload.reportFingerprint,
+        payload.taxField,
+        payload.dataSourceMode,
+        nextReportSnapshotJson,
+        nextQuotaJson,
+        salaryTablesFingerprint,
+        previous.id
+      ]
+    )
+    await run(database, 'COMMIT')
+  } catch (error) {
+    await run(database, 'ROLLBACK').catch(() => undefined)
+    throw error
+  }
   const replacedFiles = [
     { oldPath: previous.voucherImportPath, nextPath: payload.voucherImportPath ?? null },
     { oldPath: previous.insuranceImportPath, nextPath: payload.insuranceImportPath ?? null },
@@ -309,59 +371,6 @@ async function appendSocialToMonthlyPayrollRun(
       })
     }
   }
-  // 只更新业务结果字段；id/created_at/推送状态/送审状态原样保留。
-  // 工资导入、补发工资本次没重新生成时保留原路径（COALESCE），文件已在上面按替换关系处理。
-  await run(
-    database,
-    `UPDATE monthly_payroll_runs SET
-        unit_full_name = ?,
-        active_count = ?, survivor_count = ?, retired_housing_count = ?,
-        salary_total = ?, withholding_total = ?, tax_total = ?, actual_pay = ?,
-        active_actual_pay = ?, survivor_actual_pay = ?, retired_housing_actual_pay = ?, retired_housing = ?,
-        source_salary_path = COALESCE(?, source_salary_path),
-        source_social_path = ?,
-        source_tax_path = COALESCE(?, source_tax_path),
-        insurance_import_path = ?,
-        voucher_import_path = COALESCE(?, voucher_import_path),
-        salary_import_path = COALESCE(?, salary_import_path),
-        payroll_backpay_path = COALESCE(?, payroll_backpay_path),
-        retired_salary_import_path = COALESCE(?, retired_salary_import_path),
-        retired_backpay_path = COALESCE(?, retired_backpay_path),
-        report_fingerprint = ?, tax_field = ?, data_source_mode = ?,
-        report_snapshot = ?, quota_match_local_summary = ?,
-        salary_tables_fingerprint = ?
-      WHERE id = ?`,
-    [
-      payload.unitFullName,
-      payload.activeCount,
-      payload.survivorCount,
-      payload.retiredHousingCount,
-      payload.salaryTotal,
-      payload.withholdingTotal,
-      payload.taxTotal,
-      payload.actualPay,
-      payload.activeActualPay,
-      payload.survivorActualPay,
-      payload.retiredHousingActualPay,
-      payload.retiredHousing,
-      payload.sourceSalaryPath,
-      payload.sourceSocialPath,
-      payload.sourceTaxPath,
-      payload.insuranceImportPath,
-      payload.voucherImportPath,
-      payload.salaryImportPath,
-      payload.payrollBackpayPath,
-      payload.retiredSalaryImportPath ?? null,
-      payload.retiredBackpayPath ?? null,
-      payload.reportFingerprint,
-      payload.taxField,
-      payload.dataSourceMode,
-      preserveInsuranceResults(previousRow.report_snapshot, payload.reportSnapshot),
-      payload.quotaMatchLocalSummary ? JSON.stringify(payload.quotaMatchLocalSummary) : null,
-      salaryTablesFingerprint,
-      previous.id
-    ]
-  )
   appendMainLog(
     'info',
     'monthly-payroll',
@@ -877,38 +886,78 @@ async function cancelIncompleteMonthClose(database: Awaited<ReturnType<typeof ge
 }
 
 export async function deleteMonthlyPayrollRun(id: number): Promise<boolean> {
-  const database = await getDatabase()
-  const rows = await all<Record<string, unknown>>(
-    database,
-    `SELECT * FROM monthly_payroll_runs WHERE id = ? LIMIT 1`,
-    [id]
-  )
-  if (!rows.length) return false
-  await run(database, 'BEGIN TRANSACTION')
-  try {
-    const batchId = await createOperationBatch(database, {
-      kind: 'monthly-payroll.delete-run',
-      targetType: 'monthly-payroll-run',
-      targetName: String(id),
-      reason: '删除工资报账历史记录',
-      meta: { id }
-    })
-    await logRowsBeforeDelete(database, {
-      batchId,
-      tableName: 'monthly_payroll_runs',
-      action: 'delete',
-      whereSql: '"id" = ?',
-      params: [id]
-    })
-    const latest = await all<{report_snapshot: string | null}>(database, 'SELECT report_snapshot FROM monthly_payroll_runs WHERE id=?', [id])
-    assertInsuranceResultDeletable(latest[0]?.report_snapshot)
-    await run(database, `DELETE FROM monthly_payroll_runs WHERE id = ?`, [id])
-    await run(database, 'COMMIT')
-  } catch (error) {
-    await run(database, 'ROLLBACK')
-    throw error
-  }
-  return true
+  return withExclusiveBusinessOperation('删除工资报账记录', async () => {
+    const database = await getDatabase()
+    const rows = await all<Record<string, unknown>>(
+      database,
+      `SELECT * FROM monthly_payroll_runs WHERE id = ? LIMIT 1`,
+      [id]
+    )
+    if (!rows.length) return false
+    const current = rows[0]
+    if (current.archived_at) {
+      throw new Error('已月结归档的工资报账记录不能删除')
+    }
+    const nonDeletablePushStatuses = new Set(['queued', 'unknown', 'success', 'needs-repush'])
+    const pushStatuses = [
+      String(current.insurance_push_status ?? ''),
+      String(current.voucher_push_status ?? ''),
+      String(current.salary_push_status ?? '')
+    ]
+    const fileResults = parsePushFileResults(current.push_file_results)
+    const hasProtectedFilePush = fileResults.some(
+      (item) => item.outcome === 'success' || item.outcome === 'unknown'
+    )
+    if (
+      pushStatuses.some((status) => nonDeletablePushStatuses.has(status)) ||
+      hasProtectedFilePush ||
+      String(current.salary_review_status ?? '') === 'success'
+    ) {
+      throw new Error('该工资报账记录已推送、正在推送或处于待人工核实状态，为防止重复记账或重发，不能删除')
+    }
+    const candidateFiles = [
+      current.voucher_import_path,
+      current.insurance_import_path,
+      current.salary_import_path,
+      current.payroll_backpay_path,
+      current.retired_salary_import_path,
+      current.retired_backpay_path
+    ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    await run(database, 'BEGIN TRANSACTION')
+    try {
+      const batchId = await createOperationBatch(database, {
+        kind: 'monthly-payroll.delete-run',
+        targetType: 'monthly-payroll-run',
+        targetName: String(id),
+        reason: '删除工资报账历史记录',
+        meta: { id }
+      })
+      await logRowsBeforeDelete(database, {
+        batchId,
+        tableName: 'monthly_payroll_runs',
+        action: 'delete',
+        whereSql: '"id" = ?',
+        params: [id]
+      })
+      const latest = await all<{ report_snapshot: string | null }>(database, 'SELECT report_snapshot FROM monthly_payroll_runs WHERE id=?', [id])
+      assertInsuranceResultDeletable(latest[0]?.report_snapshot)
+      await run(database, `DELETE FROM monthly_payroll_runs WHERE id = ?`, [id])
+      await run(database, 'COMMIT')
+    } catch (error) {
+      await run(database, 'ROLLBACK')
+      throw error
+    }
+    for (const filePath of candidateFiles) {
+      if (!existsSync(filePath)) continue
+      try {
+        if (await isFileReferencedByOtherRuns(database, filePath, new Set([id]))) continue
+        await unlink(developmentCheckedPath(filePath))
+      } catch (error) {
+        console.warn(`删除报账记录导出文件失败：${filePath}`, error)
+      }
+    }
+    return true
+  })
 }
 
 export async function updateMonthlyPayrollPushStatus(
@@ -1122,7 +1171,7 @@ export async function findMonthlyPayrollSourceSalaryOriginalPath(
        FROM monthly_payroll_runs
       WHERE year = ? AND month = ? AND source_salary_path = ?
         AND report_snapshot IS NOT NULL
-      ORDER BY created_at ASC LIMIT 20`,
+      ORDER BY id DESC LIMIT 20`,
     [year, month, sourceSalaryPath]
   )
   for (const row of rows) {
@@ -1337,7 +1386,15 @@ function mapRunRow(row: Record<string, unknown>): MonthlyPayrollRun {
     withholdingTotal: Number(row.withholding_total ?? 0),
     taxTotal: Number(row.tax_total ?? 0),
     actualPay: Number(row.actual_pay ?? 0),
-    activeActualPay: Number(row.active_actual_pay ?? 0) || Math.max(0, Number(row.actual_pay ?? 0) - Number(row.retired_housing ?? 0)),
+    activeActualPay:
+      row.active_actual_pay !== null && row.active_actual_pay !== undefined
+        ? Number(row.active_actual_pay)
+        : Math.max(
+            0,
+            Number(row.actual_pay ?? 0) -
+              Number(row.survivor_actual_pay ?? 0) -
+              Number(row.retired_housing_actual_pay ?? row.retired_housing ?? 0)
+          ),
     survivorActualPay: Number(row.survivor_actual_pay ?? 0),
     retiredHousingActualPay: Number(row.retired_housing_actual_pay ?? 0) || Number(row.retired_housing ?? 0),
     retiredHousing: Number(row.retired_housing ?? 0),

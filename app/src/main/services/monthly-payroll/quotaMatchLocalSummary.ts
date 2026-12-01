@@ -1,11 +1,12 @@
 import type { SalaryQuotaMatchLocalSummary } from '../../../shared/types'
+import { all, getDatabase } from '../../db/connection'
+import { resolveCurrentSalaryPeriod } from '../localSalaryCycle'
 import {
   loadActiveActualPayTotalsByBatch,
   loadIntegratedActiveAggregates,
   loadIntegratedSimpleAggregates,
   loadTraffic002Total
 } from './monthlyPayrollDataLoaders'
-import { listMonthlyPayrollRuns } from './monthlyPayrollRuns'
 
 const EMPTY_SUMMARY: SalaryQuotaMatchLocalSummary = {
   ok: false,
@@ -21,35 +22,85 @@ const EMPTY_SUMMARY: SalaryQuotaMatchLocalSummary = {
   traffic002Total: 0
 }
 
-/**
- * 计算额度匹配所需的本地工资汇总。
- *
- * 数据来源是本机明细表（在职/退休/其他工资 + 002 交通费）与当月最新报账记录，
- * 因此只能在持有这些明细的外网主程序上算。供两处复用：
- *   - IPC `salary-quota-match:local-summary`（完整模式注入额度匹配脚本时取）。
- *   - 保存到月度记录，供额度匹配流程直接使用。
- */
-export async function computeSalaryQuotaMatchLocalSummary(): Promise<SalaryQuotaMatchLocalSummary> {
+export type QuotaMatchSummaryOptions = {
+  year?: number
+  month?: number
+  runId?: number
+}
+
+async function resolveTargetSummaryPeriod(
+  options?: QuotaMatchSummaryOptions
+): Promise<{ year: number; month: number }> {
+  if (
+    options &&
+    Number.isInteger(options.year) &&
+    Number.isInteger(options.month) &&
+    (options.month as number) >= 1 &&
+    (options.month as number) <= 12
+  ) {
+    return { year: Number(options.year), month: Number(options.month) }
+  }
   try {
+    return await resolveCurrentSalaryPeriod()
+  } catch {
     const now = new Date()
-    const [active, retired, other, traffic002Total, runs, activeBatchActualPayTotals] =
+    return { year: now.getFullYear(), month: now.getMonth() + 1 }
+  }
+}
+
+async function readLightweightRunPayTotal(
+  options?: QuotaMatchSummaryOptions
+): Promise<number> {
+  const database = await getDatabase()
+  let rows: Array<Record<string, unknown>>
+  if (options?.runId && Number.isInteger(options.runId) && options.runId > 0) {
+    rows = await all<Record<string, unknown>>(
+      database,
+      `SELECT active_actual_pay, survivor_actual_pay, retired_housing_actual_pay, retired_housing, actual_pay
+         FROM monthly_payroll_runs
+        WHERE id = ? AND COALESCE(is_outdated, 0) = 0
+        LIMIT 1`,
+      [options.runId]
+    )
+  } else {
+    const period = await resolveTargetSummaryPeriod(options)
+    rows = await all<Record<string, unknown>>(
+      database,
+      `SELECT active_actual_pay, survivor_actual_pay, retired_housing_actual_pay, retired_housing, actual_pay
+         FROM monthly_payroll_runs
+        WHERE year = ? AND month = ? AND COALESCE(is_outdated, 0) = 0
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1`,
+      [period.year, period.month]
+    )
+  }
+  const row = rows[0]
+  if (!row) return 0
+  const survivor = Number(row.survivor_actual_pay ?? 0)
+  const retired =
+    row.retired_housing_actual_pay !== null && row.retired_housing_actual_pay !== undefined
+      ? Number(row.retired_housing_actual_pay)
+      : Number(row.retired_housing ?? 0)
+  const active =
+    row.active_actual_pay !== null && row.active_actual_pay !== undefined
+      ? Number(row.active_actual_pay)
+      : Math.max(0, Number(row.actual_pay ?? 0) - survivor - retired)
+  return Math.round((active + survivor + retired) * 100) / 100
+}
+
+export async function computeSalaryQuotaMatchLocalSummary(
+  options?: QuotaMatchSummaryOptions
+): Promise<SalaryQuotaMatchLocalSummary> {
+  try {
+    const [active, retired, other, traffic002Total, actualPayTotal, activeBatchActualPayTotals] =
       await Promise.all([
         loadIntegratedActiveAggregates({ batchCode: '001' }),
         loadIntegratedSimpleAggregates('退休工资'),
         loadIntegratedSimpleAggregates('其他工资'),
         loadTraffic002Total(),
-        listMonthlyPayrollRuns(),
+        readLightweightRunPayTotal(options),
         loadActiveActualPayTotalsByBatch()
       ])
-    // 实发合计 = 在职实发 + 遗补实发 + 退休房补实发，取当月最新且未过期的报账记录（与历史报表口径一致）。
-    const currentRun = runs.find(
-      (run) => run.year === now.getFullYear() && run.month === now.getMonth() + 1 && !run.isOutdated
-    )
-    const actualPayTotal = currentRun
-      ? Math.round(
-          (currentRun.activeActualPay + currentRun.survivorActualPay + currentRun.retiredHousingActualPay) * 100
-        ) / 100
-      : 0
     return {
       ok: true,
       activeOtherOneTotal: active.其他一,
@@ -63,8 +114,6 @@ export async function computeSalaryQuotaMatchLocalSummary(): Promise<SalaryQuota
       actualPayTotal,
       traffic002Total,
       activeBatchActualPayTotals,
-      // 001 批次的交通补贴（交通费+公车补贴）：没有数币卡的人员交通费留在 001，
-      // 页面把它并进「津贴补贴实发」，脚本端用 教龄津贴+本值 做该项校验。
       activeTraffic001Total: active.交通补贴
     }
   } catch (error) {

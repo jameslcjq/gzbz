@@ -181,5 +181,6 @@ export function normalizeBlanksForInsert(data: Record<string, any>): Record<stri
   for (const key of ['invoice_no', 'qr_raw', 'file_hash'] as const) {
     if (key in out) out[key] = nullIfBlank(out[key])
   }
+  out.invoice_code = nullIfBlank(out.invoice_code) ?? ''
   return out
 }

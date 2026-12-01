@@ -148,6 +148,12 @@ import {
   type AutoVoucherGenerateSettings
 } from '~/autoVoucherGenerateRules'
 
+const props = withDefaults(defineProps<{
+  autoLoad?: boolean
+}>(), {
+  autoLoad: true
+})
+
 const autoVoucherRulesLoading = ref(false)
 const autoVoucherRuleLibrary = ref<AutoVoucherGenerateRuleLibrary>(createDefaultAutoVoucherGenerateRuleLibrary())
 const autoVoucherRules = ref<AutoVoucherGenerateRule[]>(cloneRule(autoVoucherRuleLibrary.value.rules))
@@ -329,7 +335,9 @@ defineExpose({
 })
 
 onMounted(() => {
-  void loadAutoVoucherRules()
+  if (props.autoLoad) {
+    void loadAutoVoucherRules()
+  }
 })
 </script>
 

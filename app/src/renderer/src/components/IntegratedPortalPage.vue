@@ -46,6 +46,7 @@ import {
   type SalarySystemImportPushStep
 } from '../integration/insurancePushQueue'
 import { appendPushLogLine, openPushLogFolder } from '../integration/pushLogger'
+import { consumeSalaryBlockedPushFlag } from '../integration/integratedPushController'
 import { createPushStatusAggregation } from '../integration/pushStatusAggregation'
 import { internalToolsEnabled } from '../internalToolsMode'
 import { buildPortalDiagnosticsScript } from '../integration/portalDiagnosticsScript'
@@ -54,7 +55,6 @@ import {
   type IntegrationPushPreflightResult,
   type IntegrationPushPreflightUnit
 } from '../integration/integrationPushPreflightScript'
-import { type IntegrationModuleTarget } from '../integration/integrationModuleNavigationScript';
 import type {
   IntegratedSalaryInitializationResult,
   MonthlyPayrollPushFileOutcome,
@@ -83,6 +83,11 @@ import {
   reviewPortalKeySuffix,
   type PortalKeySuffix
 } from '../integration/portalSession'
+
+const props = defineProps<{
+  active?: boolean
+  refreshKey?: number
+}>()
 
 const portalUrl = `http://${PORTAL_HOST}/portal/login`
 const showInternalTools = internalToolsEnabled
@@ -407,9 +412,6 @@ function closeTab(id: string): void {
   if (tabs.value[idx].fixedKey) return
   clearPortalAutomationInstallState(id)
   webviewMap.delete(id)
-  for (const target of ['budget', 'accounting'] as const) {
-    if (pushTabIds[target] === id) delete pushTabIds[target]
-  }
   if (tabs.value.length === 1) {
     // 不能没有标签，回到默认 0101 业务操作登录页。
     resetToPortalKeyTabs()
@@ -473,7 +475,6 @@ function refreshFixedKeyTabTitles(): void {
     tab.keySerial = portalKeySerial(tab.keySuffix)
     tab.keyRole = portalKeyRole(tab.keySuffix)
     tab.title = portalKeyTitle(tab.keySuffix)
-    tab.partition = portalPartition(tab.keySuffix)
   }
 }
 
@@ -502,9 +503,7 @@ let stopOpenTabListener: (() => void) | null = null
 let stopDownloadDoneListener: (() => void) | null = null
 let stopRecorderDevTools: (() => void) | null = null
 // 保险/凭证推送队列：MonthlyPayrollPage 把多步任务塞进 pendingPushQueue。
-// 这里按目标模块复用专用 webview 页签，避免工资报账/历史报表当前页影响推送定位。
 const processingPushQueue = ref(false)
-const pushTabIds: Partial<Record<IntegrationModuleTarget, string>> = {}
 
 // ---------------------------------------------------------------------------
 // 推送过程日志：把"切模块 / 等页面 / 上传 / 回写状态"每一步显式记录下来，
@@ -827,9 +826,18 @@ async function runOneStep(
         traceText?: string
       }
       try {
+        const directPayUnit = await window.salaryApi.getUnitSettings().catch(() => undefined)
         r = (await execStepScript(
           wv,
-          buildPushDirectPayExternalDataScript(step.records, { batchNo: step.batchNo }),
+          buildPushDirectPayExternalDataScript(step.records, {
+            batchNo: step.batchNo,
+            unit: directPayUnit
+              ? {
+                  unitFullName: (directPayUnit.unitFullName || '').trim(),
+                  unitImportCode: (directPayUnit.unitImportCode || '').trim()
+                }
+              : undefined
+          }),
           '报账'
         )) as typeof r
       } catch (execError) {
@@ -1018,14 +1026,14 @@ async function markPushStatus(step: PushStep, status: MonthlyPayrollPushStatus):
   }
 }
 
-function moduleTabTitle(target: IntegrationModuleTarget): string {
+function moduleTabTitle(target: 'budget' | 'accounting'): string {
   return target === 'accounting' ? '核算凭证推送' : '预算执行推送'
 }
 
 function collectInsuranceUnits(steps: PushStep[]): IntegrationPushPreflightUnit[] {
   const map = new Map<string, IntegrationPushPreflightUnit>()
   for (const step of steps) {
-    if (step.kind !== 'insurance') continue
+    if (step.kind !== 'insurance' && step.kind !== 'direct-pay') continue
     for (const record of step.records) {
       const code = String(record.agency_code || '').trim()
       const name = String(record.agency_code_name || '').trim()
@@ -1039,7 +1047,7 @@ function collectInsuranceUnits(steps: PushStep[]): IntegrationPushPreflightUnit[
 async function runPushPreflight(wv: PortalWebview, steps: PushStep[]): Promise<boolean> {
   // 真正注入前先在一体化页面核对单位和目标模块，防止把文件推到错误单位或错误页面。
   const needsSalary = steps.some((step) => step.kind === 'salary-system-import')
-  const needsInsurance = steps.some((step) => step.kind === 'insurance')
+  const needsInsurance = steps.some((step) => step.kind === 'insurance' || step.kind === 'direct-pay')
   const needsVoucher = steps.some((step) => step.kind === 'voucher')
   let unitFullName = ''
   let unitImportCode = ''
@@ -1053,16 +1061,29 @@ async function runPushPreflight(wv: PortalWebview, steps: PushStep[]): Promise<b
     return false
   }
 
-  const result = (await wv.executeJavaScript(
-    buildIntegrationPushPreflightScript({
-      unitFullName,
-      unitImportCode,
-      needsSalary,
-      needsInsurance,
-      needsVoucher,
-      insuranceUnits: collectInsuranceUnits(steps)
+  let result: IntegrationPushPreflightResult | undefined
+  try {
+    result = (await execStepScript(
+      wv,
+      buildIntegrationPushPreflightScript({
+        unitFullName,
+        unitImportCode,
+        needsSalary,
+        needsInsurance,
+        needsVoucher,
+        insuranceUnits: collectInsuranceUnits(steps)
+      }),
+      '推送前检测',
+      25000
+    )) as IntegrationPushPreflightResult | undefined
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error)
+    await ElMessageBox.alert(errMsg, '推送前检测', {
+      type: 'error',
+      confirmButtonText: '知道了'
     })
-  )) as IntegrationPushPreflightResult | undefined
+    return false
+  }
 
   if (result?.ok) {
     const agency = result.matchedAgency
@@ -1100,7 +1121,9 @@ async function runAutomationSendReviewStep(
   logPush(runId, 'info', '自动送审', '读取系统设置单位和当月历史报表，准备自动匹配送审单位')
 
   const [localSummary, unit] = await Promise.all([
-    window.salaryApi.getSalaryQuotaMatchLocalSummary(),
+    window.salaryApi.getSalaryQuotaMatchLocalSummary(
+      automation.runId ? { runId: automation.runId } : undefined
+    ),
     readAutomationUnit()
   ])
   if (!unit.code) {
@@ -1210,8 +1233,14 @@ async function processPushQueue(): Promise<void> {
     logPush(runId, 'info', '等待页面', '等待 0101 业务操作 webview 就绪 …')
     const wv = await ensureBusinessWebview(45000)
     if (!wv) {
-      logPush(runId, 'err', '等待页面', '0101 业务操作 webview 尚未就绪，推送任务已停止，请重新触发')
-      ElMessage.error('0101 业务操作 webview 尚未就绪，推送任务已停止，请重新触发')
+      const msg = '0101 业务操作 webview 尚未就绪，推送任务已停止，请重新触发'
+      logPush(runId, 'err', '等待页面', msg)
+      ElMessage.error(msg)
+      for (const step of queuedSteps) {
+        if (step.kind === 'direct-pay') {
+          await markDirectPaymentPushResult(step, 'failed', msg, { ok: false, reason: msg })
+        }
+      }
       pendingPushQueue.value = []
       return
     }
@@ -1227,10 +1256,15 @@ async function processPushQueue(): Promise<void> {
       logPush(runId, 'info', '等待页面', `当前页面：${state.url || '未知'}`)
     }
 
-    if (isFullAutomation && queuedSteps.length > 0 && !(await runPushPreflight(wv, queuedSteps))) {
-      const msg = '推送前检测未通过，流水线已停止'
+    if (queuedSteps.length > 0 && !(await runPushPreflight(wv, queuedSteps))) {
+      const msg = isFullAutomation ? '推送前检测未通过，流水线已停止' : '推送前检测未通过，已停止推送'
       logPush(runId, 'err', '停止', msg)
       ElMessage.error(msg)
+      for (const step of queuedSteps) {
+        if (step.kind === 'direct-pay') {
+          await markDirectPaymentPushResult(step, 'failed', msg, { ok: false, reason: msg })
+        }
+      }
       pendingPushQueue.value = []
       return
     }
@@ -1299,9 +1333,25 @@ async function processPushQueue(): Promise<void> {
             await new Promise((r) => window.setTimeout(r, RETRY_DELAY_MS))
           }
         }
-	        const successStatus = pushStatusAggregation.finish(step, true)
-	        if (step.kind === 'voucher' && step.schoolHireOutputId) { await markPushStatus(step, 'success'); schoolHireCompleted.add(step.schoolHireOutputId) }
-	        else if (successStatus) await markPushStatus(step, successStatus)
+        const successStatus = pushStatusAggregation.finish(step, true)
+        let effectiveSuccessStatus = successStatus
+        if (
+          effectiveSuccessStatus === 'success' &&
+          step.kind === 'salary-system-import' &&
+          step.pushTarget === 'salary' &&
+          typeof step.runId === 'number' &&
+          consumeSalaryBlockedPushFlag(step.runId)
+        ) {
+          effectiveSuccessStatus = 'unknown'
+          logPush(
+            runId,
+            'warn',
+            '状态回写',
+            '工资变动已上传，但存在被防重/待核实拦截未自动上传的补发文件，工资整体状态保持待人工核实（unknown）'
+          )
+        }
+        if (step.kind === 'voucher' && step.schoolHireOutputId) { await markPushStatus(step, 'success'); schoolHireCompleted.add(step.schoolHireOutputId) }
+        else if (effectiveSuccessStatus) await markPushStatus(step, effectiveSuccessStatus)
         logPush(runId, 'ok', '完成', `${name}：完成`)
         succeeded.push(name)
       } catch (error) {
@@ -1559,9 +1609,33 @@ watchSyncDataRefresh(
     // 修改设置不打扰正在执行的在途推送批次，仅刷新后续新建任务的单位与规则配置。
     if (!pushInProgress.value) {
       await loadPortalUnitSettings()
+      if (props.active && activeTabId.value) {
+        schedulePortalAutomationInstall(activeTabId.value, 200, true)
+      }
     }
   },
   () => undefined
+)
+
+watch(
+  () => props.refreshKey,
+  () => {
+    invalidatePortalAutomationPayloads()
+    if (props.active && !pushInProgress.value && activeTabId.value) {
+      schedulePortalAutomationInstall(activeTabId.value, 200, true)
+    }
+  }
+)
+
+watch(
+  () => props.active,
+  (isActive) => {
+    if (!isActive || pushInProgress.value || !activeTabId.value) return
+    const state = portalAutomationInstallStates.get(activeTabId.value)
+    if (state && !state.payload) {
+      schedulePortalAutomationInstall(activeTabId.value, 200, true)
+    }
+  }
 )
 
 onMounted(() => {
@@ -1700,7 +1774,10 @@ const automationLogPrefixes = [
   '[auto-voucher-entry]',
   '[salary-send-review]',
   '[salary-export]',
-  '[voucher-merge]'
+  '[voucher-merge]',
+  '[direct-pay-push]',
+  '[auto-voucher-generate]',
+  '[voucher-check]'
 ]
 let webviewLogWindowStart = 0
 let webviewLogWindowCount = 0
@@ -1730,6 +1807,9 @@ function onConsoleMessage(event: { message?: string; level?: number } | undefine
   else if (raw.startsWith('[salary-system-import]')) label = '工资'
   else if (raw.startsWith('[auto-voucher-entry]')) label = '自动录入'
   else if (raw.startsWith('[salary-send-review]')) label = '自动送审'
+  else if (raw.startsWith('[direct-pay-push]')) label = '报账直付'
+  else if (raw.startsWith('[auto-voucher-generate]')) label = '凭证生成'
+  else if (raw.startsWith('[voucher-check]')) label = '账务检查'
   else return
   const text = raw.replace(/^\[[^\]]+\]\s*/, '').trim()
   if (!text) return

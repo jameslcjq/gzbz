@@ -82,7 +82,7 @@ async function loadHistorySalarySyncContext(): Promise<HistorySalarySyncContext>
   const existing = await listHistorySalaryPeriods()
   const portalSession = session.fromPartition(integratedPortalPartition(unit.unitImportCode))
   await preheatHistoryContext(portalSession)
-  const agency = chooseAgency(await loadAgencies(portalSession), unit.unitFullName)
+  const agency = chooseAgency(await loadAgencies(portalSession), unit.unitFullName, unit.unitImportCode)
   const available = await loadAvailablePeriods(portalSession, agency)
   const saltypes = await loadSaltypes(portalSession, unit.salaryExportSaltypes)
   return { unitKey, available, existing, portalSession, agency, saltypes }
@@ -169,13 +169,35 @@ async function loadAgencies(portalSession: Session): Promise<PortalAgency[]> {
     .filter((item) => Boolean(item.agencyId))
 }
 
-function chooseAgency(agencies: PortalAgency[], unitName: string): PortalAgency {
+export function chooseAgency(agencies: PortalAgency[], unitName: string, unitCode = ''): PortalAgency {
   if (!agencies.length) throw new Error('一体化历史工资没有返回可访问单位，请先在“一体化系统”登录')
-  const expected = text(unitName)
-  if (!expected) return agencies[0]
-  const matched = agencies.find((agency) => agency.agencyName.includes(expected) || expected.includes(agency.agencyName))
-  if (matched) return matched
-  throw new Error(`未匹配到本单位的历史工资数据。可用单位：${agencies.map((item) => item.agencyName).join('、')}`)
+  const expectedCode = text(unitCode)
+  const expectedName = text(unitName)
+  if (!expectedCode && !expectedName) {
+    throw new Error('请先在“系统设置 → 单位信息”配置本校单位编码或单位全称后再同步历史工资')
+  }
+  const availableLabel = agencies
+    .map((item) => (item.agencyCode ? `[${item.agencyCode}]${item.agencyName}` : item.agencyName))
+    .join('、')
+
+  if (expectedCode) {
+    const codeMatches = agencies.filter((agency) => agency.agencyCode && agency.agencyCode === expectedCode)
+    if (codeMatches.length === 1) return codeMatches[0]
+    if (codeMatches.length > 1) {
+      throw new Error(`门户返回多个相同单位编码（${expectedCode}），无法唯一确定本单位历史工资。可用单位：${availableLabel}`)
+    }
+    const hasAnyAgencyCode = agencies.some((agency) => Boolean(agency.agencyCode))
+    if (hasAnyAgencyCode || !expectedName) {
+      throw new Error(`未匹配到单位编码为“${expectedCode}”的历史工资数据。可用单位：${availableLabel}`)
+    }
+  }
+
+  const nameMatches = agencies.filter((agency) => agency.agencyName && agency.agencyName === expectedName)
+  if (nameMatches.length === 1) return nameMatches[0]
+  if (nameMatches.length > 1) {
+    throw new Error(`门户返回多个同名单位（${expectedName}），请配置预算单位编码后重试。可用单位：${availableLabel}`)
+  }
+  throw new Error(`未精确匹配到本单位“${expectedName}”的历史工资数据。可用单位：${availableLabel}`)
 }
 
 async function loadAvailablePeriods(portalSession: Session, agency: PortalAgency): Promise<HistorySalaryPeriod[]> {

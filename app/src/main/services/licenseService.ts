@@ -791,13 +791,34 @@ function toLicenseStatus(result: any): LicenseStatus {
   }
 }
 
-function isOnlineBlockingStatus(status: LicenseStatus): boolean {
-  return (
-    !status.valid &&
-    ['not_found', 'expired', 'disabled', 'product_disabled', 'missing_product_or_license'].includes(
-      status.reason || ''
+function isOnlineRevokedStatus(status: LicenseStatus): boolean {
+  return !status.valid && ['disabled', 'product_disabled'].includes(status.reason || '')
+}
+
+function isOfflineRenewalOverOnlineCache(offline: LicenseStatus, cached: LicenseCache): boolean {
+  if (!offline.valid) return false
+  if (isOnlineRevokedStatus(cached)) {
+    // 同一授权码被服务器明确停用时离线文件不得覆盖；若管理员换发了全新授权码则放行。
+    return Boolean(
+      offline.license_key &&
+      cached.license_key &&
+      normalizeLicenseKey(offline.license_key) !== normalizeLicenseKey(cached.license_key)
     )
-  )
+  }
+  if (cached.reason === 'not_found' || cached.reason === 'missing_product_or_license') return true
+  if (cached.reason === 'expired') {
+    if (
+      offline.license_key &&
+      cached.license_key &&
+      normalizeLicenseKey(offline.license_key) !== normalizeLicenseKey(cached.license_key)
+    ) {
+      return true
+    }
+    if (!cached.expires_at) return true
+    if (!offline.expires_at) return true
+    return new Date(offline.expires_at).getTime() > new Date(cached.expires_at).getTime()
+  }
+  return false
 }
 
 async function fetchOnlineLicenseStatus(apiBase: string, licenseKey: string): Promise<LicenseStatus> {
@@ -835,6 +856,15 @@ export async function exportMachineRequest(licenseKeyInput = ''): Promise<Licens
   }
 }
 
+function isOnlineBlockingStatus(status: LicenseStatus): boolean {
+  return (
+    !status.valid &&
+    ['not_found', 'expired', 'disabled', 'product_disabled', 'missing_product_or_license'].includes(
+      status.reason || ''
+    )
+  )
+}
+
 export async function importOfflineLicenseText(raw: string): Promise<LicenseStatus> {
   try {
     const envelope = JSON.parse(raw) as OfflineLicenseFile
@@ -843,10 +873,17 @@ export async function importOfflineLicenseText(raw: string): Promise<LicenseStat
     const status = await validateOfflineLicenseEnvelope(envelope, device.device_id)
     if (!status.valid) return status
     const cached = await readCache()
-    if (cached && isOnlineBlockingStatus(cached)) return statusFromCache(cached)
+    if (cached && isOnlineBlockingStatus(cached) && !isOfflineRenewalOverOnlineCache(status, cached)) {
+      return statusFromCache(cached)
+    }
 
     fs.writeFileSync(getOfflineLicensePath(), JSON.stringify(envelope, null, 2), 'utf-8')
-    writeCache(cacheFromStatus(status))
+    if (cached && isOnlineBlockingStatus(cached)) {
+      sessionCache = null
+      try {
+        fs.rmSync(getCachePath(), { force: true })
+      } catch {}
+    }
     saveLicenseMetadata(status)
     return status
   } catch (error: any) {
@@ -984,9 +1021,12 @@ export async function getEmergencyRestoreLicenseStatus(unit: RestoreUnit): Promi
 async function selectLocalLicenseStatus(unit?: RestoreUnit): Promise<LicenseStatus | null> {
   const cache = await readCache()
   const online = cache ? await validateLicenseUnitBinding(statusFromCache(cache), unit) : null
-  // 只把服务器原始否定当作撤销，不能把本地宽限到期误当服务器停用。
-  if (cache && isOnlineBlockingStatus(cache)) return online
-  if (online?.valid) return online
   const offline = await readOfflineLicenseStatus(unit)
+  // 只把服务器明确停用（disabled/product_disabled）当作不可离线覆盖的撤销；过期/未找到允许更新的有效离线授权续期接管。
+  if (cache && isOnlineBlockingStatus(cache)) {
+    if (offline?.valid && isOfflineRenewalOverOnlineCache(offline, cache)) return offline
+    return online
+  }
+  if (online?.valid) return online
   return offline?.valid ? offline : online ?? offline
 }

@@ -16,7 +16,9 @@ import type {
   PersonallyPaidPayrollTax
 } from '../temporary-payroll/temporaryStaffOutputScope'
 import type { SalarySummary, SocialSecuritySummary, TaxSummary } from './monthlyPayrollTypes'
-import { normalizeMonthlyPayrollDataSourceMode } from './monthlyPayrollRuns'
+import { isMonthlyPayrollMonthArchived, normalizeMonthlyPayrollDataSourceMode } from './monthlyPayrollRuns'
+import { assertCurrentPayrollPeriod } from './monthlyPayrollPeriodChecks'
+import { withExclusiveBusinessOperation } from '../businessOperationGate'
 import { num, roundMoney } from './monthlyPayrollUtils'
 
 type ParsedSourceSummaries = {
@@ -26,6 +28,7 @@ type ParsedSourceSummaries = {
   personallyPaidTax?: PersonallyPaidPayrollTax
   confirmedBlankTaxZero?: ConfirmedBlankTaxZero
   confirmedSocialActiveDiff?: ConfirmedSocialActiveDiff
+  inPlaceUpdatedSalaryFromSha256?: string
 }
 
 type SourceCandidate = {
@@ -68,6 +71,41 @@ export async function registerMonthlyPayrollSources(
       [year, month, candidate.kind]
     )
     const isFirstSocialSource = candidate.kind === 'social' && !current[0]
+    if (
+      candidate.kind === 'salary' &&
+      summaries.inPlaceUpdatedSalaryFromSha256 &&
+      current[0]?.sha256 === summaries.inPlaceUpdatedSalaryFromSha256 &&
+      file.sha256 !== summaries.inPlaceUpdatedSalaryFromSha256
+    ) {
+      const archivePath = await copySourceVersionFile(
+        year,
+        month,
+        candidate.kind,
+        candidate.filePath,
+        file.sha256
+      )
+      await run(
+        database,
+        `UPDATE monthly_payroll_source_versions
+            SET sha256 = ?,
+                archive_path = ?,
+                file_size = ?,
+                row_count = ?,
+                total_amount = ?,
+                summary_json = ?
+          WHERE id = ?`,
+        [
+          file.sha256,
+          archivePath,
+          file.size,
+          candidate.rowCount,
+          candidate.totalAmount,
+          JSON.stringify(candidate.summary),
+          current[0].id
+        ]
+      )
+      continue
+    }
     if (current[0]?.sha256 === file.sha256) {
       if (!current[0].archive_path || !existsSync(current[0].archive_path)) {
         const archivePath = await copySourceVersionFile(
@@ -195,62 +233,69 @@ export async function registerMonthlyPayrollSources(
 export async function setMonthlyPayrollSourceVersionCurrent(
   id: number
 ): Promise<MonthlyPayrollSourceVersion> {
-  const database = await getDatabase()
-  const rows = await all<Record<string, unknown>>(
-    database,
-    `SELECT *
-       FROM monthly_payroll_source_versions
-      WHERE id = ? LIMIT 1`,
-    [id]
-  )
-  const target = rows[0] ? mapSourceVersion(rows[0]) : null
-  if (!target) throw new Error('未找到源文件版本')
-
-  const usablePath = target.archivePath || target.filePath
-  const file = await fileSnapshot(usablePath)
-  if (file.sha256 !== target.sha256) {
-    throw new Error('源文件版本副本已被修改或损坏，不能切回')
-  }
-
-  if (target.status === 'current') return target
-
-  await run(database, 'BEGIN TRANSACTION')
-  try {
-    await run(
+  return withExclusiveBusinessOperation('切换工资源文件版本', async () => {
+    const database = await getDatabase()
+    const rows = await all<Record<string, unknown>>(
       database,
-      `UPDATE monthly_payroll_source_versions
-          SET status = 'replaced', replaced_at = ?
-        WHERE year = ? AND month = ? AND kind = ? AND status = 'current' AND id <> ?`,
-      [new Date().toISOString(), target.year, target.month, target.kind, target.id]
+      `SELECT *
+         FROM monthly_payroll_source_versions
+        WHERE id = ? LIMIT 1`,
+      [id]
     )
-    await run(
+    const target = rows[0] ? mapSourceVersion(rows[0]) : null
+    if (!target) throw new Error('未找到源文件版本')
+
+    assertCurrentPayrollPeriod({ year: target.year, month: target.month })
+    if (await isMonthlyPayrollMonthArchived(target.year, target.month)) {
+      throw new Error('本月工资报账已月结归档，不能切换源文件版本')
+    }
+
+    const usablePath = target.archivePath || target.filePath
+    const file = await fileSnapshot(usablePath)
+    if (file.sha256 !== target.sha256) {
+      throw new Error('源文件版本副本已被修改或损坏，不能切回')
+    }
+
+    if (target.status === 'current') return target
+
+    await run(database, 'BEGIN TRANSACTION')
+    try {
+      await run(
+        database,
+        `UPDATE monthly_payroll_source_versions
+            SET status = 'replaced', replaced_at = ?
+          WHERE year = ? AND month = ? AND kind = ? AND status = 'current' AND id <> ?`,
+        [new Date().toISOString(), target.year, target.month, target.kind, target.id]
+      )
+      await run(
+        database,
+        `UPDATE monthly_payroll_source_versions
+            SET status = 'current', replaced_at = NULL
+          WHERE id = ?`,
+        [target.id]
+      )
+      await markMonthlyPayrollRunsOutdatedForSourceChange(
+        database,
+        target.year,
+        target.month,
+        target.kind,
+        `${sourceKindText(target.kind)}源文件已切回历史版本`
+      )
+      await run(database, 'COMMIT')
+    } catch (error) {
+      await run(database, 'ROLLBACK')
+      throw error
+    }
+
+    const updatedRows = await all<Record<string, unknown>>(
       database,
-      `UPDATE monthly_payroll_source_versions
-          SET status = 'current', replaced_at = NULL
-        WHERE id = ?`,
+      `SELECT *
+         FROM monthly_payroll_source_versions
+        WHERE id = ? LIMIT 1`,
       [target.id]
     )
-    await markMonthlyPayrollRunsOutdatedForSourceChange(
-      database,
-      target.year,
-      target.month,
-      target.kind,
-      `${sourceKindText(target.kind)}源文件已切回历史版本`
-    )
-    await run(database, 'COMMIT')
-  } catch (error) {
-    await run(database, 'ROLLBACK')
-    throw error
-  }
-
-  const updatedRows = await all<Record<string, unknown>>(
-    database,
-    `SELECT *
-       FROM monthly_payroll_source_versions
-      WHERE id = ? LIMIT 1`,
-    [target.id]
-  )
-  return mapSourceVersion(updatedRows[0])
+    return mapSourceVersion(updatedRows[0])
+  })
 }
 
 export async function listMonthlyPayrollSourceVersions(

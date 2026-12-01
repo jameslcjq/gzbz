@@ -139,7 +139,7 @@ export class SyncSalaryPeriodCollector {
           continue
         }
       }
-      const unitName = String(candidate.unit_full_name ?? '')
+      const unitName = String(candidate.unit_full_name ?? '').trim()
       const insuranceTouched = this.insurancePeriods.get(unitName)?.has(periodKey(candidate.year, candidate.month))
       if (!unitName || (!insuranceTouched && !received)) continue
       let insurance = insuranceByUnit.get(unitName)

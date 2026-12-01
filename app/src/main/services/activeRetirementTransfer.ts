@@ -18,6 +18,7 @@ import type {
   WorksheetRecordValue
 } from '../../shared/types'
 import { assertSalarySnapshotsMatchCurrentPeriod, createOperationBatch, logRecordSnapshots, logRowsBeforeDelete } from './operationLog'
+import { withExclusiveBusinessOperation } from './businessOperationGate'
 import {
   getWorksheetByName,
   tryFindColumnByName
@@ -68,7 +69,13 @@ export async function previewActiveRetirementTransfer(
   return toPreview(plan)
 }
 
-export async function retireActiveEmployee(
+export function retireActiveEmployee(
+  selectedRecordId: number
+): Promise<ActiveRetirementTransferResult> {
+  return withExclusiveBusinessOperation('人员转退休', () => retireActiveEmployeeUnlocked(selectedRecordId))
+}
+
+async function retireActiveEmployeeUnlocked(
   selectedRecordId: number
 ): Promise<ActiveRetirementTransferResult> {
   const database = await getDatabase()

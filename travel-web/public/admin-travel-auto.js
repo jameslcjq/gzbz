@@ -33,9 +33,10 @@
     return Number.isFinite(n) ? n : 0
   }
 
-  /** 出差人数是整单一个，从表头输入框读；没填或填错按 1 人。 */
-  function readTravelerCount() {
-    const raw = document.querySelector('[name="traveler_count"]')?.value
+  /** 出差人数是整单一个，从当前弹窗表单输入框读；没填或填错按 1 人。 */
+  function readTravelerCount(scope) {
+    const root = scope || document
+    const raw = root.querySelector('[name="traveler_count"]')?.value
     const value = Math.round(Number(raw))
     return Number.isFinite(value) && value >= 1 ? value : 1
   }
@@ -65,7 +66,7 @@
       hotelActual: read(row, 'hotel_fee'),
       unitVehicleProvided: checked(row, 'unit_vehicle_provided'),
       officialReception: checked(row, 'official_reception'),
-      travelerCount: readTravelerCount()
+      travelerCount: readTravelerCount(typeof row.closest === 'function' ? row.closest('form') : null)
     })
   }
 
@@ -122,10 +123,15 @@
     return result
   }
 
+  function localTodayText() {
+    const now = new Date()
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  }
+
   function upgradeRow(row, readOnly) {
     if (row.dataset.autoPolicyRow) return
 
-    const travelDate = read(row, 'travel_date') || new Date().toISOString().slice(0, 10)
+    const travelDate = read(row, 'travel_date') || localTodayText()
     const legacyDays = Math.max(1, num(row, 'days') || 1)
     const startDate = travelDate
     const endDate = addDays(startDate, legacyDays - 1)
@@ -154,7 +160,7 @@
       hotelActual: hotelFee,
       unitVehicleProvided: false,
       officialReception: false,
-      travelerCount: readTravelerCount()
+      travelerCount: readTravelerCount(typeof row.closest === 'function' ? row.closest('form') : null)
     })
     // 已保存金额与当前默认值不同（含旧版全程补助、包食宿、单位派车等），按手填原样保留不重算。
     const mealManual = Math.abs(savedMeal - basic.mealTotal) > 0.005
@@ -235,6 +241,18 @@
       updateSummary(modal)
     })
     rowObserver.observe(tbody, { childList: true })
+
+    const travelerInput = form.querySelector('[name="traveler_count"]')
+    if (travelerInput && !readOnly) {
+      const recalcAllForTravelerCount = () => {
+        tbody.querySelectorAll('tr').forEach((row) => {
+          if (row.dataset.autoPolicyRow) recalcRow(row)
+        })
+        updateSummary(modal)
+      }
+      travelerInput.addEventListener('input', recalcAllForTravelerCount)
+      travelerInput.addEventListener('change', recalcAllForTravelerCount)
+    }
 
     table.addEventListener('input', (event) => {
       const row = event.target.closest('tr')

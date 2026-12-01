@@ -192,7 +192,8 @@ const modulePermissionMap: Record<string, PermissionId[]> = {
   reimbursement: ['reimbursement.view'],
   budget: ['payroll.view'],
   township: ['payroll.view'],
-  housing: ['payroll.view']
+  housing: ['payroll.view'],
+  lookups: ['core.read', 'payroll.view']
 }
 
 function canUsePermission(permission: PermissionId): boolean {
@@ -220,6 +221,7 @@ const canViewSystemNotice = computed(() =>
 const activeModule = computed(
   () =>
     authorizedModules.value.find((item) => item.key === activeModuleKey.value) ??
+    modules.find((item) => item.key === activeModuleKey.value && canUseModule(item.key)) ??
     authorizedModules.value[0] ??
     modules[0]
 )
@@ -260,6 +262,7 @@ function selectTemporaryPayroll(): void {
 }
 
 async function loadTemporaryStaffOption(): Promise<void> {
+  if (!canUsePermission('payroll.view')) return
   const sequence = ++temporaryStaffLoadSequence
   try {
     const settings = await window.salaryApi.getUnitSettings()
@@ -361,7 +364,7 @@ watch(activeModuleKey, () => {
     hasVisitedWorksheetGroup.value = true
   }
   const tables = tablesInModule.value
-  if (tables.length > 0) {
+  if (tables.length > 0 && !tables.some((item) => item.worksheetId === selectedWorksheetId.value)) {
     selectedWorksheetId.value = tables[0].worksheetId
   }
 })
@@ -527,11 +530,14 @@ async function saveFields(fields: WorksheetField[]) {
 }
 
 async function refreshImportWatcher() {
+  if (!canUsePermission('payroll.view')) return
   importWatcherLoading.value = true
   try {
     const next = await window.salaryApi.getImportWatcherStatus()
     await handleImportWatcherNotifications(next)
     importWatcher.value = next
+  } catch {
+    // 无工资查看权限或后台暂不可用时静默跳过，避免 5 秒定时器未捕获异常
   } finally {
     importWatcherLoading.value = false
   }
@@ -593,6 +599,7 @@ async function handleImportWatcherNotifications(next: ImportWatcherStatus) {
     })
 
   if (freshLogs.some((log) => log.ok)) {
+    monthlyPayrollRefreshKey.value += 1
     await loadRecords()
   }
 
@@ -612,6 +619,7 @@ async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
     if (result.ok && result.warnings.length === 0) {
       ElMessage.success(`${result.workflowName}执行完成，影响 ${result.affectedRows} 行`)
     }
+    monthlyPayrollRefreshKey.value += 1
     await loadRecords()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '工作流执行失败')
@@ -620,7 +628,12 @@ async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
   }
 }
 
+const portalAutomationRefreshKey = ref(0)
+
 function pushWorkflowNotice(result: WorkflowRunResult) {
+  if (result.ok) {
+    portalAutomationRefreshKey.value += 1
+  }
   if (result.ok && result.warnings.length === 0) return
   // 可回写 / 身份待确认是预处理给出的“确认提示”——已在确认弹窗里展示并交用户决定，
   // 属于提醒而非错误。这类预览不进通知区域、也不再弹 toast；用户确认后真正回写的结果
@@ -722,6 +735,15 @@ function openEditDialog(record: WorksheetRecord) {
   recordDialogVisible.value = true
 }
 
+function notifyLocalSalaryWorksheetChanged() {
+  monthlyPayrollRefreshKey.value += 1
+}
+
+async function onWorksheetRefresh() {
+  notifyLocalSalaryWorksheetChanged()
+  await loadRecords()
+}
+
 async function submitRecord(values: Record<string, WorksheetRecordValue>) {
   if (!selectedWorksheetId.value) return
   recordSaving.value = true
@@ -738,6 +760,7 @@ async function submitRecord(values: Record<string, WorksheetRecordValue>) {
       ElMessage.success('已更新')
     }
     recordDialogVisible.value = false
+    notifyLocalSalaryWorksheetChanged()
     await loadRecords()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存失败')
@@ -764,6 +787,7 @@ async function deleteRecord(record: WorksheetRecord) {
   try {
     await window.salaryApi.deleteWorksheetRecord(selectedWorksheetId.value, recordId)
     ElMessage.success('已删除')
+    notifyLocalSalaryWorksheetChanged()
     await loadRecords()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '删除失败')
@@ -789,6 +813,7 @@ async function deleteRecords(recordIds: number[]) {
       recordIds
     )
     ElMessage.success(`已删除 ${result.affectedRows} 条`)
+    notifyLocalSalaryWorksheetChanged()
     await loadRecords()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '批量删除失败')
@@ -799,8 +824,9 @@ async function deleteRecords(recordIds: number[]) {
 async function batchUpdateRecords(payload: { recordIds: number[]; column: string; value: string }) {
   const worksheetId = selectedWorksheetId.value
   if (!worksheetId || payload.recordIds.length === 0 || !payload.column) return
+  let updated = 0
+  let failed = false
   try {
-    let updated = 0
     for (const recordId of payload.recordIds) {
       await window.salaryApi.updateWorksheetRecord(worksheetId, recordId, {
         [payload.column]: payload.value
@@ -808,9 +834,21 @@ async function batchUpdateRecords(payload: { recordIds: number[]; column: string
       updated += 1
     }
     ElMessage.success(`已批量更新 ${updated} 行的「${payload.column}」`)
-    await loadRecords()
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '批量更新失败')
+    failed = true
+    const detail = err instanceof Error ? err.message : '批量更新失败'
+    ElMessage.error(
+      updated > 0
+        ? `批量更新中断（已更新 ${updated}/${payload.recordIds.length} 行）：${detail}`
+        : detail
+    )
+  } finally {
+    if (updated > 0) {
+      notifyLocalSalaryWorksheetChanged()
+    }
+    if (updated > 0 || failed) {
+      await loadRecords()
+    }
   }
 }
 
@@ -848,6 +886,7 @@ async function retireActiveEmployee(record: WorksheetRecord) {
     ElMessage.success(
       `已转入退休工资 ${result.insertedRows} 条，删除在职工资 ${result.deletedRows} 条，更新人员状态 ${result.statusUpdatedRows} 行`
     )
+    notifyLocalSalaryWorksheetChanged()
     await loadRecords()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '转入退休工资失败')
@@ -873,6 +912,7 @@ async function clearCurrentWorksheet() {
   try {
     const result = await window.salaryApi.clearWorksheet(selectedWorksheet.value.worksheetId)
     ElMessage.success(`已清空 ${result.affectedRows} 行`)
+    notifyLocalSalaryWorksheetChanged()
     await loadRecords()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '清空失败')
@@ -915,6 +955,7 @@ async function handleTownshipImported() {
     const fillResult = await window.salaryApi.fillTownshipIdCardsByHrName()
     if (fillResult.updatedRows > 0) {
       ElMessage.success(`已根据在职/退休工资补全乡镇补贴身份证号：${fillResult.updatedRows} 条`)
+      notifyLocalSalaryWorksheetChanged()
       await loadRecords()
     }
     if (fillResult.issues.length > 0) {
@@ -1002,7 +1043,13 @@ async function claimTrialFromSavedUnitSettings(showMessage: boolean) {
   try {
     const settings = await window.salaryApi.getUnitSettings()
     const unitName = settings.unitFullName.trim()
-    if (!unitName) return
+    if (!unitName) {
+      if (showMessage) {
+        ElMessage.info('请先填写并保存学校单位信息，保存后将自动开通试用')
+        await openSettings('unit')
+      }
+      return
+    }
 
     const status = unwrapIpc<LicenseStatus>(
       await window.salaryApi.licenseClaimTrial(unitName, settings.unitImportCode)
@@ -1196,8 +1243,10 @@ async function onSettingsChanged() {
   await refreshImportWatcher()
   monthlyPayrollRefreshKey.value += 1
   await bootstrapLicense()
-  await loadTemporaryStaffOption()
-  await loadRecords()
+  if (licenseStatus.value?.valid) {
+    await loadTemporaryStaffOption()
+    await loadRecords()
+  }
   notifySyncDataChanged()
 }
 
@@ -1254,6 +1303,7 @@ async function initializeIntegratedSalaryFromPortal(): Promise<void> {
   await loadSummary()
   const activeSalary = summary.value?.worksheets.find((item) => item.name === '在职工资')
   if (activeSalary) selectedWorksheetId.value = activeSalary.worksheetId
+  notifyLocalSalaryWorksheetChanged()
   await loadRecords()
 }
 
@@ -1445,6 +1495,8 @@ onUnmounted(() => {
         ref="integratedPortalPageRef"
         v-if="hasVisitedIntegrationModule"
         v-show="activeModuleKey === 'integration'"
+        :active="activeModuleKey === 'integration'"
+        :refresh-key="monthlyPayrollRefreshKey + portalAutomationRefreshKey"
       />
 
       <ReimbursementWorkspace
@@ -1526,7 +1578,11 @@ onUnmounted(() => {
               style="margin: 12px 16px"
             />
 
-            <TownshipAllowanceCheckPanel v-if="payrollSubTab === 'township'" />
+            <TownshipAllowanceCheckPanel
+              v-if="payrollSubTab === 'township'"
+              :refresh-key="monthlyPayrollRefreshKey"
+              @changed="onWorksheetRefresh"
+            />
 
             <WorksheetView
               v-if="payrollWorksheet"
@@ -1550,7 +1606,7 @@ onUnmounted(() => {
               @retire-active="retireActiveEmployee"
               @clear="clearCurrentWorksheet"
               @export="exportCurrentWorksheet"
-              @refresh="loadRecords"
+              @refresh="onWorksheetRefresh"
               @page-change="(value) => (page = value)"
               @search-change="(value) => (search = value)"
               @view-change="changeView"
@@ -1760,6 +1816,7 @@ onUnmounted(() => {
     v-model="settingsDialogVisible"
     :database-path="summary?.databasePath ?? ''"
     :initial-tab="settingsInitialTab"
+    :license-valid="Boolean(licenseStatus?.valid)"
     :resolve-budget-project-codes="resolveBudgetProjectCodesFromPortal"
     @changed="onSettingsChanged"
     @open-worksheet="openSettingsWorksheet"

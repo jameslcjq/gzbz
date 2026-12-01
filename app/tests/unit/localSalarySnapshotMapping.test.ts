@@ -57,8 +57,8 @@ const LOCAL_ROW = {
   工资类别名称: '006事业退休',
   业务年度: 2026,
   月份: 7,
-  姓名: '鲍俊峰',
-  证件号码: '320823196110010817',
+  姓名: '测试甲',
+  证件号码: '320000196110010000',
   住房补贴: 320,
   其他一: 0,
   应发工资小计: 1670
@@ -71,7 +71,7 @@ describe('本地快照映射：无一体化原始字段时的兜底', () => {
       const shown = historySalaryFieldDisplayValue(record, column)
       expect(shown, `列 ${column.name} 不应为空`).not.toBe('')
     }
-    expect(historySalaryFieldDisplayValue(record, columns.find((c) => c.name === '姓名')!)).toBe('鲍俊峰')
+    expect(historySalaryFieldDisplayValue(record, columns.find((c) => c.name === '姓名')!)).toBe('测试甲')
   })
 
   it('即使 rawValues 整体缺失，也能回退到 values[列名]', () => {
@@ -79,7 +79,7 @@ describe('本地快照映射：无一体化原始字段时的兜底', () => {
     const stripped = { ...record, rawValues: {} } as HistorySalaryRecord
     const nameColumn = columns.find((c) => c.name === '姓名')!
     const housingColumn = columns.find((c) => c.name === '住房补贴')!
-    expect(historySalaryFieldDisplayValue(stripped, nameColumn)).toBe('鲍俊峰')
+    expect(historySalaryFieldDisplayValue(stripped, nameColumn)).toBe('测试甲')
     expect(historySalaryFieldDisplayValue(stripped, housingColumn)).not.toBe('')
   })
 

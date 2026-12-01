@@ -4109,3 +4109,764 @@
 - 未执行真实门户、真实数据/备份读取、真实双机同步、发票插库、月结、打印、外部发送；不判定实际单位已发生损失。
 
 计划/实际变更与四层影响：业务代码、测试、数据、配置、schema、版本、发布均无变更，无相应回滚；仅追加本B44报告，撤回只移除此节并保留B43和历史。未提交、未推送、未安装依赖。修复方向沿原条目，未实施任何修复。优先复核维护应关注两项P1同步完整性、正式个税非法输入，其余按独立小范围处理。
+
+
+---
+
+## B45 — 全量代码审查（2026-11-28，2.6.63 / `655f995`）
+
+### 1. 审查范围、基准与完成度
+
+- **审查版本**：`main` / `655f995d7d6b256584728853613aae97dfd3c014`（`app/package.json` 版本 `2.6.63`），起始工作区干净。
+- **审查范围**：仓库全部跟踪源码、脚本、配置、运行时元数据、安装脚本、独立服务端/小程序及测试套件（非文档/非测试代码与配置文件 555 个共 137,257 行，测试文件 265 个共 30,640 行，以及 `AGENTS.md` 和 `docs/*.md`），划分为 16 个无重叠审查组（`D01`、`D08`、`D09_p2`、`D10`、`D18`、`G01`–`G11`），`omitted_files = 0`。
+- **只读与数据隔离遵守情况**：未修改任何业务源码、测试、配置或 schema；未执行 `build` / `dist` 等写产物命令；未读取任何 `D:\laojiu` 生产数据、备份或真实门户会话；唯一写入文件为本清单。
+
+### 2. 实际执行的检查命令与结果
+
+| 检查项 | 命令 | 结果 |
+|---|---|---|
+| 工作区快照 | `git status --short --branch` / `git log -n 5 --oneline` | `main...origin/main`，起始干净，HEAD `655f995` |
+| 类型检查 | `app`: `npm.cmd run typecheck` (`vue-tsc --noEmit`) | 退出 `0`，0 错误 |
+| 注入脚本语法与一致性 | `app`: `npm.cmd run check:scripts` | 退出 `0`，31/31 通过，3 对同名脚本差异 0 行 |
+| 单元测试全集 | `app`: `npm.cmd run test` | 退出 `0`：`[unit:host]` 229/229 文件（1824 项）通过，`[unit:electron]` 2/2 文件（72 项）通过 |
+| 本地主本周期专项 | `app`: `npm.cmd run test:local-master-cycle` | 退出 `0`，3/3 文件（100 项）通过 |
+| Electron 安全边界专项 | `app`: `npm.cmd run test:electron-security` | 退出 `0`，通过 |
+| 双机统一同步捕获专项 | `app`: `npm.cmd run test:unified-sync-capture` | 退出 `0`，通过 |
+| 月度工资复核/凭证专项 | `app`: `npm.cmd run test:monthly-payroll-reconciliation` / `test:monthly-payroll-voucher` | 均退出 `0`，通过 |
+| 独立差旅 Web 系统检查 | `travel-web`: `npm.cmd test` / `npm.cmd run check` | 均退出 `0`，4 组回归及 8 个脚本语法检查全部通过 |
+| 手机扫码服务端冒烟 | `node app/reimbursement/server/test-sync-server.cjs` | 退出 `0`，通过 |
+| 内网离线暂缓项诊断 | `app`: `node node_modules/vitest/vitest.mjs run --config tests/intranet/vitest.config.ts` | 退出 `1`，11 通过 / 6 失败（原 `-33/-34/-35` 已修复转绿，余 6 项为既有暂缓项） |
+| 未执行的验证 | `npm run build` / `dist`、真实内网门户交互、双机物理介质同步、真实打印/Excel COM、NSIS 实机覆盖安装 | 按 `docs/review-rules.md` 只读无副作用规范未执行 |
+
+### 3. 存量已登记问题（B44 及内网暂缓项）在 `2.6.63` 下的复核状态（不重复编号）
+
+| 原编号 | `2.6.63` 当前状态 | 复核证据简述 |
+|---|---|---|
+| `R-GZ-20261102-01` | **已修复** | `syncEngine.ts` 已在 `resolveUnifiedSyncConflict` 加独占锁、实时刷新核对现值并用 `ON CONFLICT DO UPDATE` 推进 `keep-local` 版本。 |
+| `R-GZ-20261102-03` | **已修复** | `monthlyPayrollInsuranceAllocation.ts:72-77` 在无校聘名单分支已遍历 `definition.sides` 校验 `sidesPresent` 阻断缺侧险种行。 |
+| `R-GZ-20261025-02` | **已修复（个税表）** | `parseTaxWorkbook` 已拦截公式错误与非法金额文本（工资表同类问题另列为 `R-GZ-20261128-22`）。 |
+| `R-GZ-20261014-33/-34/-35` | **已修复（主体）** | `tests/intranet/pendingSafety.test.ts` 对应 6 项断言已转绿（`pushVoucherScript` 另两处边界列为 `R-GZ-20261128-17`）。 |
+| `R-GZ-20261025-01` | **已修复（2026-11-29，工作区待提交）** | `historyMonthSync.ts:189-190` 对同报账月一端仅有独立校聘月结（`integrated/sealed=0` + `local-temporary`）、另一端有正式月结（`local/sealed=1`）时自动选正式月并整月 `DELETE` 重建，抹掉独立校聘历史与 `schoolHireCloses`。 |
+| `R-GZ-20261102-02` | **已修复（2026-11-29，工作区待提交）** | 普通表双端交叉收到冲突后若双端各自选「采用对端」，因抑制捕获且无决议新日志，双端互换旧值后静默分叉。 |
+| `R-GZ-20261102-04` | **已修复（2026-11-29，工作区待提交）** | `travel-web/public/travel-policy.js:62-96,119-128` 仍先按 33 个二字乡镇名无锚点子串匹配（如嘉兴南湖区、邢台新河县、上海南京东路被误判）。 |
+| `R-GZ-20261102-05` | **已修复（2026-11-29，工作区待提交）** | `mobileInvoiceSyncService.ts:751-753,910-949` 附件下载 503 仍以 `file_path=''` 入库并 `ack` 为 `imported`，后续不再补拉；硬重复/事务报错时还会残留已下附件孤儿文件。 |
+| `R-GZ-20261025-04` | **已修复（2026-11-29，工作区待提交）** | `InvoiceList.vue:790-791,1877` 单张发票「保存 / 保存并新增」无 `saving` 互斥锁，连点导致无票号发票重复入库或待入库原件被误标 `.duplicate`。 |
+| `R-GZ-20261025-05` | **已修复（2026-11-29，工作区待提交）** | `InvoiceList.vue:1148,2188` 使用 `toISOString().slice(0, 10)`，北京时间 `00:00–07:59` 默认报账日期与消重留痕日期回退一天。 |
+| `R-GZ-20261015-10 残留` | **已修复（2026-11-29，工作区待提交）** | `InvoiceList.vue:2020` 清理银行账号提醒备注时仍用 `editingId.value` 而非 `saveEditingId`，异步切换编辑行会串写备注。 |
+| `R-GZ-20261014-12/-13/-29/-36`、`R-GZ-20261015-07/-11` | **仍暂缓（6 项）** | `pendingSafety.test.ts` 对应 6 项仍红；其中 `-29` 新增两条未覆盖直写路径在 `R-GZ-20261128-36` 补充说明。 |
+
+---
+
+### 4. 本轮新增审查发现（`R-GZ-20261128-01` ～ `R-GZ-20261128-46`）
+
+#### 一、P1 级发现（20 条：确定 19 条，很可能 1 条）
+
+### R-GZ-20261128-01：默认工资表模式未放工资表 Excel 时界面承诺按本地三表生成，实际先清零非税补扣再抛 TypeError 崩溃
+
+- **类型**：缺陷
+- **模块**：月度工资报账生成（`monthly-payroll`）
+- **位置**：`app/src/main/services/monthly-payroll/monthlyPayroll.ts:465-501`、`:746-752`、`:811-845`、`:1183`；`app/src/main/services/monthly-payroll/monthlyPayrollPeriodChecks.ts:20-38`；`app/src/renderer/src/components/MonthlyPayrollPage.vue:1129-1138`、`:1188-1198`
+- **触发条件**：默认 `dataSourceMode = 'salary-workbook'` 下，`数据导入` 未放工资表 Excel，仅放入当月社保文件（可选含个税文件），按弹窗“未检测到工资表 Excel，按本地工资数据生成工资报账”点击确认。
+- **影响**：预处理返回成功后自动进入报表生成，若同时放有个税文件会先把本地 `在职工资` 原有非税 `补扣工资` 覆写清零并落库同步，随后在 `buildReportSheets` 抛 `TypeError: Cannot read properties of undefined (reading 'active')` 中断报账。
+- **证据**：`normalizeMonthlyPayrollInput` 将 `processScope` 固定改写为 `'salary-social'` 且 `useIntegratedDataSource` 为 `false`；`preprocess` 在 `:465 if (!salary)` 分支放行，但 `generate` 在 `:746` 传 `recomputeBackpayInTaxCol: true` + 空 `backpayDeductionByIdCard` 改写 `在职工资` 后，`:811` `reportSalary` 为 `undefined`，直入 `:833 buildReportSheets(reportSalary!, ...)` 崩溃。已排除前端 `canRun` 与主进程 `missingSourceMessage` 拦截可能。
+- **把握程度**：确定
+- **建议优先级**：P1。按界面正常引导操作必崩溃，且含个税时会先错误清空本地非税补扣金额。
+- **如何证明**：默认 `salary-workbook` 模式下不传 `salaryWorkbookPath`，传入有效当月社保表与上月个税表调用 `preprocessMonthlyPayroll` 再调用 `generateMonthlyPayrollReports`，观察抛 `TypeError` 且 `在职工资` 非税补扣被清零。
+- **修复方向**：明确统一无工资表 Excel 时的契约——若按界面承诺退回本地三表生成则显式归一化到 `integrated` 口径并一致记录，若不允许则在预处理入口直接阻断提示。
+- **状态**：已修复（2026-11-30，按用户确认“工资表模式缺表严格阻断不生成”修复，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-02：工资表模式首次人工确认身份证别名时执行顺序倒置，导致误剔除在职个税或把个税与补扣按 0 写回在职工资
+
+- **类型**：缺陷
+- **模块**：月度工资报账生成 / 身份别名（`monthly-payroll`）
+- **位置**：`app/src/main/services/monthly-payroll/monthlyPayroll.ts:266-298`、`:337-345`；`app/src/main/services/monthly-payroll/monthlyPayrollIdentityAliases.ts:74-80`
+- **触发条件**：`salary-workbook` 模式下某在职教师在工资表 Excel 与本地 `在职工资` 间身份证号存在笔误（姓名唯一匹配、首次未入 `monthly_payroll_identity_aliases`），且当月有个税或负补发。
+- **影响**：情形 A（Excel 笔误、本地与税表正确）会在身份确认前先误弹「本人已缴个税」导致个税被剔除或流程卡死；情形 B（本地旧证、Excel 与税表新证）在确认身份后仍因别名晚于写库保存，把该人 `补扣工资` 按 `0` 写回本地 `在职工资` 并报实发不一致；同 `source_id_card` 多目标别名还会被 `Map` 静默后盖前。
+- **证据**：`:266 assertPayrollOutputPersonnelScope` 早于 `:314` 身份比对执行；且 `:345 saveConfirmedIdentityAliases` 排在 `:290 readConfirmedIdentityAliasMap` 与 `:337 applyTaxAndRecomputeIntegratedActive`（含 `PayrollWriteReviewRequired` 抛错中断点）之后。现有 `batch2TaxAndAliases.test.ts` 预先手工 `INSERT` 了别名表，未覆盖首次确认链路。
+- **把握程度**：确定
+- **建议优先级**：P1。直接导致工资表模式下首次确认身份证笔误人员的个税/补扣写错或被误判为外部人员。
+- **如何证明**：不预插 `monthly_payroll_identity_aliases`，构造工资表与 `在职工资` 同名异证且有税额的数据走完整 `preprocessMonthlyPayroll` 确认链，观察误弹本人已缴或写回 `补扣工资 = 0`。
+- **修复方向**：在人员范围核对与构建回写/扣税映射前先识别并持久化经人工确认的身份别名，同时对同一 `source_id_card` 指向多条不同 `target_id_card` 做冲突拦截。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-03：工资表模式生成的工资导入文件将全员强制套用单一 001 模板行，导致 002 数币交通费错推入 001 批次及跨类别错表
+
+- **类型**：缺陷
+- **模块**：月度工资回传文件（`salaryImportWorkbook.ts`）
+- **位置**：`app/src/main/services/monthly-payroll/salaryImportWorkbook.ts:98-151`、`:166-181`、`:221-227`
+- **触发条件**：默认 `salary-workbook` 模式下，工资表存在 `交通费`（对应一体化 `002` 数币批次）变动，或单位同时含行政 `001` 与事业 `002` 等多类别/多部门在职人员变动，生成 `工资导入_*.xls` 并推送。
+- **影响**：所有变动行的 `工资类别编码`、`工资批次编码`（恒写 `'001'`）和 `内设部门` 全被单一模板行覆盖，`002` 批次交通费被错推入 `001` 工资批次（原 `002` 批次未改），且 `其他一 > 0` 时第 139 行无条件将 `备注一` 覆写为 `'乡镇补贴'`。
+- **证据**：`selectTemplateRow` 取首条 `001` 批次行，`buildSalaryImportWorkbookSheets` 用 `copyCells` 将列 `0..5, 8..9, 10..11` 复制给所有人且仅生成单张工作表，下游 `splitSalaryChangeWorkbook` 按表名与第 9 列批次码拆分时无法识别纠偏。
+- **把握程度**：确定
+- **建议优先级**：P1。直接导致默认模式下数币交通费及多类别单位工资变动推错一体化批次与类别。
+- **如何证明**：在 `在职工资` 含 `001` 工资与 `002` 交通费两批记录时，用 `salary-workbook` 模式修改某人 `交通费` 生成 `工资导入_*.xls`，检查生成工作簿仅 1 张表且第 9 列批次编码为 `'001'`。
+- **修复方向**：参考 `activeSalaryChangeFile.ts` 按每位人员在本地 `在职工资` 对应批次/类别行的真实元数据（`002` 交通费单独分表、保留各自类别与部门、不硬覆写非乡镇补贴备注）组装工作表。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-04：上月仅有独立校聘月结时，在职工资变动与退休房补变动误判上月为“0人已封存”生成全员新增回传表
+
+- **类型**：缺陷
+- **模块**：月度工资回传文件（`activeSalaryChangeFile.ts` / `retireeHousingChangeFile.ts`）
+- **位置**：`app/src/main/services/monthly-payroll/activeSalaryChangeFile.ts:73`、`:93-96`、`:265-297`；`app/src/main/services/monthly-payroll/retireeHousingChangeFile.ts:75-78`；`app/src/main/services/housing-subsidy/retireeHousingData.ts:91-118`
+- **触发条件**：上月在 `history_salary_periods` 中仅执行过校聘独立月结（`sealed = 0` 且仅含 `local-temporary` 明细），尚未存在正式工资封存快照，本月生成月度工资报表。
+- **影响**：无任何“缺上月封存基准”告警，直接把本月全体在职人员所有非零工资项与全体有房补退休人员全部当作“本月新进人员”生成全量回传文件；此外 `loadActiveHistoryRows` 用 `Map.set` 覆盖同人同批次多条历史记录，使 `diffActiveSalary` 的重复历史冲突拦截失效。
+- **证据**：`loadActiveHistoryRows` 与 `loadRetireeHistoryRows` 仅查 `SELECT id FROM history_salary_periods ... LIMIT 1`（不校验 `sealed = 1`），过滤掉 `local-temporary` 后返回空数组 `[]` 而非 `null`，绕过 `input.previous === null` 基线缺失门禁。现有单测 mock 了加载函数未覆盖真实 SQL。
+- **把握程度**：确定
+- **建议优先级**：P1。直接污染一体化在职变动与退休房补变动回传文件内容。
+- **如何证明**：在临时 SQLite 插入上月 `sealed = 0` 且仅含 1 条 `local-temporary` 记录的历史期，运行 `buildActiveSalaryChangeFile` 与 `buildRetireeHousingChangeFile`，观察 `baselineMissing === false` 且全员被输出为新增变动。
+- **修复方向**：加载上月封存基准时校验正式工资封存条件（`sealed = 1` 或存在对应正式工资类别明细，仅含 `local-temporary` 时返回 `null`），并保留同键多行列表交由 `diffActiveSalary` 触发 `unresolved` 阻断。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-05：一键清空（`wipeAllWorksheetData`）回收站快照写入中文标签导致恢复 100% 抛错回滚，且设置页静态文案与清空范围相反
+
+- **类型**：缺陷
+- **模块**：工作表清空与回收站恢复（`worksheetRecords.ts` / `operationLog.ts` / `SettingsDialog.vue`）
+- **位置**：`app/src/main/services/worksheetRecords.ts:276-309`、`:352`、`:360`；`app/src/main/services/operationLog.ts:213`、`:258-265`、`:460-462`；`app/src/renderer/src/components/SettingsDialog.vue:585-590`、`:1646-1650`
+- **触发条件**：用户在「系统设置 → 危险操作」执行清空后尝试在「回收站」恢复该批次，或升级 `2.6.63` 后恢复此前删除的人事剥离表批次，或清空后不关窗直接切到「工资设置」点保存。
+- **影响**：页面常驻卡片仍写“历史工资、校聘人员工资、差旅申请主本、单位设置会保留”（实际全删）；一旦误清点击回收站「恢复」，`restoreRecycleBinBatch` 100% 抛 `未找到工作表：工资报账记录` 整批回滚，唯一软件内兜底完全失效；且清空后不关窗切页保存会把内存残留的旧学校名称重新写回库中。
+- **证据**：`worksheetRecords.ts:352,360` 把非工作表的中文 `table.label` 存入 `worksheet_name`，`operationLog.ts:261` 调 `getWorksheetByName(row.worksheet_name)` 必抛错回滚；同时 `:213` 按表名字母序恢复使子表先于父表撞外键并被 `/SQLITE_CONSTRAINT/i` 静默当作冲突跳过，`:286` 还把 `temporary_payroll_reconciliations` 误拼为 `temporary_payroll_reconcile_states`。
+- **把握程度**：确定
+- **建议优先级**：P1。高破坏性入口常驻说明反向误导，且其承诺的回收站恢复路径 100% 崩溃不可用。
+- **如何证明**：在临时库写入在职工资与历史工资各 1 条，执行 `wipeAllWorksheetData()` 后对生成的 `system.wipe-all` 批次调用 `restoreRecycleBinBatch(batchId)`，必抛异常且恢复 0 行。
+- **修复方向**：非工作表快照不填 `worksheet_name`，在 `restoreRecycleBinBatch` 对已剥离表容错、按父子表拓扑逆序恢复并区分外键与唯一键错误，修正校聘核对表名，同步更新 `SettingsDialog.vue` 常驻文案并在清空后刷新 `unitForm` 与回收站列表。
+- **状态**：已修复（2026-11-30，按用户确认“彻底重置本机业务数据并支持回收站完整恢复”修复，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-06：`2.6.63` 剥离人事与统计十表后，升级前已导出未确认变更或存量未决冲突会导致双机同步永久卡死，且旧触发器未卸载
+
+- **类型**：缺陷
+- **模块**：双机统一同步（`syncEngine.ts` / `syncCapture.ts`）
+- **位置**：`app/src/main/services/sync/syncEngine.ts:698-699`、`:1323-1330`、`:2196-2198`；`app/src/main/services/sync/syncCapture.ts:263-267`
+- **触发条件**：升级 `2.6.63` 前某端修改过 `人事信息` 等 9 张人事/对照表或 `pivot_configs` 且已冻结 `payload_json` 但对端尚未确认（如跨版本未消费旧包被拒收），或 `sync_conflicts` 留有这 10 张表的 `open` 冲突，升级后执行同步或处理冲突。
+- **影响**：发送端继续把已冻结的停用表变更打进 `2.6.63` 新包，接收端报 `同步包包含未登记或不可同步的数据表` 整包回滚且保留原包，连坐阻断后续所有工资与报账同步；存量冲突点击「保留本机/采用对端」均报错死锁；老库已停用表上的 `sync_capture_*` 触发器也未卸载。
+- **证据**：`collectIncrementalPayload` 第 1333 行仅对 `!row.payload_json` 过滤了停用表，第 1323 行对 `row.payload_json` 非空重发行未检查 `byName.has(row.table_name)`；`resolveUnifiedSyncConflict:2196` 亦拒绝不在 `listSyncableTableRegistrations`（`deprecated = 0`）内的表。
+- **把握程度**：确定
+- **建议优先级**：P1。真实升级过渡场景下会导致双机日常同步或冲突处理永久卡死。
+- **如何证明**：双内存库中先在 `deprecated=0` 下对 `人事信息` 执行一次导出冻结 `payload_json`，再将两端该表标为 `deprecated=1` 并同步新工资记录，接收端必抛错整包回滚。
+- **修复方向**：`collectIncrementalPayload` 对已停用表的重发行同样置 `voided = 1` 不再外发，`ensureSyncCaptureTriggers` 卸载非活动同步表残留触发器，`resolveUnifiedSyncConflict` 允许收敛关闭已停用表的遗留冲突。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-07：设置类唯一键异值碰撞未扣留本机异 `sync_uid` 待发变更，导致双端产生对称冲突并在处理后静默脑裂
+
+- **类型**：缺陷
+- **模块**：双机统一同步（`syncEngine.ts`）
+- **位置**：`app/src/main/services/sync/syncEngine.ts:811-831`、`:1303-1312`、`:2245-2364`
+- **触发条件**：双端在同步前各自首次保存同一设置键但值不同（如 `monthly-payroll` 数据源模式、`unit`、身份别名等，各自生成 `uid_A` 与 `uid_B`），完成一轮双向同步后处理冲突。
+- **影响**：接收端未扣留本机 `uid_B` 待发日志，打破“仅单端挂起冲突”原则产生双端对称冲突；若两端均点「采用对端」（或一端 `keep-local` 收敛后另一端点击残留旧冲突的「采用对端」），两端显示 0 冲突但关键业务配置永久分叉不一致。
+- **证据**：`:818` 冲突行 `sync_uid` 记为对端 `uid_A`（本机 `uid_B` 仅在 `local_payload_json.localSyncUid`），而 `:1308` 扣留条件仅比对 `conflict.sync_uid = change.sync_uid`，放跑了 `uid_B`；且应用高版本变更时未超代关闭同自然键下异 `sync_uid` 的旧 `open` 冲突。现有单测仅单向调 `applyIncomingChanges` 未覆盖双向 `performUnifiedSync`。
+- **把握程度**：确定
+- **建议优先级**：P1。会导致双机 `dataSourceMode`、身份别名等核心配置在显示同步正常的情况下静默脑裂。
+- **如何证明**：双库各自插入异值 `app_settings('monthly-payroll', ...)`，依次执行 `performUnifiedSync(A) → performUnifiedSync(B) → performUnifiedSync(A)`，两端均出现 `open` 冲突，各选 `take-peer` 后配置永久互反。
+- **修复方向**：`collectIncrementalPayload` 扣留条件同时匹配 `local_payload_json` 中的 `localSyncUid`，并在设置类唯一键应用新修订或解决冲突时同事务超代关闭同自然键的关联 `open` 冲突。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-08：历史工资门户同步 `chooseAgency` 忽略单位编码且采用双向子串匹配，多单位账号或空校名时会将外校工资写入本校账套
+
+- **类型**：缺陷
+- **模块**：历史工资门户同步（`historySalaryPortal.ts`）
+- **位置**：`app/src/main/integration/historySalaryPortal.ts:78-89`、`:125-127`、`:158-179`
+- **触发条件**：门户登录多单位权限账号（如中心校与下属完小/幼儿园名称互为子串）或本地尚未配置 `unitFullName` 时，执行历史工资门户同步/重抓。
+- **影响**：盲取 `agencies[0]` 或首个子串命中单位（如把“某镇中心小学”误匹配给“某镇中心小学幼儿园”），并将抓回的外校历史工资存入本校 `unitKey` 下。
+- **证据**：`loadAgencies` 已解析 `agencyCode`，但 `chooseAgency` 未接收 `unitImportCode`；`!expected` 直接返回 `agencies[0]`，非空时用 `agency.agencyName.includes(expected) || expected.includes(agency.agencyName)` 顺序取首项且不校验唯一性。对比离线导入 `historySalaryFileImport.ts` 已严格拦截外校，在线入口遗漏。
+- **把握程度**：确定
+- **建议优先级**：P1。多单位财政/核算账号下会直接造成跨校历史工资串户入库。
+- **如何证明**：向 `chooseAgency` 传入 `[{ agencyName: '扎下中心小学' }, { agencyName: '扎下中心小学附属幼儿园' }]` 与期望名 `'扎下中心小学附属幼儿园'`，返回值误命中第 1 个单位。
+- **修复方向**：强制要求本地单位已配置，优先按 `unitImportCode === agencyCode` 精确唯一匹配，无编码时仅允许 `agencyName === unitFullName` 精确唯一匹配，多命中或未命中一律报错阻断。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-09：角色权限矩阵与前端外壳错配，导致非 `admin` 内置账号无法保存报账打印设置/同步/备份、登录连弹报错且基础对照表导航失联
+
+- **类型**：缺陷
+- **模块**：IPC 权限策略与应用外壳（`ipcChannelPolicies.ts` / `App.vue` / `appModules.ts`）
+- **位置**：`app/src/main/ipc/ipcChannelPolicies.ts:18,31,172,178,188,195`；`app/src/shared/permissions.ts:52-90`；`app/src/renderer/src/App.vue:220-225,363-366,529-538,1112-1121,1204-1215,1420-1439`；`app/src/renderer/src/appModules.ts:10-33`
+- **触发条件**：使用内置 `payroll`（工资管理员）、`reimbursement`（报账管理员）或 `viewer` 账号登录操作，或在任意账号下从系统设置点击打开「基础对照表」。
+- **影响**：① `reimbursement` 与 `viewer` 保存报账/差旅打印设置报缺 `core.write` 失败（与工资侧 `R-PRINT-20261017-01` 矛盾）；② `payroll` 与 `reimbursement` 顶栏被隐藏「设置」和「同步数据」按钮且无权备份/同步；③ `reimbursement` 登录后立即连弹两条缺 `payroll.view` 红框并每 5 秒产生未捕获异常；④ 点击基础对照表跳往不存在的 `'lookups'` 模块导致侧栏空白或跳回在职工资。
+- **证据**：`core.write` 与 `core.backup` 仅 `system-admin`（`*`）拥有；`App.vue:1117,1120` 启动与 5s 定时器无条件调需 `payroll.view` 的接口且无 `catch`；`appModules.ts` 无 `key: 'lookups'` 定义。`settingsIpcAccess.test.ts` 因 mock 裸 `ipcMain` 未经 `assertIpcSecurity` 而漏检。
+- **把握程度**：确定
+- **建议优先级**：P1。内置四个业务角色中有三个核心功能受阻或持续报错，属明确权限错配。
+- **如何证明**：分别以内置 `payroll`、`reimbursement`、`viewer` 登录验证顶栏入口、登录弹窗报错、保存报账打印偏好 IPC 返回，并在 `admin` 下点「系统设置 → 学校对照表」观察模块失焦。
+- **修复方向**：将本机报账打印偏好保存下放给具备报账查看权限角色，按业务设计对齐两个业务管理员对设置/同步/备份的权限并在 `App.vue` 轮询前加 `canUsePermission('payroll.view')` 守卫，补齐隐藏 `'lookups'` 模块定义（涉及 IPC 权限变更须人工确认）。
+- **状态**：已修复（2026-11-30，按用户确认保持单管理员现状，补齐隐藏 `lookups` 导航、`payroll.view` 轮询守卫与报账本机打印偏好保存权限，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-10：未授权门禁页「单位设置 → 保存开通试用」因 `unit-settings:set` 非免授权而死锁，且打开设置弹窗连弹报错与未捕获异常
+
+- **类型**：缺陷
+- **模块**：商业授权门禁与系统设置（`App.vue` / `SettingsDialog.vue` / `ipcChannelPolicies.ts`）
+- **位置**：`app/src/renderer/src/App.vue:1001-1021,1737-1742`；`app/src/renderer/src/components/SettingsDialog.vue:144-157,248-262,412-428`；`app/src/renderer/src/components/AutoVoucherGenerateRulesPage.vue:188-200`；`app/src/main/ipc/ipcChannelPolicies.ts:206-209`
+- **触发条件**：新装客户端或执行一键清空后本机尚无有效授权（停留在授权校验门禁页），点击「自动开通试用」或点击「单位设置」填写学校信息保存开通试用。
+- **影响**：门禁页「自动开通试用」因单位为空静默无反应，点「单位设置」打开弹窗先连弹 2 条未授权红框并产生 Unhandled Rejection，填好学校点「保存单位信息」又被 `unit-settings:set` 拒绝，导致新装机自助试用开通闭环完全死锁。
+- **证据**：`R-AUDIT-20261124` 移除了 `unit-settings:set` 的 `licenseFree`（而 `get`/`lock-state`/`resolve-school` 仍为 `licenseFree`），使 `saveUnitSettings` 在调用 `claimTrialAfterUnitSave` 前即被 `ipcSecurity.ts` 拦截；`SettingsDialog` 打开即全量请求非 `licenseFree` 的回收站与规则库接口且缺 `catch`。
+- **把握程度**：确定
+- **建议优先级**：P1。新装客户端首次自助建账与开通试用主入口完全走不通。
+- **如何证明**：在 `valid: false` 且无 `unit` 配置的隔离环境中触发门禁页「自动开通试用」与「单位设置 → 保存单位信息」，验证前者无提示返回、后者被授权守卫拦截。
+- **修复方向**：未授权或首次同步未完成打开 `SettingsDialog` 时按需加载页签并补齐异常捕获；在不允许篡改已有锁定单位的前提下恢复空库首次填写单位开通试用的受控闭环（IPC 授权策略调整须人工确认）。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-11：启动应急全量恢复 `restoreEmergencyFullBackup` 备份损坏现场时漏排除 `userData`，Windows 下撞运行期锁文件导致应急恢复失败
+
+- **类型**：缺陷
+- **模块**：全量备份与启动应急恢复（`backup.ts`）
+- **位置**：`app/src/main/services/backup.ts:93`、`:519-524`、`:535-538`；`app/src/shared/payrollInstance.ts:102`
+- **触发条件**：Windows 正式实例启动时数据库初始化或严格校验报错，用户在应急弹窗选择「从全量备份恢复」选中 `.ljgzbackup` 包。
+- **影响**：复制 `gzbzdata` 原件时尝试复制正在运行的 Electron/Chromium 独占锁定的 `gzbzdata\userData\lockfile`，在第一步备份原件阶段即因 `EBUSY`/`EPERM` 报错中断，导致启动应急恢复通道失效。
+- **证据**：`backup.ts:93` 定义了 `DATA_ROOT_EXCLUDED_NAMES = new Set(['backups', 'license', 'userdata', 'temp', 'debug'])` 并在第 184、536、648 行均已排除，唯独第 521 行只写了 `if (key === 'data' && child.toLowerCase() === 'backups') continue`。单测因 mock `userData` 未生成真实独占锁文件而漏检。
+- **把握程度**：很可能（代码路径确定；Windows Chromium 单实例运行期 `userData\lockfile` 独占锁为标准行为，本次只读审查未跑真实损坏实库）
+- **建议优先级**：P1。数据库无法启动时的唯一应用内自救恢复入口在 Windows 实机上极可能被文件锁直接阻断。
+- **如何证明**：在 Windows 测试中对临时 `dataRoot/userData/lockfile` 施加无共享文件锁后调用 `restoreEmergencyFullBackup`，第 522 行 `cp` 抛错中断。
+- **修复方向**：将 `backup.ts:521` 的过滤条件与第 536、648 行统一为 `DATA_ROOT_EXCLUDED_NAMES.has(child.toLowerCase())`。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-12：20 位数电票经 PDF/OFD 自动入库或未映射代码导入时 `invoice_code` 存为 `NULL`，穿透唯一索引与默认导入查重
+
+- **类型**：缺陷
+- **模块**：报账发票查重与导入（`invoiceDedup.ts` / `patterns.ts` / `import.ts`）
+- **位置**：`app/src/main/reimbursement/db/migrations/003_invoice_management.sql:44`；`app/src/main/reimbursement/services/invoiceDedup.ts:179-185`；`app/src/main/reimbursement/services/invoiceParser/patterns.ts:164-167`；`app/src/main/reimbursement/ipc/import.ts:230-246,279-288`
+- **触发条件**：无发票代码的 20 位数电票先通过 PDF/OFD 自动入库（`invoice_code` 为 `NULL`），随后手工录入同票号（`invoice_code` 为 `''`）、通过通用导入 `skip`/`append` 导入未映射 `invoice_code` 列的同票号，或双机各自入库后同步。
+- **影响**：SQLite 复合唯一索引 `idx_invoice_no(invoice_code, invoice_no)` 因 `NULL` 互不相等而失效，同一张数电发票被重复写入 `invoice` 表，产生重复打包报销风险。
+- **证据**：`invoiceDedup.ts:178` 注释写明 `invoice_code` 需保留 `''` 以使复合唯一键可比，但 `normalizeBlanksForInsert` 未把 `undefined`/`null` 的 `invoice_code` 归一为 `''`，`patterns.ts:165` 删除空 `invoiceCode` 后落库恒为 `NULL`；且 `import.ts` 仅在 `overwrite` 分支调 `findExistingInvoiceRowId`，`skip`/`append` 直走 SQL 插入。
+- **把握程度**：确定
+- **建议优先级**：P1。数电票已是现行主流票种，核心防重唯一索引在跨入口与跨机同步下失守。
+- **如何证明**：内存 SQLite 执行迁移建表后，依次插入 `(null, '26322000000012345678')` 与 `('', '26322000000012345678')`，两条均成功入库不报错。
+- **修复方向**：在 `normalizeBlanksForInsert`、解析入库及 `import.ts` 中统一将 `invoice_code` 缺省/`null` 归一为 `''`，并在 `import.ts` 的 `skip`/`append` 分支同样接入 `findExistingInvoiceRowId`（历史存量 `NULL` 是否迁移须按数据库变更规则单独评估确认）。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-13：数电票 PDF 专用金额正则遇到千分位逗号即截断（如 `¥49,800.00` 变 `49.00`）并直接自动入库
+
+- **类型**：缺陷
+- **模块**：报账发票 PDF 解析（`invoiceParser/patterns.ts`）
+- **位置**：`app/src/main/reimbursement/services/invoiceParser/patterns.ts:156-161`、`:260-275`；`app/src/main/reimbursement/services/invoiceProcessingCore.ts:309-325`
+- **触发条件**：导入小写金额带千分位逗号（如 `肆万玖仟捌佰圆整 ¥49,800.00`）的数电票 PDF，或大写含 `〇` 未命中 `CN_AMOUNT` 且备注带 `¥` 金额的数电票 PDF。
+- **影响**：`¥49,800.00` 被截断成 `49.00` 元（或兜底误取备注末尾金额），跳过通用分支的大小写金额核验，直接作为结构化成功自动入库为 `pay_amount = 49.00`。
+- **证据**：`patterns.ts:267` 正则 `[¥￥]\s*(\d+(?:\.\d{2})?)` 不支持 `,` 也无负向后顾/先行断言，匹配到逗号前数字即停；`:159 if (fields[key]) continue` 跳过了 `findTotalAmount` 的大写金额比对，`:309` 见正金额直接 `doAutoSave`。
+- **把握程度**：确定
+- **建议优先级**：P1。千元以上带千分位格式的数电票 PDF 会算错核心支付金额并静默自动入库。
+- **如何证明**：以包含 `'肆万玖仟捌佰圆整 ¥49,800.00'` 的数电票文本调用 `extractFieldsFromText`，返回 `totalAmount === '49.00'`。
+- **修复方向**：支持千分位数字匹配（`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?` 去逗号）并在 `CN_AMOUNT` 补入 `〇`，同时将提取出的小写金额与 `parseChineseAmount(totalAmountCn)` 交叉比对，不一致时转人工核对而不自动入库。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-14：手机扫码发票在云端查验失败时将二维码不含税额静默当作含税金额自动入库，且未拦截零/负金额
+
+- **类型**：缺陷
+- **模块**：手机扫码发票同步（`mobileInvoiceSyncService.ts`）
+- **位置**：`app/src/main/reimbursement/services/mobileInvoiceSyncService.ts:845-886`、`:934-945`、`:960-992`
+- **触发条件**：手机扫描传统增值税发票二维码但云端查验失败/未启用（仅 `amount_without_tax` 有值、`total_amount` 为空），或扫入零/负金额红字票，电脑端执行同步。
+- **影响**：未经人工确认直接将不含税金额写入 `pay_amount` 且标记 `amount_kind: 'with_tax'`、`status: '待报销'`，一路放行生成少付税款的错误报账单；零/负金额或空金额记录也会直接混入待报销列表。
+- **证据**：`:961` 自动导入全部非 `buyer_mismatch` 的 `pending` 记录，不检查 `verify_status === 'verified'`；`:868 pay_amount: totalAmount ?? amountWithoutTax` 静默回退不含税额且无告警备注，`:889` 亦无 `pay_amount > 0` 门禁。
+- **把握程度**：确定
+- **建议优先级**：P1。直接导致查验失败的传统增值税发票按不含税金额错误入账报销。
+- **如何证明**：构造 `verify_status: 'error', total_amount: null, amount_without_tax: 100` 的扫码记录执行自动导入，检查 `invoice.pay_amount === 100` 且 `amount_kind === 'with_tax'`、无告警可直接生成报账包。
+- **修复方向**：仅对已验真具备含税总额（或明确免验真且含有效正数含税总额）的扫码记录自动入库；查验失败仅含不含税额或金额 `<= 0`/缺失的记录留在待核实队列由人工补全确认后再入库。
+- **状态**：已修复（2026-11-30，按用户确认“缺含税总额或非正数金额留在手机待核实队列人工补全后入库”修复，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-15：OFD 电子发票解析器扁平覆盖同名嵌套标签并用双向子串匹配键名，可将明细商品名或购方名误作收款人自动入库
+
+- **类型**：缺陷
+- **模块**：报账发票 OFD 解析（`ofdParser.ts`）
+- **位置**：`app/src/main/reimbursement/services/invoiceParser/ofdParser.ts:57-60`、`:145-167`、`:221-226`
+- **触发条件**：导入采用嵌套 XML 标签（如 `<Buyer><Name>`、`<Seller><Name>`、`<GoodsInfo><Name>` 及税收分类 `<Code>`）的 OFD 电子发票。
+- **影响**：叶子 `<Name>` 互相覆盖后被 `'sellername'.includes('name')` 反向子串同时命中购销双方，商品名称或本校名称被当作收款人自动入库，`<Code>` 还会污染数电票 `invoiceCode`。
+- **证据**：`collectKeyValuePairsFromXml` 不带父标签路径写入 `out['name']`，`lookupCandidate:224` 执行 `candidateKey.includes(normalized) || normalized.includes(candidateKey)`；`coreCount >= 4` 跳过文本兜底直走 `doAutoSave`。全仓 `ofdParser.ts` 零单测。
+- **把握程度**：确定
+- **建议优先级**：P1。标准嵌套标签结构的 OFD 发票会直接把收款人/发票代码解析错并自动入库。
+- **如何证明**：构造含 `<Buyer><Name>甲校</Name></Buyer><Seller><Name>乙公司</Name></Seller><GoodsInfo><Name>办公纸</Name></GoodsInfo>` 的最小 OFD 包调用解析，观察 `buyerName` 与 `sellerName` 均变成 `'办公纸'`。
+- **修复方向**：按完整父子 XML 标签路径提取购方、销方、商品明细与票面代码，移除 `normalized.includes(candidateKey)` 过宽反向子串匹配，并补齐 OFD 样本单测。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-16：工资补发推送结果不明后人工二次确认「重新推送」仍被防重账本拦截，且与工资变动并存时误将整组标为「已推送」
+
+- **类型**：缺陷
+- **模块**：一体化门户工资推送（`integratedPushController.ts` / `IntegratedPortalPage.vue`）
+- **位置**：`app/src/renderer/src/integration/integratedPushController.ts:228-235`、`:290-331`；`app/src/renderer/src/components/IntegratedPortalPage.vue:1240`、`:1302-1304`
+- **触发条件**：含补发工资的报账记录首次推送超时/断网变为 `unknown`，经办人到门户核实未生成后点推送，完成两道确认选择「门户未生成，重新推送」。
+- **影响**：补发工资仍被 `monthly_payroll_backpay_push_ledger` 的 `unknown` 记录拦下无法入队重推；若同月还有「工资变动」文件，工资变动推完会把整条记录的 `salaryPushStatus` 从 `unknown` 覆盖为绿色的 `success`，导致补发工资静默漏传且后续「全部推送」自动跳过。
+- **证据**：`resolveUnknownPushTargets` 二次确认后未重置或豁免对应 `unknown` 补发行键，`appendSalaryPushSteps` 调 `prepareMonthlyPayrollSalaryPush` 时补发文件仍因 `blockedReason` 被 `continue` 跳过；`createPushStatusAggregation(queuedSteps)` 仅统计入队的工资变动步骤，完成后把整组 `salary` 回写为 `'success'`。
+- **把握程度**：确定
+- **建议优先级**：P1。28 项整改要求的人工核实重推闭环在工资补发场景下断链，且存在把未传补发误标已推送导致漏发工资的风险。
+- **如何证明**：对含工资变动+补发且补发已记 `unknown` 的记录走 `resolveUnknownPushTargets` 确认重推并跑完队列，观察补发未上传而 `salaryPushStatus` 变为 `'success'`。
+- **修复方向**：人工二次确认门户未生成重推时，通过受控主进程接口将该批待核实补发键登记为允许重推（或携带一次性人工核实豁免标记），且当仍有文件被 `blockedReason` 拦截时严禁把整组 `salary` 目标回写为 `'success'`。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-17：凭证推送脚本 `postVoucherImport` 对无计数异常 JSON 误判成功，且多凭证部分失败缺 `okCount` 时误标 `failed` 可致重复记账
+
+- **类型**：缺陷
+- **模块**：一体化门户凭证推送（`pushVoucherScript.ts`）
+- **位置**：`app/src/renderer/src/reimbursement/modules/integration/scripts/pushVoucherScript.ts:952-964`、`:988-1041`
+- **触发条件**：`gl_import_file_json` 返回 HTTP 200 JSON：(A) 不含 `status_code` 及数字计数（如 `{}` 或 `{"code":"500","msg":"会话超时"}`）；或 (B) 多张凭证部分入库、部分失败，响应仅含 `failCount`/`totalCount` 而未带 `okCount`（如 `{"status_code":"200","reason":"共2条，导入失败数：1"}`）。
+- **影响**：路径 A 产生假成功（门户未入账但本地标 `success` 跳过重推导致漏记账）；路径 B 因追加导入模式下已有部分凭证入账，却被置 `REJECTED = true` 返回普通 `failed` 而非 `unknown`，用户直接重推会导致已入账凭证重复生成。
+- **证据**：`:952` 只拦截非 200/0000 的 `status_code` 和显式 `false`，无计数时直落 `:1034 return { ok: true }`；`:1017` 写为 `if (okCount === null || okCount <= 0) REJECTED = true`，在 `failCount > 0 && okCount === null` 时误标明确未入库。
+- **把握程度**：确定
+- **建议优先级**：P1。直接关系财政账套追加导入类凭证的防漏记与防重复记账核心底线。
+- **如何证明**：在 `portalPushIdempotency.test.ts` 模拟上述两种 HTTP 200 JSON 响应，验证返回值分别为 `{ ok: true }` 和 `{ outcome: 'failed', rejected: true }`。
+- **修复方向**：要求具备明确正向成功标识或 `okCount > 0 && !failCount` 才判成功，无法识别的 200 响应归入 `unknown`；仅在明确确认 0 条入库（`okCount === 0` 或 `failCount >= totalCount > 0`）时才置 `REJECTED = true`。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-18：`voucherMergeScript` 待登记模式下多单位树筛选失败或歧义时静默降级全选，自动将外校通知书合并并在门户点击「登记」
+
+- **类型**：缺陷
+- **模块**：一体化门户凭证合并与通知书登记（`voucherMergeScript.ts`）
+- **位置**：`app/src/renderer/src/reimbursement/modules/integration/scripts/voucherMergeScript.ts:730-784`、`:1044-1067`、`:1303-1350`、`:1507-1530`
+- **触发条件**：使用多单位权限财政 Key（`agencies.length > 1`）在「财政入账通知书登记」执行「合并待登记凭证」，遇到左侧单位树未展开、目标单位未命中或简称命中多个候选单位。
+- **影响**：脚本吞掉匹配错误按当前未筛选列表 `selectAllRows` 全选多校通知书合并，并在 0 失败后再次全选表头自动点击门户「登记 → 确定」，不可逆地改动外单位财政入账通知书登记状态。
+- **证据**：`:730-784` 四个异常分支全部返回 `{ skipped: true }`，`:1044` 忽略返回值直接 `:1054 selectAllRows`，`:1321 completeRegistration` 再次无条件全选点击登记。
+- **把握程度**：确定
+- **建议优先级**：P1。多单位 Key 场景下会对外部财政系统跨单位执行不可逆写操作。
+- **如何证明**：在含 2 个单位节点的模拟 DOM 中传入不匹配或歧义的 `unitImportCode` 执行待登记合并，观察 `selectAgencyIfNeeded` 返回 `skipped: true` 后仍继续全选并调用 `completeRegistration`。
+- **修复方向**：检测到多单位环境时，若单位树不可操作或未能唯一匹配并切换至本单位，立即抛错阻断；`completeRegistration` 登记前复核当前选中单据集合与本单位已合并单据完全一致。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-19：本地扫码同步服务 `sync-server.cjs` 状态白名单遗漏 `buyer_mismatch`，导致电脑端连接拉取时 100% 报 HTTP 400
+
+- **类型**：缺陷
+- **模块**：独立手机扫码同步服务端（`app/reimbursement/server/sync-server.cjs`）
+- **位置**：`app/reimbursement/server/sync-server.cjs:250-255`、`:1123-1160`、`:1313-1315`、`:1478-1482`
+- **触发条件**：电脑端配置连接本地/局域网自建 `sync-server.cjs` 执行「同步扫码发票」，或管理端筛选 `status=buyer_mismatch`。
+- **影响**：电脑端 `mobileInvoiceSyncService.ts:146` 固定请求 `?status=pending,buyer_mismatch`，`sync-server.cjs` 的 `normalizeStatus` 直接抛 `HttpError(400, 'Invalid status')`，使本地/局域网模式同步拉取 100% 失败；且服务端入库查验未标记购方抬头不符的错开发票。
+- **证据**：`:251` `allowed` 集合仅含 `['pending', 'pulled', 'imported', 'duplicate', 'rejected', 'error']`；`test-sync-server.cjs:160` 测试拉取时未传 `status` 参数而漏测。
+- **把握程度**：确定
+- **建议优先级**：P1。桌面端与仓内 `sync-server.cjs` 协议断链，局域网/自建服务模式下核心拉取不可用。
+- **如何证明**：启动 `sync-server.cjs` 请求 `GET /api/fpgl/desktop/invoice-captures/pull?status=pending,buyer_mismatch`，返回 400 `Invalid status`。
+- **修复方向**：在 `normalizeStatus` 补入 `'buyer_mismatch'`，在创建/查验发票时比对 `buyer_name` 与当前租户单位名称设置 `buyer_mismatch`，并在 `test-sync-server.cjs` 补齐默认参数测试。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-20：微信小程序手工新增发票无防连点互斥且每次换新请求 ID，以及差旅管理端改「出差人数」漏触发补助重算
+
+- **类型**：缺陷
+- **模块**：微信小程序采集端 & 独立差旅 Web 管理端（`miniprogram` / `travel-web`）
+- **位置**：`app/reimbursement/miniprogram/miniprogram/pages/capture/index.js:334-412`、`index.wxml:64,155`；`travel-web/public/admin-travel-auto.js:239-258`、`travel-web/public/app.js:564,738-758`
+- **触发条件**：① 在小程序「新增发票」弱网下连点两次「保存入库」；② 在 `travel-web` 管理端新增（先填行程后改人数）或编辑差旅单修改表头「出差人数」后保存。
+- **影响**：① 小程序 `<button loading>` 未加 `disabled` 且未判 `this.data.submitting`，每次点击生成新 `MANUAL:<random>` 穿透三端查重，电脑端同步后自动生成多笔重复待报销发票；② 差旅管理端表头 `traveler_count` 位于 `.lines-table` 外未绑事件，人数改大/改小后仍按旧人数的伙食与市内交通补助落库并传入桌面端报账。
+- **证据**：小程序 `capture/index.js:363-369` 每次调用 `randomId('manual')`；`travel-web` 公开扫码页 `public-form.js:370` 绑了 `[name="traveler_count"]`，而管理端 `admin-travel-auto.js:239` 仅监听 `table` 元素。
+- **把握程度**：确定
+- **建议优先级**：P1。两处均为独立采集端直接产生错误报账金额或重复待付记录的确凿缺陷。
+- **如何证明**：小程序连续触发两次 `submitManualCapture` 产生两条 `pending` 记录；`travel-web` 管理端打开 1 人差旅单将 `traveler_count` 改为 `3` 保存，数据库 `total_amount` 与补助仍为 1 人金额。
+- **修复方向**：小程序提交/上传入口补齐同步 `submitting`/`uploading` 守卫、`disabled` 属性与同表单稳定 `client_request_id`；`travel-web` 管理端 `upgradeModal` 对表头 `[name="traveler_count"]` 绑定变更监听重算全部未手改明细行的补助与汇总。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+---
+
+#### 二、P2 级发现（20 条：确定 19 条，很可能 1 条）
+
+### R-GZ-20261128-21：同月替换同名工资表 Excel 时复用首轮旧备份导致月结归档错版「原始工资表」，且原地回写个税制造虚假 `replaced` 源版本
+
+- **类型**：缺陷
+- **模块**：月度工资源文件与归档（`monthlyPayroll.ts` / `monthlyPayrollTax.ts`）
+- **位置**：`app/src/main/services/monthly-payroll/monthlyPayroll.ts:346,933-947`；`app/src/main/services/monthly-payroll/monthlyPayrollTax.ts:124-141`；`app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts:1113-1134`
+- **触发条件**：`salary-workbook` 模式含个税生成一次报表后，同月用修改后的新工资表覆盖 `数据导入` 下同名文件再次生成报表并月结。
+- **影响**：次轮跳过备份新版写税前工资表而沿用首轮旧备份 `Backup_V1`，月结时把已被淘汰的 V1 当作「原始工资表」归档，真正的 V2 写税前原件丢失；同时单次报账在回写个税前后两次调 `registerMonthlyPayrollSources` 产生多余“已替换”版本。
+- **证据**：`findMonthlyPayrollSourceSalaryOriginalPath` 按 `ORDER BY created_at ASC` 取同名路径首条旧记录的备份路径，存在即跳过新备份；`:346` 与 `:947` 在 Excel COM 改写文件前后各登记一次 SHA。
+- **把握程度**：确定
+- **建议优先级**：P2。同名替换工资表后影响写税前原件留档与版本展示，不改变当期计算出的汇总与凭证金额。
+- **如何证明**：同名路径先后放两份不同金额的未写税工资表含个税生成两次，检查第二次 `sourceSalaryOriginalPath` 仍指向第一次备份。
+- **修复方向**：按源文件写税前哈希关联备份原件（哈希变化时重新生成新备份），并将回写前后的源版本登记合并为同一逻辑版本更新。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-22：`parseSalaryWorkbook` 将公式错误与非法文本静默转 `0`、丢弃非常规证件号带金额行，且退休两套加载器证件正则不一致
+
+- **类型**：缺陷
+- **模块**：月度工资解析与读取（`monthlyPayrollParsers.ts` / `monthlyPayrollDataLoaders.ts`）
+- **位置**：`app/src/main/services/monthly-payroll/monthlyPayrollParsers.ts:238-317`；`app/src/main/services/monthly-payroll/monthlyPayrollDataLoaders.ts:92-149,330-344`
+- **触发条件**：工资表 Excel 含 `#REF!`/`#VALUE!`/未缓存公式/文字金额或科学计数法身份证号；或 `退休工资` 含 15 位一代身份证/离休证号人员。
+- **影响**：工资表错误公式被 `num()` 当 `0` 提议清零本地工资或漏算补发，证件格式异常的带金额人员行被静默丢弃；`退休工资` 含非 18 位证件号时，`integrated` 模式打印的「退休房补」附表静默漏人而凭证含该人，`salary-workbook` 模式则直接复核失败。
+- **证据**：`parseSalaryWorkbook` 未检查 `rawCell.t === 'e'` 或 `f && v == null`，且 `.filter` 要求 `isValidIdCard`；`loadRetiredPeopleRows` 过滤 18 位证而同文件 `loadIntegratedSimpleAggregates('退休工资')` 不过滤。
+- **把握程度**：确定
+- **建议优先级**：P2。异常输入与老旧证件边界下导致附表不一致或报错难定位。
+- **如何证明**：构造含 `#REF!` 或 15 位证件号的工资表/退休表分别调用解析与生成，观察转 `0`/丢行及退休汇总与附表差额。
+- **修复方向**：为 `parseSalaryWorkbook` 补齐与 `parseTaxWorkbook` / `historySalaryFileImport` 一致的公式错误、非法金额与带金额异常证件号阻断提示；统一 `退休工资` 明细与聚合加载的非空证件号口径。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-23：本地一体化模式无个税文件但有已存补扣工资时，「工资汇总表」代扣款个税格误填 `0` 致同行分项不等于小计
+
+- **类型**：缺陷
+- **模块**：月度工资报表组装（`monthlyPayroll.ts`）
+- **位置**：`app/src/main/services/monthly-payroll/monthlyPayroll.ts:1088,1196-1201,1296,1376-1385`
+- **触发条件**：`dataSourceMode = 'integrated'` 下未提供个税文件（如分阶段先报工资），且 `在职工资.补扣工资` 存有非零扣款。
+- **影响**：「自动生成」表与凭证 1 正确使用 `autoActiveTax`，但「工资汇总表」第 9 行代扣款个税格填了 `0` 而同行「小计」含该笔扣款，造成表内横向勾稽不等且 `monthly_payroll_runs.tax_total` 记为 `0`。
+- **证据**：`:1201 activeTax` 因 `!tax` 为 `0`，`:1296 autoActiveTax` 取 `integratedActive.个税`，而 `:1383` 误传 `activeTax`；`reconcilePayrollSummaryFooter` 只验第 10 行页脚未验第 9 行分项和。
+- **把握程度**：确定
+- **建议优先级**：P2。局部报表单元格展示与小计勾稽不一致，凭证与实发总额正确。
+- **如何证明**：`integrated` 模式下设 1 名员工 `补扣工资 = 100`、不传个税表生成报表，核对 `工资汇总` 第 9 行前 7 项之和比第 8 项小计少 `100`。
+- **修复方向**：`工资汇总` 代扣款行与运行记录 `tax_total` 在 `integrated` 模式下统一使用 `autoActiveTax`，并在复核中补上代扣款行分项加总断言。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-24：删除工资报账记录未拦截已月结/推送中/待核实/已推送状态，且切换源版本主进程缺当月/未月结门禁与独占锁
+
+- **类型**：缺陷
+- **模块**：月度工资运行记录与源版本（`monthlyPayrollRuns.ts` / `monthlyPayrollSources.ts`）
+- **位置**：`app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts:879-912`；`app/src/renderer/src/components/MonthlyPayrollPage.vue:3150-3155`；`app/src/main/services/monthly-payroll/monthlyPayrollSources.ts:195-254`
+- **触发条件**：① 对已推送、推送结果不明（`unknown`）或推送中的未月结记录点「删除」（或经 IPC 删已月结记录）；② 在生成报表并发期间或跨月/刚月结后调用 `monthly-payroll:set-source-version-current`。
+- **影响**：① 删掉 `unknown`/`success` 记录会连带同步删掉凭证、保险、在职/退休变动的防重状态，重出再推易引发门户重复记账/支付；② 切源版本后端未验当月与未月结且无独占锁，可改写已封存月源状态或与在途生成错位。
+- **证据**：`deleteMonthlyPayrollRun` 仅验五险核定引用，前端仅判 `!row.archivedAt`（对比相邻校聘删除已严格限制 `pending`）；`setMonthlyPayrollSourceVersionCurrent` 未调 `assertCurrentPayrollPeriod` / `isMonthlyPayrollMonthArchived` / `withExclusiveBusinessOperation`。
+- **把握程度**：确定
+- **建议优先级**：P2。需人工点击删除或并发触发，补齐后端状态门禁即可闭环。
+- **如何证明**：将未月结记录 `voucher_push_status` 置为 `'unknown'`，页面仍可点删除且 `deleteMonthlyPayrollRun` 返回 `true`；对已月结月源版本调用 `setMonthlyPayrollSourceVersionCurrent` 成功改库。
+- **修复方向**：`deleteMonthlyPayrollRun` 加独占锁并禁止删除已月结、推送中、`unknown` 或已推送/已送审记录（同步清理无引用输出文件）；`setMonthlyPayrollSourceVersionCurrent` 补齐当月、未月结与独占锁校验。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-25：本地模式逐人补发核对仅单向遍历报表页，且分阶段补社保 `appendSocialToMonthlyPayrollRun` 无事务提前删旧文件
+
+- **类型**：缺陷
+- **模块**：月度工资对账与分阶段保存（`monthlyPayrollReconciliationCore.ts` / `monthlyPayrollRuns.ts`）
+- **位置**：`app/src/main/services/monthly-payroll/monthlyPayrollReconciliationCore.ts:67-107`；`app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts:251-370`
+- **触发条件**：① `integrated` 模式下本地 `在职工资` 有补发/补扣人员但未出现在 `补发工资` 页，或报表页混入非在册人员；② 先报工资阶段后补社保触发 `appendSocialToMonthlyPayrollRun` 时后续校验或 `UPDATE` 抛错。
+- **影响**：① 本地模式 `补发工资` 页漏人或混入异常人员时自动复核仍判通过；② 分阶段补社保中途报错时，原工资阶段生成的物理导入文件已被提前 `unlink` 误删且无法回滚。
+- **证据**：`reconcileActiveBackpayPeople` 在 `!input.salary` 分支只遍历 `reportById` 且对 `!dbRow` 直接 `continue`；`appendSocialToMonthlyPayrollRun` 未开事务，在第 280-311 行先删文件，第 359 行才跑 `preserveInsuranceResults` 与 `UPDATE`。
+- **把握程度**：确定
+- **建议优先级**：P2。特定分支下的复核盲区与异常中断文件保护缺口。
+- **如何证明**：向 `reconcileActiveBackpayPeople` 传含补发的 `activeRows` 与空 `补发工资` 页，返回 `issues: []`；在 `appendSocialToMonthlyPayrollRun` 令 `preserveInsuranceResults` 抛错，原导出文件已被删。
+- **修复方向**：本地模式双向比对 `activeRows` 与 `reportById`（核验合法核定补扣名单）；`appendSocialToMonthlyPayrollRun` 改为先校验并完成事务提交后再清理旧导出文件。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-26：Excel COM 回写工资表个税在首行留空时漏写末尾人员，且 PowerShell 子进程无超时可永久挂死全局独占锁
+
+- **类型**：缺陷
+- **模块**：工资表个税回写与子进程控制（`salaryPrintScripts.ts` / `salaryPrintPowerShell.ts`）
+- **位置**：`app/src/main/services/monthly-payroll/salaryPrintScripts.ts:164-166,324-327`；`app/src/main/services/monthly-payroll/salaryPrintPowerShell.ts:16-45`
+- **触发条件**：`salary-workbook` 模式含个税生成报表时，源工资表 `公办在职` 顶部存在空行（`UsedRange.Row > 1`），或源表正被桌面 Excel 打开/弹出 Office 模态框。
+- **影响**：首行留空时最后 `UsedRange.Row - 1` 行（末尾员工及合计）漏写个税；Excel COM 挂起时因位于 `withExclusiveBusinessOperation('生成工资报表')` 内且无超时，永久锁死整个客户端全部写操作直至重启。
+- **证据**：`$lastRow = $usedRange.Rows.Count` 漏加 `$usedRange.Row - 1` 偏移；`runPowerShellScript` 的 `spawn('powershell.exe', ...)` 无超时与进程树回收。
+- **把握程度**：确定
+- **建议优先级**：P2。常见桌面 Office 占用或表头前空行会触发漏写或客户端假死。
+- **如何证明**：构造第 1 行为空行的 `公办在职` 表执行回写脚本验证末行漏写；模拟子进程挂起验证后续独占业务操作全部报错“正在执行生成工资报表”。
+- **修复方向**：末行号改为 `$usedRange.Row + $usedRange.Rows.Count - 1`；为 `runPowerShellScript` 增加明确超时（超时强杀子进程树并返回可读占用提示释放业务锁）。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-27：额度匹配汇总与自动送审按系统自然月混拼跨月数据、在职实发为 0 时双计遗补实发，且门户常驻汇总不随新报表刷新
+
+- **类型**：缺陷
+- **模块**：工资额度匹配与自动送审（`quotaMatchLocalSummary.ts` / `monthlyPayrollRuns.ts` / `IntegratedPortalPage.vue`）
+- **位置**：`app/src/main/services/monthly-payroll/quotaMatchLocalSummary.ts:32-52`；`app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts:1340`；`app/src/renderer/src/components/IntegratedPortalPage.vue:1102-1123,1548-1565,1979-2063`
+- **触发条件**：月初跨自然月办理上月未月结工资推送/送审/额度匹配，月末月结前滚后打开门户，或先开「一体化系统」再去生成/重出工资报表后切回门户点按钮，或当期 `active_actual_pay = 0` 且有遗补实发。
+- **影响**：11 月初推送 10 月未月结工资时，`runAutomationSendReviewStep` 拿 11 月自然月查得 `actualPayTotal = 0` 导致自动送审前置校验必败；先开门户后生成报表仍用旧缓存 `0` 校验；`active_actual_pay = 0` 时 `||` 误触发回退且漏减 `survivor_actual_pay` 导致遗补实发被算两次；每次调用还全表 `JSON.parse` 历年大快照。
+- **证据**：`quotaMatchLocalSummary.ts:45` 硬编码 `now.getFullYear()/getMonth()`；`monthlyPayrollRuns.ts:1340` 写为 `Number(row.active_actual_pay ?? 0) || Math.max(0, actual_pay - retired_housing)`；生成工资报表不触发常驻门户页重注入。
+- **把握程度**：确定
+- **建议优先级**：P2。跨自然月月初办工资是常态场景，会直接阻断自动送审或造成额度核对错位。
+- **如何证明**：设系统时间为 11 月 3 日、库中存 10 月未月结运行记录，调用 `getSalaryQuotaMatchLocalSummary` 可见 `actualPayTotal === 0`；传 `active_actual_pay: 0, survivor_actual_pay: 1200, actual_pay: 1200` 给 `mapRunRow` 可见总和翻倍为 `2400`。
+- **修复方向**：按指定 `runId` 或本地三表当前在办期间用轻量 SQL 读取汇总，修正 `active_actual_pay == null` 判空及减去 `survivor_actual_pay`，并在生成报表或失效缓存后重注当前激活门户页签。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-28：`payrollPeriod.ts` 将 `"1.0"` 误判为 `10` 月，且本地工资打印/导出硬编码列名并以含无效行的 `rowCount` 阻断历史月打印
+
+- **类型**：缺陷
+- **模块**：期间解析与一体化工资打印导出（`payrollPeriod.ts` / `integratedSalaryPrint.ts`）
+- **位置**：`app/src/main/services/monthly-payroll/payrollPeriod.ts:33-44`；`app/src/main/services/monthly-payroll/integratedSalaryPrint.ts:43-57`
+- **触发条件**：月份单元格为文本小数 `"1.0"`/`"2.00"` 或 `"-1"`；或本地三表期间存为 `"2026年"`/`"11月"`、或封存历史月含 1 条缺姓名/证件号的警告行时点击打印/导出一体化工资表。
+- **影响**：`"1.0"` 被剥离小数点拼成合法 `10` 月绕过期间护栏；封存历史月只要有 1 条缺证件号警告行（`rowCount > validRowCount`），该月将永远无法打印工资表或导出 Excel。
+- **证据**：`parsePeriodInt` 执行 `String(value).replace(/[^\d]/g, '')`；`integratedSalaryPrint.ts:54` 校验 `records.length !== history.rowCount`，而 `listHistorySalaryRecords` 仅返回有效行（条数等于 `validRowCount`）。
+- **把握程度**：确定
+- **建议优先级**：P2。文本格式边界误判月份，且历史含警告行时阻断打印导出。
+- **如何证明**：调用 `toPayrollPeriod('2026', '1.0')` 返回 `{ year: 2026, month: 10 }`；构造 `rowCount = 10, validRowCount = 9` 的历史月调用 `loadIntegratedSalaryPrintSheets` 必抛错。
+- **修复方向**：`parsePeriodInt` 仅接受整数或零尾小数正则而非全局删非数字拼接；`integratedSalaryPrint.ts` 复用 `getWorksheetLocalColumns` + `toPayrollPeriod` 并将历史校验对齐 `validRowCount`。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-29：校聘工资空白个税核定为 `0` 元漏回写台账、跨空月默认期间卡旧月、月结后常驻校聘页只读死锁及弹窗报错被遮挡
+
+- **类型**：缺陷
+- **模块**：校聘（临时人员）工资全链路（`temporaryPayrollTaxReview.ts` / `temporaryPayrollLedgerService.ts` / `TemporaryPayrollPage.vue`）
+- **位置**：`app/src/main/services/temporary-payroll/temporaryPayrollTaxReview.ts:131-146,183-189`；`app/src/main/services/temporary-payroll/temporaryPayrollLedgerService.ts:108-122`；`app/src/renderer/src/components/TemporaryPayrollPage.vue:131-136,307-332,569-572,811`；`app/src/renderer/src/components/MonthlyPayrollPage.vue:765-792`
+- **触发条件**：① 导入个税留空（`missing`）的 v3 校聘表后经税表核定为 `0` 元，再去预览/打印/导出校聘台账；② 某月跳过无校聘业务后录入更晚月份重进页面；③ 先浏览校聘页再执行「校聘月结」后切回校聘页；④ 在新增/编辑弹窗提交重复身份证号。
+- **影响**：① `null -> 0` 被 `?? 0` 当作无变化跳过回写，`complete.netPay` 保持 `false` 阻断台账预览/打印/导出；② 默认期间一直返回已跳过的旧 `nextPeriod`；③ 常驻校聘页记住旧归档月且无月份切换器，导致整页「＋记录」「导入」全部灰显只读死锁需重启恢复；④ 弹窗保存报错渲染在遮罩下层表现为点击无反应。
+- **证据**：`temporaryPayrollTaxReview.ts:131` `const oldTax = row.otherDeductions.personalTax ?? 0` 使 `null` 与 `0` 相等；`currentTemporaryPayrollPeriod` 无条件先返未封存 `next`；`TemporaryPayrollPage` 固定复用 `requestedPeriod.value`；`saveError` 仅在底层页面第 811 行渲染。
+- **把握程度**：确定
+- **建议优先级**：P2。四处问题集中影响校聘日常录入、0 税核定、月结衔接与排错交互。
+- **如何证明**：构造 `personalTax: null` 台账配 `0` 元税表核定后调 `buildTemporaryPayrollReport({ document: 'ledger' })` 必报错；先挂载 `TemporaryPayrollPage` 再完成该月校聘月结并刷新，观察 `editable === false` 且无切月入口。
+- **修复方向**：将 `personalTax === null` 核定为 `0` 纳入台账回写；存在更新未归档台账时优先取新期间；常驻校聘页刷新跟随最新当前期间并把行编辑权绑定行自身归档态；在编辑弹窗内展示 `saveError`。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-30：历史工资文件导入覆盖门户未封存月份时漏弹确认框，且按类别启用「原页面布局」时引用列退化显示内部数字 ID
+
+- **类型**：缺陷
+- **模块**：历史工资导入与查询展示（`historySalaryFileImport.ts` / `HistorySalaryPage.vue` / `historySalary.ts`）
+- **位置**：`app/src/main/services/historySalaryFileImport.ts:147-186,373-396`；`app/src/main/services/historySalary.ts:141-156`；`app/src/shared/historySalary.ts:199-227`；`app/src/renderer/src/components/HistorySalaryPage.vue:54-61,476-487`
+- **触发条件**：① 某未封存历史月已有门户回补记录（`salary_type_id` 为 `'2'` 等数字编码），再用 Excel 导入同月同类别；② 在历史工资页选择具体「工资类别」浏览列表。
+- **影响**：① 覆盖确认门禁未触发，直接静默删换门户回补明细；② 原页面布局下「内设部门」等字典引用列全部显示为 `2080831` 等内部数字 ID，点开单行抽屉后才变回中文名。
+- **证据**：`readExistingUnsealedCategoryStats` 仅查 `salary_type_id IN ('file-在职工资', ...)` 漏掉门户数字 ID，而 `savePeriod` 按规范类别名匹配删除了门户记录；`queryHistorySalaryRecords:148` 写死返回 `'{}' AS raw_json`，使 `historySalaryFieldDisplayValue` 读不到 `*_codename`。
+- **把握程度**：确定
+- **建议优先级**：P2。未封存门户历史缺少覆盖提醒且原表布局可读性受损，已封存与本地快照仍受保护。
+- **如何证明**：先写入 `salaryTypeId: '2', salaryTypeName: '事业'` 未封存门户历史，再调 `importHistorySalaryFiles(..., { confirmOverwriteExisting: false })` 观察直接覆盖成功；在 `queryHistorySalaryRecords` 返回行上调 `historySalaryFieldDisplayValue` 观察 `bdep_id` 返回数字 ID。
+- **修复方向**：覆盖预检统一按 `resolveCanonicalHistoryCategory` 统计同业务类别存量记录；在快照入库或分页查询中保留引用列所需的 `*_codename`/`*_name` 展示映射。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-31：退休工资分流「其他工资」时 `commitExcelImport` 丢弃分流批次摘要，且暂缓文件移走后 `deferredImportFiles` 永不清理
+
+- **类型**：缺陷
+- **模块**：Excel 导入与目录监听（`excelImport.ts` / `integratedSalaryInitialization.ts` / `excelImportWatcher.ts`）
+- **位置**：`app/src/main/services/excelImport.ts:364-388`；`app/src/main/services/integratedSalaryInitialization.ts:87-104,215-224`；`app/src/main/services/excelImportWatcher.ts:104-112,318-343,363-395`
+- **触发条件**：①「初始化工资数据」导入含 `备注一` 非空行的退休工资表（且多文件后续报错回滚）；② `数据导入` 中因未月结或被占用进入 `deferredImportFiles` 的文件被手动移走或删除。
+- **影响**：① 初始化汇总漏报 `其他工资` 行数，跨文件失败回滚后 `import_batches`/`import_logs` 残留 `其他工资` 假成功批次，监听等待接口被截断为只报分流表；② 已删暂缓文件路径永驻内存，每 30 秒空跑并白白占用串行导入队列 2.5 秒冷却时间。
+- **证据**：`commitExcelImportInternal:388` 只返回 `results[0]`；`enqueueImportFile:324-341` 在 `!existsSync(filePath)` 时既未 `deferredImportFiles.delete(filePath)` 也在 `finally` 无条件 `sleep(2500)`。
+- **把握程度**：确定
+- **建议优先级**：P2。影响初始化统计/回滚台账干净度与长时间运行时的导入队列响应延迟。
+- **如何证明**：多文件初始化第 1 份含分流退休表、第 2 份构造失败，检查 `import_batches` 残留 `其他工资` 的 `imported` 行；将触发 `ImportDeferredError` 的文件删除后等待重试，检查 `deferredImportFiles.size` 不减。
+- **修复方向**：在 `ImportBatchSummary` 返回分流子批次供初始化统计与回滚一并处理；`enqueueImportFile` 发现文件已不存在时立即从 `deferredImportFiles` 移除并跳过冷却等待。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-32：启动早于同步设施执行乡镇补贴跨年递增，且共享单连接 SQLite 混合同步/异步事务降级 `SAVEPOINT` 存在连带回滚风险
+
+- **类型**：缺陷
+- **模块**：应用启动时序、SQLite 连接与乡镇补贴（`main.ts` / `connection.ts` / `townshipAllowance.ts` / `townshipHrSync.ts`）
+- **位置**：`app/src/main/main.ts:596-677`；`app/src/main/db/connection.ts:119-164,198-263`；`app/src/main/services/township-allowance/townshipAllowance.ts:34-70,145-167,542-558`；`app/src/main/services/townshipHrSync.ts:29-99`
+- **触发条件**：① 跨年 1 月初开机（尤其上年 12 月尚未月结、或残留 `suppress_capture='1'`、或首次同步未完成）；② 工资侧异步 `BEGIN TRANSACTION` 在 `await` 间隙穿插报账侧同步 `getDb().transaction(...)` 且随后外层异步事务回滚；③ 导入乡镇补贴触发 `fillTownshipIdCardsByHrName` 与后台监听并发。
+- **影响**：① 跨年递增早于同步触发器/首次同步门禁执行可漏采变更或改写半成品库，1 月初尚未月结 12 月工资时乡镇核对会误拿新年高标准比对 12 月工资，且年限低于最低档位人员的新标准会被覆写为 `NULL`；② 报账同步事务在 `db.inTransaction` 为真时静默降级为嵌套 `SAVEPOINT`，若外层工资导入回滚会一并抹除已向前端报成功的报账落库数据；③ `townshipHrSync` 缺独占锁与操作批次留痕。
+- **证据**：`main.ts:597` 排在 `:656 ensureSyncSchema` 与 `:667 initializeUnifiedSyncRuntime` 之前；`townshipAllowance.ts:542` `UPDATE "乡镇补贴" SET "新标准" = (SELECT ...)` 无 `WHERE EXISTS`；`better-sqlite3` 在连接已处于事务中时将 `.transaction()` 转为 `SAVEPOINT`。
+- **把握程度**：确定
+- **建议优先级**：P2。跨年开机与后台自动导入并发窗口下存在真实数据一致性风险。
+- **如何证明**：对低于最低年限档位的乡镇记录调用 `increaseTownshipYears` 观察 `新标准` 变 `NULL`；在未提交的异步 `run(db, 'BEGIN')` 期间执行 `getDatabaseSync().transaction(...)` 后执行 `run(db, 'ROLLBACK')`，观察内层已返回成功的写入被回滚。
+- **修复方向**：将乡镇年度递增移至同步运行时就绪与首次同步检查之后、结合当前工资在办期间判定、同事务加 `EXISTS` 保护更新标准；统一单连接上同步 `transaction`/`exec` 与 `writeTxChain` 互斥，并为 `townshipHrSync` 补独占锁与留痕。
+- **状态**：已修复（2026-11-30，按用户确认保持自然日历 1 月 1 日开机涨年限，移至同步运行时就绪后执行、补齐未满最低档 `EXISTS` 保护、单连接同步/异步事务互斥及 `townshipHrSync` 独占锁与留痕，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-33：设置类唯一键同内容合并修订号失步、首次同步包创建失败残留采集致重试误报冲突，及五险核定失效漏标 `needs-repush`
+
+- **类型**：缺陷
+- **模块**：双机同步收敛与五险核定联动（`syncEngine.ts` / `insuranceAssessment.ts`）
+- **位置**：`app/src/main/services/sync/syncEngine.ts:776-809`、`:1193-1197,1530-1587`；`app/src/main/services/insuranceAssessment.ts:281-283`
+- **触发条件**：① 两端独立新建同值设置键但修订次数不同（如 `rev 1` vs `rev 2`）同步后再单边修改；② 未配对机创建首次同步包写盘/存密钥失败，期间改表后再成功配对并增量同步；③ 已推送当月报表后在五险核定确认/取消待定项。
+- **影响**：① 胜出端 `rev=1`、败出端 `rev=2` 失步，下次正常单边改设置必误报冲突；② 基线已含的旧 `sync_change_log` 在首次增量同步重放触发整批假冲突；③ 五险核定改状态后 `monthly_payroll_runs` 虽标过期但推送状态仍显示「已成功」而非「需重推」。
+- **证据**：`:786` 败出端写 `Math.max(localRev, incomingRev)` 而胜出端保持原 `rev`；`:1196` 在写文件与提交配对前即开启采集触发器且重试成功不作废基线前序号；`insuranceAssessment.ts:282` 手写裸 `UPDATE monthly_payroll_runs SET is_outdated = 1` 绕过了 `markRunsOutdated`。
+- **把握程度**：确定
+- **建议优先级**：P2。导致虚假同步冲突或推送徽标未降级为 `needs-repush`。
+- **如何证明**：按上述三组前置状态在内存 SQLite 执行对应函数即可稳定复现版本差、假冲突及 `salary_push_status === 'success'` 残留。
+- **修复方向**：设置同内容合并双端统一收敛至胜出方 `change.newRevision`；首次配对提交时作废 `<= baselineLastSequence` 的旧日志（失败时恢复 `suppress_capture='1'`）；`changeInsuranceFinalResult` 改调统一运行失效函数更新 `needs-repush`。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-34：离线授权续期被旧在线过期缓存拦截、`reimbursement:settings:set` 可绕过单位锁改写学校编码，及旧 `.zip` 恢复误剥离单子目录
+
+- **类型**：缺陷
+- **模块**：商业授权、单位锁与旧备份恢复（`licenseService.ts` / `settingsAccess.ts` / `globalBackupService.ts`）
+- **位置**：`app/src/main/services/licenseService.ts:371-378,794-801,838-855,984-992`；`app/src/main/reimbursement/security/settingsAccess.ts:2-4`；`app/src/main/reimbursement/services/settingsService.ts:49-71`；`app/src/main/reimbursement/services/globalBackupService.ts:199-209,266-270`
+- **触发条件**：① 曾联网留下 `expired` 或 `not_found` 缓存后在内网离线导入新签发 `.lic` 续期/换码；② 库内已有业务数据时调用 `reimbursement:settings:set('unit_code' | 'unit_name', ...)`；③ 恢复仅含 `已导入` 单子目录或单个 `YYYY-MM` 月份归档的旧 `.zip` 备份包。
+- **影响**：① 断网内网机器到期后无法导入离线授权文件续期；② 绕过 `unitSettings` 锁定门禁篡改单位编码导致历史工资断链与授权 `unit_mismatch` 并同步至对端；③ 旧 `.zip` 恢复把 `已导入` 历史文件平铺到监控根目录引发全量重导，或拍平单月 `YYYY-MM` 归档目录。
+- **证据**：`importOfflineLicenseText:846` 与 `selectLocalLicenseStatus:988` 不比对 `license_key` 与新 `expires_at` 即用旧在线缓存拦截，且 `writeCache:373` 忽略离线状态；`settingsAccess.ts:3` 允许读写 `unit_name`/`unit_code` 直写 `app_settings.unit`；`copyWatchRestoreContents` 见 `entries.length === 1` 即剥离唯一子目录。
+- **把握程度**：确定
+- **建议优先级**：P2。影响内网离线续期、后端单位锁定边界完整性与旧格式备份恢复边界。
+- **如何证明**：写入 `reason: 'expired'` 缓存后调 `importOfflineLicenseText` 导入未过期 `.lic` 返回 `expired`；有数据库调 `reimbursement:settings:set('unit_code', '999')` 成功改写；构造仅含 `import/已导入/a.xlsx` 的 `.zip` 恢复后 `a.xlsx` 落在导入根目录。
+- **修复方向**：在线阻断缓存仅约束同 `license_key` 且允许更晚有效期的验签离线续期文件覆盖旧 `expired` 缓存；从 `reimbursement:settings:set` 可写白名单移除 `unit_name`/`unit_code`/`unit_short`；`copyWatchRestoreContents` 仅剥离外层已知根文件夹名而不剥离 `已导入` 或 `YYYY-MM`。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-35：工资渲染端切月丢校聘合并凭证、已月结原工资表路径反置、套打强绑在职源表、切回源版本失步及跨页改工资漏刷新
+
+- **类型**：缺陷
+- **模块**：渲染端工资页面与跨页状态同步（`MonthlyPayrollPage.vue` / `App.vue` / `TownshipAllowanceCheckPanel.vue`）
+- **位置**：`app/src/renderer/src/components/MonthlyPayrollPage.vue:958-970,1908-1919,2026-2042,2141-2155,2357-2367,2387-2396,2445-2502`；`app/src/renderer/src/monthly-payroll/sourceVersionSelection.ts:3-12`；`app/src/renderer/src/App.vue:346-367,595-602,725-880,1502-1509,1529`；`app/src/renderer/src/components/TownshipAllowanceCheckPanel.vue:80-87`
+- **触发条件**：① 启用校聘时切换「月份视图」后查看或导出合并凭证；② 月结后点「打开原工资表」或监控目录放入同名新表后查看往月工资表；③ 默认模式下月初先打校聘报销凭证、纯社保报销凭证或异机同步后套打；④ 切回旧源版本后切月/重开页面；⑤ 在工作表/调资/房补/乡镇/年调修改工资后切回保活的「工资报账」（或反之）。
+- **影响**：① 切月清空 `schoolHireBundle` 却不按目标月重选，导致合并凭证静默漏掉 2 号校聘凭证；② 已月结记录仍优先读监控目录路径导致打不开原表或串读同名次月新表；③ 报销凭证套打无条件要求统计在职工资表页数，阻断校聘独立先打与异机套打；④ 源版本列表标旧版为「当前」而实际读监控目录新版；⑤ `v-show` 保活页不刷新，可按内存过期快照打印旧报表，且乡镇核对面板不随同屏导表/改设置重算。
+- **证据**：`onMonthChange` 未重选 `schoolHireOutputs`；`resolveSalaryPrintPaths` 未判 `archivedAt` 且把归档目录放 fallback；`printCurrentReport:1912` 无条件调 `refreshVoucherPrintTotalPages`；`detectedValue` 优先级高于数据库 `currentVersion`；10 处本地改三表入口未递增 `monthlyPayrollRefreshKey` 且 `App.vue:1529` 漏绑 `@changed`。
+- **把握程度**：确定
+- **建议优先级**：P2。多处前端状态同步与路径选择缺陷，会导致漏导出校聘合并凭证、串读打印或阻断合法套打。
+- **如何证明**：按上述 5 个触发场景在页面操作即可逐一稳定复现（详见 `G05` 与 `G06` 分片核查记录）。
+- **修复方向**：切月时同步匹配目标月校聘输出；已月结记录优先取 `工资数据\YYYY-MM` 归档路径；仅含在职工资报销单时才强求在职源表计页；已入库 `replaced` 的监控文件让位于 `currentVersion`；本地改三表统一触发跨页刷新信号并给 `TownshipAllowanceCheckPanel` 补接刷新。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-36：一体化门户推送确认与注入脚本多处边界缺陷（重复弹窗、全局误点按钮、缺超时保护、跨年 1 月检查阻断、规则不热更与缺单位核对）
+
+- **类型**：缺陷
+- **模块**：一体化门户控制器与注入脚本（`integratedPushController.ts` / `IntegratedPortalPage.vue` / `autoVoucher*` / `voucherCheckScript.ts` / `pushDirectPay*` / `salaryPlanInput.user.js`）
+- **位置**：`app/src/renderer/src/integration/integratedPushController.ts:313-315,345-355,384-388`；`app/src/renderer/src/integration/autoVoucherEntryScript.ts:562-578`；`app/src/renderer/src/components/IntegratedPortalPage.vue:454-478,1056-1065,1230,2079-2084`；`app/src/renderer/src/reimbursement/modules/integration/scripts/autoVoucherGenerateScript.ts:21-33,677-696,798-810`；`app/src/renderer/src/reimbursement/modules/integration/scripts/voucherCheckScript.ts:421-427,1034-1084,1244-1247`；`app/src/renderer/src/reimbursement/modules/integration/scripts/pushDirectPayExternalDataScript.ts:409-458`；`app/src/renderer/src/integration/salaryPlanInput.user.js:21,710-715,915-975`
+- **触发条件**：① `unknown` 目标走 `planPushAll` 或多目标 `confirmPushTargets`；② 直接支付自动录入保存等待响应 >450ms；③ 冷启动未 `dom-ready` 或导航重定向时跑预检/工资导出；④ 门户打开后改规则或确认资产报账、或在凭证生成页部分勾选单据点生成；⑤ 每年 1 月点「账务检查」；⑥ 错插外校 UKey 执行单项保险推送、报账直接支付推送或用款计划录入。
+- **影响**：① 同一 `unknown` 项弹 4 次框、改选「标为已推送」仍可能重推且单项标成功不刷新徽标；② `clickDialogButton` 无弹窗时在整页误点含「确定/是」按钮；③ 裸调 `executeJavaScript` 可致未捕获异常或 `pushInProgress` 永久锁死；④ `autoVoucherGenerateScript` 被 `VERSION` 守卫拦死旧规则且忽略勾选无确认全表生成入账；⑤ 1 月份账务检查直接报错阻断且 12 月凭证全年无窗口可查、退票通知书混入多校数据；⑥ 单项保险推送、报账直接支付推送及用款计划 `allRows` 回退缺少门户单位核对（且用款计划过早锁死 `__salaryPlanBatchApplied` 并硬编码 `'2026年第三季度人员经费'` 自动送审）；⑦ 存在子页签时更新单位编码原地改 `tab.partition` 致会话与注入失配。
+- **证据**：逐项代码位置如上，均经源码与调用链反证核实（其中门户单单位跳过核对关联既有 `R-GZ-20261014-29`，此处仅计新路径与脚本控制缺陷）。
+- **把握程度**：确定
+- **建议优先级**：P2。均为门户自动化交互中的真实控制流、缓存、跨年与防串户缺口。
+- **如何证明**：可在模拟 DOM/WebView 桩与假时钟（如 `2027-01-10` 调 `checkYearBatch`、无弹窗调 `clickDialogButton`、多目标调 `confirmPushTargets`）下逐一复现。
+- **修复方向**：去重 `unknown` 确认并同步内存状态与剩余目标；限定弹窗按钮搜索在可见弹窗内；预检与初始化统一走 `waitForWebviewReady`+超时包装；更新全局规则状态并接入 `pickRowsForGenerate`；按账套年度放行 1 月对上年 1–12 期检查并过滤单位；补齐单项保险/直接支付/用款计划单位校验与动态季度摘要。
+- **状态**：已修复（2026-11-30，按用户确认口径修复：1 月按账套年度查上年 1–12 期或新年 1 期并过滤单位、凭证自动生成保持整页匹配规则单据并热更规则库、用款计划动态季度摘要且弹窗确认后送审，同时收口 `unknown` 去重、弹窗限定、单项推送预检与直接支付单位校验，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-37：日志脱敏、门户录制脱敏与窗口门户环境变量解析存在安全边界缺口
+
+- **类型**：缺陷
+- **模块**：安全脱敏与窗口边界（`redaction.ts` / `pushLog.ts` / `recorderScript.ts` / `windowSecurity.ts`）
+- **位置**：`app/src/main/core/security/redaction.ts:4-5,31`；`app/src/main/ipc/appApi.ts:274-280`；`app/src/renderer/src/integration/recorderScript.ts:213-221,272-283`；`app/src/main/security/windowSecurity.ts:10-13`
+- **触发条件**：① 门户录制触发 XHR 响应或表单输入并保存 JSON；② 审计日志含多行敏感键值或 `${idCard}_${batch}` 下划线复合键，或外发排障 `push-log:append` 记录含身份/卡号/Token 文本；③ 通过运行时 `PAYROLL_PORTAL_HOST`（或带 `http://` 配置）覆盖门户地址。
+- **影响**：① 录制 JSON（单条最高 2MB）与外发排障的 `push-*.log`、`main-*.log` 明文落盘身份证号、银行卡号、多行密钥或门户会话 Token；② `windowSecurity.ts` 拦截覆盖后的门户地址导致无法加载页面。
+- **证据**：`recorderScript.ts` 的 `fetch` 分支调了 `maskText`，但 XHR（`:219`）和 `elementValue`（`:279`）漏调；`redaction.ts:31` `/^.*$/` 无 `/s` 标志且 `\b` 将 `_` 视为单词字符不匹配 `idCard_001`；`push-log:append` 未调 `redactText`；`windowSecurity.ts:11` 调用 `resolvePortalHost()` 漏传 `process.env` 且硬拼 `'http://'`。
+- **把握程度**：确定
+- **建议优先级**：P2。排障文件外发时造成敏感个人信息与门户凭据泄露，且破坏运行时门户地址配置一致性。
+- **如何证明**：用含换行符密钥与 `320000197001010000_001` 调用 `safeStringify` 验证未脱敏；检查 `recorderScript` XHR 回调与 `windowSecurity.ts:11` 入参。
+- **修复方向**：为 `recorderScript` XHR/输入框与 `pushLog` 统一接入脱敏，修正 `redaction.ts` 多行匹配及非数字边界（`(?<!\d)...(?!\d)`），`windowSecurity.ts` 统一复用 `isAllowedPortalUrl(url, process.env)`。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-38：报账发票目录监听缺防重与门禁、后台查重顺序倒置污染缓存、工作簿开票时间 16:00 后跨日及补传附件丢分期字段
+
+- **类型**：缺陷
+- **模块**：报账主进程发票监控、工作簿导入与附件管理（`reimbursement/ipc/invoice.ts` / `invoiceProcessingCore.ts` / `invoiceWorkbookImport.ts`）
+- **位置**：`app/src/main/reimbursement/ipc/invoice.ts:72-118,176-200,406-460`；`app/src/main/reimbursement/services/invoiceProcessingCore.ts:86-130,285-305`；`app/src/main/reimbursement/services/invoiceWorkbookImport.ts:196,211-218,280,304-313`
+- **触发条件**：① 放入发票登记工作簿同时切换刷新发票页，或文件短暂被锁，或在未授权/未完成首次同步/备份期间后台入库；② 将手机扫码或手工已入库同文件再次放入导入目录；③ 发票工作簿 `开票时间` 为 16:00 后的日期时间格或带时分秒文本，或金额列设整数显示格式；④ 对已报销或分期中发票点击「补传/重传附件」。
+- **影响**：① 工作簿并发扫描双倍入库，短暂文件锁被直接打入 `导入失败`，且后台入库绕过授权/首次同步/备份互斥门禁；② 已入库同哈希票被当作 `manual-needed` 塞进待处理队列并携带旧 `batch_no` 等脏缓存；③ 16:00 后开票日期多算 1 天、带时间文本整行被跳过、`cell.w` 丢角分精度；④ 允许替换已报销发票原件、漏跑哈希硬查重，且返回裸行擦除前端 `remaining_amount` 分期余额。
+- **证据**：`processInvoiceWorkbookFromWatch` 无在途集合且脱离 IPC 守卫；`lookupGlobalOcrCache` 对 `PLATFORM_VERIFIED` 返回 `manual-needed`；SheetJS `cellDates: true` 产 UTC 时间被本地 `getDate()` 读取跨日；`attachFileToRecord:458` 查裸 `SELECT *` 未走 `withInvoiceProgress`。
+- **把握程度**：确定
+- **建议优先级**：P2。多条报账后台导入与附件边界漏洞，可致重复入库、日期跨日或分期状态错乱。
+- **如何证明**：用 `exceljs` 写 `2026-09-15 17:30:00` 经 `extractInvoiceWorkbookRows` 解析得 `2026-09-16`；对分期发票调用 `attachFileToRecord` 返回对象无 `remaining_amount`。
+- **修复方向**：为报账监控补齐在途去重、文件锁重试、授权/首次同步/业务门禁；识别阶段前置 `file_hash` 硬查重并清洗缓存状态列；日期按 UTC 分量或截断时分秒解析、金额优先读数值 `cell.v`；`attachFileToRecord` 禁止改已报销原件、补硬查重并返回 `repos.invoice.findById`。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-39：报账与设置渲染端交互缺陷（差旅报账明细打印必败、待入库处理残留脏表单、保存吞 `bank_account` 冲突、清空规则复活等）
+
+- **类型**：缺陷
+- **模块**：报账与设置渲染端视图（`TravelReimbursementList.vue` / `InvoiceList.vue` / `TravelTemplateEditor.vue` / `ImportDialog.vue` / `AccountSubjectList.vue` / `BankAccountList.vue` / `voucherCheckRules.ts` / `WorksheetView.vue` / `SettingsDialog.vue`）
+- **位置**：`app/src/renderer/src/reimbursement/modules/reimbursement/views/TravelReimbursementList.vue:489-493,746-752`；`InvoiceList.vue:2001-2025,2636,2666`；`TravelTemplateEditor.vue:114-117`；`ImportDialog.vue:139-186,228-235`；`AccountSubjectList.vue:137-140`；`BankAccountList.vue:114-117`；`InvoiceBatchEntry.vue:5-29,130-154`；`app/src/shared/voucherCheckRules.ts:196-200`；`WorksheetView.vue:297-320` + `App.vue:799-815`；`SettingsDialog.vue:350,1213-1219`
+- **触发条件**：① 差旅执行报账弹窗点「打印报账明细」；② 编辑过含冲突/重复标记的发票后再点待入库文件「处理」；③ 发票保存撞银行账号唯一索引；④ 差旅模板清空位移框点保存；⑤ 银行账号/科目导入 0 行或带「序号」列，或点删除；⑥ 批量录入改顶部收款人；⑦ 清空全部 7 条凭证核对规则保存；⑧ 校聘大额医疗填 `"5元"`；⑨ 工作表批量改计算列或中途报错。
+- **影响**：① 差旅报账明细打印 100% 报「请先打开需要打印的报表」；② 新入库发票继承上一张票的 `bank_conflict`（导致无法生成报账表）或 `dup_warning_id`；③ `bank_account` 写入失败被吞却误删 `[银行账号需核对]` 提醒；④ 清空位移传 `null` 阻断四张模板保存；⑤ `ImportDialog` 报“写入 0 条成功”且把「序号」误映射 `sort_order` 致执行报错；⑥ 字典删除无确认且吞错；⑦ 凭证核对规则删空保存后复活回 7 条默认规则；⑧ 大额医疗标准 `NaN` 落库 `null` 静默按 `0` 元算；⑨ 批量改计算列假成功、中途失败不刷新界面。
+- **证据**：各处代码均已逐行核实（如 `printBatchDetail` 漏传 `root`、`processFile` 用 `Object.assign` 而非 `resetForm`、`normalizeVoucherCheckRuleLibrary` 对 `rules.length === 0` 回退 `fallback.rules`、`Number("5元")` 经 `JSON.stringify` 变 `null`）。
+- **把握程度**：确定
+- **建议优先级**：P2。均为功能入口级报错、表单状态污染或静默吞错问题，影响日常操作准确性。
+- **如何证明**：按上述各入口步骤在对应组件或纯函数直接调用即可 100% 复现。
+- **修复方向**：补齐差旅打印 `root` 与预览指令；`processFile` 改调 `resetForm`；校验 `bank_account` 保存结果后再清备注；拦截模板 `null` 位移；修正 `ImportDialog` 列过滤与 0 行提示；字典删除加确认与错误提示；区分规则字段缺失与显式空数组 `[]`；大额医疗改用非负数字输入并在主进程校验；批量改值过滤派生/计算列且异常后刷新列表。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-40：独立扫码端与差旅 Web 端多处业务与健壮性缺陷（补拍附件不同步、任意带参 URL 空壳入库、日期倒置被掩盖、畸形请求崩溃等）
+
+- **类型**：缺陷
+- **模块**：手机扫码服务/小程序 & 独立差旅 Web 系统（`miniprogram` / `sync-server.cjs` / `travel-web`）
+- **位置**：`app/reimbursement/miniprogram/miniprogram/pages/records/detail.js:185-223`、`utils/invoiceQr.js:59-84`、`utils/api.js:38`；`app/reimbursement/server/sync-server.cjs:682-705,828-870,1123-1159,1212-1252,1659-1785`；`travel-web/server.js:381-390,545-551,1045,1051,1482-1496,1572-1575,1848-1866,1901-1908`；`travel-web/public/app.js:117-130,617-632,645`
+- **触发条件**：① 电脑端已同步后在小程序补拍附件；② 小程序扫普通带参 URL 二维码保存；③ 传统增值税票补填含税额查验或查验途中电脑拉取；④ 小程序接口报错；⑤ 连接 `sync-server.cjs` 管理扫码账号；⑥ `travel-web` 管理端倒置/清空日期、大附件上传失败重试、请求 `GET //[invalid` 或含裸 `%` Cookie、下载已软删单据附件、停用账号继续访问、多校快速切换。
+- **影响**：① 补拍附件滞留云端永不同步到电脑；② 普通网址变成无金额空壳全电票入库；③ 传统票补填含税额致查验失败且查验前暴露半成品；④ 小程序吞掉中文错误只显示状态码；⑤ `sync-server.cjs` 缺 `/mobile-accounts` 返 404 且 `created_by_name` 恒 `null`；⑥ `travel-web` 倒置日期被 `days || 1` 掩盖成 1 天、附件失败重试重复建单、畸形 URL 致进程崩溃并清空内存登录限流桶、软删附件未拦截、停用账号 7 天内仍有效、多校慢响应可串改校名。
+- **证据**：各处服务端与前端脚本均已逐行核对并排除反向代理/上游拦截反证（例如 Node `new URL('//[invalid', 'http://localhost')` 必同步抛 `ERR_INVALID_URL`）。
+- **把握程度**：确定
+- **建议优先级**：P2。集中在两个外围采集服务端/前端，独立于桌面核心工资引擎但直接影响扫码与差旅采集质量。
+- **如何证明**：按各项接口输入或脚本调用即可独立复现（如请求 `GET //[invalid`、传 `days: 0` 给 `normalizeLine`、扫 `https://a.com?x=1` 调 `parseInvoiceQrText`）。
+- **修复方向**：明确已导入记录禁补拍或支持待补附件重拉，收紧 URL 发票识别门禁，先查验（带超时且传统票用不含税额）再落 `pending`，补齐 `api.js` 的 `res.data.error` 与 `sync-server.cjs` 账号路由；`travel-web` 捕获顶层 URL/`decodeURIComponent` 异常、补齐 `u.disabled = 0` 与 `app.deleted_at IS NULL`、移除 `days || 1` 掩盖逻辑并加保存防重与多校请求序号。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+---
+
+#### 三、P3 级发现（6 条：口径疑问 1 条、工具链/细节缺陷 2 条、敏感样本 1 条、死代码 1 条、文档不一致 1 条）
+
+### R-GZ-20261128-41：绩效工资双月比对仅在「岗位工资」变化时拆出「晋级/小档」行，仅「薪级工资（小档）」变化时沿用前月旧标准
+
+- **类型**：口径疑问
+- **模块**：绩效工资生成 & 门户固定资产核验（`performancePayroll.ts` / `voucherCheckScript.ts`）
+- **位置**：`app/src/main/services/performancePayroll.ts:179-189`；`app/src/renderer/src/reimbursement/modules/integration/scripts/voucherCheckScript.ts:1143`（延续 B43#65）
+- **触发条件**：所选前、后两个历史工资月份间某事业人员 `岗位工资` 未变但 `薪级工资`（小档）调整后生成绩效工资表。
+- **影响**：备注虽命名为 `'晋级/小档'`，但仅调薪级（小档）人员不会拆出前后两行，而是直接按前月旧薪级标准乘 12 个月计算全年绩效基数。
+- **证据**：`:179 if (roundMoney(first.jobSalary - second.jobSalary) !== 0)` 未比较 `salaryLevel`，`else` 分支固定取 `first`。（另 B43 第 65 项固定资产已读取金额足额但另有凭证读取失败时判 `verified` 与文档“存在读取失败则暂无法核验”字面口径差异仍待澄清。）
+- **把握程度**：确定（代码行为确定；是否符合当地绩效口径需用户拍板）
+- **建议优先级**：P3。在确认当地业务规则前不视为缺陷或擅改公式。
+- **如何证明**：构造前月 `jobSalary=2000, salaryLevel=1000`、后月 `jobSalary=2000, salaryLevel=1100` 生成绩效表，输出仅 1 行且薪级为 `1000`。
+- **修复方向**：请用户确认仅薪级工资（或基础津补贴）变化时是否同样拆出「晋级/小档」两行，或不拆行时应取前月还是后月标准。
+- **状态**：已处理（2026-11-30，用户确认绩效工资仅岗位工资变化拆行保持现状；固定资产核验已核到但含读取失败凭证时附注括号提示并同步 `docs/business-rules.md`，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-42：测试与工具链缺口（`run-unit-tests.mjs` 单跑文件恒返退出码 1、CI 漏跑 Windows Electron 组、`vitest` 缺 `@` 别名、油猴脚本滞后）
+
+- **类型**：缺陷
+- **模块**：测试运行器、CI 配置与辅助工具（`app/scripts/*` / `.github/workflows/ci.yml` / `vitest.config.ts` / `Program.cs`）
+- **位置**：`app/scripts/run-unit-tests.mjs:9-30`；`app/vitest.config.ts:16-28`；`.github/workflows/ci.yml:33,65-88`；`app/dev-userscripts/03-推送保险-离线调试.user.js:502-523`；`app/scripts/generate-dev-userscripts.mjs:30,214`；`tools/laojiu-automation-helper/Program.cs:20,170-199,580-596`
+- **触发条件**：按文档运行 `npm.cmd run test -- tests/unit/<单测>.test.ts`、运行 CI 流水线、在 Vitest 导入含 `@/` 的报账组件、用 `03` 油猴脚本调试保险推送，或运行 C# 助手 `collect`。
+- **影响**：单文件回归测试因互斥分组无 `--passWithNoTests` 100% 返回退出码 `1`；CI 从未在真实 Windows Electron 下跑 `electron` 组且空装 `.NET 7` 未编译 C# 助手；`03` 油猴脚本仍把 `100% + success:false` 误判成功；C# 助手排除进程名过时且宽泛匹配 `"ca"`/`"登录"` 在 0ms 误命中前台窗口。
+- **证据**：实测 `node scripts/run-unit-tests.mjs tests/unit/installerPaths.test.ts` 退出码为 `1`；其余文件行号逐项核对属实。
+- **把握程度**：确定
+- **建议优先级**：P3。不影响正式安装包线上业务，但削弱日常回归验证与排障工具可靠性。
+- **如何证明**：执行 `npm.cmd run test -- tests/unit/installerPaths.test.ts` 观察退出码 `1`；对比 `pushInsuranceScript.ts:518` 与 `03-推送保险-离线调试.user.js:513`。
+- **修复方向**：为 `vitest.config.ts` 补 `passWithNoTests: true` 与 `@` 别名，在 CI Windows 任务补跑 `electron` 组与 `dotnet build`，重新生成油猴脚本并收紧 C# 助手窗口评分规则。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-43：多处 UTC `toISOString()` 早间文件名偏移、合并 0 页空 PDF、`batchTotals.ts` 含 NUL 字节及界面/日志细节瑕疵汇总
+
+- **类型**：缺陷
+- **模块**：跨模块边界细节（主进程、同步、月度工资、渲染端）
+- **位置**：`app/src/main/main.ts:155-160,305,362-366`；`app/src/main/ipc/handlers/integrationIpc.ts:96`；`app/src/renderer/src/reimbursement/modules/integration/scripts/voucherMergeScript.ts:1461-1475`；`app/src/main/services/monthly-payroll/batchTotals.ts:10-15,33,39`；`monthlyPayrollBusinessSummary.ts:88`；`monthlyPayrollParsers.ts:121-135`；`monthlyPayrollRuns.ts:1433-1470`；`historySalary.ts:222-230`；`activeRetirementTransfer.ts:79,168`；`syncSalaryInvalidation.ts:147`；`preload.ts:748-766`；`voucherCheckRules.ts:322-330`；`shared/types/ipc.d.ts:198-200,226`；`invoiceParsingWorkerCore.ts:67-75`；`HistorySalaryPage.vue:234-248`；`WorksheetView.vue:625,649,748,882-895`；`SalaryBriefPanel.vue:174`；`TownshipAllowanceCheckPanel.vue:103`；`AnnualAdjustmentPage.vue:312`；`RecordFormDialog.vue:59-61`；`ArchivedInvoiceList.vue:155-161,431-467`；`IntegratedPortalPage.vue:1695-1734`；`autoVoucherEntryScript.ts:833`
+- **触发条件**：北京时间 00:00–07:59 下载/合并文件、凭证合并全部失败、放错月份社保表、高页码导入历史工资、本地模式 0 勾选点写入、只读账号看工资详情抽屉等。
+- **影响**：早间文件名日期少一天且尾部多半截毫秒；凭证合并全部失败仍落盘 `_(总0张).pdf`；放错月份社保表误报“缺少所属期列”；`batchTotals.ts` 含 2 个 `0x00` 字节；年调合计浮点长尾小数、年度/月份输入框显示 `2026.00`、只读模式残留写按钮（后端有拦截）、0 勾选弹“已更新 0 人”、报账门户脚本日志未进推送面板等体验与维护瑕疵。
+- **证据**：各处代码均已逐一核实无数据损坏后果。
+- **把握程度**：确定
+- **建议优先级**：P3。体验、提示准确性、代码卫生与低概率非核心边界问题，按维护规范不得为此冒险大改核心逻辑。
+- **如何证明**：检查对应文件行号（如读取 `batchTotals.ts` 原始字节可见两处 `0x00`，11 月传 10 月社保表给 `parseSocialSecurityWorkbook` 观察 `periods` 为空误报缺列）。
+- **修复方向**：后续按模块维护窗口分批就地收敛（本地时区格式化、拦截 0 页合并 PDF、清除 `0x00` 字节、先收集社保 `periods` 再滤当期、补齐前端按钮禁用/页码复位/只读显隐与日志前缀）。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-44：仓库历史 DOM 快照与 3 个测试脚本中残留旧内网 API 密钥及符合校验位的身份证号样本
+
+- **类型**：潜在风险
+- **模块**：静态快照与测试夹具（`docs/data/` / `app/tests/` / `app/scripts/`）
+- **位置**：`docs/data/api-v2-dom.txt:50,8478-8483`；`docs/data/api-current-dom.txt:22`；`app/tests/unit/localSalarySnapshotMapping.test.ts:60-61`；`app/tests/unit/mobileInvoicePayee.test.ts:11`；`app/scripts/monthly-payroll-voucher-sheet.test.ts:112-125`（本清单不复述具体内容，按行号查看）
+- **触发条件**：仓库克隆分发或后续对外推广干净版拆分审计时。
+- **影响**：`api-v2-dom.txt` 含旧内网明道云全接口 `appKey`/`sign`（运行时无任何代码读取该文件）；3 个测试文件含合法校验位身份证号或标注某校真实月份汇总金额，与 `AGENTS.md`「敏感数据」脱敏虚构样例要求存在偏差。
+- **证据**：按行号核查属实；已对照 `R-GZ-20261012-01`（仓库为私有 GitHub 库），上述文件不在前次已核查名单内。
+- **把握程度**：确定（样本在库确定；姓名/证号是否对应真实自然人无法静态断言）
+- **建议优先级**：P3。私有仓库且明道云为旧内网地址，无直接公网暴露，但应在推广版拆分前脱敏清理。
+- **如何证明**：查阅上述文件对应行号。
+- **修复方向**：将单测中的合法校验位证号替换为明显虚构占位号（如 `0000` 结尾），打码或经人工确认移除无消费方的旧明道云 DOM 快照文本（若旧明道云仍在网建议轮换密钥）。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-45：`2.6.63` 剥离人事/统计及历史下线模块残留的死代码与双重打包无用静态资源汇总
+
+- **类型**：死代码
+- **模块**：跨模块死代码与构建打包配置
+- **位置**：
+  - `2.6.63` 人事剥离残留：`app/src/main/services/rankResumeImport.ts`（全文件 141 行，内含断链 `getWorksheetByName('人事信息')`）、`app/src/main/services/hrDetailChildParsers.ts`（全文件 89 行）、`app/src/main/services/excelImport.ts:26-29,94-100,536-539,1057-1077`（因 `\uXXXX` 转义漏删）、`WorksheetView.vue:135-147,390-455,950-1001` 与 `worksheetViewConfig.ts:9-26`（`showDetailTabs` 恒 `false` 的三页签分支）
+  - 已下线经费年报/预算静态资产与脚本：`app/public/rules/{说明库.json,学校属性.json,系统公式.xlsx,自定义公式.xlsx}`、`app/public/templates/{事业在职在编人员信息情况表.xls,事业退休人员信息情况表.xls,其他人员表.xls}`（同时打入 `app.asar` 与 `extraResources`）、`scripts/{createBudgetGovWorksheets.js,generateBudgetImportSource.js}`（误跑会污染 `worksheets-retained.json`）、`app/package.json:94-99`（将微信小程序源码打入桌面安装包）
+  - 零引用模块/转发壳/死分支：`app/src/main/services/sync/syncActivation.ts`、`app/src/main/automation/{registry.ts,injector-core/types.ts}`、`app/src/main/adapters/portal/types.ts`、`app/src/main/reimbursement/services/{hardwareFingerprint,licenseService,pushLog}.ts`、`app/src/renderer/src/integration/{voucherMergeScript,integrationModuleNavigationScript}.ts`、`app/src/renderer/src/automation/portalPushQueue.ts`、`app/src/renderer/src/reimbursement/style.css`、`monthlyPayroll.ts:352-404,1769-1946`（`processScope === 'social'` 不可达分支）、`integratedPayroll.ts:934-979`（无锁 `applyIntegratedWriteBackPlan`）、`townshipAllowance.ts:324-400`（重复无入口 `applyTownshipAllowanceIdCards`）、`worksheetFields.ts:29-129`（废弃且直写资源目录的 `worksheet:save-fields`）、`travel-web/server.js:788-910,1725-1761`（`410` 后的不可达审批路由）
+- **触发条件**：日常代码维护与构建打包安装包。
+- **影响**：增大主进程 bundle 与双实例安装包体积，保留无锁/写资源目录的废弃导出函数有被误调破坏护栏的风险。
+- **证据**：全仓 `app/src` 与 `app/tests` 引用检索核实（保留兼容的 `deprecated` 数据库表与 `autoSync.ts` 已排除在外）。
+- **把握程度**：确定
+- **建议优先级**：P3。不影响当前线上运行，按 `AGENTS.md` 删除代码/文件必须作为独立清理任务经人工确认后分批执行，严禁在修 bug 时顺手夹带。
+- **如何证明**：对上述路径逐项执行全仓 `git grep` 引用检索。
+- **修复方向**：单独立项经人工确认后分批清理无入口死文件、不可达分支与无用 `extraResources` 静态资源（保持 SQLite 表结构与 `syncTableRegistry.ts` 不变）。
+- **状态**：已修复（2026-12-01，经人工确认独立清理 19 个零引用残留文件/废规则目录、瘦身关联死分支与双实例安装包 `extraResources`；保留现有单测仍在引用的 `.xls` 兼容样本与开发隔离测试通道，工作区待提交）
+- **审查版本**：main / `655f995`
+
+### R-GZ-20261128-46：多处维护文档与 `2.6.63` 现行实现不一致（调资对人规则、备份范围、实例 2 路径、模块列表与构建命令说明）
+
+- **类型**：文档不一致
+- **模块**：项目维护文档（`docs/*` / `README.md` / `AGENTS.md` / `travel-web/*`）
+- **位置**：`docs/business-rules.md:200-206,262-263`；`docs/architecture.md:38`；`app/README.md:7,41,52-54`；`README.md:48`；`docs/development.md:41`；`AGENTS.md:429`；`app/installer/installer.copy2.nsh:56`；`app/reimbursement/miniprogram/README.md:8-11`；`travel-web/差旅审批系统开发计划.md:12-55`
+- **触发条件**：维护者或 AI 代理查阅文档理解业务规则与工程目录时。
+- **影响**：`docs/business-rules.md` 仍写调资按「人事信息」对人并回写人员编号、全量备份含已删除的「交换包」且漏列顶层「数据输出」；`app/README.md` 仍列预算/人事/统计模块与 `Electron 30`；`docs/architecture.md:38` 实例 2 程序目录漏写 `gongzibaozhang2` 子目录；多处文档仍写 `npm run build` 会自动编译 `.NET` 助手（实际已拆至 `build:helper`）。
+- **证据**：逐项对照 `2.6.63` 现行源码与 `app/package.json` 核实。
+- **把握程度**：确定
+- **建议优先级**：P3。纯文档滞后，易误导后续维护会话。
+- **如何证明**：对比上述文档行号与 `AGENTS.md:155-204`、`payrollInstance.ts`、`salaryBriefAdjustment.ts`、`app/package.json:11-12`。
+- **修复方向**：同步更新 `docs/business-rules.md`、`docs/architecture.md`、`app/README.md` 等说明文档（其中若修改 `AGENTS.md:429` 须先获用户明确确认）。
+- **状态**：已修复（2026-11-29，工作区待提交）
+- **审查版本**：main / `655f995`
+
+---
+
+### 5. 全仓主要测试缺口汇总
+
+1. **首次确认与跨阶段真实链路缺口**：身份证别名首次发现→确认→写库全链路（现有单测预插库表绕过了顺序倒置）、默认 `salary-workbook` 模式无工资表 Excel 端到端生成、同月同名工资表替换二次回写个税与归档。
+2. **源码字符串断言代替行为测试**：`batch4InvoiceAndPortal.test.ts:113-129`、`townshipIdentityConflict.test.ts` 仅用 `readFileSync(...).toContain(...)` 做文本匹配，未跑真实 SQLite 与服务函数；`batch4ImportReportAuditAndWipe.test.ts` 测了 `wipeAllWorksheetData` 却未测紧随其后的 `restoreRecycleBinBatch`（漏检 100% 崩溃）。
+3. **零单测覆盖的高复杂度模块**：`ofdParser.ts`、`voucherCheckRules.ts` / `ruleLibrary.ts`、`historySalaryPortal.ts`（多单位 `chooseAgency`）、`annualAdjustment.ts` + `annualAdjustmentHelpers.ts`（社保基数与个税年调主计划）、门户大型脚本（`voucherMergeScript` 多单位筛选、`autoVoucherGenerateScript`、`salaryQuotaMatchScript`、`salarySendReviewScript`、`recorderScript` XHR 脱敏）、微信小程序 `invoiceQr.js` 以及 `App.vue` / `SettingsDialog.vue` / `InvoiceList.vue` 挂载交互。
+4. **运行环境盲区**：`fullBackupRestore.test.ts` 未在 Windows 下模拟 `userData\lockfile` 独占句柄；`test-sync-server.cjs` 未传桌面真实拉取参数 `?status=pending,buyer_mismatch`；CI 未在真实 Windows Electron 二进制下执行 `[unit:electron]` 单测组。

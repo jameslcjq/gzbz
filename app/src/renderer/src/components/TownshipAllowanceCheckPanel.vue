@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { TownshipCheckApplyResult, TownshipCheckChangeView, TownshipCheckPreview } from '@shared/types'
 
@@ -8,6 +8,7 @@ import type { TownshipCheckApplyResult, TownshipCheckChangeView, TownshipCheckPr
  * 打开乡镇补贴页就自动比一次，作为"哪些人该调"的提醒；什么时候写入由用户决定。
  * 调低、清零默认不勾选，逐条确认。
  */
+const props = defineProps<{ refreshKey?: number }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const preview = ref<TownshipCheckPreview | null>(null)
@@ -83,6 +84,13 @@ const applyLabel = computed(() =>
     : `导出差异清单（${selectedKeys.value.length || preview.value?.changes.length || 0} 人）`
 )
 
+watch(
+  () => props.refreshKey,
+  () => {
+    if (!applying.value && !reverting.value) void runPreview()
+  }
+)
+
 onMounted(runPreview)
 </script>
 
@@ -100,7 +108,7 @@ onMounted(runPreview)
     <template v-if="preview && preview.changes.length">
       <div class="township-title-row">
         <span>已勾选 {{ selectedKeys.length }} 人（调低、清零默认不勾，请逐条确认）</span>
-        <el-button type="primary" size="small" :loading="applying" @click="apply">{{ applyLabel }}</el-button>
+        <el-button type="primary" size="small" :loading="applying" :disabled="!selectedKeys.length" @click="apply">{{ applyLabel }}</el-button>
       </div>
       <el-checkbox-group v-model="selectedKeys">
         <el-table :data="preview.changes" size="small" border max-height="320" :row-class-name="rowClass">

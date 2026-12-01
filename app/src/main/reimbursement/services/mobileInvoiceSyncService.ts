@@ -30,6 +30,7 @@ type ImportOptions = {
   advancePayeeName?: string
   payeeBank?: string
   payeeAccount?: string
+  confirmedTotalAmount?: number | string
 }
 
 export type MobileAccountInput = {
@@ -368,22 +369,62 @@ export async function pushAccountSubjects(): Promise<{ pushed: number }> {
   return { pushed: Number(body.count ?? subjects.length) }
 }
 
-function findExistingInvoiceId(capture: any): number | null {
+function findExistingInvoiceRow(capture: any): { id: number; file_path: string; status: string; notes: string } | null {
+  const localId = Number(capture?.local_invoice_id || 0)
+  if (Number.isInteger(localId) && localId > 0) {
+    const byLocalId = getDb().prepare(`
+      SELECT id, COALESCE(file_path, '') AS file_path, COALESCE(status, '') AS status, COALESCE(notes, '') AS notes
+      FROM invoice
+      WHERE id = ?
+      LIMIT 1
+    `).get(localId) as any
+    if (byLocalId?.id) {
+      return {
+        id: Number(byLocalId.id),
+        file_path: text(byLocalId.file_path),
+        status: text(byLocalId.status),
+        notes: text(byLocalId.notes),
+      }
+    }
+  }
   const invoiceNo = text(capture.invoice_no)
   if (!invoiceNo) return null
   const invoiceCode = text(capture.invoice_code)
   const row = invoiceCode
     ? getDb().prepare(`
-      SELECT id FROM invoice
+      SELECT id, COALESCE(file_path, '') AS file_path, COALESCE(status, '') AS status, COALESCE(notes, '') AS notes
+      FROM invoice
       WHERE invoice_no = ? AND COALESCE(invoice_code, '') = ?
       LIMIT 1
     `).get(invoiceNo, invoiceCode) as any
     : getDb().prepare(`
-      SELECT id FROM invoice
+      SELECT id, COALESCE(file_path, '') AS file_path, COALESCE(status, '') AS status, COALESCE(notes, '') AS notes
+      FROM invoice
       WHERE invoice_no = ?
       LIMIT 1
     `).get(invoiceNo) as any
-  return row?.id ? Number(row.id) : null
+  if (!row?.id) return null
+  return {
+    id: Number(row.id),
+    file_path: text(row.file_path),
+    status: text(row.status),
+    notes: text(row.notes),
+  }
+}
+
+function cleanupDownloadedAttachments(items: DownloadedAttachment[], keepPaths = new Set<string>()) {
+  for (const item of items) {
+    if (!item.localPath || keepPaths.has(item.localPath)) continue
+    try {
+      if (fs.existsSync(item.localPath)) fs.unlinkSync(item.localPath)
+    } catch {
+      // 临时清理失败不覆盖主业务错误
+    }
+  }
+}
+
+function localYearMonth(now = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 }
 
 function markMobileCaptureImported(captureId: string, invoiceId: number) {
@@ -468,7 +509,9 @@ function upsertMobileCapture(item: any) {
       account_subject = excluded.account_subject,
       version = excluded.version,
       sync_state = CASE
-        WHEN mobile_invoice_captures.sync_state IN ('imported', 'ignored', 'ack_failed')
+        WHEN mobile_invoice_captures.sync_state = 'ignored'
+          THEN mobile_invoice_captures.sync_state
+        WHEN mobile_invoice_captures.sync_state IN ('imported', 'ack_failed') AND excluded.status != 'pending'
           THEN mobile_invoice_captures.sync_state
         ELSE excluded.sync_state
       END,
@@ -709,7 +752,7 @@ async function downloadCaptureAttachments(capture: any): Promise<DownloadedAttac
   if (!attachments.length) return []
   const baseConfig = getCaptureConfig()
   const config = { ...baseConfig, tenantId: text(capture?.tenant_id) || baseConfig.tenantId }
-  const ym = new Date().toISOString().slice(0, 7)
+  const ym = localYearMonth()
   const dir = path.join(getInvoiceArchiveDir(), 'mobile', ym)
   const downloaded: DownloadedAttachment[] = []
 
@@ -790,13 +833,41 @@ async function ackRemoteImport(capture: any, invoiceId: number, options: ImportO
   }
 }
 
+function resolveValidatedMobileTotalAmount(capture: any, options: ImportOptions): {
+  totalAmount: number
+  manualConfirmed: boolean
+} {
+  const manualOverride = num(options.confirmedTotalAmount)
+  const capturedTotal = num(capture.total_amount)
+  const amountWithoutTax = num(capture.amount_without_tax)
+  if (manualOverride !== undefined) {
+    if (manualOverride <= 0) {
+      throw new Error('人工确认的含税总额必须大于 0 元')
+    }
+    return { totalAmount: Math.round(manualOverride * 100) / 100, manualConfirmed: true }
+  }
+  if (capturedTotal !== undefined && capturedTotal <= 0) {
+    throw new Error('零金额或红字负数发票不能直接入库，请在待核实列表核对处理或忽略')
+  }
+  const isTraditionalUnverifiedOnlyNet =
+    Boolean(text(capture.invoice_code)) &&
+    text(capture.verify_status) !== 'verified' &&
+    !text(capture.qr_raw).startsWith('MANUAL:') &&
+    capturedTotal === undefined &&
+    amountWithoutTax !== undefined
+  if (isTraditionalUnverifiedOnlyNet || capturedTotal === undefined) {
+    throw new Error('缺少已核实的含税总额（仅含不含税金额或尚未查验成功），已留在手机待核实列表，请核对票面补填含税总额后再写入')
+  }
+  return { totalAmount: Math.round(capturedTotal * 100) / 100, manualConfirmed: false }
+}
+
 function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttachments: DownloadedAttachment[]) {
   const verifyResult = parseJson(capture.verify_result_json)
   const raw = parseJson(capture.raw_json)
   const sellerName = text(capture.seller_name)
   const proxyPayeeName = extractMobileProxyPayeeName(capture, verifyResult, raw)
   const vendorPayeeName = proxyPayeeName || sellerName
-  const totalAmount = num(capture.total_amount)
+  const { totalAmount, manualConfirmed } = resolveValidatedMobileTotalAmount(capture, options)
   const amountWithoutTax = num(capture.amount_without_tax)
   const taxAmount = num(capture.tax_amount)
   const sellerBank = splitBankAccount(findDeepValue(verifyResult, ['salerBank', 'sellerBankAccount', 'sellerBank']))
@@ -841,6 +912,9 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
   for (const item of failedAttachments) {
     notes.push(`[附件同步失败] ${item.fileName}: ${item.error}`)
   }
+  if (manualConfirmed && num(capture.total_amount) === undefined) {
+    notes.push(`[人工确认含税总额] 扫码未返回含税总额（不含税金额 ${amountWithoutTax ?? '-'}），人工核对补填价税合计 ${totalAmount.toFixed(2)} 元。`)
+  }
 
   return {
     invoice_code: text(capture.invoice_code),
@@ -865,7 +939,7 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
     payee_type: payeeType,
     reimburser_name: reimburserName,
     payee_name: payeeName,
-    pay_amount: totalAmount ?? amountWithoutTax,
+    pay_amount: totalAmount,
     payee_bank: payeeBank,
     payee_account: payeeAccount,
     payee_match_status: '',
@@ -886,16 +960,53 @@ function buildInvoiceData(capture: any, options: ImportOptions, downloadedAttach
   }
 }
 
+async function backfillMissingInvoiceAttachment(
+  existing: { id: number; file_path: string; status: string; notes: string },
+  capture: any
+): Promise<void> {
+  if (existing.file_path && fs.existsSync(existing.file_path)) return
+  if (existing.status === '已报销') return
+  const expected = attachmentListFromCapture(capture)
+  if (!expected.length) return
+  const downloaded = await downloadCaptureAttachments(capture)
+  const saved = downloaded.filter((item) => item.localPath)
+  const failed = downloaded.filter((item) => item.error)
+  if (!saved.length && failed.length) {
+    cleanupDownloadedAttachments(downloaded)
+    throw new Error(`手机附件下载失败：${failed[0].error}`)
+  }
+  if (!saved.length) return
+  const primary = saved[0]
+  const keepPaths = new Set(saved.map((item) => item.localPath!).filter(Boolean))
+  try {
+    const cleanedNotes = existing.notes
+      .split('\n')
+      .filter((line) => !line.startsWith('[附件同步失败]'))
+      .join('\n')
+      .trim()
+    getDb().prepare(`
+      UPDATE invoice
+      SET file_path = ?, file_hash = COALESCE(?, file_hash), notes = ?
+      WHERE id = ? AND COALESCE(file_path, '') = ''
+    `).run(primary.localPath || '', primary.fileHash || null, cleanedNotes, existing.id)
+  } catch (error) {
+    cleanupDownloadedAttachments(downloaded)
+    throw error
+  }
+  cleanupDownloadedAttachments(downloaded, keepPaths)
+}
+
 async function importMobileCaptureRow(capture: any, options: ImportOptions): Promise<ImportResult> {
   if (capture.status === 'buyer_mismatch' || capture.sync_state === 'buyer_mismatch') {
     throw new Error('发票购方单位与当前绑定单位不一致，不能自动入库')
   }
-  const existingInvoiceId = findExistingInvoiceId(capture)
-  if (existingInvoiceId) {
-    markMobileCaptureImported(capture.id, existingInvoiceId)
+  const existingInvoice = findExistingInvoiceRow(capture)
+  if (existingInvoice) {
+    await backfillMissingInvoiceAttachment(existingInvoice, capture)
+    markMobileCaptureImported(capture.id, existingInvoice.id)
     let ackError = ''
     try {
-      await ackRemoteImport(capture, existingInvoiceId, options)
+      await ackRemoteImport(capture, existingInvoice.id, options)
     } catch (error: any) {
       getDb().prepare(`
         UPDATE mobile_invoice_captures
@@ -904,10 +1015,21 @@ async function importMobileCaptureRow(capture: any, options: ImportOptions): Pro
       `).run(capture.id)
       ackError = error.message || String(error)
     }
-    return { invoiceId: existingInvoiceId, ackError, reused: true }
+    return { invoiceId: existingInvoice.id, ackError, reused: true }
   }
 
+  // 入库前先校验含税总额有效且为正数，避免查验失败仅含不含税额或零/负金额票提前下载附件或静默入库。
+  resolveValidatedMobileTotalAmount(capture, options)
+
+  const expectedAttachments = attachmentListFromCapture(capture)
   const downloadedAttachments = await downloadCaptureAttachments(capture)
+  const savedAttachments = downloadedAttachments.filter((item) => item.localPath)
+  const failedAttachments = downloadedAttachments.filter((item) => item.error)
+  if (expectedAttachments.length > 0 && failedAttachments.length > 0 && savedAttachments.length === 0) {
+    cleanupDownloadedAttachments(downloadedAttachments)
+    throw new Error(`手机附件下载失败：${failedAttachments[0].error}`)
+  }
+
   const data = normalizeBlanksForInsert(buildInvoiceData(capture, options, downloadedAttachments))
   const hardDup = findHardDuplicate({
     qrRaw: data.qr_raw,
@@ -917,6 +1039,16 @@ async function importMobileCaptureRow(capture: any, options: ImportOptions): Pro
   })
   if (hardDup?.existing?.id) {
     const reusedId = Number(hardDup.existing.id)
+    const existingFilePath = text(hardDup.existing.file_path)
+    if (!existingFilePath && savedAttachments.length > 0 && text(hardDup.existing.status) !== '已报销') {
+      getDb().prepare(`
+        UPDATE invoice
+        SET file_path = ?, file_hash = COALESCE(?, file_hash)
+        WHERE id = ? AND COALESCE(file_path, '') = ''
+      `).run(savedAttachments[0].localPath || '', savedAttachments[0].fileHash || null, reusedId)
+    } else {
+      cleanupDownloadedAttachments(downloadedAttachments)
+    }
     markMobileCaptureImported(capture.id, reusedId)
     let ackError = ''
     try {
@@ -931,17 +1063,23 @@ async function importMobileCaptureRow(capture: any, options: ImportOptions): Pro
     }
     return { invoiceId: reusedId, ackError, reused: true }
   }
-  const invoiceId = runInTransaction(() => {
-    const bankResult = reconcileMobileBankAccount(data.payee_name, data.payee_bank, data.payee_account)
-    if (bankResult.conflict) {
-      data.payee_match_status = 'bank_conflict'
-      const conflictNote = `[银行收款信息冲突，待人工核实] 卡号"${data.payee_account}"已登记于"${bankResult.existingOwner}"，与当前收款人"${data.payee_name}"不一致，核实修正前禁止生成报账支付数据。`
-      data.notes = data.notes ? `${data.notes}\n${conflictNote}` : conflictNote
-    }
-    const id = Number((repos as any).invoice.insert(data))
-    markMobileCaptureImported(capture.id, id)
-    return id
-  })
+  let invoiceId = 0
+  try {
+    invoiceId = runInTransaction(() => {
+      const bankResult = reconcileMobileBankAccount(data.payee_name, data.payee_bank, data.payee_account)
+      if (bankResult.conflict) {
+        data.payee_match_status = 'bank_conflict'
+        const conflictNote = `[银行收款信息冲突，待人工核实] 卡号"${data.payee_account}"已登记于"${bankResult.existingOwner}"，与当前收款人"${data.payee_name}"不一致，核实修正前禁止生成报账支付数据。`
+        data.notes = data.notes ? `${data.notes}\n${conflictNote}` : conflictNote
+      }
+      const id = Number((repos as any).invoice.insert(data))
+      markMobileCaptureImported(capture.id, id)
+      return id
+    })
+  } catch (error) {
+    cleanupDownloadedAttachments(downloadedAttachments)
+    throw error
+  }
 
   let ackError = ''
   try {

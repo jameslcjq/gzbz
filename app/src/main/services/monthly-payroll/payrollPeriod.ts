@@ -32,8 +32,13 @@ export function formatPayrollPeriod(period: PayrollPeriod): string {
 
 export function parsePeriodInt(value: unknown): number {
   if (value === null || value === undefined || value === '') return 0
-  const parsed = Number(String(value).replace(/[^\d]/g, ''))
-  return Number.isFinite(parsed) ? parsed : 0
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value > 0 ? value : 0
+  }
+  const matched = String(value).match(/^\s*(\d+)(?:\.0+)?\s*[年月]?\s*$/)
+  if (!matched) return 0
+  const parsed = Number(matched[1])
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0
 }
 
 export function toPayrollPeriod(yearValue: unknown, monthValue: unknown): PayrollPeriod | undefined {

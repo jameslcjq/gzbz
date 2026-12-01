@@ -114,7 +114,15 @@ export async function currentTemporaryPayrollPeriod(): Promise<string> {
       'SELECT field_configs_json FROM history_salary_periods WHERE unit_key=?', [unit.unitKey])
     const next = histories.flatMap(history => schoolHireCloseReceipts(JSON.parse(history.field_configs_json) as HistorySalaryFieldConfig[]))
       .map(receipt => receipt.nextPeriod).sort().at(-1)
-    if (next) return next
+    if (next) {
+      const newerUnarchived = await get<{ year: number; month: number }>(
+        database,
+        "SELECT year,month FROM temporary_payroll_periods WHERE unit_key=? AND is_current=1 AND status != 'archived' ORDER BY year DESC,month DESC LIMIT 1",
+        [unit.unitKey]
+      )
+      const latestPeriod = newerUnarchived ? `${newerUnarchived.year}-${String(newerUnarchived.month).padStart(2, '0')}` : undefined
+      return latestPeriod && latestPeriod > next ? latestPeriod : next
+    }
   }
   const latest = await get<{ year: number; month: number }>(await getDatabase(),
     "SELECT year,month FROM temporary_payroll_periods WHERE unit_key=? AND is_current=1 ORDER BY CASE WHEN status='archived' THEN 1 ELSE 0 END,year DESC,month DESC LIMIT 1", [unit.unitKey])

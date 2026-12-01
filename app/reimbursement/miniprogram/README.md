@@ -2,10 +2,10 @@
 
 ## 打开项目
 
-使用微信开发者工具打开当前目录：
+使用微信开发者工具打开当前仓库下的小程序目录：
 
 ```text
-E:\账务辅助\miniprogram
+E:\工资报账\app\reimbursement\miniprogram
 ```
 
 首次打开后，把 `project.config.json` 里的 `appid` 从 `touristappid` 改成旧小程序 AppID。
@@ -15,7 +15,7 @@ E:\账务辅助\miniprogram
 先启动同步后端：
 
 ```powershell
-node server/sync-server.cjs
+node ../server/sync-server.cjs
 ```
 
 默认本地服务地址：

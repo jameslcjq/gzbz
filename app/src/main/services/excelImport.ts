@@ -23,10 +23,6 @@ import {
 } from './worksheetInference'
 import { readWorkbookRows } from './excelWorkbookRows'
 import { normalizeTownshipAllowanceImportedRows } from './township-allowance/townshipAllowance'
-import {
-  normalizeRankResumeImportedRows,
-  type RankResumeImportAdjustment
-} from './rankResumeImport'
 import { readUnitSettings } from './unitSettings'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
 import { applyIntegratedComputedFieldsToRows } from './monthly-payroll/integratedPayrollRules'
@@ -92,12 +88,8 @@ const identityFieldNames = new Set([
 ])
 
 const worksheetUniqueFieldNames = new Map<string, string>([
-  ['\u5c97\u4f4d\u5de5\u8d44\u5bf9\u7167', '\u91d1\u989d'],
-  ['\u85aa\u7ea7\u5de5\u8d44\u5bf9\u7167', '\u85aa\u7ea7\u5de5\u8d44'],
   ['\u4e61\u9547\u5de5\u4f5c\u5e74\u9650\u5bf9\u7167', '\u91d1\u989d']
 ])
-
-const worksheetsWithoutIdentityDedupe = new Set(['\u804c\u7ea7\u7b80\u5386'])
 
 const unitNameHeaderNames = new Set([
   '单位名称',
@@ -353,6 +345,11 @@ async function commitExcelImportInternal(
     .filter((entry): entry is { targetWorksheet: ReturnType<typeof readWorksheetMetadata>[number]; targetRows: Array<Record<string, unknown>> } =>
       Boolean(entry.targetWorksheet) && entry.targetRows.length > 0
     )
+    .sort((left, right) => {
+      const leftPrimary = left.targetWorksheet.name === worksheet.name ? 1 : 0
+      const rightPrimary = right.targetWorksheet.name === worksheet.name ? 1 : 0
+      return leftPrimary - rightPrimary
+    })
 
   if (splitEntries.length === 0) {
     throw new Error(`分流后没有可导入的行（依据字段：${splitConfig.field}）`)
@@ -368,6 +365,23 @@ async function commitExcelImportInternal(
       })
       summaries.push(summary)
     }
+    const primaryInTx =
+      summaries.find((item) => item.worksheetName === worksheet.name) ?? summaries[summaries.length - 1]
+    const othersInTx = summaries.filter((item) => item.id !== primaryInTx.id)
+    if (othersInTx.length > 0) {
+      const extra = othersInTx
+        .map((item) => `${item.worksheetName} ${item.rowCount} 行（批次 #${item.id}）`)
+        .join('；')
+      const combinedMessage = `${primaryInTx.message ?? ''}；分流另导入 ${extra}`
+      const totalImportedRows = summaries.reduce((sum, item) => sum + item.rowCount, 0)
+      primaryInTx.message = combinedMessage
+      primaryInTx.splitSummaries = othersInTx
+      await run(
+        database,
+        'UPDATE import_logs SET imported_rows = ?, message = ? WHERE batch_id = ?',
+        [totalImportedRows, combinedMessage, primaryInTx.id]
+      )
+    }
     await run(database, 'COMMIT')
   } catch (error) {
     await run(database, 'ROLLBACK').catch(() => undefined)
@@ -376,14 +390,7 @@ async function commitExcelImportInternal(
   await refreshAllPersonnelStatuses(database)
 
   const primary =
-    summaries.find((item) => item.worksheetName === worksheet.name) ?? summaries[0]
-  const others = summaries.filter((item) => item.id !== primary.id)
-  if (others.length > 0) {
-    const extra = others
-      .map((item) => `${item.worksheetName} ${item.rowCount} 行（批次 #${item.id}）`)
-      .join('；')
-    primary.message = `${primary.message ?? ''}；分流另导入 ${extra}`
-  }
+    summaries.find((item) => item.worksheetName === worksheet.name) ?? summaries[summaries.length - 1]
   await markIntegratedImportPeriodOutdated(integratedPeriod)
   return primary
 }
@@ -533,10 +540,6 @@ async function insertRowsAsBatch(
   await validateImportedUnitIdentity(sourceName, worksheet, rows, columns, headerMap)
   const uniqueColumnName = findUniqueColumnName(worksheet.name, columns)
   const partitionColumnNames = findPartitionColumnNames(worksheet.name, columns)
-  const rankResumeAdjustment =
-    worksheet.name === '\u804c\u7ea7\u7b80\u5386'
-      ? await normalizeRankResumeImportedRows(rows)
-      : undefined
   const tableName = quoteIdentifier(worksheet.name)
   const database = await getDatabase()
   let sanitizedRows = dedupeRowsByUniqueKey(rows, headerMap, uniqueColumnName, partitionColumnNames)
@@ -705,7 +708,6 @@ async function insertRowsAsBatch(
     worksheet.name,
     insertedRows + updatedRows,
     townshipAdjustment,
-    rankResumeAdjustment,
     retainedImportCleanup,
     [
       ...buildIntegratedComputedMessages(integratedComputedSummary)
@@ -1027,7 +1029,6 @@ function buildImportMessage(
   worksheetName: string,
   importedRows: number,
   townshipAdjustment?: { adjustedRows: number; refreshedRows: number },
-  rankResumeAdjustment?: RankResumeImportAdjustment,
   retainedImportCleanup?: RetainedImportCleanup,
   budgetAlignmentMessages: string[] = []
 ): string {
@@ -1051,28 +1052,6 @@ function buildImportMessage(
       parts.push(
         `\u6267\u884c\u65f6\u95f4\u4e3a\u5f53\u5e74\u6216\u65e0\u9700\u52a0\u5e74\uff0c\u5237\u65b0\u65b0\u6807\u51c6 ${townshipAdjustment.refreshedRows} \u884c`
       )
-    }
-  }
-
-  if (rankResumeAdjustment) {
-    const rankParts: string[] = []
-    if (rankResumeAdjustment.filledNameRows > 0) {
-      rankParts.push(`\u8865\u9f50\u7a7a\u59d3\u540d ${rankResumeAdjustment.filledNameRows} \u884c`)
-    }
-    if (rankResumeAdjustment.filledIdCardRows > 0) {
-      rankParts.push(`\u8865\u5145\u8eab\u4efd\u8bc1\u53f7 ${rankResumeAdjustment.filledIdCardRows} \u884c`)
-    }
-    if (rankResumeAdjustment.missingNameRows > 0) {
-      rankParts.push(`\u7f3a\u5c11\u59d3\u540d ${rankResumeAdjustment.missingNameRows} \u884c`)
-    }
-    if (rankResumeAdjustment.notFoundRows > 0) {
-      rankParts.push(`\u4eba\u4e8b\u4fe1\u606f\u672a\u627e\u5230 ${rankResumeAdjustment.notFoundRows} \u884c`)
-    }
-    if (rankResumeAdjustment.duplicateRows > 0) {
-      rankParts.push(`\u4eba\u4e8b\u4fe1\u606f\u91cd\u540d ${rankResumeAdjustment.duplicateRows} \u884c`)
-    }
-    if (rankParts.length > 0) {
-      parts.push(`\u804c\u7ea7\u7b80\u5386\uff1a${rankParts.join('\uff0c')}`)
     }
   }
 
@@ -1136,7 +1115,6 @@ function findUniqueColumnName(
   worksheetName: string,
   columns: Array<{ field: WorksheetMeta['fields'][number]; columnName: string }>
 ): string | undefined {
-  if (worksheetsWithoutIdentityDedupe.has(worksheetName)) return undefined
   const configuredFieldName = worksheetUniqueFieldNames.get(worksheetName)
   if (configuredFieldName) {
     return columns.find((column) => column.field.name === configuredFieldName)?.columnName

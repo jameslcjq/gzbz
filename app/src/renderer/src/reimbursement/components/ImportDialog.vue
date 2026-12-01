@@ -133,6 +133,7 @@ const readHeaders = async () => {
   const res = await window.api.import.readHeaders(filePath.value)
   if (res.success) {
     excelHeaders.value = (res as any).headers
+    const allowedCols = new Set(dbColumns.value)
     // Auto map simple heuristic
     mappingData.value = (res as any).headers.map((h: string) => {
       // 真实项目中可以加载预置默认模板
@@ -182,7 +183,8 @@ const readHeaders = async () => {
         '默认摘要': 'default_summary',
         '来源': 'source',
       }
-      return { excelHeader: h, dbField: alias[h] || '' }
+      const candidate = alias[h] || ''
+      return { excelHeader: h, dbField: allowedCols.has(candidate) ? candidate : '' }
     })
     activeStep.value = 1
   } else {
@@ -226,8 +228,17 @@ const executeImport = async () => {
   isImporting.value = false
 
   if (res.success) {
+    const inserted = Number((res as any).insertedCount || 0)
     const skipped = Number((res as any).skippedCount || 0)
-    ElMessage.success(`导入成功，共写入 ${(res as any).insertedCount} 条记录${skipped > 0 ? `，跳过 ${skipped} 条` : ''}`)
+    if (inserted <= 0) {
+      ElMessage.warning(
+        skipped > 0
+          ? `未写入新记录（共跳过 ${skipped} 条重复或无效行）`
+          : '未导入任何有效记录，请检查字段映射或表格内容'
+      )
+      return
+    }
+    ElMessage.success(`导入成功，共写入 ${inserted} 条记录${skipped > 0 ? `，跳过 ${skipped} 条` : ''}`)
     activeStep.value = 0
     filePath.value = ''
     selectedTable.value = props.defaultTable

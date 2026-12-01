@@ -29,6 +29,7 @@ import {
   reimbursementPrinters,
   reimbursementPrintSettings,
   saveReimbursementPrinter,
+  vReimbursementPrintPreview,
 } from './reimbursementPrint'
 
 type TravelFilter = 'unreimbursed' | 'reimbursed' | 'all'
@@ -486,10 +487,11 @@ async function openImportFile(): Promise<void> {
   if (!res.success) ElMessage.error('打开导入表失败：' + res.error)
 }
 
+const batchPrintRootRef = ref<HTMLElement | null>(null)
 async function printBatchDetail(): Promise<void> {
   if (!reimbursePackage.value) return
   await nextTick()
-  await printReimbursementTab('detail')
+  await printReimbursementTab('detail', batchPrintRootRef.value)
 }
 
 
@@ -747,8 +749,8 @@ watchSyncDataRefresh(
           <el-button size="small" type="success" @click="openImportFile">打开导入表</el-button>
         </div>
 
-        <div class="reimburse-print-root travel-batch-print-root">
-          <section class="travel-batch-print-sheet">
+        <div ref="batchPrintRootRef" v-reimbursement-print-preview="'detail'" class="reimburse-print-root travel-batch-print-root">
+          <section class="print-sheet travel-batch-print-sheet">
             <h2>{{ reimbursePackage.unitName }}{{ printMonth }}月份报账明细表</h2>
             <div class="travel-batch-meta">批次：{{ reimbursePackage.batchNo }}　日期：{{ reimbursePackage.date }}</div>
             <table>
@@ -1028,6 +1030,8 @@ watchSyncDataRefresh(
 
 .money-cell { text-align: right !important; white-space: nowrap; }
 .total-row { font-weight: 700; }
+.travel-batch-print-root :deep(.reimbursement-generated-pages) { display: none; }
+.travel-batch-print-root :deep(.reimbursement-preview-error) { padding: 10px 12px; color: #a12622; background: #fff2ee; font-size: 13px; }
 
 @media print {
   :global(.travel-detail-overlay) {
@@ -1045,7 +1049,17 @@ watchSyncDataRefresh(
     left: 0 !important;
     top: 0 !important;
     width: 100% !important;
-    padding: 0 !important;
+    padding: 0 !important; }
+  :global(.travel-batch-print-root .reimbursement-preview-source),
+  :global(.travel-batch-print-root .reimbursement-preview-error),
+  :global(.travel-batch-print-root .report-preview-page-label),
+  :global(.travel-batch-print-root .reimbursement-preview-measuring) { display: none !important; }
+  :global(.travel-batch-print-root .reimbursement-generated-pages) { display: block !important; }
+  :global(.travel-batch-print-root .print-preview-page) {
+    height: 297mm !important; margin: 0 !important; box-shadow: none;
+    break-inside: avoid; page-break-inside: avoid; break-after: page; page-break-after: always;
+  }
+  :global(.travel-batch-print-root .print-preview-page:last-child) { break-after: auto; page-break-after: auto;
   }
   @page {
     size: A4 portrait;

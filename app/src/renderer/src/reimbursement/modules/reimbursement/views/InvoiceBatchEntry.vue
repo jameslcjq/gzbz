@@ -8,7 +8,8 @@
       <el-row :gutter="16">
         <el-col :span="8"><el-form-item label="收款单位">
           <el-autocomplete v-model="common.payee_name" :fetch-suggestions="queryAccounts"
-            value-key="payee_name" placeholder="输入或选择收款单位（选填）" style="width:100%" @select="selectAccount" />
+            value-key="payee_name" placeholder="输入或选择收款单位（选填）" style="width:100%"
+            @select="selectAccount" @blur="recheckAllRowDuplicates" />
         </el-form-item></el-col>
         <el-col :span="8"><el-form-item label="开户行"><el-input v-model="common.payee_bank" /></el-form-item></el-col>
         <el-col :span="8"><el-form-item label="银行账号"><el-input v-model="common.payee_account" /></el-form-item></el-col>
@@ -173,9 +174,16 @@ async function queryAccounts(query: string, callback: (items: any[]) => void) {
     callback(result.success ? result.data || [] : [])
   } catch { callback([]) }
 }
+function recheckAllRowDuplicates() {
+  for (const row of rows.value) {
+    if (!row.savedId) void checkRowDuplicate(row)
+  }
+}
+
 function selectAccount(account: Record<string, any>) {
   common.payee_bank = account.payee_bank || ''
   common.payee_account = account.payee_account || ''
+  recheckAllRowDuplicates()
 }
 async function save() {
   if (saving.value) return

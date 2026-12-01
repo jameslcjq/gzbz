@@ -74,7 +74,14 @@ export async function readConfirmedIdentityAliasMap(
   for (const row of rows) {
     const sourceIdCard = normalizeIdCard(row.source_id_card)
     const targetIdCard = normalizeIdCard(row.target_id_card)
-    if (sourceIdCard && targetIdCard) result.set(sourceIdCard, targetIdCard)
+    if (!sourceIdCard || !targetIdCard || sourceIdCard === targetIdCard) continue
+    const existing = result.get(sourceIdCard)
+    if (existing && existing !== targetIdCard) {
+      throw new Error(
+        `身份核对发现证件号码 ${sourceIdCard} 存在多条已确认身份别名冲突（${existing}、${targetIdCard}），请先在设置或数据中核实后再继续`
+      )
+    }
+    result.set(sourceIdCard, targetIdCard)
   }
   return result
 }

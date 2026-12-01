@@ -114,17 +114,28 @@ function canManageSelectedSchool() {
 }
 
 
+let settingsLoadSeq = 0
+let applicationsLoadSeq = 0
+
 async function loadSettings() {
-  state.settings = await api(`/api/settings/travel?school_id=${state.selectedSchoolId || ''}`)
+  const targetSchoolId = state.selectedSchoolId
+  const seq = ++settingsLoadSeq
+  const data = await api(`/api/settings/travel?school_id=${targetSchoolId || ''}`)
+  if (seq !== settingsLoadSeq || state.selectedSchoolId !== targetSchoolId) return
+  state.settings = data
 }
 
 async function loadApplications() {
+  const targetSchoolId = state.selectedSchoolId
+  const seq = ++applicationsLoadSeq
   const params = new URLSearchParams()
-  if (state.selectedSchoolId) params.set('school_id', state.selectedSchoolId)
+  if (targetSchoolId) params.set('school_id', targetSchoolId)
   if (state.filters.status) params.set('status', state.filters.status)
   if (state.filters.month) params.set('month', state.filters.month)
   if (state.filters.keyword) params.set('keyword', state.filters.keyword)
-  state.applications = await api(`/api/travel/applications?${params}`)
+  const list = await api(`/api/travel/applications?${params}`)
+  if (seq !== applicationsLoadSeq || state.selectedSchoolId !== targetSchoolId) return
+  state.applications = list
   const ids = new Set(state.applications.map((item) => Number(item.id)))
   state.selected = new Set([...state.selected].filter((id) => ids.has(id)))
 }
@@ -414,10 +425,12 @@ function bindShell() {
   const schoolSwitcher = document.getElementById('schoolSwitcher')
   if (schoolSwitcher) {
     schoolSwitcher.addEventListener('change', async () => {
-      state.selectedSchoolId = Number(schoolSwitcher.value)
-      localStorage.setItem('travel_web_school_id', String(state.selectedSchoolId))
+      const targetSchoolId = Number(schoolSwitcher.value)
+      state.selectedSchoolId = targetSchoolId
+      localStorage.setItem('travel_web_school_id', String(targetSchoolId))
       state.selected = new Set()
       await Promise.all([loadSettings(), loadApplications(), loadAuthCenterStatus()])
+      if (state.selectedSchoolId !== targetSchoolId) return
       render()
     })
   }
@@ -614,20 +627,46 @@ function showApplicationForm(detail = null) {
   }
   if (!readOnly) bindLineEvents(modal)
   updateFormSummary(modal)
+  let saving = false
+  let persistedId = isEdit ? Number(detail.id) : 0
+  const uploadedFiles = new WeakSet()
+  const submitBtn = form.querySelector('button[type="submit"]')
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
+    if (saving) return
+    const payload = collectApplicationForm(form)
+    for (let i = 0; i < payload.lines.length; i += 1) {
+      const line = payload.lines[i]
+      if (!line.travel_date) {
+        toast(`第${i + 1}条明细缺少日期`)
+        return
+      }
+      if (line.start_date && line.end_date && line.end_date < line.start_date) {
+        toast(`第${i + 1}条明细结束日期不能早于起始日期`)
+        return
+      }
+      if (!(Number(line.days) > 0)) {
+        toast(`第${i + 1}条明细天数必须大于0`)
+        return
+      }
+    }
+    saving = true
+    if (submitBtn) submitBtn.disabled = true
     try {
-      const payload = collectApplicationForm(form)
-      const saved = isEdit
-        ? await api(`/api/travel/applications/${detail.id}`, { method: 'PUT', body: JSON.stringify(payload) })
+      const saved = persistedId > 0
+        ? await api(`/api/travel/applications/${persistedId}`, { method: 'PUT', body: JSON.stringify(payload) })
         : await api('/api/travel/applications', { method: 'POST', body: JSON.stringify(payload) })
-      await uploadSelectedFiles(saved.id, modal.querySelector('#attachmentInput')?.files)
+      persistedId = Number(saved.id) || persistedId
+      await uploadSelectedFiles(persistedId, modal.querySelector('#attachmentInput')?.files, uploadedFiles)
       await loadApplications()
       modal.remove()
       render()
       toast('差旅登记已保存')
     } catch (error) {
       toast(error.message)
+    } finally {
+      saving = false
+      if (submitBtn) submitBtn.disabled = false
     }
   })
 }
@@ -641,8 +680,13 @@ function attachmentHtml(detail) {
   `
 }
 
+function localTodayText() {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
 function defaultLine() {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localTodayText()
   return {
     travel_date: today,
     start_place: '',
@@ -739,27 +783,34 @@ function collectApplicationForm(form) {
     traveler_count: Math.max(1, Math.round(Number(fd.get('traveler_count'))) || 1),
     transport: fd.get('transport'),
     remark: fd.get('remark'),
-    lines: rows.map((row) => ({
-      travel_date: row.querySelector('[name="travel_date"]').value,
-      start_place: row.querySelector('[name="start_place"]').value,
-      end_place: row.querySelector('[name="end_place"]').value,
-      purpose: row.querySelector('[name="purpose"]').value,
-      days: numberInput(row, 'days'),
-      allowance_standard: numberInput(row, 'allowance_standard'),
-      transport_fee: numberInput(row, 'transport_fee'),
-      hotel_fee: numberInput(row, 'hotel_fee'),
-      hotel_nights: row.querySelector('[name="hotel_nights"]')?.value || null,
-      meal_allowance: numberInput(row, 'meal_allowance'),
-      city_transport_fee: numberInput(row, 'city_transport_fee'),
-      insurance_fee: numberInput(row, 'insurance_fee'),
-      ticket_fee: numberInput(row, 'ticket_fee'),
-      meeting_fee: numberInput(row, 'meeting_fee')
-    }))
+    lines: rows.map((row) => {
+      const startDate = row.querySelector('[name="start_date"]')?.value
+      const endDate = row.querySelector('[name="end_date"]')?.value
+      return {
+        travel_date: row.querySelector('[name="travel_date"]').value,
+        ...(startDate !== undefined ? { start_date: startDate } : {}),
+        ...(endDate !== undefined ? { end_date: endDate } : {}),
+        start_place: row.querySelector('[name="start_place"]').value,
+        end_place: row.querySelector('[name="end_place"]').value,
+        purpose: row.querySelector('[name="purpose"]').value,
+        days: numberInput(row, 'days'),
+        allowance_standard: numberInput(row, 'allowance_standard'),
+        transport_fee: numberInput(row, 'transport_fee'),
+        hotel_fee: numberInput(row, 'hotel_fee'),
+        hotel_nights: row.querySelector('[name="hotel_nights"]')?.value || null,
+        meal_allowance: numberInput(row, 'meal_allowance'),
+        city_transport_fee: numberInput(row, 'city_transport_fee'),
+        insurance_fee: numberInput(row, 'insurance_fee'),
+        ticket_fee: numberInput(row, 'ticket_fee'),
+        meeting_fee: numberInput(row, 'meeting_fee')
+      }
+    })
   }
 }
 
-async function uploadSelectedFiles(applicationId, files) {
+async function uploadSelectedFiles(applicationId, files, uploadedFiles) {
   for (const file of files || []) {
+    if (uploadedFiles && uploadedFiles.has(file)) continue
     const dataUrl = await fileToDataUrl(file)
     await api('/api/travel/attachments', {
       method: 'POST',
@@ -769,6 +820,7 @@ async function uploadSelectedFiles(applicationId, files) {
         data_url: dataUrl
       })
     })
+    if (uploadedFiles) uploadedFiles.add(file)
   }
 }
 

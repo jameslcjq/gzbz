@@ -66,7 +66,6 @@ npm.cmd run dist:copy2
 - `src/main/reimbursement/db/migrations/*.sql`
 - `reimbursement/resources/**`
 - `reimbursement/server/**`
-- `reimbursement/miniprogram/**`
 
 `better-sqlite3` 会通过 `asarUnpack` 解包。
 
@@ -179,3 +178,10 @@ npm.cmd run build
 验证：本次业务变更后系统Node全量1787/1797通过（10项既有环境/测试失败）；相关133项和本地主本周期97项通过。发布时Electron全量1786/1797通过：除3项既有文本/路径断言外，备份测试清理6项、IPC扫描超时1项、PDF解析1项失败；后三组在原Node运行时隔离复跑18/18通过。Electron下开发隔离及临时工资输出清理通过，不能将两套运行时结果描述为单次全绿。类型检查、构建、两实例NSIS封装通过，两个app.asar哈希一致；校验详情见app/release/2.6.57-发布校验.json。安装包未签名，未安装验收、未向实体打印机出纸。
 
 发布实例1至博客既有工资软件页面及下载服务器；实例2保留本地交付。生产数据、机器配置未修改。回滚：代码按本次独立提交反向恢复；业务数据无需回退，未来月结数据不可仅靠代码回退恢复；配置无变更；发布回滚须升更高版本并双端一致安装。博客可反向提交页面并重新部署，旧版本下载文件保留。
+
+
+## 2.6.64（2026-12-01）
+
+汇总完成 B45 全仓代码审查的 53 项整改收口（45 项直接缺陷修复、7 项经用户逐项拍板的业务口径修正、1 项已下线模块残留废文件与安装包资源瘦身；6 项前轮内网暂缓项维持暂缓不变）。涉及月度工资报账与回传文件、校聘工资与历史档案、双机统一同步与应急恢复、商业授权门禁、报账发票识别/去重/手机扫码队列、财政一体化门户推送与跨年账务检查，并从桌面安装包移除无用的经费年报旧规则文件与微信小程序源码目录。未修改 SQLite 表结构、迁移或 `syncTableRegistry.ts`，未增删 IPC 通道。主实例与实例 2 使用同一提交构建，两台办公电脑须同步升级至 `2.6.64` 后再执行「同步数据」，升级后建议重启程序并刷新已打开的一体化页面。
+
+验证：`npm.cmd run build`（含 `vue-tsc --noEmit`）0 错误；`npm.cmd run check:scripts` 30/30 通过；`npm.cmd run test` 全量通过（Host 236/236 文件共 1,859 项 + Electron 2/2 文件共 72 项，合计 238 文件 / 1,931 项）；`test:local-master-cycle`（100 项）、`test:electron-security`、`test:unified-sync-capture`、`test:monthly-payroll-reconciliation`、`test:monthly-payroll-voucher`、`travel-web` 自检与 `test-sync-server.cjs` 全部通过。双实例 NSIS 安装包构建与 SHA256 校验记录于 `app/release/2.6.64-发布校验.json`；安装包未代码签名，本次未自动覆盖安装、未操作生产数据。回滚：代码通过反向提交回退；数据与配置无结构变更；安装后若需发布回滚，须回退代码后升更高版本号并双端一致安装，严禁装回旧版本。

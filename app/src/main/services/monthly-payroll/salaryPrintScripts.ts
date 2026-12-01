@@ -162,7 +162,7 @@ try {
     $wsActive = Find-WorkbookSheet $wb '公办在职'
     if ($null -ne $wsActive) {
       $usedRange = $wsActive.UsedRange
-      $lastRow = $usedRange.Rows.Count
+      $lastRow = $usedRange.Row + $usedRange.Rows.Count - 1
       for ($r = 2; $r -le $lastRow; $r++) {
         $idValue = $wsActive.Cells.Item($r, 3).Value2
         if ($null -eq $idValue) { continue }
@@ -322,7 +322,7 @@ try {
   if ($null -eq $wsActive) { throw "工资表中未找到 公办在职 工作表" }
 
   $usedRange = $wsActive.UsedRange
-  $lastRow = $usedRange.Rows.Count
+  $lastRow = $usedRange.Row + $usedRange.Rows.Count - 1
   $applied = 0
   for ($r = 2; $r -le $lastRow; $r++) {
     $idValue = $wsActive.Cells.Item($r, 3).Value2

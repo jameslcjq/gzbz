@@ -78,6 +78,12 @@ export function reconciliationGuardMessage(guard: MonthlyPayrollPushGuardResult)
 
 let queueHandoffPending = false
 let schoolHirePreparing = false
+const confirmedUnknownRetryTargets = new Set<string>()
+const blockedSalaryPushRunIds = new Set<number>()
+
+export function consumeSalaryBlockedPushFlag(runId: number): boolean {
+  return blockedSalaryPushRunIds.delete(runId)
+}
 
 export function enqueueIntegratedPush(
   steps: PushStep[],
@@ -178,9 +184,16 @@ export async function appendSalaryPushSteps(
   steps: PushStep[],
   stepHints: string[]
 ): Promise<void> {
+  blockedSalaryPushRunIds.delete(row.id)
   if (!row.salaryImportPath && !row.retiredSalaryImportPath && !row.payrollBackpayPath && !row.retiredBackpayPath) return
+  const confirmRetryUnknownBackpay = confirmedUnknownRetryTargets.delete(`${row.id}:salary`)
   // 工资变动按类别×批次拆分、补发拆分与防重复判断都在主进程做：要看本期所有记录的推送结果和本机恢复标记。
-  const plan = await window.salaryApi.prepareMonthlyPayrollSalaryPush(row.id)
+  const plan = await window.salaryApi.prepareMonthlyPayrollSalaryPush(row.id, {
+    confirmRetryUnknownBackpay
+  })
+  if (plan.warnings.length > 0 || plan.backpayFiles.some((item) => Boolean(item.blockedReason))) {
+    blockedSalaryPushRunIds.add(row.id)
+  }
   for (const warning of plan.warnings) {
     ElMessage.warning(warning)
     appendPushLogLine(`【工资推送】${label}：${warning}`)
@@ -293,7 +306,8 @@ async function resolveUnknownPushTargets(
 ): Promise<{ ok: boolean; resolvedSuccess: MonthlyPayrollPushTarget[]; remaining: MonthlyPayrollPushTarget[] }> {
   const resolvedSuccess: MonthlyPayrollPushTarget[] = []
   const remaining: MonthlyPayrollPushTarget[] = []
-  for (const target of targets) {
+  const uniqueTargets = Array.from(new Set(targets))
+  for (const target of uniqueTargets) {
     if (pushStatusForTarget(row, target) !== 'unknown') {
       remaining.push(target)
       continue
@@ -311,6 +325,10 @@ async function resolveUnknownPushTargets(
         }
       )
       await window.salaryApi.updateMonthlyPayrollPushStatus(row.id, target, 'success')
+      if (target === 'voucher') row.voucherPushStatus = 'success'
+      else if (target === 'salary') row.salaryPushStatus = 'success'
+      else row.insurancePushStatus = 'success'
+      confirmedUnknownRetryTargets.delete(`${row.id}:${target}`)
       ElMessage.success(`已人工确认「${targetName}」推送成功，本次不再重推`)
       resolvedSuccess.push(target)
     } catch (action) {
@@ -321,6 +339,7 @@ async function resolveUnknownPushTargets(
           '二次确认重新推送',
           { type: 'warning', confirmButtonText: '确认重新推送', cancelButtonText: '取消' }
         )
+        confirmedUnknownRetryTargets.add(`${row.id}:${target}`)
         remaining.push(target)
       } catch {
         return { ok: false, resolvedSuccess, remaining: [] }
@@ -352,7 +371,7 @@ export async function planPushAll(
     ElMessage.info('所有待核实项目已确认为已推送，且工资送审已完成，无需继续推送')
     return null
   }
-  if (!(await confirmPushTargets(row, pending))) return null
+  if (!(await confirmPushTargets(row, pending, { skipUnknownCheck: true }))) return null
   if (skipped.length) {
     appendPushLogLine(
       `==== 全部推送：${label} ${skipped.map(pushTargetText).join('、')}已推送成功，本次自动跳过（重推请用单项推送按钮） ====`
@@ -366,7 +385,8 @@ export async function planPushAll(
 
 export async function confirmPushTargets(
   row: MonthlyPayrollRun,
-  targets: MonthlyPayrollPushTarget[]
+  targets: MonthlyPayrollPushTarget[],
+  options?: { skipUnknownCheck?: boolean }
 ): Promise<boolean> {
   if (row.isOutdated) {
     ElMessage.warning('这条报账记录已过期，请使用最新生成的记录重新推送')
@@ -381,10 +401,18 @@ export async function confirmPushTargets(
     )
     return false
   }
-  const unknownTargets = targets.filter((target) => pushStatusForTarget(row, target) === 'unknown')
-  if (unknownTargets.length) {
-    const resolved = await resolveUnknownPushTargets(row, targets)
-    if (!resolved.ok || resolved.remaining.length === 0) return false
+  const uniqueTargets = Array.from(new Set(targets))
+  if (!options?.skipUnknownCheck) {
+    const unknownTargets = uniqueTargets.filter((target) => pushStatusForTarget(row, target) === 'unknown')
+    if (unknownTargets.length) {
+      const resolved = await resolveUnknownPushTargets(row, uniqueTargets)
+      if (!resolved.ok || resolved.resolvedSuccess.length > 0 || resolved.remaining.length === 0) return false
+      targets = resolved.remaining
+    } else {
+      targets = uniqueTargets
+    }
+  } else {
+    targets = uniqueTargets
   }
   const repushTargets = targets.filter((target) => {
     const status = pushStatusForTarget(row, target)

@@ -127,6 +127,35 @@ async function main() {
       assert.equal(saved.success, true, saved.error)
       assert.equal(saved.data.lines[0].hotel_nights, 2, 'R-GZ-20261017-09 old callers retain fallback')
     }
+    // R-GZ-20261128-40: 畸形请求路径与未编码百分号 Cookie 不崩溃，且日期倒置/0天明确拒绝而非掩盖为1天
+    const invertedRes = await request('/api/travel/applications', {
+      ...payload,
+      lines: [{ ...payload.lines[0], start_date: '2026-09-20', end_date: '2026-09-18', days: 0 }]
+    })
+    assert.equal(invertedRes.success, false)
+    const zeroDaysRes = await request('/api/travel/applications', {
+      ...payload,
+      lines: [{ ...payload.lines[0], days: 0 }]
+    })
+    assert.equal(zeroDaysRes.success, false)
+    const badCookieRes = await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+      headers: { Cookie: 'bad=%E0%A4%A; ' + cookie }
+    })
+    assert.equal(badCookieRes.status, 200)
+    const badRawUrlStatus = await new Promise((resolve, reject) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port }, () => {
+        sock.write('GET //[invalid HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')
+      })
+      let resp = ''
+      sock.on('data', (chunk) => { resp += chunk.toString('utf8') })
+      sock.on('end', () => {
+        const m = /^HTTP\/1\.\d (\d{3})/.exec(resp)
+        resolve(m ? Number(m[1]) : 0)
+      })
+      sock.on('error', reject)
+    })
+    assert.equal(badRawUrlStatus, 400)
+    assert.equal((await request('/api/health', null, false)).success, true)
     console.log('差旅登记回归通过：统一入口原生会话契约、登记即打印、停用状态流转、打印留痕、集成读取、扫码登记。')
   } finally {
     child.kill()

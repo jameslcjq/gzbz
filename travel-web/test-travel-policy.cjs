@@ -58,4 +58,39 @@ assert.equal(result.scope.code, 'LOCAL_STATION')
 assert.equal(result.mealTotal, 0)
 assert.equal(result.cityTransportTotal, 0)
 
+// R-GZ-20261102-04: 外省市/省内他市含与沭阳乡镇同名或道路名时不得误判为县内或他市
+const jiaxing = policy.calculate({
+  startDate: '2026-09-20',
+  endDate: '2026-09-21',
+  startPlace: '沭阳县桑墟镇',
+  endPlace: '浙江省嘉兴市南湖区',
+  hotelNights: 1,
+  hotelActual: 380
+})
+assert.equal(jiaxing.scope.code, 'OUTSIDE_JIANGSU')
+assert.equal(jiaxing.mealDaily, 100)
+assert.equal(jiaxing.hotelDailyLimit, 400)
+
+const xingtai = policy.calculate({
+  startDate: '2026-09-20',
+  endDate: '2026-09-21',
+  startPlace: '沭阳县桑墟镇',
+  endPlace: '河北省邢台市新河县',
+  hotelNights: 1,
+  hotelActual: 300
+})
+assert.equal(xingtai.scope.code, 'OUTSIDE_JIANGSU')
+assert.equal(xingtai.hotelDailyLimit, 350)
+
+const shanghaiRoad = policy.calculate({
+  startDate: '2026-09-20',
+  endDate: '2026-09-21',
+  startPlace: '沭阳县桑墟镇',
+  endPlace: '上海市黄浦区南京东路',
+  hotelNights: 1,
+  hotelActual: 480
+})
+assert.equal(shanghaiRoad.scope.code, 'OUTSIDE_JIANGSU')
+assert.equal(shanghaiRoad.hotelDailyLimit, 500)
+
 console.log('travel policy tests passed')

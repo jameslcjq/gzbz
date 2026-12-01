@@ -225,6 +225,13 @@ async function preprocessMonthlyPayrollExclusive(
         warnings: [`${targetDate.year}年${targetDate.month}月工资已月结，不能再次开始预处理。请在历史报表中查看月结记录。`]
       }
     }
+    // 预处理是**会写三张工资表的**（重算退休/其他工资、回写个税、重算在职应发实发），
+    // 所以期间核对必须排在写库之前，和生成报表那一步用同一句。
+    // 曾经只有生成报表做这个核对：万一三张表已经前滚到下月而这里还在处理上月，
+    // 上月的税额会先被写进下月的行、下月实发被按上月口径重算一遍，
+    // 然后才在生成报表时被拦下 —— 用户看到的是「月份不一致」，被改坏的却是下月的钱。
+    await assertIntegratedTablesMatchPeriod(targetDate)
+
     const sourceError = missingSourceMessage(input)
     if (sourceError) {
       return {
@@ -234,13 +241,6 @@ async function preprocessMonthlyPayrollExclusive(
         warnings: [sourceError]
       }
     }
-
-    // 预处理是**会写三张工资表的**（重算退休/其他工资、回写个税、重算在职应发实发），
-    // 所以期间核对必须排在写库之前，和生成报表那一步用同一句。
-    // 曾经只有生成报表做这个核对：万一三张表已经前滚到下月而这里还在处理上月，
-    // 上月的税额会先被写进下月的行、下月实发被按上月口径重算一遍，
-    // 然后才在生成报表时被拦下 —— 用户看到的是「月份不一致」，被改坏的却是下月的钱。
-    await assertIntegratedTablesMatchPeriod(targetDate)
 
     const sourceHash = payrollReviewSourceHash(input)
     const taxSourceSha = input.taxWorkbookPath ? payrollTaxSourceFingerprint(input.taxWorkbookPath) : undefined
@@ -263,6 +263,35 @@ async function preprocessMonthlyPayrollExclusive(
     }
     let confirmedBlankTaxZero: ConfirmedBlankTaxZero | undefined
     let confirmedSocialActiveDiff: ConfirmedSocialActiveDiff | undefined
+    // R-GZ-20261128-02：先识别并持久化经人工确认的身份证别名，再执行人员范围核对、计税与写库，
+    // 防止笔误身份证人员在确认前被误判为「本人已缴个税」或在确认后把补扣工资按 0 写回。
+    const identityFallbackOptions = { allowIdentityFallback: Boolean(input.confirmIdentityFallback) }
+    let savedIdentityAliasCount = 0
+    if (!isIntegratedDataSource(input) && rawSalary && input.processScope !== 'social') {
+      const preIdentityPlan = mergeIntegratedWriteBackPlans(
+        await buildIntegratedActiveWriteBackPlan(rawSalary.activePeople, identityFallbackOptions),
+        await buildIntegratedActiveBackpayAdjustmentPlan(rawSalary.activePeople, identityFallbackOptions),
+        await buildIntegratedOtherWriteBackPlan(rawSalary.survivorPeople, identityFallbackOptions)
+      )
+      const blockedPre = preIdentityPlan.identityReviews.filter((review) => !review.confirmable)
+      const confirmablePre = preIdentityPlan.identityReviews.filter((review) => review.confirmable)
+      if (blockedPre.length > 0 || (confirmablePre.length > 0 && !input.confirmIdentityFallback)) {
+        const pendingPreview = buildMonthlyPayrollWriteBackPreview(preIdentityPlan, {
+          requiresConfirmation: false,
+          requiresIdentityConfirmation: blockedPre.length === 0 && confirmablePre.length > 0,
+          applied: false
+        })
+        const warnings = blockedPre.length > 0
+          ? ['发现 ' + blockedPre.length + ' 条身份无法自动确认，请先修正后重新预处理。', ...pendingPreview.identityReviewExamples]
+          : ['发现 ' + confirmablePre.length + ' 条姓名唯一匹配，需要人工确认身份后继续。', ...pendingPreview.identityReviewExamples]
+        const pending = okRule(workflowName, 0, ['身份确认前不会回写或更新本地工资数据。'], warnings)
+        pending.monthlyPayrollWriteBack = pendingPreview
+        return pending
+      }
+      if (input.confirmIdentityFallback && confirmablePre.length > 0) {
+        savedIdentityAliasCount = await saveConfirmedIdentityAliases(confirmablePre)
+      }
+    }
     const personallyPaidTax = await assertPayrollOutputPersonnelScope(
       `${targetDate.year}-${String(targetDate.month).padStart(2, '0')}`,
       input.socialSecurityWorkbookPath,
@@ -307,7 +336,6 @@ async function preprocessMonthlyPayrollExclusive(
         )
       : undefined
     // 身份、来源和完整金额计划必须在业务写入前准备完成。
-    const identityFallbackOptions = { allowIdentityFallback: Boolean(input.confirmIdentityFallback) }
     let preparedWriteBackPlan = mergeIntegratedWriteBackPlans()
     if (!isIntegratedDataSource(input) && salary && input.processScope !== 'social') {
       preparedWriteBackPlan = mergeIntegratedWriteBackPlans(
@@ -342,7 +370,9 @@ async function preprocessMonthlyPayrollExclusive(
       isIntegratedDataSource(input) ? {} : buildActiveBackpayDeductionMap(salary, activeIdentityAliases),
       { input, sourceHash, activeWriteBackPlan: preparedWriteBackPlan }
     )
-    const savedIdentityAliasCount = input.confirmIdentityFallback ? await saveConfirmedIdentityAliases(confirmableIdentityReviews) : 0
+    if (input.confirmIdentityFallback && savedIdentityAliasCount === 0 && confirmableIdentityReviews.length > 0) {
+      savedIdentityAliasCount = await saveConfirmedIdentityAliases(confirmableIdentityReviews)
+    }
     await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax, confirmedBlankTaxZero, confirmedSocialActiveDiff })
     const integratedOtherPaySummary = preparedWriteBackPlan.changes.some(change => change.worksheetName === '其他工资')
       ? await summarizeIntegratedOtherLikeWorksheet('其他工资') : await recomputeIntegratedOtherLikeWorksheet('其他工资')
@@ -669,13 +699,15 @@ async function generateMonthlyPayrollReportViewExclusive(
   input?: MonthlyPayrollWorkflowInput
 ): Promise<MonthlyPayrollReportResult> {
   input = normalizeMonthlyPayrollInput(input)
-  const sourceError = missingSourceMessage(input)
-  if (sourceError) {
-    throw new Error(sourceError)
-  }
   const targetDate = assertCurrentPayrollPeriod(input)
   if (await isMonthlyPayrollMonthArchived(targetDate.year, targetDate.month)) {
     throw new Error(`${targetDate.year}年${targetDate.month}月工资已月结，不能重新生成报表。请在历史报表中查看月结记录。`)
+  }
+  // 两种数据源都会读写本地工资表，必须在重算与校验前先核对期间。
+  await assertIntegratedTablesMatchPeriod(targetDate)
+  const sourceError = missingSourceMessage(input)
+  if (sourceError) {
+    throw new Error(sourceError)
   }
 
   const sourceHash = payrollReviewSourceHash(input)
@@ -930,6 +962,9 @@ async function generateMonthlyPayrollReportViewExclusive(
     rawSalary && salary && !useIntegratedDataSource && tax && input.salaryWorkbookPath
   )
   const stamp = timestamp()
+  const preTaxSalarySha = shouldWriteTaxSalaryWorkbook && input.salaryWorkbookPath
+    ? payrollTaxSourceFingerprint(input.salaryWorkbookPath)
+    : undefined
   const existingSalaryOriginalPath = shouldWriteTaxSalaryWorkbook && input.salaryWorkbookPath
     ? await findMonthlyPayrollSourceSalaryOriginalPath(period.year, period.month, input.salaryWorkbookPath)
     : null
@@ -940,11 +975,20 @@ async function generateMonthlyPayrollReportViewExclusive(
         workbookTaxByIdCard,
         period,
         stamp,
-        existingSalaryOriginalPath
+        existingSalaryOriginalPath,
+        preTaxSalarySha
       )
     : null
   const sourceSalaryOriginalPath = taxWriteBackupPath ?? existingSalaryOriginalPath
-  await registerMonthlyPayrollSources(input, { salary, socialSecurity, tax, personallyPaidTax, confirmedBlankTaxZero, confirmedSocialActiveDiff })
+  await registerMonthlyPayrollSources(input, {
+    salary,
+    socialSecurity,
+    tax,
+    personallyPaidTax,
+    confirmedBlankTaxZero,
+    confirmedSocialActiveDiff,
+    inPlaceUpdatedSalaryFromSha256: taxWriteBackupPath ? preTaxSalarySha : undefined
+  })
   const previousRun = await findSameMonthlyPayrollRun(
     period.year,
     period.month,
@@ -1085,7 +1129,7 @@ async function generateMonthlyPayrollReportViewExclusive(
     withholdingTotal: useIntegratedDataSource
       ? integratedActiveAggregates.五险一金合计
       : reportSalary ? num(reportSalary.active['五险一金']) : 0,
-    taxTotal: tax ? (useIntegratedDataSource ? integratedActiveAggregates.个税 : tax.totalTax) : 0,
+    taxTotal: useIntegratedDataSource ? integratedActiveAggregates.个税 : (tax ? tax.totalTax : 0),
     actualPay: roundMoney(
       businessSummary.activeActualPay +
         businessSummary.survivorActualPay +
@@ -1307,8 +1351,9 @@ function buildReportSheets(
     autoBasicActual + teachingAge + traffic + performance + ruralTotal + housing + autoSurvivorTotal + autoRetiredHousing
   )
   const payrollSummaryTitle = `${unit.unitFullName}${payrollMonth}工资汇总表`
-  const summaryActualPay = roundMoney(salaryBudgetGrandTotal - withholdingTotal)
-  const payrollSummaryFooter = `本月应发：${formatVoucherAmount(salaryBudgetGrandTotal)}，  代扣未发：${formatVoucherAmount(withholdingTotal)}，  实发：${formatVoucherAmount(summaryActualPay)}。`
+  const summaryWithholdingTotal = useIntegrated ? autoActiveWithholding : withholdingTotal
+  const summaryActualPay = roundMoney(salaryBudgetGrandTotal - summaryWithholdingTotal)
+  const payrollSummaryFooter = `本月应发：${formatVoucherAmount(salaryBudgetGrandTotal)}，  代扣未发：${formatVoucherAmount(summaryWithholdingTotal)}，  实发：${formatVoucherAmount(summaryActualPay)}。`
   const summaryColumnCount = 13
   const blankRow = (): string[] => Array.from({ length: summaryColumnCount }, () => '')
   const titleRow = (text: string): Array<string | number> => {
@@ -1374,14 +1419,14 @@ function buildReportSheets(
     (() => {
       const r = blankRow() as Array<string | number>
       const values: Array<string | number> = [
-        num(active['养老保险']),
-        num(active['职业年金']),
-        num(active['医保大病统筹']),
-        num(active['失业保险']),
-        num(active['住房公积金']),
-        activeTax,
+        autoPension,
+        autoAnnuity,
+        autoMedical,
+        autoUnemployment,
+        autoHousingFund,
+        autoActiveTax,
         num(active['保险补缴']),
-        withholdingTotal
+        summaryWithholdingTotal
       ]
       const slots = [0, 2, 4, 6, 8, 10, 11, 12]
       values.forEach((value, idx) => { r[slots[idx]] = value })

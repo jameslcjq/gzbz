@@ -183,10 +183,21 @@ Page({
   },
 
   addPhotos() {
+    if (this._uploadingLock || this.data.uploading) return
     const app = getApp()
     const unit = app.globalData.currentUnit
     if (!this.data.id || !unit || !unit.id) return
+    if (this.data.item && this.data.item.status === 'imported') {
+      wx.showModal({
+        title: '已导入电脑端',
+        content: '该发票已导入电脑端，手机补传的附件不会自动覆盖电脑记录，请在电脑端“待报发票”列表中补传附件。',
+        showCancel: false
+      })
+      return
+    }
 
+    this._uploadingLock = true
+    let uploadedAny = false
     chooseImages()
       .then((paths) => {
         if (!paths.length) return null
@@ -195,6 +206,7 @@ Page({
       })
       .then((images) => {
         if (!images || !images.length) return null
+        uploadedAny = true
         this.setData({ uploadText: '正在上传附件' })
         return images.reduce((chain, image) => chain.then(() => uploadCaptureAttachment(this.data.id, image.filePath, {
           tenant_id: unit.id,
@@ -204,9 +216,9 @@ Page({
           compress_quality: IMAGE_UPLOAD_QUALITY
         })), Promise.resolve())
       })
-      .then(() => this.loadDetail())
+      .then(() => (uploadedAny ? this.loadDetail() : null))
       .then(() => {
-        if (this.data.uploading) wx.showToast({ title: '附件已上传', icon: 'success' })
+        if (uploadedAny) wx.showToast({ title: '附件已上传', icon: 'success' })
       })
       .catch((error) => {
         if (!String(error.errMsg || '').includes('cancel')) {
@@ -218,6 +230,7 @@ Page({
         }
       })
       .finally(() => {
+        this._uploadingLock = false
         this.setData({ uploading: false, uploadText: '' })
       })
   }

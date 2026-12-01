@@ -35,7 +35,7 @@ function request(options) {
           resolve(res.data)
           return
         }
-        reject(new Error((res.data && res.data.message) || `请求失败：${res.statusCode}`))
+        reject(new Error((res.data && (res.data.message || res.data.error)) || `请求失败：${res.statusCode}`))
       },
       fail(error) {
         const message = String(error.errMsg || error.message || '网络请求失败')

@@ -261,7 +261,18 @@ async function recreateCaptureTriggersForTable(
 }
 
 export async function ensureSyncCaptureTriggers(database: DatabaseConnection): Promise<void> {
-  for (const registration of await listSyncableTableRegistrations(database)) {
+  const registrations = await listSyncableTableRegistrations(database)
+  const activeTables = new Set(registrations.map((item) => item.tableName))
+  const existingTriggers = await all<{ name: string; tbl_name: string }>(
+    database,
+    `SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync_capture_%'`
+  )
+  for (const trigger of existingTriggers) {
+    if (!activeTables.has(trigger.tbl_name)) {
+      await exec(database, `DROP TRIGGER IF EXISTS ${quoteIdentifier(trigger.name)};`)
+    }
+  }
+  for (const registration of registrations) {
     await recreateCaptureTriggersForTable(database, registration)
   }
 }

@@ -19,14 +19,14 @@
 - generic: 授权类型
 - generic: 创建者
 - generic: 操作
-- generic: hujiuxi_20250922114256183
+- generic: REDACTED_KEY_NAME
 - generic: 
 - generic: 
 - generic: 
 - generic: 
 - generic: 本应用全部接口
 - img "avatar"
-- generic: hujiuxi
+- generic: REDACTED_USER
 - generic: 2025-09-22 11:42:56
 - generic: 
 - generic: 

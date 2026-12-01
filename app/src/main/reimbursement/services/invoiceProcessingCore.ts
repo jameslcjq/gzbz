@@ -123,9 +123,14 @@ function prepareCachedParsedData(parsedData: any, fileHash?: string | null): any
   if (!parsedData || typeof parsedData !== 'object') return parsedData
   const next = { ...parsedData }
   delete next.id
+  delete next.batch_no
+  delete next.reimbursement_date
+  delete next.reimbursement_entries
+  delete next.dup_warning_id
+  next.archived = 0
   next.file_path = ''
   if (fileHash) next.file_hash = fileHash
-  if (!next.status || next.status === '已报销') next.status = '待报销'
+  next.status = '待报销'
   return next
 }
 
@@ -256,6 +261,19 @@ function convertLegacyOcrRaw(raw: any): any {
 
 export async function lookupCachedInvoiceResult(filePath: string): Promise<ItemResult | null> {
   const fileHash = calculateInvoiceFileHash(filePath)
+  if (fileHash) {
+    const hardDup = findHardDuplicate({ fileHash })
+    if (hardDup) {
+      quarantineFile(filePath)
+      removePendingFileRecord(filePath)
+      return {
+        filePath,
+        status: 'duplicate',
+        reason: `已存在重复发票（按${dupLabel(hardDup.layer)}匹配 → #${hardDup.existing.id}）`,
+        duplicateOf: { id: hardDup.existing.id, layer: hardDup.layer },
+      }
+    }
+  }
   return (await lookupOcrCache(filePath, fileHash)) || (await lookupGlobalOcrCache(filePath, fileHash))
 }
 
@@ -281,6 +299,23 @@ export async function completeParsedInvoiceFile(parsed: InvoiceParseBundle): Pro
     structuredParseSucceeded,
   } = parsed
   applyBusinessDefaults(invoiceData, parsedFields)
+
+  const preHardDup = findHardDuplicate({
+    qrRaw: invoiceData.qr_raw,
+    fileHash,
+    invoiceNo: invoiceData.invoice_no,
+    invoiceCode: invoiceData.invoice_code,
+  })
+  if (preHardDup) {
+    quarantineFile(filePath)
+    removePendingFileRecord(filePath)
+    return {
+      filePath,
+      status: 'duplicate',
+      reason: `已存在重复发票（按${dupLabel(preHardDup.layer)}匹配 → #${preHardDup.existing.id}）`,
+      duplicateOf: { id: preHardDup.existing.id, layer: preHardDup.layer },
+    }
+  }
 
   // 查重（先查硬重复 via 归档，这里查软重复）
   // payee_name / pay_amount 由上一行的 applyBusinessDefaults → applyParsedInvoiceDefaults

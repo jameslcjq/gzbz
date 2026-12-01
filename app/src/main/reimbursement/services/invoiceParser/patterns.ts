@@ -184,8 +184,9 @@ function extractDigitalInvoiceFields(text: string): Partial<InvoiceFields> {
   const TAX_ID = /^[0-9A-Z]{15,20}$/;
   const INVOICE_NO = /^\d{18,22}$/; // 数电票发票号码 20 位
   const DATE_LINE = /^(\d{4})\D?\s*年?\s*(\d{1,2})\D?\s*月?\s*(\d{1,2})/;
-  const PURE_MONEY = /[¥￥]?\s*\d+(?:\.\d{1,2})?/;
-  const CN_AMOUNT = /[零壹贰叁肆伍陆柒捌玖拾佰仟万亿圆元角分整]+/;
+  const PURE_MONEY = /[¥￥]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?/;
+  const CN_AMOUNT = /[零〇壹贰叁肆伍陆柒捌玖拾佰仟万亿圆元角分整]+/;
+  const MONEY_NUM_SRC = '(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{1,2})?';
 
   type State = 'invoiceNo' | 'date' | 'buyerName' | 'buyerTax' | 'sellerName' | 'sellerTax' | 'done';
   let state: State = 'invoiceNo';
@@ -256,22 +257,49 @@ function extractDigitalInvoiceFields(text: string): Partial<InvoiceFields> {
     if (state === 'done') break;
   }
 
+  const parseMoneyCapture = (raw: string): string => Number(raw.replace(/,/g, '')).toFixed(2);
   // 金额：在整段文本里找"合计 ¥金额 ¥税额"或两个相邻的¥金额。
-  const moneyRow = valueBlock.match(/[¥￥]\s*(\d+(?:\.\d{2})?)\s*[¥￥]\s*(\d+(?:\.\d{2})?)/);
+  const moneyRow = valueBlock.match(
+    new RegExp(`[¥￥]\\s*(${MONEY_NUM_SRC})(?![\\d.,])\\s*[¥￥]\\s*(${MONEY_NUM_SRC})(?![\\d.,])`)
+  );
   if (moneyRow) {
-    result.amountWithoutTax = Number(moneyRow[1]).toFixed(2);
-    result.taxAmount = Number(moneyRow[2]).toFixed(2);
+    result.amountWithoutTax = parseMoneyCapture(moneyRow[1]);
+    result.taxAmount = parseMoneyCapture(moneyRow[2]);
   }
 
   // 价税合计大写 + 小写：大写在前、小写在后，常出现在 "肆仟玖佰捌拾圆整 ¥4980.00" 这种行
-  const cnRow = valueBlock.match(new RegExp(`(${CN_AMOUNT.source})[^¥￥\\d]*[¥￥]\\s*(\\d+(?:\\.\\d{2})?)`));
+  const cnRow = valueBlock.match(
+    new RegExp(`(${CN_AMOUNT.source})[^¥￥\\d]*[¥￥]\\s*(${MONEY_NUM_SRC})(?![\\d.,])`)
+  );
   if (cnRow) {
     result.totalAmountCn = cnRow[1];
-    result.totalAmount = Number(cnRow[2]).toFixed(2);
+    const smallVal = parseMoneyCapture(cnRow[2]);
+    const cnVal = parseChineseAmount(cnRow[1]);
+    if (cnVal && Math.abs(Number(smallVal) - Number(cnVal)) >= 0.01) {
+      result.totalAmount = undefined;
+    } else {
+      result.totalAmount = smallVal;
+    }
   } else {
-    // 退而求其次：最后一个出现的 ¥金额 视为价税合计小写
-    const allMoney = Array.from(valueBlock.matchAll(/[¥￥]\s*(\d+(?:\.\d{2})?)/g)).map((m) => m[1]);
-    if (allMoney.length) result.totalAmount = Number(allMoney[allMoney.length - 1]).toFixed(2);
+    const standaloneCn = valueBlock.match(CN_AMOUNT)?.[0];
+    const parsedStandaloneCn = parseChineseAmount(standaloneCn);
+    if (standaloneCn && parsedStandaloneCn) {
+      result.totalAmountCn = standaloneCn;
+      const allMoney = Array.from(
+        valueBlock.matchAll(new RegExp(`[¥￥]\\s*(${MONEY_NUM_SRC})(?![\\d.,])`, 'g'))
+      ).map((m) => parseMoneyCapture(m[1]));
+      const matchingSmall = allMoney.find((val) => Math.abs(Number(val) - Number(parsedStandaloneCn)) < 0.01);
+      if (matchingSmall) {
+        result.totalAmount = matchingSmall;
+      } else if (allMoney.length === 0) {
+        result.totalAmount = parsedStandaloneCn;
+      }
+    } else {
+      const allMoney = Array.from(
+        valueBlock.matchAll(new RegExp(`[¥￥]\\s*(${MONEY_NUM_SRC})(?![\\d.,])`, 'g'))
+      ).map((m) => parseMoneyCapture(m[1]));
+      if (allMoney.length) result.totalAmount = allMoney[allMoney.length - 1];
+    }
   }
 
   // 开票人 + 项目明细。数电票的项目明细行在 pdf-parse 抽出来后顺序混乱（"*建筑服务*工程服务"

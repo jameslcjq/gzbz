@@ -53,8 +53,8 @@
 !macro customRemoveFiles
   ; 卸载或升级时只删除程序文件，保留数据目录、导入目录和两个输出根。
   ;
-  ; 实例2 的 $INSTDIR 就是 D:\laojiu\gzbz2 本身（不像实例1 装在 gongzibaozhang 子目录），
-  ; 程序文件和数据目录是同级的，所以这份白名单是数据目录唯一的保护。
+  ; 实例2 现已统一装在 D:\laojiu\gzbz2\gongzibaozhang2 子目录；但升级自 <=2.5.15 旧版时
+  ; 旧卸载器的 $INSTDIR 可能指向业务根 D:\laojiu\gzbz2 本身，程序文件与数据目录同级，因此这份白名单仍是保护防线。
   ; 漏一个就会被下面的 RMDir /r 整个递归删掉——工资数据2（月结归档）和
   ; 数据输出2 是输出目录改造后新增的顶层根，务必跟着一起加，别再漏。
   FindFirst $R0 $R1 "$INSTDIR\*.*"

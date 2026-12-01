@@ -65,8 +65,7 @@ export function getSetting(key: string): string {
 
 export function setSetting(key: string, value: string): void {
   if (LEGACY_UNIT_KEYS.has(key)) {
-    writeLegacyUnitSetting(key, value)
-    return
+    throw new Error('单位基础信息受锁定规则保护，请通过「系统设置 → 单位设置」修改')
   }
   writeRawSetting(key, value)
 }

@@ -193,11 +193,14 @@ export function normalizeVoucherCheckRuleLibrary(input: unknown): VoucherCheckRu
   if (!input || typeof input !== 'object') return fallback
   const source = input as Partial<VoucherCheckRuleLibrary>
   const sourceSchemaVersion = Number((source as { schemaVersion?: unknown }).schemaVersion || 1)
-  const rawRules = Array.isArray(source.rules) ? source.rules : []
+  const hasExplicitRulesArray = Array.isArray(source.rules)
+  const rawRules = hasExplicitRulesArray ? source.rules! : []
   const rules = rawRules
     .map((rule, index) => normalizeVoucherCheckRule(rule, index))
     .filter((rule): rule is VoucherCheckRule => !!rule)
-  const mergedRules = rules.length ? [...rules] : [...fallback.rules]
+  const mergedRules = hasExplicitRulesArray
+    ? (rawRules.length === 0 ? [] : (rules.length ? [...rules] : [...fallback.rules]))
+    : [...fallback.rules]
   if (rules.length && sourceSchemaVersion < 2) {
     fallback.rules.forEach((defaultRule) => {
       if (!mergedRules.some((rule) => rule.id === defaultRule.id)) {
@@ -320,12 +323,13 @@ function cleanRequiredSubjects(value: unknown): VoucherCheckRequiredSubject[] {
 }
 
 function cleanBalanceField(value: unknown): VoucherBalanceAmountField {
-  return value === 'credit' || value === 'sumDebit' || value === 'sumCredit' ? value : 'debit'
+  const trimmed = cleanText(value)
+  return trimmed === 'credit' || trimmed === 'sumDebit' || trimmed === 'sumCredit' ? trimmed : 'debit'
 }
 
 function cleanBalanceFields(value: unknown): VoucherBalanceAmountField[] {
   const raw = Array.isArray(value) ? value : String(value ?? '').split(/[,\n，、;；]/)
-  const fields = raw.map(cleanBalanceField)
+  const fields = raw.map((item) => cleanText(item)).filter(Boolean).map(cleanBalanceField)
   return Array.from(new Set(fields))
 }
 

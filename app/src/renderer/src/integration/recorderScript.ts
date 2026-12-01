@@ -213,10 +213,10 @@ export function buildRecorderInstallScript(sessionId = ''): string {
         push('xhr', {
           url: self.__recUrl,
           method: (self.__recMethod || 'GET').toUpperCase(),
-          reqBody: reqBody,
+          reqBody: typeof reqBody === 'string' ? maskText(reqBody) : reqBody,
           status: self.status,
           respLen: respText.length,
-          respPreview: respText.slice(0, MAX_PREVIEW),
+          respPreview: maskText(respText.slice(0, MAX_PREVIEW)),
           durationMs: Date.now() - t0
         })
       })
@@ -276,7 +276,7 @@ export function buildRecorderInstallScript(sessionId = ''): string {
       const type = String(el.type || '').toLowerCase()
       if (type === 'password') return '<password>'
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-        return String(el.value || '').slice(0, 500)
+        return maskText(String(el.value || '').slice(0, 500))
       }
     } catch (e) {}
     return undefined

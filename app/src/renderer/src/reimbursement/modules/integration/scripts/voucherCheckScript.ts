@@ -419,8 +419,14 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
   }
 
   function completedPeriods() {
-    const currentMonth = new Date().getMonth() + 1
-    const lastClosedMonth = currentMonth - 1
+    const now = new Date()
+    const nowYear = now.getFullYear()
+    const currentMonth = now.getMonth() + 1
+    const targetYear = checkYear()
+    if (targetYear < nowYear) {
+      return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    }
+    const lastClosedMonth = currentMonth === 1 ? 1 : currentMonth - 1
     const periods = []
     for (let month = 1; month <= lastClosedMonth; month += 1) periods.push(month)
     return periods
@@ -980,8 +986,40 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     return amount(row && row.amount)
   }
 
+  function currentCheckerOptions() {
+    return (window.__salaryVoucherChecker && window.__salaryVoucherChecker.options) || OPTIONS
+  }
+
   function checkYear() {
-    return new Date().getFullYear()
+    const now = new Date()
+    const nowYear = now.getFullYear()
+    const currentMonth = now.getMonth() + 1
+    const parseBookYear = function (raw) {
+      const match = String(raw || '').match(/(?:^|[^0-9])(20\d{2})(?![0-9])/)
+      if (!match) return 0
+      const y = Number(match[1])
+      return y >= 2000 && y <= 2100 ? y : 0
+    }
+    try {
+      const hrefs = [location.href]
+      try { if (window.top && window.top.location) hrefs.push(window.top.location.href) } catch (e) {}
+      for (let i = 0; i < hrefs.length; i += 1) {
+        const url = new URL(hrefs[i])
+        const y = parseBookYear(url.searchParams.get('set_year') || url.searchParams.get('fiscal_year') || url.searchParams.get('year'))
+        if (y) return y
+      }
+    } catch (e) {}
+    try {
+      const winYear = parseBookYear(window.set_year || window.fiscal_year || (window.top && (window.top.set_year || window.top.fiscal_year)))
+      if (winYear) return winYear
+    } catch (e) {}
+    try {
+      const topDoc = (window.top && window.top.document) || document
+      const yearNode = topDoc.querySelector('[id*="year" i],[class*="year" i],[class*="fiscal" i]')
+      const domYear = parseBookYear(yearNode && yearNode.textContent)
+      if (domYear) return domYear
+    } catch (e) {}
+    return currentMonth === 1 ? nowYear - 1 : nowYear
   }
 
   function noticeRowKey(notice) {
@@ -996,6 +1034,8 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
 
   function normalizePortalNotice(row, status) {
     return {
+      agencyCode: normalizeCode(firstValue(row, ['agency_code', 'agencyCode', 'en_code', 'unit_code'])),
+      agencyName: normalizeText(firstValue(row, ['agency_name', 'agencyName', 'en_name', 'unit_name'])),
       summary: normalizeText(firstValue(row, ['summary', 'use_des', 'remark'])),
       paymentVoucherNo: normalizeText(firstValue(row, ['pay_cert_no', 'payCertNo', 'payment_voucher_no', 'pay_voucher_no'])),
       noticeNo: normalizeText(firstValue(row, ['pay_note_no', 'payNoteNo', 'notice_no'])),
@@ -1056,6 +1096,11 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
   }
 
   function noticeInCheckYear(notice) {
+    const opts = currentCheckerOptions()
+    const expectedCode = normalizeCode(opts && opts.unitImportCode)
+    const expectedName = compactText(opts && opts.unitFullName)
+    if (expectedCode && notice && notice.agencyCode && notice.agencyCode !== expectedCode) return false
+    if (!expectedCode && expectedName && notice && notice.agencyName && compactText(notice.agencyName) !== expectedName) return false
     const date = parseDateValue(notice && (notice.voucherDate || notice.applyDate))
     return !date || date.getFullYear() === checkYear()
   }
@@ -1178,7 +1223,8 @@ export function buildVoucherCheckScript(options: VoucherCheckScriptOptions = {})
     if (gap <= 0.01) {
       summary.status = 'verified'
       summary.text = '固定资产入账核验：已核到（资产发票 ' + assets.length + ' 笔 ' + formatMoney(assetTotal) +
-        ' 元 ≤ 凭证固定资产借方累计 ' + formatMoney(voucherTotal) + ' 元）。'
+        ' 元 ≤ 凭证固定资产借方累计 ' + formatMoney(voucherTotal) + ' 元' +
+        (failedVoucherCount > 0 ? '；另有 ' + failedVoucherCount + ' 张凭证读取失败未计入' : '') + '）。'
       return { summary: summary, issue: null }
     }
     const assetListText = assets.slice(0, 8).map(function (asset) { return assetLabel(asset) }).join('；') +

@@ -26,10 +26,21 @@ export function getIpcChannelPolicy(channel: string): IpcChannelPolicy {
   return policy
 }
 
+async function canBootstrapUnitSettingsWithoutLicense(): Promise<boolean> {
+  try {
+    const { getUnitSettingsLockState, readUnitSettings } = await import('../services/unitSettings')
+    const [lockState, current] = await Promise.all([getUnitSettingsLockState(), readUnitSettings()])
+    return !lockState.locked && !String(current.unitFullName || '').trim()
+  } catch {
+    return false
+  }
+}
+
 async function assertLicenseForPolicy(channel: string, policy: IpcChannelPolicy): Promise<void> {
   if (policy.licenseFree) return
   const status = await getCachedLicenseStatus()
   if (status.valid) return
+  if (channel === 'unit-settings:set' && (await canBootstrapUnitSettingsWithoutLicense())) return
   throw new Error(status.message || '授权无效，请先完成授权校验')
 }
 

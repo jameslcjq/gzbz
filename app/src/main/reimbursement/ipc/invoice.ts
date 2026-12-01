@@ -69,20 +69,44 @@ function notifyRenderer(event: string, data: any) {
   }
 }
 
-async function processInvoiceWorkbookFromWatch(filePath: string) {
+const inFlightWatchWorkbooks = new Set<string>()
+
+function isTransientFileLock(error: unknown): boolean {
+  const code = String((error as NodeJS.ErrnoException | undefined)?.code || '').toUpperCase()
+  const msg = String((error as Error | undefined)?.message || error || '')
+  return (
+    code === 'EBUSY' ||
+    code === 'EPERM' ||
+    code === 'EACCES' ||
+    /EBUSY|EPERM|being used by another process|正由另一进程使用|被占用/i.test(msg)
+  )
+}
+
+async function processInvoiceWorkbookFromWatch(filePath: string, retryOnLock = true) {
   const safePath = assertUnderAnyRoot(filePath, [WATCH_DIR], '发票登记工作簿')
   if (!fs.existsSync(safePath)) return
-
-  // 监控目录是各业务共用的固定导入根：工资表 / 税款 / 社保等月度源文件、一体化工资明细也落在这里。
-  // 发票监控只认真正的“发票登记”工作簿；其他工作簿按内容判定后留给各自的流程（工资导入监控 / 月度专项处理），
-  // 绝不能抢占并挪进“导入失败”。这与工资导入监控里 isReimbursementInvoiceWorkbookFile 的让路逻辑互为镜像。
-  const { shouldRouteToInvoiceWorkbookFile, importInvoiceWorkbook } = await import(
-    '../services/invoiceWorkbookImport'
-  )
-  if (!(await shouldRouteToInvoiceWorkbookFile(safePath))) return
+  const key = normalizePath(safePath).toLowerCase()
+  if (inFlightWatchWorkbooks.has(key)) return
+  inFlightWatchWorkbooks.add(key)
 
   try {
-    const result = await importInvoiceWorkbook(safePath)
+    const [{ assertBackgroundImportLicense }, { assertIpcInitialSyncReady }, { withBusinessOperation }] = await Promise.all([
+      import('../../services/backgroundImportLicense'),
+      import('../../services/sync/syncBusinessGuard'),
+      import('../../services/businessOperationGate'),
+    ])
+    await assertBackgroundImportLicense()
+    await assertIpcInitialSyncReady('invoice:watch')
+
+    // 监控目录是各业务共用的固定导入根：工资表 / 税款 / 社保等月度源文件、一体化工资明细也落在这里。
+    // 发票监控只认真正的“发票登记”工作簿；其他工作簿按内容判定后留给各自的流程（工资导入监控 / 月度专项处理），
+    // 绝不能抢占并挪进“导入失败”。这与工资导入监控里 isReimbursementInvoiceWorkbookFile 的让路逻辑互为镜像。
+    const { shouldRouteToInvoiceWorkbookFile, importInvoiceWorkbook } = await import(
+      '../services/invoiceWorkbookImport'
+    )
+    if (!(await shouldRouteToInvoiceWorkbookFile(safePath))) return
+
+    const result = await withBusinessOperation(() => importInvoiceWorkbook(safePath))
     const movedTo = moveWatchFileToResultFolder(
       safePath,
       result.importedCount > 0 ? 'imported' : 'failed'
@@ -93,7 +117,6 @@ async function processInvoiceWorkbookFromWatch(filePath: string) {
       status: result.importedCount > 0 ? 'excel-imported' : 'excel-skipped',
       importedCount: result.importedCount,
       skippedCount: result.skippedCount,
-      // 因开票日期为空/写错被拦下的行单独报，别混进 skippedCount 让人以为是格式问题。
       missingDateCount: result.missingDateCount,
       dateIssues: result.dateIssues,
       sheetName: result.sheetName,
@@ -101,6 +124,19 @@ async function processInvoiceWorkbookFromWatch(filePath: string) {
       movedTo,
     })
   } catch (error: any) {
+    const { ImportDeferredError } = await import('../../services/importDeferred')
+    if (error instanceof ImportDeferredError) {
+      return
+    }
+    if (isTransientFileLock(error)) {
+      if (retryOnLock) {
+        const timer = setTimeout(() => {
+          void processInvoiceWorkbookFromWatch(safePath, false)
+        }, 1500)
+        if (typeof timer.unref === 'function') timer.unref()
+      }
+      return
+    }
     let movedTo: string | null = null
     try {
       movedTo = moveWatchFileToResultFolder(safePath, 'failed')
@@ -114,6 +150,8 @@ async function processInvoiceWorkbookFromWatch(filePath: string) {
       reason: error?.message || '发票登记表格导入失败',
       movedTo,
     })
+  } finally {
+    inFlightWatchWorkbooks.delete(key)
   }
 }
 
@@ -404,8 +442,12 @@ export function setupInvoiceIpc() {
       }
 
       const db = getDb()
-      const original = db.prepare('SELECT * FROM invoice WHERE id = ?').get(invoiceId) as { file_path?: string | null } | undefined
+      const { repos } = await import('../repositories')
+      const original = db.prepare('SELECT * FROM invoice WHERE id = ?').get(invoiceId) as { file_path?: string | null; status?: string | null } | undefined
       if (!original) return { success: false, error: '发票记录已不存在，请刷新列表' }
+      if (original.status === '已报销' && original.file_path) {
+        return { success: false, error: '已报销发票原件已归档锁定，不能替换附件' }
+      }
 
       const result = await dialog.showOpenDialog({
         title: payload.currentFilePath ? '选择新的发票图片或文件' : '选择发票图片或文件',
@@ -446,16 +488,23 @@ export function setupInvoiceIpc() {
         const fileHash = await hashFile(destPath)
         // R-GZ-20261014-44：等待选文件/计算哈希期间记录可能变化；只更新最初看到的那条记录。
         const row = db.transaction(() => {
-          const current = db.prepare('SELECT * FROM invoice WHERE id = ?').get(invoiceId)
+          const current = db.prepare('SELECT * FROM invoice WHERE id = ?').get(invoiceId) as { status?: string | null; file_path?: string | null } | undefined
           if (JSON.stringify(current) !== JSON.stringify(original)) {
             throw new Error('发票记录已变化，请刷新后重新选择附件')
+          }
+          if (current?.status === '已报销' && current.file_path) {
+            throw new Error('已报销发票原件已归档锁定，不能替换附件')
+          }
+          const dup = findHardDuplicate({ fileHash, excludeId: invoiceId })
+          if (dup) {
+            throw new Error(`所选文件与已有发票记录 #${dup.existing.id} 相同，不能重复绑定`)
           }
           db.prepare('UPDATE invoice SET file_path = ?, file_hash = ? WHERE id = ?')
             .run(destPath, fileHash, invoiceId)
           if (original.file_path && normalizePath(original.file_path) !== normalizePath(destPath)) {
             oldFileMovedTo = moveManagedFileToTrash(original.file_path)
           }
-          return db.prepare('SELECT * FROM invoice WHERE id = ?').get(invoiceId)
+          return repos.invoice.findById(invoiceId) ?? db.prepare('SELECT * FROM invoice WHERE id = ?').get(invoiceId)
         })()
         return { success: true, data: { canceled: false, filePath: destPath, oldFileMovedTo, invoice: row } }
       } catch (error) {

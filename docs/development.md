@@ -38,8 +38,8 @@ npm.cmd run build
 脚本含义：
 
 - `typecheck`：`vue-tsc --noEmit`
-- `test`：Vitest，只收集 `tests/unit/**/*.test.ts`
-- `build`：清理构建目录、构建 .NET helper、类型检查、Vite 构建、修补报账 worker import
+- `test`：运行 `scripts/run-unit-tests.mjs`，按 `host` 与 `electron` 两组覆盖 `tests/unit/**/*.test.ts`
+- `build`：清理构建目录、类型检查、Vite 构建、修补报账 worker import（如需重新发布本地 .NET 辅助工具，单独运行 `npm.cmd run build:helper`）
 - `check:scripts`：检查注入脚本生成/复用状态
 - `test:monthly-payroll-reconciliation`：月度工资对账脚本
 - `test:monthly-payroll-voucher`：月度工资凭证表脚本

@@ -22,8 +22,18 @@
       <div v-if="item.buyer_mismatch" class="pending-mobile-warning">
         {{ item.buyer_mismatch_message || '发票购方单位与当前绑定单位不一致，已同步但不会自动入库。' }}
       </div>
+      <div v-else-if="needsManualTotalAmount(item)" class="pending-mobile-warning">
+        {{ Number(item.total_amount) < 0 ? '红字负数发票已拦截，请核对后忽略或人工补填正数价税合计。' : '未返回有效含税总额（仅含不含税金额或金额为 0），已留在待核实列表，请核对票面补填含税总额后再写入。' }}
+      </div>
     </div>
     <div v-if="!item.buyer_mismatch" class="pending-mobile-payee">
+      <el-input
+        v-if="needsManualTotalAmount(item)"
+        v-model="item.confirmedTotalAmount"
+        size="small"
+        placeholder="补填含税总额(元)"
+        class="pending-mobile-input"
+      />
       <el-radio-group v-model="item.payeeType" size="small" class="pending-mobile-payee-type" @change="$emit('payee-change', item)">
         <el-radio-button value="vendor">直接支付</el-radio-button>
         <el-radio-button value="advance">垫付</el-radio-button>
@@ -85,6 +95,14 @@ defineEmits<{
   (event: 'payee-change', item: any): void
   (event: 'upload-attachment', item: any): void
 }>()
+
+function needsManualTotalAmount(item: any): boolean {
+  if (item?.total_amount === undefined || item?.total_amount === null || String(item.total_amount).trim() === '') {
+    return true
+  }
+  const parsed = Number(String(item.total_amount).replace(/[,\s]/g, ''))
+  return !Number.isFinite(parsed) || parsed <= 0
+}
 </script>
 
 <style scoped>

@@ -138,8 +138,40 @@ export function closeDatabaseSync(): void {
   dbInitPromise = undefined
 }
 
+export function guardSyncTransactionOnConnection<T extends { transaction?: (...args: any[]) => any }>(database: T): T {
+  if (typeof database.transaction !== 'function') return database
+  const rawTransaction = database.transaction.bind(database)
+  const wrapCallable = (wrappedFn: (...txArgs: unknown[]) => unknown) => {
+    const guarded = (...txArgs: unknown[]) => {
+      if (activeWriteTxFinish !== null && activeWriteDatabase === (database as unknown as DatabaseConnection)) {
+        throw new Error('数据库当前存在未提交的异步写事务，请稍后重试')
+      }
+      return wrappedFn(...txArgs)
+    }
+    for (const mode of ['deferred', 'immediate', 'exclusive'] as const) {
+      if (typeof (wrappedFn as any)[mode] === 'function') {
+        ;(guarded as any)[mode] = (...txArgs: unknown[]) => {
+          if (activeWriteTxFinish !== null && activeWriteDatabase === (database as unknown as DatabaseConnection)) {
+            throw new Error('数据库当前存在未提交的异步写事务，请稍后重试')
+          }
+          return (wrappedFn as any)[mode](...txArgs)
+        }
+      }
+    }
+    return guarded
+  }
+  database.transaction = ((fn: (...args: unknown[]) => unknown) => wrapCallable(rawTransaction(fn))) as T['transaction']
+  return database
+}
+
+export async function waitForIdleWriteTx(): Promise<void> {
+  while (activeWriteTxFinish !== null) {
+    await writeTxChain
+  }
+}
+
 function openDatabase(path: string): Promise<DatabaseConnection> {
-  return Promise.resolve(new BetterSqlite(path))
+  return Promise.resolve(guardSyncTransactionOnConnection(new BetterSqlite(path)))
 }
 
 export function exec(database: DatabaseConnection, sql: string): Promise<void> {

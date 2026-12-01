@@ -13,7 +13,13 @@ export function psString(value: string): string {
   return `'${String(value ?? '').replace(/'/g, "''")}'`
 }
 
-export async function runPowerShellScript(script: string, errorPrefix: string): Promise<string> {
+const DEFAULT_POWERSHELL_TIMEOUT_MS = 60_000
+
+export async function runPowerShellScript(
+  script: string,
+  errorPrefix: string,
+  timeoutMs = DEFAULT_POWERSHELL_TIMEOUT_MS
+): Promise<string> {
   assertDevelopmentExternalAction('Excel / PowerShell 自动化（工作簿可能包含外部链接）')
   const encoded = Buffer.from(buildPowerShellPreamble() + script, 'utf16le').toString('base64')
   return new Promise<string>((resolve, reject) => {
@@ -24,6 +30,26 @@ export async function runPowerShellScript(script: string, errorPrefix: string): 
     )
     let stdout = ''
     let stderr = ''
+    let settled = false
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          if (settled) return
+          settled = true
+          if (child.pid) {
+            try {
+              spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+            } catch {}
+          }
+          try {
+            child.kill()
+          } catch {}
+          reject(
+            new Error(
+              `${errorPrefix}：等待 Excel 处理超时（可能该工资表正被桌面 Excel 打开或弹出了提示框，请关闭 Excel 中的该文件后重试）`
+            )
+          )
+        }, timeoutMs)
+      : undefined
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString()
     })
@@ -31,9 +57,15 @@ export async function runPowerShellScript(script: string, errorPrefix: string): 
       stderr += chunk.toString()
     })
     child.on('error', (error) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
       reject(new Error(`无法启动 PowerShell：${error.message}`))
     })
     child.on('close', (code) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
       if (code === 0) {
         resolve(stdout)
         return

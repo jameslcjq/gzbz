@@ -195,12 +195,16 @@ watch(
   () => props.refreshKey,
   () => {
     void refreshHistory()
+    void refreshSchoolHireHistory()
     // 单位设置保存后会 bump refreshKey。开关必须跟着重读：这个页面是 v-show 切换的，
     // 切走再回来不会重新挂载，只在 onMounted 里读一次的话，开了不出现、关了不消失，
     // 得重启才生效。
     void loadTemporaryStaffOption()
     // 权威来源与个税规则现在也在系统设置里改，同样要跟着重读，否则改完口径这边还是旧值。
     void loadMonthlyPayrollSettings()
+    if (isHtmlReportPreviewActive.value) {
+      void loadSalaryWorkbookHtml()
+    }
   }
 )
 
@@ -613,7 +617,25 @@ async function openLatestSelectedMonthReport(rows: MonthlyPayrollRun[]) {
   }
 }
 
+function canDeleteHistoryRun(row: MonthlyPayrollRun): boolean {
+  if (row.archivedAt || pushInProgress.value) return false
+  const blockedPushStatuses = new Set(['queued', 'unknown', 'success', 'needs-repush'])
+  if (
+    blockedPushStatuses.has(row.insurancePushStatus) ||
+    blockedPushStatuses.has(row.voucherPushStatus) ||
+    blockedPushStatuses.has(row.salaryPushStatus)
+  ) {
+    return false
+  }
+  if ((row.pushFileResults ?? []).some((item) => item.outcome === 'success' || item.outcome === 'unknown')) {
+    return false
+  }
+  if (row.salaryReviewStatus === 'success') return false
+  return true
+}
+
 async function deleteHistoryRun(row: MonthlyPayrollRun) {
+  if (!canDeleteHistoryRun(row)) return
   try {
     await ElMessageBox.confirm(
       '只删除这条历史记录，不会删除已导出的 Excel 文件。',
@@ -682,6 +704,25 @@ const schoolHireEntryPeriod = computed(() => {
 })
 let schoolHireHistorySequence = 0
 const schoolHireMonthOutputs = computed(() => schoolHireOutputs.value.filter(item => item.reportPeriod === selectedPeriodText.value))
+async function syncSelectedMonthSchoolHireOutput(): Promise<void> {
+  if (!hasTemporaryStaff.value) return
+  const candidates = schoolHireOutputs.value.filter(item => item.reportPeriod === selectedPeriodText.value)
+  const latest = candidates.find(item => !item.outdated && item.hasAccountingVoucher) ?? candidates.find(item => item.hasAccountingVoucher)
+  if (latest && (!selectedSchoolHireReport.value || !candidates.some(item => item.id === selectedSchoolHireReport.value?.id))) {
+    selectedSchoolHireReport.value = latest
+    await loadSchoolHireBundle(latest)
+    if (!report.value) await viewSchoolHireReport(latest, 'salary-sheet')
+  } else if (selectedSchoolHireReport.value && candidates.length) {
+    const selected = candidates.find(item => item.id === selectedSchoolHireReport.value?.id)!
+    selectedSchoolHireReport.value = selected
+    await loadSchoolHireBundle(selected)
+  } else if (!candidates.length) {
+    ++schoolHireBundleSequence; ++schoolHirePreviewSequence
+    selectedSchoolHireReport.value = null; schoolHireBundle.value = null; schoolHirePrintSheet.value = null; schoolHireCompositionError.value = ''
+    if (reportGroup.value === 'schoolhire') { reportGroup.value = 'regular'; activeReportSheet.value = firstVisibleSheetName(report.value?.sheets ?? []) }
+  }
+}
+
 async function refreshSchoolHireHistory(): Promise<void> {
   const sequence = ++schoolHireHistorySequence
   if (!hasTemporaryStaff.value) { schoolHireOutputs.value = []; return }
@@ -689,21 +730,7 @@ async function refreshSchoolHireHistory(): Promise<void> {
     const outputs = await window.salaryApi.listTemporaryPayrollOutputs()
     if (sequence !== schoolHireHistorySequence || !hasTemporaryStaff.value) return
     schoolHireOutputs.value = outputs; schoolHireHistoryError.value = ''
-    const candidates = outputs.filter(item => item.reportPeriod === selectedPeriodText.value)
-    const latest = candidates.find(item => !item.outdated && item.hasAccountingVoucher) ?? candidates.find(item => item.hasAccountingVoucher)
-    if (latest && (!selectedSchoolHireReport.value || !candidates.some(item => item.id === selectedSchoolHireReport.value?.id))) {
-      selectedSchoolHireReport.value = latest
-      await loadSchoolHireBundle(latest)
-      if (!report.value) await viewSchoolHireReport(latest, 'salary-sheet')
-    } else if (selectedSchoolHireReport.value && candidates.length) {
-      const selected = candidates.find(item => item.id === selectedSchoolHireReport.value?.id)!
-      selectedSchoolHireReport.value = selected
-      await loadSchoolHireBundle(selected)
-    } else if (!candidates.length) {
-      ++schoolHireBundleSequence; ++schoolHirePreviewSequence
-      selectedSchoolHireReport.value = null; schoolHireBundle.value = null; schoolHirePrintSheet.value = null; schoolHireCompositionError.value = ''
-      if (reportGroup.value === 'schoolhire') { reportGroup.value = 'regular'; activeReportSheet.value = firstVisibleSheetName(report.value?.sheets ?? []) }
-    }
+    await syncSelectedMonthSchoolHireOutput()
   } catch (error) { if (sequence === schoolHireHistorySequence) schoolHireHistoryError.value = error instanceof Error ? error.message : '读取校聘历史报表失败' }
 }
 watch(hasTemporaryStaff, enabled => {
@@ -967,6 +994,7 @@ watch(selectedMonth, () => {
   ++temporaryReconcileRequestId
   temporaryReconciling.value = false
   void refreshTemporaryPayrollState()
+  void syncSelectedMonthSchoolHireOutput()
 })
 const isSelectedMonthCurrent = computed(() => selectedMonthLabel.value === currentPeriodKey.value)
 const selectedMonthRuns = computed(() =>
@@ -1061,18 +1089,33 @@ function selectedSourceVersion(kind: MonthlyPayrollSourceKind): MonthlyPayrollSo
   return sourceVersions.value.find((item) => item.id === selectedId && item.kind === kind) ?? null
 }
 
+function isDetectedSourceReplaced(kind: MonthlyPayrollSourceKind, detectedPath?: string, detectedName?: string): boolean {
+  const normalizedPath = detectedPath?.trim().toLowerCase() ?? ''
+  const normalizedName = detectedName?.trim().toLowerCase() ?? ''
+  if (!normalizedPath && !normalizedName) return false
+  return sourceVersions.value.some(
+    (item) =>
+      item.kind === kind &&
+      item.status === 'replaced' &&
+      ((normalizedPath && item.filePath.trim().toLowerCase() === normalizedPath) ||
+        (!normalizedPath && normalizedName && item.fileName.trim().toLowerCase() === normalizedName))
+  )
+}
+
 function effectiveSourcePath(kind: MonthlyPayrollSourceKind, detectedPath?: string): string | undefined {
   return resolveMonthlyPayrollSourceVersion({
     detectedValue: detectedPath,
+    detectedReplaced: isDetectedSourceReplaced(kind, detectedPath),
     selectedVersion: selectedSourceVersion(kind),
     currentVersion: currentSourceVersion(kind),
     versionValue: sourceVersionPath
   })
 }
 
-function effectiveSourceName(kind: MonthlyPayrollSourceKind, detectedName?: string): string | undefined {
+function effectiveSourceName(kind: MonthlyPayrollSourceKind, detectedName?: string, detectedPath?: string): string | undefined {
   return resolveMonthlyPayrollSourceVersion({
     detectedValue: detectedName,
+    detectedReplaced: isDetectedSourceReplaced(kind, detectedPath, detectedName),
     selectedVersion: selectedSourceVersion(kind),
     currentVersion: currentSourceVersion(kind),
     versionValue: (version) => version.fileName
@@ -1081,7 +1124,7 @@ function effectiveSourceName(kind: MonthlyPayrollSourceKind, detectedName?: stri
 
 function sourceVersionHint(kind: MonthlyPayrollSourceKind, fallback: string, detectedPath?: string): string {
   const selectedVersion = selectedSourceVersion(kind)
-  if (detectedPath && !selectedVersion) return fallback
+  if (detectedPath && !selectedVersion && !isDetectedSourceReplaced(kind, detectedPath)) return fallback
   const version = selectedVersion ?? currentSourceVersion(kind)
   if (!version) return fallback
   return `当前有效版本：${version.fileName}，${version.rowCount} 行，合计 ${formatMoney(version.totalAmount)}`
@@ -1127,20 +1170,20 @@ const fileRows = computed(() => [
   // 本地数据模式根本不读工资表 Excel（currentPayload 只在工资表模式传路径），不显示这一项。
   ...(effectiveDataSourceMode.value === 'integrated' ? [] : [{
     label: '工资表 Excel',
-    required: false,
-    name: effectiveSourceName('salary', detected.value?.salaryWorkbookName),
+    required: true,
+    name: effectiveSourceName('salary', detected.value?.salaryWorkbookName, detected.value?.salaryWorkbookPath),
     path: salarySourcePath.value,
     hint: sourceVersionHint('salary',
       salarySourcePath.value
         ? '检测到工资表，本月按 Excel 兼容模式校准本地工资数据'
-        : '未检测到工资表，本月按本地在职工资、退休工资、其他工资生成',
+        : '当前为 Excel 工资表模式，请先放入本月工资表 Excel；若不再使用工资表 Excel，请到系统设置切换为本地数据模式',
       detected.value?.salaryWorkbookPath
     )
   }]),
   {
     label: '社保未申报汇总',
     required: true,
-    name: effectiveSourceName('social', detected.value?.socialSecurityWorkbookName),
+    name: effectiveSourceName('social', detected.value?.socialSecurityWorkbookName, detected.value?.socialSecurityWorkbookPath),
     path: socialSourcePath.value,
     hint: sourceVersionHint('social',
       socialSourcePath.value
@@ -1152,7 +1195,7 @@ const fileRows = computed(() => [
   {
     label: '个税计算表',
     required: false,
-    name: effectiveSourceName('tax', detected.value?.taxWorkbookName),
+    name: effectiveSourceName('tax', detected.value?.taxWorkbookName, detected.value?.taxWorkbookPath),
     path: taxSourcePath.value,
     hint: sourceVersionHint('tax', '未检测到时跳过个税扣款和补发工资', detected.value?.taxWorkbookPath)
   },
@@ -1162,6 +1205,10 @@ const fileRows = computed(() => [
 async function confirmMonthlyPayrollPreprocess(): Promise<boolean> {
   // 预处理前把“本次按什么来源、处理哪些文件”说清楚，避免用户误把阶段结果当最终结果。
   const hasSalary = effectiveDataSourceMode.value === 'salary-workbook' && Boolean(salarySourcePath.value)
+  if (effectiveDataSourceMode.value === 'salary-workbook' && !hasSalary) {
+    ElMessage.warning('当前为 Excel 工资表模式，请先放入本月工资表 Excel；若不再使用工资表 Excel，请到「系统设置 → 工资设置」切换为「本地数据模式」。')
+    return false
+  }
   const hasSocial = Boolean(socialSourcePath.value)
   const hasTax = Boolean(taxSourcePath.value)
   const includesSalary = true
@@ -2139,17 +2186,29 @@ function resolveSalaryPrintPaths():
     }
   }
   const viewingHistory = !isSelectedMonthCurrent.value && Boolean(selectedHistoryRun.value)
+  const archivedSalaryPaths = getArchivedSalaryWorkbookPaths(selectedHistoryRun.value)
+  const archivedTaxPaths = getArchivedTaxWorkbookPaths(selectedHistoryRun.value)
   const salaryWorkbookPath = viewingHistory
-    ? selectedHistoryRun.value?.sourceSalaryPath || salarySourcePath.value || ''
-    : salarySourcePath.value || selectedHistoryRun.value?.sourceSalaryPath || ''
+    ? selectedHistoryRun.value?.sourceSalaryPath || salarySourcePath.value || archivedSalaryPaths[0] || ''
+    : selectedHistoryRun.value?.archivedAt
+      ? archivedSalaryPaths[0] || selectedHistoryRun.value.sourceSalaryPath || ''
+      : salarySourcePath.value || selectedHistoryRun.value?.sourceSalaryPath || ''
   if (!salaryWorkbookPath) return null
   return {
     salaryWorkbookPath,
-    salaryWorkbookFallbackPaths: getArchivedSalaryWorkbookPaths(selectedHistoryRun.value),
+    salaryWorkbookFallbackPaths: [
+      ...archivedSalaryPaths,
+      ...(selectedHistoryRun.value?.sourceSalaryPath ? [selectedHistoryRun.value.sourceSalaryPath] : [])
+    ].filter((item) => item && item !== salaryWorkbookPath),
     taxWorkbookPath: viewingHistory
-      ? selectedHistoryRun.value?.sourceTaxPath || effectiveSourcePath('tax', detected.value?.taxWorkbookPath) || undefined
-      : effectiveSourcePath('tax', detected.value?.taxWorkbookPath) || selectedHistoryRun.value?.sourceTaxPath || undefined,
-    taxWorkbookFallbackPaths: getArchivedTaxWorkbookPaths(selectedHistoryRun.value),
+      ? selectedHistoryRun.value?.sourceTaxPath || effectiveSourcePath('tax', detected.value?.taxWorkbookPath) || archivedTaxPaths[0] || undefined
+      : selectedHistoryRun.value?.archivedAt
+        ? archivedTaxPaths[0] || selectedHistoryRun.value.sourceTaxPath || undefined
+        : effectiveSourcePath('tax', detected.value?.taxWorkbookPath) || selectedHistoryRun.value?.sourceTaxPath || undefined,
+    taxWorkbookFallbackPaths: [
+      ...archivedTaxPaths,
+      ...(selectedHistoryRun.value?.sourceTaxPath ? [selectedHistoryRun.value.sourceTaxPath] : [])
+    ],
     // 业务顺序：公办在职 → 遗补 → 退休房补，三张表同一份输出、同一种纸张。
     extraSheets: salaryCompanionSheets()
   }
@@ -2495,10 +2554,39 @@ async function buildVoucherPrintPageSummary(paper: SalaryPrintPaper): Promise<{
 
 async function getSalaryPrintPageSummary(paper: SalaryPrintPaper): Promise<MonthlyPayrollSalaryPrintPageSummary | null> {
   const paths = resolveSalaryPrintPaths()
-  if (!paths) throw new Error('没有可统计附件页数的工资表源文件')
-  return window.salaryApi.getSalaryWorkbookPrintPageSummary({ ...paths, paper,
-    printProfiles: monthlyReportPrintProfiles(printSettings.value, paper),
-    extraSheets: salaryCompanionSheets(['退休房补']) })
+  const snapshotCounts =
+    (typeof report !== 'undefined' ? report.value?.voucherPageCounts : undefined) ??
+    selectedHistoryRun.value?.reportSnapshot?.voucherPageCounts
+  const snapshotFallback = snapshotCounts && snapshotCounts.salaryAttachmentPages > 0
+    ? {
+        items: [
+          { label: '工资表', sheetName: '公办在职', pages: snapshotCounts.salaryWorkbookPages },
+          { label: '遗补', sheetName: '遗补', pages: snapshotCounts.survivorWorkbookPages },
+          { label: '退休教师房补', sheetName: '退休房补', pages: snapshotCounts.retiredHousingPages }
+        ],
+        totalPages: snapshotCounts.salaryAttachmentPages
+      }
+    : null
+  if (!paths) {
+    if (snapshotFallback) return snapshotFallback
+    if (typeof report !== 'undefined' && !report.value && typeof schoolHireBundle !== 'undefined' && Boolean(schoolHireBundle.value)) {
+      return { items: [], totalPages: 0 }
+    }
+    throw new Error('没有可统计附件页数的工资表源文件')
+  }
+  try {
+    return await window.salaryApi.getSalaryWorkbookPrintPageSummary({
+      ...paths,
+      paper,
+      printProfiles: monthlyReportPrintProfiles(printSettings.value, paper),
+      extraSheets: salaryCompanionSheets(['退休房补'])
+    })
+  } catch (error) {
+    if (snapshotFallback && error instanceof Error && /不存在|ENOENT|没有找到|源文件/.test(error.message)) {
+      return snapshotFallback
+    }
+    throw error
+  }
 }
 
 function getArchivedSalaryWorkbookPaths(run: MonthlyPayrollRun | null): string[] {
@@ -2566,7 +2654,9 @@ watch(
     if (activeSheet.value?.name === '凭证' || isVoucherPrintSheet(activeSheet.value?.name)) {
       voucherPrintTotalPages.value = null
       void refreshVoucherPrintTotalPages().catch((error) => {
-        ElMessage.warning(cleanRemoteErrorMessage(error, '当前排版的附件页数计算失败，请调整后重试'))
+        if (activeSheet.value?.name !== '凭证') {
+          ElMessage.warning(cleanRemoteErrorMessage(error, '当前排版的附件页数计算失败，请调整后重试'))
+        }
       })
     } else {
       voucherPageSummaryRequestId += 1
@@ -3151,6 +3241,7 @@ function formatVoucherCell(row: unknown[], value: unknown, colIndex: number): st
                   size="small"
                   text
                   type="danger"
+                  :disabled="!canDeleteHistoryRun(row)"
                   @click="deleteHistoryRun(row)"
                 >删除</el-button>
               </div>

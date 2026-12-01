@@ -240,6 +240,7 @@ export async function restoreRecycleBinBatch(batchId: number): Promise<RecycleBi
   }
 
   await assertSalarySnapshotsMatchCurrentPeriod(records)
+  const orderedRecords = await sortRecordsParentTableFirst(database, records)
 
   await run(database, 'BEGIN TRANSACTION')
   try {
@@ -251,17 +252,26 @@ export async function restoreRecycleBinBatch(batchId: number): Promise<RecycleBi
       meta: { sourceBatchId: batchId }
     })
 
-    for (const row of records) {
+    for (const row of orderedRecords) {
       const status = await restoreRecordSnapshot(database, restoreBatchId, row)
       if (status.kind === 'restored') {
         result.restoredRows += 1
-        if (row.worksheet_name && row.record_id !== null) {
-          await invalidateWorksheetPayrollRuns(
-            database,
-            getWorksheetByName(row.worksheet_name),
-            '"id" = ?',
-            [row.record_id]
-          )
+        const candidateName = row.worksheet_name || row.table_name
+        if (candidateName && salaryWorksheetNames.has(candidateName) && row.record_id !== null) {
+          let targetWorksheet: ReturnType<typeof getWorksheetByName> | null = null
+          try {
+            targetWorksheet = getWorksheetByName(candidateName)
+          } catch {
+            targetWorksheet = null
+          }
+          if (targetWorksheet) {
+            await invalidateWorksheetPayrollRuns(
+              database,
+              targetWorksheet,
+              '"id" = ?',
+              [row.record_id]
+            )
+          }
         }
       }
       if (status.kind === 'skipped') result.skippedRows += 1
@@ -457,8 +467,49 @@ function hasOwn(source: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(source, key)
 }
 
+async function sortRecordsParentTableFirst(
+  database: Database,
+  records: RecycleBinRecordRow[]
+): Promise<RecycleBinRecordRow[]> {
+  const tableNames = Array.from(new Set(records.map((row) => row.table_name)))
+  const parentsByTable = new Map<string, string[]>()
+  for (const tableName of tableNames) {
+    try {
+      const fks = await all<{ table: string }>(database, `PRAGMA foreign_key_list(${quoteIdentifier(tableName)})`)
+      parentsByTable.set(
+        tableName,
+        Array.from(new Set(fks.map((fk) => String(fk.table || '').trim()).filter((t) => t && t !== tableName)))
+      )
+    } catch {
+      parentsByTable.set(tableName, [])
+    }
+  }
+  const depthMemo = new Map<string, number>()
+  const visiting = new Set<string>()
+  const depthOf = (tableName: string): number => {
+    if (depthMemo.has(tableName)) return depthMemo.get(tableName)!
+    if (visiting.has(tableName)) return 0
+    visiting.add(tableName)
+    let depth = 0
+    for (const parent of parentsByTable.get(tableName) ?? []) {
+      depth = Math.max(depth, depthOf(parent) + 1)
+    }
+    visiting.delete(tableName)
+    depthMemo.set(tableName, depth)
+    return depth
+  }
+  for (const tableName of tableNames) depthOf(tableName)
+  return [...records].sort((left, right) => {
+    const diff = (depthMemo.get(left.table_name) ?? 0) - (depthMemo.get(right.table_name) ?? 0)
+    if (diff !== 0) return diff
+    if (left.table_name !== right.table_name) return left.table_name.localeCompare(right.table_name)
+    return left.id - right.id
+  })
+}
+
 function isSqliteConstraintError(message: string): boolean {
-  return /SQLITE_CONSTRAINT|UNIQUE constraint|PRIMARY KEY/i.test(message)
+  if (/FOREIGN KEY constraint/i.test(message)) return false
+  return /SQLITE_CONSTRAINT_UNIQUE|SQLITE_CONSTRAINT_PRIMARYKEY|UNIQUE constraint|PRIMARY KEY/i.test(message)
 }
 
 async function safeFileSnapshot(

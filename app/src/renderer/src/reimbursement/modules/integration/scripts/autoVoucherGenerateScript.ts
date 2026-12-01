@@ -25,6 +25,8 @@ export function buildAutoVoucherGenerateScript(options: AutoVoucherGenerateScrip
   const DEFAULT_MENUID = ${JSON.stringify(ACCOUNTING_VOUCHER_MENUID)}
   const BILL_TYPE_ID = ${JSON.stringify(BILL_TYPE_ID)}
 
+  window.__zhangwuAutoVoucherGenerateRuleLibrary = RULE_LIBRARY
+
   if (window.__zhangwuAutoVoucherGenerate && window.__zhangwuAutoVoucherGenerate.version === VERSION && !AUTO_START) {
     window.__zhangwuAutoVoucherGenerate.injectButton()
     return { ok: true, message: 'installed' }
@@ -440,7 +442,8 @@ export function buildAutoVoucherGenerateScript(options: AutoVoucherGenerateScrip
     var include = false
     var excluded = false
     var appliedRuleIds = []
-    var rules = ((RULE_LIBRARY && RULE_LIBRARY.rules) || [])
+    var activeLib = window.__zhangwuAutoVoucherGenerateRuleLibrary || RULE_LIBRARY
+    var rules = ((activeLib && activeLib.rules) || [])
       .filter(function (rule) { return rule && rule.enabled !== false })
       .slice()
       .sort(function (a, b) { return Number(a.priority || 0) - Number(b.priority || 0) })
@@ -471,7 +474,8 @@ export function buildAutoVoucherGenerateScript(options: AutoVoucherGenerateScrip
   }
 
   function renderSummary(group) {
-    var template = textValue(RULE_LIBRARY && RULE_LIBRARY.generation && RULE_LIBRARY.generation.summaryTemplate) || '支付{{expenseEcoNameWithoutCode}}'
+    var activeLib = window.__zhangwuAutoVoucherGenerateRuleLibrary || RULE_LIBRARY
+    var template = textValue(activeLib && activeLib.generation && activeLib.generation.summaryTemplate) || '支付{{expenseEcoNameWithoutCode}}'
     var rawName = group.expenseEco.name || group.expenseEco.code
     var nameWithoutCode = stripLeadingCode(rawName) || rawName
     return template

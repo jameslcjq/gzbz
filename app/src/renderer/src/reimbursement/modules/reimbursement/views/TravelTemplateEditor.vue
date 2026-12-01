@@ -111,9 +111,12 @@ function setField(patch: Partial<FieldAdjustment>) {
   dirty.value = true
   renderAdjustments()
 }
-function setNumber(key: 'x' | 'y' | 'fontPt' | 'widthMm', value: number | undefined) {
-  if (value === undefined && (key === 'x' || key === 'y')) return
-  setField({ [key]: value ?? null })
+function setNumber(key: 'x' | 'y' | 'fontPt' | 'widthMm', value: number | null | undefined) {
+  if (key === 'x' || key === 'y') {
+    setField({ [key]: typeof value === 'number' && Number.isFinite(value) ? value : 0 })
+    return
+  }
+  setField({ [key]: typeof value === 'number' && Number.isFinite(value) ? value : null })
 }
 function startDrag(event: Event) {
   const pointer = event as PointerEvent
@@ -180,8 +183,8 @@ function resetField() {
   dirty.value = true
   renderAdjustments()
 }
-function setRowGap(value: number | undefined) {
-  draft.value.forms[active.value].rowGapMm = value ?? 0
+function setRowGap(value: number | null | undefined) {
+  draft.value.forms[active.value].rowGapMm = typeof value === 'number' && Number.isFinite(value) ? value : 0
   dirty.value = true
   renderAdjustments()
 }

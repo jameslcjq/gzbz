@@ -40,7 +40,25 @@ export function reconcileActiveBackpayPeople(input: {
   const checkName = '按人核对在职补发补扣'
   const checkKey = 'active-person-backpay'
   const issues: MonthlyPayrollReconciliationIssue[] = []
-  const activeById = new Map(input.activeRows.map((row) => [normalizeIdCard(row.idCard), row]))
+  const activeById = new Map<string, ActiveBackpayRow>()
+  for (const row of input.activeRows) {
+    const key = normalizeIdCard(row.idCard)
+    if (!key) continue
+    const prior = activeById.get(key)
+    if (!prior) {
+      activeById.set(key, { ...row, values: { ...row.values } })
+    } else {
+      activeById.set(key, {
+        ...prior,
+        name: prior.name || row.name,
+        values: {
+          ...prior.values,
+          补发工资: roundMoney(num(prior.values['补发工资']) + num(row.values['补发工资'])),
+          补扣工资: roundMoney(num(prior.values['补扣工资']) + num(row.values['补扣工资']))
+        }
+      })
+    }
+  }
   const activeByName = buildActiveRowsByName(input.activeRows)
   const reportById = indexBackpaySheetRows(input.sheets)
 
@@ -65,11 +83,30 @@ export function reconcileActiveBackpayPeople(input: {
   }
 
   if (!input.salary) {
-    const checkedCount = input.dataSourceMode === 'integrated' ? reportById.size : 0
+    let checkedCount = 0
     for (const [idCard, reportRow] of reportById.entries()) {
       const dbRow = activeById.get(idCard)
-      if (!dbRow) continue
       const reportTotals = backpayReportTotals(reportRow, classifiedById.get(idCard) ?? 0)
+      if (!dbRow) {
+        // 五险核定最终补扣（支出一，索引 23）可归属已离职/退休人员，其余在职补发补扣项必须对应在职工资人员。
+        const onlyFinalInsuranceAdjustment =
+          reportTotals.increaseTotal === 0 &&
+          reportTotals.deductionTotal === 0 &&
+          num(reportRow[23]) !== 0
+        if (!onlyFinalInsuranceAdjustment && input.dataSourceMode === 'integrated') {
+          issues.push({
+            severity: 'error',
+            checkKey,
+            checkName,
+            category: '补发补扣',
+            name: text(reportRow[2]),
+            idCard,
+            message: `补发工资附表包含非当前在职工资人员：${text(reportRow[2]) || idCard}，请核对后再生成。`
+          })
+        }
+        continue
+      }
+      checkedCount += 1
       const dbIncrease = roundMoney(num(dbRow.values['补发工资']))
       const dbDeduction = roundMoney(num(dbRow.values['补扣工资']))
       pushDifferenceIssue(issues, {
@@ -92,6 +129,39 @@ export function reconcileActiveBackpayPeople(input: {
         databaseValue: dbDeduction,
         reportValue: reportTotals.deductionTotal
       })
+    }
+    if (input.dataSourceMode === 'integrated') {
+      for (const [idCard, dbRow] of activeById.entries()) {
+        if (reportById.has(idCard)) continue
+        const dbIncrease = roundMoney(num(dbRow.values['补发工资']))
+        const dbDeduction = roundMoney(num(dbRow.values['补扣工资']))
+        if (dbIncrease === 0 && dbDeduction === 0) continue
+        checkedCount += 1
+        if (dbIncrease !== 0) {
+          pushDifferenceIssue(issues, {
+            checkKey,
+            checkName,
+            category: '补发补扣',
+            name: text(dbRow.name),
+            idCard,
+            fieldName: '补发工资',
+            databaseValue: dbIncrease,
+            reportValue: 0
+          })
+        }
+        if (dbDeduction !== 0) {
+          pushDifferenceIssue(issues, {
+            checkKey,
+            checkName,
+            category: '补发补扣',
+            name: text(dbRow.name),
+            idCard,
+            fieldName: '补扣工资',
+            databaseValue: dbDeduction,
+            reportValue: 0
+          })
+        }
+      }
     }
     return {
       check: {

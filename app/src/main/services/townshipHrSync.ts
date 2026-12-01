@@ -12,6 +12,8 @@ import type {
   WorksheetRecordValue
 } from '../../shared/types'
 import { getWorksheetByName, tableNameOf, tryFindColumnByName } from './worksheetTable'
+import { withExclusiveBusinessOperation } from './businessOperationGate'
+import { createOperationBatch, logRecordSnapshots } from './operationLog'
 
 type Row = Record<string, WorksheetRecordValue | number | undefined>
 
@@ -27,6 +29,10 @@ type NameIdentityMatch = {
 const townshipName = '乡镇补贴'
 
 export async function fillTownshipIdCardsByHrName(): Promise<TownshipIdCardFillResult> {
+  return withExclusiveBusinessOperation('补全乡镇补贴身份证号', () => fillTownshipIdCardsByHrNameUnlocked())
+}
+
+async function fillTownshipIdCardsByHrNameUnlocked(): Promise<TownshipIdCardFillResult> {
   const database = await getDatabase()
   const township = getSheetCtx(townshipName)
   const integratedActive = getSheetCtx('在职工资')
@@ -40,6 +46,7 @@ export async function fillTownshipIdCardsByHrName(): Promise<TownshipIdCardFillR
   ])
   const idCardColumn = requireColumn(township, '身份证号')
   const issues: TownshipNameIssue[] = []
+  const beforeSnapshots: Array<Record<string, unknown>> = []
   let updatedRows = 0
 
   await run(database, 'BEGIN TRANSACTION')
@@ -71,12 +78,28 @@ export async function fillTownshipIdCardsByHrName(): Promise<TownshipIdCardFillR
         issues.push({ name, rowId, reason: 'conflict', matchedCount: 1 })
         continue
       }
+      beforeSnapshots.push({ ...row })
       await run(
         database,
         `UPDATE ${township.tableName} SET ${quoteIdentifier(idCardColumn)} = ?, "md_updated_at" = ? WHERE "id" = ?`,
         [idCard, new Date().toISOString(), rowId]
       )
       updatedRows += 1
+    }
+    if (beforeSnapshots.length > 0) {
+      const batchId = await createOperationBatch(database, {
+        kind: 'township.fill-id-cards',
+        targetType: 'worksheet',
+        targetName: townshipName,
+        reason: '根据在职与退休工资自动补全乡镇补贴身份证号'
+      })
+      await logRecordSnapshots(database, {
+        batchId,
+        tableName: townshipName,
+        worksheetName: townshipName,
+        action: 'update',
+        rows: beforeSnapshots
+      })
     }
     await run(database, 'COMMIT')
   } catch (error) {

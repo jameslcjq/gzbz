@@ -7,6 +7,7 @@ import { all, getDatabase, run } from '../db/connection'
 import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 import { readUnitSettings } from './unitSettings'
 import { readMonthlyPayrollSettings } from './monthly-payroll/monthlyPayrollSettings'
+import { markPayrollRunsOutdatedForPeriods } from './monthly-payroll/invalidateWorksheetPayrollRuns'
 import { buildFullActiveReviewRows, readSocialBaseTargetSnapshot, applyIntegratedPlan, type IntegratedChange } from './annualAdjustmentHelpers'
 import { withExclusiveBusinessOperation } from './businessOperationGate'
 import { insuranceFields, insuranceKinds, parseAssessmentFiles, assessmentMonth, personalMoney, v7Money, type AssessmentContext } from './insuranceAssessmentRules'
@@ -280,7 +281,8 @@ export async function changeInsuranceFinalResult(input: InsuranceResultAction){
       const batchId=await createOperationBatch(db,{kind:'insurance-assessment.'+input.action,targetType:'monthly-payroll-run',targetName:String(owner.runId),reason:input.evidence.trim()})
       await logRecordSnapshots(db,{batchId,tableName:'monthly_payroll_runs',action:'update',rows:[row]})
       await run(db,'UPDATE monthly_payroll_runs SET report_snapshot=? WHERE id=?',[JSON.stringify(snapshot),owner.runId])
-      await run(db,'UPDATE monthly_payroll_runs SET is_outdated=1, payroll_backpay_path=NULL WHERE year=? AND month=? AND archived_at IS NULL',[year,month])
+      await markPayrollRunsOutdatedForPeriods(db,[{year,month}],{reason:'五险核定补扣状态已变更，请重新生成报表'})
+      await run(db,'UPDATE monthly_payroll_runs SET payroll_backpay_path=NULL WHERE year=? AND month=? AND archived_at IS NULL',[year,month])
       await run(db,'COMMIT');return item
     }catch(error){await run(db,'ROLLBACK');throw error}
   })

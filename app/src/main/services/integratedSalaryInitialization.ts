@@ -88,14 +88,17 @@ async function initializeIntegratedSalaryDataExclusive(
         const summary = await commitExcelImport(item.path, item.worksheetId, {
           integratedAutoConfirm: true
         })
-        importedBatchIds.push(summary.id)
-        if (!integratedSalaryWorksheetNames.includes(summary.worksheetName as IntegratedSalaryWorksheetName)) {
-          throw new Error(`初始化文件未导入到工资数据三表：${summary.worksheetName}`)
+        const allBatches = [summary, ...(summary.splitSummaries ?? [])]
+        for (const batch of allBatches) {
+          importedBatchIds.push(batch.id)
+          if (!integratedSalaryWorksheetNames.includes(batch.worksheetName as IntegratedSalaryWorksheetName)) {
+            throw new Error(`初始化文件未导入到工资数据三表：${batch.worksheetName}`)
+          }
+          summaries.push({
+            worksheetName: batch.worksheetName as IntegratedSalaryWorksheetName,
+            importedRows: batch.rowCount
+          })
         }
-        summaries.push({
-          worksheetName: summary.worksheetName as IntegratedSalaryWorksheetName,
-          importedRows: summary.rowCount
-        })
       }
     } catch (error) {
       await restoreIntegratedSalarySnapshots(database, snapshots, importedBatchIds)

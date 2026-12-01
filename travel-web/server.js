@@ -378,13 +378,24 @@ function readJson(req) {
   })
 }
 
+function safeDecodeUri(value) {
+  try {
+    return decodeURIComponent(String(value || ''))
+  } catch {
+    return null
+  }
+}
+
 function parseCookies(req) {
   const header = req.headers.cookie || ''
   const cookies = {}
   for (const part of header.split(';')) {
     const index = part.indexOf('=')
     if (index === -1) continue
-    cookies[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim())
+    const key = part.slice(0, index).trim()
+    const rawVal = part.slice(index + 1).trim()
+    const decoded = safeDecodeUri(rawVal)
+    cookies[key] = decoded === null ? rawVal : decoded
   }
   return cookies
 }
@@ -546,7 +557,7 @@ function getCurrentUser(req) {
     SELECT u.id, u.username, u.display_name, u.role
     FROM sessions s
     JOIN users u ON u.id = s.user_id
-    WHERE s.token = ? AND s.expires_at > ?
+    WHERE s.token = ? AND s.expires_at > ? AND COALESCE(u.disabled, 0) = 0
   `).get(token, nowText())
   return row || null
 }
@@ -1042,13 +1053,22 @@ async function syncAuthorizedSchools() {
 }
 
 function normalizeLine(line, index, settings) {
-  const days = Math.max(0, n(line.days || 1))
+  const startDate = text(line.start_date)
+  const endDate = text(line.end_date)
+  if (startDate && endDate && endDate < startDate) {
+    throw new Error(`第${index + 1}条明细结束日期不能早于起始日期`)
+  }
+  const hasExplicitDays = line.days !== undefined && line.days !== null && String(line.days).trim() !== ''
+  const rawDays = hasExplicitDays ? n(line.days) : 1
+  const days = Number.isFinite(rawDays) ? rawDays : 0
   // 前端明确送 0 表示「不发旧版出差补助」（补助已拆成伙食补助和市内交通补助），
   // 用 || 会把 0 当成没填、回退到默认标准，等于每条登记又多算一遍天数×标准。
   const standard = n(line.allowance_standard ?? settings.defaultAllowanceStandard ?? 0)
-  const allowance = money(days * standard)
+  const allowance = money(Math.max(0, days) * standard)
+  const hasExplicitDateField = line.travel_date !== undefined || line.start_date !== undefined
+  const resolvedTravelDate = text(line.travel_date) || startDate || (hasExplicitDateField ? '' : todayText())
   const item = {
-    travel_date: text(line.travel_date) || todayText(),
+    travel_date: resolvedTravelDate,
     start_place: text(line.start_place),
     end_place: text(line.end_place),
     purpose: text(line.purpose),
@@ -1490,10 +1510,16 @@ function saveAttachment(payload, user) {
   const diskName = `${crypto.randomUUID()}${safeExt}`
   const filePath = path.join(dir, diskName)
   fs.writeFileSync(filePath, buffer)
-  const result = db.prepare(`
-    INSERT INTO travel_attachments (application_id, file_name, file_path, file_type, file_size, uploaded_by, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(applicationId, fileName, filePath, match[1], buffer.length, user.id, nowText())
+  let result
+  try {
+    result = db.prepare(`
+      INSERT INTO travel_attachments (application_id, file_name, file_path, file_type, file_size, uploaded_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(applicationId, fileName, filePath, match[1], buffer.length, user.id, nowText())
+  } catch (error) {
+    try { fs.unlinkSync(filePath) } catch {}
+    throw error
+  }
   return db.prepare('SELECT id, file_name, file_type, file_size, created_at FROM travel_attachments WHERE id = ?').get(Number(result.lastInsertRowid))
 }
 
@@ -1514,8 +1540,12 @@ function contentType(filePath) {
 }
 
 function serveStatic(req, res, pathname) {
-  const target = pathname === '/' ? '/index.html' : pathname
-  const filePath = path.normalize(path.join(PUBLIC_DIR, target))
+  const decodedPath = safeDecodeUri(pathname === '/' ? '/index.html' : pathname)
+  if (!decodedPath || decodedPath.includes('\0')) {
+    sendText(res, 400, 'Bad Request')
+    return
+  }
+  const filePath = path.normalize(path.join(PUBLIC_DIR, decodedPath))
   if (!filePath.startsWith(PUBLIC_DIR)) {
     sendText(res, 403, 'Forbidden')
     return
@@ -1525,7 +1555,12 @@ function serveStatic(req, res, pathname) {
     return
   }
   res.writeHead(200, { 'Content-Type': contentType(filePath) })
-  fs.createReadStream(filePath).pipe(res)
+  const stream = fs.createReadStream(filePath)
+  stream.on('error', () => {
+    if (!res.headersSent) sendText(res, 500, 'Read failed')
+    else res.destroy()
+  })
+  stream.pipe(res)
 }
 
 function parseIdPath(pathname, prefix, suffix = '') {
@@ -1593,7 +1628,8 @@ async function handleApi(req, res, url) {
 
     const publicSchoolMatch = /^\/api\/public\/schools\/([^/]+)$/.exec(pathname)
     if (req.method === 'GET' && publicSchoolMatch) {
-      const school = getSchoolBySlug(decodeURIComponent(publicSchoolMatch[1]))
+      const slug = safeDecodeUri(publicSchoolMatch[1])
+      const school = slug ? getSchoolBySlug(slug) : null
       if (!school || !isSchoolEligible(school)) {
         sendJson(res, 404, { success: false, error: '该学校暂未开通差旅登记' })
         return
@@ -1849,7 +1885,7 @@ async function handleApi(req, res, url) {
         SELECT att.*, app.school_id
         FROM travel_attachments att
         JOIN travel_applications app ON app.id = att.application_id
-        WHERE att.id = ?
+        WHERE att.id = ? AND app.deleted_at IS NULL
       `).get(attachId)
       if (!item) {
         sendText(res, 404, '附件不存在')
@@ -1864,7 +1900,12 @@ async function handleApi(req, res, url) {
         'Content-Type': item.file_type || contentType(item.file_path),
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(item.file_name)}`
       })
-      fs.createReadStream(item.file_path).pipe(res)
+      const stream = fs.createReadStream(item.file_path)
+      stream.on('error', () => {
+        if (!res.headersSent) sendText(res, 500, '附件读取失败')
+        else res.destroy()
+      })
+      stream.pipe(res)
       return
     }
 
@@ -1899,12 +1940,31 @@ async function handleApi(req, res, url) {
 }
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
-  if (url.pathname.startsWith('/api/')) {
-    void handleApi(req, res, url)
+  let url
+  try {
+    const rawReqUrl = String(req.url || '/')
+    if (rawReqUrl.startsWith('//')) {
+      throw new Error('Invalid request target')
+    }
+    url = new URL(rawReqUrl, 'http://localhost')
+  } catch {
+    if (String(req.url || '').startsWith('/api/')) {
+      sendJson(res, 400, { success: false, error: '请求地址格式不正确' })
+    } else {
+      sendText(res, 400, 'Bad Request')
+    }
     return
   }
-  serveStatic(req, res, url.pathname)
+  try {
+    if (url.pathname.startsWith('/api/')) {
+      void handleApi(req, res, url)
+      return
+    }
+    serveStatic(req, res, url.pathname)
+  } catch {
+    if (!res.headersSent) sendText(res, 500, 'Internal Server Error')
+    else res.destroy()
+  }
 })
 
 pruneExpiredSessions()

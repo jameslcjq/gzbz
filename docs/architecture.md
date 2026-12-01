@@ -35,7 +35,7 @@ E:\工资报账
 | 实例 | 程序目录 | 数据目录 | 导入目录 |
 | --- | --- | --- | --- |
 | 主实例 | `D:\laojiu\gzbz\gongzibaozhang` | `D:\laojiu\gzbz\gzbzdata` | `D:\laojiu\gzbz\数据导入` |
-| 实例2 | `D:\laojiu\gzbz2` | `D:\laojiu\gzbz2\gzbzdata` | `D:\laojiu\gzbz2\数据导入2` |
+| 实例2 | `D:\laojiu\gzbz2\gongzibaozhang2` | `D:\laojiu\gzbz2\gzbzdata` | `D:\laojiu\gzbz2\数据导入2` |
 
 主进程路径导出在 `app/src/main/config/paths.ts`，包括：
 

@@ -145,6 +145,17 @@ function isMergedVoucherPdf(filename: string): boolean {
   return /^财政凭证合并版.*\.pdf$/i.test(normalizeDownloadName(filename))
 }
 
+function localDownloadTimestamp(now = new Date()): string {
+  const yyyy = now.getFullYear()
+  const mm = String(now.getMonth() + 1).padStart(2, '0')
+  const dd = String(now.getDate()).padStart(2, '0')
+  const hh = String(now.getHours()).padStart(2, '0')
+  const mi = String(now.getMinutes()).padStart(2, '0')
+  const ss = String(now.getSeconds()).padStart(2, '0')
+  const ms = String(now.getMilliseconds()).padStart(3, '0')
+  return `${yyyy}${mm}${dd}_${hh}${mi}${ss}_${ms}`
+}
+
 // 静默存盘到“数据输出”，绕开“另存为”对话框（项目全程无弹窗约定）。不自动打开。
 function saveMergedVoucherPdf(item: DownloadItem, filename: string): void {
   try {
@@ -152,11 +163,7 @@ function saveMergedVoucherPdf(item: DownloadItem, filename: string): void {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
 
     const safe = filename.replace(/[\\/:*?"<>|]/g, '_')
-    const ts = new Date()
-      .toISOString()
-      .replace(/[-:]/g, '')
-      .replace(/[T.]/g, '_')
-      .slice(0, 17)
+    const ts = localDownloadTimestamp()
     const dotIdx = safe.lastIndexOf('.')
     const stem = dotIdx > 0 ? safe.slice(0, dotIdx) : safe
     const ext = dotIdx > 0 ? safe.slice(dotIdx) : '.pdf'
@@ -302,7 +309,7 @@ function stageExternalSiteDownload(item: DownloadItem, hostWindow: BrowserWindow
     console.warn('[will-download] 建下载待识别目录失败', e)
   }
   const safe = filename.replace(/[\\/:*?"<>|]/g, '_')
-  const ts = new Date().toISOString().replace(/[-:]/g, '').replace(/[T.]/g, '_').slice(0, 17)
+  const ts = localDownloadTimestamp()
   const dotIdx = safe.lastIndexOf('.')
   const stem = dotIdx > 0 ? safe.slice(0, dotIdx) : safe
   const ext = dotIdx > 0 ? safe.slice(dotIdx) : '.xls'
@@ -359,11 +366,7 @@ function installDownloadInterception(targetSession: Session, hostWindow: Browser
       }
 
       const safe = filename.replace(/[\\/:*?"<>|]/g, '_')
-      const ts = new Date()
-        .toISOString()
-        .replace(/[-:]/g, '')
-        .replace(/[T.]/g, '_')
-        .slice(0, 17)
+      const ts = localDownloadTimestamp()
       const dotIdx = safe.lastIndexOf('.')
       const stem = dotIdx > 0 ? safe.slice(0, dotIdx) : safe
       const ext = dotIdx > 0 ? safe.slice(dotIdx) : '.xls'
@@ -593,19 +596,6 @@ app.whenReady().then(async () => {
     app.quit()
     return
   }
-  try {
-    const townshipAnnualIncrease = await applyAnnualTownshipYearIncreaseIfNeeded()
-    if (townshipAnnualIncrease.applied) {
-      console.info(
-        `乡镇补贴年度递增已执行：${townshipAnnualIncrease.year}，影响 ${townshipAnnualIncrease.affectedRows} 行`
-      )
-      for (const warning of townshipAnnualIncrease.warnings) {
-        console.warn(`乡镇补贴年度递增提醒：${warning}`)
-      }
-    }
-  } catch (error) {
-    console.error('乡镇补贴年度递增检查失败', error)
-  }
   // 每日自动备份（保留最近 14 份），失败只记日志不打扰启动
   runDailyAutoBackup().catch((error) => {
     console.error('每日自动备份失败', error)
@@ -674,6 +664,23 @@ app.whenReady().then(async () => {
     )
     app.quit()
     return
+  }
+
+  try {
+    const { hasIncompleteInitialSync } = await import('./services/sync/syncBusinessGuard')
+    if (!hasIncompleteInitialSync(database)) {
+      const townshipAnnualIncrease = await applyAnnualTownshipYearIncreaseIfNeeded()
+      if (townshipAnnualIncrease.applied) {
+        console.info(
+          `乡镇补贴年度递增已执行：${townshipAnnualIncrease.year}，影响 ${townshipAnnualIncrease.affectedRows} 行`
+        )
+        for (const warning of townshipAnnualIncrease.warnings) {
+          console.warn(`乡镇补贴年度递增提醒：${warning}`)
+        }
+      }
+    }
+  } catch (error) {
+    console.error('乡镇补贴年度递增检查失败', error)
   }
 
   // 手机扫码同步是报账（发票）功能，仅在报账模块启用时启动。

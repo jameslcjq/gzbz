@@ -60,6 +60,19 @@ function isNumericField(field: WorksheetField): boolean {
   return field.controlType === 6 || field.controlType === 31
 }
 
+function isIntegerNumericField(field: WorksheetField): boolean {
+  return (
+    field.name === '业务年度' ||
+    field.name === '年度' ||
+    field.name === '月份' ||
+    field.name === '乡镇工作年限'
+  )
+}
+
+function isReadOnlyFormulaField(field: WorksheetField): boolean {
+  return field.controlType === 31 || field.controlType === 32 || field.controlType === 37 || field.controlType === 38
+}
+
 function fieldOptions(field: WorksheetField): string[] {
   return field.options?.filter((option) => option.trim()) ?? []
 }
@@ -98,7 +111,8 @@ function hasOptions(field: WorksheetField): boolean {
           v-else-if="isNumericField(field)"
           v-model="(formState.values[localColumnNames.get(field.fieldId) ?? field.fieldId] as number)"
           :controls="false"
-          :precision="2"
+          :precision="isIntegerNumericField(field) ? 0 : 2"
+          :disabled="isReadOnlyFormulaField(field)"
           style="width: 100%"
           :placeholder="field.desc"
         />

@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { getMonthlyPayrollTempPath } from '../../config/paths'
 import { writeTaxToSalaryWorkbookViaExcel } from './printSalaryViaExcel'
@@ -127,10 +128,16 @@ export async function backupAndWriteTaxToSalaryWorkbook(
   taxByIdCard: Record<string, number>,
   period: { year: number; month: number },
   stamp: string,
-  existingOriginalPath: string | null = null
+  existingOriginalPath: string | null = null,
+  preTaxSha256?: string
 ): Promise<string | null> {
   if (!salaryWorkbookNeedsTaxWrite(salary, taxByIdCard)) return null
-  const backupPath = existingOriginalPath && existsSync(existingOriginalPath)
+  const canReuseExistingBackup =
+    existingOriginalPath &&
+    existsSync(existingOriginalPath) &&
+    preTaxSha256 &&
+    createHash('sha256').update(readFileSync(existingOriginalPath)).digest('hex') === preTaxSha256
+  const backupPath = canReuseExistingBackup
     ? existingOriginalPath
     : backupSalaryWorkbookBeforeTaxWrite(salaryWorkbookPath, period, stamp)
   await writeTaxToSalaryWorkbookViaExcel({

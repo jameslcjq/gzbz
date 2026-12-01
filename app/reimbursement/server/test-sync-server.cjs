@@ -49,6 +49,7 @@ async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'invoice-sync-'))
   const server = createApp({
     dbPath: path.join(tmp, 'test.db'),
+    attachmentDir: path.join(tmp, 'attachments'),
     sessionSecret: 'test-secret',
     desktopToken: DEFAULT_DESKTOP_TOKEN,
     desktopTenantId: DEFAULT_TENANT_ID,
@@ -157,13 +158,79 @@ async function main() {
     })
     assert.equal(detail.attachments.length, 2)
 
-    const pulled = await request(baseUrl, '/api/fpgl/desktop/invoice-captures/pull', {
+    const pulled = await request(baseUrl, '/api/fpgl/desktop/invoice-captures/pull?status=pending,buyer_mismatch', {
       token: DEFAULT_DESKTOP_TOKEN
     })
     assert.equal(pulled.items.length, 1)
     assert.equal(pulled.items[0].invoice_no, '12345678')
     assert.equal(pulled.items[0].reimburser_name, '张三')
+    assert.equal(pulled.items[0].created_by_name, session.user.name)
     assert.equal(pulled.items[0].attachments.length, 2)
+
+    // R-GZ-20261128-19: 购方抬头与当前单位不一致时标为 buyer_mismatch 并随桌面拉取下发
+    const mismatched = await request(baseUrl, '/api/fpgl/mp/invoice-captures', {
+      method: 'POST',
+      token: session.token,
+      body: {
+        tenant_id: DEFAULT_TENANT_ID,
+        client_request_id: 'req-mismatch-1',
+        qr_raw: '01,10,044001911211,87654321,66.00,20260529,12345678901234567890',
+        fields: {
+          invoice_type: '全电发票',
+          invoice_no: '26322000000087654321',
+          issue_date: '2026-05-29',
+          total_amount: '66.00',
+          seller_name: '某商贸公司',
+          buyer_name: '外校测试单位'
+        }
+      }
+    })
+    assert.equal(mismatched.status, 'buyer_mismatch')
+    const pulledWithMismatch = await request(baseUrl, '/api/fpgl/desktop/invoice-captures/pull?status=pending,buyer_mismatch', {
+      token: DEFAULT_DESKTOP_TOKEN
+    })
+    assert.equal(pulledWithMismatch.items.some((item) => item.id === mismatched.id && item.status === 'buyer_mismatch'), true)
+
+    // R-GZ-20261128-40: 桌面端扫码账号增查改密码与解绑接口
+    const accountsInitial = await request(baseUrl, '/api/fpgl/desktop/mobile-accounts', {
+      token: DEFAULT_DESKTOP_TOKEN
+    })
+    assert.equal(Array.isArray(accountsInitial.accounts), true)
+    assert.equal(accountsInitial.accounts.length, 1)
+
+    const accountsSaved = await request(baseUrl, '/api/fpgl/desktop/mobile-accounts', {
+      method: 'POST',
+      token: DEFAULT_DESKTOP_TOKEN,
+      body: { username: '13900001111', display_name: '李老师', password: 'password123' }
+    })
+    const addedAcct = accountsSaved.accounts.find((item) => item.username === '13900001111')
+    assert.ok(addedAcct)
+    assert.equal(addedAcct.display_name, '李老师')
+    assert.equal(addedAcct.account_status, 'active')
+    assert.equal(addedAcct.binding_status, 'active')
+
+    const accountsReset = await request(
+      baseUrl,
+      `/api/fpgl/desktop/mobile-accounts/${encodeURIComponent(addedAcct.id)}/reset-password`,
+      {
+        method: 'POST',
+        token: DEFAULT_DESKTOP_TOKEN,
+        body: { password: 'newpassword123' }
+      }
+    )
+    assert.equal(accountsReset.accounts.length, 2)
+
+    const accountsDisabled = await request(
+      baseUrl,
+      `/api/fpgl/desktop/mobile-accounts/${encodeURIComponent(addedAcct.id)}/disable`,
+      {
+        method: 'POST',
+        token: DEFAULT_DESKTOP_TOKEN,
+        body: {}
+      }
+    )
+    const disabledAcct = accountsDisabled.accounts.find((item) => item.id === addedAcct.id)
+    assert.equal(disabledAcct.binding_status, 'disabled')
 
     const fileRes = await fetch(`${baseUrl}/api/fpgl/desktop/invoice-captures/${pulled.items[0].id}/attachments/${pulled.items[0].attachments[0].id}`, {
       headers: { authorization: `Bearer ${DEFAULT_DESKTOP_TOKEN}` }
@@ -206,13 +273,19 @@ async function main() {
 
     const adminTenants = await request(baseUrl, '/api/fpgl/admin/tenants', { token: ADMIN_TOKEN })
     const demoTenant = adminTenants.items.find((item) => item.id === DEFAULT_TENANT_ID)
-    assert.equal(demoTenant.capture_count, 1)
+    assert.equal(demoTenant.capture_count, 2)
 
     const adminAll = await request(baseUrl, '/api/fpgl/admin/invoice-captures', { token: ADMIN_TOKEN })
-    assert.equal(adminAll.total, 1)
+    assert.equal(adminAll.total, 2)
     assert.equal(adminAll.items[0].tenant_name, demoTenant.name)
-    assert.equal(adminAll.items[0].attachments.length, 2)
-    assert.equal(adminAll.status_counts[0].status, 'imported')
+    assert.equal(
+      adminAll.status_counts.some((entry) => entry.status === 'imported' && entry.count === 1),
+      true
+    )
+    assert.equal(
+      adminAll.status_counts.some((entry) => entry.status === 'buyer_mismatch' && entry.count === 1),
+      true
+    )
 
     const adminFiltered = await request(
       baseUrl,

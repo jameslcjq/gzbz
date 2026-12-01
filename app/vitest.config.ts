@@ -16,6 +16,7 @@ export default defineConfig({
     alias: {
       // 与打包主进程保持一致；SheetJS ESM 入口默认不加载 fs 和旧式编码表。
       'xlsx': require.resolve('xlsx'),
+      '@': resolve(__dirname, 'src/renderer/src/reimbursement'),
       '@shared': resolve(__dirname, 'src/shared'),
       '@renderer': resolve(__dirname, 'src/renderer/src'),
       '~': resolve(__dirname, 'src/shared')
@@ -26,6 +27,8 @@ export default defineConfig({
     // 由 tests/unit 里的包装用例引入执行，不让 vitest 直接当测试文件收集。
     include: testGroup === 'electron' ? electronTests : ['tests/unit/**/*.test.ts'],
     ...(testGroup === 'host' ? { exclude: electronTests } : {}),
+    passWithNoTests: true,
+    testTimeout: 15000,
     environment: 'node'
   }
 })

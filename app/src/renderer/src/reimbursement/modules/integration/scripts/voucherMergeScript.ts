@@ -728,37 +728,38 @@ ${pdfLibBundle}
     }
 
     if (!visibleTreeNodes.length) {
-      status.innerHTML = '单位筛选区不可见，按当前列表继续。'
-      trace('跳过单位筛选：检测到多个单位但单位树不可见，按当前列表作为本单位数据继续', {
+      trace('单位筛选失败：检测到多个单位但单位树不可见，拒绝全选合并', {
         targetUnit: targetUnitLabel(),
         count: agencies.length,
         sample: agencies.slice(0, 8).map(function (item) { return (item.code ? item.code + ' ' : '') + item.text })
       })
-      await sleep(500)
-      return { skipped: true, agency: null, reason: 'agency-tree-hidden' }
+      throw new Error(
+        '当前财政账号包含多个单位（共 ' + agencies.length + ' 个），但左侧单位筛选树不可见，为防止误操作外单位入账通知书已停止执行。请手动展开并勾选本单位（' + targetUnitLabel() + '）后重试。'
+      )
     }
 
     let agency = null
     try {
       agency = matchAgency(agencies)
     } catch (error) {
-      status.innerHTML = '单位筛选匹配不唯一，按当前列表继续。'
-      trace('跳过单位筛选：单位匹配异常，按当前列表作为本单位数据继续', {
+      trace('单位筛选失败：单位匹配不唯一，拒绝全选合并', {
         targetUnit: targetUnitLabel(),
         error: errorMessage(error),
         sample: agencies.slice(0, 8).map(function (item) { return (item.code ? item.code + ' ' : '') + item.text })
       })
-      await sleep(500)
-      return { skipped: true, agency: null, reason: 'agency-match-error' }
+      throw new Error(
+        '当前财政账号包含多个单位，且按系统设置单位（' + targetUnitLabel() + '）匹配不唯一：' + errorMessage(error) + '。为防止误操作外单位通知书已停止执行。'
+      )
     }
     if (!agency) {
-      status.innerHTML = '未匹配到系统设置单位，按当前列表继续。'
-      trace('跳过单位筛选：未能按系统设置匹配到目标单位，按当前列表作为本单位数据继续', {
+      const sampleText = agencies.slice(0, 8).map(function (item) { return (item.code ? item.code + ' ' : '') + item.text }).join('、')
+      trace('单位筛选失败：未匹配到目标单位，拒绝全选合并', {
         targetUnit: targetUnitLabel(),
         sample: agencies.slice(0, 8).map(function (item) { return (item.code ? item.code + ' ' : '') + item.text })
       })
-      await sleep(500)
-      return { skipped: true, agency: null, reason: 'agency-not-matched' }
+      throw new Error(
+        '当前财政账号包含多个单位，但未匹配到系统设置单位（' + targetUnitLabel() + '）。可用单位：' + sampleText + '。为防止误操作外单位通知书已停止执行。'
+      )
     }
 
     status.innerHTML = '正在选择单位：' + escapeHtml(agency.text)
@@ -771,16 +772,25 @@ ${pdfLibBundle}
     }
     if (!node) {
       const hiddenNode = findAgencyNode(doc, agency, false)
-      trace('单位节点查找失败', {
+      trace('单位节点查找失败，拒绝全选合并', {
         agency: agency,
         hiddenNode: elementInfo(hiddenNode),
         visibleTreeNodes: visibleTreeNodes.length,
         allTreeNodes: allTreeNodes.length
       })
-      status.innerHTML = '未找到可点击的单位节点，按当前列表继续。'
-      trace('跳过单位筛选：匹配到单位但没有可见节点，按当前列表作为本单位数据继续', { agency: agency })
-      await sleep(500)
-      return { skipped: true, agency: agency, reason: 'agency-node-missing' }
+      throw new Error(
+        '当前财政账号包含多个单位，已匹配到本单位（' + agency.text + '）但未找到可点击的单位树节点，为防止误操作外单位通知书已停止执行。'
+      )
+    }
+
+    // 清理其他已勾选的外单位树节点，确保列表只保留本单位通知书。
+    for (let ti = 0; ti < visibleTreeNodes.length; ti++) {
+      const otherNode = visibleTreeNodes[ti]
+      if (otherNode === node || otherNode.contains(node) || node.contains(otherNode)) continue
+      const otherCb = otherNode.querySelector('.tree-checkbox')
+      if (otherCb && /tree-checkbox1/.test(String(otherCb.className || ''))) {
+        otherCb.click()
+      }
     }
 
     const checkbox = node.querySelector('.tree-checkbox')
@@ -875,6 +885,37 @@ ${pdfLibBundle}
       if (anyBody) return anyBody.querySelectorAll('tr.datagrid-row').length
     } catch (error) {}
     return 0
+  }
+
+  function readSelectedNoticeRowSignatures(doc) {
+    try {
+      const grid = getNoticeDatagrid(doc)
+      if (grid) {
+        const selections = grid.jq(grid.el).datagrid('getSelections')
+        if (Array.isArray(selections) && selections.length > 0) {
+          return selections.map(function (row, idx) {
+            return String(
+              row.id || row.ID || row.voucher_id || row.pay_voucher_id || row.bill_no || row.voucher_no || safeJson(row).slice(0, 180) || idx
+            )
+          }).sort()
+        }
+      }
+    } catch (error) {}
+    try {
+      const rows = Array.from(doc.querySelectorAll('tr.datagrid-row-selected, tr.datagrid-row-checked'))
+      if (rows.length > 0) {
+        return rows.map(function (tr) {
+          return normalize(tr.innerText || tr.textContent || '').slice(0, 120)
+        }).filter(Boolean).sort()
+      }
+      const allRows = Array.from(doc.querySelectorAll('table.datagrid-btable tr.datagrid-row'))
+      if (allRows.length > 0) {
+        return allRows.map(function (tr) {
+          return normalize(tr.innerText || tr.textContent || '').slice(0, 120)
+        }).filter(Boolean).sort()
+      }
+    } catch (error) {}
+    return []
   }
 
   function currentSelectionCount(doc) {
@@ -1062,7 +1103,12 @@ ${pdfLibBundle}
       if (!selectResult.ok) {
         throw new Error('未找到全选框，无法全选待登记记录。')
       }
-      trace('全选完成，准备打开凭证', { selectedCount: selectedRowCount(selectResult.after) })
+      runtime.mergedNoticeRowCount = selectedRowCount(selectResult.after) || rowCount
+      runtime.mergedNoticeRowSignatures = readSelectedNoticeRowSignatures(noticeDoc)
+      trace('全选完成，准备打开凭证', {
+        selectedCount: runtime.mergedNoticeRowCount,
+        signatureCount: runtime.mergedNoticeRowSignatures.length
+      })
       await sleep(600)
     }
 
@@ -1316,6 +1362,14 @@ ${pdfLibBundle}
       return { ok: false, reason: '未回到入账通知书列表' }
     }
 
+    if (!runtime.mergedNoticeRowSignatures) {
+      const agencies = await readAgencies(noticeDoc)
+      if (agencies.length > 1) {
+        trace('收尾中止：多单位账号未经过本单位待登记列表筛选确认，跳过自动全选登记', { agencyCount: agencies.length })
+        return { ok: false, reason: '多单位账号未经过本单位筛选确认，请核对列表仅含本单位记录后手动点击登记' }
+      }
+    }
+
     status.innerHTML = '正在等待列表并重新全选...'
     await waitForNoticeRows(noticeDoc, CONFIG.noticeRowsTimeout)
     let sel = selectAllRows(noticeDoc)
@@ -1323,9 +1377,38 @@ ${pdfLibBundle}
       await sleep(800)
       sel = selectAllRows(noticeDoc)
     }
-    trace('收尾：全选待登记记录', { ok: sel.ok, selected: selectedRowCount(sel.after) })
-    if (!sel.ok || selectedRowCount(sel.after) === 0) {
+    const afterSelectedCount = selectedRowCount(sel.after)
+    trace('收尾：全选待登记记录', { ok: sel.ok, selected: afterSelectedCount })
+    if (!sel.ok || afterSelectedCount === 0) {
       return { ok: false, reason: '回到列表后未能全选待登记记录' }
+    }
+    if (runtime.mergedNoticeRowCount && afterSelectedCount !== runtime.mergedNoticeRowCount) {
+      trace('收尾中止：当前选中记录数与合并前不一致', {
+        before: runtime.mergedNoticeRowCount,
+        after: afterSelectedCount
+      })
+      return {
+        ok: false,
+        reason: '当前待登记记录数（' + afterSelectedCount + '）与已合并记录数（' + runtime.mergedNoticeRowCount + '）不一致，请人工核对后手动登记'
+      }
+    }
+    if (runtime.mergedNoticeRowSignatures && runtime.mergedNoticeRowSignatures.length > 0) {
+      const currentSignatures = readSelectedNoticeRowSignatures(noticeDoc)
+      const sameSignatures =
+        currentSignatures.length === runtime.mergedNoticeRowSignatures.length &&
+        currentSignatures.every(function (sig, idx) {
+          return sig === runtime.mergedNoticeRowSignatures[idx]
+        })
+      if (!sameSignatures) {
+        trace('收尾中止：当前选中单据集合与已合并单据集合不一致', {
+          beforeCount: runtime.mergedNoticeRowSignatures.length,
+          afterCount: currentSignatures.length
+        })
+        return {
+          ok: false,
+          reason: '当前待登记列表单据与已合并的本单位单据不一致，为防止误登记其他单据已停止自动登记，请人工核对后手动登记'
+        }
+      }
     }
     await sleep(600)
 
@@ -1456,19 +1539,25 @@ ${pdfLibBundle}
         }
       }
 
-      status.innerHTML = '正在生成最终 PDF，稍等片刻...'
-      status.style.backgroundColor = 'rgba(0,150,0,0.9)'
+      if (successCount > 0 && mergedPdf.getPageCount() > 0) {
+        status.innerHTML = '正在生成最终 PDF，稍等片刻...'
+        status.style.backgroundColor = 'rgba(0,150,0,0.9)'
 
-      const finalPdfBytes = await mergedPdf.save()
-      const blob = new Blob([finalPdfBytes], { type: 'application/pdf' })
-      const link = document.createElement('a')
-      const objectUrl = URL.createObjectURL(blob)
-      const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '')
-      link.href = objectUrl
-      link.download =
-        '财政凭证合并版_' + (registered ? '已登记_' : '') + dateStr + '_(总' + successCount + '张).pdf'
-      link.click()
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+        const finalPdfBytes = await mergedPdf.save()
+        const blob = new Blob([finalPdfBytes], { type: 'application/pdf' })
+        const link = document.createElement('a')
+        const objectUrl = URL.createObjectURL(blob)
+        const now = new Date()
+        const dateStr =
+          String(now.getFullYear()) +
+          String(now.getMonth() + 1).padStart(2, '0') +
+          String(now.getDate()).padStart(2, '0')
+        link.href = objectUrl
+        link.download =
+          '财政凭证合并版_' + (registered ? '已登记_' : '') + dateStr + '_(总' + successCount + '张).pdf'
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+      }
 
       const failedCount = targetRows.length - successCount
       if (failedCount > 0) {

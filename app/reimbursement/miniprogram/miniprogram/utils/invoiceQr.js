@@ -69,12 +69,22 @@ function parseDigitalInvoiceUrl(text) {
   if (!/^https?:\/\//i.test(text)) return {}
   const params = parseQuery(text)
   if (!Object.keys(params).length) return {}
+  const explicitInvoiceNo = String(pick(params, ['fphm', 'invoiceNo', 'fp_hm']) || '').trim()
+  const genericNumber = String(pick(params, ['number']) || '').trim()
+  const rawInvoiceCode = String(pick(params, ['fpdm', 'invoiceCode', 'fp_dm']) || '').trim()
+  const invoiceNo = /^\d{8,20}$/.test(explicitInvoiceNo)
+    ? explicitInvoiceNo
+    : (/^\d{20}$/.test(genericNumber) || (/^\d{8}$/.test(genericNumber) && /^\d{10,12}$/.test(rawInvoiceCode))
+      ? genericNumber
+      : '')
+  if (!invoiceNo) return {}
+  const invoiceCode = /^\d{10,12}$/.test(rawInvoiceCode) ? rawInvoiceCode : ''
   return compact({
-    invoice_type: '全电发票',
-    invoice_no: pick(params, ['fphm', 'invoiceNo', 'fp_hm', 'number']),
-    invoice_code: pick(params, ['fpdm', 'invoiceCode', 'fp_dm', 'code']),
-    issue_date: normalizeDate(pick(params, ['kprq', 'date', 'issueDate', 'rq'])),
-    total_amount: normalizeAmount(pick(params, ['jshj', 'amount', 'je', 'hjje', 'totalAmount'])),
+    invoice_type: invoiceCode && invoiceNo.length < 20 ? '普通发票' : '全电发票',
+    invoice_no: invoiceNo,
+    invoice_code: invoiceCode,
+    issue_date: normalizeDate(pick(params, ['kprq', 'issueDate', 'rq', 'date'])),
+    total_amount: normalizeAmount(pick(params, ['jshj', 'hjje', 'totalAmount', 'je', 'amount'])),
     check_code: pick(params, ['jym', 'checkCode', 'check_code']),
     seller_name: pick(params, ['xfmc', 'sellerName', 'seller']),
     seller_tax_no: pick(params, ['xfsh', 'sellerTaxNo', 'sellerTax']),
@@ -86,6 +96,7 @@ function parseDigitalInvoiceUrl(text) {
 function parseLegacyInvoiceQr(text) {
   const parts = String(text).split(',').map((part) => part.trim())
   if (parts.length < 6) return {}
+  if (!/^\d{2}$/.test(parts[0] || '') || !/^\d{8,20}$/.test(parts[3] || '')) return {}
   return compact({
     invoice_type: guessLegacyInvoiceType(parts[1]),
     invoice_code: parts[2],

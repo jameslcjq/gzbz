@@ -171,7 +171,7 @@ const applyLabel = computed(() =>
       <div class="preview-section">
         <div class="panel-title-row">
           <strong>差异（{{ preview.changes.length }} 项，已勾选 {{ selectedKeys.length }}）</strong>
-          <el-button type="primary" :loading="applyLoading" :disabled="!preview.changes.length" @click="apply">
+          <el-button type="primary" :loading="applyLoading" :disabled="!preview.changes.length || !selectedKeys.length" @click="apply">
             {{ applyLabel }}
           </el-button>
         </div>

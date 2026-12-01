@@ -18,6 +18,12 @@ const baseModules: ModuleGroup[] = [
     label: '退休房补',
     tables: ['新房补'],
     hidden: true
+  },
+  {
+    key: 'lookups',
+    label: '基础对照表',
+    tables: ['乡镇工作年限对照', '学校对照表'],
+    hidden: true
   }
 ]
 

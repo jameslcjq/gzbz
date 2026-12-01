@@ -91,9 +91,11 @@ export function registerIntegrationIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
       try {
         const { dialog } = await import('electron')
         const { writeFileSync } = await import('node:fs')
+        const now = new Date()
+        const localStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}-${String(now.getSeconds()).padStart(2, '0')}`
         const def =
           payload.defaultFileName ||
-          `一体化录制_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`
+          `一体化录制_${localStamp}.json`
         const res = await dialog.showSaveDialog({
           title: '保存录制文件',
           defaultPath: def,

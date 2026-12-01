@@ -234,12 +234,13 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
       })
       moveProcessedFile(filePath, 'imported')
       deferredImportFiles.delete(filePath)
+      const totalRows = summary.rowCount + (summary.splitSummaries ?? []).reduce((sum, item) => sum + item.rowCount, 0)
       pushMemoryLog({
         fileName: basename(filePath),
         worksheetName: worksheet.name,
         ok: true,
-        importedRows: summary.rowCount,
-        message: summary.message ?? `一体化工资已自动导入：${summary.rowCount} 行`,
+        importedRows: totalRows,
+        message: summary.message ?? `一体化工资已自动导入：${totalRows} 行`,
         batchId: summary.id,
         createdAt: new Date().toISOString()
       })
@@ -320,7 +321,13 @@ function enqueueImportFile(filePath: string): void {
   if (queuedImportFiles.has(key)) return
   queuedImportFiles.add(key)
   void enqueueImport(async () => {
+    let shouldCooldown = true
     try {
+      if (!existsSync(filePath)) {
+        deferredImportFiles.delete(filePath)
+        shouldCooldown = false
+        return
+      }
       if (await waitForStableImportFile(filePath)) {
         await importExcelFile(filePath)
       } else if (existsSync(filePath)) {
@@ -334,9 +341,12 @@ function enqueueImportFile(filePath: string): void {
           })
         }
         deferredImportFiles.add(filePath)
+      } else {
+        deferredImportFiles.delete(filePath)
+        shouldCooldown = false
       }
     } finally {
-      await sleep(importQueueCooldownMs)
+      if (shouldCooldown) await sleep(importQueueCooldownMs)
       queuedImportFiles.delete(key)
     }
   })

@@ -1,15 +1,14 @@
 import { session, type Session, type WebContents, type WebPreferences } from 'electron'
 import { getDatabaseSync } from '../db/connection'
 import { normalizeExternalSiteUrls } from '../../shared/externalSites'
-import { resolvePortalHost } from '../../shared/portalHost'
+import { isAllowedPortalUrl } from '../../shared/portalHost'
 
 export function allowedGuestUrl(url: string, partition: string): boolean {
   try {
     const target = new URL(url)
     if (target.username || target.password) return false
     if (/^(persist:integrated-portal2?-|budget-key-)/.test(partition)) {
-      return target.origin === new URL(`http://${resolvePortalHost()}`).origin ||
-        target.origin === new URL(`https://${resolvePortalHost()}`).origin
+      return isAllowedPortalUrl(url, process.env)
     }
     const site = partition === 'persist:external-renshe' ? 'renshe' : partition === 'persist:external-gongjijin' ? 'gongjijin' : undefined
     if (!site || target.protocol !== 'https:') return false

@@ -56,6 +56,7 @@ const props = defineProps<{
   modelValue: boolean
   databasePath: string
   initialTab?: string
+  licenseValid?: boolean
   resolveBudgetProjectCodes?: (unit?: BudgetProjectCodeTargetUnit) => Promise<BudgetProjectCodeResult>
 }>()
 
@@ -146,12 +147,26 @@ watch(
     if (visible) {
       activeTab.value = normalizeSettingsTab(props.initialTab)
       void refreshBackupLists()
-      void refreshRecycleBin()
       void loadUnitSettings()
+      void loadAppVersion()
+      if (props.licenseValid !== false) {
+        void refreshRecycleBin()
+        void loadPayrollSettings()
+        void loadExternalSites()
+        void loadVoucherRules()
+      }
+    }
+  }
+)
+
+watch(
+  () => props.licenseValid,
+  (valid, prev) => {
+    if (props.modelValue && valid && prev === false) {
+      void refreshRecycleBin()
       void loadPayrollSettings()
       void loadExternalSites()
       void loadVoucherRules()
-      void loadAppVersion()
     }
   }
 )
@@ -172,13 +187,17 @@ async function loadAppVersion() {
 }
 
 async function loadUnitSettings() {
-  const [settings, lockState] = await Promise.all([
-    window.salaryApi.getUnitSettings(),
-    window.salaryApi.getUnitSettingsLockState()
-  ])
-  unitSettingsLock.value = lockState
-  Object.assign(unitForm, settings)
-  syncTaxPayeeWithSocial()
+  try {
+    const [settings, lockState] = await Promise.all([
+      window.salaryApi.getUnitSettings(),
+      window.salaryApi.getUnitSettingsLockState()
+    ])
+    unitSettingsLock.value = lockState
+    Object.assign(unitForm, settings)
+    syncTaxPayeeWithSocial()
+  } catch (error) {
+    console.warn('读取单位设置失败', error)
+  }
 }
 
 type ExternalSiteCredForm = { code: string; username: string; password: string; hasPassword: boolean }
@@ -283,6 +302,14 @@ async function loadPayrollSettings(): Promise<void> {
  * 后者会 emit('changed')，外面据此刷新工资报账页。
  */
 async function saveSalarySettings(): Promise<void> {
+  const rawRate = unitForm.largeMedicalMonthlyRate as unknown
+  const parsedRate = rawRate === null || rawRate === undefined || String(rawRate).trim() === ''
+    ? NaN
+    : Number(rawRate)
+  if (!Number.isFinite(parsedRate) || parsedRate < 0) {
+    ElMessage.warning('大额医疗每人每月标准必须填写不小于 0 的数字')
+    return
+  }
   salarySettingsSaving.value = true
   try {
     const next = await window.salaryApi.setMonthlyPayrollSettings({
@@ -413,6 +440,8 @@ async function refreshBackupLists() {
   fullBackupsLoading.value = true
   try {
     fullBackups.value = await window.salaryApi.listFullBackups()
+  } catch (error) {
+    console.warn('读取备份列表失败', error)
   } finally {
     fullBackupsLoading.value = false
   }
@@ -422,6 +451,8 @@ async function refreshRecycleBin() {
   recycleLoading.value = true
   try {
     recycleBatches.value = await window.salaryApi.listRecycleBinBatches(200)
+  } catch (error) {
+    console.warn('读取回收站列表失败', error)
   } finally {
     recycleLoading.value = false
   }
@@ -584,7 +615,7 @@ async function wipeAll() {
   try {
     const summary = await window.salaryApi.wipeAllData()
     ElMessage.success(`已清空 ${summary.tables} 张业务表/记录表，共 ${summary.rows} 行，并已解除原双机同步配对`)
-    unitSettingsLock.value = await window.salaryApi.getUnitSettingsLockState()
+    await Promise.all([loadUnitSettings(), refreshRecycleBin()])
     notifySyncDataChanged()
     emit('changed')
   } catch (error) {
@@ -1211,9 +1242,8 @@ function formatSize(bytes: number): string {
               </div>
             </el-form-item>
             <el-form-item v-if="unitForm.hasTemporaryStaff" label="大额医疗每人每月">
-              <el-input v-model="unitForm.largeMedicalMonthlyRate" style="width: 160px">
-                <template #append>元</template>
-              </el-input>
+              <el-input-number v-model="unitForm.largeMedicalMonthlyRate" :min="0" :precision="2" :controls="false" style="width: 160px" />
+              <span style="margin-left: 6px">元</span>
               <div class="unit-option-hint">
                 校聘人员工资表没有这两列时，按此标准 × 参保人数推算。
               </div>
@@ -1499,7 +1529,7 @@ function formatSize(bytes: number): string {
         </div>
 
         <el-divider />
-        <AutoVoucherGenerateRulesPage ref="autoVoucherRulesEditor" />
+        <AutoVoucherGenerateRulesPage ref="autoVoucherRulesEditor" :auto-load="props.licenseValid !== false" />
       </el-tab-pane>
 
       <el-tab-pane label="备份与恢复" name="database">
@@ -1644,7 +1674,7 @@ function formatSize(bytes: number): string {
       <el-tab-pane label="危险操作" name="danger">
         <div class="settings-section danger-section">
           <h4>危险操作</h4>
-          <p>清空普通工作表和报账等主要业务数据。历史工资、校聘人员工资、差旅申请主本、基础对照、单位设置、规则库和授权信息会保留。先建一份备份再操作。</p>
+          <p>彻底清空本机主要业务数据（含三张工资表、历史工资、校聘人员工资、报账发票与批次、差旅本地编辑记录），解锁单位设置并解除双机同步配对；基础对照、规则库、打印设置、授权信息与云端差旅申请主本会保留。先建一份全量备份再操作。</p>
           <div>
             <el-button type="danger" :loading="wiping" @click="wipeAll">清空主要业务数据</el-button>
           </div>

@@ -64,11 +64,71 @@ export async function parseSalaryWorkbook(filePath: string): Promise<SalarySumma
   const activeRows = sheetToAoa(activeSheet)
   const survivorRows = survivorSheet ? sheetToAoa(survivorSheet) : []
 
+  assertSalarySheetCells(activeSheet, activeRows, '公办在职', Array.from({ length: 24 }, (_, idx) => 5 + idx))
+  if (survivorSheet && survivorRows.length) {
+    assertSalarySheetCells(survivorSheet, survivorRows, '遗补', [16, 17, 18, 28])
+  }
+
   return {
     active: parseActiveSummary(activeRows),
     survivor: survivorRows.length ? parseSurvivorSummary(survivorRows) : {},
     activePeople: parseActivePeople(activeRows),
     survivorPeople: survivorRows.length ? parseSurvivorPeople(survivorRows) : []
+  }
+}
+
+function assertSalarySheetCells(
+  sheet: XLSX.WorkSheet,
+  rows: CellValue[][],
+  sheetLabel: string,
+  numericCols: readonly number[]
+): void {
+  const origin = XLSX.utils.decode_range(sheet['!ref'] ?? 'A1').s
+  const headerIdx = rows.findIndex((row) => {
+    const joined = row.map((c) => normalizeHeader(text(c))).join('|')
+    return joined.includes('姓名') && (joined.includes('身份证') || joined.includes('证件') || joined.includes('合计'))
+  })
+  const startRow = headerIdx >= 0 ? headerIdx + 1 : 1
+  for (let index = startRow; index < rows.length; index += 1) {
+    const row = rows[index] ?? []
+    const name = text(row[4])
+    const compactName = name.replace(/\s+/g, '')
+    const isTotal = compactName.includes('合计') || compactName.includes('小计') || compactName.includes('总计')
+    const rawId = text(row[2])
+    let hasNonZeroAmount = false
+
+    if (name || rawId) {
+      for (const col of numericCols) {
+        const rawCell = sheet[XLSX.utils.encode_cell({ r: origin.r + index, c: origin.c + col })] as XLSX.CellObject | undefined
+        if (rawCell?.t === 'e' || (rawCell?.f && rawCell.v == null)) {
+          const detail = String(rawCell?.w ?? rawCell?.v ?? '公式错误')
+          throw new Error(
+            `工资表「${sheetLabel}」第${index + 1}行（${name || rawId || '未命名'}）存在公式错误或缺少计算结果（${detail}），请先在 Excel 中修正并保存`
+          )
+        }
+        const cellText = text(row[col])
+        if (!cellText || cellText === '-' || cellText === '—') continue
+        const cleaned = cellText.replace(/[,\s]/g, '')
+        if (!/^-?\d+(\.\d+)?$/.test(cleaned) || !Number.isFinite(Number(cleaned))) {
+          // 跳过误入表头/说明行的非人员行（既无有效证号又非合计且岗位列像表头文字）
+          if (!isTotal && !isValidIdCard(rawId) && /工资|津贴|补贴|合计|保险|公积金|所得|实发|人数/.test(cellText)) {
+            break
+          }
+          throw new Error(
+            `工资表「${sheetLabel}」第${index + 1}行（${name || rawId || '未命名'}）金额内容「${cellText}」不是有效数字，请核查原始表格`
+          )
+        }
+        if (Math.abs(Number(cleaned)) >= 0.005) hasNonZeroAmount = true
+      }
+    }
+
+    if (!isTotal && name && !/^(制表|审核|复核|审批|负责人|单位|签章|日期|说明|备注)/.test(compactName)) {
+      if (hasNonZeroAmount && !isValidIdCard(rawId)) {
+        throw new Error(
+          `工资表「${sheetLabel}」第${index + 1}行（${name}）身份证号无效或变为科学计数法（${rawId || '空'}），但该行含工资金额，请修正身份证号后再生成`
+        )
+      }
+    }
   }
 }
 
@@ -110,32 +170,42 @@ export async function parseSocialSecurityWorkbook(filePath: string, targetPeriod
     '所属期结束'
   ])
   const periodIndex = findHeaderIndex(headers, ['费款所属期', '所属期'])
+  if (periodStartIndex < 0 && periodIndex < 0) {
+    throw new Error('社保文件缺少“费款所属期起/止”或“费款所属期”列')
+  }
   const byItem = new Map<string, number>()
   const periods = new Map<string, PayrollPeriodRange>()
+  const skippedPeriods = new Map<string, PayrollPeriodRange>()
   let rowCount = 0
 
   for (let index = headerIndex + 1; index < rows.length; index += 1) {
     const row = rows[index]
     const item = itemIndexes.map((itemIndex) => text(row[itemIndex])).filter(Boolean).join(' ')
     if (!item) continue
+    const startVal = periodStartIndex >= 0 ? mergedCellValue(sheet, rows, index, periodStartIndex) : periodIndex >= 0 ? mergedCellValue(sheet, rows, index, periodIndex) : undefined
+    const endVal = periodEndIndex >= 0 ? mergedCellValue(sheet, rows, index, periodEndIndex) : periodIndex >= 0 ? mergedCellValue(sheet, rows, index, periodIndex) : undefined
     if (targetPeriod) {
-      const start = parsePeriodMonth(periodStartIndex >= 0 ? mergedCellValue(sheet, rows, index, periodStartIndex) : periodIndex >= 0 ? mergedCellValue(sheet, rows, index, periodIndex) : undefined)
-      const end = parsePeriodMonth(periodEndIndex >= 0 ? mergedCellValue(sheet, rows, index, periodEndIndex) : periodIndex >= 0 ? mergedCellValue(sheet, rows, index, periodIndex) : undefined)
+      const start = parsePeriodMonth(startVal)
+      const end = parsePeriodMonth(endVal)
       if (!start || !end) throw new Error(`社保第${index + 1}行「${item}」缺少有效所属期，无法确认是否属于${targetPeriod}`)
-      if (start > targetPeriod || end < targetPeriod) continue
+      if (start > targetPeriod || end < targetPeriod) {
+        addPeriodRange(skippedPeriods, { startValue: startVal, endValue: endVal })
+        continue
+      }
       if (start !== targetPeriod || end !== targetPeriod) throw new Error(`社保第${index + 1}行「${item}」跨期${start}至${end}，无法单独分离${targetPeriod}金额`)
       const amount = text(row[amountIndex]).replace(/,/g, '')
       if (!amount || !/^-?\d+(\.\d+)?$/.test(amount) || !Number.isFinite(Number(amount))) throw new Error(`社保第${index + 1}行「${item}」本期金额无效，请核实原始表格`)
     }
-    addPeriodRange(periods, {
-      startValue: periodStartIndex >= 0 ? row[periodStartIndex] : periodIndex >= 0 ? row[periodIndex] : undefined,
-      endValue: periodEndIndex >= 0 ? row[periodEndIndex] : periodIndex >= 0 ? row[periodIndex] : undefined
-    })
+    addPeriodRange(periods, { startValue: startVal, endValue: endVal })
     byItem.set(item, roundMoney((byItem.get(item) ?? 0) + num(row[amountIndex])))
     rowCount += 1
   }
 
-  return { byItem: Object.fromEntries(byItem), rowCount, periods: Array.from(periods.values()) }
+  return {
+    byItem: Object.fromEntries(byItem),
+    rowCount,
+    periods: Array.from((rowCount > 0 || !targetPeriod ? periods : skippedPeriods).values())
+  }
 }
 
 export async function parseTaxWorkbook(filePath: string): Promise<TaxSummary> {

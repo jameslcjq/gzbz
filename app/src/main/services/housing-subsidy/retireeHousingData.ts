@@ -80,23 +80,31 @@ export async function loadRetireeHistoryRows(period: SalaryPeriod): Promise<Reti
   const unit = await readUnitSettings()
   const database = await getDatabase()
   const unitKey = historyUnitKey(unit.unitImportCode, unit.unitFullName)
-  const periodRows = await all<{ id: number }>(
+  const periodRows = await all<{ id: number; snapshot_source?: string; sealed?: number }>(
     database,
-    'SELECT id FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ? LIMIT 1',
+    'SELECT * FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ? LIMIT 1',
     [unitKey, period.year, period.month]
   ).catch((error) => {
-    if (error instanceof Error && /no such table/i.test(error.message)) return [] as Array<{ id: number }>
+    if (error instanceof Error && /no such table/i.test(error.message)) {
+      return [] as Array<{ id: number; snapshot_source?: string; sealed?: number }>
+    }
     throw error
   })
-  if (!periodRows[0]) return null
+  const periodRow = periodRows[0]
+  if (!periodRow) return null
   const rows = await all<HistoryRow>(
     database,
     `SELECT salary_type_id, salary_category, batch_id, name, id_card, values_json
        FROM history_salary_records
       WHERE period_id = ?
       ORDER BY id`,
-    [periodRows[0].id]
+    [periodRow.id]
   )
+  const hasNonTemporaryRecord = rows.some((row) => row.salary_type_id !== 'local-temporary')
+  const isFormalSealed = periodRow.snapshot_source === 'local' && Number(periodRow.sealed) === 1
+  if (!isFormalSealed && !hasNonTemporaryRecord) {
+    return null
+  }
   return rows.flatMap((row) => {
     const values = parseObject(row.values_json)
     const categoryName = text(values['工资类别名称']) || text(row.salary_category)

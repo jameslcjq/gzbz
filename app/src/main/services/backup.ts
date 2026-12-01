@@ -518,7 +518,7 @@ export async function restoreEmergencyFullBackup(sourcePath: string): Promise<vo
       await mkdir(join(original, key), { recursive: true })
       if (!existsSync(root)) continue
       for (const child of await readdir(root)) {
-        if (key === 'data' && child.toLowerCase() === 'backups') continue
+        if (key === 'data' && DATA_ROOT_EXCLUDED_NAMES.has(child.toLowerCase())) continue
         await cp(join(root, child), join(original, key, child), { recursive: true, errorOnExist: true, force: false })
       }
     }

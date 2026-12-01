@@ -1,5 +1,6 @@
 import { app, shell, type IpcMain } from 'electron'
 import { createSecureIpcMain } from './ipcSecurity'
+import { redactText } from '../core/security/redaction'
 import { getVisibleViews } from './worksheetViews'
 import { registerSyncReportsIpc } from './handlers/syncReportsIpc'
 import { registerWorksheetDataIpc } from './handlers/worksheetDataIpc'
@@ -182,13 +183,18 @@ export function registerAppIpc(): void {
 
   ipcMain.handle(
     'salary-quota-match:local-summary',
-    (): Promise<SalaryQuotaMatchLocalSummary> => computeSalaryQuotaMatchLocalSummary()
+    (_event, options?: { year?: number; month?: number; runId?: number }): Promise<SalaryQuotaMatchLocalSummary> =>
+      computeSalaryQuotaMatchLocalSummary(options)
   )
 
   ipcMain.handle(
     'monthly-payroll:prepare-salary-push',
-    async (_event, runId: number): Promise<MonthlyPayrollSalaryPushPlan> => {
-      return prepareMonthlyPayrollSalaryPush(Number(runId))
+    async (
+      _event,
+      runId: number,
+      options?: { confirmRetryUnknownBackpay?: boolean }
+    ): Promise<MonthlyPayrollSalaryPushPlan> => {
+      return prepareMonthlyPayrollSalaryPush(Number(runId), options)
     }
   )
 
@@ -273,7 +279,7 @@ export function registerAppIpc(): void {
   // 一体化推送过程日志：渲染进程逐行写入，按天分文件，便于内网排查
   ipcMain.handle('push-log:append', async (_event, line: string): Promise<void> => {
     try {
-      await appendPushLog(String(line ?? ''))
+      await appendPushLog(redactText(String(line ?? '')))
     } catch (error) {
       console.warn('写入推送日志失败', error)
     }

@@ -1,8 +1,9 @@
 const SENSITIVE_KEY_PATTERN =
   /(idcard|id_card|cardno|card_no|bankcard|bank_card|account|acct|payee_account|身份证|证件|银行卡|银行账号|账号|token|password|passwd|secret|license|salary|工资|amount|金额|实发|扣款|个税|tax)/i
 
-const ID_CARD_PATTERN = /\b\d{6}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b/g
-const BANK_CARD_PATTERN = /\b\d{12,22}\b/g
+const SECRET_KEY_PATTERN = /(token|password|passwd|secret|license)/i
+const ID_CARD_PATTERN = /(?<!\d)\d{6}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![\dXx])/g
+const BANK_CARD_PATTERN = /(?<!\d)\d{12,22}(?!\d)/g
 const TOKEN_PATTERN = /(HWACCESSTOKEN[-A-Za-z0-9]*)|((?:access|refresh)?token["'=:\s]+)[^"',\s}]+/gi
 
 export function redactText(value: string): string {
@@ -28,7 +29,9 @@ export function redactSensitiveValue(value: unknown, keyHint = '', depth = 0): u
     const text = String(value)
     if (!text) return text
     if (keyHint.toLowerCase().includes('token')) return '[REDACTED_TOKEN]'
-    return redactText(text).replace(/^.*$/, (masked) => masked === text ? '[REDACTED]' : masked)
+    if (SECRET_KEY_PATTERN.test(keyHint)) return '[REDACTED]'
+    const masked = redactText(text)
+    return masked === text ? '[REDACTED]' : masked
   }
   if (typeof value === 'string') return redactText(value)
   if (typeof value !== 'object') return value

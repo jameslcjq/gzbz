@@ -265,23 +265,28 @@ type HistoryRow = {
 async function loadActiveHistoryRows(period: SalaryPeriod): Promise<ActiveSalaryRow[] | null> {
   const unit = await readUnitSettings()
   const database = await getDatabase()
-  const periodRows = await all<{ id: number }>(
+  const periodRows = await all<{ id: number; snapshot_source: string; sealed: number }>(
     database,
-    'SELECT id FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ? LIMIT 1',
+    'SELECT id, snapshot_source, sealed FROM history_salary_periods WHERE unit_key = ? AND year = ? AND month = ? LIMIT 1',
     [historyUnitKey(unit.unitImportCode, unit.unitFullName), period.year, period.month]
   ).catch((error) => {
-    if (error instanceof Error && /no such table/i.test(error.message)) return [] as Array<{ id: number }>
+    if (error instanceof Error && /no such table/i.test(error.message)) {
+      return [] as Array<{ id: number; snapshot_source: string; sealed: number }>
+    }
     throw error
   })
-  if (!periodRows[0]) return null
+  const periodRow = periodRows[0]
+  if (!periodRow) return null
   const rows = await all<HistoryRow>(
     database,
     `SELECT salary_type_id, salary_category, batch_id, id_card, values_json
        FROM history_salary_records WHERE period_id = ? ORDER BY id`,
-    [periodRows[0].id]
+    [periodRow.id]
   )
-  const byKey = new Map<string, ActiveSalaryRow>()
+  const output: ActiveSalaryRow[] = []
+  let hasNonTemporaryRecord = false
   for (const row of rows) {
+    if (row.salary_type_id !== 'local-temporary') hasNonTemporaryRecord = true
     const values = parseObject(row.values_json)
     const category = String(values['工资类别名称'] ?? row.salary_category ?? '')
     const isLocalActive = row.salary_type_id === 'local-active'
@@ -291,9 +296,14 @@ async function loadActiveHistoryRows(period: SalaryPeriod): Promise<ActiveSalary
     const idCard = normalizeIdCard(row.id_card || values['证件号码'])
     if (!idCard) continue
     const batchCode = String(values['工资批次编码'] ?? row.batch_id ?? '').trim()
-    byKey.set(`${idCard}|${batchCode}`, { idCard, batchCode, fields: normalizeKeys(values) })
+    output.push({ idCard, batchCode, fields: normalizeKeys(values) })
   }
-  return [...byKey.values()]
+  // 仅做过独立校聘月结（sealed=0 且无正式工资记录）的报账月，不能当作“上月在职已封存且为0人”。
+  const isFormalSealed = periodRow.snapshot_source === 'local' && Number(periodRow.sealed) === 1
+  if (!output.length && !isFormalSealed && !hasNonTemporaryRecord) {
+    return null
+  }
+  return output
 }
 
 function normalizeKeys(values: Record<string, unknown>): Record<string, unknown> {

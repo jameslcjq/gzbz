@@ -7,6 +7,7 @@ import type { SalaryPeriod } from '../../../shared/salaryPeriod'
 import type { HistorySalaryRecord } from '../../../shared/historySalary'
 import type { SalaryExtraSheet } from './salaryPrintHtml'
 import { resolveHistorySalaryCategoryLabel } from '../../../shared/historySalary'
+import { toPayrollPeriod } from './payrollPeriod'
 
 export const INTEGRATED_PRINT_SHEETS = ['在职工资', '退休工资', '其他工资'] as const
 type SheetName = typeof INTEGRATED_PRINT_SHEETS[number]
@@ -43,16 +44,26 @@ export async function loadIntegratedSalaryPrintSheets(period: SalaryPeriod): Pro
   if (!history?.sealed) {
     for (const name of INTEGRATED_PRINT_SHEETS) {
       const worksheet = getWorksheetByName(name)
+      const columns = getWorksheetLocalColumns(worksheet)
+      const yearCol = columns.find((c) => c.field.name === '业务年度' || c.field.name === '年度')?.columnName ?? '业务年度'
+      const monthCol = columns.find((c) => c.field.name === '月份')?.columnName ?? '月份'
       const rows = await all<Row>(database, `SELECT * FROM ${tableNameOf(worksheet)} ORDER BY id`)
-      rows.forEach((row) => localPeriods.add(`${Number(row['业务年度'] ?? row['年度'])}-${Number(row['月份'])}`))
-      local.set(name, rows.filter((row) => Number(row['业务年度'] ?? row['年度']) === period.year && Number(row['月份']) === period.month))
+      rows.forEach((row) => {
+        const parsed = toPayrollPeriod(row[yearCol] ?? row['年度'], row[monthCol])
+        localPeriods.add(parsed ? `${parsed.year}-${parsed.month}` : 'invalid')
+      })
+      local.set(name, rows.filter((row) => {
+        const parsed = toPayrollPeriod(row[yearCol] ?? row['年度'], row[monthCol])
+        return parsed?.year === period.year && parsed?.month === period.month
+      }))
     }
   }
   // 一个期间只选一种来源。封存月份始终读历史；当前表已推进或清空后也从该月历史读取。
   const useHistory = Boolean(history?.sealed || ![...local.values()].some((rows) => rows.length))
   if (!useHistory && localPeriods.size > 1) throw new Error('三张工资表包含多个期间，请先统一工资月份后打印。')
   const records = useHistory && history ? await listHistorySalaryRecords(period) : []
-  if (useHistory && (!history || records.length !== history.rowCount)) {
+  const expectedRowCount = history ? (history.validRowCount ?? history.rowCount) : 0
+  if (useHistory && (!history || records.length === 0 || records.length !== expectedRowCount)) {
     throw new Error(`${period.year}年${period.month}月没有完整的历史工资数据，无法打印；不会改用其他月份工资。`)
   }
   const result: SalaryExtraSheet[] = []

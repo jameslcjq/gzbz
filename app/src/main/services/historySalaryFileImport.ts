@@ -12,6 +12,7 @@ import { inferWorksheet } from './worksheetInference'
 import { getWorksheetByName } from './worksheetTable'
 import {
   assertHistoryPeriodsWritable,
+  findUnsealedHistoryRecordsForReplacement,
   historyUnitKey,
   listHistorySalaryPeriods,
   savePeriod
@@ -147,51 +148,52 @@ async function confirmDialog(title: string, message: string, detail: string, con
 async function readExistingUnsealedCategoryStats(
   unitKey: string,
   period: HistorySalaryPeriod,
+  incomingRecords: HistorySalarySnapshotRecord[],
+  incomingConfigs: HistorySalaryFieldConfig[],
   salaryTypeIds: string[]
 ): Promise<{ rowCount: number; actualPayCents: number } | null> {
   try {
-    const { all, getDatabase } = await import('../db/connection')
-    const database = await getDatabase()
-    if (!database) return null
-    const periods = await all<{ id: number; snapshot_source: string; sealed: number }>(
-      database,
-      `SELECT id, snapshot_source, sealed
-         FROM history_salary_periods
-        WHERE unit_key = ? AND year = ? AND month = ?
-        LIMIT 1`,
-      [unitKey, period.year, period.month]
+    const matched = await findUnsealedHistoryRecordsForReplacement(
+      unitKey,
+      period,
+      incomingRecords,
+      incomingConfigs,
+      salaryTypeIds
     )
-    const existingPeriod = periods[0]
-    if (!existingPeriod) return null
-    const placeholders = salaryTypeIds.map(() => '?').join(', ')
-    const rows = await all<{ values_json: string }>(
-      database,
-      `SELECT values_json
-         FROM history_salary_records
-        WHERE period_id = ? AND salary_type_id IN (${placeholders})`,
-      [existingPeriod.id, ...salaryTypeIds]
-    )
-    if (rows.length === 0) return null
-    const parsed = rows.map((row) => {
-      try {
-        return { values: JSON.parse(row.values_json || '{}') as Record<string, unknown> }
-      } catch {
-        return { values: {} as Record<string, unknown> }
-      }
-    })
-    return { rowCount: rows.length, actualPayCents: sumActualPayCents(parsed) }
+    if (matched.length === 0) return null
+    return { rowCount: matched.length, actualPayCents: sumActualPayCents(matched) }
   } catch {
     return null
   }
 }
 
-export async function importHistorySalaryFiles(): Promise<HistorySalarySyncResult> {
-  const selected = await dialog.showOpenDialog({
-    title: '选择一体化导出的历史工资文件',
-    properties: ['openFile', 'multiSelections'],
-    filters: [{ name: 'Excel 文件', extensions: ['xlsx', 'xls', 'xlsm'] }]
-  })
-  if (selected.canceled || selected.filePaths.length === 0) {
+export type ImportHistorySalaryFilesOptions = {
+  filePaths?: string[]
+  confirmMissingUnit?: boolean
+  confirmOverwriteExisting?: boolean
+}
+
+export async function importHistorySalaryFiles(
+  rawOptions?: ImportHistorySalaryFilesOptions
+): Promise<HistorySalarySyncResult> {
+  const options =
+    rawOptions &&
+    typeof rawOptions === 'object' &&
+    ('filePaths' in rawOptions || 'confirmMissingUnit' in rawOptions || 'confirmOverwriteExisting' in rawOptions)
+      ? rawOptions
+      : undefined
+  let filePaths = options?.filePaths
+  if (!filePaths) {
+    const selected = await dialog.showOpenDialog({
+      title: '选择一体化导出的历史工资文件',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Excel 文件', extensions: ['xlsx', 'xls', 'xlsm'] }]
+    })
+    if (selected.canceled || selected.filePaths.length === 0) {
+      throw new Error('未选择历史工资文件')
+    }
+    filePaths = selected.filePaths
+  } else if (filePaths.length === 0) {
     throw new Error('未选择历史工资文件')
   }
 
@@ -210,7 +212,7 @@ export async function importHistorySalaryFiles(): Promise<HistorySalarySyncResul
   const missingIdentityErrors: string[] = []
   let invalidRows = 0
 
-  for (const filePath of selected.filePaths) {
+  for (const filePath of filePaths) {
     const fileLabel = basename(filePath)
     const inferred = (await inferWorksheet(filePath))
     if (!inferred.worksheet || !supportedWorksheetNames.has(inferred.worksheet.name)) {
@@ -355,15 +357,17 @@ export async function importHistorySalaryFiles(): Promise<HistorySalarySyncResul
   )
 
   if (missingUnitFiles.length > 0) {
-    const confirmed = await confirmDialog(
-      '确认历史工资文件所属单位',
-      '以下旧历史工资文件缺少单位名称和单位编码，请人工确认是否属于本校后再导入：',
-      [
-        `文件：${missingUnitFiles.join('、')}`,
-        `当前系统设置单位：${unit.unitFullName || '未填写'}（编码：${unit.unitImportCode || '未填写'}）`
-      ].join('\n'),
-      '确认属于本校并继续'
-    )
+    const confirmed = options?.confirmMissingUnit !== undefined
+      ? options.confirmMissingUnit
+      : await confirmDialog(
+          '确认历史工资文件所属单位',
+          '以下旧历史工资文件缺少单位名称和单位编码，请人工确认是否属于本校后再导入：',
+          [
+            `文件：${missingUnitFiles.join('、')}`,
+            `当前系统设置单位：${unit.unitFullName || '未填写'}（编码：${unit.unitImportCode || '未填写'}）`
+          ].join('\n'),
+          '确认属于本校并继续'
+        )
     if (!confirmed) {
       throw new Error('已取消导入：未确认缺失单位信息的历史工资文件归属')
     }
@@ -375,7 +379,13 @@ export async function importHistorySalaryFiles(): Promise<HistorySalarySyncResul
     const key = `${target.period.year}-${target.period.month}`
     if (!existingPeriodKeys.has(key)) continue
     const replaceIds = target.configs.map((config) => config.salaryTypeId)
-    const oldStats = await readExistingUnsealedCategoryStats(unitKey, target.period, replaceIds)
+    const oldStats = await readExistingUnsealedCategoryStats(
+      unitKey,
+      target.period,
+      target.records,
+      target.configs,
+      replaceIds
+    )
     if (!oldStats) continue
     const newActualPayCents = sumActualPayCents(target.records)
     const categoryText = target.configs.map((config) => config.salaryCategory).join('、')
@@ -384,12 +394,14 @@ export async function importHistorySalaryFiles(): Promise<HistorySalarySyncResul
     )
   }
   if (overwriteLines.length > 0) {
-    const confirmed = await confirmDialog(
-      '确认替换未封存历史工资',
-      '以下月份已存在未封存的历史工资记录，本次导入将替换对应工资类别，请核对变化后确认：',
-      overwriteLines.join('\n'),
-      '确认替换'
-    )
+    const confirmed = options?.confirmOverwriteExisting !== undefined
+      ? options.confirmOverwriteExisting
+      : await confirmDialog(
+          '确认替换未封存历史工资',
+          '以下月份已存在未封存的历史工资记录，本次导入将替换对应工资类别，请核对变化后确认：',
+          overwriteLines.join('\n'),
+          '确认替换'
+        )
     if (!confirmed) {
       throw new Error('已取消导入：未确认替换已有未封存历史工资')
     }

@@ -32,9 +32,6 @@ vi.mock('electron', () => ({ dialog: { showOpenDialog: vi.fn() } }))
 vi.mock('../../src/main/services/township-allowance/townshipAllowance', () => ({
   normalizeTownshipAllowanceImportedRows: async () => undefined
 }))
-vi.mock('../../src/main/services/rankResumeImport', () => ({
-  normalizeRankResumeImportedRows: async () => undefined
-}))
 vi.mock('../../src/main/db/metadata', () => ({ readWorksheetMetadata: () => worksheets }))
 vi.mock('../../src/main/services/excelWorkbookRows', () => ({
   readWorkbookRows: async () => state.rows,

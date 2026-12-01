@@ -39,6 +39,9 @@ export function isIntegratedDataSource(input: MonthlyPayrollWorkflowInput | unde
 
 export function missingSourceMessage(input: MonthlyPayrollWorkflowInput | undefined): string | null {
   if (!input) return '月度工资报账需要先选择处理月份。'
+  if (!isIntegratedDataSource(input) && !input.salaryWorkbookPath?.trim()) {
+    return '当前为 Excel 工资表模式，请先放入本月工资表 Excel；若不再使用工资表 Excel，请到「系统设置 → 工资设置」切换为「本地数据模式」。'
+  }
   return null
 }
 

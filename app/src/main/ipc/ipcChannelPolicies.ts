@@ -169,7 +169,7 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "reimbursement:settings:get": {"module":"core","action":"settings:get","permission":"core.read","sensitiveLevel":"internal"},
   "reimbursement:settings:getAutoVoucherGenerateRuleLibrary": {"module":"core","action":"settings:getAutoVoucherGenerateRuleLibrary","permission":"core.read","audit":false,"sensitiveLevel":"sensitive"},
   "reimbursement:settings:getBatch": {"module":"core","action":"settings:getBatch","permission":"core.read","sensitiveLevel":"internal"},
-  "reimbursement:settings:set": {"module":"core","action":"settings:set","permission":"core.write","audit":true,"sensitiveLevel":"sensitive"},
+  "reimbursement:settings:set": {"module":"reimbursement","action":"settings:set","permission":"reimbursement.view","audit":true,"sensitiveLevel":"sensitive"},
   "rule-library:export": {"module":"payroll","action":"rule-library:export","permission":"payroll.export","audit":true,"sensitiveLevel":"restricted"},
   "rule-library:get": {"module":"core","action":"rule-library:get","permission":"core.read","sensitiveLevel":"internal"},
   "rule-library:import": {"module":"payroll","action":"rule-library:import","permission":"payroll.edit","audit":true,"sensitiveLevel":"sensitive"},

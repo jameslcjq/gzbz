@@ -147,7 +147,7 @@
             <el-button :disabled="!hasPrev" @click="navigatePreview(-1)">上一张</el-button>
             <el-button :disabled="!hasNext" @click="navigatePreview(1)">下一张</el-button>
           </el-button-group>
-          <span class="pos-hint">{{ currentIndex + 1 }} / {{ tableData.length }}</span>
+          <span class="pos-hint">{{ currentIndex >= 0 ? currentIndex + 1 : 0 }} / {{ tableData.length }}</span>
           <el-button size="small" link @click="openExternal">外部打开</el-button>
         </div>
       </template>
@@ -158,6 +158,7 @@
           <el-empty v-else-if="previewKind === 'ofd'" description="OFD 文件暂不支持内置预览">
             <el-button type="primary" @click="openExternal">用系统默认程序打开</el-button>
           </el-empty>
+          <el-empty v-else description="该记录暂无可预览的原始票据文件" />
         </div>
         <div class="info-pane">
           <el-descriptions :column="1" border size="small" class="info-desc">
@@ -428,8 +429,13 @@ function defaultMonth(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 
+let batchLoadSeq = 0
+let archivedListLoadSeq = 0
+
 async function loadBatches(selectLatest = false) {
+  const seq = ++batchLoadSeq
   const res = await window.api.reimbursement.listBatches(yearMonth.value || undefined)
+  if (seq !== batchLoadSeq) return
   if (res.success) {
     batches.value = res.data || []
     if (selectLatest) {
@@ -441,11 +447,13 @@ async function loadBatches(selectLatest = false) {
 }
 
 async function loadData() {
+  const seq = ++archivedListLoadSeq
   const res = await window.api.reimbursement.listArchived({
     yearMonth: yearMonth.value || undefined,
     batchNo: batchNo.value || undefined,
     keyword: keyword.value || undefined,
   })
+  if (seq !== archivedListLoadSeq) return
   if (res.success) tableData.value = res.data || []
 }
 

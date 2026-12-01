@@ -11,12 +11,16 @@ import type { DirectPayRawRecord } from '~/types/ipc'
 
 const PAY_VOUCHER_MENUID = '1a4a2a50831b467088f25dbbf13d5453'
 
-type PushDirectPayExternalDataOptions = {
+export type PushDirectPayExternalDataOptions = {
   batchNo?: string
   openOnly?: boolean
   forceReload?: boolean
   visibleFrame?: boolean
   menuOnly?: boolean
+  unit?: {
+    unitFullName?: string
+    unitImportCode?: string
+  }
 }
 
 export function buildPushDirectPayExternalDataScript(
@@ -31,6 +35,10 @@ export function buildPushDirectPayExternalDataScript(
   const FORCE_RELOAD = ${options.forceReload ? 'true' : 'false'}
   const VISIBLE_FRAME = ${options.visibleFrame ? 'true' : 'false'}
   const MENU_ONLY = ${options.menuOnly ? 'true' : 'false'}
+  const TARGET_UNIT = ${JSON.stringify({
+    unitFullName: options.unit?.unitFullName || '',
+    unitImportCode: options.unit?.unitImportCode || ''
+  })}
   const MENUID = ${JSON.stringify(PAY_VOUCHER_MENUID)}
   var TRACE = []
   var TRACE_T0 = Date.now()
@@ -421,6 +429,51 @@ export function buildPushDirectPayExternalDataScript(
       fetchFn = (execWin && execWin.fetch) ? execWin.fetch.bind(execWin) : fetch
     } catch (error) {
       throw new Error('无法在“直接支付外部数据”页面上下文发起推送，请手动打开该页面后重试。')
+    }
+
+    function normalizeCode(v) { return String(v || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase() }
+    function codeMatches(a, b) {
+      var ca = normalizeCode(a)
+      var cb = normalizeCode(b)
+      return !!(ca && cb && (ca === cb || ca.endsWith(cb) || cb.endsWith(ca)))
+    }
+    function nameMatches(a, b) {
+      var na = normalize(a)
+      var nb = normalize(b)
+      return !!(na && nb && (na === nb || na.indexOf(nb) >= 0 || nb.indexOf(na) >= 0))
+    }
+
+    var expectedCode = normalizeCode(TARGET_UNIT && TARGET_UNIT.unitImportCode) || normalizeCode(RECORDS[0] && RECORDS[0].agency_code)
+    var expectedName = normalize(TARGET_UNIT && TARGET_UNIT.unitFullName) || normalize(RECORDS[0] && RECORDS[0].agency_code_name)
+    if (expectedCode || expectedName) {
+      for (var ri = 0; ri < RECORDS.length; ri++) {
+        var rec = RECORDS[ri] || {}
+        var recHasIdentity = !!(normalizeCode(rec.agency_code) || normalize(rec.agency_code_name))
+        if (recHasIdentity && !codeMatches(rec.agency_code, expectedCode) && !nameMatches(rec.agency_code_name, expectedName)) {
+          REJECTED = true
+          throw new Error('直接支付数据单位（' + [rec.agency_code || '', rec.agency_code_name || ''].filter(Boolean).join(' ') + '）与本机设置单位不一致，已阻止推送。')
+        }
+      }
+      var sessionUrls = ['/framework-engin2/userSession/user', '/new-framework-engin2/userSession/user?time=' + Date.now()]
+      for (var si = 0; si < sessionUrls.length; si++) {
+        try {
+          var sRes = await fetchFn(sessionUrls[si], { credentials: 'include' })
+          if (!sRes || !sRes.ok) continue
+          var sJson = await sRes.json()
+          var sData = sJson && (sJson.data || sJson.user || sJson)
+          if (!sData || typeof sData !== 'object') continue
+          var sCode = String(sData.agency_code || sData.agencyCode || sData.orgCode || sData.org_code || sData.budgetUnitCode || sData.unitCode || '').replace(/-0101$/i, '')
+          var sName = String(sData.agency_name || sData.agencyName || sData.orgName || sData.org_name || sData.unitName || sData.acctSetName || '')
+          if (!normalizeCode(sCode) && !normalize(sName)) continue
+          if (!codeMatches(sCode, expectedCode) && !nameMatches(sName, expectedName)) {
+            REJECTED = true
+            throw new Error('当前一体化登录单位（' + [sCode, sName].filter(Boolean).join(' ') + '）与待推送单位（' + [expectedCode, expectedName].filter(Boolean).join(' ') + '）不一致，已阻止推送直接支付数据。')
+          }
+          break
+        } catch (sErr) {
+          if (REJECTED) throw sErr
+        }
+      }
     }
 
     // 从这里起记录已经发给一体化。「直接支付外部数据」是追加导入，重复提交会多出一份待支付记录，

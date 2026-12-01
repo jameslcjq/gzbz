@@ -564,12 +564,12 @@ export function buildAutoVoucherEntryScript(
     for (var d = 0; d < docs.length; d++) {
       var doc = docs[d]
       var scopes = Array.prototype.slice.call(
-        doc.querySelectorAll('.messager-window,.window,.panel.window,.layui-layer,.el-message-box,.dialog-button')
+        doc.querySelectorAll('.messager-window,.window,.panel.window,.layui-layer,.el-message-box,.dialog-button,[role="dialog"],.modal')
       ).filter(isVisible)
-      if (!scopes.length) scopes = [doc]
+      if (!scopes.length) continue
       for (var s = 0; s < scopes.length; s++) {
         for (var i = 0; i < labels.length; i++) {
-          var btn = findButton(scopes[s].ownerDocument || doc, labels[i])
+          var btn = findButton(scopes[s], labels[i])
           if (btn && isVisible(btn) && clickElement(btn)) return true
         }
       }
@@ -830,7 +830,7 @@ export function buildAutoVoucherEntryScript(
             var checkbox = pair.leftRow.querySelector('input[type="checkbox"]')
             if (!checkbox) continue
             if (!checkbox.checked) clickElement(checkbox)
-            totalAmount += parseAmount(getCellText(pair.rightRow, amountField))
+            totalAmount = Math.round((totalAmount + parseAmount(getCellText(pair.rightRow, amountField))) * 100) / 100
             batchCount += 1
             lastSelectedIndex = i
           }

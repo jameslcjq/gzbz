@@ -231,6 +231,7 @@ Page({
   },
 
   scanInvoice() {
+    if (this._submittingLock || this.data.submitting) return
     wx.scanCode({
       scanType: ['qrCode'],
       success: (res) => {
@@ -239,6 +240,7 @@ Page({
         if (!Object.keys(fields).length) {
           wx.showToast({ title: '未识别发票二维码', icon: 'none' })
         }
+        this._draftRequestId = randomId('cap')
         this.setData({
           qrRaw,
           form: { ...emptyForm, ...fields },
@@ -250,6 +252,8 @@ Page({
   },
 
   openManualAdd() {
+    if (this._submittingLock || this.data.submitting) return
+    this._draftRequestId = randomId('manual')
     this.setData({
       manualMode: true,
       qrRaw: '',
@@ -263,6 +267,8 @@ Page({
   },
 
   closeManualAdd() {
+    if (this._submittingLock || this.data.submitting) return
+    this._draftRequestId = ''
     this.setData({
       manualMode: false,
       manualPayeeName: '',
@@ -299,6 +305,8 @@ Page({
   },
 
   clearForm() {
+    if (this._submittingLock || this.data.submitting) return
+    this._draftRequestId = ''
     this.setData({
       qrRaw: '',
       form: { ...emptyForm },
@@ -316,6 +324,7 @@ Page({
   },
 
   resetForNextScan() {
+    this._draftRequestId = ''
     const accountSubject = this.data.accountSubject
     this.setData({
       qrRaw: '',
@@ -332,6 +341,7 @@ Page({
   },
 
   submitManualCapture() {
+    if (this._submittingLock || this.data.submitting) return
     const app = getApp()
     const unit = app.globalData.currentUnit
     if (!unit || !unit.id) {
@@ -360,8 +370,12 @@ Page({
       return
     }
 
-    const clientRequestId = randomId('manual')
+    if (!this._draftRequestId) {
+      this._draftRequestId = randomId('manual')
+    }
+    const clientRequestId = this._draftRequestId
     const remark = String(this.data.remark || '').trim()
+    this._submittingLock = true
     this.setData({ submitting: true })
     uploadInvoiceCapture({
       tenant_id: unit.id,
@@ -379,6 +393,7 @@ Page({
       remark: remark ? `手机手工新增：${remark}` : '手机手工新增'
     })
       .then((res) => {
+        this._draftRequestId = randomId('manual')
         wx.showModal({
           title: '已保存',
           content: `收款人：${payeeName}\n记账科目：${this.data.accountSubject}\n金额：${res.total_amount || amountText}`,
@@ -407,11 +422,13 @@ Page({
         })
       })
       .finally(() => {
+        this._submittingLock = false
         this.setData({ submitting: false })
       })
   },
 
   submitCapture() {
+    if (this._submittingLock || this.data.submitting) return
     const app = getApp()
     const unit = app.globalData.currentUnit
     if (!unit || !unit.id) {
@@ -429,10 +446,15 @@ Page({
       return
     }
 
+    if (!this._draftRequestId) {
+      this._draftRequestId = randomId('cap')
+    }
+    const clientRequestId = this._draftRequestId
+    this._submittingLock = true
     this.setData({ submitting: true })
     uploadInvoiceCapture({
       tenant_id: unit.id,
-      client_request_id: randomId('cap'),
+      client_request_id: clientRequestId,
       qr_raw: this.data.qrRaw,
       fields: this.data.form,
       reimburser_name: this.data.reimburserName,
@@ -440,6 +462,7 @@ Page({
       remark: this.data.remark
     })
       .then((res) => {
+        this._draftRequestId = ''
         const subject = this.data.accountSubject || '未选择'
         if (shouldWarnCaptureResult(res)) {
           wx.showModal({
@@ -468,6 +491,7 @@ Page({
         })
       })
       .finally(() => {
+        this._submittingLock = false
         this.setData({ submitting: false })
       })
   }
