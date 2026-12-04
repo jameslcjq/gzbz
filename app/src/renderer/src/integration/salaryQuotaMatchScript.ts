@@ -28,7 +28,7 @@ export function buildSalaryQuotaMatchScript(
 ;(function installSalaryQuotaMatch() {
   var AUTO_START = ${autoStart ? 'true' : 'false'}
   var SHOW_PAGE_BUTTON = ${showPageButton ? 'true' : 'false'}
-  var VERSION = '20260611m-salary-quota-match-allowance-traffic001'
+  var VERSION = '20261204a-salary-quota-match-skip-retired-split'
   var BTN_ID = 'salary-quota-match-btn'
   var STATUS_ID = 'salary-quota-match-status'
   var LOCAL_SUMMARY = ${JSON.stringify(localSummary)}
@@ -704,53 +704,6 @@ export function buildSalaryQuotaMatchScript(
     return best
   }
 
-  function pickPersonnelExpenseFallback(rows, amount, options) {
-    options = options || {}
-    var best = null
-    var bestScore = Number.NEGATIVE_INFINITY
-    for (var i = 0; i < rows.length; i++) {
-      var row = rows[i]
-      var text = normalizeText(quotaText(row))
-      var matchedCode = ''
-      for (var c = 0; c < PERSONNEL_EXPENSE_CODES.length; c++) {
-        if (text.indexOf(PERSONNEL_EXPENSE_CODES[c]) >= 0) {
-          matchedCode = PERSONNEL_EXPENSE_CODES[c]
-          break
-        }
-      }
-      if (!matchedCode) continue
-      if (options.reject) {
-        var rejected = false
-        for (var r = 0; r < options.reject.length; r++) {
-          if (text.indexOf(normalizeText(options.reject[r])) >= 0) {
-            rejected = true
-            break
-          }
-        }
-        if (rejected) continue
-      }
-      if (quotaAvailable(row) < amount) continue
-      var score = 100
-      if (options.prefer) {
-        for (var p = 0; p < options.prefer.length; p++) {
-          if (text.indexOf(normalizeText(options.prefer[p])) >= 0) score += 5
-        }
-      }
-      if (options.avoid) {
-        for (var a = 0; a < options.avoid.length; a++) {
-          if (text.indexOf(normalizeText(options.avoid[a])) >= 0) score -= 3
-        }
-      }
-      var orderIndex = PERSONNEL_EXPENSE_CODES.indexOf(matchedCode)
-      if (orderIndex >= 0) score += PERSONNEL_EXPENSE_CODES.length - orderIndex
-      if (score > bestScore) {
-        best = { row: row, label: matchedCode + ' 人员经费兜底' }
-        bestScore = score
-      }
-    }
-    return best
-  }
-
   function getMixablePersonnelExpenseCode(text) {
     var codes = text.match(/[0-9]{5}/g) || []
     for (var i = 0; i < codes.length; i++) {
@@ -781,8 +734,12 @@ export function buildSalaryQuotaMatchScript(
       var available = roundMoney(quotaAvailable(row))
       if (available <= 0) continue
 
+      // 同一经济科目下可能有多条不同用途的指标（如 30102 提租补贴 / 事业人员工资），primaryText 用来认准主指标。
+      var isPrimary =
+        code === options.primaryCode &&
+        (!options.primaryText || text.indexOf(normalizeText(options.primaryText)) >= 0)
       var score = 100
-      if (code === options.primaryCode) score += 100
+      if (isPrimary) score += 100
       if (code.indexOf('301') === 0) score += 20
       if (code.indexOf('303') === 0) score += 10
       var orderIndex = PERSONNEL_EXPENSE_CODES.indexOf(code)
@@ -792,7 +749,7 @@ export function buildSalaryQuotaMatchScript(
           if (text.indexOf(normalizeText(options.prefer[p])) >= 0) score += (options.prefer.length - p) * 5
         }
       }
-      candidates.push({ row: row, code: code, available: available, score: score })
+      candidates.push({ row: row, code: code, available: available, score: score, isPrimary: isPrimary })
     }
 
     candidates.sort(function (a, b) {
@@ -807,7 +764,7 @@ export function buildSalaryQuotaMatchScript(
       var take = roundMoney(Math.min(candidate.available, remaining))
       if (take <= 0) continue
       var baseLabel =
-        candidate.code === options.primaryCode
+        candidate.isPrimary
           ? options.primaryLabel || candidate.code + ' 人员经费'
           : candidate.code + ' 人员经费兜底'
       allocations.push({
@@ -906,45 +863,37 @@ export function buildSalaryQuotaMatchScript(
       if (!retiredQuota) {
         return {
           ok: false,
-          reason: '30302 退休费余额不足、未找到或余额读取失败，不能混用其他条目。金额：' + formatAmount(retiredFeeAmount)
+          skip: true,
+          reason:
+            '30302 退休费余额不足、未找到或余额读取失败，退休费不能混用其他条目，本项整项跳过（含其他工资部分 ' +
+            formatAmount(otherAmount) +
+            '）。退休费部分金额：' +
+            formatAmount(retiredFeeAmount)
         }
       }
       allocations.push({ row: retiredQuota, amount: retiredFeeAmount, label: '30302 退休费' })
     }
 
     if (otherAmount > 0) {
-      var livingQuota = pickQuotaByRequirement(
+      var otherAllocations = buildPersonnelExpenseMixAllocations(
         rows,
         otherAmount,
-        ['30305'],
-        ['30305', '生活补助', '生活补贴'],
-        ['30302', '退休费']
+        {
+          primaryCode: '30305',
+          primaryLabel: '30305 生活补助',
+          prefer: ['30101', '30107', '30102'],
+          reject: ['30302', '退休费']
+        }
       )
-      var fallbackQuota = null
-      if (!livingQuota) {
-        fallbackQuota = pickPersonnelExpenseFallback(
-          rows,
-          otherAmount,
-          {
-            prefer: ['30101', '30107', '30102'],
-            reject: ['30302', '退休费', '30305', '生活补助', '生活补贴']
-          }
-        )
-      }
-      var otherQuota = livingQuota ? { row: livingQuota, label: '30305 生活补助' } : fallbackQuota
-      if (!otherQuota) {
+      if (!otherAllocations) {
         return {
           ok: false,
           reason:
-            '其他工资实发合计无法匹配：30305 余额不足/未找到/余额读取失败，人员经费兜底范围也不足或不可用。金额：' +
+            '其他工资实发合计无法匹配：30305 及其他可混用人员经费余额合计不足、未找到或余额读取失败。金额：' +
             formatAmount(otherAmount)
         }
       }
-      allocations.push({
-        row: otherQuota.row,
-        amount: otherAmount,
-        label: otherQuota.label
-      })
+      allocations = allocations.concat(otherAllocations)
     }
 
     return { ok: true, allocations: allocations }
@@ -972,7 +921,8 @@ export function buildSalaryQuotaMatchScript(
     if (!retiredQuota) {
       return {
         ok: false,
-        reason: '退休住房补贴无法匹配：30302 退休费余额不足、未找到或余额读取失败，不能混用其他条目。金额：' + formatAmount(amount)
+        skip: true,
+        reason: '退休住房补贴无法匹配：30302 退休费余额不足、未找到或余额读取失败，退休费不能混用其他条目，本项已跳过。金额：' + formatAmount(amount)
       }
     }
     return {
@@ -993,39 +943,25 @@ export function buildSalaryQuotaMatchScript(
     if (!moneyEquals(localAmount, amount)) {
       return { ok: false, reason: amountMismatchReason('事业/住房补贴', localAmount, amount) }
     }
-    var housingQuota = pickQuotaByRequirement(
-      rows,
-      amount,
-      ['30102', '事业人员提租补贴'],
-      ['30102', '事业人员提租补贴', '住房补贴', '提租'],
-      ['退休费', '30305', '生活补助', '生活补贴']
-    )
-    if (housingQuota) {
-      return {
-        ok: true,
-        allocations: [{ row: housingQuota, amount: amount, label: '30102 事业人员提租补贴' }]
-      }
-    }
-
-    var basicQuota = pickPersonnelExpenseFallback(
+    var housingAllocations = buildPersonnelExpenseMixAllocations(
       rows,
       amount,
       {
+        primaryCode: '30102',
+        primaryText: '事业人员提租补贴',
+        primaryLabel: '30102 事业人员提租补贴',
         prefer: ['30102', '30101', '30107'],
         reject: ['30302', '退休费', '30305', '生活补助', '生活补贴']
       }
     )
-    if (basicQuota) {
-      return {
-        ok: true,
-        allocations: [{ row: basicQuota.row, amount: amount, label: basicQuota.label }]
-      }
+    if (housingAllocations) {
+      return { ok: true, allocations: housingAllocations }
     }
 
     return {
       ok: false,
       reason:
-        '事业住房补贴无法匹配：30102 事业人员提租补贴余额不足/未找到/余额读取失败，人员经费兜底范围也不足或不可用。金额：' +
+        '事业住房补贴无法匹配：30102 事业人员提租补贴及其他可混用人员经费余额合计不足、未找到或余额读取失败。金额：' +
         formatAmount(amount)
     }
   }
@@ -1050,65 +986,25 @@ export function buildSalaryQuotaMatchScript(
           '（本地构成：教龄津贴 ' + formatAmount(allowanceBase) + ' + 001批次交通费 ' + formatAmount(traffic001) + '）'
       }
     }
-    var allowanceQuota = pickQuotaByRequirement(
-      rows,
-      amount,
-      ['30102', '事业人员工资'],
-      ['30102', '事业人员工资', '津贴补贴'],
-      ['事业人员提租补贴', '退休费', '30305', '生活补助', '生活补贴']
-    )
-    if (allowanceQuota) {
-      return {
-        ok: true,
-        allocations: [{ row: allowanceQuota, amount: amount, label: '30102 事业人员工资' }]
-      }
-    }
-
-    var basicQuota = pickPersonnelExpenseFallback(
+    var allowanceAllocations = buildPersonnelExpenseMixAllocations(
       rows,
       amount,
       {
+        primaryCode: '30102',
+        primaryText: '事业人员工资',
+        primaryLabel: '30102 事业人员工资',
         prefer: ['30102', '30101', '30107'],
-        reject: ['事业人员提租补贴', '退休费', '30305', '生活补助', '生活补贴']
+        reject: ['事业人员提租补贴', '30302', '退休费', '30305', '生活补助', '生活补贴']
       }
     )
-    if (basicQuota) {
-      return {
-        ok: true,
-        allocations: [{ row: basicQuota.row, amount: amount, label: basicQuota.label }]
-      }
+    if (allowanceAllocations) {
+      return { ok: true, allocations: allowanceAllocations }
     }
 
     return {
       ok: false,
       reason:
-        '事业津贴补贴无法匹配：30102 事业人员工资余额不足/未找到/余额读取失败，人员经费兜底范围也不足或不可用。金额：' +
-        formatAmount(amount)
-    }
-  }
-
-  function buildCareerBasicSalaryWholeAllocations(itemName, itemRow, amount, rows) {
-    var basicAllocations = buildPersonnelExpenseMixAllocations(
-      rows,
-      amount,
-      {
-        primaryCode: '30101',
-        primaryLabel: '30101 基本工资',
-        prefer: ['30101', '基本工资'],
-        reject: ['30302', '退休费']
-      }
-    )
-    if (basicAllocations) {
-      return {
-        ok: true,
-        allocations: basicAllocations
-      }
-    }
-
-    return {
-      ok: false,
-      reason:
-        '整项匹配也失败：30101 基本工资及其他可混用人员经费余额不足、未找到或余额读取失败。金额：' +
+        '事业津贴补贴无法匹配：30102 事业人员工资及其他可混用人员经费余额合计不足、未找到或余额读取失败。金额：' +
         formatAmount(amount)
     }
   }
@@ -1739,6 +1635,7 @@ export function buildSalaryQuotaMatchScript(
 
       var matched = 0
       var skipped = []
+      var stopped = false
       var processed = {}
       var guard = 0
       var lastDoc = itemPage.doc
@@ -1773,6 +1670,12 @@ export function buildSalaryQuotaMatchScript(
         if (!plan.ok) {
           skipped.push(itemName + ' ' + formatAmount(amount) + '：' + plan.reason)
           status(plan.reason, 'warn')
+          if (plan.skip) {
+            processed[rowKey] = true
+            await sleep(600)
+            continue
+          }
+          stopped = true
           break
         }
         plan.allocations = mergeAllocations(plan.allocations)
@@ -1857,7 +1760,12 @@ export function buildSalaryQuotaMatchScript(
       }
 
       if (skipped.length) {
-        status('额度匹配停止，以下项目未处理：\\n' + skipped.join('\\n'), 'warn')
+        // 有项目没挂上时不自动生成支付申请，留给人工补额度后再处理。
+        status(
+          (stopped ? '额度匹配停止' : '额度匹配结束') +
+            '：已保存 ' + matched + ' 项，以下项目未处理：\\n' + skipped.join('\\n'),
+          'warn'
+        )
         return { ok: false, matchedCount: matched, skipped: skipped, message: '有项目未找到足够额度' }
       }
 
@@ -1926,7 +1834,9 @@ export function buildSalaryQuotaMatchScript(
   window.__salaryQuotaMatch = {
     version: VERSION,
     start: start,
-    injectButton: injectButton
+    injectButton: injectButton,
+    // 只读的分配方案计算，不点页面；供单元测试直接验证额度规则。
+    planAllocations: buildAllocations
   }
 
   window.addEventListener('load', injectButton)
