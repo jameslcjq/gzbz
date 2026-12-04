@@ -326,7 +326,7 @@
 - **原因**：导入覆盖语义、金额口径和预览事务边界分散；Excel 行号不构成身份；无差异不等于确认仍有效。
 - **防护**：稳定身份逐字段增量、可空税前净额与公积金口径、完整所有批次差异、原值/来源/上下文绑定一次性令牌、事务及独占锁；纯月结重算不写外部税。未知口径或新口径快照合计失配拒绝输出。
 - **回归/限制**：合成测试覆盖金额、令牌、回滚、历史及两库同步；最终 CI 与未完成手工验收以 PR #13 记录为准，不能据此直接上线。
-- **相关**：[范围、验证与四层回滚](payroll-confirmed-diff-20261018.md)。新增字段上线并双机同步后不能以安装旧版回退。
+- **相关**：[范围、验证与四层回滚](archive/payroll-confirmed-diff-20261018.md)。新增字段上线并双机同步后不能以安装旧版回退。
 
 ## 打印类
 
@@ -344,7 +344,7 @@
 - **原因**：屏幕和打印各自使用排版规则；旧本机布局按全局保存；单行字段固定 16px 高并隐藏溢出。
 - **防护**：明细/导入表的 A4 整页与 130mm 裁剪版复用分页 DOM，最终比例只生效一次，字体和校准按本机打印机/表型/纸型保存。针式保持 230×132mm、既有坐标和物理 100%，实际字形边界校验后输出。金额越界不省略，末行和合计同页。设置损坏或保存失败明确提示，打印期间锁定设置。
 - **回归**：6 项 profile 行为回归；实际 Vue/Electron 验证 45 行明细、前导零账号、大金额、合计与裁剪区、超宽阻止、预印凭证中文完整，使用虚构数据及隔离目录。
-- **相关**：[实施与验证记录](print-settings-implementation.md)、`scripts/check-reimbursement-print-layout.mjs`。
+- **相关**：[实施与验证记录](archive/print-settings-implementation.md)、`scripts/check-reimbursement-print-layout.mjs`。
 
 ### R-PRINT-20261017-01：报表最终缩放、字体、预览与实际输出不一致
 
@@ -353,7 +353,7 @@
 - **防护**：按本机打印机/报表/纸型保存最终小数比例、实际系统字体和毫米偏移；迁移原有效比例。预览、PDF、打印与计页共用实际字体测量、重复表头和完整合并块分页；纸面及单元格超界明确阻断。字体变化不复用旧页数，历史计页与打印同源。设置采用部分更新；打印和临时预览加载期间锁定相应输出，拒绝过期结果。工资附件不回退快照旧页数，保险既有附件口径保留。
 - **回归**：新增迁移、字体、权限、缓存、实际组件异步行为测试；隔离 Electron 验证 A4/顶部 130mm、单位列显隐、末行金额，静态预览再输出与直接 PDF 逐页像素一致。使用虚构数据，未读取生产库。
 - **边界**：Windows 字体/驱动和针式进纸仍需实机验收；原完整测试及安装包限制如实保留。
-- **相关**：[实施与验证记录](print-settings-implementation.md)。
+- **相关**：[实施与验证记录](archive/print-settings-implementation.md)。
 
 ### 临时工资台账扩展：历史、人工修改与单位部分输出边界（2026-10-17）
 
@@ -369,7 +369,7 @@
   记录完整工资对象。旧三表和月结回归继续保留，未调整旧断言使其通过。
 - **限制**：已保存的资金归属不等于已完成正式财政付款映射；社保混合申报正式输出待实物确认。
   同月两端离线同时建立不同新版本仍需处理同步冲突，不能自动合并或按最后到达覆盖。
-- **相关**：`temporary-payroll-ledger-implementation.md`、`已实施-临时人员工资社保.md`。
+- **相关**：`archive/temporary-payroll-ledger-implementation.md`、`已实施-临时人员工资社保.md`。
 
 ### R-GZ-20261017-01：工资报账状态提示混入凭证和报表打印
 
@@ -386,7 +386,7 @@
 - **级别与范围**：P2，Windows 自动验收未通过；现有证据不能推定生产权限绕过或资金数据错误。本地隔离检查通过不替代 Windows 验收。
 - **已确认的边界**：改动前 `3ed36d9`（2.6.51）CI run 39006771178 attempt 3 和打印源码 `4ce0132`（2.6.53）CI run 39030762767 均出现同一失败；相关 guard、主窗口信任登记、harness、runner 和 workflow 未修改，新字体/打印设置服务不在 harness 依赖链中。
 - **原因与建议**：具体失败条件未定位；应在 Windows 独立检查窗口对象、主 frame 身份与页面 URL 比较结果，保留可信窗口保护和原断言，不先归为误报或放宽权限。本轮仅记录。
-- **相关**：[打印实施与 CI 记录](print-settings-implementation.md#github-ci-最终源码复核)、`app/scripts/electron-security-harness.ts`、`app/src/main/ipc/ipcGuard.ts`。
+- **相关**：[打印实施与 CI 记录](archive/print-settings-implementation.md#github-ci-最终源码复核)、`app/scripts/electron-security-harness.ts`、`app/src/main/ipc/ipcGuard.ts`。
 
 ## 数据安全类
 
@@ -677,11 +677,11 @@ syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayroll
 
 新增最小核定流程只保存最终业务结果，复用 monthly_payroll_runs.report_snapshot，不能把预览、上传成功和实际执行混为一谈。重生成保存必须保留 insuranceFinalResults；普通删除未取消或已执行补扣记录必须阻断。补发输出仅叠入当前执行期待安排结果，记录本次输出金额以免重出时再次相加；已有非零支出一冲突需核查，纯社保补扣的第24列不得被非空判断漏掉。历史已扣变化时须阻断再次抵扣，不能把已完成追加扣款在历史和最终结果两处扣除。
 
-已补虚构SQLite事务、真实XLS输出、规则和挂载UI测试，详见 docs/insurance-assessment-minimal-delivery.md。仍不承诺离线双机同时安排的全局防重；恢复标记触发人工核查。未新增表或同步架构。此前年度源文件替换后恢复的竞争属于正常UI不可触发的P3边界，已以捕获字节及事务提交前检查加固，不声称文件系统与SQLite具备共同原子事务。
+已补虚构SQLite事务、真实XLS输出、规则和挂载UI测试，详见 docs/archive/insurance-assessment-minimal-delivery.md。仍不承诺离线双机同时安排的全局防重；恢复标记触发人工核查。未新增表或同步架构。此前年度源文件替换后恢复的竞争属于正常UI不可触发的P3边界，已以捕获字节及事务提交前检查加固，不声称文件系统与SQLite具备共同原子事务。
 
 ## 2026-10-17 B38 / B39 业务线修复复盘
 
-本节对应 abbc4fc 审查后用户授权直接修复的 18 个场景，保留前文历史处理记录。审查 B38 的 R-GZ-20261017-01 与前文打印问题曾使用相同编号，本节明确称为“B38-01 核定目标批次”，不改写打印问题的历史。逐项提交和验收边界见 [修复验证记录](repair-validation-abbc4fc.md)。
+本节对应 abbc4fc 审查后用户授权直接修复的 18 个场景，保留前文历史处理记录。审查 B38 的 R-GZ-20261017-01 与前文打印问题曾使用相同编号，本节明确称为“B38-01 核定目标批次”，不改写打印问题的历史。逐项提交和验收边界见 [修复验证记录](archive/repair-validation-abbc4fc.md)。
 
 ### B38-01 核定目标批次：多条候选不能把空编码当成已选择
 
@@ -817,7 +817,7 @@ syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayroll
 - 防护：临时当前页由正式工资期间解析，保存、导入和核对写入检查当前期/历史封存；历史采用独立临时类别与完整内容指纹，推进/反月结保留旧版本并拒绝覆盖或删除已改下月。
 - 保险按来源内容及实际名册判断，医疗包含不明即阻断；新补扣只计算导出，历史只读，不产生新安排。旧结果和重复执行保护保持。
 - 复盘：不能将隐藏执行按钮当作阻止自动输出，既有 scheduled 实际在报表生成叠加负支出一。新增回归明确隔离新核定与旧业务事实。
-- 详见 `current-payroll-insurance-review.md`；所有新增/调整回归均未执行，不能宣称问题已验证解决。
+- 详见 `archive/current-payroll-insurance-review.md`；所有新增/调整回归均未执行，不能宣称问题已验证解决。
 
 
 ## R-GZ-20261018-TEMP 单位长期临时人员配置统一生效
@@ -1021,7 +1021,7 @@ syncBusy只是自动同步的忙标记，不是互斥锁。archiveMonthlyPayroll
 
 ### R-AUDIT-20261126-BATCH2 全仓业务问题整改第 2 批（01、02、03、04、05、07、08）（2026-11-26）
 
-- **整改范围**：对应 [审查问题业务说明-2026-11-25.md](审查问题业务说明-2026-11-25.md) 第 `01、02、03、04、05、07、08` 项（含已确认的 02 空白个税弹窗确认按 0 元/退回修改细则、04 无校聘单位社保差异确认细则）。
+- **整改范围**：对应 [审查问题业务说明-2026-11-25.md](archive/审查问题业务说明-2026-11-25.md) 第 `01、02、03、04、05、07、08` 项（含已确认的 02 空白个税弹窗确认按 0 元/退回修改细则、04 无校聘单位社保差异确认细则）。
 - **核心改动**：
   1. `01`：`monthlyPayrollDataLoaders.ts` 汇总 6 个暂不使用扩展工资项目（`绩效工资`、`工作性津贴`、`特岗性津补贴`、`基础绩效奖`、`其他二`、`其他三`）的非零人数与合计，`monthlyPayroll.ts` 在生成报表前拦截并列出「项目名称、涉及人数、合计金额」（不自动清零）；修正 `app/scripts/monthly-payroll-voucher-sheet.test.ts` 样本 `actualPay: 1000 -> 1460`，保留双借贷平衡硬校验。
   2. `02`：`monthlyPayrollParsers.ts` 拦截个税表非数字文本、乱码与 Excel 错误公式并列出人员与原内容，同时将有人员但税额空白的行归集至 `blankTaxRows`；`monthlyPayrollPeriodChecks.ts` 增加空表完整性校验；`temporaryStaffOutputScope.ts`、`monthlyPayrollSources.ts`、`monthlyPayroll.ts`、`MonthlyPayrollPage.vue` 接入 `PayrollBlankTaxReviewRequired` 人工确认与 `blankTaxZeroToken` 留痕复用，并将 `clearTaxWhenMissing` 修正为仅在提供最新完整有效个税文件时生效、未提供新个税文件时保留原税额；`integratedPayroll.ts` 在无新个税文件但合计发生变更时仍保留写库预览确认；`temporaryPayrollTaxReview.ts` 与 `TemporaryPayrollPage.vue` 同步统一校聘换表清旧税与空白税额人工确认规则。

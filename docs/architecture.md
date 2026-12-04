@@ -4,10 +4,6 @@
 
 ## 总体结构
 
-2026-10-20：校聘工资打印网格通过原temporary-payroll:report-html只读接口的可选printSheet字段传递，MonthlyPayrollPage调用公共工资HTML预览/打印/PDF接口（extraSheetsOnly）及salary打印配置。历史所属月份与版本固定，不从在职当前表取数；独立校聘窗口不再是工资报账页的打印入口。salaryPrintHtml复用工资表排版和金额居中样式，不改变其他报表分支。
-
-2026-10-20：`shared/payrollReportComposition.ts`只组合报表副本，保持在职1、校聘2、保险3及独立推送记录；`monthly-payroll/insurancePaymentGrouping.ts`只汇总支付行，逐险种核对及财务分录保持明细。校聘输出读取、删除和组合Excel导出集中在`temporaryPayrollOutputService.ts`，经受限IPC调用；独立月结对纯保险下月台账按唯一证件号合入新版本，并保留未由社保申报提供的公积金。
-
 ```text
 E:\工资报账
   app/
@@ -26,7 +22,7 @@ E:\工资报账
 - `app/src/main/main.ts`：创建窗口、初始化路径、注册工资 IPC、授权 IPC、报账模块、导入监控和自动备份。
 - `app/src/preload/preload.ts`：暴露 `window.salaryApi` 和 `window.api`。
 - `app/src/renderer/src/App.vue`：顶层页面、模块切换、授权态、工资和报账模块承载。
-- `app/src/renderer/src/appModules.ts`：模块列表（内网执行端的隐藏规则已随 runner 一并删除）。
+- `app/src/renderer/src/appModules.ts`：模块列表。
 
 ## 实例路径
 
@@ -109,7 +105,7 @@ IPC 安全入口：
 5. 对识别为 `在职工资`、`退休工资`、`其他工资` 的一体化明细，经期间护栏（`integratedAutoImportGuard.ts`）和在职/退休换表拦截后直接入库，不弹字段差异确认；写入规则是「空表全量、非空只增不改」（`integratedSalaryImportMode.ts`），已有行一律不动。要整体替换须先清空表再导入。
 6. 其他工作簿按 `inferWorksheet` 推断后入库；成功移动到 `已导入`，失败移动到 `导入失败`。
 
-工资表回传包这条路径已经不存在：2026-08-08 摆渡交换包子系统（`services/exchange/`、`exchangeIpc.ts`、`RunnerCockpit.vue`、`APP_FLAVOR`）整体删除，两台机器改走「同步数据」交换数据。三张表需要整体重建时，先清空再导入（或走「初始化工资数据」，它只在三张表全空时才允许运行），不再有绕过三表保护的投递入口。
+三张表没有绕过上述写入规则的投递入口（旧的工资表回传包已随摆渡交换包子系统删除）。需要整体重建时，先清空再导入，或走「初始化工资数据」（只在三张表全空时允许运行）。
 
 ### 工资工作表入库
 
@@ -136,6 +132,19 @@ IPC 安全入口：
 
 - `salary-workbook`：工资表 Excel 兼容模式，默认模式。
 - `integrated`：从一体化初始化的本地 `在职工资`、`退休工资`、`其他工资` 为本地生成源；上游权威来源仍是一体化系统。
+
+### 校聘工资与报表组合
+
+入口：
+
+- 输出读取、删除和组合 Excel 导出：`app/src/main/services/temporary-payroll/temporaryPayrollOutputService.ts`，经受限 IPC 调用。
+- 独立月结：`app/src/main/services/temporary-payroll/temporaryIndependentMonthCloseService.ts`。
+- 报表组合：`app/src/shared/payrollReportComposition.ts`，只组合报表副本，保持在职 1、校聘 2、保险 3 的顺序及各自独立的推送记录。
+- 保险支付汇总：`app/src/main/services/monthly-payroll/insurancePaymentGrouping.ts`，只汇总支付行；逐险种核对和财务分录仍保持明细。
+
+打印：校聘工资打印网格通过只读接口 `temporary-payroll:report-html` 的可选 `printSheet` 字段传递，由 `MonthlyPayrollPage.vue` 调用公共工资 HTML 预览/打印/PDF 接口（`extraSheetsOnly`）和 salary 打印配置；`monthly-payroll/salaryPrintHtml.ts` 复用工资表排版和金额居中样式，不改变其他报表分支。历史所属月份与版本固定，不从在职当前表取数；独立校聘窗口不是工资报账页的打印入口。
+
+月份推进：独立月结封存本所属期的校聘历史，并在历史字段配置的 `schoolHireCloses` 中记录 `nextPeriod`；**不创建下月台账，也不调用工资/保险合并**。工资默认月份读取该 `nextPeriod`，空月份返回无行、版本 0，实际工资仍须导入或录入。历史和留痕沿现有同步链路传递，无单独的表或列。报账入口按已月结输出计算下一个校聘报账月，与正式工资的选择月份分开。
 
 ### 报账业务
 
@@ -166,7 +175,7 @@ IPC 安全入口：
 - 压缩：`STORE`，即无压缩打包
 - 包含：业务数据库、发票图片/附件、数据导入、工资数据、数据输出（后两个是与 `gzbzdata` 平级的顶层目录，两个实例分别是 `工资数据`/`数据输出` 和 `工资数据2`/`数据输出2`）
 - 排除：授权、备份库、网页登录缓存、临时文件、调试日志
-- 旧交换包：新备份不再打包；`exchange` 根只为恢复 2026-08-08 之前的老备份包而保留
+- 旧交换包：新备份不再打包；`exchange` 根只为恢复旧版备份包而保留
 
 报账模块的 `app/src/main/reimbursement/services/globalBackupService.ts` 已不再生成备份，只负责恢复旧格式 `.zip` 全部备份（从 `backup.ts` 的恢复入口转入），恢复时写回工资数据、数据输出两个顶层目录。维护当前设置页优先看 `backup.ts` 和 `SettingsDialog.vue`。
 
@@ -177,10 +186,7 @@ IPC 安全入口：
 - 完整主实例：`npm.cmd run dist`
 - 完整实例2：`npm.cmd run dist:copy2`
 
-只有这两个构建目标。内网执行端（runner flavor）已于 2026-08-08 整体下线：
-打包配置、`RunnerCockpit.vue`、`shared/appFlavor.ts`、`APP_FLAVOR` 开关以及
-`services/exchange/` 摆渡交换包子系统全部删除。内外网现在装同一个客户端，
-靠「同步数据」交换。
+只有这两个构建目标，两台机器安装同一个客户端，靠「同步数据」交换数据。没有构建变体（flavor）机制；内网执行端和摆渡交换包已删除，背景见 `AGENTS.md`「Clean-Build Splittability」。
 
 ## 核心公共组件清单
 
@@ -215,12 +221,12 @@ IPC 安全入口：
 | `app/src/shared/historySalary.ts` | 已封存期间只读；`local` 期间不得被一体化同步覆盖 |
 | `app/src/main/services/localSalarySnapshot.ts` | 月结结转 |
 | `app/src/main/services/temporary-payroll/temporaryPayrollMonthClose.ts` | 旧统一月结快照及恢复留痕兼容，不自动接管独立校聘月结 |
-| `app/src/main/services/temporary-payroll/temporaryIndependentMonthCloseService.ts` | 校聘独立月结；源工资所属期封存并结转下月，历史归集报账期；与正式工资事务分开，已有下月或旧归档留痕冲突时停止 |
+| `app/src/main/services/temporary-payroll/temporaryIndependentMonthCloseService.ts` | 校聘独立月结；封存源工资所属期并记录下一所属期（不创建下月台账），历史归集报账期；与正式工资事务分开，留痕冲突时停止 |
 | `app/src/main/services/monthly-payroll/monthlyPayrollRuns.ts` | 月结推进、月结顺序 |
 | `app/src/main/services/localSalaryCycle.ts` | 三张表当前所在期间的唯一判断入口 |
 | `app/src/shared/localReconcileState.ts` | 月结重跑时的内容指纹比对 |
-| `app/src/main/services/monthly-payroll/integratedAutoImportGuard.ts`、`payrollPeriod.ts` | 自动导入的期间护栏 |
-| `app/src/main/services/integratedSalaryInitialization.ts`（路径请核实） | 初始化只在三张表全空时允许 |
+| `app/src/main/services/monthly-payroll/integratedAutoImportGuard.ts`、`monthly-payroll/payrollPeriod.ts` | 自动导入的期间护栏 |
+| `app/src/main/services/integratedSalaryInitialization.ts` | 初始化只在三张表全空时允许 |
 
 ### 导入识别
 
@@ -237,8 +243,3 @@ IPC 安全入口：
 | `app/src/main/services/backup.ts`、`app/src/main/reimbursement/services/globalBackupService.ts` | 数据修复和回滚的最后保障；备份范围必须覆盖全部业务根目录 |
 
 清单需随代码变化维护。新增一个守护业务不变量的模块时，应同时加入本清单。
-
-
-### 2026-10-23 校聘月份推进
-
-独立月结不再创建下月台账或调用工资/保险合并。工资默认月份读取历史字段配置中的schoolHireCloses.nextPeriod，空月份返回无行、版本0。历史及留痕沿现有同步链路传递，无新增表或列。报账入口根据已月结输出计算下一校聘报账月，与正式工资选择月份分开；实际工资仍须导入或录入。本节替代前文校聘自动结转和纯保险台账合并说明。
