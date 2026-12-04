@@ -1,10 +1,13 @@
 import { dialog, ipcMain } from 'electron'
 import {
   disableMobileAccount,
+  getMobileSyncAuthStatus,
   ignoreMobileCapture,
   importMobileCapture,
   listMobileAccounts,
   listPendingMobileCaptures,
+  loginMobileSyncAccount,
+  logoutMobileSyncAccount,
   pullMobileCaptures,
   recoverMobileCaptures,
   resetMobileAccountPassword,
@@ -13,6 +16,36 @@ import {
 } from '../services/mobileInvoiceSyncService'
 
 export function setupMobileSyncIpc() {
+  ipcMain.handle('mobileSync:getAuthStatus', async () => {
+    try {
+      return { success: true, data: getMobileSyncAuthStatus() }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  ipcMain.handle('mobileSync:login', async (_event, payload: { loginName?: string; password?: string }) => {
+    try {
+      return {
+        success: true,
+        data: await loginMobileSyncAccount({
+          loginName: String(payload?.loginName || ''),
+          password: String(payload?.password || ''),
+        }),
+      }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
+  ipcMain.handle('mobileSync:logout', async () => {
+    try {
+      return { success: true, data: await logoutMobileSyncAccount() }
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    }
+  })
+
   ipcMain.handle('mobileSync:listPending', async () => {
     try {
       return { success: true, data: listPendingMobileCaptures() }

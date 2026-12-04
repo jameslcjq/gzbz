@@ -264,6 +264,25 @@ declare global {
         revertBatch: (batchNo: string, confirmText: string) => Promise<IpcResponse<{ affected: number; wasPushed: boolean }>>;
       };
       mobileSync: {
+        getAuthStatus: () => Promise<IpcResponse<{
+          paired: boolean;
+          expired: boolean;
+          loginName: string;
+          displayName: string;
+          schoolCode: string;
+          schoolName: string;
+          expiresAt: number;
+        }>>;
+        login: (payload: { loginName: string; password: string }) => Promise<IpcResponse<{
+          paired: boolean;
+          expired: boolean;
+          loginName: string;
+          displayName: string;
+          schoolCode: string;
+          schoolName: string;
+          expiresAt: number;
+        }>>;
+        logout: () => Promise<IpcResponse<{ paired: boolean }>>;
         listPending: () => Promise<IpcResponse<any[]>>;
         pull: () => Promise<IpcResponse<{
           pulled: number;

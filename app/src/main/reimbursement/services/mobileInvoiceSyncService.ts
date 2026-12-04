@@ -1,5 +1,12 @@
 import { assertDevelopmentExternalAction, isIsolatedDevelopment } from '../../config/developmentIsolation'
-import { remoteSyncToken } from './mobileSyncSecrets'
+import {
+  clearAccountSession,
+  readAccountSessionMeta,
+  readAccountSessionToken,
+  remoteSyncToken,
+  saveAccountSession,
+  type MobileSyncAccountMeta,
+} from './mobileSyncSecrets'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -116,8 +123,95 @@ function mobileSyncHeaders(config: MobileSyncConfig, json = false): Record<strin
 
 async function readJsonResponse(res: Response, fallback: string): Promise<any> {
   const body: any = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(body.message || body.error || `${fallback}：${res.status}`)
+  if (!res.ok) {
+    const rawMsg = String(body.message || body.error || '').trim()
+    if (res.status === 401 && (!rawMsg || /invalid desktop token/i.test(rawMsg))) {
+      throw new Error('服务中台财务账号未配对或登录已失效，请点击「财务账号配对」重新登录')
+    }
+    throw new Error(rawMsg || `${fallback}：${res.status}`)
+  }
   return body
+}
+
+export type MobileSyncAuthStatus = {
+  paired: boolean
+  expired: boolean
+  loginName: string
+  displayName: string
+  schoolCode: string
+  schoolName: string
+  expiresAt: number
+}
+
+export function getMobileSyncAuthStatus(): MobileSyncAuthStatus {
+  const token = readAccountSessionToken()
+  const meta = readAccountSessionMeta()
+  const expiresAt = Number(meta?.expiresAt || 0)
+  const expired = Boolean(token && expiresAt > 0 && Date.now() >= expiresAt)
+  return {
+    paired: Boolean(token && !expired),
+    expired,
+    loginName: meta?.loginName || '',
+    displayName: meta?.displayName || '',
+    schoolCode: meta?.schoolCode || '',
+    schoolName: meta?.schoolName || '',
+    expiresAt,
+  }
+}
+
+export async function loginMobileSyncAccount(input: {
+  loginName: string
+  password: string
+}): Promise<MobileSyncAuthStatus> {
+  const loginName = String(input.loginName || '').trim()
+  const password = String(input.password || '')
+  if (!loginName || !password) {
+    throw new Error('请输入服务中台财务账号（手机号/登录名）和密码')
+  }
+  const config = getCaptureConfig()
+  const res = await fetch(`${config.serverUrl}/api/fpgl/desktop/session`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(config.tenantCode ? { 'x-tenant-code': config.tenantCode } : {}),
+    },
+    body: JSON.stringify({
+      loginName,
+      password,
+      unitCode: config.tenantCode || undefined,
+    }),
+  })
+  const body = await readJsonResponse(res, '财务账号配对登录失败')
+  const token = String(body?.token || '').trim()
+  if (!token) {
+    throw new Error('服务端未返回有效会话令牌')
+  }
+  const meta: MobileSyncAccountMeta = {
+    loginName: String(body.loginName || loginName),
+    displayName: String(body.displayName || loginName),
+    schoolCode: String(body.schoolCode || config.tenantCode || ''),
+    schoolName: String(body.schoolName || config.tenantName || ''),
+    expiresAt: Number(body.expiresAt || 0),
+  }
+  saveAccountSession(token, meta)
+  return getMobileSyncAuthStatus()
+}
+
+export async function logoutMobileSyncAccount(): Promise<{ paired: boolean }> {
+  const token = readAccountSessionToken()
+  if (token) {
+    try {
+      const config = getCaptureConfig()
+      await fetch(`${config.serverUrl}/api/fpgl/desktop/session`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    } catch {
+      // 网络不可用时仍清除本机配对状态
+    }
+  }
+  clearAccountSession()
+  return { paired: false }
 }
 
 function sameUnitName(left: any, right: any): boolean {

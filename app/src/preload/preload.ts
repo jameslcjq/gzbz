@@ -719,6 +719,9 @@ const reimbursementApi = {
       reimbursementInvoke('reimbursement:revertBatch', batchNo, confirmText)
   },
   mobileSync: {
+    getAuthStatus: () => reimbursementInvoke('mobileSync:getAuthStatus'),
+    login: (payload: { loginName: string; password: string }) => reimbursementInvoke('mobileSync:login', payload),
+    logout: () => reimbursementInvoke('mobileSync:logout'),
     listPending: () => reimbursementInvoke('mobileSync:listPending'),
     pull: () => reimbursementInvoke('mobileSync:pull'),
     recover: () => reimbursementInvoke('mobileSync:recover'),

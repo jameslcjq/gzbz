@@ -795,6 +795,23 @@
     <InvoiceBatchEntry v-model="batchEntryVisible" :subjects="subjectList" :initial="form" @saved="fetchData" />
     <el-dialog v-model="mobileAccountDialogVisible" title="扫码账号" width="860px" destroy-on-close>
       <div class="mobile-account-dialog">
+        <div class="mobile-auth-banner">
+          <span v-if="mobileAuthStatus.paired">
+            当前配对财务账号：<b>{{ mobileAuthStatus.displayName || mobileAuthStatus.loginName }}</b>
+            <template v-if="mobileAuthStatus.schoolName">（{{ mobileAuthStatus.schoolName }}）</template>
+          </span>
+          <span v-else class="mobile-auth-unpaired">
+            尚未配对服务中台财务账号，无法读取扫码账号或同步手机发票
+          </span>
+          <div class="mobile-auth-banner-actions">
+            <el-button size="small" type="primary" link @click="openMobileAuthDialog('accounts')">
+              {{ mobileAuthStatus.paired ? '切换账号' : '立即登录配对' }}
+            </el-button>
+            <el-button v-if="mobileAuthStatus.paired" size="small" type="danger" link @click="logoutMobileAuth">
+              退出配对
+            </el-button>
+          </div>
+        </div>
         <el-form :model="mobileAccountForm" label-width="76px" class="mobile-account-form">
           <el-row :gutter="12">
             <el-col :span="8">
@@ -847,6 +864,35 @@
           </el-table-column>
         </el-table>
       </div>
+    </el-dialog>
+
+    <el-dialog v-model="mobileAuthDialogVisible" title="服务中台财务账号配对" width="440px" destroy-on-close>
+      <el-form :model="mobileAuthForm" label-width="84px" @submit.prevent="submitMobileAuthLogin">
+        <el-form-item label="登录名/手机">
+          <el-input v-model="mobileAuthForm.loginName" placeholder="请输入服务中台财务账号" autocomplete="username" />
+        </el-form-item>
+        <el-form-item label="密码">
+          <el-input
+            v-model="mobileAuthForm.password"
+            type="password"
+            show-password
+            placeholder="请输入登录密码"
+            autocomplete="current-password"
+            @keyup.enter="submitMobileAuthLogin"
+          />
+        </el-form-item>
+        <div class="mobile-auth-tip">
+          使用服务中台本校财务/发票账号登录；会话令牌仅加密保存在本机，有效期 30 天，不随两机同步。
+        </div>
+      </el-form>
+      <template #footer>
+        <div class="mobile-auth-footer">
+          <el-button v-if="mobileAuthStatus.paired" type="danger" plain @click="logoutMobileAuth">退出配对</el-button>
+          <div style="flex: 1" />
+          <el-button @click="mobileAuthDialogVisible = false">取消</el-button>
+          <el-button type="primary" :loading="mobileAuthSubmitting" @click="submitMobileAuthLogin">登录并配对</el-button>
+        </div>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -922,6 +968,22 @@ const mobileAccountForm = reactive({
   id: '',
   username: '',
   displayName: '',
+  password: '',
+})
+const mobileAuthDialogVisible = ref(false)
+const mobileAuthSubmitting = ref(false)
+const mobileAuthPendingAction = ref<'' | 'accounts' | 'pull' | 'recover'>('')
+const mobileAuthStatus = reactive({
+  paired: false,
+  expired: false,
+  loginName: '',
+  displayName: '',
+  schoolCode: '',
+  schoolName: '',
+  expiresAt: 0,
+})
+const mobileAuthForm = reactive({
+  loginName: '',
   password: '',
 })
 const dialogVisible = ref(false)
@@ -1603,12 +1665,103 @@ function resetMobileAccountForm() {
   mobileAccountForm.password = ''
 }
 
+function isMobileAuthError(msg: unknown): boolean {
+  const text = String(msg || '')
+  return /未配对|登录已失效|Invalid desktop token/i.test(text)
+}
+
+async function loadMobileAuthStatus() {
+  try {
+    const res = await window.api.mobileSync.getAuthStatus()
+    if (res.success && res.data) {
+      mobileAuthStatus.paired = Boolean(res.data.paired)
+      mobileAuthStatus.expired = Boolean(res.data.expired)
+      mobileAuthStatus.loginName = res.data.loginName || ''
+      mobileAuthStatus.displayName = res.data.displayName || ''
+      mobileAuthStatus.schoolCode = res.data.schoolCode || ''
+      mobileAuthStatus.schoolName = res.data.schoolName || ''
+      mobileAuthStatus.expiresAt = Number(res.data.expiresAt || 0)
+    }
+  } catch {
+    // 忽略状态读取异常
+  }
+}
+
+function openMobileAuthDialog(pendingAction: '' | 'accounts' | 'pull' | 'recover' = '') {
+  mobileAuthPendingAction.value = pendingAction
+  mobileAuthForm.loginName = mobileAuthStatus.loginName || ''
+  mobileAuthForm.password = ''
+  mobileAuthDialogVisible.value = true
+}
+
+async function submitMobileAuthLogin() {
+  const loginName = mobileAuthForm.loginName.trim()
+  const password = mobileAuthForm.password
+  if (!loginName || !password) {
+    ElMessage.warning('请输入服务中台财务账号和密码')
+    return
+  }
+  mobileAuthSubmitting.value = true
+  try {
+    const res = await window.api.mobileSync.login({ loginName, password })
+    if (!res.success) {
+      ElMessage.error('配对登录失败: ' + res.error)
+      return
+    }
+    if (res.data) {
+      mobileAuthStatus.paired = Boolean(res.data.paired)
+      mobileAuthStatus.expired = Boolean(res.data.expired)
+      mobileAuthStatus.loginName = res.data.loginName || ''
+      mobileAuthStatus.displayName = res.data.displayName || ''
+      mobileAuthStatus.schoolCode = res.data.schoolCode || ''
+      mobileAuthStatus.schoolName = res.data.schoolName || ''
+      mobileAuthStatus.expiresAt = Number(res.data.expiresAt || 0)
+    }
+    mobileAuthDialogVisible.value = false
+    mobileAuthForm.password = ''
+    ElMessage.success(`已配对财务账号：${mobileAuthStatus.displayName || mobileAuthStatus.loginName}`)
+    const nextAction = mobileAuthPendingAction.value
+    mobileAuthPendingAction.value = ''
+    if (nextAction === 'accounts') await loadMobileAccounts()
+    else if (nextAction === 'pull') await syncMobileInvoices(false)
+    else if (nextAction === 'recover') await recoverMobileInvoices()
+  } finally {
+    mobileAuthSubmitting.value = false
+  }
+}
+
+async function logoutMobileAuth() {
+  try {
+    await ElMessageBox.confirm('确定退出当前服务中台财务账号配对吗？', '退出配对', {
+      type: 'warning',
+      confirmButtonText: '退出',
+      cancelButtonText: '取消',
+    })
+    await window.api.mobileSync.logout()
+    mobileAuthStatus.paired = false
+    mobileAuthStatus.expired = false
+    mobileAuthStatus.loginName = ''
+    mobileAuthStatus.displayName = ''
+    mobileAuthStatus.schoolCode = ''
+    mobileAuthStatus.schoolName = ''
+    mobileAuthStatus.expiresAt = 0
+    mobileAuthDialogVisible.value = false
+    ElMessage.success('已退出财务账号配对')
+  } catch (error: any) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error?.message || String(error))
+  }
+}
+
 async function loadMobileAccounts() {
   mobileAccountLoading.value = true
   try {
     const res = await window.api.mobileSync.listAccounts()
     if (!res.success) {
       ElMessage.error('读取扫码账号失败: ' + res.error)
+      if (isMobileAuthError(res.error)) {
+        await loadMobileAuthStatus()
+        openMobileAuthDialog('accounts')
+      }
       return
     }
     mobileAccounts.value = (res.data || []) as MobileAccount[]
@@ -1620,6 +1773,7 @@ async function loadMobileAccounts() {
 async function openMobileAccountDialog() {
   mobileAccountDialogVisible.value = true
   resetMobileAccountForm()
+  await loadMobileAuthStatus()
   await loadMobileAccounts()
 }
 
@@ -1716,7 +1870,13 @@ async function syncMobileInvoices(silent = false) {
   try {
     const res = await window.api.mobileSync.pull()
     if (!res.success) {
-      if (!silent) ElMessage.error('手机发票同步失败: ' + res.error)
+      if (!silent) {
+        ElMessage.error('手机发票同步失败: ' + res.error)
+        if (isMobileAuthError(res.error)) {
+          await loadMobileAuthStatus()
+          openMobileAuthDialog('pull')
+        }
+      }
       return
     }
     mobilePendingItems.value = enrichMobileItems(res.data?.items || [])
@@ -1744,6 +1904,10 @@ async function recoverMobileInvoices() {
     const res = await window.api.mobileSync.recover()
     if (!res.success) {
       ElMessage.error('云端恢复失败: ' + res.error)
+      if (isMobileAuthError(res.error)) {
+        await loadMobileAuthStatus()
+        openMobileAuthDialog('recover')
+      }
       return
     }
     const data = res.data!
@@ -2886,6 +3050,7 @@ onMounted(() => {
   })
   window.api.invoice.onProcessItemDone((r) => { void handleProcessItemDone(r) })
 
+  void loadMobileAuthStatus()
   void initializeInvoicePage()
 })
 
@@ -3522,5 +3687,37 @@ onUnmounted(() => {
 .conflict-field :deep(.el-input-number .el-input__wrapper),
 .conflict-field :deep(.el-select__wrapper) {
   box-shadow: 0 0 0 1px var(--el-color-danger) inset;
+}
+.mobile-auth-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #f5f7fa;
+  font-size: 13px;
+  color: #303133;
+}
+.mobile-auth-unpaired {
+  color: #b88230;
+}
+.mobile-auth-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.mobile-auth-tip {
+  margin-left: 84px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #909399;
+}
+.mobile-auth-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
 }
 </style>
