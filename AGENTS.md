@@ -5,7 +5,7 @@ These rules are part of the repository and apply to AI coding agents and human m
 本项目已上线，处于维护阶段。首要目标是**稳定**：修复真实问题，不引入新问题，不让旧问题复发。
 
 - 完整维护规范：`docs/maintenance-rules.md`
-- 已知问题与踩坑记录：`docs/known-issues.md`（修改任何模块前先查）
+- 已知问题与踩坑记录：`docs/known-issues.md`（修改任何模块前先查）。已按模块拆分到 `docs/known-issues/`：先看索引，再打开对应分文件
 - 架构与核心公共组件清单：`docs/architecture.md`
 
 **规则优先级**：本文件的业务规则（功能冻结、同步、导入、月结、干净版可拆性）与通用维护规则同时生效。两者看起来冲突时，**取更严格的一方**；仍无法判断时，停下来问用户。任何通用规则都不能成为改变业务规则的理由。
