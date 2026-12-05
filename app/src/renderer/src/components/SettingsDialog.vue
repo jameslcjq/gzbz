@@ -21,21 +21,28 @@ import type {
   UnitSettingsLockState
 } from '@shared/types'
 import {
-  createDefaultVoucherCheckRuleLibrary,
-  normalizeVoucherCheckRuleLibrary,
   VOUCHER_CHECK_RULE_LIBRARY_VERSION,
-  type VoucherBalanceAmountField,
-  type VoucherBalanceEquationTarget,
-  type VoucherCheckRequiredSubject,
-  type VoucherCheckRule,
-  type VoucherCheckRuleLibrary
+  type VoucherCheckRule
 } from '@shared/voucherCheckRules'
 import type { AutoVoucherGenerateRuleLibrary } from '@shared/autoVoucherGenerateRules'
 import {
-  normalizeUnifiedRuleLibrary,
-  UNIFIED_RULE_LIBRARY_VERSION,
-  type UnifiedRuleLibrary
-} from '@shared/ruleLibrary'
+  balanceTargetLines,
+  getAllowedEcoCodes,
+  getBalanceSourceFields,
+  getBudgetPrefixes,
+  getFixedPrefixes,
+  getRuleKeywords,
+  ruleTypeText,
+  setAllowedEcoCodes,
+  setBalanceSourceFields,
+  setBalanceTargetLines,
+  setBudgetPrefixes,
+  setFixedPrefixes,
+  setRuleKeywords,
+  setSubjectLines,
+  subjectLines,
+  useVoucherRules
+} from '../composables/useVoucherRules'
 import {
   EXTERNAL_SITE_DEFS,
   defaultExternalSiteUrls,
@@ -665,33 +672,6 @@ function openLookupWorksheet(name: string) {
   emit('openWorksheet', name)
 }
 
-function cloneRule<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T
-}
-
-function applyRuleLibrary(library: UnifiedRuleLibrary) {
-  const normalized = normalizeUnifiedRuleLibrary(library)
-  voucherRules.value = cloneRule(normalized.voucherCheckRules.rules)
-  voucherRuleLibraryVersion.value = normalized.voucherCheckRules.libraryVersion || VOUCHER_CHECK_RULE_LIBRARY_VERSION
-  autoVoucherRulesEditor.value?.applyRuleLibrary(normalized.autoVoucherGenerateRules)
-}
-
-async function loadVoucherRules() {
-  voucherRulesLoading.value = true
-  try {
-    applyRuleLibrary(await window.salaryApi.getRuleLibrary())
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '加载规则库失败')
-    applyRuleLibrary(normalizeUnifiedRuleLibrary({
-      libraryVersion: UNIFIED_RULE_LIBRARY_VERSION,
-      voucherCheckRules: createDefaultVoucherCheckRuleLibrary(),
-      autoVoucherGenerateRules: autoVoucherRulesEditor.value?.getRuleLibrary()
-    }))
-  } finally {
-    voucherRulesLoading.value = false
-  }
-}
-
 function syncTaxPayeeWithSocial(): void {
   if (!unitForm.taxPayeeSameAsSocial) return
   unitForm.taxPayeeName = unitForm.socialPayeeName
@@ -704,308 +684,24 @@ watch(
   () => syncTaxPayeeWithSocial()
 )
 
-function buildVoucherRuleLibrary(): VoucherCheckRuleLibrary {
-  return normalizeVoucherCheckRuleLibrary({
-    schemaVersion: 3,
-    libraryVersion: voucherRuleLibraryVersion.value || VOUCHER_CHECK_RULE_LIBRARY_VERSION,
-    rules: voucherRules.value,
-    updatedAt: new Date().toISOString()
-  })
-}
-
-async function buildRuleLibrary(): Promise<UnifiedRuleLibrary> {
-  const current = await window.salaryApi.getRuleLibrary()
-  return normalizeUnifiedRuleLibrary({
-    ...current,
-    libraryVersion: current.libraryVersion || UNIFIED_RULE_LIBRARY_VERSION,
-    voucherCheckRules: buildVoucherRuleLibrary(),
-    autoVoucherGenerateRules: autoVoucherRulesEditor.value?.getRuleLibrary() || current.autoVoucherGenerateRules,
-    updatedAt: new Date().toISOString()
-  })
-}
-
-async function saveVoucherRules() {
-  voucherRulesSaving.value = true
-  try {
-    applyRuleLibrary(await window.salaryApi.setRuleLibrary(await buildRuleLibrary()))
-    ElMessage.success('规则库已保存')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存规则库失败')
-  } finally {
-    voucherRulesSaving.value = false
-  }
-}
-
-async function exportVoucherRules() {
-  voucherRulesFileBusy.value = true
-  try {
-    applyRuleLibrary(await window.salaryApi.setRuleLibrary(await buildRuleLibrary()))
-    const result = await window.salaryApi.exportRuleLibrary()
-    if (!result.ok) {
-      if (!result.canceled) ElMessage.error(result.reason)
-      return
-    }
-    applyRuleLibrary(result.library)
-    ElMessage.success(`规则库已导出：${result.filePath}`)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '导出规则库失败')
-  } finally {
-    voucherRulesFileBusy.value = false
-  }
-}
-
-async function importVoucherRules() {
-  voucherRulesFileBusy.value = true
-  try {
-    const result = await window.salaryApi.importRuleLibrary()
-    if (!result.ok) {
-      if (!result.canceled) ElMessage.error(result.reason)
-      return
-    }
-    applyRuleLibrary(result.library)
-    ElMessage.success(`规则库已导入：${result.filePath}`)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '导入规则库失败')
-  } finally {
-    voucherRulesFileBusy.value = false
-  }
-}
-
-async function resetVoucherRules() {
-  try {
-    await ElMessageBox.confirm('将恢复系统内置默认规则，并覆盖当前本地规则库。确定继续吗？', '恢复默认规则', {
-      type: 'warning',
-      confirmButtonText: '恢复默认',
-      cancelButtonText: '取消'
-    })
-  } catch {
-    return
-  }
-  voucherRulesSaving.value = true
-  try {
-    applyRuleLibrary(await window.salaryApi.resetRuleLibrary())
-    ElMessage.success('已恢复默认规则库')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '恢复默认规则失败')
-  } finally {
-    voucherRulesSaving.value = false
-  }
-}
-
-function newRuleId(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`
-}
-
-function addVoucherRule(type: VoucherCheckRule['type']) {
-  if (type === 'keyword-eco') {
-    voucherRules.value.push({
-      id: newRuleId('R-ECO'),
-      type,
-      name: '关键词经济分类',
-      enabled: true,
-      level: 'warn',
-      keywords: [],
-      expectedEcoCode: '',
-      expectedEcoName: '',
-      suggestion: ''
-    })
-  } else if (type === 'keyword-subject-set') {
-    voucherRules.value.push({
-      id: newRuleId('R-SUBJECT'),
-      type,
-      name: '关键词科目组合',
-      enabled: true,
-      level: 'warn',
-      keywords: [],
-      requiredSubjects: [],
-      expectedBudgetExpenseSubjectCode: '',
-      expectedBudgetRevenueSubjectCode: '',
-      suggestion: ''
-    })
-  } else if (type === 'fixed-asset-capital') {
-    voucherRules.value.push({
-      id: newRuleId('R-FIXED'),
-      type,
-      name: '固定资产资本性支出',
-      enabled: true,
-      level: 'warn',
-      fixedAssetPrefixes: ['160101', '160102', '160103', '160104', '160105', '160106'],
-      budgetExpensePrefixes: ['720'],
-      allowedEcoCodes: ['31001', '31002', '31003', '31005', '31006', '31007', '31008', '31009', '31010', '31011', '31012', '31013', '31019', '31021', '31022', '31099'],
-      suggestion: '应修改为310类资本性支出。'
-    })
-  } else {
-    voucherRules.value.push({
-      id: newRuleId('R-BALANCE'),
-      type,
-      name: '余额表科目勾稽',
-      enabled: true,
-      level: 'error',
-      sourceCode: '',
-      sourceName: '',
-      sourceFields: ['credit'],
-      targetSubjects: [],
-      suggestion: ''
-    })
-  }
-}
-
-function duplicateVoucherRule(index: number) {
-  const source = voucherRules.value[index]
-  if (!source) return
-  const copy = cloneRule(source)
-  copy.id = newRuleId('R-COPY')
-  copy.name = `${copy.name} 副本`
-  voucherRules.value.splice(index + 1, 0, copy)
-}
-
-function removeVoucherRule(index: number) {
-  voucherRules.value.splice(index, 1)
-}
-
-function moveVoucherRule(index: number, offset: number) {
-  const target = index + offset
-  if (target < 0 || target >= voucherRules.value.length) return
-  const [item] = voucherRules.value.splice(index, 1)
-  voucherRules.value.splice(target, 0, item)
-}
-
-function ruleTypeText(type: VoucherCheckRule['type']): string {
-  if (type === 'keyword-eco') return '关键词经济分类'
-  if (type === 'keyword-subject-set') return '关键词科目组合'
-  if (type === 'balance-equation') return '余额表勾稽'
-  return '固定资产310类'
-}
-
-function splitRuleTokens(value: string): string[] {
-  return Array.from(new Set(String(value || '').split(/[,\n，、;；]/).map((item) => item.trim()).filter(Boolean)))
-}
-
-function joinRuleTokens(value?: string[]): string {
-  return (value || []).join('，')
-}
-
-function getRuleKeywords(rule: VoucherCheckRule): string {
-  return 'keywords' in rule ? joinRuleTokens(rule.keywords) : ''
-}
-
-function setRuleKeywords(rule: VoucherCheckRule, value: string) {
-  if ('keywords' in rule) rule.keywords = splitRuleTokens(value)
-}
-
-function getFixedPrefixes(rule: VoucherCheckRule): string {
-  return rule.type === 'fixed-asset-capital' ? joinRuleTokens(rule.fixedAssetPrefixes) : ''
-}
-
-function setFixedPrefixes(rule: VoucherCheckRule, value: string) {
-  if (rule.type === 'fixed-asset-capital') rule.fixedAssetPrefixes = splitRuleTokens(value)
-}
-
-function getBudgetPrefixes(rule: VoucherCheckRule): string {
-  return rule.type === 'fixed-asset-capital' ? joinRuleTokens(rule.budgetExpensePrefixes) : ''
-}
-
-function setBudgetPrefixes(rule: VoucherCheckRule, value: string) {
-  if (rule.type === 'fixed-asset-capital') rule.budgetExpensePrefixes = splitRuleTokens(value)
-}
-
-function getAllowedEcoCodes(rule: VoucherCheckRule): string {
-  return rule.type === 'fixed-asset-capital' ? joinRuleTokens(rule.allowedEcoCodes) : ''
-}
-
-function setAllowedEcoCodes(rule: VoucherCheckRule, value: string) {
-  if (rule.type === 'fixed-asset-capital') rule.allowedEcoCodes = splitRuleTokens(value)
-}
-
-function directionText(direction?: VoucherCheckRequiredSubject['direction']): string {
-  if (direction === 'debit') return '借'
-  if (direction === 'credit') return '贷'
-  return '任意'
-}
-
-function balanceFieldText(field?: VoucherBalanceAmountField): string {
-  if (field === 'credit') return '本期贷方'
-  if (field === 'sumDebit') return '累计借方'
-  if (field === 'sumCredit') return '累计贷方'
-  return '本期借方'
-}
-
-function parseBalanceField(value: string): VoucherBalanceAmountField {
-  const text = String(value || '').replace(/\s+/g, '')
-  if (/累计贷方|贷方累计|sumCredit/i.test(text)) return 'sumCredit'
-  if (/累计借方|借方累计|sumDebit/i.test(text)) return 'sumDebit'
-  if (/贷方|credit/i.test(text)) return 'credit'
-  return 'debit'
-}
-
-function getBalanceSourceFields(rule: VoucherCheckRule): string {
-  return rule.type === 'balance-equation'
-    ? (rule.sourceFields || []).map(balanceFieldText).join('，')
-    : ''
-}
-
-function setBalanceSourceFields(rule: VoucherCheckRule, value: string) {
-  if (rule.type !== 'balance-equation') return
-  const fields = splitRuleTokens(value).map(parseBalanceField)
-  rule.sourceFields = Array.from(new Set(fields.length ? fields : ['debit']))
-}
-
-function balanceTargetLines(rule: VoucherCheckRule): string {
-  if (rule.type !== 'balance-equation') return ''
-  return rule.targetSubjects
-    .map((item) => [item.code, item.name || '', balanceFieldText(item.field)].filter(Boolean).join(' '))
-    .join('\n')
-}
-
-function setBalanceTargetLines(rule: VoucherCheckRule, value: string) {
-  if (rule.type !== 'balance-equation') return
-  const targets: Array<VoucherBalanceEquationTarget | null> = String(value || '').split(/\n+/).map((line) => {
-    const text = line.trim()
-    if (!text) return null
-    const codeMatch = text.match(/[0-9A-Za-z]+/)
-    const code = codeMatch ? codeMatch[0].toUpperCase() : ''
-    if (!code) return null
-    const field = parseBalanceField(text)
-    const name = text
-      .replace(codeMatch ? codeMatch[0] : '', '')
-      .replace(/本期借方发生|本期贷方发生|借方累计发生|贷方累计发生|累计借方|累计贷方|本期借方|本期贷方|借方|贷方|debit|credit|sumDebit|sumCredit/ig, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-    return { code, name, field }
-  })
-  rule.targetSubjects = targets.filter((item): item is VoucherBalanceEquationTarget => !!item)
-}
-
-function subjectLines(rule: VoucherCheckRule): string {
-  if (rule.type !== 'keyword-subject-set') return ''
-  return rule.requiredSubjects
-    .map((item) => [item.code, item.name || '', directionText(item.direction)].filter(Boolean).join(' '))
-    .join('\n')
-}
-
-function setSubjectLines(rule: VoucherCheckRule, value: string) {
-  if (rule.type !== 'keyword-subject-set') return
-  const subjects: Array<VoucherCheckRequiredSubject | null> = String(value || '').split(/\n+/).map((line) => {
-    const text = line.trim()
-    if (!text) return null
-    const direction: VoucherCheckRequiredSubject['direction'] =
-      /(^|\s)(贷|credit)(\s|$)/i.test(text)
-        ? 'credit'
-        : /(^|\s)(借|debit)(\s|$)/i.test(text)
-          ? 'debit'
-          : 'any'
-    const codeMatch = text.match(/[0-9A-Za-z]+/)
-    const code = codeMatch ? codeMatch[0].toUpperCase() : ''
-    if (!code) return null
-    const name = text
-      .replace(codeMatch ? codeMatch[0] : '', '')
-      .replace(/(^|\s)(借|贷|debit|credit|任意|any)(\s|$)/ig, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-    return { code, name, direction }
-  })
-  rule.requiredSubjects = subjects.filter((item): item is VoucherCheckRequiredSubject => !!item)
-}
+const {
+  loadVoucherRules,
+  saveVoucherRules,
+  exportVoucherRules,
+  importVoucherRules,
+  resetVoucherRules,
+  addVoucherRule,
+  duplicateVoucherRule,
+  removeVoucherRule,
+  moveVoucherRule
+} = useVoucherRules({
+  voucherRules,
+  voucherRuleLibraryVersion,
+  voucherRulesLoading,
+  voucherRulesSaving,
+  voucherRulesFileBusy,
+  autoVoucherRulesEditor
+})
 
 function escapeHtml(value: string): string {
   return value
