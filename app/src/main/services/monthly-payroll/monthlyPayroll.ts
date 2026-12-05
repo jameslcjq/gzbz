@@ -101,8 +101,12 @@ import { sumSocialByCanonicalName } from './socialSecuritySummary'
 import { resolveInsuranceImportPayee } from './insuranceImportPayee'
 import { groupInsurancePaymentRows } from './insurancePaymentGrouping'
 import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
-import { countReportSheetPrintPages } from './salaryHtmlPrintService'
 import { normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
+import {
+  applyVoucherPageCounts,
+  countRetiredHousingPrintPages,
+  RETIRED_HOUSING_REPORT_SHEET_NAME
+} from './voucherPageCounts'
 import {
   buildSalaryImportWorkbookSheets,
   writeSalaryImportWorkbookSheets,
@@ -203,9 +207,6 @@ function buildCompareMessageTooltips(summaries: CompareSummary[]): WorkflowMessa
   }
   return tooltips
 }
-const VOUCHER_ATTACHMENT_PAGES_COLUMN = '附件页数'
-const RETIRED_HOUSING_REPORT_SHEET_NAME = '退休房补'
-const LEGACY_RETIRED_HOUSING_REPORT_SHEET_NAME = '退休工资'
 
 export async function preprocessMonthlyPayroll(payload?: { monthlyPayroll?: MonthlyPayrollWorkflowInput }): Promise<RuleResult> {
   return withExclusiveBusinessOperation('预处理工资报账', () => preprocessMonthlyPayrollExclusive(payload))
@@ -1753,62 +1754,6 @@ async function getGeneratedSalaryPrintSummary(
     console.warn('生成报表时统计工资表页数失败：', error)
     return null
   }
-}
-
-/**
- * 退休房补的打印页数。
- *
- * 它现在和工资表一起走 HTML 打印，纸张（A4 / 210×130）由打印设置决定，页数随纸张变，
- * 所以按实际渲染数页；渲染不可用时退回原来的「每页 20 行」估算，保证生成不被挡住。
- */
-async function countRetiredHousingPrintPages(sheets: MonthlyPayrollReportSheet[]): Promise<number> {
-  const sheet = sheets.find((item) =>
-    item.name === RETIRED_HOUSING_REPORT_SHEET_NAME ||
-    item.name === LEGACY_RETIRED_HOUSING_REPORT_SHEET_NAME
-  )
-  if (!sheet) return 0
-  if (sheet.rows.length === 0) return 0
-  try {
-    const printSettings = await readMonthlyPayrollPrintSettings()
-    const paper = normalizeSalaryPrintPaper(printSettings.salaryPaper)
-    return await countReportSheetPrintPages(
-      {
-        name: RETIRED_HOUSING_REPORT_SHEET_NAME,
-        rows: sheet.rows,
-        merges: sheet.merges,
-        columnWidths: sheet.columnWidths
-      },
-      paper,
-      { 'retired-housing': getReportPrintProfile(printSettings, 'retired-housing', paper) }
-    )
-  } catch (error) {
-    console.warn('按实际渲染统计退休房补页数失败，退回行数估算：', error)
-    if (sheet.rows.length <= 3) return 1
-    const dataCount = Math.max(0, sheet.rows.length - 3)
-    return Math.max(1, Math.ceil(dataCount / 20))
-  }
-}
-
-function applyVoucherPageCounts(
-  sheets: MonthlyPayrollReportSheet[],
-  counts: MonthlyPayrollVoucherPageCounts
-): void {
-  const sheet = sheets.find((item) => item.name === '报销凭证')
-  if (!sheet) return
-  let pageColumnIndex = sheet.columns.indexOf(VOUCHER_ATTACHMENT_PAGES_COLUMN)
-  if (pageColumnIndex < 0) {
-    sheet.columns.push(VOUCHER_ATTACHMENT_PAGES_COLUMN)
-    pageColumnIndex = sheet.columns.length - 1
-  }
-  for (const row of sheet.rows) {
-    row[pageColumnIndex] = isSalaryVoucherRow(row)
-      ? counts.salaryAttachmentPages
-      : counts.insuranceAttachmentPages
-  }
-}
-
-function isSalaryVoucherRow(row: Array<string | number>): boolean {
-  return String(row[0] ?? '').includes('工资')
 }
 
 function buildSocialOnlyReportSheets(

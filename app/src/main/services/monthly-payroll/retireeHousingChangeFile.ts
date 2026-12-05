@@ -3,6 +3,7 @@ import type { SalaryPeriod } from '../../../shared/salaryPeriod'
 import type { MonthlyPayrollReportSheet } from '../../../shared/types'
 import { loadRetireeHistoryRows, toRetiredTableRows, type RetiredTableRow } from '../housing-subsidy/retireeHousingData'
 import type { SalaryImportWorkbookSheet } from './salaryImportWorkbook'
+import { text } from './monthlyPayrollUtils'
 
 /**
  * 退休房补变动文件（方案第五节）。
@@ -205,8 +206,4 @@ export function previousSalaryPeriod(period: SalaryPeriod): SalaryPeriod {
 function names(rows: Array<{ name: string; idCard: string }>): string {
   const list = rows.map((row) => row.name || row.idCard)
   return list.length > 8 ? `${list.slice(0, 8).join('、')} 等 ${list.length} 人` : list.join('、')
-}
-
-function text(value: unknown): string {
-  return value === null || value === undefined ? '' : String(value).trim()
 }

@@ -38,7 +38,12 @@ import { readMonthlyPayrollPrintSettings } from '../printSettings'
 import { getReportPrintProfile } from '../../../shared/reportPrintSettings'
 import { normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
 import { getCachedSalaryPrintSummary } from './salaryPrintPageCache'
-import { countReportSheetPrintPages } from './salaryHtmlPrintService'
+import {
+  applyVoucherPageCounts,
+  countRetiredHousingPrintPages as countRetiredHousingPrintPagesBase,
+  VOUCHER_ATTACHMENT_PAGES_COLUMN
+} from './voucherPageCounts'
+import { text } from './monthlyPayrollUtils'
 import { createOperationBatch, logFileOperation, logRecordSnapshots, logRowsBeforeDelete } from '../operationLog'
 import { getWorksheetByName } from '../worksheetTable'
 import { appendMainLog } from '../mainLog'
@@ -1288,50 +1293,7 @@ function archivedTaxWorkbookPaths(payrollRun: MonthlyPayrollRun): string[] {
 }
 
 async function countRetiredHousingPrintPages(sheets: MonthlyPayrollReportSheet[]): Promise<number> {
-  const sheet = sheets.find((item) => RETIRED_HOUSING_REPORT_SHEET_NAMES.has(item.name))
-  if (!sheet) return 0
-  if (sheet.rows.length === 0) return 0
-  try {
-    const printSettings = await readMonthlyPayrollPrintSettings()
-    const paper = normalizeSalaryPrintPaper(printSettings.salaryPaper)
-    return await countReportSheetPrintPages(
-      {
-        name: '退休房补',
-        rows: sheet.rows,
-        merges: sheet.merges,
-        columnWidths: sheet.columnWidths
-      },
-      paper,
-      { 'retired-housing': getReportPrintProfile(printSettings, 'retired-housing', paper) }
-    )
-  } catch (error) {
-    console.warn('历史报表按实际渲染统计退休房补页数失败，退回行数估算：', error)
-    if (sheet.rows.length <= 3) return 1
-    const dataCount = Math.max(0, sheet.rows.length - 3)
-    return Math.max(1, Math.ceil(dataCount / 20))
-  }
-}
-
-function applyVoucherPageCounts(
-  sheets: MonthlyPayrollReportSheet[],
-  counts: MonthlyPayrollVoucherPageCounts
-): void {
-  const sheet = sheets.find((item) => item.name === '报销凭证')
-  if (!sheet) return
-  let pageColumnIndex = sheet.columns.indexOf(VOUCHER_ATTACHMENT_PAGES_COLUMN)
-  if (pageColumnIndex < 0) {
-    sheet.columns.push(VOUCHER_ATTACHMENT_PAGES_COLUMN)
-    pageColumnIndex = sheet.columns.length - 1
-  }
-  for (const row of sheet.rows) {
-    row[pageColumnIndex] = isSalaryVoucherRow(row)
-      ? counts.salaryAttachmentPages
-      : counts.insuranceAttachmentPages
-  }
-}
-
-function isSalaryVoucherRow(row: Array<string | number>): boolean {
-  return String(row[0] ?? '').includes('工资')
+  return countRetiredHousingPrintPagesBase(sheets, '历史报表按实际渲染统计退休房补页数失败，退回行数估算：')
 }
 
 async function saveReportSnapshot(id: number, snapshot: MonthlyPayrollReportResult): Promise<void> {
@@ -2508,8 +2470,6 @@ function uniqueArchivePath(targetDir: string, fileName: string): string {
   }
 }
 
-const VOUCHER_ATTACHMENT_PAGES_COLUMN = '附件页数'
-const RETIRED_HOUSING_REPORT_SHEET_NAMES = new Set(['退休工资', '退休房补'])
 // 与 monthlyPayroll.ts 保持一致：保险凭证固定附件页数用于历史快照重建。
 const INSURANCE_VOUCHER_ATTACHMENT_PAGES = 7
 
@@ -2528,8 +2488,4 @@ function columnLabel(index: number): string {
     current = Math.floor((current - 1) / 26)
   }
   return label
-}
-
-function text(value: unknown): string {
-  return String(value ?? '').trim()
 }
