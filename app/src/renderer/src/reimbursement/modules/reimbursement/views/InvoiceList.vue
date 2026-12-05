@@ -909,6 +909,23 @@ import {
 import { hasInvoiceDedupCover, normalizeInvoiceDate } from '@shared/invoiceDate'
 import { COMMON_SUBJECT_LIMIT, MORE_SUBJECT_VALUE, amountSourceLabel, amountSourceTagType, buildExpenseSubjectSummary, displayActualPayee, formatAmount, formatCurrency, formatGridAmount, formatImportCell, reimbursementVoucherTemplateItems, statusLabel, stepLabel, valuesEqualForDisplay, voucherTemplateItemStyle, voucherTemplateItemText } from './invoiceListHelpers'
 import type { VoucherTemplateItem } from './invoiceListHelpers'
+import {
+  buildOcrRawLocal,
+  buildStepsFromMergedResult,
+  convertLegacyOcrRaw,
+  detailHtml,
+  escapeHtml,
+  extractOcrRaw,
+  fieldCount,
+  formatDetailValue,
+  plainParseDetail,
+  sourceLabel
+} from './invoiceParseFormatters'
+import {
+  isMobileAccountActive,
+  useMobileInvoices,
+  type MobileAccount
+} from './useMobileInvoices'
 import { loadReimbursementPrintOptions, printReimbursementTab, reimbursementPrintPrinterLabel, reimbursementPrintSettings, reimbursementPrinterLabel, reimbursementPrinters, reimbursementReportPrintStyle, reimbursementImportPrintStyle, vReimbursementPrintPreview, reimbursementPrinting, reimbursementShowA4Frame, reimbursementVoucherPrintStyle, saveReimbursementPrinter } from './reimbursementPrint'
 import ReimbursementPrintControls from './ReimbursementPrintControls.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -950,15 +967,6 @@ const mobileSyncLoading = ref(false)
 const mobileRecoverLoading = ref(false)
 const mobileImportingId = ref('')
 const mobileUploadingId = ref('')
-
-type MobileAccount = {
-  id: string
-  username: string
-  display_name?: string
-  account_status?: string
-  binding_status?: string
-  capture_count?: number
-}
 
 const mobileAccountDialogVisible = ref(false)
 const mobileAccountLoading = ref(false)
@@ -1654,337 +1662,44 @@ function enrichMobileItems(items: any[]) {
   })
 }
 
-function isMobileAccountActive(row: MobileAccount) {
-  return row.account_status === 'active' && row.binding_status === 'active'
-}
-
-function resetMobileAccountForm() {
-  mobileAccountForm.id = ''
-  mobileAccountForm.username = ''
-  mobileAccountForm.displayName = ''
-  mobileAccountForm.password = ''
-}
-
-function isMobileAuthError(msg: unknown): boolean {
-  const text = String(msg || '')
-  return /未配对|登录已失效|Invalid desktop token/i.test(text)
-}
-
-async function loadMobileAuthStatus() {
-  try {
-    const res = await window.api.mobileSync.getAuthStatus()
-    if (res.success && res.data) {
-      mobileAuthStatus.paired = Boolean(res.data.paired)
-      mobileAuthStatus.expired = Boolean(res.data.expired)
-      mobileAuthStatus.loginName = res.data.loginName || ''
-      mobileAuthStatus.displayName = res.data.displayName || ''
-      mobileAuthStatus.schoolCode = res.data.schoolCode || ''
-      mobileAuthStatus.schoolName = res.data.schoolName || ''
-      mobileAuthStatus.expiresAt = Number(res.data.expiresAt || 0)
-    }
-  } catch {
-    // 忽略状态读取异常
-  }
-}
-
-function openMobileAuthDialog(pendingAction: '' | 'accounts' | 'pull' | 'recover' = '') {
-  mobileAuthPendingAction.value = pendingAction
-  mobileAuthForm.loginName = mobileAuthStatus.loginName || ''
-  mobileAuthForm.password = ''
-  mobileAuthDialogVisible.value = true
-}
-
-async function submitMobileAuthLogin() {
-  const loginName = mobileAuthForm.loginName.trim()
-  const password = mobileAuthForm.password
-  if (!loginName || !password) {
-    ElMessage.warning('请输入服务中台财务账号和密码')
-    return
-  }
-  mobileAuthSubmitting.value = true
-  try {
-    const res = await window.api.mobileSync.login({ loginName, password })
-    if (!res.success) {
-      ElMessage.error('配对登录失败: ' + res.error)
-      return
-    }
-    if (res.data) {
-      mobileAuthStatus.paired = Boolean(res.data.paired)
-      mobileAuthStatus.expired = Boolean(res.data.expired)
-      mobileAuthStatus.loginName = res.data.loginName || ''
-      mobileAuthStatus.displayName = res.data.displayName || ''
-      mobileAuthStatus.schoolCode = res.data.schoolCode || ''
-      mobileAuthStatus.schoolName = res.data.schoolName || ''
-      mobileAuthStatus.expiresAt = Number(res.data.expiresAt || 0)
-    }
-    mobileAuthDialogVisible.value = false
-    mobileAuthForm.password = ''
-    ElMessage.success(`已配对财务账号：${mobileAuthStatus.displayName || mobileAuthStatus.loginName}`)
-    const nextAction = mobileAuthPendingAction.value
-    mobileAuthPendingAction.value = ''
-    if (nextAction === 'accounts') await loadMobileAccounts()
-    else if (nextAction === 'pull') await syncMobileInvoices(false)
-    else if (nextAction === 'recover') await recoverMobileInvoices()
-  } finally {
-    mobileAuthSubmitting.value = false
-  }
-}
-
-async function logoutMobileAuth() {
-  try {
-    await ElMessageBox.confirm('确定退出当前服务中台财务账号配对吗？', '退出配对', {
-      type: 'warning',
-      confirmButtonText: '退出',
-      cancelButtonText: '取消',
-    })
-    await window.api.mobileSync.logout()
-    mobileAuthStatus.paired = false
-    mobileAuthStatus.expired = false
-    mobileAuthStatus.loginName = ''
-    mobileAuthStatus.displayName = ''
-    mobileAuthStatus.schoolCode = ''
-    mobileAuthStatus.schoolName = ''
-    mobileAuthStatus.expiresAt = 0
-    mobileAuthDialogVisible.value = false
-    ElMessage.success('已退出财务账号配对')
-  } catch (error: any) {
-    if (error !== 'cancel' && error !== 'close') ElMessage.error(error?.message || String(error))
-  }
-}
-
-async function loadMobileAccounts() {
-  mobileAccountLoading.value = true
-  try {
-    const res = await window.api.mobileSync.listAccounts()
-    if (!res.success) {
-      ElMessage.error('读取扫码账号失败: ' + res.error)
-      if (isMobileAuthError(res.error)) {
-        await loadMobileAuthStatus()
-        openMobileAuthDialog('accounts')
-      }
-      return
-    }
-    mobileAccounts.value = (res.data || []) as MobileAccount[]
-  } finally {
-    mobileAccountLoading.value = false
-  }
-}
-
-async function openMobileAccountDialog() {
-  mobileAccountDialogVisible.value = true
-  resetMobileAccountForm()
-  await loadMobileAuthStatus()
-  await loadMobileAccounts()
-}
-
-function editMobileAccount(row: MobileAccount) {
-  mobileAccountForm.id = row.id
-  mobileAccountForm.username = row.username || ''
-  mobileAccountForm.displayName = row.display_name || ''
-  mobileAccountForm.password = ''
-}
-
-async function saveMobileAccount() {
-  const username = mobileAccountForm.username.trim()
-  if (!username) {
-    ElMessage.warning('请输入手机号')
-    return
-  }
-  if (mobileAccountForm.password && mobileAccountForm.password.length < 6) {
-    ElMessage.warning('密码至少 6 位')
-    return
-  }
-  mobileAccountSaving.value = true
-  try {
-    const res = await window.api.mobileSync.saveAccount({
-      id: mobileAccountForm.id || undefined,
-      username,
-      displayName: mobileAccountForm.displayName.trim(),
-      password: mobileAccountForm.password,
-    })
-    if (!res.success) {
-      ElMessage.error('保存扫码账号失败: ' + res.error)
-      return
-    }
-    mobileAccounts.value = (res.data || []) as MobileAccount[]
-    resetMobileAccountForm()
-    ElMessage.success('扫码账号已保存')
-  } finally {
-    mobileAccountSaving.value = false
-  }
-}
-
-async function resetMobileAccountPassword(row: MobileAccount) {
-  try {
-    const result = await ElMessageBox.prompt('新密码', '重置密码', {
-      inputType: 'password',
-      inputValidator: (value) => String(value || '').length >= 6,
-      inputErrorMessage: '密码至少 6 位',
-      confirmButtonText: '重置',
-      cancelButtonText: '取消',
-    })
-    const res = await window.api.mobileSync.resetAccountPassword({
-      accountId: row.id,
-      password: String(result.value || ''),
-    })
-    if (!res.success) {
-      ElMessage.error('重置密码失败: ' + res.error)
-      return
-    }
-    mobileAccounts.value = (res.data || []) as MobileAccount[]
-    ElMessage.success('密码已重置')
-  } catch (error: any) {
-    if (error !== 'cancel' && error !== 'close') ElMessage.error(error?.message || String(error))
-  }
-}
-
-async function disableMobileAccount(row: MobileAccount) {
-  try {
-    await ElMessageBox.confirm(`确定解绑 ${row.username} 与本单位吗？`, '解绑扫码账号', {
-      type: 'warning',
-      confirmButtonText: '解绑',
-      cancelButtonText: '取消',
-    })
-    const res = await window.api.mobileSync.disableAccount(row.id)
-    if (!res.success) {
-      ElMessage.error('解绑失败: ' + res.error)
-      return
-    }
-    mobileAccounts.value = (res.data || []) as MobileAccount[]
-    if (mobileAccountForm.id === row.id) resetMobileAccountForm()
-    ElMessage.success('已解绑')
-  } catch (error: any) {
-    if (error !== 'cancel' && error !== 'close') ElMessage.error(error?.message || String(error))
-  }
-}
-
-async function loadMobilePending() {
-  const res = await window.api.mobileSync.listPending()
-  if (res.success) {
-    mobilePendingItems.value = enrichMobileItems(res.data || [])
-  }
-}
-
-async function syncMobileInvoices(silent = false) {
-  mobileSyncLoading.value = true
-  try {
-    const res = await window.api.mobileSync.pull()
-    if (!res.success) {
-      if (!silent) {
-        ElMessage.error('手机发票同步失败: ' + res.error)
-        if (isMobileAuthError(res.error)) {
-          await loadMobileAuthStatus()
-          openMobileAuthDialog('pull')
-        }
-      }
-      return
-    }
-    mobilePendingItems.value = enrichMobileItems(res.data?.items || [])
-    if ((res.data?.imported || 0) > 0) await fetchData()
-    if (!silent) {
-      const parts = [
-        `拉取 ${res.data?.pulled || 0} 条`,
-        `入库 ${res.data?.imported || 0} 条`,
-      ]
-      if (res.data?.mismatched) parts.push(`购方不一致 ${res.data.mismatched} 条`)
-      if (res.data?.failed) parts.push(`失败 ${res.data.failed} 条`)
-      if (res.data?.ackWarnings) parts.push(`云端回写异常 ${res.data.ackWarnings} 条`)
-      ElMessage[res.data?.failed ? 'warning' : 'success'](`扫码发票同步完成，${parts.join('，')}`)
-    }
-  } finally {
-    mobileSyncLoading.value = false
-  }
-}
-
-// 从云端找回历史扫码发票（电脑重装丢失本地库后使用）。
-// 本地已有的发票按发票号跳过、不改动其状态，重复点击安全。
-async function recoverMobileInvoices() {
-  mobileRecoverLoading.value = true
-  try {
-    const res = await window.api.mobileSync.recover()
-    if (!res.success) {
-      ElMessage.error('云端恢复失败: ' + res.error)
-      if (isMobileAuthError(res.error)) {
-        await loadMobileAuthStatus()
-        openMobileAuthDialog('recover')
-      }
-      return
-    }
-    const data = res.data!
-    const created = data.imported - data.reusedExisting
-    mobilePendingItems.value = enrichMobileItems(data.items || [])
-    if (created > 0) await fetchData()
-    const parts = [`云端历史记录 ${data.pulled} 条`, `新入库 ${created} 张`]
-    if (data.reusedExisting > 0) parts.push(`本地已有跳过 ${data.reusedExisting} 张`)
-    if (data.failed > 0) parts.push(`失败 ${data.failed} 张`)
-    if (data.ackWarnings > 0) parts.push(`云端回写异常 ${data.ackWarnings} 条`)
-    ElMessage[data.failed > 0 ? 'warning' : 'success'](`云端恢复完成，${parts.join('，')}`)
-  } catch (error: any) {
-    ElMessage.error('云端恢复失败: ' + (error?.message || String(error)))
-  } finally {
-    mobileRecoverLoading.value = false
-  }
-}
-
-async function importMobileItem(item: any) {
-  mobileImportingId.value = item.id
-  try {
-    const payeeType = item.payeeType === 'advance' ? 'advance' : 'vendor'
-    const advancePayeeName = payeeType === 'advance' ? String(item.advancePayeeName || '').trim() : ''
-    if (payeeType === 'advance' && !advancePayeeName) {
-      ElMessage.warning('个人垫付需要填写垫付人，或切换为直接支付')
-      return
-    }
-    const res = await window.api.mobileSync.importCapture({
-      captureId: item.id,
-      payeeType,
-      advancePayeeName,
-      payeeBank: item.payeeBank,
-      payeeAccount: item.payeeAccount,
-      confirmedTotalAmount: item.confirmedTotalAmount,
-    })
-    if (!res.success) {
-      ElMessage.error('写入失败: ' + res.error)
-      return
-    }
-    mobilePendingItems.value = enrichMobileItems(res.data?.items || [])
-    await fetchData()
-    if (res.data?.ackError) {
-      ElMessage.warning(`已写入发票登记 #${res.data.invoiceId}，但云端回写失败：${res.data.ackError}`)
-    } else {
-      ElMessage.success(`已写入发票登记 #${res.data?.invoiceId}`)
-    }
-    await loadBankAccountMap()
-  } finally {
-    mobileImportingId.value = ''
-  }
-}
-
-async function ignoreMobileItem(item: any) {
-  const res = await window.api.mobileSync.ignoreCapture(item.id)
-  if (!res.success) {
-    ElMessage.error('忽略失败: ' + res.error)
-    return
-  }
-  mobilePendingItems.value = enrichMobileItems(res.data?.items || [])
-}
-
-async function uploadMobileAttachment(item: any) {
-  mobileUploadingId.value = item.id
-  try {
-    const res = await window.api.mobileSync.uploadAttachment(item.id)
-    if (!res.success) {
-      ElMessage.error('补传失败: ' + res.error)
-      return
-    }
-    if (!res.data?.canceled) {
-      mobilePendingItems.value = enrichMobileItems(res.data?.items || [])
-      ElMessage.success('附件已上传，入库时会一并归档')
-    }
-  } finally {
-    mobileUploadingId.value = ''
-  }
-}
+const {
+  resetMobileAccountForm,
+  loadMobileAuthStatus,
+  openMobileAuthDialog,
+  submitMobileAuthLogin,
+  logoutMobileAuth,
+  loadMobileAccounts,
+  openMobileAccountDialog,
+  editMobileAccount,
+  saveMobileAccount,
+  resetMobileAccountPassword,
+  disableMobileAccount,
+  loadMobilePending,
+  syncMobileInvoices,
+  recoverMobileInvoices,
+  importMobileItem,
+  ignoreMobileItem,
+  uploadMobileAttachment
+} = useMobileInvoices({
+  mobileAuthStatus,
+  mobileAuthPendingAction,
+  mobileAuthForm,
+  mobileAuthDialogVisible,
+  mobileAuthSubmitting,
+  mobileAccountForm,
+  mobileAccountLoading,
+  mobileAccountDialogVisible,
+  mobileAccountSaving,
+  mobileAccounts,
+  mobilePendingItems,
+  mobileSyncLoading,
+  mobileRecoverLoading,
+  mobileImportingId,
+  mobileUploadingId,
+  enrichMobileItems,
+  fetchData,
+  loadBankAccountMap
+})
 
 async function fetchData() {
   await Promise.all([loadBankAccountMap(), fetchUnitName()])
@@ -2606,71 +2321,6 @@ function matchesCurrentInvoiceFilter(row: Invoice) {
     .some((value) => String(value || '').includes(kw))
 }
 
-function fieldCount(result: any): number {
-  return Object.keys(result?.fields || {}).filter((key) => result.fields[key] !== undefined && result.fields[key] !== null && result.fields[key] !== '').length
-}
-
-function sourceLabel(source?: string, meta?: any): string {
-  const labels: Record<string, string> = { qr: '二维码', ocr: 'OCR(本地)', api: 'OCR(百度云)', pdf: 'PDF文本', ofd: 'OFD', manual: '手工' }
-  if (source === 'ocr' && meta?.provider === 'baidu') return 'OCR(百度云)'
-  return labels[source || ''] || (source || '未知')
-}
-
-function buildOcrRawLocal(results: any[], mergedFields: any): string {
-  const sources: Record<string, any> = {}
-  for (const r of results) {
-    if (r.fields && Object.keys(r.fields).length > 0) {
-      sources[r.source] = {
-        fields: r.fields,
-        confidence: r.confidence,
-        errors: r.errors || [],
-        timeMs: r.meta?.timeMs,
-        blockCount: r.meta?.blockCount,
-        engine: r.meta?.engine,
-      }
-    }
-  }
-  return JSON.stringify({ merged: mergedFields, sources }, null, 2)
-}
-
-function escapeHtml(value: any): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
-function detailHtml(lines: string[]): string {
-  return lines.filter(Boolean).map(escapeHtml).join('<br />')
-}
-
-function plainParseDetail(raw: string | null | undefined): string {
-  if (!raw) return ''
-  return String(raw)
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&')
-}
-
-function formatDetailValue(value: any): string {
-  if (value === undefined || value === null || value === '') return ''
-  if (Array.isArray(value)) {
-    return value.map(formatDetailValue).filter(Boolean).join('，')
-  }
-  if (typeof value === 'object') {
-    const word = value.word ?? value.words ?? value.value ?? value.text
-    if (word !== undefined && word !== null && word !== '') return String(word)
-    return JSON.stringify(value)
-  }
-  return String(value)
-}
-
 function formatMappedFields(fields: Record<string, any> = {}): string[] {
   return Object.entries(fields)
     .filter(([, value]) => value !== undefined && value !== null && value !== '')
@@ -2863,39 +2513,6 @@ async function processFile(file: any) {
 
 const parseDetailLoading = ref(false)
 
-function extractOcrRaw(raw: any): any {
-  if (!raw) return null
-  if (typeof raw === 'string') {
-    try { return JSON.parse(raw) } catch { return null }
-  }
-  if (typeof raw === 'object') return raw
-  return null
-}
-
-function convertLegacyOcrRaw(raw: any): any {
-  // api 原本错写成 local_ocr，与主进程的映射不一致；OCR 移除时一并改回 platform_verify。
-  const sourceMap: Record<string, string> = {
-    qr: 'qr', pdf: 'pdf', ofd: 'ofd', api: 'platform_verify',
-  }
-  const steps: any[] = []
-  for (const [src, data] of Object.entries(raw.sources || {})) {
-    // OCR 已移除，老缓存里的 ocr 来源不再还原成步骤——界面上已经没有对应的列。
-    if (src === 'ocr') continue
-    const d: any = data
-    const hasFields = d.fields && Object.keys(d.fields).length > 0
-    steps.push({
-      step: sourceMap[src] || src,
-      status: hasFields ? (d.errors?.length ? 'partial' : 'success') : 'fail',
-      fields: d.fields || {},
-      confidence: d.confidence,
-      errors: d.errors || [],
-      engine: d.engine,
-      timeMs: d.timeMs,
-    })
-  }
-  return { steps, merged: raw.merged || {}, classification: null }
-}
-
 async function showParseDetail(file: any) {
   // 立即打开弹窗，避免卡顿
   parseDetailTitle.value = `识别详情 - ${file.name}`
@@ -2944,33 +2561,6 @@ async function showParseDetail(file: any) {
   } finally {
     parseDetailLoading.value = false
   }
-}
-
-// 把 parseInvoiceFile 返回的 merged result（results 数组）转成 steps 数组
-// （用于"还没走完整 processInvoiceFile 流程"的展示场景）
-function buildStepsFromMergedResult(merged: any): any {
-  if (!merged || !Array.isArray(merged.results)) return null
-  const stepMap: Record<string, string> = {
-    qr: 'qr', pdf: 'pdf', ofd: 'ofd', api: 'platform_verify',
-  }
-  const steps = merged.results
-    .filter((r: any) => r?.source !== 'ocr')
-    .map((r: any) => ({
-    step: stepMap[r.source] || r.source,
-    status: r.errors?.length ? (Object.keys(r.fields || {}).length ? 'partial' : 'fail')
-            : (Object.keys(r.fields || {}).length ? 'success' : 'fail'),
-    fields: r.fields || {},
-    confidence: r.confidence,
-    errors: r.errors || [],
-    engine: r.meta?.engine,
-    timeMs: r.meta?.timeMs,
-  }))
-  // 补齐 platform_verify 状态。原来这里还会造一条 baidu_ocr「未触发」的占位行，
-  // 纯粹为了让界面上那一列有东西显示；OCR 移除后连同那一列一并删掉。
-  if (!steps.some((s: any) => s.step === 'platform_verify')) {
-    steps.push({ step: 'platform_verify', status: 'not_called', reason: '未触发', fields: {} })
-  }
-  return { steps, merged: merged.fields || {}, classification: null }
 }
 
 async function applyMergedParseResult(target: Invoice, merged: any) {
