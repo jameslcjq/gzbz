@@ -9,28 +9,35 @@ import {
   Plus,
   Refresh
 } from '@element-plus/icons-vue'
-import { buildVoucherMergeScript } from '../reimbursement/modules/integration/scripts/voucherMergeScript'
-import { buildVoucherCheckScript } from '../integration/voucherCheckScript'
-import { createDefaultVoucherCheckRuleLibrary } from '@shared/voucherCheckRules'
-import { createDefaultAutoVoucherGenerateRuleLibrary } from '@shared/autoVoucherGenerateRules'
+import {
+  describeWebviewState,
+  pushLogTime,
+  sleep,
+  stepDetail,
+  stepKindLabel,
+  usePushLog,
+  withTimeout,
+  type PushLogEntry,
+  type PushLogLevel
+} from '../integration/usePushLog'
+import {
+  usePortalAutomationInstall,
+  type PortalAutomationInstallState
+} from '../integration/usePortalAutomationInstall'
 import {
   buildSalaryExportScript,
   buildSalaryExportFeedbackScript
 } from '../integration/salaryExportScript'
-import { buildSalaryPlanInputScript } from '../integration/salaryPlanInputScript'
-import { buildAutoVoucherEntryScript } from '../integration/autoVoucherEntryScript'
 import {
   buildBudgetProjectCodeScript,
   type BudgetProjectCodeResult,
   type BudgetProjectCodeTargetUnit
 } from '../integration/budgetProjectCodeScript'
-import { buildSalaryQuotaMatchScript } from '../integration/salaryQuotaMatchScript'
 import { buildSalarySendReviewScript } from '../integration/salarySendReviewScript'
 import { buildSalarySystemImportScript } from '../integration/salarySystemImportScript'
 // 预算 xls 改成被动模式：用户在内网手动点导出，文件按"人员信息"名字拦截 → 预览确认后入库
 import { buildPushInsuranceScript } from '../integration/pushInsuranceScript'
 import { buildPushVoucherScript } from '../integration/pushVoucherScript'
-import { buildAutoVoucherGenerateScript } from '../reimbursement/modules/integration/scripts/autoVoucherGenerateScript'
 import { buildPushDirectPayExternalDataScript } from '../reimbursement/modules/integration/scripts/pushDirectPayExternalDataScript'
 import {
   buildSyncDirectPaymentExportsScript,
@@ -174,18 +181,6 @@ function portalKeyTitle(suffix: PortalKeySuffix): string {
 }
 
 const webviewMap = new Map<string, PortalWebview>()
-type PortalAutomationScript = { name: string; code: string }
-type PortalAutomationInstallState = {
-  timer?: number
-  firstQueuedAt?: number
-  retryAttempt: number
-  safetyPassPending: boolean
-  running: boolean
-  rerun: boolean
-  task?: Promise<boolean>
-  payloadToken: number
-  payload?: { token: number; scripts: PortalAutomationScript[] }
-}
 const portalAutomationInstallStates = new Map<string, PortalAutomationInstallState>()
 
 function portalAutomationInstallState(tabId: string): PortalAutomationInstallState {
@@ -509,16 +504,6 @@ const processingPushQueue = ref(false)
 // 推送过程日志：把"切模块 / 等页面 / 上传 / 回写状态"每一步显式记录下来，
 // 让"点了推送没跳转"从黑盒变成可定位。注意：这里只做可观察性，不改导航逻辑。
 // ---------------------------------------------------------------------------
-type PushLogLevel = 'info' | 'ok' | 'warn' | 'err'
-type PushLogEntry = {
-  id: number
-  runId: number
-  ts: number
-  level: PushLogLevel
-  phase: string
-  target?: string
-  message: string
-}
 const pushRunLog = ref<PushLogEntry[]>([])
 const pushPanelOpen = ref(false)
 // 推送进度（面板顶部进度条用）：让用户点完按钮一跳过来就能看到"已经开始、第几步"
@@ -543,116 +528,18 @@ function shouldSuppressPopupTab(): boolean {
   return pushInProgress.value || Date.now() < suppressPopupsUntil
 }
 
-function logPush(
-  runId: number,
-  level: PushLogLevel,
-  phase: string,
-  message: string,
-  target?: string
-): void {
-  pushLogSeq += 1
-  pushRunLog.value.push({ id: pushLogSeq, runId, ts: Date.now(), level, phase, target, message })
-  // 只保留最近 200 条，避免长时间运行后越积越多
-  if (pushRunLog.value.length > 200) {
-    pushRunLog.value.splice(0, pushRunLog.value.length - 200)
-  }
-  // 出问题或新一轮开始时自动展开，其余 info 不打扰已收起面板的用户
-  if (level === 'err' || level === 'warn' || phase === '准备') pushPanelOpen.value = true
-  const tag = `[push#${runId}][${phase}]${target ? '[' + target + ']' : ''}`
-  if (level === 'err') console.error(tag, message)
-  else if (level === 'warn') console.warn(tag, message)
-  else console.log(tag, message)
-  // 落盘到持久日志文件（全程留痕，供内网排查）
-  appendPushLogLine(`#${runId} [${phase}]${target ? '[' + target + ']' : ''} ${level.toUpperCase()} ${message}`)
-}
-
-// 把推送脚本（保险/凭证/工资）内部的导航/上传 trace 也写进面板和日志文件，
-// 这样"卡在哪一步菜单/哪一次上传"都能在文件里看到。
-function logStepTrace(runId: number, kindLabel: string, trace: unknown, traceText?: unknown): void {
-  // 兼容两种回传：数组 trace 或字符串 traceText（字符串通道对 executeJavaScript 序列化最稳）
-  let lines: string[] = []
-  if (Array.isArray(trace)) lines = trace.map((x) => String(x ?? ''))
-  else if (typeof traceText === 'string') lines = traceText.split('\n')
-  let any = false
-  for (const raw of lines) {
-    const line = raw.trim()
-    if (line) {
-      logPush(runId, 'info', '脚本', `${kindLabel}｜${line}`)
-      any = true
-    }
-  }
-  // 脚本应有 trace 却一条没取到 → 留线索（便于发现"返回值里 trace 丢了"这类问题）
-  if (!any && trace === undefined && traceText === undefined) {
-    logPush(runId, 'warn', '脚本', `${kindLabel}｜未取到脚本内部 trace（返回值缺少 trace 字段）`)
-  }
-}
-
-// 实时流（onConsoleMessage）已覆盖本轮脚本日志时跳过结束 dump，避免重复；否则用返回值兜底
-function maybeLogStepTrace(runId: number, kindLabel: string, trace: unknown, traceText?: unknown): void {
-  if (liveTraceKeys.has(`${runId}:${kindLabel}`)) return
-  logStepTrace(runId, kindLabel, trace, traceText)
-}
-
-async function revealPushLogFolder(): Promise<void> {
-  try {
-    await openPushLogFolder()
-  } catch (error) {
-    ElMessage.error(`打开日志文件夹失败：${error instanceof Error ? error.message : String(error)}`)
-  }
-}
-
-function clearPushLog(): void {
-  pushRunLog.value = []
-}
-
-function pushLogTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
-}
-
-async function copyPushLog(): Promise<void> {
-  const text = pushRunLog.value
-    .map(
-      (e) =>
-        `#${e.runId} ${pushLogTime(e.ts)} [${e.phase}]${e.target ? '[' + e.target + ']' : ''} ${e.level.toUpperCase()} ${e.message}`
-    )
-    .join('\n')
-  try {
-    await navigator.clipboard.writeText(text)
-    ElMessage.success('推送调试信息已复制到剪贴板')
-  } catch (error) {
-    console.warn('复制推送日志失败', error)
-    ElMessage.warning('复制失败，请手动选择面板内容复制')
-  }
-}
-
-function describeWebviewState(
-  wv: PortalWebview
-): { url: string; title: string; looksLikeLogin: boolean; looksLikeError: boolean } {
-  let url = ''
-  let title = ''
-  try {
-    url = wv.getURL()
-  } catch {}
-  try {
-    title = typeof wv.getTitle === 'function' ? wv.getTitle() : ''
-  } catch {}
-  const looksLikeError = /^chrome-error:|^about:blank$/i.test(url)
-  const looksLikeLogin = /\/login|\/sso|passport|signin/i.test(url)
-  return { url, title, looksLikeLogin, looksLikeError }
-}
-
-function stepKindLabel(step: PushStep): string {
-  if (step.kind === 'insurance') return '保险'
-  if (step.kind === 'voucher') return '凭证'
-  if (step.kind === 'direct-pay') return '报账'
-  return step.mode === 'backpay' ? '补发工资' : '工资'
-}
-
-function stepDetail(step: PushStep): string {
-  if (step.kind === 'insurance') return `${step.records.length} 条`
-  if (step.kind === 'direct-pay') return `${step.recordCount || step.records.length} 条`
-  return step.fileName
-}
+const {
+  logPush,
+  logStepTrace,
+  maybeLogStepTrace,
+  revealPushLogFolder,
+  clearPushLog,
+  copyPushLog
+} = usePushLog({
+  pushRunLog,
+  pushPanelOpen,
+  liveTraceKeys
+})
 
 // 单步注入脚本的最长执行时间。超时即判失败并抛出，确保 processingPushQueue 能在 finally 里复位，
 // 避免页面跳转导致 executeJavaScript 永不 resolve 而把整条推送队列（含后续保险/工资）永久卡死。
@@ -663,20 +550,6 @@ const DIRECT_PAYMENT_SYNC_TIMEOUT_MS = 120000
 // 最多尝试 3 次（即首次 + 自动重试 2 次）。
 const RETRY_DELAY_MS = 5000
 const MAX_STEP_ATTEMPTS = 3
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms))
-}
-
-function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: number | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = window.setTimeout(() => reject(new Error(message)), ms)
-  })
-  return Promise.race([p, timeout]).finally(() => {
-    if (timer !== undefined) window.clearTimeout(timer)
-  })
-}
 
 // 轮询一句无害脚本，直到 webview 真正挂载且 dom-ready，注入才不会报
 // "The WebView must be attached to the DOM and the dom-ready event emitted..."。
@@ -1906,241 +1779,12 @@ type SalarySendReviewResult =
 // ---------------------------------------------------------------------------
 // 一体化页面脚本注入（跨 frame）
 // ---------------------------------------------------------------------------
-function schedulePortalAutomationInstall(
-  tabId: string,
-  delayMs = 600,
-  resetRetryBudget = true
-): void {
-  if (!findTabById(tabId)) return
-  const state = portalAutomationInstallState(tabId)
-  if (resetRetryBudget) {
-    state.retryAttempt = 0
-    state.safetyPassPending = true
-    // 外部事件（导航/加载/切页签）才算新的一代，重试与 safety pass 复用上一代载荷。
-    state.payloadToken += 1
-  }
-  const now = Date.now()
-  if (state.firstQueuedAt === undefined) state.firstQueuedAt = now
-  const boundedDelayMs = boundedPortalAutomationDelay(delayMs, state.firstQueuedAt, now)
-  if (state.timer !== undefined) window.clearTimeout(state.timer)
-  state.timer = window.setTimeout(() => {
-    state.timer = undefined
-    state.firstQueuedAt = undefined
-    void installPortalAutomationScripts(tabId)
-  }, boundedDelayMs)
-}
-
-async function installPortalAutomationScripts(tabId: string): Promise<void> {
-  const installState = portalAutomationInstallState(tabId)
-  if (installState.running) {
-    installState.rerun = true
-    // 持有 task 的那一方已经 try/catch 过了；这里再 await 一次裸 promise 会让
-    // 安装失败变成渲染进程的 unhandled rejection（调用点是 void 调用，接不住）。
-    await installState.task?.catch(() => {})
-    return
-  }
-  installState.running = true
-  const task = installPortalAutomationScriptsNow(tabId)
-  installState.task = task
-  let retryNeeded = false
-  try {
-    retryNeeded = await task
-  } catch (error) {
-    retryNeeded = true
-    console.warn('一体化页面脚本安装异常，将延迟重试', error)
-  } finally {
-    installState.running = false
-    installState.task = undefined
-    if (installState.rerun && findTabById(tabId)) {
-      installState.rerun = false
-      schedulePortalAutomationInstall(tabId, 500, false)
-    } else if (retryNeeded) {
-      if (
-        installState.retryAttempt < PORTAL_AUTOMATION_RETRY_DELAYS_MS.length &&
-        findTabById(tabId)
-      ) {
-        const delayMs = PORTAL_AUTOMATION_RETRY_DELAYS_MS[installState.retryAttempt]
-        installState.retryAttempt += 1
-        schedulePortalAutomationInstall(tabId, delayMs, false)
-      } else {
-        installState.safetyPassPending = false
-      }
-    } else if (installState.safetyPassPending && findTabById(tabId)) {
-      installState.safetyPassPending = false
-      schedulePortalAutomationInstall(tabId, PORTAL_AUTOMATION_SAFETY_DELAY_MS, false)
-    } else {
-      installState.retryAttempt = 0
-    }
-  }
-}
-
-async function installPortalAutomationScriptsNow(tabId: string): Promise<boolean> {
-  const tab = findTabById(tabId)
-  const wv = webviewMap.get(tabId)
-  if (!wv) return false
-  // 弹窗页签的 tab.url 可能还停在 about:blank，用 webview 实时 URL 判定门户站点。
-  let liveUrl = ''
-  try {
-    liveUrl = wv.getURL()
-  } catch {}
-  if (!isBusinessAutomationTab(tab, liveUrl)) return false
-
-  const scripts = await buildPortalAutomationScripts(tabId)
-
-  let webContentsId: number
-  try {
-    webContentsId = wv.getWebContentsId()
-  } catch (error) {
-    console.warn('获取 webview webContentsId 失败，回退到顶层注入', error)
-    for (const script of scripts) {
-      try {
-        if (!isBusinessAutomationTab(tab, wv.getURL())) return false
-        await wv.executeJavaScript(script.code)
-      } catch (e) {
-        console.warn(`${script.name}注入失败`, e)
-      }
-    }
-    return true
-  }
-
-  let retryNeeded = false
-  for (const script of scripts) {
-    let needsTopLevelFallback = false
-    let installedThisScript = false
-    try {
-      const res = await window.salaryApi.execInAllPortalFrames(webContentsId, script.code)
-      const recovery = decidePortalAutomationRecovery(res)
-      installedThisScript = !recovery.retry
-      needsTopLevelFallback = recovery.fallbackTopLevel
-      if (res.failedCount > 0) {
-        console.warn(
-          `${script.name}仅注入成功 ${res.count}/${res.totalCount} 个 frame，交给 safety pass 补装`
-        )
-      }
-      if (needsTopLevelFallback) {
-        console.warn(`${script.name}顶层 frame 未注入，执行顶层兜底：`, res.reason || '顶层执行失败')
-      }
-    } catch (error) {
-      needsTopLevelFallback = true
-      console.warn(`${script.name}跨 frame 注入异常，回退到顶层注入`, error)
-    }
-    if (needsTopLevelFallback) {
-      try {
-        if (!isBusinessAutomationTab(tab, wv.getURL())) return false
-        await wv.executeJavaScript(script.code)
-        installedThisScript = true
-      } catch (error) {
-        console.warn(`${script.name}顶层注入失败`, error)
-      }
-    }
-    // 只有“这一遍一个 frame 都没进去”才值得快速重试；零星子 frame 缺失由 safety pass 兜。
-    if (!installedThisScript) retryNeeded = true
-  }
-  return retryNeeded
-}
-
-// 脚本载荷（pdf-lib 525KB + 凭证检查/额度匹配等，合计约 800KB，另含 6 次设置/汇总读取）
-// 按“导航代”缓存：同一次导航引发的重试与 safety pass 直接复用，不再重复读库重复拼串。
-async function buildPortalAutomationScriptsUncached(): Promise<PortalAutomationScript[]> {
-  let localSummary: SalaryQuotaMatchLocalSummary = {
-    ok: false,
-    activeOtherOneTotal: 0,
-    activeBasicPerformanceTotal: 0,
-    activeHousingTotal: 0,
-    activeAllowanceTotal: 0,
-    retiredHousingTotal: 0,
-    retiredBackpayTotal: 0,
-    retiredActualPayTotal: 0,
-    otherActualPayTotal: 0,
-    actualPayTotal: 0,
-    traffic002Total: 0,
-    message: '尚未读取本地工资汇总'
-  }
-  try {
-    localSummary = await window.salaryApi.getSalaryQuotaMatchLocalSummary()
-  } catch (error) {
-    console.warn('本地工资汇总读取失败，使用默认脚本配置', error)
-    localSummary = {
-      ...localSummary,
-      message: error instanceof Error ? error.message : String(error)
-    }
-  }
-  let planUnit = { name: '', code: '' }
-  let voucherCheckUnit = { unitFullName: '', unitImportCode: '', functionCode: '', retiredFunctionCode: '' }
-  let voucherCheckRules = createDefaultVoucherCheckRuleLibrary()
-  let autoVoucherGenerateRules = createDefaultAutoVoucherGenerateRuleLibrary()
-  let reimbursementAccountingCheckData = null
-  try {
-    const unit = await window.salaryApi.getUnitSettings()
-    planUnit = { name: (unit.unitFullName || '').trim(), code: (unit.unitImportCode || '').trim() }
-    voucherCheckUnit = {
-      unitFullName: (unit.unitFullName || '').trim(),
-      unitImportCode: (unit.unitImportCode || '').trim(),
-      functionCode: (unit.functionCode || '').trim(),
-      retiredFunctionCode: (unit.retiredFunctionCode || '').trim()
-    }
-  } catch (error) {
-    console.warn('读取单位设置失败，人员经费录入暂不按单位过滤，凭证检查暂不校验系统功能分类', error)
-  }
-  try {
-    voucherCheckRules = await window.salaryApi.getVoucherCheckRuleLibrary()
-  } catch (error) {
-    console.warn('读取凭证检查规则库失败，使用内置默认规则', error)
-  }
-  try {
-    const res = await window.api.settings.getAutoVoucherGenerateRuleLibrary()
-    if (res.success && res.data) autoVoucherGenerateRules = res.data
-  } catch (error) {
-    console.warn('读取报账自动生成凭证规则失败，使用内置默认规则', error)
-  }
-  try {
-    const res = await window.api.reimbursement.getAccountingCheckData()
-    if (res.success && res.data) reimbursementAccountingCheckData = res.data
-  } catch (error) {
-    console.warn('读取报账固定资产候选失败，凭证检查仍会检查一体化凭证、余额表和入账通知书', error)
-  }
-  const salaryQuotaMatchScript = buildSalaryQuotaMatchScript({ autoStart: false, localSummary })
-  const salarySendReviewScript = buildSalarySendReviewScript({
-    localSummary,
-    unit: planUnit
-  })
-  let salaryPlanInputScript = buildSalaryPlanInputScript({ showPageButton: true, unit: planUnit })
-  try {
-    const prefill = await window.salaryApi.getPersonnelExpensePlanPrefill({ archive: false })
-    salaryPlanInputScript = buildSalaryPlanInputScript({ showPageButton: true, prefill, unit: planUnit })
-  } catch (error) {
-    console.warn('人员经费核对表读取失败，使用空预填配置', error)
-  }
-
-  const scripts = [
-    { name: '凭证按钮', code: buildVoucherMergeScript({ autoStart: false, unit: voucherCheckUnit }) },
-    {
-      name: '凭证检查',
-      code: buildVoucherCheckScript({
-        unit: voucherCheckUnit,
-        ruleLibrary: voucherCheckRules,
-        accountingCheckData: reimbursementAccountingCheckData
-      })
-    },
-    { name: '自动生成凭证', code: buildAutoVoucherGenerateScript({ autoStart: false, ruleLibrary: autoVoucherGenerateRules }) },
-    { name: '自动录入', code: buildAutoVoucherEntryScript({ autoStart: false }) },
-    { name: '额度匹配', code: salaryQuotaMatchScript },
-    { name: '自动送审', code: salarySendReviewScript },
-    { name: '人员经费录入', code: salaryPlanInputScript }
-  ]
-  return scripts
-}
-
-async function buildPortalAutomationScripts(tabId: string): Promise<PortalAutomationScript[]> {
-  const state = portalAutomationInstallState(tabId)
-  if (state.payload && state.payload.token === state.payloadToken) return state.payload.scripts
-
-  const token = state.payloadToken
-  const scripts = await buildPortalAutomationScriptsUncached()
-  // 期间可能又来了新一代事件，那就不要用旧 token 覆盖缓存。
-  if (state.payloadToken === token) state.payload = { token, scripts }
-  return scripts
-}
+const { schedulePortalAutomationInstall } = usePortalAutomationInstall({
+  webviewMap,
+  portalAutomationInstallState,
+  findTabById,
+  isBusinessAutomationTab
+})
 
 // ---------------------------------------------------------------------------
 // 工资数据初始化
