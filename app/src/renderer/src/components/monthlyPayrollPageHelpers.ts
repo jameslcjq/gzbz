@@ -207,3 +207,107 @@ export type PrintPageSelection =
   | { ok: false; message: string }
 
 export const HIDDEN_TAB_SHEETS = new Set<string>()
+
+const LEGACY_DATA_SOURCE_MODE_STORAGE_KEY = 'gongzi.monthlyPayroll.dataSourceMode'
+
+export function readLegacyDataSourceMode(): MonthlyPayrollDataSourceMode | null {
+  try {
+    const raw = localStorage.getItem(LEGACY_DATA_SOURCE_MODE_STORAGE_KEY)
+    if (raw === 'integrated' || raw === 'salary-workbook') return raw
+    return null
+  } catch {
+    return null
+  }
+}
+
+export function clearLegacyDataSourceMode(): void {
+  try {
+    localStorage.removeItem(LEGACY_DATA_SOURCE_MODE_STORAGE_KEY)
+  } catch {
+    // 清不掉也无妨：迁移只在旧值与设置不一致时动手，重复读到同样的旧值不会改变结果。
+  }
+}
+
+export function hasSalaryPushFiles(row: MonthlyPayrollRun): boolean {
+  return Boolean(row.salaryImportPath || row.payrollBackpayPath || row.retiredSalaryImportPath || row.retiredBackpayPath)
+}
+
+export function cleanRemoteErrorMessage(error: unknown, fallback: string): string {
+  if (!(error instanceof Error)) return fallback
+  return error.message
+    .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+    .replace(/^Error:\s*/i, '')
+    .trim() || fallback
+}
+
+export function parsePrintPageSelection(value: string, totalPages: number): PrintPageSelection {
+  const trimmed = value.trim()
+  if (!trimmed) return { ok: true }
+  if (totalPages <= 0) return { ok: false, message: '当前视图没有可打印页面' }
+
+  const pages = new Set<number>()
+  let hasInvalidPart = false
+  for (const part of trimmed.split(/[,，]/)) {
+    const rangeText = part.trim()
+    if (!rangeText) continue
+    const [fromText, toText = fromText] = rangeText.split(/[-~～]/).map((item) => item.trim())
+    const from = Number(fromText)
+    const to = Number(toText)
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from <= 0 || to <= 0) {
+      hasInvalidPart = true
+      continue
+    }
+    const start = Math.min(from, to)
+    const end = Math.max(from, to)
+    if (end > totalPages) {
+      return { ok: false, message: `当前视图共 ${totalPages} 页，不能打印第 ${end} 页` }
+    }
+    for (let page = start; page <= end; page += 1) {
+      pages.add(page)
+    }
+  }
+
+  if (hasInvalidPart || pages.size === 0) {
+    return { ok: false, message: '打印页码格式不正确，请输入 1 或 1-2' }
+  }
+
+  return { ok: true, pages: Array.from(pages).sort((a, b) => a - b) }
+}
+
+export function installPrintPageSelectionStyle(
+  pageNumbers: number[] | undefined,
+  sheetName: string | undefined
+): (() => void) | undefined {
+  if (!pageNumbers?.length) return undefined
+  const pageSelector = isVoucherPrintSheet(sheetName) ? '.voucher-page' : '.print-page'
+  const visibleSelectors = pageNumbers
+    .map((page) => `${pageSelector}[data-print-page-index="${page}"]`)
+    .join(',\n  ')
+  const style = document.createElement('style')
+  style.textContent = `
+@media print {
+  ${pageSelector} {
+    display: none !important;
+  }
+  ${visibleSelectors} {
+    display: block !important;
+  }
+}
+`
+  document.head.appendChild(style)
+  return () => style.remove()
+}
+
+export function installVoucherPrintPageStyle(): () => void {
+  const style = document.createElement('style')
+  style.textContent = `
+@media print {
+  @page {
+    size: 230mm 132mm;
+    margin: 0;
+  }
+}
+`
+  document.head.appendChild(style)
+  return () => style.remove()
+}

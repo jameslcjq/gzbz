@@ -2,7 +2,9 @@
 import TemporaryPayrollPage from './TemporaryPayrollPage.vue'
 import { composePayrollReportSheets, type SchoolHireReportBundle } from '@shared/payrollReportComposition'
 import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, dataSourceModeTagType, dataSourceModeText, escapeHtml, firstVisibleSheetName, formatMoney, historySocialTaxTotal, insertSalaryWebTabsBeforeRetiredHousing, isReportPrintSheet, isSalaryWebSheetName, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, reconciliationStatusText, reconciliationTagType, salaryPrintPageNumbersToRanges, salaryWorkbookSheetCandidates, shouldApplySalaryPreviewResponse, shouldApplyVoucherPageSummary, sourceKindText, splitAutomaticReportSheet } from './monthlyPayrollPageHelpers'
+import { HIDDEN_TAB_SHEETS, INSURANCE_VOUCHER_ATTACHMENT_PAGES, PrintPageSelection, ProcessMode, VOUCHER_ATTACHMENT_PAGES_INDEX, cleanRemoteErrorMessage, clearLegacyDataSourceMode, dataSourceModeTagType, dataSourceModeText, escapeHtml, firstVisibleSheetName, formatMoney, hasSalaryPushFiles, historySocialTaxTotal, insertSalaryWebTabsBeforeRetiredHousing, installPrintPageSelectionStyle, installVoucherPrintPageStyle, isReportPrintSheet, isSalaryWebSheetName, isVoucherPrintSheet, parsePeriodKey, periodKey, pickLatestMonthRun, pushStatusTagType, pushStatusText, readLegacyDataSourceMode, reconciliationStatusText, reconciliationTagType, salaryPrintPageNumbersToRanges, salaryWorkbookSheetCandidates, shouldApplySalaryPreviewResponse, shouldApplyVoucherPageSummary, sourceKindText, splitAutomaticReportSheet } from './monthlyPayrollPageHelpers'
+import { usePayrollPush } from '../integration/usePayrollPush'
+import { usePayrollSourceVersions } from '../monthly-payroll/usePayrollSourceVersions'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Clock, Document, DocumentChecked, Download, FolderOpened, Printer, Refresh, VideoPlay } from '@element-plus/icons-vue'
 import { cloneSalaryPrintExtraSheet, SALARY_PRINT_PAPERS, SALARY_PRINT_PAPER_LABELS, normalizeSalaryPrintPaper } from '../../../shared/salaryPrintPaper'
@@ -108,29 +110,6 @@ const historyLoading = ref(false)
 const sourceVersions = ref<MonthlyPayrollSourceVersion[]>([])
 const switchingSourceVersionId = ref<number | null>(null)
 const manuallySelectedSourceVersionIds = ref<Partial<Record<MonthlyPayrollSourceKind, number>>>({})
-// 2026-09-22 前权威来源存在本机 localStorage，两台客户端可能各选各的，与
-// shared/sync/appSettingsPolicy.ts 的既有决策（monthly-payroll 键同步、含 dataSourceMode）矛盾。
-// 现已改存 app_settings 的 monthly-payroll 键，跟着同步走。下面这个常量只用于一次性迁移旧值。
-const legacyDataSourceModeStorageKey = 'gongzi.monthlyPayroll.dataSourceMode'
-
-function readLegacyDataSourceMode(): MonthlyPayrollDataSourceMode | null {
-  try {
-    const raw = localStorage.getItem(legacyDataSourceModeStorageKey)
-    if (raw === 'integrated' || raw === 'salary-workbook') return raw
-    return null
-  } catch {
-    return null
-  }
-}
-
-function clearLegacyDataSourceMode(): void {
-  try {
-    localStorage.removeItem(legacyDataSourceModeStorageKey)
-  } catch {
-    // 清不掉也无妨：迁移只在旧值与设置不一致时动手，重复读到同样的旧值不会改变结果。
-  }
-}
-
 // 权威来源的编辑入口在 系统设置 → 工资设置。这里只是个只读镜像，
 // 供生成报表时传给后端；值在 loadMonthlyPayrollSettings 里从设置回填。
 const selectedDataSourceMode = ref<MonthlyPayrollDataSourceMode>('salary-workbook')
@@ -169,8 +148,6 @@ let historyReportRequestId = 0
 let sourceVersionsRequestId = 0
 const currentDate = ref(new Date())
 let currentDateTimer: ReturnType<typeof setInterval> | null = null
-let pushingVoucherResetTimer: number | null = null
-let pushingSalaryResetTimer: number | null = null
 
 onMounted(() => {
   currentDate.value = new Date()
@@ -184,8 +161,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (currentDateTimer) clearInterval(currentDateTimer)
   if (salaryPreviewTimer) clearTimeout(salaryPreviewTimer)
-  if (pushingVoucherResetTimer !== null) window.clearTimeout(pushingVoucherResetTimer)
-  if (pushingSalaryResetTimer !== null) window.clearTimeout(pushingSalaryResetTimer)
+  clearPushResetTimers()
   salaryPreviewRequestId += 1
   voucherPageSummaryRequestId += 1
   sourceVersionsRequestId += 1
@@ -425,160 +401,24 @@ const rebuildingImportFilesRunId = ref<number | null>(null)
  * 先让主进程从快照把文件重出到本机 工资数据\<YYYY-MM>\，再把路径回填到当前行。
  * 本机自己生成的记录文件都在，主进程会直接复用，不会重复写盘。
  */
-async function ensureImportFilesReady(row: MonthlyPayrollRun): Promise<void> {
-  const hasAll = row.insuranceImportPath && row.voucherImportPath && row.salaryImportPath
-  if (!shouldEnsureImportFiles(Boolean(row.hasReportSnapshot), Boolean(hasAll))) return
-  try {
-    const result: MonthlyPayrollImportFileResult = await window.salaryApi.exportMonthlyPayrollImportFiles(row.id)
-    row.insuranceImportPath = result.insuranceImportPath ?? row.insuranceImportPath
-    row.voucherImportPath = result.voucherImportPath ?? row.voucherImportPath
-    row.salaryImportPath = result.salaryImportPath ?? row.salaryImportPath
-    row.payrollBackpayPath = result.payrollBackpayPath ?? row.payrollBackpayPath
-    row.retiredSalaryImportPath = result.retiredSalaryImportPath ?? row.retiredSalaryImportPath
-    row.retiredBackpayPath = result.retiredBackpayPath ?? row.retiredBackpayPath
-    if (result.items.some((item) => item.outcome === 'rebuilt')) {
-      ElMessage.success(`已从报表快照重出导入文件：${result.message}`)
-    }
-  } catch (error) {
-    // 重出失败不该挡住本机文件齐全的正常推送，交给后面的判空给出原有提示。
-    console.warn('重出一体化导入文件失败', error)
-  }
-}
+const {
+  rebuildImportFiles,
+  pushAllToIntegrated,
+  pushInsuranceToIntegrated,
+  pushVoucherToIntegrated,
+  pushSalaryImportsToIntegrated,
+  clearPushResetTimers
+} = usePayrollPush({
+  rebuildingImportFilesRunId,
+  pushingAllRunId,
+  pushingInsuranceRunId,
+  pushingVoucherRunId,
+  pushingSalaryRunId
+})
 
 /** 有快照但四个导入文件在本机一个都没有——同步过来的记录就长这样。 */
 function canRebuildImportFiles(row: MonthlyPayrollRun): boolean {
   return canRequestImportFileRebuild(Boolean(row.hasReportSnapshot))
-}
-
-function hasSalaryPushFiles(row: MonthlyPayrollRun): boolean {
-  return Boolean(row.salaryImportPath || row.payrollBackpayPath || row.retiredSalaryImportPath || row.retiredBackpayPath)
-}
-
-async function rebuildImportFiles(row: MonthlyPayrollRun): Promise<void> {
-  rebuildingImportFilesRunId.value = row.id
-  try {
-    const result: MonthlyPayrollImportFileResult = await window.salaryApi.exportMonthlyPayrollImportFiles(row.id)
-    row.insuranceImportPath = result.insuranceImportPath ?? row.insuranceImportPath
-    row.voucherImportPath = result.voucherImportPath ?? row.voucherImportPath
-    row.salaryImportPath = result.salaryImportPath ?? row.salaryImportPath
-    row.payrollBackpayPath = result.payrollBackpayPath ?? row.payrollBackpayPath
-    row.retiredSalaryImportPath = result.retiredSalaryImportPath ?? row.retiredSalaryImportPath
-    row.retiredBackpayPath = result.retiredBackpayPath ?? row.retiredBackpayPath
-    const unavailable = result.items.filter((item) => item.outcome === 'unavailable')
-    if (unavailable.length) {
-      ElMessage.warning(`${result.message}。${unavailable.map((item) => `${item.label}：${item.reason}`).join('；')}`)
-    } else {
-      ElMessage.success(`${result.message}，输出目录 ${result.outputDir}`)
-    }
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    rebuildingImportFilesRunId.value = null
-  }
-}
-
-async function pushAllToIntegrated(row: MonthlyPayrollRun): Promise<void> {
-  await ensureImportFilesReady(row)
-  const label = historyPushLabel(row)
-  // 全部推送 = 把这条记录推到完成：已推送成功的目标和已完成的工资送审自动跳过
-  //（分两次报时第二次只补推凭证/保险），重推某一项请用单项推送按钮。
-  const plan = await planPushAll(row, label)
-  if (!plan) return
-  pushingAllRunId.value = row.id
-  try {
-    // 步骤顺序（凭证 → 工资 → 保险，保险排最后供自动录入接手）统一在 assemblePushSteps 内维护。
-    const { steps, stepHints } = await assemblePushSteps(row, plan.pending, label)
-    for (const target of plan.skipped) stepHints.push(`${pushTargetText(target)}已推送-跳过`)
-    if (!steps.length) stepHints.push('只送审工资')
-    // 无社保 = 工资阶段结果：允许送审工资，但界面/日志明确提示不能月结。
-    warnSalaryStageOnlyIfNoInsurance(row, label)
-    enqueueIntegratedPush(steps, stepHints, '全部推送', {
-      mode: 'full-auto',
-      label,
-      runId: row.id,
-      month: row.month,
-      skipSendReview: plan.skipSendReview
-    })
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    setTimeout(() => {
-      if (pushingAllRunId.value === row.id) pushingAllRunId.value = null
-    }, 800)
-  }
-}
-
-async function pushInsuranceToIntegrated(row: MonthlyPayrollRun): Promise<void> {
-  await ensureImportFilesReady(row)
-  if (!row.insuranceImportPath) {
-    ElMessage.warning('该记录没有保险导入文件可推送')
-    return
-  }
-  if (!(await confirmPushTargets(row, ['insurance']))) return
-  pushingInsuranceRunId.value = row.id
-  try {
-    const label = historyPushLabel(row)
-    const steps: PushStep[] = []
-    const stepHints: string[] = []
-    await appendInsurancePushStep(row, label, steps, stepHints)
-    enqueueIntegratedPush(steps, stepHints, '保险推送')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    setTimeout(() => {
-      if (pushingInsuranceRunId.value === row.id) pushingInsuranceRunId.value = null
-    }, 800)
-  }
-}
-
-async function pushVoucherToIntegrated(row: MonthlyPayrollRun): Promise<void> {
-  await ensureImportFilesReady(row)
-  if (!row.voucherImportPath) {
-    ElMessage.warning('该记录没有凭证文件可推送')
-    return
-  }
-  if (!(await confirmPushTargets(row, ['voucher']))) return
-  pushingVoucherRunId.value = row.id
-  try {
-    const label = historyPushLabel(row)
-    const steps: PushStep[] = []
-    const stepHints: string[] = []
-    await appendVoucherPushStep(row, label, steps, stepHints)
-    enqueueIntegratedPush(steps, stepHints, '凭证推送')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    if (pushingVoucherResetTimer !== null) window.clearTimeout(pushingVoucherResetTimer)
-    pushingVoucherResetTimer = window.setTimeout(() => {
-      pushingVoucherResetTimer = null
-      if (pushingVoucherRunId.value === row.id) pushingVoucherRunId.value = null
-    }, 800)
-  }
-}
-
-async function pushSalaryImportsToIntegrated(row: MonthlyPayrollRun): Promise<void> {
-  await ensureImportFilesReady(row)
-  if (!hasSalaryPushFiles(row)) {
-    ElMessage.warning('该记录没有工资导入/补发工资/退休回传文件可推送')
-    return
-  }
-  if (!(await confirmPushTargets(row, ['salary']))) return
-  pushingSalaryRunId.value = row.id
-  try {
-    const label = historyPushLabel(row)
-    const steps: PushStep[] = []
-    const stepHints: string[] = []
-    await appendSalaryPushSteps(row, label, steps, stepHints)
-    enqueueIntegratedPush(steps, stepHints, '工资推送')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    if (pushingSalaryResetTimer !== null) window.clearTimeout(pushingSalaryResetTimer)
-    pushingSalaryResetTimer = window.setTimeout(() => {
-      pushingSalaryResetTimer = null
-      if (pushingSalaryRunId.value === row.id) pushingSalaryRunId.value = null
-    }, 800)
-  }
 }
 
 async function viewHistoryReport(row: MonthlyPayrollRun) {
@@ -1075,96 +915,21 @@ const modeText = computed(() => {
   return `${effectiveDataSourceMode.value === 'salary-workbook' ? 'Excel' : '本地'}：${scope}`
 })
 
-function currentSourceVersion(kind: MonthlyPayrollSourceKind): MonthlyPayrollSourceVersion | null {
-  return sourceVersions.value.find((item) => item.kind === kind && item.status === 'current') ?? null
-}
-
-function sourceVersionPath(version: MonthlyPayrollSourceVersion): string {
-  return version.archivePath || version.filePath
-}
-
-function selectedSourceVersion(kind: MonthlyPayrollSourceKind): MonthlyPayrollSourceVersion | null {
-  const selectedId = manuallySelectedSourceVersionIds.value[kind]
-  if (!selectedId) return null
-  return sourceVersions.value.find((item) => item.id === selectedId && item.kind === kind) ?? null
-}
-
-function isDetectedSourceReplaced(kind: MonthlyPayrollSourceKind, detectedPath?: string, detectedName?: string): boolean {
-  const normalizedPath = detectedPath?.trim().toLowerCase() ?? ''
-  const normalizedName = detectedName?.trim().toLowerCase() ?? ''
-  if (!normalizedPath && !normalizedName) return false
-  return sourceVersions.value.some(
-    (item) =>
-      item.kind === kind &&
-      item.status === 'replaced' &&
-      ((normalizedPath && item.filePath.trim().toLowerCase() === normalizedPath) ||
-        (!normalizedPath && normalizedName && item.fileName.trim().toLowerCase() === normalizedName))
-  )
-}
-
-function effectiveSourcePath(kind: MonthlyPayrollSourceKind, detectedPath?: string): string | undefined {
-  return resolveMonthlyPayrollSourceVersion({
-    detectedValue: detectedPath,
-    detectedReplaced: isDetectedSourceReplaced(kind, detectedPath),
-    selectedVersion: selectedSourceVersion(kind),
-    currentVersion: currentSourceVersion(kind),
-    versionValue: sourceVersionPath
-  })
-}
-
-function effectiveSourceName(kind: MonthlyPayrollSourceKind, detectedName?: string, detectedPath?: string): string | undefined {
-  return resolveMonthlyPayrollSourceVersion({
-    detectedValue: detectedName,
-    detectedReplaced: isDetectedSourceReplaced(kind, detectedPath, detectedName),
-    selectedVersion: selectedSourceVersion(kind),
-    currentVersion: currentSourceVersion(kind),
-    versionValue: (version) => version.fileName
-  })
-}
-
-function sourceVersionHint(kind: MonthlyPayrollSourceKind, fallback: string, detectedPath?: string): string {
-  const selectedVersion = selectedSourceVersion(kind)
-  if (detectedPath && !selectedVersion && !isDetectedSourceReplaced(kind, detectedPath)) return fallback
-  const version = selectedVersion ?? currentSourceVersion(kind)
-  if (!version) return fallback
-  return `当前有效版本：${version.fileName}，${version.rowCount} 行，合计 ${formatMoney(version.totalAmount)}`
-}
-
-function canSwitchSourceVersion(version: MonthlyPayrollSourceVersion): boolean {
-  return version.status === 'replaced' && isSelectedMonthCurrent.value && !isSelectedMonthArchived.value
-}
-
-async function switchSourceVersion(version: MonthlyPayrollSourceVersion): Promise<void> {
-  if (!canSwitchSourceVersion(version)) return
-  try {
-    await ElMessageBox.confirm(
-      `切回 ${sourceKindText(version.kind)} 的历史版本后，本月已生成的工资报账记录会标记为过期，需要重新生成并重新推送。`,
-      '切回源文件版本',
-      {
-        type: 'warning',
-        confirmButtonText: '切回',
-        cancelButtonText: '取消'
-      }
-    )
-  } catch {
-    return
-  }
-
-  switchingSourceVersionId.value = version.id
-  try {
-    await window.salaryApi.setMonthlyPayrollSourceVersionCurrent(version.id)
-    manuallySelectedSourceVersionIds.value = {
-      ...manuallySelectedSourceVersionIds.value,
-      [version.kind]: version.id
-    }
-    ElMessage.success('已切回源文件版本')
-    await refreshHistory()
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '切回失败')
-  } finally {
-    switchingSourceVersionId.value = null
-  }
-}
+const {
+  sourceVersionPath,
+  effectiveSourcePath,
+  effectiveSourceName,
+  sourceVersionHint,
+  canSwitchSourceVersion,
+  switchSourceVersion
+} = usePayrollSourceVersions({
+  sourceVersions,
+  switchingSourceVersionId,
+  manuallySelectedSourceVersionIds,
+  isSelectedMonthCurrent,
+  isSelectedMonthArchived,
+  refreshHistory
+})
 
 const fileRows = computed(() => [
   // 本地数据模式根本不读工资表 Excel（currentPayload 只在工资表模式传路径），不显示这一项。
@@ -1897,41 +1662,6 @@ async function printCurrentViewForSheet(printerName: string, sheetName = activeS
   }
 }
 
-function installPrintPageSelectionStyle(pageNumbers: number[] | undefined, sheetName: string | undefined): (() => void) | undefined {
-  if (!pageNumbers?.length) return undefined
-  const pageSelector = isVoucherPrintSheet(sheetName) ? '.voucher-page' : '.print-page'
-  const visibleSelectors = pageNumbers
-    .map((page) => `${pageSelector}[data-print-page-index="${page}"]`)
-    .join(',\n  ')
-  const style = document.createElement('style')
-  style.textContent = `
-@media print {
-  ${pageSelector} {
-    display: none !important;
-  }
-  ${visibleSelectors} {
-    display: block !important;
-  }
-}
-`
-  document.head.appendChild(style)
-  return () => style.remove()
-}
-
-function installVoucherPrintPageStyle(): () => void {
-  const style = document.createElement('style')
-  style.textContent = `
-@media print {
-  @page {
-    size: 230mm 132mm;
-    margin: 0;
-  }
-}
-`
-  document.head.appendChild(style)
-  return () => style.remove()
-}
-
 async function printCurrentReport(): Promise<void> {
   if (printing.value || salaryPdfExporting.value) return
   if (isSalaryWebPreviewActive.value) {
@@ -2603,14 +2333,6 @@ function getArchivedTaxWorkbookPaths(run: MonthlyPayrollRun | null): string[] {
     run?.sourceTaxPath,
     ['个税']
   )
-}
-
-function cleanRemoteErrorMessage(error: unknown, fallback: string): string {
-  if (!(error instanceof Error)) return fallback
-  return error.message
-    .replace(/^Error invoking remote method '[^']+':\s*/i, '')
-    .replace(/^Error:\s*/i, '')
-    .trim() || fallback
 }
 
 const printButtonText = computed(() =>
