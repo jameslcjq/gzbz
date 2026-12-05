@@ -1,6 +1,19 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
 import { ALL_PAGE_SIZE, noticeKindText, notificationStatusText } from './appShellHelpers'
+import {
+  getLicenseReasonText,
+  getLicenseSourceText,
+  useLicense,
+  type LicenseDeviceInfo,
+  type LicenseStatus
+} from './composables/useLicense'
+import {
+  canOpenNotificationDetails,
+  getImportLogKey,
+  useImportNotifications
+} from './composables/useImportNotifications'
+import { useWorksheetRecords } from './composables/useWorksheetRecords'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { watchSyncDataRefresh } from './syncDataRefresh'
 import { notifySyncDataChanged } from './syncDataRefresh'
@@ -63,38 +76,6 @@ import type { HistorySalaryPeriodSummary } from '@shared/historySalary'
 
 const showInternalTools = internalToolsEnabled
 
-type IpcResponse<T> = {
-  success: boolean
-  data?: T
-  error?: string
-}
-
-type LicenseStatus = {
-  valid: boolean
-  source?: 'online' | 'offline' | 'cache'
-  product_key?: string
-  product_name?: string
-  license_key?: string
-  customer_name?: string
-  expires_at?: string
-  seats?: number
-  used_seats?: number
-  reason?: string
-  message?: string
-  cached?: boolean
-  checkedAt?: string
-  device_id?: string
-}
-
-type LicenseDeviceInfo = {
-  product_key: string
-  license_key?: string
-  device_id: string
-  device_name: string
-  app_version: string
-  hardware: string
-}
-
 type AuthSession = {
   authenticated: boolean
   username?: string
@@ -153,7 +134,6 @@ const importWatcher = ref<ImportWatcherStatus | null>(null)
 const importWatcherLoading = ref(false)
 const workflowNoticeLogs = ref<ExcelImportLog[]>([])
 const seenImportLogKeys = new Set<string>()
-let importWatcherInitialized = false
 let importWatcherTimer: ReturnType<typeof setInterval> | undefined
 let townshipSyncPrompting = false
 
@@ -529,85 +509,30 @@ async function saveFields(fields: WorksheetField[]) {
   }
 }
 
-async function refreshImportWatcher() {
-  if (!canUsePermission('payroll.view')) return
-  importWatcherLoading.value = true
-  try {
-    const next = await window.salaryApi.getImportWatcherStatus()
-    await handleImportWatcherNotifications(next)
-    importWatcher.value = next
-  } catch {
-    // 无工资查看权限或后台暂不可用时静默跳过，避免 5 秒定时器未捕获异常
-  } finally {
-    importWatcherLoading.value = false
-  }
-}
+const portalAutomationRefreshKey = ref(0)
 
-async function openImportWatcherFolder() {
-  try {
-    const next = await window.salaryApi.openImportWatcherFolder()
-    importWatcher.value = next
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '打开监控文件夹失败')
-  }
-}
-
-async function clearImportNotifications() {
-  try {
-    const next = await window.salaryApi.clearImportWatcherLogs()
-    workflowNoticeLogs.value = []
-    seenImportLogKeys.clear()
-    next.logs.forEach((log: ExcelImportLog) => seenImportLogKeys.add(getImportLogKey(log)))
-    importWatcherInitialized = true
-    importWatcher.value = next
-    ElMessage.success('导入通知已清空')
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '清空导入通知失败')
-  }
-}
-
-function getImportLogKey(log: ExcelImportLog): string {
-  return `${log.createdAt}|${log.fileName}|${log.ok ? '1' : '0'}|${log.message}`
-}
-
-async function handleImportWatcherNotifications(next: ImportWatcherStatus) {
-  const logs = next.logs ?? []
-  if (!importWatcherInitialized) {
-    logs.forEach((log) => seenImportLogKeys.add(getImportLogKey(log)))
-    importWatcherInitialized = true
-    return
-  }
-
-  const freshLogs = logs.filter((log) => !seenImportLogKeys.has(getImportLogKey(log)))
-  if (freshLogs.length === 0) return
-
-  freshLogs
-    .slice()
-    .reverse()
-    .forEach((log) => {
-      seenImportLogKeys.add(getImportLogKey(log))
-      ElMessage({
-        type: log.ok ? (log.importedRows > 0 ? 'success' : 'info') : 'error',
-        message: log.ok
-          ? log.importedRows > 0
-            ? `导入成功：${log.fileName}，${log.importedRows} 行`
-            : `${log.fileName}：${log.message || '已处理，但没有导入新的数据行'}`
-          : `导入失败：${log.fileName}：${log.message}`,
-        duration: log.ok ? 3500 : 7000,
-        showClose: true
-      })
-    })
-
-  if (freshLogs.some((log) => log.ok)) {
-    monthlyPayrollRefreshKey.value += 1
-    await loadRecords()
-  }
-
-  for (const log of freshLogs) {
-    if (!log.ok) continue
-    await handleImportedWorksheetName(log.worksheetName)
-  }
-}
+const {
+  refreshImportWatcher,
+  openImportWatcherFolder,
+  clearImportNotifications,
+  pushWorkflowNotice,
+  showLookupFailureDetails,
+  showAllLookupFailures
+} = useImportNotifications({
+  canUsePermission,
+  importWatcher,
+  importWatcherLoading,
+  workflowNoticeLogs,
+  seenImportLogKeys,
+  monthlyPayrollRefreshKey,
+  portalAutomationRefreshKey,
+  lookupFailureDialogVisible,
+  lookupFailureLoading,
+  lookupFailureTitle,
+  lookupFailureRows,
+  loadRecords,
+  handleImportedWorksheetName
+})
 
 async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
   const effectivePayload = payload
@@ -628,310 +553,33 @@ async function runWorkflow(workflowKey: string, payload?: WorkflowRunPayload) {
   }
 }
 
-const portalAutomationRefreshKey = ref(0)
-
-function pushWorkflowNotice(result: WorkflowRunResult) {
-  if (result.ok) {
-    portalAutomationRefreshKey.value += 1
-  }
-  if (result.ok && result.warnings.length === 0) return
-  // 可回写 / 身份待确认是预处理给出的“确认提示”——已在确认弹窗里展示并交用户决定，
-  // 属于提醒而非错误。这类预览不进通知区域、也不再弹 toast；用户确认后真正回写的结果
-  // （requiresConfirmation=false）以及复核后仍存在的真实差异，照常进入通知区域。
-  const writeBack = result.monthlyPayrollWriteBack
-  if (writeBack && (writeBack.requiresConfirmation || writeBack.requiresIdentityConfirmation)) return
-  const message = [...result.warnings, ...result.messages].filter(Boolean).join('；')
-  const notice: ExcelImportLog = {
-    fileName: result.workflowName,
-    worksheetName: '工作流',
-    ok: false,
-    importedRows: result.affectedRows,
-    message: message || '工作流执行完成，但存在需要处理的提示',
-    createdAt: new Date().toISOString()
-  }
-  workflowNoticeLogs.value = [notice, ...workflowNoticeLogs.value].slice(0, 20)
-  ElMessage({
-    type: result.ok ? 'warning' : 'error',
-    message: `${result.workflowName}：${notice.message}`,
-    duration: 8000,
-    showClose: true
-  })
-}
-
-function canOpenNotificationDetails(log: ExcelImportLog): boolean {
-  return !log.ok
-}
-
-async function showLookupFailureDetails(log: ExcelImportLog) {
-  if (!log.ok) {
-    if (log.worksheetName === '工作流') {
-      await ElMessageBox.alert(
-        formatNotificationDetails(log.message || '无详细提醒内容'),
-        `${log.fileName}详情`,
-        { type: 'warning', confirmButtonText: '关闭', customClass: 'import-error-dialog' }
-      )
-    } else {
-      // 普通 Excel 导入失败：直接展示错误信息
-      await ElMessageBox.alert(
-        log.message || '无详细错误信息',
-        `导入失败：${log.fileName}`,
-        { type: 'error', confirmButtonText: '关闭', customClass: 'import-error-dialog' }
-      )
-    }
-  }
-}
-
-function formatNotificationDetails(message: string): string {
-  return message
-    .split('；')
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .join('\n')
-}
-
-async function showAllLookupFailures() {
-  await loadLookupFailureDetails('全部失败日志')
-}
-
-async function loadLookupFailureDetails(title: string, workflow?: string) {
-  lookupFailureDialogVisible.value = true
-  lookupFailureLoading.value = true
-  lookupFailureTitle.value = title
-  try {
-    const result = await window.salaryApi.listLookupFailures({
-      workflow,
-      limit: 500,
-      offset: 0
-    })
-    lookupFailureRows.value = result.rows
-    if (result.rows.length === 0) {
-      ElMessage.info('没有查到该工作流的失败明细')
-    }
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '读取失败日志失败')
-    lookupFailureRows.value = []
-  } finally {
-    lookupFailureLoading.value = false
-  }
-}
-
-function openCreateDialog() {
-  if (!selectedWorksheet.value) return
-  recordDialogMode.value = 'create'
-  recordDialogInitial.value = undefined
-  editingRecordId.value = null
-  recordDialogVisible.value = true
-}
-
-function changeView(viewName: string) {
-  activeView.value = viewName
-}
-
-function openEditDialog(record: WorksheetRecord) {
-  if (!selectedWorksheet.value) return
-  recordDialogMode.value = 'edit'
-  recordDialogInitial.value = record
-  editingRecordId.value = typeof record.id === 'number' ? record.id : Number(record.id)
-  recordDialogVisible.value = true
-}
-
-function notifyLocalSalaryWorksheetChanged() {
-  monthlyPayrollRefreshKey.value += 1
-}
-
-async function onWorksheetRefresh() {
-  notifyLocalSalaryWorksheetChanged()
-  await loadRecords()
-}
-
-async function submitRecord(values: Record<string, WorksheetRecordValue>) {
-  if (!selectedWorksheetId.value) return
-  recordSaving.value = true
-  try {
-    if (recordDialogMode.value === 'create') {
-      await window.salaryApi.createWorksheetRecord(selectedWorksheetId.value, values)
-      ElMessage.success('已新增')
-    } else if (editingRecordId.value !== null) {
-      await window.salaryApi.updateWorksheetRecord(
-        selectedWorksheetId.value,
-        editingRecordId.value,
-        values
-      )
-      ElMessage.success('已更新')
-    }
-    recordDialogVisible.value = false
-    notifyLocalSalaryWorksheetChanged()
-    await loadRecords()
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '保存失败')
-  } finally {
-    recordSaving.value = false
-  }
-}
-
-async function deleteRecord(record: WorksheetRecord) {
-  if (!selectedWorksheetId.value) return
-  const recordId = typeof record.id === 'number' ? record.id : Number(record.id)
-  if (!recordId) return
-
-  try {
-    await ElMessageBox.confirm('确定删除该条记录吗？', '删除确认', {
-      type: 'warning',
-      confirmButtonText: '删除',
-      cancelButtonText: '取消'
-    })
-  } catch {
-    return
-  }
-
-  try {
-    await window.salaryApi.deleteWorksheetRecord(selectedWorksheetId.value, recordId)
-    ElMessage.success('已删除')
-    notifyLocalSalaryWorksheetChanged()
-    await loadRecords()
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '删除失败')
-  }
-}
-
-async function deleteRecords(recordIds: number[]) {
-  if (!selectedWorksheetId.value || recordIds.length === 0) return
-
-  try {
-    await ElMessageBox.confirm(`确定删除选中的 ${recordIds.length} 条记录吗？`, '批量删除', {
-      type: 'warning',
-      confirmButtonText: '删除',
-      cancelButtonText: '取消'
-    })
-  } catch {
-    return
-  }
-
-  try {
-    const result = await window.salaryApi.deleteWorksheetRecords(
-      selectedWorksheetId.value,
-      recordIds
-    )
-    ElMessage.success(`已删除 ${result.affectedRows} 条`)
-    notifyLocalSalaryWorksheetChanged()
-    await loadRecords()
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '批量删除失败')
-  }
-}
-
-// 批量改值：把选中行的同一字段改成同一值（留空＝清空）。复用单条更新路径（含字段清洗/计算/状态刷新）。
-async function batchUpdateRecords(payload: { recordIds: number[]; column: string; value: string }) {
-  const worksheetId = selectedWorksheetId.value
-  if (!worksheetId || payload.recordIds.length === 0 || !payload.column) return
-  let updated = 0
-  let failed = false
-  try {
-    for (const recordId of payload.recordIds) {
-      await window.salaryApi.updateWorksheetRecord(worksheetId, recordId, {
-        [payload.column]: payload.value
-      })
-      updated += 1
-    }
-    ElMessage.success(`已批量更新 ${updated} 行的「${payload.column}」`)
-  } catch (err) {
-    failed = true
-    const detail = err instanceof Error ? err.message : '批量更新失败'
-    ElMessage.error(
-      updated > 0
-        ? `批量更新中断（已更新 ${updated}/${payload.recordIds.length} 行）：${detail}`
-        : detail
-    )
-  } finally {
-    if (updated > 0) {
-      notifyLocalSalaryWorksheetChanged()
-    }
-    if (updated > 0 || failed) {
-      await loadRecords()
-    }
-  }
-}
-
-async function retireActiveEmployee(record: WorksheetRecord) {
-  if (activeRetirementTransferRunning.value) return
-  if (selectedWorksheet.value?.name !== '在职工资') return
-  const recordId = typeof record.id === 'number' ? record.id : Number(record.id)
-  if (!recordId) return
-
-  activeRetirementTransferRunning.value = true
-  try {
-    const preview = await window.salaryApi.previewActiveRetirementTransfer(recordId)
-    if (!preview.canApply) {
-      ElMessage.error(preview.message || '该人员暂不能转入退休工资')
-      return
-    }
-
-    const personLabel = preview.name ? `${preview.name}（${preview.idCard}）` : preview.idCard
-    const batchText = preview.batches.length > 0 ? preview.batches.join('、') : '未记录批次'
-    try {
-      await ElMessageBox.confirm(
-        `确定将 ${personLabel} 转入退休工资吗？\n将转移在职工资全部 ${preview.activeRowCount} 条批次记录：${batchText}。\n转入退休工资前会把退休工资金额字段清零，原在职工资记录将删除。`,
-        '转入退休工资',
-        {
-          type: 'warning',
-          confirmButtonText: '转入退休',
-          cancelButtonText: '取消'
-        }
-      )
-    } catch {
-      return
-    }
-
-    const result = await window.salaryApi.retireActiveEmployee(recordId)
-    ElMessage.success(
-      `已转入退休工资 ${result.insertedRows} 条，删除在职工资 ${result.deletedRows} 条，更新人员状态 ${result.statusUpdatedRows} 行`
-    )
-    notifyLocalSalaryWorksheetChanged()
-    await loadRecords()
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '转入退休工资失败')
-  } finally {
-    activeRetirementTransferRunning.value = false
-  }
-}
-
-async function clearCurrentWorksheet() {
-  if (!selectedWorksheet.value) return
-  const name = displayWorksheetName(selectedWorksheet.value.name)
-
-  try {
-    await ElMessageBox.confirm(
-      `确定清空「${name}」表的所有数据吗？此操作不可撤销。`,
-      '清空本表',
-      { type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消' }
-    )
-  } catch {
-    return
-  }
-
-  try {
-    const result = await window.salaryApi.clearWorksheet(selectedWorksheet.value.worksheetId)
-    ElMessage.success(`已清空 ${result.affectedRows} 行`)
-    notifyLocalSalaryWorksheetChanged()
-    await loadRecords()
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '清空失败')
-  }
-}
-
-async function exportCurrentWorksheet() {
-  if (!selectedWorksheet.value) return
-  try {
-    const result = await window.salaryApi.exportWorksheet(
-      selectedWorksheet.value.worksheetId,
-      activeView.value
-    )
-    if (!result) return
-    ElMessage.success(`已导出 ${result.rowCount} 行：${result.filePath}`)
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '导出失败')
-  }
-}
+const {
+  openCreateDialog,
+  changeView,
+  openEditDialog,
+  notifyLocalSalaryWorksheetChanged,
+  onWorksheetRefresh,
+  submitRecord,
+  deleteRecord,
+  deleteRecords,
+  batchUpdateRecords,
+  retireActiveEmployee,
+  clearCurrentWorksheet,
+  exportCurrentWorksheet
+} = useWorksheetRecords({
+  selectedWorksheet,
+  selectedWorksheetId,
+  activeView,
+  recordDialogMode,
+  recordDialogInitial,
+  editingRecordId,
+  recordDialogVisible,
+  recordSaving,
+  activeRetirementTransferRunning,
+  monthlyPayrollRefreshKey,
+  displayWorksheetName,
+  loadRecords
+})
 
 async function handleImportedWorksheetName(worksheetName?: string) {
   if (worksheetName === '乡镇补贴') {
@@ -973,157 +621,20 @@ async function handleTownshipImported() {
   }
 }
 
-function unwrapIpc<T>(response: IpcResponse<T>): T {
-  if (!response?.success) throw new Error(response?.error || '授权操作失败')
-  return response.data as T
-}
-
-function getLicenseReasonText(status: LicenseStatus | null): string {
-  if (!status) return '正在读取授权状态'
-  if (status.valid) return '授权有效'
-  const reasonMap: Record<string, string> = {
-    not_found: '授权码不存在',
-    expired: '授权已过期',
-    disabled: '授权已停用',
-    product_disabled: '产品授权已停用',
-    missing_product_or_license: '请输入授权码',
-    network_error: '无法连接授权中心',
-    seats_exceeded: '授权电脑数量已达上限',
-    device_mismatch: '授权文件不属于当前电脑',
-    unit_mismatch: '授权单位与本机单位不一致',
-    license_mismatch: '离线授权文件异常，请从授权中心重新生成后导入',
-    offline_invalid: '离线授权文件无效',
-    offline_key_missing: '缺少离线授权公钥',
-    clock_rollback: '检测到本机时间异常'
-  }
-  return status.message || reasonMap[status.reason || ''] || '授权无效'
-}
-
-function getLicenseSourceText(source?: string): string {
-  if (source === 'online') return '在线校验'
-  if (source === 'offline') return '离线授权'
-  if (source === 'cache') return '本地缓存'
-  return '未校验'
-}
-
-async function refreshLicenseStatus() {
-  const status = unwrapIpc<LicenseStatus>(await window.salaryApi.licenseStatus())
-  licenseStatus.value = status
-  if (status.license_key && !licenseKey.value) licenseKey.value = status.license_key
-}
-
-async function refreshLicenseDevice() {
-  licenseDevice.value = unwrapIpc<LicenseDeviceInfo>(
-    await window.salaryApi.licenseDeviceInfo(licenseKey.value)
-  )
-}
-
-async function bootstrapLicense() {
-  if (!isLoggedIn.value) return
-  licenseLoading.value = true
-  try {
-    licenseKey.value = unwrapIpc<string>(await window.salaryApi.licenseGetKey()) || ''
-    await refreshLicenseStatus()
-    await refreshLicenseDevice()
-    if (licenseStatus.value?.valid !== true) {
-      await claimTrialFromSavedUnitSettings(false)
-    }
-  } catch (error) {
-    licenseStatus.value = {
-      valid: false,
-      reason: 'license_bootstrap_failed',
-      message: error instanceof Error ? error.message : '读取授权状态失败'
-    }
-  } finally {
-    licenseLoading.value = false
-  }
-}
-
-async function claimTrialFromSavedUnitSettings(showMessage: boolean) {
-  try {
-    const settings = await window.salaryApi.getUnitSettings()
-    const unitName = settings.unitFullName.trim()
-    if (!unitName) {
-      if (showMessage) {
-        ElMessage.info('请先填写并保存学校单位信息，保存后将自动开通试用')
-        await openSettings('unit')
-      }
-      return
-    }
-
-    const status = unwrapIpc<LicenseStatus>(
-      await window.salaryApi.licenseClaimTrial(unitName, settings.unitImportCode)
-    )
-    licenseStatus.value = status
-    if (status.license_key) licenseKey.value = status.license_key
-    await refreshLicenseDevice()
-    if (status.valid && showMessage) {
-      ElMessage.success('试用授权已自动开通')
-    }
-  } catch (error) {
-    if (showMessage) {
-      ElMessage.warning(error instanceof Error ? `自动授权失败：${error.message}` : '自动授权失败')
-    }
-  }
-}
-
-async function checkLicenseOnline() {
-  if (!licenseKey.value.trim()) {
-    ElMessage.warning('请输入授权码')
-    return
-  }
-  licenseLoading.value = true
-  try {
-    unwrapIpc<void>(await window.salaryApi.licenseSaveKey(licenseKey.value))
-    const status = unwrapIpc<LicenseStatus>(await window.salaryApi.licenseCheck(licenseKey.value))
-    licenseStatus.value = status
-    await refreshLicenseDevice()
-    if (status.valid) {
-      ElMessage.success('授权校验成功')
-    } else {
-      ElMessage.error(getLicenseReasonText(status))
-    }
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '授权校验失败')
-  } finally {
-    licenseLoading.value = false
-  }
-}
-
-async function exportLicenseMachineRequest() {
-  licenseLoading.value = true
-  try {
-    const result = unwrapIpc<{ canceled?: boolean; filePath?: string }>(
-      await window.salaryApi.licenseExportMachineRequest(licenseKey.value)
-    )
-    if (!result.canceled) ElMessage.success('机器码文件已导出')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '导出机器码失败')
-  } finally {
-    licenseLoading.value = false
-  }
-}
-
-async function importOfflineLicense() {
-  licenseLoading.value = true
-  try {
-    const result = unwrapIpc<{ canceled?: boolean; status?: LicenseStatus }>(
-      await window.salaryApi.licenseImportOffline()
-    )
-    if (result.canceled) return
-    if (result.status) licenseStatus.value = result.status
-    await refreshLicenseDevice()
-    if (result.status?.valid) {
-      ElMessage.success('离线授权已导入')
-    } else {
-      ElMessage.error(getLicenseReasonText(result.status ?? licenseStatus.value))
-    }
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '导入离线授权失败')
-  } finally {
-    licenseLoading.value = false
-  }
-}
+const {
+  bootstrapLicense,
+  claimTrialFromSavedUnitSettings,
+  checkLicenseOnline,
+  exportLicenseMachineRequest,
+  importOfflineLicense
+} = useLicense({
+  isLoggedIn,
+  licenseLoading,
+  licenseKey,
+  licenseStatus,
+  licenseDevice,
+  openSettings
+})
 
 function clearSignedOutState() {
   licenseStatus.value = null
