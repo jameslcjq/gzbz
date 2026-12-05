@@ -40,7 +40,9 @@ export function decideIntegratedSalaryImportMode(
   existingRowCount: number
 ): IntegratedSalaryImportMode | undefined {
   if (!isIntegratedSalaryWorksheet(worksheetName)) return undefined
-  return Number(existingRowCount) > 0 ? 'append-only' : 'full'
+  // 行数异常（NaN、负数、非有限数）按非空处理（append-only），宁可漏写不可覆盖已有行
+  const count = Number(existingRowCount)
+  return count === 0 ? 'full' : 'append-only'
 }
 
 /** 只增不改时给用户的说明，讲清楚"想整体替换该怎么做"。 */

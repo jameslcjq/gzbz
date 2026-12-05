@@ -30,6 +30,12 @@ describe('三张工资表的导入模式', () => {
     }
   })
 
+  it('行数查询异常（NaN / 负数 / 非有限数）按非空兜底为只增不改，不得落回全量', () => {
+    for (const bad of [Number.NaN, -1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(decideIntegratedSalaryImportMode('在职工资', bad), String(bad)).toBe('append-only')
+    }
+  })
+
   it('三张表各自独立判断——退休工资有数据不影响在职工资首次建账', () => {
     expect(decideIntegratedSalaryImportMode('在职工资', 0)).toBe('full')
     expect(decideIntegratedSalaryImportMode('退休工资', 175)).toBe('append-only')

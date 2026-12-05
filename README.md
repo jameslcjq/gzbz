@@ -49,13 +49,10 @@ npm.cmd run build
 
 ## 文档索引
 
-- [维护文档总览](docs/README.md)
+- [项目规则](AGENTS.md)
 - [应用开发说明](app/README.md)
-- [架构说明](docs/architecture.md)
-- [业务规则](docs/business-rules.md)
-- [导入识别规则](docs/import-classification.md)
-- [开发与验证](docs/development.md)
-- [发布与安装包](docs/release.md)
+- [脱敏测试样例](tests/fixtures/README.md)
+- [操作手册草稿](docs/操作手册-草稿.md)
 
 ## 敏感数据
 
