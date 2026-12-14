@@ -1110,7 +1110,10 @@ onUnmounted(() => {
             @workflow-notice="pushWorkflowNotice"
           />
           <PerformancePayrollPage v-if="payrollSubTab === 'performance'" />
-          <HistorySalaryPage v-if="payrollSubTab === 'historySalary'" />
+          <HistorySalaryPage
+            v-if="payrollSubTab === 'historySalary'"
+            :can-view-archive="archiveEntryEnabled && canUsePermission('archive.view')"
+          />
           <AnnualAdjustmentPage
             v-if="payrollSubTab === 'annualAdjustment'"
             :import-watcher="importWatcher"

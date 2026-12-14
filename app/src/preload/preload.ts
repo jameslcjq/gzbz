@@ -719,7 +719,11 @@ const salaryApi = {
     ): Promise<import('@shared/archiveTypes').ArchivePersonHistoryMatchReport> =>
       ipcRenderer.invoke('payroll-archive:person-history-match', personId),
     rebuildMatchIndex: (): Promise<import('@shared/archiveTypes').ArchiveRebuildMatchIndexResult> =>
-      ipcRenderer.invoke('payroll-archive:rebuild-match-index')
+      ipcRenderer.invoke('payroll-archive:rebuild-match-index'),
+    lookupBySalaryPerson: (
+      input: import('@shared/archiveTypes').ArchiveSalaryPersonLookupInput
+    ): Promise<import('@shared/archiveTypes').ArchiveSalaryPersonLookupResult> =>
+      ipcRenderer.invoke('payroll-archive:lookup-by-salary-person', input)
   }
 }
 

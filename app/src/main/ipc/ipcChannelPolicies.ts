@@ -44,6 +44,7 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "payroll-archive:cancel-ocr": {"module":"archive","action":"payroll-archive:cancel-ocr","permission":"archive.collect","audit":true,"sensitiveLevel":"internal"},
   "payroll-archive:person-history-match": {"module":"archive","action":"payroll-archive:person-history-match","permission":"archive.view","sensitiveLevel":"sensitive"},
   "payroll-archive:rebuild-match-index": {"module":"archive","action":"payroll-archive:rebuild-match-index","permission":"archive.review","audit":true,"sensitiveLevel":"sensitive"},
+  "payroll-archive:lookup-by-salary-person": {"module":"archive","action":"payroll-archive:lookup-by-salary-person","permission":"archive.view","sensitiveLevel":"sensitive"},
   "auth:get-session": {"module":"core","action":"auth.get-session","sensitiveLevel":"internal","licenseFree":true},
   "auth:login": {"module":"core","action":"auth.login","audit":true,"sensitiveLevel":"restricted","licenseFree":true},
   "auth:logout": {"module":"core","action":"auth.logout","audit":true,"sensitiveLevel":"internal","licenseFree":true},

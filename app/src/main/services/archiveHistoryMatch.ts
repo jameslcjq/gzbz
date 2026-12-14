@@ -8,8 +8,12 @@ import type {
   ArchiveHistoryMatchBasis,
   ArchiveHistorySalaryMatchItem,
   ArchivePersonHistoryMatchReport,
-  ArchiveRebuildMatchIndexResult
+  ArchiveRebuildMatchIndexResult,
+  ArchiveSalaryPersonLookupInput,
+  ArchiveSalaryPersonLookupMatch,
+  ArchiveSalaryPersonLookupResult
 } from '../../shared/archiveTypes'
+import { getArchivePersonTimeline } from './archiveService'
 
 function normalizeIdCardHash(idCard: string): string | null {
   const clean = String(idCard ?? '').replace(/\s+/g, '').toUpperCase()
@@ -382,5 +386,71 @@ export function rebuildArchiveMatchIndex(
     missingPayrollCount,
     missingArchiveCount,
     pendingReviewCount
+  }
+}
+
+/**
+ * 反向只读联查：从历史工资/当月工资页面选中某人，反查其在本机工资档案中的审批事件与绑定页。
+ * - 优先按证件号 SHA-256 精确匹配已确认的 archive_identities；
+ * - 缺确认哈希时按历史姓名（结合查询期间）返回候选，显式标注 name_position_candidate，不自动写库。
+ */
+export function lookupArchiveForSalaryPerson(
+  db: Database,
+  unitId: string,
+  input: ArchiveSalaryPersonLookupInput
+): ArchiveSalaryPersonLookupResult {
+  const idHash = normalizeIdCardHash(input.idCard ?? '')
+  const cleanName = String(input.name ?? '').trim()
+  const period =
+    Number.isInteger(input.period) && (input.period as number) >= 190001
+      ? (input.period as number)
+      : undefined
+
+  const hits: Array<{ personId: string; matchBasis: ArchiveHistoryMatchBasis }> = []
+
+  if (idHash) {
+    const confirmed = db
+      .prepare<[string, string], { person_id: string }>(
+        `SELECT DISTINCT person_id FROM archive_identities
+         WHERE unit_id = ? AND identity_hash = ? AND revoked_at IS NULL`
+      )
+      .all(unitId, idHash)
+    for (const row of confirmed) {
+      hits.push({ personId: row.person_id, matchBasis: 'identity_hash' })
+    }
+  }
+
+  if (hits.length === 0 && cleanName) {
+    const candidates = db
+      .prepare<[string, string], { person_id: string; first_month: number; last_month: number | null }>(
+        `SELECT person_id, first_month, last_month FROM archive_positions
+         WHERE unit_id = ? AND historical_name = ?`
+      )
+      .all(unitId, cleanName)
+    const seen = new Set<string>()
+    for (const pos of candidates) {
+      if (period !== undefined && (period < pos.first_month || (pos.last_month !== null && period > pos.last_month))) {
+        continue
+      }
+      if (seen.has(pos.person_id)) continue
+      seen.add(pos.person_id)
+      hits.push({ personId: pos.person_id, matchBasis: 'name_position_candidate' })
+    }
+  }
+
+  const matches: ArchiveSalaryPersonLookupMatch[] = hits.map(({ personId, matchBasis }) => {
+    const timeline = getArchivePersonTimeline(db, unitId, personId)
+    const periodEventIds =
+      period === undefined
+        ? []
+        : timeline.events
+            .filter((e) => !e.revokedAt && (e.payMonth === period || e.benefitMonth === period))
+            .map((e) => e.eventId)
+    return { matchBasis, timeline, periodEventIds }
+  })
+
+  return {
+    matched: matches.length > 0,
+    matches
   }
 }

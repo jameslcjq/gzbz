@@ -13,6 +13,39 @@ import {
   historySalaryFieldDisplayValue,
   visibleHistorySalaryFieldColumns
 } from '@shared/historySalary'
+import type { ArchiveEventKind, ArchiveSalaryPersonLookupResult } from '@shared/archiveTypes'
+
+const props = withDefaults(defineProps<{ canViewArchive?: boolean }>(), { canViewArchive: false })
+
+const archiveDrawerVisible = ref(false)
+const archiveLookupLoading = ref(false)
+const archiveLookupTarget = ref<HistorySalaryRecord | null>(null)
+const archiveLookupResult = ref<ArchiveSalaryPersonLookupResult | null>(null)
+const archiveEventKindLabels: Record<ArchiveEventKind, string> = {
+  qualification: '资格取得',
+  appointment: '岗位聘任',
+  salary_approval: '工资审批',
+  adjustment: '调资补发',
+  other: '其他依据'
+}
+
+async function openArchiveLookup(record: HistorySalaryRecord): Promise<void> {
+  archiveLookupTarget.value = record
+  archiveLookupResult.value = null
+  archiveDrawerVisible.value = true
+  archiveLookupLoading.value = true
+  try {
+    archiveLookupResult.value = await window.salaryApi.payrollArchive.lookupBySalaryPerson({
+      idCard: record.idCard,
+      name: record.name,
+      period: record.year * 100 + record.month
+    })
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    archiveLookupLoading.value = false
+  }
+}
 
 const defaultVisibleFields = ['岗位工资', '薪级工资', '岗位津贴', '生活补贴', '绩效工资', '应发工资']
 
@@ -504,9 +537,10 @@ watchSyncDataRefresh(
           <template #default="{ row }">{{ value(row, field) }}</template>
         </el-table-column>
       </template>
-      <el-table-column label="操作" width="110" fixed="right">
+      <el-table-column label="操作" :width="props.canViewArchive ? 175 : 110" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" :icon="View" @click="showRecord(row)">全部字段</el-button>
+          <el-button v-if="props.canViewArchive" link type="success" @click="openArchiveLookup(row)">关联档案</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -556,6 +590,57 @@ watchSyncDataRefresh(
           <el-table-column prop="code" label="接口字段编码" min-width="180" />
           <el-table-column prop="value" label="原始值" min-width="220" show-overflow-tooltip />
         </el-table>
+      </template>
+    </el-drawer>
+
+    <el-drawer v-model="archiveDrawerVisible" title="关联工资档案（只读）" size="720px">
+      <template v-if="archiveLookupTarget">
+        <el-descriptions :column="2" border class="record-summary">
+          <el-descriptions-item label="查询月份">{{ periodLabel(archiveLookupTarget) }}</el-descriptions-item>
+          <el-descriptions-item label="姓名">{{ archiveLookupTarget.name || '—' }}</el-descriptions-item>
+        </el-descriptions>
+        <div v-loading="archiveLookupLoading">
+          <el-empty
+            v-if="archiveLookupResult && !archiveLookupResult.matched"
+            description="本机工资档案暂未找到该人员的已确认档案记录或任期候选"
+          />
+          <template v-else-if="archiveLookupResult">
+            <div v-for="match in archiveLookupResult.matches" :key="match.timeline.person.personId" class="archive-match-block">
+              <el-alert
+                class="drawer-alert"
+                :type="match.matchBasis === 'identity_hash' ? 'success' : 'warning'"
+                :closable="false"
+                :title="
+                  match.matchBasis === 'identity_hash'
+                    ? `已按确认身份哈希精确匹配：${match.timeline.person.latestName}（档案号 ${match.timeline.person.archiveNo}）`
+                    : `按历史姓名与任期命中的候选：${match.timeline.person.latestName}（档案号 ${match.timeline.person.archiveNo}，尚未完成身份哈希确认，仅供对照）`
+                "
+              />
+              <el-table :data="match.timeline.events" size="small" border style="margin-bottom: 12px">
+                <el-table-column label="类型" width="90">
+                  <template #default="{ row }">{{ archiveEventKindLabels[row.eventKind as ArchiveEventKind] }}</template>
+                </el-table-column>
+                <el-table-column prop="approvalDate" label="审批日" width="100" />
+                <el-table-column prop="benefitMonth" label="待遇月" width="80" />
+                <el-table-column prop="payMonth" label="发放月" width="80" />
+                <el-table-column prop="rawAmountText" label="金额原文" width="90" />
+                <el-table-column prop="basisRef" label="文件依据" min-width="140" />
+              </el-table>
+              <el-table :data="match.timeline.bindings" size="small" border>
+                <el-table-column prop="batchId" label="原件批次" min-width="140" />
+                <el-table-column prop="pageNo" label="页码" width="65" />
+                <el-table-column prop="revision" label="复核版" width="75" />
+                <el-table-column label="状态" width="90">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.revokedAt ? 'info' : 'success'">
+                      {{ row.revokedAt ? '已撤销' : '有效' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </template>
+        </div>
       </template>
     </el-drawer>
   </section>

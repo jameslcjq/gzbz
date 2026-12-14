@@ -28,6 +28,7 @@ import {
   runArchivePageOcr
 } from '../../services/archiveOcrService'
 import {
+  lookupArchiveForSalaryPerson,
   queryArchivePersonHistoryMatch,
   rebuildArchiveMatchIndex
 } from '../../services/archiveHistoryMatch'
@@ -71,6 +72,8 @@ import type {
   ArchiveRevokeBindingInput,
   ArchiveRowKind,
   ArchiveRowRevisionItem,
+  ArchiveSalaryPersonLookupInput,
+  ArchiveSalaryPersonLookupResult,
   ArchiveSaveRevisionInput
 } from '../../../shared/archiveTypes'
 
@@ -384,4 +387,12 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     const { database, unit } = await resolveCurrentArchiveUnit()
     return rebuildArchiveMatchIndex(database, unit.unitId, unit.unitKey)
   })
+
+  ipcMain.handle(
+    'payroll-archive:lookup-by-salary-person',
+    async (_event, input: ArchiveSalaryPersonLookupInput): Promise<ArchiveSalaryPersonLookupResult> => {
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return lookupArchiveForSalaryPerson(database, unit.unitId, input ?? {})
+    }
+  )
 }

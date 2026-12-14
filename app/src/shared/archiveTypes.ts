@@ -303,3 +303,20 @@ export type ArchiveRebuildMatchIndexResult = {
   missingArchiveCount: number
   pendingReviewCount: number
 }
+
+export type ArchiveSalaryPersonLookupInput = {
+  idCard?: string
+  name?: string
+  period?: number
+}
+
+export type ArchiveSalaryPersonLookupMatch = {
+  matchBasis: ArchiveHistoryMatchBasis
+  timeline: ArchivePersonTimeline
+  periodEventIds: string[]
+}
+
+export type ArchiveSalaryPersonLookupResult = {
+  matched: boolean
+  matches: ArchiveSalaryPersonLookupMatch[]
+}

@@ -106,8 +106,8 @@ function probe() {
       for(const name of ['sync_nodes','sync_local_state','sync_change_log'])
         assert.equal(db.prepare('SELECT count(*) n FROM '+name).get().n,0)
       const entries=db.prepare("SELECT name,sync_class,deprecated FROM sqlite_master LEFT JOIN sync_table_registry ON name=table_name WHERE type='table' AND name GLOB 'archive_*'").all()
-      assert.equal(entries.length,9)
-      assert.ok(entries.every(t=>t.sync_class==='local' && !t.deprecated))
+      assert.equal(entries.length,15)
+      assert.ok(entries.every(t=>t.sync_class===(t.name==='archive_match_index'?'derived':'local') && !t.deprecated))
       assert.deepEqual(db.prepare('SELECT unit_key FROM archive_units').all(),
         process.env.ARCHIVE_PASS==='restart' ? [{unit_key:'fixture-unit'}] : [])
       return tables.map((name,i)=>{
@@ -119,7 +119,7 @@ function probe() {
     }
     assert.ok(await login(),'login unavailable')
     const before = snapshot()
-    log('login and 9 local tables ready')
+    log('login and 15 archive tables ready')
     if (process.env.ARCHIVE_PASS==='restart') {
       assert.equal(db.pragma('quick_check',{simple:true}),'ok')
       db.close()

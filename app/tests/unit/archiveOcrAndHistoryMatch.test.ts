@@ -12,6 +12,7 @@ import {
   validateArchiveOcrPayload
 } from '../../src/main/services/archiveOcrService'
 import {
+  lookupArchiveForSalaryPerson,
   queryArchivePersonHistoryMatch,
   rebuildArchiveMatchIndex
 } from '../../src/main/services/archiveHistoryMatch'
@@ -328,7 +329,27 @@ describe('阶段 4：历史工资只读对照与派生索引重建', () => {
       expect(rebuilt.pendingReviewCount).toBe(1)
       expect((db.prepare('SELECT COUNT(*) AS n FROM archive_match_index').get() as { n: number }).n).toBe(4)
 
-      // 5) 历史工资两张表全程零修改（封存、来源与全部记录纹丝不动）
+      // 5) 反向从历史工资按人查档案：已确认哈希精确命中，未确认仅返回任期候选且不写库
+      const revConfirmed = lookupArchiveForSalaryPerson(db, unit.unitId, {
+        idCard: idCardA,
+        name: '教师甲',
+        period: 202610
+      })
+      expect(revConfirmed.matched).toBe(true)
+      expect(revConfirmed.matches).toHaveLength(1)
+      expect(revConfirmed.matches[0].matchBasis).toBe('identity_hash')
+      expect(revConfirmed.matches[0].periodEventIds).toHaveLength(1)
+
+      const revCandidate = lookupArchiveForSalaryPerson(db, unit.unitId, {
+        idCard: '321322199202020022',
+        name: '教师乙',
+        period: 202611
+      })
+      expect(revCandidate.matched).toBe(true)
+      expect(revCandidate.matches[0].matchBasis).toBe('name_position_candidate')
+      expect(lookupArchiveForSalaryPerson(db, unit.unitId, { name: '不存在的人', period: 202611 }).matched).toBe(false)
+
+      // 6) 历史工资两张表全程零修改（封存、来源与全部记录纹丝不动）
       const historySnapshotAfter = JSON.stringify({
         periods: db.prepare('SELECT * FROM history_salary_periods ORDER BY id').all(),
         records: db.prepare('SELECT * FROM history_salary_records ORDER BY id').all()
