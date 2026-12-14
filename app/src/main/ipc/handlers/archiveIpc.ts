@@ -12,6 +12,7 @@ import {
 } from '../../config/paths'
 import { closeDatabase, getDatabase, getDatabasePath } from '../../db/connection'
 import { getCurrentAuthSession } from '../../core/auth/authService'
+import { hasPermission } from '../../core/permissions/permissions'
 import { readUnitSettings } from '../../services/unitSettings'
 import { getBackupFolder } from '../../services/backup'
 import { withExclusiveBusinessOperation } from '../../services/businessOperationGate'
@@ -21,6 +22,15 @@ import {
   restoreArchiveOfflineBackup,
   type RestoreArchiveOfflineBackupMode
 } from '../../services/archiveBackup'
+import {
+  cancelArchiveOcrJob,
+  getArchiveOcrEngineStatus,
+  runArchivePageOcr
+} from '../../services/archiveOcrService'
+import {
+  queryArchivePersonHistoryMatch,
+  rebuildArchiveMatchIndex
+} from '../../services/archiveHistoryMatch'
 import {
   buildArchiveAuditSummary,
   confirmArchiveBinding,
@@ -45,14 +55,18 @@ import type {
   ArchiveBatchSummary,
   ArchiveConfirmBindingInput,
   ArchiveCreatePersonInput,
+  ArchiveOcrEngineStatus,
   ArchiveOfflineExportResult,
   ArchiveOfflineRestoreResult,
   ArchiveOriginalPreview,
   ArchiveOverview,
   ArchivePageDetail,
+  ArchivePageOcrResult,
   ArchivePageSummary,
+  ArchivePersonHistoryMatchReport,
   ArchivePersonSummary,
   ArchivePersonTimeline,
+  ArchiveRebuildMatchIndexResult,
   ArchiveRecordEventInput,
   ArchiveRevokeBindingInput,
   ArchiveRowKind,
@@ -330,4 +344,44 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
       })
     }
   )
+
+  ipcMain.handle('payroll-archive:ocr-status', (): ArchiveOcrEngineStatus => {
+    return getArchiveOcrEngineStatus()
+  })
+
+  ipcMain.handle(
+    'payroll-archive:run-page-ocr',
+    async (_event, pageId: string): Promise<ArchivePageOcrResult> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return runArchivePageOcr(database, archiveOriginalsRoot, {
+        unitId: unit.unitId,
+        pageId: String(pageId ?? '').trim(),
+        actor,
+        forbiddenRoots: getForbiddenRoots()
+      })
+    }
+  )
+
+  ipcMain.handle('payroll-archive:cancel-ocr', (_event, jobId: string): { cancelled: boolean } => {
+    return { cancelled: cancelArchiveOcrJob(String(jobId ?? '').trim()) }
+  })
+
+  ipcMain.handle(
+    'payroll-archive:person-history-match',
+    async (_event, personId: string): Promise<ArchivePersonHistoryMatchReport> => {
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      // 严守“人事角色无默认工资明细权限”红线：仅具备 payroll.view 时才返回工资金额列。
+      const includeAmounts = hasPermission('payroll.view')
+      return queryArchivePersonHistoryMatch(database, unit.unitId, String(personId ?? '').trim(), {
+        includeAmounts,
+        unitKeyFilter: unit.unitKey
+      })
+    }
+  )
+
+  ipcMain.handle('payroll-archive:rebuild-match-index', async (): Promise<ArchiveRebuildMatchIndexResult> => {
+    const { database, unit } = await resolveCurrentArchiveUnit()
+    return rebuildArchiveMatchIndex(database, unit.unitId, unit.unitKey)
+  })
 }

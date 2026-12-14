@@ -7,10 +7,12 @@ import type {
   ArchiveBatchImportResult,
   ArchiveBatchSummary,
   ArchiveEventKind,
+  ArchiveOcrEngineStatus,
   ArchiveOriginalPreview,
   ArchiveOverview,
   ArchivePageDetail,
   ArchivePageSummary,
+  ArchivePersonHistoryMatchReport,
   ArchivePersonSummary,
   ArchivePersonTimeline,
   ArchiveRowDetail,
@@ -85,6 +87,14 @@ const newEventForm = ref<{
 
 const auditSummary = ref<ArchiveAuditSummary | null>(null)
 const backupBusy = ref(false)
+const ocrStatus = ref<ArchiveOcrEngineStatus | null>(null)
+const ocrRunning = ref(false)
+const historyMatchReport = ref<ArchivePersonHistoryMatchReport | null>(null)
+const historyMatchLoading = ref(false)
+const rebuildIndexBusy = ref(false)
+
+const formatCents = (cents: number | null): string =>
+  cents === null ? '-' : (cents / 100).toFixed(2)
 
 const eventKindLabels: Record<ArchiveEventKind, string> = {
   qualification: '资格取得',
@@ -103,14 +113,16 @@ const rowKindLabels: Record<ArchiveRowKind, string> = {
 async function refreshAll(): Promise<void> {
   loading.value = true
   try {
-    const [ov, batchList, peopleList] = await Promise.all([
+    const [ov, batchList, peopleList, engineStatus] = await Promise.all([
       window.salaryApi.payrollArchive.getOverview(),
       window.salaryApi.payrollArchive.listBatches(),
-      window.salaryApi.payrollArchive.listPeople(peopleKeyword.value)
+      window.salaryApi.payrollArchive.listPeople(peopleKeyword.value),
+      window.salaryApi.payrollArchive.getOcrStatus()
     ])
     overview.value = ov
     batches.value = batchList
     people.value = peopleList
+    ocrStatus.value = engineStatus
 
     if (selectedBatchId.value && batchList.some((b) => b.batchId === selectedBatchId.value)) {
       await loadBatchPages(selectedBatchId.value)
@@ -183,6 +195,23 @@ async function handleLoadOriginal(): Promise<void> {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
     originalLoading.value = false
+  }
+}
+
+async function handleRunPageOcr(): Promise<void> {
+  if (!pageDetail.value) return
+  ocrRunning.value = true
+  try {
+    const res = await window.salaryApi.payrollArchive.runPageOcr(pageDetail.value.page.pageId)
+    ElMessage.success(
+      `离线 OCR 完成（${res.template}）：共 ${res.rowCount} 行（主行 ${res.mainRowCount}，续行 ${res.continuationRowCount}，未知版式待核 ${res.unknownRowCount}）`
+    )
+    await loadPageDetail(pageDetail.value.page.pageId)
+    await refreshAll()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    ocrRunning.value = false
   }
 }
 
@@ -300,10 +329,33 @@ async function handleCreatePerson(): Promise<void> {
 
 async function loadPersonTimeline(personId: string): Promise<void> {
   selectedPersonId.value = personId
+  historyMatchLoading.value = true
   try {
-    personTimeline.value = await window.salaryApi.payrollArchive.getPersonTimeline(personId)
+    const [timeline, match] = await Promise.all([
+      window.salaryApi.payrollArchive.getPersonTimeline(personId),
+      window.salaryApi.payrollArchive.getPersonHistoryMatch(personId)
+    ])
+    personTimeline.value = timeline
+    historyMatchReport.value = match
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    historyMatchLoading.value = false
+  }
+}
+
+async function handleRebuildMatchIndex(): Promise<void> {
+  rebuildIndexBusy.value = true
+  try {
+    const res = await window.salaryApi.payrollArchive.rebuildMatchIndex()
+    ElMessage.success(
+      `已重建派生对照索引：覆盖 ${res.rebuiltPeopleCount} 人、${res.indexedRows} 条（一致 ${res.matchedCount}，差异 ${res.diffCount}，待核 ${res.pendingReviewCount}）`
+    )
+    if (selectedPersonId.value) await loadPersonTimeline(selectedPersonId.value)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    rebuildIndexBusy.value = false
   }
 }
 
@@ -523,6 +575,19 @@ onMounted(() => {
           <div class="archive-panel">
             <h4>识别原值与人工复核（复核保留原值，仅主行最新复核版可绑定）</h4>
             <div v-if="canCollect" class="archive-toolbar mb-12">
+              <el-button
+                size="small"
+                type="primary"
+                plain
+                :loading="ocrRunning"
+                :disabled="!ocrStatus?.available"
+                @click="handleRunPageOcr"
+              >
+                执行离线 OCR 识别
+              </el-button>
+              <span class="hint">{{ ocrStatus?.message || '' }}</span>
+            </div>
+            <div v-if="canCollect" class="archive-toolbar mb-12">
               <el-select v-model="manualRowKind" size="small" style="width: 130px">
                 <el-option label="主行" value="main" />
                 <el-option label="续行" value="continuation" />
@@ -625,6 +690,54 @@ onMounted(() => {
                 <el-table-column prop="rawAmountText" label="金额原文" width="90" />
                 <el-table-column prop="basisRef" label="依据" min-width="130" />
                 <el-table-column prop="recordedBy" label="经办" width="80" />
+              </el-table>
+
+              <div class="panel-head" style="margin-top: 14px">
+                <h4>历史工资只读对照（不改工资表与封存状态）</h4>
+                <el-button v-if="canReview" size="small" :loading="rebuildIndexBusy" @click="handleRebuildMatchIndex">
+                  重建派生对照索引
+                </el-button>
+              </div>
+              <el-alert
+                v-if="historyMatchReport && !historyMatchReport.amountsVisible"
+                class="mb-12"
+                type="info"
+                :closable="false"
+                title="当前角色不含工资查看权限（payroll.view），历史工资金额列已按权限脱敏隐藏。"
+              />
+              <el-alert
+                v-if="historyMatchReport && !historyMatchReport.hasConfirmedIdentityHash && historyMatchReport.items.length > 0"
+                class="mb-12"
+                type="warning"
+                :closable="false"
+                title="该人员尚未登记确认身份哈希，以下仅按历史姓名与任期展示候选对照（标注待核，不会自动绑定）。"
+              />
+              <el-table v-if="historyMatchReport" v-loading="historyMatchLoading" :data="historyMatchReport.items" size="small">
+                <el-table-column prop="period" label="期间" width="75" />
+                <el-table-column prop="category" label="类别" width="85" />
+                <el-table-column label="来源/封存" width="105">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.snapshotSource === 'local' ? 'success' : 'info'">
+                      {{ row.snapshotSource === 'local' ? '本地' : '一体化' }}{{ row.sealed ? '·封存' : '' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="岗位/薪级" width="120">
+                  <template #default="{ row }">{{ formatCents(row.postSalaryCents) }} / {{ formatCents(row.gradeSalaryCents) }}</template>
+                </el-table-column>
+                <el-table-column label="应发" width="85">
+                  <template #default="{ row }">{{ formatCents(row.grossPayCents) }}</template>
+                </el-table-column>
+                <el-table-column label="对照状态" width="90">
+                  <template #default="{ row }">
+                    <el-tag
+                      size="small"
+                      :type="row.matchStatus === 'matched' ? 'success' : row.matchStatus === 'diff' ? 'danger' : 'warning'"
+                    >
+                      {{ row.matchStatus === 'matched' ? '一致' : row.matchStatus === 'diff' ? '差异' : row.matchStatus === 'pending_review' ? '待核' : '无事件' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
               </el-table>
             </template>
           </div>

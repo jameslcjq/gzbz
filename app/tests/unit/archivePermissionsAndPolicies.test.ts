@@ -8,7 +8,7 @@ describe('工资档案权限拆分与 IPC 策略守卫', () => {
   it('archiveIpc 注册的所有通道均已登记在 IPC_CHANNEL_POLICIES 且无一设置 licenseFree', () => {
     const src = readFileSync(resolve('src/main/ipc/handlers/archiveIpc.ts'), 'utf8')
     const registered = [...src.matchAll(/ipcMain\.handle\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1])
-    expect(registered.length).toBeGreaterThanOrEqual(17)
+    expect(registered.length).toBeGreaterThanOrEqual(22)
 
     for (const channel of registered) {
       expect(channel.startsWith('payroll-archive:')).toBe(true)

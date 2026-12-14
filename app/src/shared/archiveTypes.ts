@@ -237,3 +237,69 @@ export type ArchiveOfflineRestoreResult = {
   deduplicatedOriginals?: number
   totalRows?: number
 }
+
+export type ArchiveOcrEngineStatus = {
+  available: boolean
+  engineSha256: string
+  runtimeSource: 'env' | 'packaged' | 'dev-venv' | 'none'
+  message: string
+}
+
+export type ArchivePageOcrResult = {
+  jobId: string
+  runId: string
+  pageId: string
+  template: string
+  rotation: number
+  deskewAngle: number
+  rowCount: number
+  mainRowCount: number
+  continuationRowCount: number
+  unknownRowCount: number
+  warnings: string[]
+}
+
+export type ArchiveHistoryMatchBasis = 'identity_hash' | 'name_position_candidate'
+
+export type ArchiveHistorySalaryMatchItem = {
+  period: number
+  year: number
+  month: number
+  snapshotSource: 'integrated' | 'local'
+  sealed: boolean
+  category: string
+  batchId: string
+  batchName: string
+  matchBasis: ArchiveHistoryMatchBasis
+  /** 仅拥有 payroll.view 权限时返回，否则为 null。 */
+  postSalaryCents: number | null
+  gradeSalaryCents: number | null
+  postAllowanceCents: number | null
+  livingSubsidyCents: number | null
+  grossPayCents: number | null
+  netPayCents: number | null
+  relatedEventIds: string[]
+  matchStatus: 'matched' | 'diff' | 'missing_archive' | 'pending_review'
+  deltaCents: number | null
+}
+
+export type ArchivePersonHistoryMatchReport = {
+  personId: string
+  archiveNo: string
+  latestName: string
+  amountsVisible: boolean
+  hasConfirmedIdentityHash: boolean
+  items: ArchiveHistorySalaryMatchItem[]
+  unmatchedEventIds: string[]
+}
+
+export type ArchiveRebuildMatchIndexResult = {
+  unitId: string
+  rebuiltPeopleCount: number
+  indexedRows: number
+  matchedCount: number
+  diffCount: number
+  missingPayrollCount: number
+  missingArchiveCount: number
+  pendingReviewCount: number
+}

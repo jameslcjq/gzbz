@@ -707,7 +707,19 @@ const salaryApi = {
     restoreOfflineBackup: (
       mode?: 'fresh-directory' | 'replace-archive-only'
     ): Promise<import('@shared/archiveTypes').ArchiveOfflineRestoreResult> =>
-      ipcRenderer.invoke('payroll-archive:restore-offline-backup', mode)
+      ipcRenderer.invoke('payroll-archive:restore-offline-backup', mode),
+    getOcrStatus: (): Promise<import('@shared/archiveTypes').ArchiveOcrEngineStatus> =>
+      ipcRenderer.invoke('payroll-archive:ocr-status'),
+    runPageOcr: (pageId: string): Promise<import('@shared/archiveTypes').ArchivePageOcrResult> =>
+      ipcRenderer.invoke('payroll-archive:run-page-ocr', pageId),
+    cancelOcr: (jobId: string): Promise<{ cancelled: boolean }> =>
+      ipcRenderer.invoke('payroll-archive:cancel-ocr', jobId),
+    getPersonHistoryMatch: (
+      personId: string
+    ): Promise<import('@shared/archiveTypes').ArchivePersonHistoryMatchReport> =>
+      ipcRenderer.invoke('payroll-archive:person-history-match', personId),
+    rebuildMatchIndex: (): Promise<import('@shared/archiveTypes').ArchiveRebuildMatchIndexResult> =>
+      ipcRenderer.invoke('payroll-archive:rebuild-match-index')
   }
 }
 
