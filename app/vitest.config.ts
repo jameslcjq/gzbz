@@ -7,6 +7,7 @@ const require = createRequire(import.meta.url)
 const electronTests = [
   'tests/unit/archiveRestoreGuard.test.ts',
   'tests/unit/archiveStorageAndBackup.test.ts',
+  'tests/unit/archiveServiceWorkflow.test.ts',
   'tests/unit/developmentIsolation.test.ts',
   'tests/unit/temporaryPayrollOutputService.test.ts'
 ]

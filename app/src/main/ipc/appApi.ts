@@ -12,6 +12,7 @@ import { registerIntegrationIpc } from './handlers/integrationIpc'
 import { registerHistorySalaryIpc } from './handlers/historySalaryIpc'
 import { registerTemporaryPayrollIpc } from './handlers/temporaryPayrollIpc'
 import { registerUnifiedSyncIpc } from './handlers/unifiedSyncIpc'
+import { registerArchiveIpc } from './handlers/archiveIpc'
 
 import { getDatabase, getDatabasePath, run } from '../db/connection'
 import { readWorksheetMetadata } from '../db/metadata'
@@ -299,4 +300,6 @@ export function registerAppIpc(): void {
   registerWorksheetDataIpc(ipcMain)
 
   registerSyncReportsIpc(ipcMain)
+
+  registerArchiveIpc(ipcMain)
 }

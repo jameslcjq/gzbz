@@ -1,4 +1,4 @@
-export type ModuleName = 'core' | 'payroll' | 'reimbursement' | 'automation' | 'portal'
+export type ModuleName = 'core' | 'payroll' | 'reimbursement' | 'automation' | 'portal' | 'archive'
 
 export type PermissionId =
   | 'system.admin'
@@ -21,6 +21,11 @@ export type PermissionId =
   | 'automation.execute'
   | 'automation.record'
   | 'portal.access'
+  | 'archive.view'
+  | 'archive.collect'
+  | 'archive.view_original'
+  | 'archive.review'
+  | 'archive.export'
 
 type WildcardPermission = '*'
 
@@ -46,7 +51,12 @@ export const ALL_PERMISSION_IDS: readonly PermissionId[] = [
   'reimbursement.manage',
   'automation.execute',
   'automation.record',
-  'portal.access'
+  'portal.access',
+  'archive.view',
+  'archive.collect',
+  'archive.view_original',
+  'archive.review',
+  'archive.export'
 ]
 
 export const ROLE_PERMISSIONS: RolePermissionMap = {
@@ -62,7 +72,12 @@ export const ROLE_PERMISSIONS: RolePermissionMap = {
     'automation.execute',
     'automation.record',
     'portal.access',
-    'audit.read'
+    'audit.read',
+    'archive.view',
+    'archive.collect',
+    'archive.view_original',
+    'archive.review',
+    'archive.export'
   ],
   'payroll-user': ['core.read', 'payroll.view', 'payroll.edit', 'payroll.submit', 'portal.access'],
   'payroll-viewer': ['core.read', 'payroll.view'],
@@ -77,7 +92,12 @@ export const ROLE_PERMISSIONS: RolePermissionMap = {
     'automation.execute',
     'automation.record',
     'portal.access',
-    'audit.read'
+    'audit.read',
+    'archive.view',
+    'archive.collect',
+    'archive.view_original',
+    'archive.review',
+    'archive.export'
   ],
   'reimbursement-user': [
     'core.read',
@@ -86,7 +106,11 @@ export const ROLE_PERMISSIONS: RolePermissionMap = {
     'reimbursement.submit',
     'portal.access'
   ],
-  'reimbursement-viewer': ['core.read', 'reimbursement.view']
+  'reimbursement-viewer': ['core.read', 'reimbursement.view'],
+  // 独立档案与人事角色：不自动赋予任何工资明细或报账权限。
+  'archive-operator': ['core.read', 'archive.view', 'archive.collect', 'archive.view_original', 'archive.review'],
+  'archive-viewer': ['core.read', 'archive.view'],
+  'hr-operator': ['core.read', 'archive.view', 'archive.review']
 }
 
 export function splitRoleText(value: string | undefined): string[] {

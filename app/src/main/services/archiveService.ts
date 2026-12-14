@@ -1,0 +1,915 @@
+import { randomUUID } from 'node:crypto'
+import type { Database } from 'better-sqlite3'
+import type {
+  ArchiveAuditSummary,
+  ArchiveBatchImportFileResult,
+  ArchiveBatchImportResult,
+  ArchiveBatchSummary,
+  ArchiveConfirmBindingInput,
+  ArchiveCreatePersonInput,
+  ArchiveEventItem,
+  ArchiveEventKind,
+  ArchiveOriginalPreview,
+  ArchiveOverview,
+  ArchivePageDetail,
+  ArchivePageSummary,
+  ArchivePersonSummary,
+  ArchivePersonTimeline,
+  ArchivePositionItem,
+  ArchiveRecordEventInput,
+  ArchiveRevokeBindingInput,
+  ArchiveRowBindingItem,
+  ArchiveRowDetail,
+  ArchiveRowKind,
+  ArchiveRowRevisionItem,
+  ArchiveSaveRevisionInput,
+  ArchiveUnitInfo
+} from '../../shared/archiveTypes'
+import {
+  auditArchiveOriginals,
+  readArchiveOriginal,
+  storeAndRegisterArchiveOriginal
+} from './archiveStorage'
+
+function requireActor(actor: string): string {
+  const clean = String(actor ?? '').trim()
+  if (!clean) throw new Error('缺少有效经办人身份，已拒绝写入档案。')
+  return clean
+}
+
+function normalizeUnitKey(unitKey: string): string {
+  const clean = String(unitKey ?? '').trim()
+  if (!clean) throw new Error('请先在「单位设置」中配置单位名称或预算编码。')
+  return clean
+}
+
+function recordActivity(
+  db: Database,
+  unitId: string,
+  action: string,
+  actor: string,
+  targetType: string,
+  targetId: string,
+  basisRef = '',
+  detail: Record<string, unknown> = {}
+): void {
+  db.prepare(
+    `INSERT INTO archive_activity(unit_id, activity_id, action, actor, target_type, target_id, basis_ref, detail_json)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(unitId, randomUUID(), action, actor, targetType, targetId, basisRef, JSON.stringify(detail))
+}
+
+function findMissingPageNos(pageNos: number[]): number[] {
+  if (pageNos.length === 0) return []
+  const sorted = [...new Set(pageNos)].sort((a, b) => a - b)
+  const missing: number[] = []
+  const min = sorted[0]
+  const max = sorted[sorted.length - 1]
+  const present = new Set(sorted)
+  for (let p = min; p <= max; p += 1) {
+    if (!present.has(p)) missing.push(p)
+  }
+  return missing
+}
+
+function parseJsonStringArray(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) return parsed.map((v) => String(v ?? ''))
+  } catch {
+    // fallback
+  }
+  return [raw]
+}
+
+/** 幂等获取或初始化当前学校的本地 archive_units 记录。 */
+export function ensureArchiveUnit(db: Database, unitKey: string, schoolUid?: string | null): ArchiveUnitInfo {
+  const cleanKey = normalizeUnitKey(unitKey)
+  const existing = db
+    .prepare<[string], { unit_id: string; unit_key: string; school_uid: string | null }>(
+      'SELECT unit_id, unit_key, school_uid FROM archive_units WHERE unit_key = ?'
+    )
+    .get(cleanKey)
+  if (existing) {
+    return { unitId: existing.unit_id, unitKey: existing.unit_key, schoolUid: existing.school_uid ?? null }
+  }
+  // 兼容已有单校记录（不因单位名称微调重复造新校，按最先建的单位返回需人工显式管理；此处按 unit_key 精确建档）
+  const unitId = `u_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+  const cleanSchoolUid = schoolUid ? String(schoolUid).trim() || null : null
+  db.prepare('INSERT INTO archive_units(unit_id, unit_key, school_uid) VALUES(?, ?, ?)').run(
+    unitId,
+    cleanKey,
+    cleanSchoolUid
+  )
+  return { unitId, unitKey: cleanKey, schoolUid: cleanSchoolUid }
+}
+
+export function getArchiveOverview(db: Database, unit: ArchiveUnitInfo): ArchiveOverview {
+  const count = (sql: string): number =>
+    Number((db.prepare<[string], { n: number }>(sql).get(unit.unitId) ?? { n: 0 }).n)
+  return {
+    unit,
+    stats: {
+      batches: count('SELECT COUNT(DISTINCT batch_id) AS n FROM archive_pages WHERE unit_id = ?'),
+      pages: count('SELECT COUNT(*) AS n FROM archive_pages WHERE unit_id = ?'),
+      files: count('SELECT COUNT(*) AS n FROM archive_files WHERE unit_id = ?'),
+      rows: count('SELECT COUNT(*) AS n FROM archive_rows WHERE unit_id = ?'),
+      reviewedRows: count(`SELECT COUNT(DISTINCT page_id || ':' || row_id) AS n FROM archive_revisions WHERE unit_id = ?`),
+      activeBindings: count('SELECT COUNT(*) AS n FROM archive_bindings WHERE unit_id = ? AND revoked_at IS NULL'),
+      people: count('SELECT COUNT(*) AS n FROM archive_people WHERE unit_id = ?'),
+      events: count('SELECT COUNT(*) AS n FROM archive_events WHERE unit_id = ? AND revoked_at IS NULL')
+    }
+  }
+}
+
+export function listArchiveBatches(db: Database, unitId: string): ArchiveBatchSummary[] {
+  const batchRows = db
+    .prepare<[string], { batch_id: string; page_no: number; page_id: string }>(
+      'SELECT batch_id, page_no, page_id FROM archive_pages WHERE unit_id = ? ORDER BY batch_id DESC, page_no ASC'
+    )
+    .all(unitId)
+
+  const grouped = new Map<string, { pageNos: number[]; pageIds: string[] }>()
+  for (const row of batchRows) {
+    const bucket = grouped.get(row.batch_id) ?? { pageNos: [], pageIds: [] }
+    bucket.pageNos.push(row.page_no)
+    bucket.pageIds.push(row.page_id)
+    grouped.set(row.batch_id, bucket)
+  }
+
+  const rowCountStmt = db.prepare<[string, string], { n: number }>(
+    `SELECT COUNT(*) AS n FROM archive_rows r
+     JOIN archive_pages p USING(unit_id, page_id)
+     WHERE p.unit_id = ? AND p.batch_id = ?`
+  )
+  const reviewedCountStmt = db.prepare<[string, string], { n: number }>(
+    `SELECT COUNT(DISTINCT v.page_id || ':' || v.row_id) AS n FROM archive_revisions v
+     JOIN archive_pages p USING(unit_id, page_id)
+     WHERE p.unit_id = ? AND p.batch_id = ?`
+  )
+  const boundCountStmt = db.prepare<[string, string], { n: number }>(
+    `SELECT COUNT(*) AS n FROM archive_bindings b
+     JOIN archive_pages p USING(unit_id, page_id)
+     WHERE p.unit_id = ? AND p.batch_id = ? AND b.revoked_at IS NULL`
+  )
+
+  const results: ArchiveBatchSummary[] = []
+  for (const [batchId, info] of grouped.entries()) {
+    const sorted = [...info.pageNos].sort((a, b) => a - b)
+    results.push({
+      batchId,
+      pageCount: sorted.length,
+      minPageNo: sorted[0] ?? 0,
+      maxPageNo: sorted[sorted.length - 1] ?? 0,
+      missingPageNos: findMissingPageNos(sorted),
+      rowCount: Number(rowCountStmt.get(unitId, batchId)?.n ?? 0),
+      reviewedRowCount: Number(reviewedCountStmt.get(unitId, batchId)?.n ?? 0),
+      boundRowCount: Number(boundCountStmt.get(unitId, batchId)?.n ?? 0)
+    })
+  }
+  return results
+}
+
+export function listArchiveBatchPages(db: Database, unitId: string, batchId: string): ArchivePageSummary[] {
+  const rows = db
+    .prepare<
+      [string, string],
+      {
+        page_id: string
+        batch_id: string
+        page_no: number
+        file_id: string
+        sha256: string
+        byte_length: number
+      }
+    >(
+      `SELECT p.page_id, p.batch_id, p.page_no, p.file_id, f.sha256, f.byte_length
+       FROM archive_pages p
+       JOIN archive_files f USING(unit_id, file_id)
+       WHERE p.unit_id = ? AND p.batch_id = ?
+       ORDER BY p.page_no ASC`
+    )
+    .all(unitId, batchId)
+
+  const runStmt = db.prepare<[string, string], { n: number }>(
+    'SELECT COUNT(*) AS n FROM archive_runs WHERE unit_id = ? AND page_id = ?'
+  )
+  const rowStmt = db.prepare<[string, string], { total: number; unknown_n: number }>(
+    `SELECT COUNT(*) AS total, SUM(CASE WHEN kind = 'unknown' THEN 1 ELSE 0 END) AS unknown_n
+     FROM archive_rows WHERE unit_id = ? AND page_id = ?`
+  )
+  const revStmt = db.prepare<[string, string], { n: number }>(
+    'SELECT COUNT(DISTINCT row_id) AS n FROM archive_revisions WHERE unit_id = ? AND page_id = ?'
+  )
+  const bindStmt = db.prepare<[string, string], { n: number }>(
+    'SELECT COUNT(*) AS n FROM archive_bindings WHERE unit_id = ? AND page_id = ? AND revoked_at IS NULL'
+  )
+
+  return rows.map((row) => {
+    const rowStats = rowStmt.get(unitId, row.page_id) ?? { total: 0, unknown_n: 0 }
+    return {
+      pageId: row.page_id,
+      batchId: row.batch_id,
+      pageNo: row.page_no,
+      fileId: row.file_id,
+      sha256: row.sha256,
+      byteLength: row.byte_length,
+      runCount: Number(runStmt.get(unitId, row.page_id)?.n ?? 0),
+      rowCount: Number(rowStats.total ?? 0),
+      reviewedRowCount: Number(revStmt.get(unitId, row.page_id)?.n ?? 0),
+      boundRowCount: Number(bindStmt.get(unitId, row.page_id)?.n ?? 0),
+      unknownRowCount: Number(rowStats.unknown_n ?? 0)
+    }
+  })
+}
+
+export function getArchivePageDetail(db: Database, unitId: string, pageId: string): ArchivePageDetail {
+  const pageRow = db
+    .prepare<
+      [string, string],
+      {
+        page_id: string
+        batch_id: string
+        page_no: number
+        file_id: string
+        sha256: string
+        byte_length: number
+      }
+    >(
+      `SELECT p.page_id, p.batch_id, p.page_no, p.file_id, f.sha256, f.byte_length
+       FROM archive_pages p
+       JOIN archive_files f USING(unit_id, file_id)
+       WHERE p.unit_id = ? AND p.page_id = ?`
+    )
+    .get(unitId, pageId)
+  if (!pageRow) throw new Error(`未找到档案页：${pageId}`)
+
+  const runs = db
+    .prepare<[string, string], { run_id: string; engine: string; template: string; rotation: number }>(
+      'SELECT run_id, engine, template, rotation FROM archive_runs WHERE unit_id = ? AND page_id = ? ORDER BY run_id ASC'
+    )
+    .all(unitId, pageId)
+    .map((r) => ({ runId: r.run_id, engine: r.engine, template: r.template, rotation: r.rotation }))
+
+  const rawRows = db
+    .prepare<[string, string], { row_id: string; run_id: string; kind: ArchiveRowKind; raw_json: string }>(
+      'SELECT row_id, run_id, kind, raw_json FROM archive_rows WHERE unit_id = ? AND page_id = ? ORDER BY row_id ASC, run_id ASC'
+    )
+    .all(unitId, pageId)
+
+  const revRows = db
+    .prepare<
+      [string, string],
+      { row_id: string; revision: number; run_id: string; reviewed_json: string; reviewer: string; reviewed_at: string }
+    >(
+      `SELECT row_id, revision, run_id, reviewed_json, reviewer, reviewed_at
+       FROM archive_revisions WHERE unit_id = ? AND page_id = ? ORDER BY row_id ASC, revision ASC`
+    )
+    .all(unitId, pageId)
+
+  const bindRows = db
+    .prepare<
+      [string, string],
+      {
+        binding_id: string
+        row_id: string
+        revision: number
+        person_id: string
+        archive_no: string
+        historical_name: string | null
+        confirmed_by: string
+        confirmed_at: string
+        revoked_at: string | null
+        reason: string | null
+      }
+    >(
+      `SELECT b.binding_id, b.row_id, b.revision, b.person_id, p.archive_no,
+              (SELECT pos.historical_name FROM archive_positions pos
+               WHERE pos.unit_id = b.unit_id AND pos.person_id = b.person_id
+               ORDER BY pos.first_month DESC LIMIT 1) AS historical_name,
+              b.confirmed_by, b.confirmed_at, b.revoked_at, b.reason
+       FROM archive_bindings b
+       JOIN archive_people p ON p.unit_id = b.unit_id AND p.person_id = b.person_id
+       WHERE b.unit_id = ? AND b.page_id = ?
+       ORDER BY b.confirmed_at DESC, b.binding_id DESC`
+    )
+    .all(unitId, pageId)
+
+  const revByRow = new Map<string, ArchiveRowRevisionItem[]>()
+  for (const r of revRows) {
+    const list = revByRow.get(r.row_id) ?? []
+    list.push({
+      revision: r.revision,
+      runId: r.run_id,
+      reviewedCells: parseJsonStringArray(r.reviewed_json),
+      reviewer: r.reviewer,
+      reviewedAt: r.reviewed_at
+    })
+    revByRow.set(r.row_id, list)
+  }
+
+  const bindByRow = new Map<string, ArchiveRowBindingItem[]>()
+  for (const b of bindRows) {
+    const list = bindByRow.get(b.row_id) ?? []
+    list.push({
+      bindingId: b.binding_id,
+      revision: b.revision,
+      personId: b.person_id,
+      archiveNo: b.archive_no,
+      historicalName: b.historical_name ?? '',
+      confirmedBy: b.confirmed_by,
+      confirmedAt: b.confirmed_at,
+      revokedAt: b.revoked_at ?? null,
+      reason: b.reason ?? null
+    })
+    bindByRow.set(b.row_id, list)
+  }
+
+  const rows: ArchiveRowDetail[] = rawRows.map((row) => {
+    const revisions = revByRow.get(row.row_id) ?? []
+    const bindingHistory = bindByRow.get(row.row_id) ?? []
+    return {
+      rowId: row.row_id,
+      runId: row.run_id,
+      kind: row.kind,
+      rawCells: parseJsonStringArray(row.raw_json),
+      latestRevision: revisions.length > 0 ? revisions[revisions.length - 1] : null,
+      revisions,
+      activeBinding: bindingHistory.find((b) => !b.revokedAt) ?? null,
+      bindingHistory
+    }
+  })
+
+  const page: ArchivePageSummary = {
+    pageId: pageRow.page_id,
+    batchId: pageRow.batch_id,
+    pageNo: pageRow.page_no,
+    fileId: pageRow.file_id,
+    sha256: pageRow.sha256,
+    byteLength: pageRow.byte_length,
+    runCount: runs.length,
+    rowCount: rows.length,
+    reviewedRowCount: rows.filter((r) => r.latestRevision !== null).length,
+    boundRowCount: rows.filter((r) => r.activeBinding !== null).length,
+    unknownRowCount: rows.filter((r) => r.kind === 'unknown').length
+  }
+
+  return { page, runs, rows }
+}
+
+/** 批量采集导入原件到受控原件目录，建立批次页序并检测缺页与页码冲突（同批次页码不静默覆盖）。 */
+export function importArchiveBatchFiles(
+  db: Database,
+  originalsRoot: string,
+  input: {
+    unitId: string
+    batchId: string
+    files: Array<{ fileName: string; bytes: Buffer; pageNo?: number }>
+    actor: string
+    deviceId?: string
+    forbiddenRoots?: readonly string[]
+  }
+): ArchiveBatchImportResult {
+  const actor = requireActor(input.actor)
+  const batchId = String(input.batchId ?? '').trim()
+  if (!batchId) throw new Error('批次编号不能为空。')
+  if (!Array.isArray(input.files) || input.files.length === 0) {
+    throw new Error('请选择至少一个 JPEG/PNG 扫描原件。')
+  }
+  const deviceId = String(input.deviceId ?? 'local-archive-pc').trim() || 'local-archive-pc'
+
+  const existingPages = db
+    .prepare<[string, string], { page_no: number }>(
+      'SELECT page_no FROM archive_pages WHERE unit_id = ? AND batch_id = ?'
+    )
+    .all(input.unitId, batchId)
+  const occupiedPageNos = new Set(existingPages.map((p) => p.page_no))
+  let nextAutoPageNo = existingPages.reduce((max, p) => Math.max(max, p.page_no), 0) + 1
+
+  const items: ArchiveBatchImportFileResult[] = []
+  let importedCount = 0
+  let deduplicatedCount = 0
+  let skippedCount = 0
+  let failedCount = 0
+
+  for (const file of input.files) {
+    const pageNo =
+      Number.isInteger(file.pageNo) && (file.pageNo as number) > 0
+        ? (file.pageNo as number)
+        : nextAutoPageNo++
+
+    if (occupiedPageNos.has(pageNo)) {
+      skippedCount += 1
+      items.push({
+        fileName: file.fileName,
+        pageNo,
+        status: 'skipped',
+        message: `批次 ${batchId} 第 ${pageNo} 页已存在，已跳过（不覆盖既有页面）。`
+      })
+      continue
+    }
+
+    try {
+      const registered = storeAndRegisterArchiveOriginal(
+        db,
+        originalsRoot,
+        input.unitId,
+        file.bytes,
+        input.forbiddenRoots
+      )
+      const pageId = randomUUID()
+      db.transaction(() => {
+        db.prepare(
+          'INSERT INTO archive_pages(unit_id, page_id, file_id, batch_id, page_no) VALUES(?, ?, ?, ?, ?)'
+        ).run(input.unitId, pageId, registered.fileId, batchId, pageNo)
+        db.prepare(
+          `INSERT INTO archive_file_locations(unit_id, file_id, device_id, availability, ext, note)
+           VALUES(?, ?, ?, 'available', ?, '批量采集核验入库')
+           ON CONFLICT(unit_id, file_id, device_id) DO UPDATE SET
+             availability = 'available', ext = excluded.ext, verified_at = CURRENT_TIMESTAMP, note = excluded.note`
+        ).run(input.unitId, registered.fileId, deviceId, registered.ext)
+        recordActivity(db, input.unitId, 'import_page', actor, 'page', pageId, batchId, {
+          batchId,
+          pageNo,
+          fileId: registered.fileId,
+          deduplicated: registered.deduplicated
+        })
+      })()
+
+      occupiedPageNos.add(pageNo)
+      importedCount += 1
+      if (registered.deduplicated) deduplicatedCount += 1
+      items.push({
+        fileName: file.fileName,
+        pageNo,
+        pageId,
+        fileId: registered.fileId,
+        sha256: registered.sha256,
+        deduplicated: registered.deduplicated,
+        status: 'imported',
+        message: registered.deduplicated ? '原件哈希命中去重，已挂接本页。' : '原件落盘校验完成并入库。'
+      })
+    } catch (error) {
+      failedCount += 1
+      items.push({
+        fileName: file.fileName,
+        pageNo,
+        status: 'failed',
+        message: error instanceof Error ? error.message : String(error)
+      })
+    }
+  }
+
+  return {
+    batchId,
+    importedCount,
+    deduplicatedCount,
+    skippedCount,
+    failedCount,
+    missingPageNos: findMissingPageNos([...occupiedPageNos]),
+    items
+  }
+}
+
+/** 落库一次识别或人工拆行结果（仅追加，不覆盖既有行；unknown/continuation 无法被误标为已绑定）。 */
+export function recordArchiveOcrRun(
+  db: Database,
+  input: {
+    unitId: string
+    pageId: string
+    engine: string
+    template: string
+    rotation: number
+    rows: Array<{ kind: ArchiveRowKind; cells: string[] }>
+    actor: string
+  }
+): { runId: string; rowIds: string[] } {
+  const actor = requireActor(input.actor)
+  if (!Array.isArray(input.rows) || input.rows.length === 0) {
+    throw new Error('识别或录入行不能为空。')
+  }
+  const runId = randomUUID()
+  const rowIds: string[] = []
+  db.transaction(() => {
+    db.prepare(
+      'INSERT INTO archive_runs(unit_id, page_id, run_id, engine, template, rotation) VALUES(?, ?, ?, ?, ?, ?)'
+    ).run(input.unitId, input.pageId, runId, input.engine, input.template, input.rotation)
+
+    const insertRow = db.prepare(
+      'INSERT INTO archive_rows(unit_id, page_id, row_id, run_id, kind, raw_json) VALUES(?, ?, ?, ?, ?, ?)'
+    )
+    for (const row of input.rows) {
+      const rowId = randomUUID()
+      rowIds.push(rowId)
+      insertRow.run(input.unitId, input.pageId, rowId, runId, row.kind, JSON.stringify(row.cells.map((c) => String(c ?? ''))))
+    }
+    recordActivity(db, input.unitId, 'record_run', actor, 'page', input.pageId, input.template, {
+      runId,
+      engine: input.engine,
+      rowCount: rowIds.length
+    })
+  })()
+  return { runId, rowIds }
+}
+
+/** 保存人工复核更正版本（保留原识别值；若行已有效绑定，触发器会强制先带理由撤销再改）。 */
+export function saveArchiveReviewRevision(
+  db: Database,
+  unitId: string,
+  input: ArchiveSaveRevisionInput,
+  actor: string
+): ArchiveRowRevisionItem {
+  const cleanActor = requireActor(actor)
+  if (!Array.isArray(input.reviewedCells) || input.reviewedCells.length === 0) {
+    throw new Error('复核更正内容不能为空。')
+  }
+  const normalizedCells = input.reviewedCells.map((c) => String(c ?? ''))
+  return db.transaction(() => {
+    const nextRev =
+      Number(
+        (
+          db
+            .prepare<[string, string, string], { max_rev: number | null }>(
+              'SELECT MAX(revision) AS max_rev FROM archive_revisions WHERE unit_id = ? AND page_id = ? AND row_id = ?'
+            )
+            .get(unitId, input.pageId, input.rowId) ?? { max_rev: 0 }
+        ).max_rev ?? 0
+      ) + 1
+
+    db.prepare(
+      `INSERT INTO archive_revisions(unit_id, page_id, row_id, revision, run_id, reviewed_json, reviewer)
+       VALUES(?, ?, ?, ?, ?, ?, ?)`
+    ).run(unitId, input.pageId, input.rowId, nextRev, input.runId, JSON.stringify(normalizedCells), cleanActor)
+
+    recordActivity(db, unitId, 'save_revision', cleanActor, 'row', input.rowId, `v${nextRev}`, {
+      pageId: input.pageId,
+      revision: nextRev
+    })
+
+    const saved = db
+      .prepare<[string, string, string, number], { reviewed_at: string }>(
+        'SELECT reviewed_at FROM archive_revisions WHERE unit_id = ? AND page_id = ? AND row_id = ? AND revision = ?'
+      )
+      .get(unitId, input.pageId, input.rowId, nextRev)
+
+    return {
+      revision: nextRev,
+      runId: input.runId,
+      reviewedCells: normalizedCells,
+      reviewer: cleanActor,
+      reviewedAt: saved?.reviewed_at ?? new Date().toISOString()
+    }
+  })()
+}
+
+/** 人工建档人员并登记首条任职区间（单位内档案号唯一，任期重叠由触发器拦停）。 */
+export function createArchivePerson(
+  db: Database,
+  unitId: string,
+  input: ArchiveCreatePersonInput,
+  actor: string
+): ArchivePersonSummary {
+  const cleanActor = requireActor(actor)
+  const archiveNo = String(input.archiveNo ?? '').trim()
+  const historicalName = String(input.historicalName ?? '').trim()
+  const personnelNo = String(input.personnelNo ?? '').trim()
+  if (!archiveNo || !historicalName || !personnelNo) {
+    throw new Error('档案号、历史姓名与人员编号均不能为空。')
+  }
+  const personId = randomUUID()
+  const positionId = randomUUID()
+  const personUid = input.personUid ? String(input.personUid).trim() || null : null
+
+  db.transaction(() => {
+    db.prepare('INSERT INTO archive_people(unit_id, person_id, archive_no, person_uid) VALUES(?, ?, ?, ?)').run(
+      unitId,
+      personId,
+      archiveNo,
+      personUid
+    )
+    db.prepare(
+      `INSERT INTO archive_positions(unit_id, position_id, person_id, historical_name, personnel_no, first_month, last_month)
+       VALUES(?, ?, ?, ?, ?, ?, ?)`
+    ).run(unitId, positionId, personId, historicalName, personnelNo, input.firstMonth, input.lastMonth ?? null)
+
+    recordActivity(db, unitId, 'create_person', cleanActor, 'person', personId, archiveNo, {
+      archiveNo,
+      historicalName,
+      personnelNo,
+      firstMonth: input.firstMonth,
+      lastMonth: input.lastMonth ?? null
+    })
+  })()
+
+  return {
+    personId,
+    archiveNo,
+    personUid,
+    latestName: historicalName,
+    latestPersonnelNo: personnelNo,
+    positionCount: 1,
+    bindingCount: 0,
+    eventCount: 0
+  }
+}
+
+export function listArchivePeople(db: Database, unitId: string, keyword = ''): ArchivePersonSummary[] {
+  const rows = db
+    .prepare<
+      [string],
+      {
+        person_id: string
+        archive_no: string
+        person_uid: string | null
+        latest_name: string | null
+        latest_personnel_no: string | null
+        position_count: number
+        binding_count: number
+        event_count: number
+      }
+    >(
+      `SELECT p.person_id, p.archive_no, p.person_uid,
+              (SELECT pos.historical_name FROM archive_positions pos
+               WHERE pos.unit_id = p.unit_id AND pos.person_id = p.person_id
+               ORDER BY pos.first_month DESC LIMIT 1) AS latest_name,
+              (SELECT pos.personnel_no FROM archive_positions pos
+               WHERE pos.unit_id = p.unit_id AND pos.person_id = p.person_id
+               ORDER BY pos.first_month DESC LIMIT 1) AS latest_personnel_no,
+              (SELECT COUNT(*) FROM archive_positions pos WHERE pos.unit_id = p.unit_id AND pos.person_id = p.person_id) AS position_count,
+              (SELECT COUNT(*) FROM archive_bindings b WHERE b.unit_id = p.unit_id AND b.person_id = p.person_id AND b.revoked_at IS NULL) AS binding_count,
+              (SELECT COUNT(*) FROM archive_events e WHERE e.unit_id = p.unit_id AND e.person_id = p.person_id AND e.revoked_at IS NULL) AS event_count
+       FROM archive_people p
+       WHERE p.unit_id = ?
+       ORDER BY p.archive_no ASC`
+    )
+    .all(unitId)
+
+  const needle = String(keyword ?? '').trim().toLowerCase()
+  return rows
+    .map((r) => ({
+      personId: r.person_id,
+      archiveNo: r.archive_no,
+      personUid: r.person_uid ?? null,
+      latestName: r.latest_name ?? '',
+      latestPersonnelNo: r.latest_personnel_no ?? '',
+      positionCount: Number(r.position_count ?? 0),
+      bindingCount: Number(r.binding_count ?? 0),
+      eventCount: Number(r.event_count ?? 0)
+    }))
+    .filter(
+      (item) =>
+        !needle ||
+        item.archiveNo.toLowerCase().includes(needle) ||
+        item.latestName.toLowerCase().includes(needle) ||
+        item.latestPersonnelNo.toLowerCase().includes(needle)
+    )
+}
+
+export function confirmArchiveBinding(
+  db: Database,
+  unitId: string,
+  input: ArchiveConfirmBindingInput,
+  actor: string
+): { bindingId: string } {
+  const cleanActor = requireActor(actor)
+  const bindingId = randomUUID()
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO archive_bindings(unit_id, binding_id, page_id, row_id, revision, person_id, confirmed_by)
+       VALUES(?, ?, ?, ?, ?, ?, ?)`
+    ).run(unitId, bindingId, input.pageId, input.rowId, input.revision, input.personId, cleanActor)
+
+    recordActivity(db, unitId, 'confirm_binding', cleanActor, 'binding', bindingId, `v${input.revision}`, {
+      pageId: input.pageId,
+      rowId: input.rowId,
+      personId: input.personId
+    })
+  })()
+  return { bindingId }
+}
+
+export function revokeArchiveBinding(
+  db: Database,
+  unitId: string,
+  input: ArchiveRevokeBindingInput,
+  actor: string
+): void {
+  const cleanActor = requireActor(actor)
+  const reason = String(input.reason ?? '').trim()
+  if (!reason) throw new Error('撤销绑定必须填写理由。')
+  db.transaction(() => {
+    const result = db
+      .prepare(
+        `UPDATE archive_bindings SET revoked_at = CURRENT_TIMESTAMP, reason = ?
+         WHERE unit_id = ? AND binding_id = ?`
+      )
+      .run(reason, unitId, input.bindingId)
+    if (result.changes === 0) throw new Error('未找到可撤销的绑定记录。')
+    recordActivity(db, unitId, 'revoke_binding', cleanActor, 'binding', input.bindingId, reason, {})
+  })()
+}
+
+export function recordArchiveEvent(
+  db: Database,
+  unitId: string,
+  input: ArchiveRecordEventInput,
+  actor: string
+): { eventId: string } {
+  const cleanActor = requireActor(actor)
+  const eventId = randomUUID()
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO archive_events(
+         unit_id, event_id, person_id, event_kind, approval_date,
+         benefit_month, pay_month, backpay_end_month, amount_cents, raw_amount_text,
+         basis_ref, binding_id, recorded_by
+       ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      unitId,
+      eventId,
+      input.personId,
+      input.eventKind,
+      input.approvalDate ?? null,
+      input.benefitMonth ?? null,
+      input.payMonth ?? null,
+      input.backpayEndMonth ?? null,
+      input.amountCents ?? null,
+      String(input.rawAmountText ?? ''),
+      String(input.basisRef ?? ''),
+      input.bindingId ?? null,
+      cleanActor
+    )
+    recordActivity(db, unitId, 'record_event', cleanActor, 'event', eventId, String(input.basisRef ?? ''), {
+      personId: input.personId,
+      eventKind: input.eventKind
+    })
+  })()
+  return { eventId }
+}
+
+export function getArchivePersonTimeline(db: Database, unitId: string, personId: string): ArchivePersonTimeline {
+  const person = listArchivePeople(db, unitId).find((p) => p.personId === personId)
+  if (!person) throw new Error(`未找到人员档案：${personId}`)
+
+  const positions: ArchivePositionItem[] = db
+    .prepare<
+      [string, string],
+      { position_id: string; historical_name: string; personnel_no: string; first_month: number; last_month: number | null }
+    >(
+      `SELECT position_id, historical_name, personnel_no, first_month, last_month
+       FROM archive_positions WHERE unit_id = ? AND person_id = ? ORDER BY first_month ASC`
+    )
+    .all(unitId, personId)
+    .map((p) => ({
+      positionId: p.position_id,
+      historicalName: p.historical_name,
+      personnelNo: p.personnel_no,
+      firstMonth: p.first_month,
+      lastMonth: p.last_month ?? null
+    }))
+
+  const bindings = db
+    .prepare<
+      [string, string],
+      {
+        binding_id: string
+        page_id: string
+        batch_id: string
+        page_no: number
+        row_id: string
+        revision: number
+        confirmed_by: string
+        confirmed_at: string
+        revoked_at: string | null
+        reason: string | null
+      }
+    >(
+      `SELECT b.binding_id, b.page_id, p.batch_id, p.page_no, b.row_id, b.revision,
+              b.confirmed_by, b.confirmed_at, b.revoked_at, b.reason
+       FROM archive_bindings b
+       JOIN archive_pages p USING(unit_id, page_id)
+       WHERE b.unit_id = ? AND b.person_id = ?
+       ORDER BY b.confirmed_at DESC`
+    )
+    .all(unitId, personId)
+    .map((b) => ({
+      bindingId: b.binding_id,
+      pageId: b.page_id,
+      batchId: b.batch_id,
+      pageNo: b.page_no,
+      rowId: b.row_id,
+      revision: b.revision,
+      personId,
+      archiveNo: person.archiveNo,
+      historicalName: person.latestName,
+      confirmedBy: b.confirmed_by,
+      confirmedAt: b.confirmed_at,
+      revokedAt: b.revoked_at ?? null,
+      reason: b.reason ?? null
+    }))
+
+  const events: ArchiveEventItem[] = db
+    .prepare<
+      [string, string],
+      {
+        event_id: string
+        event_kind: ArchiveEventKind
+        approval_date: string | null
+        benefit_month: number | null
+        pay_month: number | null
+        backpay_end_month: number | null
+        amount_cents: number | null
+        raw_amount_text: string
+        basis_ref: string
+        binding_id: string | null
+        recorded_by: string
+        recorded_at: string
+        revoked_at: string | null
+        revoke_reason: string | null
+        hub_event_uid: string | null
+        hub_event_version: number | null
+        hub_ack_status: string | null
+      }
+    >(
+      `SELECT event_id, event_kind, approval_date, benefit_month, pay_month, backpay_end_month,
+              amount_cents, raw_amount_text, basis_ref, binding_id, recorded_by, recorded_at,
+              revoked_at, revoke_reason, hub_event_uid, hub_event_version, hub_ack_status
+       FROM archive_events WHERE unit_id = ? AND person_id = ?
+       ORDER BY coalesce(benefit_month, 999999) DESC, recorded_at DESC`
+    )
+    .all(unitId, personId)
+    .map((e) => ({
+      eventId: e.event_id,
+      eventKind: e.event_kind,
+      approvalDate: e.approval_date ?? null,
+      benefitMonth: e.benefit_month ?? null,
+      payMonth: e.pay_month ?? null,
+      backpayEndMonth: e.backpay_end_month ?? null,
+      amountCents: e.amount_cents ?? null,
+      rawAmountText: e.raw_amount_text,
+      basisRef: e.basis_ref,
+      bindingId: e.binding_id ?? null,
+      recordedBy: e.recorded_by,
+      recordedAt: e.recorded_at,
+      revokedAt: e.revoked_at ?? null,
+      revokeReason: e.revoke_reason ?? null,
+      hubEventUid: e.hub_event_uid ?? null,
+      hubEventVersion: e.hub_event_version ?? null,
+      hubAckStatus: e.hub_ack_status ?? null
+    }))
+
+  return { person, positions, bindings, events }
+}
+
+/** 读取原图并返回 dataUrl，实时校验 SHA-256，绝不向渲染层泄露本机绝对路径。 */
+export function readArchiveFilePreview(
+  db: Database,
+  originalsRoot: string,
+  unitId: string,
+  fileId: string,
+  actor: string,
+  forbiddenRoots: readonly string[] = []
+): ArchiveOriginalPreview {
+  const cleanActor = requireActor(actor)
+  const fileRow = db
+    .prepare<[string, string], { sha256: string; byte_length: number }>(
+      'SELECT sha256, byte_length FROM archive_files WHERE unit_id = ? AND file_id = ?'
+    )
+    .get(unitId, fileId)
+  if (!fileRow) throw new Error(`未找到原件登记记录：${fileId}`)
+
+  const original = readArchiveOriginal(originalsRoot, unitId, fileRow.sha256, fileRow.byte_length, forbiddenRoots)
+  recordActivity(db, unitId, 'view_original', cleanActor, 'file', fileId, fileRow.sha256.slice(0, 12), {})
+  const mime = original.ext === 'png' ? 'image/png' : 'image/jpeg'
+  return {
+    fileId,
+    sha256: fileRow.sha256,
+    ext: original.ext,
+    byteLength: original.bytes.length,
+    dataUrl: `data:${mime};base64,${original.bytes.toString('base64')}`
+  }
+}
+
+export function buildArchiveAuditSummary(
+  db: Database,
+  originalsRoot: string,
+  forbiddenRoots: readonly string[] = []
+): ArchiveAuditSummary {
+  const report = auditArchiveOriginals(db, originalsRoot, forbiddenRoots)
+  return {
+    checkedAt: report.checkedAt,
+    totalDbFiles: report.totalDbFiles,
+    verifiedCount: report.verifiedCount,
+    missingCount: report.missing.length,
+    corruptedCount: report.corrupted.length,
+    orphanCount: report.orphans.length,
+    stagingLeftoverCount: report.stagingLeftovers.length,
+    healthy: report.healthy,
+    details: {
+      missing: report.missing,
+      corrupted: report.corrupted,
+      orphans: report.orphans,
+      stagingLeftovers: report.stagingLeftovers
+    }
+  }
+}

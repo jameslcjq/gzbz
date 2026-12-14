@@ -654,7 +654,61 @@ const salaryApi = {
       generated,
       subjectSelections
     ),
-
+  payrollArchive: {
+    getOverview: (): Promise<import('@shared/archiveTypes').ArchiveOverview> =>
+      ipcRenderer.invoke('payroll-archive:overview'),
+    listBatches: (): Promise<import('@shared/archiveTypes').ArchiveBatchSummary[]> =>
+      ipcRenderer.invoke('payroll-archive:list-batches'),
+    listPages: (batchId: string): Promise<import('@shared/archiveTypes').ArchivePageSummary[]> =>
+      ipcRenderer.invoke('payroll-archive:list-pages', batchId),
+    getPageDetail: (pageId: string): Promise<import('@shared/archiveTypes').ArchivePageDetail> =>
+      ipcRenderer.invoke('payroll-archive:get-page-detail', pageId),
+    listPeople: (keyword?: string): Promise<import('@shared/archiveTypes').ArchivePersonSummary[]> =>
+      ipcRenderer.invoke('payroll-archive:list-people', keyword),
+    getPersonTimeline: (personId: string): Promise<import('@shared/archiveTypes').ArchivePersonTimeline> =>
+      ipcRenderer.invoke('payroll-archive:person-timeline', personId),
+    viewOriginal: (fileId: string): Promise<import('@shared/archiveTypes').ArchiveOriginalPreview> =>
+      ipcRenderer.invoke('payroll-archive:view-original', fileId),
+    pickAndImport: (
+      batchId: string
+    ): Promise<import('@shared/archiveTypes').ArchiveBatchImportResult | { cancelled: true }> =>
+      ipcRenderer.invoke('payroll-archive:pick-and-import', batchId),
+    recordManualRow: (input: {
+      pageId: string
+      kind: import('@shared/archiveTypes').ArchiveRowKind
+      cells: string[]
+      template?: string
+    }): Promise<{ runId: string; rowIds: string[] }> =>
+      ipcRenderer.invoke('payroll-archive:record-manual-row', input),
+    saveRevision: (
+      input: import('@shared/archiveTypes').ArchiveSaveRevisionInput
+    ): Promise<import('@shared/archiveTypes').ArchiveRowRevisionItem> =>
+      ipcRenderer.invoke('payroll-archive:save-revision', input),
+    createPerson: (
+      input: import('@shared/archiveTypes').ArchiveCreatePersonInput
+    ): Promise<import('@shared/archiveTypes').ArchivePersonSummary> =>
+      ipcRenderer.invoke('payroll-archive:create-person', input),
+    confirmBinding: (
+      input: import('@shared/archiveTypes').ArchiveConfirmBindingInput
+    ): Promise<{ bindingId: string }> =>
+      ipcRenderer.invoke('payroll-archive:confirm-binding', input),
+    revokeBinding: (
+      input: import('@shared/archiveTypes').ArchiveRevokeBindingInput
+    ): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('payroll-archive:revoke-binding', input),
+    recordEvent: (
+      input: import('@shared/archiveTypes').ArchiveRecordEventInput
+    ): Promise<{ eventId: string }> =>
+      ipcRenderer.invoke('payroll-archive:record-event', input),
+    auditOriginals: (): Promise<import('@shared/archiveTypes').ArchiveAuditSummary> =>
+      ipcRenderer.invoke('payroll-archive:audit-originals'),
+    exportOfflineBackup: (): Promise<import('@shared/archiveTypes').ArchiveOfflineExportResult> =>
+      ipcRenderer.invoke('payroll-archive:export-offline-backup'),
+    restoreOfflineBackup: (
+      mode?: 'fresh-directory' | 'replace-archive-only'
+    ): Promise<import('@shared/archiveTypes').ArchiveOfflineRestoreResult> =>
+      ipcRenderer.invoke('payroll-archive:restore-offline-backup', mode)
+  }
 }
 
 contextBridge.exposeInMainWorld('salaryApi', salaryApi)

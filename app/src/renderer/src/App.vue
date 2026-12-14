@@ -45,6 +45,7 @@ const TemporaryPayrollPage = defineAsyncComponent(() => import('./components/Tem
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
 const HistorySalaryPage = defineAsyncComponent(() => import('./components/HistorySalaryPage.vue'))
 const ReimbursementWorkspace = defineAsyncComponent(() => import('./components/ReimbursementWorkspace.vue'))
+const ArchivePage = defineAsyncComponent(() => import('./components/ArchivePage.vue'))
 import { internalToolsEnabled } from './internalToolsMode'
 import type {
   BudgetProjectCodeResult,
@@ -108,6 +109,9 @@ const activeModuleKey = ref((visibleModules[0] ?? modules[0]).key)
 const hasVisitedPayrollModule = ref(activeModuleKey.value === 'payroll')
 const hasVisitedIntegrationModule = ref(activeModuleKey.value === 'integration')
 const hasVisitedReimbursementModule = ref(activeModuleKey.value === 'reimbursement')
+const hasVisitedArchiveModule = ref(activeModuleKey.value === 'archive')
+const archiveEntryStorageKey = 'salary-system:archive-entry-enabled'
+const archiveEntryEnabled = ref(localStorage.getItem(archiveEntryStorageKey) !== '0')
 // 工资表格大块（工资数据/乡镇/房补）共用一个 WorksheetView；
 // 一体化、工资业务、报账业务这三个模块没有自己的工作表侧栏。
 const showWorksheetGroup = computed(() => !nonWorksheetModuleKeys.has(activeModuleKey.value))
@@ -170,6 +174,7 @@ const modulePermissionMap: Record<string, PermissionId[]> = {
   integrated: ['payroll.view'],
   payroll: ['payroll.view'],
   reimbursement: ['reimbursement.view'],
+  archive: ['archive.view'],
   budget: ['payroll.view'],
   township: ['payroll.view'],
   housing: ['payroll.view'],
@@ -191,8 +196,22 @@ function canUseModule(moduleKey: string): boolean {
 }
 
 const authorizedModules = computed(() =>
-  modules.filter((module) => !module.hidden && canUseModule(module.key))
+  modules.filter(
+    (module) =>
+      !module.hidden &&
+      (module.key !== 'archive' || archiveEntryEnabled.value) &&
+      canUseModule(module.key)
+  )
 )
+
+function setArchiveEntryEnabled(enabled: boolean): void {
+  archiveEntryEnabled.value = enabled
+  localStorage.setItem(archiveEntryStorageKey, enabled ? '1' : '0')
+  if (!enabled && activeModuleKey.value === 'archive') {
+    const fallback = authorizedModules.value[0]
+    if (fallback) activeModuleKey.value = fallback.key
+  }
+}
 
 const canViewSystemNotice = computed(() =>
   canUseAnyPermission(['audit.read', 'payroll.view', 'reimbursement.view'])
@@ -339,6 +358,9 @@ watch(activeModuleKey, () => {
   }
   if (activeModuleKey.value === 'reimbursement') {
     hasVisitedReimbursementModule.value = true
+  }
+  if (activeModuleKey.value === 'archive') {
+    hasVisitedArchiveModule.value = true
   }
   if (showWorksheetGroup.value) {
     hasVisitedWorksheetGroup.value = true
@@ -993,6 +1015,15 @@ onUnmounted(() => {
             <span>采集助手</span>
           </button>
         </el-tooltip>
+        <el-tooltip
+          v-if="!archiveEntryEnabled && canUsePermission('archive.view')"
+          content="重新启用工资档案入口"
+          placement="bottom"
+        >
+          <button class="md-icon-btn" @click="setArchiveEntryEnabled(true)">
+            <el-icon><Tickets /></el-icon>
+          </button>
+        </el-tooltip>
         <el-tooltip v-if="canUseAnyPermission(['core.write', 'core.backup'])" content="设置 / 备份" placement="bottom">
           <button class="md-icon-btn" @click="openSettings()">
             <el-icon><Setting /></el-icon>
@@ -1013,6 +1044,14 @@ onUnmounted(() => {
       <ReimbursementWorkspace
         v-if="hasVisitedReimbursementModule"
         v-show="activeModuleKey === 'reimbursement'"
+      />
+
+      <ArchivePage
+        v-if="hasVisitedArchiveModule && archiveEntryEnabled"
+        v-show="activeModuleKey === 'archive'"
+        :active="activeModuleKey === 'archive'"
+        :permissions="authSession.permissions"
+        @disable-entry="setArchiveEntryEnabled(false)"
       />
 
       <template v-if="hasVisitedPayrollModule">

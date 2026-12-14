@@ -1,0 +1,333 @@
+import { dialog, type IpcMain } from 'electron'
+import { basename } from 'node:path'
+import { readFileSync } from 'node:fs'
+import {
+  archiveOriginalsRoot,
+  businessImportRoot,
+  dataOutputRoot,
+  dataRoot,
+  desktopInstallRoot,
+  payrollInstance,
+  salaryOutputRoot
+} from '../../config/paths'
+import { closeDatabase, getDatabase, getDatabasePath } from '../../db/connection'
+import { getCurrentAuthSession } from '../../core/auth/authService'
+import { readUnitSettings } from '../../services/unitSettings'
+import { getBackupFolder } from '../../services/backup'
+import { withExclusiveBusinessOperation } from '../../services/businessOperationGate'
+import {
+  ARCHIVE_BACKUP_EXTENSION,
+  createArchiveOfflineBackup,
+  restoreArchiveOfflineBackup,
+  type RestoreArchiveOfflineBackupMode
+} from '../../services/archiveBackup'
+import {
+  buildArchiveAuditSummary,
+  confirmArchiveBinding,
+  createArchivePerson,
+  ensureArchiveUnit,
+  getArchiveOverview,
+  getArchivePageDetail,
+  getArchivePersonTimeline,
+  importArchiveBatchFiles,
+  listArchiveBatches,
+  listArchiveBatchPages,
+  listArchivePeople,
+  readArchiveFilePreview,
+  recordArchiveEvent,
+  recordArchiveOcrRun,
+  revokeArchiveBinding,
+  saveArchiveReviewRevision
+} from '../../services/archiveService'
+import type {
+  ArchiveAuditSummary,
+  ArchiveBatchImportResult,
+  ArchiveBatchSummary,
+  ArchiveConfirmBindingInput,
+  ArchiveCreatePersonInput,
+  ArchiveOfflineExportResult,
+  ArchiveOfflineRestoreResult,
+  ArchiveOriginalPreview,
+  ArchiveOverview,
+  ArchivePageDetail,
+  ArchivePageSummary,
+  ArchivePersonSummary,
+  ArchivePersonTimeline,
+  ArchiveRecordEventInput,
+  ArchiveRevokeBindingInput,
+  ArchiveRowKind,
+  ArchiveRowRevisionItem,
+  ArchiveSaveRevisionInput
+} from '../../../shared/archiveTypes'
+
+function getForbiddenRoots(): string[] {
+  return [dataRoot, businessImportRoot, salaryOutputRoot, dataOutputRoot, desktopInstallRoot]
+}
+
+function resolveSessionActor(): string {
+  const session = getCurrentAuthSession()
+  if (!session.authenticated) {
+    throw new Error('请先登录后再执行工资档案操作。')
+  }
+  const actor = String(session.displayName || session.username || '').trim()
+  if (!actor) throw new Error('当前登录会话缺少有效用户名。')
+  return actor
+}
+
+async function resolveCurrentArchiveUnit() {
+  const [database, unitSettings] = await Promise.all([getDatabase(), readUnitSettings()])
+  const unitKey = String(unitSettings.unitImportCode || unitSettings.unitFullName || '').trim()
+  if (!unitKey) {
+    throw new Error('请先在「单位设置」中填写单位全称或预算编码，再使用工资档案模块。')
+  }
+  const unit = ensureArchiveUnit(database, unitKey)
+  return { database, unit }
+}
+
+function parsePageNoFromFileName(fileName: string): number | undefined {
+  const stem = fileName.replace(/\.[^.]+$/, '')
+  const match = stem.match(/(?:^|[^\d])(\d{1,4})$/)
+  if (!match) return undefined
+  const num = Number(match[1])
+  return Number.isInteger(num) && num > 0 ? num : undefined
+}
+
+export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
+  ipcMain.handle('payroll-archive:overview', async (): Promise<ArchiveOverview> => {
+    const { database, unit } = await resolveCurrentArchiveUnit()
+    return getArchiveOverview(database, unit)
+  })
+
+  ipcMain.handle('payroll-archive:list-batches', async (): Promise<ArchiveBatchSummary[]> => {
+    const { database, unit } = await resolveCurrentArchiveUnit()
+    return listArchiveBatches(database, unit.unitId)
+  })
+
+  ipcMain.handle(
+    'payroll-archive:list-pages',
+    async (_event, batchId: string): Promise<ArchivePageSummary[]> => {
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return listArchiveBatchPages(database, unit.unitId, String(batchId ?? '').trim())
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:get-page-detail',
+    async (_event, pageId: string): Promise<ArchivePageDetail> => {
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return getArchivePageDetail(database, unit.unitId, String(pageId ?? '').trim())
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:list-people',
+    async (_event, keyword?: string): Promise<ArchivePersonSummary[]> => {
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return listArchivePeople(database, unit.unitId, String(keyword ?? ''))
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:person-timeline',
+    async (_event, personId: string): Promise<ArchivePersonTimeline> => {
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return getArchivePersonTimeline(database, unit.unitId, String(personId ?? '').trim())
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:view-original',
+    async (_event, fileId: string): Promise<ArchiveOriginalPreview> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return readArchiveFilePreview(
+        database,
+        archiveOriginalsRoot,
+        unit.unitId,
+        String(fileId ?? '').trim(),
+        actor,
+        getForbiddenRoots()
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:pick-and-import',
+    async (_event, batchId: string): Promise<ArchiveBatchImportResult | { cancelled: true }> => {
+      const actor = resolveSessionActor()
+      const cleanBatch = String(batchId ?? '').trim()
+      if (!cleanBatch) throw new Error('请先输入采集批次编号（例如 2026-调资审批）。')
+
+      const picked = await dialog.showOpenDialog({
+        title: '选择工资档案扫描原件（JPEG/PNG）',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '扫描图片', extensions: ['jpg', 'jpeg', 'png'] }]
+      })
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { cancelled: true }
+      }
+
+      const files = picked.filePaths
+        .map((filePath) => {
+          const fileName = basename(filePath)
+          return {
+            fileName,
+            bytes: readFileSync(filePath),
+            pageNo: parsePageNoFromFileName(fileName)
+          }
+        })
+        .sort((a, b) => (a.pageNo ?? 999999) - (b.pageNo ?? 999999) || a.fileName.localeCompare(b.fileName, 'zh-CN'))
+
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return importArchiveBatchFiles(database, archiveOriginalsRoot, {
+        unitId: unit.unitId,
+        batchId: cleanBatch,
+        files,
+        actor,
+        deviceId: `desktop-${payrollInstance.id}`,
+        forbiddenRoots: getForbiddenRoots()
+      })
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:record-manual-row',
+    async (
+      _event,
+      input: { pageId: string; kind: ArchiveRowKind; cells: string[]; template?: string }
+    ): Promise<{ runId: string; rowIds: string[] }> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return recordArchiveOcrRun(database, {
+        unitId: unit.unitId,
+        pageId: String(input?.pageId ?? '').trim(),
+        engine: 'manual',
+        template: String(input?.template ?? 'manual-entry').trim() || 'manual-entry',
+        rotation: 0,
+        rows: [{ kind: input?.kind ?? 'unknown', cells: Array.isArray(input?.cells) ? input.cells : [] }],
+        actor
+      })
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:save-revision',
+    async (_event, input: ArchiveSaveRevisionInput): Promise<ArchiveRowRevisionItem> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return saveArchiveReviewRevision(database, unit.unitId, input, actor)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:create-person',
+    async (_event, input: ArchiveCreatePersonInput): Promise<ArchivePersonSummary> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return createArchivePerson(database, unit.unitId, input, actor)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:confirm-binding',
+    async (_event, input: ArchiveConfirmBindingInput): Promise<{ bindingId: string }> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return confirmArchiveBinding(database, unit.unitId, input, actor)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:revoke-binding',
+    async (_event, input: ArchiveRevokeBindingInput): Promise<{ ok: true }> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      revokeArchiveBinding(database, unit.unitId, input, actor)
+      return { ok: true }
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:record-event',
+    async (_event, input: ArchiveRecordEventInput): Promise<{ eventId: string }> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return recordArchiveEvent(database, unit.unitId, input, actor)
+    }
+  )
+
+  ipcMain.handle('payroll-archive:audit-originals', async (): Promise<ArchiveAuditSummary> => {
+    const { database } = await resolveCurrentArchiveUnit()
+    return buildArchiveAuditSummary(database, archiveOriginalsRoot, getForbiddenRoots())
+  })
+
+  ipcMain.handle(
+    'payroll-archive:export-offline-backup',
+    async (): Promise<ArchiveOfflineExportResult> => {
+      const { unit } = await resolveCurrentArchiveUnit()
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      const picked = await dialog.showSaveDialog({
+        title: '导出独立离线工资档案备份包',
+        defaultPath: `${unit.unitKey}-工资档案-${stamp}.${ARCHIVE_BACKUP_EXTENSION}`,
+        filters: [{ name: '工资档案离线备份包', extensions: [ARCHIVE_BACKUP_EXTENSION] }]
+      })
+      if (picked.canceled || !picked.filePath) {
+        return { cancelled: true }
+      }
+
+      const result = await createArchiveOfflineBackup({
+        sourceDbPath: getDatabasePath(),
+        originalsRoot: archiveOriginalsRoot,
+        outputFilePath: picked.filePath,
+        instanceId: payrollInstance.id,
+        forbiddenRoots: getForbiddenRoots()
+      })
+      return {
+        outputFilePath: result.outputFilePath,
+        totalRows: result.manifest.indexDatabase.totalRows,
+        originalCount: result.manifest.originals.length,
+        orphanCount: result.orphanCount
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:restore-offline-backup',
+    async (_event, mode: RestoreArchiveOfflineBackupMode = 'fresh-directory'): Promise<ArchiveOfflineRestoreResult> => {
+      const { unit } = await resolveCurrentArchiveUnit()
+      const picked = await dialog.showOpenDialog({
+        title: '选择离线工资档案备份包进行恢复',
+        properties: ['openFile'],
+        filters: [{ name: '工资档案离线备份包', extensions: [ARCHIVE_BACKUP_EXTENSION] }]
+      })
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { cancelled: true }
+      }
+
+      const backupFilePath = picked.filePaths[0]
+      const targetDbPath = getDatabasePath()
+      const restoreMode: RestoreArchiveOfflineBackupMode =
+        mode === 'replace-archive-only' ? 'replace-archive-only' : 'fresh-directory'
+
+      return withExclusiveBusinessOperation('恢复离线工资档案包', async () => {
+        await closeDatabase()
+        const restored = await restoreArchiveOfflineBackup({
+          backupFilePath,
+          targetDbPath,
+          targetOriginalsRoot: archiveOriginalsRoot,
+          mode: restoreMode,
+          expectedInstanceId: payrollInstance.id,
+          expectedUnitKeys: [unit.unitKey],
+          preRestoreSnapshotDir: getBackupFolder(),
+          forbiddenRoots: getForbiddenRoots()
+        })
+        return {
+          backupFilePath,
+          restoredOriginals: restored.restoredOriginals,
+          deduplicatedOriginals: restored.deduplicatedOriginals,
+          totalRows: restored.manifest.indexDatabase.totalRows
+        }
+      })
+    }
+  )
+}
