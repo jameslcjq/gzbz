@@ -1,7 +1,9 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Database } from 'better-sqlite3'
 import type {
   ArchiveAuditSummary,
+  ArchiveBatchCreatePeopleResult,
+  ArchiveBatchCreatePersonItem,
   ArchiveBatchImportFileResult,
   ArchiveBatchImportResult,
   ArchiveBatchSummary,
@@ -12,6 +14,7 @@ import type {
   ArchiveOriginalPreview,
   ArchiveOverview,
   ArchivePageDetail,
+  ArchivePageOcrLayoutMeta,
   ArchivePageSummary,
   ArchivePersonSummary,
   ArchivePersonTimeline,
@@ -22,6 +25,7 @@ import type {
   ArchiveRowDetail,
   ArchiveRowKind,
   ArchiveRowRevisionItem,
+  ArchiveSalaryCandidatePerson,
   ArchiveSaveRevisionInput,
   ArchiveUnitInfo
 } from '../../shared/archiveTypes'
@@ -223,6 +227,56 @@ export function listArchiveBatchPages(db: Database, unitId: string, batchId: str
   })
 }
 
+const VOIDED_ROW_MARKER = '__ARCHIVE_ROW_VOIDED__'
+
+function parseVoidedRevision(cells: string[]): { voided: boolean; reason: string | null } {
+  if (cells.length >= 1 && cells[0] === VOIDED_ROW_MARKER) {
+    return { voided: true, reason: cells[1] ? String(cells[1]) : '纸面已划掉/作废' }
+  }
+  return { voided: false, reason: null }
+}
+
+function loadLatestPageOcrLayoutMeta(db: Database, unitId: string, pageId: string): ArchivePageOcrLayoutMeta | null {
+  const job = db
+    .prepare<[string, string], { payload_json: string }>(
+      `SELECT payload_json FROM archive_jobs
+       WHERE unit_id = ? AND job_kind = 'ocr' AND target_ref = ? AND status = 'succeeded'
+       ORDER BY rowid DESC LIMIT 1`
+    )
+    .get(unitId, pageId)
+  if (!job?.payload_json) return null
+  try {
+    const parsed = JSON.parse(job.payload_json) as Record<string, unknown>
+    if (
+      typeof parsed.runId !== 'string' ||
+      typeof parsed.width !== 'number' ||
+      typeof parsed.height !== 'number' ||
+      !Array.isArray(parsed.headings)
+    ) {
+      return null
+    }
+    const turn = Number(parsed.turn)
+    return {
+      runId: parsed.runId,
+      template: String(parsed.template ?? ''),
+      turn: (turn === 1 || turn === 2 || turn === 3 ? turn : 0) as 0 | 1 | 2 | 3,
+      angle: Number(parsed.angle) || 0,
+      width: parsed.width,
+      height: parsed.height,
+      xs: Array.isArray(parsed.xs) ? parsed.xs.map((n) => Number(n)) : [],
+      bands: Array.isArray(parsed.bands)
+        ? parsed.bands
+            .filter((b): b is number[] => Array.isArray(b) && b.length === 2)
+            .map((b) => [Number(b[0]), Number(b[1])] as [number, number])
+        : [],
+      headings: parsed.headings.map((h) => String(h ?? '')),
+      warnings: Array.isArray(parsed.warnings) ? parsed.warnings.map((w) => String(w ?? '')) : []
+    }
+  } catch {
+    return null
+  }
+}
+
 export function getArchivePageDetail(db: Database, unitId: string, pageId: string): ArchivePageDetail {
   const pageRow = db
     .prepare<
@@ -253,7 +307,7 @@ export function getArchivePageDetail(db: Database, unitId: string, pageId: strin
 
   const rawRows = db
     .prepare<[string, string], { row_id: string; run_id: string; kind: ArchiveRowKind; raw_json: string }>(
-      'SELECT row_id, run_id, kind, raw_json FROM archive_rows WHERE unit_id = ? AND page_id = ? ORDER BY row_id ASC, run_id ASC'
+      'SELECT row_id, run_id, kind, raw_json FROM archive_rows WHERE unit_id = ? AND page_id = ? ORDER BY rowid ASC'
     )
     .all(unitId, pageId)
 
@@ -325,15 +379,28 @@ export function getArchivePageDetail(db: Database, unitId: string, pageId: strin
     bindByRow.set(b.row_id, list)
   }
 
+  const layoutMeta = loadLatestPageOcrLayoutMeta(db, unitId, pageId)
+  const indexByRun = new Map<string, number>()
+
   const rows: ArchiveRowDetail[] = rawRows.map((row) => {
+    const idxInRun = indexByRun.get(row.run_id) ?? 0
+    indexByRun.set(row.run_id, idxInRun + 1)
     const revisions = revByRow.get(row.row_id) ?? []
+    const latestRevision = revisions.length > 0 ? revisions[revisions.length - 1] : null
+    const voidInfo = latestRevision ? parseVoidedRevision(latestRevision.reviewedCells) : { voided: false, reason: null }
     const bindingHistory = bindByRow.get(row.row_id) ?? []
+    const warning =
+      layoutMeta && layoutMeta.runId === row.run_id ? String(layoutMeta.warnings[idxInRun] ?? '') : ''
     return {
       rowId: row.row_id,
       runId: row.run_id,
+      rowIndex: idxInRun,
       kind: row.kind,
       rawCells: parseJsonStringArray(row.raw_json),
-      latestRevision: revisions.length > 0 ? revisions[revisions.length - 1] : null,
+      warning,
+      voided: voidInfo.voided,
+      voidReason: voidInfo.reason,
+      latestRevision,
       revisions,
       activeBinding: bindingHistory.find((b) => !b.revokedAt) ?? null,
       bindingHistory
@@ -354,7 +421,7 @@ export function getArchivePageDetail(db: Database, unitId: string, pageId: strin
     unknownRowCount: rows.filter((r) => r.kind === 'unknown').length
   }
 
-  return { page, runs, rows }
+  return { page, runs, layoutMeta, rows }
 }
 
 /** 批量采集导入原件到受控原件目录，建立批次页序并检测缺页与页码冲突（同批次页码不静默覆盖）。 */
@@ -672,6 +739,15 @@ export function confirmArchiveBinding(
   actor: string
 ): { bindingId: string } {
   const cleanActor = requireActor(actor)
+  const revRow = db
+    .prepare<[string, string, string, number], { reviewed_json: string }>(
+      `SELECT reviewed_json FROM archive_revisions
+       WHERE unit_id = ? AND page_id = ? AND row_id = ? AND revision = ?`
+    )
+    .get(unitId, input.pageId, input.rowId, input.revision)
+  if (revRow && parseVoidedRevision(parseJsonStringArray(revRow.reviewed_json)).voided) {
+    throw new Error('该行已标记为纸面划掉/作废，禁止关联到档案人员。')
+  }
   const bindingId = randomUUID()
   db.transaction(() => {
     db.prepare(
@@ -686,6 +762,28 @@ export function confirmArchiveBinding(
     })
   })()
   return { bindingId }
+}
+
+/** 将纸面被手动画线划掉/作废的行记录为不可绑定的复核版本（仍保留 archive_rows 原始识别值与审计链）。 */
+export function markArchiveRowVoided(
+  db: Database,
+  unitId: string,
+  input: { pageId: string; rowId: string; runId: string; reason?: string },
+  actor: string
+): ArchiveRowRevisionItem {
+  const cleanActor = requireActor(actor)
+  const reason = String(input.reason ?? '').trim() || '纸面划掉/作废'
+  return saveArchiveReviewRevision(
+    db,
+    unitId,
+    {
+      pageId: input.pageId,
+      rowId: input.rowId,
+      runId: input.runId,
+      reviewedCells: [VOIDED_ROW_MARKER, reason]
+    },
+    cleanActor
+  )
 }
 
 export function revokeArchiveBinding(
@@ -911,5 +1009,223 @@ export function buildArchiveAuditSummary(
       orphans: report.orphans,
       stagingLeftovers: report.stagingLeftovers
     }
+  }
+}
+
+function maskIdentityNumber(idCard: string): string {
+  const clean = String(idCard ?? '').replace(/\s+/g, '').toUpperCase()
+  if (clean.length >= 10) return clean.slice(0, 3) + '*'.repeat(Math.max(4, clean.length - 7)) + clean.slice(-4)
+  return clean ? '***' : ''
+}
+
+function hashIdentityNumber(idCard: string): string | null {
+  const clean = String(idCard ?? '').replace(/\s+/g, '').toUpperCase()
+  if (!clean) return null
+  return createHash('sha256').update(clean).digest('hex')
+}
+
+function tableExists(db: Database, tableName: string): boolean {
+  const row = db
+    .prepare<[string], { n: number }>(`SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(tableName)
+  return Number(row?.n ?? 0) > 0
+}
+
+/**
+ * 严格只读：从本机三张工资表与历史工资记录聚合候选人员清单（绝不写工资表，也不自动建档）。
+ * 返回脱敏证件号与 SHA-256 哈希，供经办人勾选后一键建档并绑定身份哈希。
+ */
+export function listSalaryCandidatePeople(
+  db: Database,
+  unitId: string,
+  unitKey?: string
+): ArchiveSalaryCandidatePerson[] {
+  const existingHashes = new Set(
+    db
+      .prepare<[string], { identity_hash: string }>(
+        'SELECT identity_hash FROM archive_identities WHERE unit_id = ? AND revoked_at IS NULL'
+      )
+      .all(unitId)
+      .map((r) => r.identity_hash)
+  )
+  const existingNames = new Set(
+    db
+      .prepare<[string], { historical_name: string }>(
+        'SELECT historical_name FROM archive_positions WHERE unit_id = ?'
+      )
+      .all(unitId)
+      .map((r) => r.historical_name)
+  )
+
+  const candidates = new Map<string, ArchiveSalaryCandidatePerson>()
+  const defaultMonth = Number(`${new Date().getFullYear()}01`)
+
+  const addCandidate = (
+    nameRaw: unknown,
+    idCardRaw: unknown,
+    personnelNoRaw: unknown,
+    sourceLabel: string,
+    earliestMonth?: number
+  ) => {
+    const name = String(nameRaw ?? '').trim()
+    if (!name) return
+    const idCard = String(idCardRaw ?? '').replace(/\s+/g, '').toUpperCase()
+    const idHash = hashIdentityNumber(idCard)
+    const personnelNo = String(personnelNoRaw ?? '').trim()
+    const key = idHash ? `id:${idHash}` : `name:${name}`
+    const monthVal =
+      earliestMonth && earliestMonth >= 190001 && earliestMonth <= 999912 ? earliestMonth : defaultMonth
+
+    const prev = candidates.get(key)
+    if (prev) {
+      if (!prev.personnelNo && personnelNo) prev.personnelNo = personnelNo
+      if (monthVal < prev.suggestedFirstMonth) prev.suggestedFirstMonth = monthVal
+      return
+    }
+    const alreadyInArchive = idHash ? existingHashes.has(idHash) : existingNames.has(name)
+    candidates.set(key, {
+      key,
+      name,
+      personnelNo,
+      identityHash: idHash,
+      identityMask: maskIdentityNumber(idCard),
+      sourceLabel,
+      suggestedArchiveNo: personnelNo || (idHash ? `P${idHash.slice(0, 6).toUpperCase()}` : `N-${candidates.size + 1}`),
+      suggestedFirstMonth: monthVal,
+      alreadyInArchive
+    })
+  }
+
+  // 1) 读取当月三张权威工资表（只读）
+  for (const sheetName of ['在职工资', '退休工资', '其他工资'] as const) {
+    if (!tableExists(db, sheetName)) continue
+    const cols = (db.pragma(`table_info("${sheetName}")`) as Array<{ name: string }>).map((c) => c.name)
+    const nameCol = cols.find((c) => c === '姓名' || c === '姓名*')
+    if (!nameCol) continue
+    const idCol = cols.find((c) => c === '证件号码*' || c === '证件号码' || c === '身份证号码' || c === '身份证号')
+    const noCol = cols.find((c) => c === '人员编号' || c === '个人编号' || c === '工号')
+    const selectCols = [
+      `"${nameCol}" AS name_val`,
+      idCol ? `"${idCol}" AS id_val` : `'' AS id_val`,
+      noCol ? `"${noCol}" AS no_val` : `'' AS no_val`
+    ].join(', ')
+    const rows = db.prepare(`SELECT ${selectCols} FROM "${sheetName}"`).all() as Array<{
+      name_val: unknown
+      id_val: unknown
+      no_val: unknown
+    }>
+    for (const row of rows) {
+      addCandidate(row.name_val, row.id_val, row.no_val, sheetName)
+    }
+  }
+
+  // 2) 补充读取历史工资记录（补齐已退休/调出历史人员，只读）
+  if (tableExists(db, 'history_salary_periods') && tableExists(db, 'history_salary_records')) {
+    const cleanKey = String(unitKey ?? '').trim()
+    const rows = (
+      cleanKey
+        ? db
+            .prepare<
+              [string, string, string],
+              { name: string; id_card: string; min_period: number }
+            >(
+              `SELECT r.name, r.id_card, MIN(p.year * 100 + p.month) AS min_period
+               FROM history_salary_records r
+               JOIN history_salary_periods p ON p.id = r.period_id
+               WHERE (p.unit_key = ? OR p.unit_code = ? OR p.unit_name = ?)
+                 AND r.batch_id NOT LIKE 'schoolhire-close:%'
+               GROUP BY r.name, r.id_card`
+            )
+            .all(cleanKey, cleanKey, cleanKey)
+        : db
+            .prepare<[], { name: string; id_card: string; min_period: number }>(
+              `SELECT r.name, r.id_card, MIN(p.year * 100 + p.month) AS min_period
+               FROM history_salary_records r
+               JOIN history_salary_periods p ON p.id = r.period_id
+               WHERE r.batch_id NOT LIKE 'schoolhire-close:%'
+               GROUP BY r.name, r.id_card`
+            )
+            .all()
+    )
+    for (const row of rows) {
+      addCandidate(row.name, row.id_card, '', '历史工资', Number(row.min_period))
+    }
+  }
+
+  return [...candidates.values()].sort(
+    (a, b) => Number(a.alreadyInArchive) - Number(b.alreadyInArchive) || a.name.localeCompare(b.name, 'zh-CN')
+  )
+}
+
+/** 经办人确认勾选后，批量建档并可选写入已确认身份哈希（已存在的档案号或身份哈希跳过，不覆盖）。 */
+export function batchCreateArchivePeopleFromCandidates(
+  db: Database,
+  unitId: string,
+  items: ArchiveBatchCreatePersonItem[],
+  actor: string
+): ArchiveBatchCreatePeopleResult {
+  const cleanActor = requireActor(actor)
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('请至少勾选一名候选人员。')
+  }
+
+  const createdPersonIds: string[] = []
+  let skippedCount = 0
+
+  const findArchiveNo = db.prepare<[string, string], { person_id: string }>(
+    'SELECT person_id FROM archive_people WHERE unit_id = ? AND archive_no = ?'
+  )
+  const findIdentityHash = db.prepare<[string, string], { person_id: string }>(
+    `SELECT person_id FROM archive_identities
+     WHERE unit_id = ? AND source = 'payroll_id_card' AND identity_hash = ? AND revoked_at IS NULL`
+  )
+
+  db.transaction(() => {
+    for (const item of items) {
+      const archiveNo = String(item.archiveNo ?? '').trim()
+      const historicalName = String(item.historicalName ?? '').trim()
+      const personnelNo = String(item.personnelNo ?? '').trim() || archiveNo
+      const idHash = item.identityHash ? String(item.identityHash).trim().toLowerCase() : null
+      if (!archiveNo || !historicalName) {
+        skippedCount += 1
+        continue
+      }
+      if (findArchiveNo.get(unitId, archiveNo) || (idHash && findIdentityHash.get(unitId, idHash))) {
+        skippedCount += 1
+        continue
+      }
+
+      const personId = randomUUID()
+      const positionId = randomUUID()
+      db.prepare('INSERT INTO archive_people(unit_id, person_id, archive_no, person_uid) VALUES(?, ?, ?, NULL)').run(
+        unitId,
+        personId,
+        archiveNo
+      )
+      db.prepare(
+        `INSERT INTO archive_positions(unit_id, position_id, person_id, historical_name, personnel_no, first_month, last_month)
+         VALUES(?, ?, ?, ?, ?, ?, NULL)`
+      ).run(unitId, positionId, personId, historicalName, personnelNo, item.firstMonth)
+
+      if (idHash && /^[0-9a-f]{64}$/.test(idHash)) {
+        db.prepare(
+          `INSERT INTO archive_identities(unit_id, identity_id, person_id, source, identity_hash, identity_mask, valid_from, confirmed_by)
+           VALUES(?, ?, ?, 'payroll_id_card', ?, ?, ?, ?)`
+        ).run(unitId, randomUUID(), personId, idHash, String(item.identityMask ?? ''), item.firstMonth, cleanActor)
+      }
+
+      recordActivity(db, unitId, 'batch_create_person', cleanActor, 'person', personId, archiveNo, {
+        archiveNo,
+        historicalName,
+        hasIdentityHash: Boolean(idHash)
+      })
+      createdPersonIds.push(personId)
+    }
+  })()
+
+  return {
+    createdCount: createdPersonIds.length,
+    skippedCount,
+    createdPersonIds
   }
 }

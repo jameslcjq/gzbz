@@ -23,8 +23,10 @@ import {
   type RestoreArchiveOfflineBackupMode
 } from '../../services/archiveBackup'
 import {
+  cancelArchiveBatchOcr,
   cancelArchiveOcrJob,
   getArchiveOcrEngineStatus,
+  runArchiveBatchOcr,
   runArchivePageOcr
 } from '../../services/archiveOcrService'
 import {
@@ -33,6 +35,7 @@ import {
   rebuildArchiveMatchIndex
 } from '../../services/archiveHistoryMatch'
 import {
+  batchCreateArchivePeopleFromCandidates,
   buildArchiveAuditSummary,
   confirmArchiveBinding,
   createArchivePerson,
@@ -44,6 +47,8 @@ import {
   listArchiveBatches,
   listArchiveBatchPages,
   listArchivePeople,
+  listSalaryCandidatePeople,
+  markArchiveRowVoided,
   readArchiveFilePreview,
   recordArchiveEvent,
   recordArchiveOcrRun,
@@ -52,7 +57,10 @@ import {
 } from '../../services/archiveService'
 import type {
   ArchiveAuditSummary,
+  ArchiveBatchCreatePeopleResult,
+  ArchiveBatchCreatePersonItem,
   ArchiveBatchImportResult,
+  ArchiveBatchOcrResult,
   ArchiveBatchSummary,
   ArchiveConfirmBindingInput,
   ArchiveCreatePersonInput,
@@ -72,6 +80,7 @@ import type {
   ArchiveRevokeBindingInput,
   ArchiveRowKind,
   ArchiveRowRevisionItem,
+  ArchiveSalaryCandidatePerson,
   ArchiveSalaryPersonLookupInput,
   ArchiveSalaryPersonLookupResult,
   ArchiveSaveRevisionInput
@@ -393,6 +402,54 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     async (_event, input: ArchiveSalaryPersonLookupInput): Promise<ArchiveSalaryPersonLookupResult> => {
       const { database, unit } = await resolveCurrentArchiveUnit()
       return lookupArchiveForSalaryPerson(database, unit.unitId, input ?? {})
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:list-salary-candidates',
+    async (): Promise<ArchiveSalaryCandidatePerson[]> => {
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return listSalaryCandidatePeople(database, unit.unitId, unit.unitKey)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:batch-create-people',
+    async (_event, items: ArchiveBatchCreatePersonItem[]): Promise<ArchiveBatchCreatePeopleResult> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return batchCreateArchivePeopleFromCandidates(database, unit.unitId, Array.isArray(items) ? items : [], actor)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:run-batch-ocr',
+    async (_event, input: { batchId: string; onlyUnprocessed?: boolean }): Promise<ArchiveBatchOcrResult> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return runArchiveBatchOcr(database, archiveOriginalsRoot, {
+        unitId: unit.unitId,
+        batchId: String(input?.batchId ?? '').trim(),
+        onlyUnprocessed: input?.onlyUnprocessed !== false,
+        actor,
+        forbiddenRoots: getForbiddenRoots()
+      })
+    }
+  )
+
+  ipcMain.handle('payroll-archive:cancel-batch-ocr', (_event, batchId: string): { cancelled: boolean } => {
+    return { cancelled: cancelArchiveBatchOcr(String(batchId ?? '').trim()) }
+  })
+
+  ipcMain.handle(
+    'payroll-archive:mark-row-voided',
+    async (
+      _event,
+      input: { pageId: string; rowId: string; runId: string; reason?: string }
+    ): Promise<ArchiveRowRevisionItem> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return markArchiveRowVoided(database, unit.unitId, input, actor)
     }
   )
 }

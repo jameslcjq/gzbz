@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureArchiveSchema } from '../../src/main/db/archiveSchema'
 import {
+  batchCreateArchivePeopleFromCandidates,
   buildArchiveAuditSummary,
   confirmArchiveBinding,
   createArchivePerson,
@@ -14,6 +15,8 @@ import {
   getArchivePersonTimeline,
   importArchiveBatchFiles,
   listArchiveBatches,
+  listSalaryCandidatePeople,
+  markArchiveRowVoided,
   readArchiveFilePreview,
   recordArchiveEvent,
   recordArchiveOcrRun,
@@ -219,6 +222,79 @@ describe('阶段 3 工资档案服务完整业务闭环', () => {
       expect(db.prepare('SELECT amount FROM payroll_guard WHERE id = 1').get()).toEqual({ amount: 88888 })
       // 不可变审计记录齐全
       expect((db.prepare('SELECT COUNT(*) AS n FROM archive_activity').get() as { n: number }).n).toBeGreaterThanOrEqual(9)
+
+      // 7) 标记纸面划掉/作废行：保留原值但禁止绑定
+      const voidRun = recordArchiveOcrRun(db, {
+        unitId: unit.unitId,
+        pageId: page1Id,
+        engine: 'm5',
+        template: 'grid-26col',
+        rotation: 1,
+        actor: '经办人甲',
+        rows: [{ kind: 'main', cells: ['7', '0008', '划掉示例', '3500'] }]
+      })
+      const voidRowId = voidRun.rowIds[0]
+      const voidRev = markArchiveRowVoided(
+        db,
+        unit.unitId,
+        { pageId: page1Id, rowId: voidRowId, runId: voidRun.runId, reason: '纸面手动画线划掉' },
+        '复核人丙'
+      )
+      const afterVoidDetail = getArchivePageDetail(db, unit.unitId, page1Id)
+      const voidedRow = afterVoidDetail.rows.find((r) => r.rowId === voidRowId)!
+      expect(voidedRow.voided).toBe(true)
+      expect(voidedRow.rawCells).toEqual(['7', '0008', '划掉示例', '3500'])
+      expect(() =>
+        confirmArchiveBinding(
+          db,
+          unit.unitId,
+          { pageId: page1Id, rowId: voidRowId, revision: voidRev.revision, personId: person.personId },
+          '复核人丙'
+        )
+      ).toThrow('划掉/作废')
+
+      // 8) 只读三张工资表拉取候选人员并一键批量建档（自动写身份哈希，重复建档自动跳过）
+      db.exec(`CREATE TABLE "在职工资"("姓名" TEXT, "证件号码*" TEXT, "人员编号" TEXT);
+        INSERT INTO "在职工资" VALUES('候选教师A', '321322199505051234', '0099'), ('候选教师B', '321322199606065678', '0100');`)
+      const candidates = listSalaryCandidatePeople(db, unit.unitId, unit.unitKey)
+      expect(candidates).toHaveLength(2)
+      expect(candidates[0].identityHash).toHaveLength(64)
+      expect(candidates[0].identityMask).toContain('***')
+
+      const batchCreated = batchCreateArchivePeopleFromCandidates(
+        db,
+        unit.unitId,
+        candidates.map((c) => ({
+          archiveNo: c.suggestedArchiveNo,
+          historicalName: c.name,
+          personnelNo: c.personnelNo,
+          firstMonth: c.suggestedFirstMonth,
+          identityHash: c.identityHash,
+          identityMask: c.identityMask
+        })),
+        '复核人丙'
+      )
+      expect(batchCreated.createdCount).toBe(2)
+      expect(batchCreated.skippedCount).toBe(0)
+      // 再次导入同一批候选自动跳过，且已在工资表候选里标为 alreadyInArchive
+      const candidatesAfter = listSalaryCandidatePeople(db, unit.unitId, unit.unitKey)
+      expect(candidatesAfter.every((c) => c.alreadyInArchive)).toBe(true)
+      const dupCreate = batchCreateArchivePeopleFromCandidates(
+        db,
+        unit.unitId,
+        candidates.map((c) => ({
+          archiveNo: c.suggestedArchiveNo,
+          historicalName: c.name,
+          personnelNo: c.personnelNo,
+          firstMonth: c.suggestedFirstMonth,
+          identityHash: c.identityHash,
+          identityMask: c.identityMask
+        })),
+        '复核人丙'
+      )
+      expect(dupCreate.createdCount).toBe(0)
+      expect(dupCreate.skippedCount).toBe(2)
+      expect((db.prepare('SELECT COUNT(*) AS n FROM "在职工资"').get() as { n: number }).n).toBe(2)
     } finally {
       db.close()
     }

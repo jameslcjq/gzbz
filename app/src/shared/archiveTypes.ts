@@ -67,11 +67,28 @@ export type ArchiveRowBindingItem = {
   reason: string | null
 }
 
+export type ArchivePageOcrLayoutMeta = {
+  runId: string
+  template: string
+  turn: 0 | 1 | 2 | 3
+  angle: number
+  width: number
+  height: number
+  xs: number[]
+  bands: Array<[number, number]>
+  headings: string[]
+  warnings: string[]
+}
+
 export type ArchiveRowDetail = {
   rowId: string
   runId: string
+  rowIndex: number
   kind: ArchiveRowKind
   rawCells: string[]
+  warning: string
+  voided: boolean
+  voidReason: string | null
   latestRevision: ArchiveRowRevisionItem | null
   revisions: ArchiveRowRevisionItem[]
   activeBinding: ArchiveRowBindingItem | null
@@ -86,6 +103,7 @@ export type ArchivePageDetail = {
     template: string
     rotation: number
   }>
+  layoutMeta: ArchivePageOcrLayoutMeta | null
   rows: ArchiveRowDetail[]
 }
 
@@ -319,4 +337,51 @@ export type ArchiveSalaryPersonLookupMatch = {
 export type ArchiveSalaryPersonLookupResult = {
   matched: boolean
   matches: ArchiveSalaryPersonLookupMatch[]
+}
+
+export type ArchiveBatchOcrPageItem = {
+  pageId: string
+  pageNo: number
+  status: 'succeeded' | 'skipped' | 'failed' | 'cancelled'
+  template?: string
+  rowCount?: number
+  unknownRowCount?: number
+  message: string
+}
+
+export type ArchiveBatchOcrResult = {
+  batchId: string
+  totalPages: number
+  succeededCount: number
+  skippedCount: number
+  failedCount: number
+  cancelled: boolean
+  items: ArchiveBatchOcrPageItem[]
+}
+
+export type ArchiveSalaryCandidatePerson = {
+  key: string
+  name: string
+  personnelNo: string
+  identityHash: string | null
+  identityMask: string
+  sourceLabel: string
+  suggestedArchiveNo: string
+  suggestedFirstMonth: number
+  alreadyInArchive: boolean
+}
+
+export type ArchiveBatchCreatePersonItem = {
+  archiveNo: string
+  historicalName: string
+  personnelNo: string
+  firstMonth: number
+  identityHash?: string | null
+  identityMask?: string
+}
+
+export type ArchiveBatchCreatePeopleResult = {
+  createdCount: number
+  skippedCount: number
+  createdPersonIds: string[]
 }

@@ -3,7 +3,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { Database } from 'better-sqlite3'
-import type { ArchiveOcrEngineStatus, ArchivePageOcrResult, ArchiveRowKind } from '../../shared/archiveTypes'
+import type {
+  ArchiveBatchOcrPageItem,
+  ArchiveBatchOcrResult,
+  ArchiveOcrEngineStatus,
+  ArchivePageOcrResult,
+  ArchiveRowKind
+} from '../../shared/archiveTypes'
 import { ARCHIVE_MAX_ORIGINAL_BYTES, readArchiveOriginal } from './archiveStorage'
 import { recordArchiveOcrRun } from './archiveService'
 
@@ -39,6 +45,7 @@ export type ArchiveOcrRuntimeConfig = {
 }
 
 const activeOcrJobs = new Map<string, { controller: AbortController; child?: ChildProcess }>()
+const activeBatchCancels = new Map<string, { cancelled: boolean; currentJobId?: string }>()
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string' && item.length <= 4096)
@@ -349,6 +356,114 @@ export function cancelArchiveOcrJob(jobId: string): boolean {
   return true
 }
 
+export function cancelArchiveBatchOcr(batchId: string): boolean {
+  const entry = activeBatchCancels.get(batchId)
+  if (!entry) return false
+  entry.cancelled = true
+  if (entry.currentJobId) cancelArchiveOcrJob(entry.currentJobId)
+  return true
+}
+
+/** 顺序排队对整个批次执行离线 OCR（单进程串行防内存打满，支持随时中止）。 */
+export async function runArchiveBatchOcr(
+  db: Database,
+  originalsRoot: string,
+  input: {
+    unitId: string
+    batchId: string
+    actor: string
+    onlyUnprocessed?: boolean
+    timeoutMs?: number
+    forbiddenRoots?: readonly string[]
+    runtimeOverride?: Partial<ArchiveOcrRuntimeConfig>
+    onJobCreated?: (jobId: string) => void
+  }
+): Promise<ArchiveBatchOcrResult> {
+  const batchId = String(input.batchId ?? '').trim()
+  if (!batchId) throw new Error('批次编号不能为空。')
+  if (activeBatchCancels.has(batchId)) {
+    throw new Error(`批次 ${batchId} 正在执行批量识别，请等待完成或先中止。`)
+  }
+
+  const pages = db
+    .prepare<[string, string], { page_id: string; page_no: number; run_count: number }>(
+      `SELECT p.page_id, p.page_no,
+              (SELECT COUNT(*) FROM archive_runs r WHERE r.unit_id = p.unit_id AND r.page_id = p.page_id) AS run_count
+       FROM archive_pages p
+       WHERE p.unit_id = ? AND p.batch_id = ?
+       ORDER BY p.page_no ASC`
+    )
+    .all(input.unitId, batchId)
+
+  const state: { cancelled: boolean; currentJobId?: string } = { cancelled: false }
+  activeBatchCancels.set(batchId, state)
+
+  const items: ArchiveBatchOcrPageItem[] = []
+  let succeededCount = 0
+  let skippedCount = 0
+  let failedCount = 0
+
+  try {
+    for (const page of pages) {
+      if (state.cancelled) {
+        items.push({ pageId: page.page_id, pageNo: page.page_no, status: 'cancelled', message: '已中止批量识别' })
+        continue
+      }
+      if (input.onlyUnprocessed !== false && page.run_count > 0) {
+        skippedCount += 1
+        items.push({ pageId: page.page_id, pageNo: page.page_no, status: 'skipped', message: '已有识别记录，已跳过' })
+        continue
+      }
+      try {
+        const res = await runArchivePageOcr(db, originalsRoot, {
+          unitId: input.unitId,
+          pageId: page.page_id,
+          actor: input.actor,
+          timeoutMs: input.timeoutMs,
+          forbiddenRoots: input.forbiddenRoots,
+          runtimeOverride: input.runtimeOverride,
+          onJobCreated: (jid) => {
+            state.currentJobId = jid
+          }
+        })
+        succeededCount += 1
+        items.push({
+          pageId: page.page_id,
+          pageNo: page.page_no,
+          status: 'succeeded',
+          template: res.template,
+          rowCount: res.rowCount,
+          unknownRowCount: res.unknownRowCount,
+          message: `识别 ${res.rowCount} 行（${res.template}）`
+        })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        if (state.cancelled || /取消/.test(msg)) {
+          state.cancelled = true
+          items.push({ pageId: page.page_id, pageNo: page.page_no, status: 'cancelled', message: msg })
+        } else {
+          failedCount += 1
+          items.push({ pageId: page.page_id, pageNo: page.page_no, status: 'failed', message: msg })
+        }
+      } finally {
+        state.currentJobId = undefined
+      }
+    }
+
+    return {
+      batchId,
+      totalPages: pages.length,
+      succeededCount,
+      skippedCount,
+      failedCount,
+      cancelled: state.cancelled,
+      items
+    }
+  } finally {
+    activeBatchCancels.delete(batchId)
+  }
+}
+
 /** 对指定已入库档案页执行一次离线 OCR，全程记录 archive_jobs，结果安全落入 archive_runs + archive_rows。 */
 export async function runArchivePageOcr(
   db: Database,
@@ -360,6 +475,7 @@ export async function runArchivePageOcr(
     timeoutMs?: number
     forbiddenRoots?: readonly string[]
     runtimeOverride?: Partial<ArchiveOcrRuntimeConfig>
+    onJobCreated?: (jobId: string) => void
   }
 ): Promise<ArchivePageOcrResult> {
   const actor = String(input.actor ?? '').trim()
@@ -391,6 +507,7 @@ export async function runArchivePageOcr(
   const jobId = randomUUID()
   const controller = new AbortController()
   activeOcrJobs.set(jobId, { controller })
+  input.onJobCreated?.(jobId)
 
   db.prepare(
     `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)

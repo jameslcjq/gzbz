@@ -5,6 +5,7 @@ import type { PermissionId } from '@shared/permissions'
 import type {
   ArchiveAuditSummary,
   ArchiveBatchImportResult,
+  ArchiveBatchOcrResult,
   ArchiveBatchSummary,
   ArchiveEventKind,
   ArchiveOcrEngineStatus,
@@ -16,7 +17,8 @@ import type {
   ArchivePersonSummary,
   ArchivePersonTimeline,
   ArchiveRowDetail,
-  ArchiveRowKind
+  ArchiveRowKind,
+  ArchiveSalaryCandidatePerson
 } from '@shared/archiveTypes'
 
 const props = defineProps<{
@@ -49,15 +51,26 @@ const importBatchId = ref(`${new Date().getFullYear()}-审批批次`)
 const lastImportResult = ref<ArchiveBatchImportResult | null>(null)
 
 const originalPreview = ref<ArchiveOriginalPreview | null>(null)
+const orientedOriginalUrl = ref('')
 const originalLoading = ref(false)
 const originalZoomOpen = ref(false)
+const activeRowId = ref('')
+
+const batchOcrRunning = ref(false)
+const lastBatchOcrResult = ref<ArchiveBatchOcrResult | null>(null)
 
 const manualRowKind = ref<ArchiveRowKind>('main')
 const manualRowText = ref('')
 const editingRowId = ref('')
-const editingCellsText = ref('')
+const editingCells = ref<string[]>([])
 const bindingRowTarget = ref<ArchiveRowDetail | null>(null)
 const bindingPersonId = ref('')
+
+const candidateDialogVisible = ref(false)
+const candidateLoading = ref(false)
+const candidateSubmitting = ref(false)
+const salaryCandidates = ref<ArchiveSalaryCandidatePerson[]>([])
+const selectedCandidateKeys = ref<string[]>([])
 
 const peopleKeyword = ref('')
 const people = ref<ArchivePersonSummary[]>([])
@@ -154,12 +167,172 @@ async function loadBatchPages(batchId: string): Promise<void> {
   }
 }
 
+async function renderOrientedOriginal(dataUrl: string, turn: 0 | 1 | 2 | 3): Promise<string> {
+  if (!turn) return dataUrl
+  return await new Promise<string>((resolve) => {
+    const img = new Image()
+    img.onload = () => {
+      const canvas = document.createElement('canvas')
+      const swap = turn === 1 || turn === 3
+      canvas.width = swap ? img.naturalHeight : img.naturalWidth
+      canvas.height = swap ? img.naturalWidth : img.naturalHeight
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        resolve(dataUrl)
+        return
+      }
+      ctx.translate(canvas.width / 2, canvas.height / 2)
+      ctx.rotate((turn * Math.PI) / 2)
+      ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2)
+      resolve(canvas.toDataURL('image/jpeg', 0.9))
+    }
+    img.onerror = () => resolve(dataUrl)
+    img.src = dataUrl
+  })
+}
+
+const activeLayoutMeta = computed(() => pageDetail.value?.layoutMeta ?? null)
+
+const overlayBands = computed(() => {
+  const meta = activeLayoutMeta.value
+  const detail = pageDetail.value
+  if (!meta || !detail || !meta.bands.length || meta.width <= 0 || meta.height <= 0) return []
+  const xLeft = meta.xs.length >= 2 ? meta.xs[0] : 0
+  const xRight = meta.xs.length >= 2 ? meta.xs[meta.xs.length - 1] : meta.width
+  return detail.rows
+    .filter((row) => row.runId === meta.runId && row.rowIndex < meta.bands.length)
+    .map((row) => {
+      const [y1, y2] = meta.bands[row.rowIndex]
+      return {
+        rowId: row.rowId,
+        x: xLeft,
+        y: y1,
+        width: Math.max(10, xRight - xLeft),
+        height: Math.max(8, y2 - y1),
+        active: activeRowId.value === row.rowId,
+        warn: Boolean(row.warning),
+        voided: row.voided
+      }
+    })
+})
+
+function rowFieldPairs(row: ArchiveRowDetail, useReviewed = false): Array<{ label: string; value: string }> {
+  const cells = useReviewed && row.latestRevision ? row.latestRevision.reviewedCells : row.rawCells
+  const headings = activeLayoutMeta.value?.runId === row.runId ? activeLayoutMeta.value.headings : []
+  return cells.map((val, idx) => ({
+    label: headings[idx] || `列${idx + 1}`,
+    value: val
+  }))
+}
+
+async function handleRunBatchOcr(): Promise<void> {
+  if (!selectedBatchId.value) return
+  batchOcrRunning.value = true
+  try {
+    const res = await window.salaryApi.payrollArchive.runBatchOcr({
+      batchId: selectedBatchId.value,
+      onlyUnprocessed: true
+    })
+    lastBatchOcrResult.value = res
+    ElMessage[res.failedCount > 0 ? 'warning' : 'success'](
+      `批次 ${res.batchId} 识别完成：成功 ${res.succeededCount}，跳过 ${res.skippedCount}，失败 ${res.failedCount}${res.cancelled ? '（已中止）' : ''}`
+    )
+    await refreshAll()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    batchOcrRunning.value = false
+  }
+}
+
+async function handleCancelBatchOcr(): Promise<void> {
+  if (!selectedBatchId.value) return
+  await window.salaryApi.payrollArchive.cancelBatchOcr(selectedBatchId.value)
+  ElMessage.info('已发送中止指令，当前页结束后立即停止')
+}
+
+async function handleMarkRowVoided(row: ArchiveRowDetail): Promise<void> {
+  if (!pageDetail.value) return
+  try {
+    const { value } = await ElMessageBox.prompt(
+      '确认将该行标记为纸面划掉/作废？（保留原识别值与审计，标记后不可关联档案人员）',
+      '标记纸面划掉/作废行',
+      { confirmButtonText: '确认作废', cancelButtonText: '取消', inputValue: '纸面手动画线划掉' }
+    )
+    await window.salaryApi.payrollArchive.markRowVoided({
+      pageId: pageDetail.value.page.pageId,
+      rowId: row.rowId,
+      runId: row.runId,
+      reason: String(value || '').trim() || '纸面划掉/作废'
+    })
+    ElMessage.success('已标记为纸面划掉/作废行')
+    await loadPageDetail(pageDetail.value.page.pageId)
+    await refreshAll()
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  }
+}
+
+async function openCandidateImportDialog(): Promise<void> {
+  candidateDialogVisible.value = true
+  candidateLoading.value = true
+  try {
+    const list = await window.salaryApi.payrollArchive.listSalaryCandidates()
+    salaryCandidates.value = list
+    selectedCandidateKeys.value = list.filter((c) => !c.alreadyInArchive).map((c) => c.key)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    candidateLoading.value = false
+  }
+}
+
+function handleCandidateSelectionChange(rows: ArchiveSalaryCandidatePerson[]): void {
+  selectedCandidateKeys.value = rows.map((r) => r.key)
+}
+
+async function handleBatchCreatePeople(): Promise<void> {
+  const chosen = salaryCandidates.value.filter(
+    (c) => !c.alreadyInArchive && selectedCandidateKeys.value.includes(c.key)
+  )
+  if (chosen.length === 0) {
+    ElMessage.warning('请先勾选至少一名未建档候选人员')
+    return
+  }
+  candidateSubmitting.value = true
+  try {
+    const res = await window.salaryApi.payrollArchive.batchCreatePeople(
+      chosen.map((c) => ({
+        archiveNo: c.suggestedArchiveNo,
+        historicalName: c.name,
+        personnelNo: c.personnelNo || c.suggestedArchiveNo,
+        firstMonth: c.suggestedFirstMonth,
+        identityHash: c.identityHash,
+        identityMask: c.identityMask
+      }))
+    )
+    ElMessage.success(`批量建档完成：新增 ${res.createdCount} 人（跳过 ${res.skippedCount} 人）`)
+    candidateDialogVisible.value = false
+    await refreshAll()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    candidateSubmitting.value = false
+  }
+}
+
 async function loadPageDetail(pageId: string): Promise<void> {
   selectedPageId.value = pageId
   originalPreview.value = null
+  orientedOriginalUrl.value = ''
+  activeRowId.value = ''
   editingRowId.value = ''
   bindingRowTarget.value = null
   pageDetail.value = await window.salaryApi.payrollArchive.getPageDetail(pageId)
+  if (pageDetail.value.rows.length > 0) {
+    activeRowId.value = pageDetail.value.rows[0].rowId
+  }
 }
 
 async function openReviewForPage(pageId: string): Promise<void> {
@@ -190,7 +363,12 @@ async function handleLoadOriginal(): Promise<void> {
   if (!pageDetail.value) return
   originalLoading.value = true
   try {
-    originalPreview.value = await window.salaryApi.payrollArchive.viewOriginal(pageDetail.value.page.fileId)
+    const preview = await window.salaryApi.payrollArchive.viewOriginal(pageDetail.value.page.fileId)
+    originalPreview.value = preview
+    orientedOriginalUrl.value = await renderOrientedOriginal(
+      preview.dataUrl,
+      pageDetail.value.layoutMeta?.turn ?? 0
+    )
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -240,14 +418,15 @@ async function handleRecordManualRow(): Promise<void> {
 }
 
 function startEditRow(row: ArchiveRowDetail): void {
+  activeRowId.value = row.rowId
   editingRowId.value = row.rowId
-  const base = row.latestRevision ? row.latestRevision.reviewedCells : row.rawCells
-  editingCellsText.value = base.join(' | ')
+  const base = row.latestRevision && !row.voided ? row.latestRevision.reviewedCells : row.rawCells
+  editingCells.value = [...base]
 }
 
 async function saveRowRevision(row: ArchiveRowDetail): Promise<void> {
   if (!pageDetail.value) return
-  const cells = editingCellsText.value.split('|').map((s) => s.trim())
+  const cells = editingCells.value.map((s) => String(s ?? '').trim())
   try {
     await window.salaryApi.payrollArchive.saveRevision({
       pageId: pageDetail.value.page.pageId,
@@ -529,7 +708,31 @@ onMounted(() => {
           </div>
 
           <div class="archive-panel">
-            <h4>批次页面 {{ selectedBatchId ? `（${selectedBatchId}）` : '' }}</h4>
+            <div class="panel-head">
+              <h4>批次页面 {{ selectedBatchId ? `（${selectedBatchId}）` : '' }}</h4>
+              <div v-if="canCollect && selectedBatchId" class="archive-header-actions">
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  :loading="batchOcrRunning"
+                  :disabled="!ocrStatus?.available || pages.length === 0"
+                  @click="handleRunBatchOcr"
+                >
+                  一键批量识别未处理页
+                </el-button>
+                <el-button v-if="batchOcrRunning" size="small" type="danger" plain @click="handleCancelBatchOcr">
+                  停止
+                </el-button>
+              </div>
+            </div>
+            <el-alert
+              v-if="lastBatchOcrResult && lastBatchOcrResult.batchId === selectedBatchId"
+              class="mb-12"
+              :type="lastBatchOcrResult.failedCount > 0 ? 'warning' : 'success'"
+              :closable="true"
+              :title="`批量识别结果：成功 ${lastBatchOcrResult.succeededCount} 页，跳过 ${lastBatchOcrResult.skippedCount} 页，失败 ${lastBatchOcrResult.failedCount} 页${lastBatchOcrResult.cancelled ? '（已中途停止）' : ''}`"
+            />
             <el-table :data="pages" size="small">
               <el-table-column prop="pageNo" label="页码" width="65" />
               <el-table-column label="原件哈希" min-width="140">
@@ -566,8 +769,35 @@ onMounted(() => {
               <el-tag v-else type="info" size="small">当前角色无查看原图权限</el-tag>
             </div>
             <div v-if="originalPreview" class="original-box">
-              <img :src="originalPreview.dataUrl" alt="档案原件" class="original-img" @click="originalZoomOpen = true" />
-              <p class="hint">点击原图放大 · SHA-256：<code>{{ originalPreview.sha256.slice(0, 16) }}…</code></p>
+              <div class="original-stage" @click="originalZoomOpen = true">
+                <img :src="orientedOriginalUrl || originalPreview.dataUrl" alt="档案原件" class="original-img" />
+                <svg
+                  v-if="activeLayoutMeta && overlayBands.length"
+                  class="original-overlay"
+                  :viewBox="`0 0 ${activeLayoutMeta.width} ${activeLayoutMeta.height}`"
+                  preserveAspectRatio="none"
+                >
+                  <rect
+                    v-for="box in overlayBands"
+                    :key="box.rowId"
+                    :x="box.x"
+                    :y="box.y"
+                    :width="box.width"
+                    :height="box.height"
+                    :class="{
+                      'band-active': box.active,
+                      'band-warn': !box.active && box.warn,
+                      'band-voided': box.voided
+                    }"
+                    @click.stop="activeRowId = box.rowId"
+                  />
+                </svg>
+              </div>
+              <p class="hint">
+                点击原图放大 · 点击右侧行或原图框可双向高亮定位
+                <span v-if="activeLayoutMeta"> · 版式：{{ activeLayoutMeta.template }}</span>
+                · SHA-256：<code>{{ originalPreview.sha256.slice(0, 16) }}…</code>
+              </p>
             </div>
             <div v-else class="archive-empty">原图按需经 SHA-256 校验后加载，不暴露本机绝对路径。</div>
           </div>
@@ -597,34 +827,63 @@ onMounted(() => {
               <el-button size="small" @click="handleRecordManualRow">新增原值行</el-button>
             </div>
 
-            <div v-for="row in pageDetail.rows" :key="row.rowId" class="row-card">
+            <div
+              v-for="row in pageDetail.rows"
+              :key="row.rowId"
+              class="row-card"
+              :class="{ 'row-card-active': activeRowId === row.rowId, 'row-card-voided': row.voided }"
+              @click="activeRowId = row.rowId"
+            >
               <div class="row-card-head">
                 <el-tag :type="row.kind === 'main' ? 'primary' : 'warning'" size="small">{{ rowKindLabels[row.kind] }}</el-tag>
-                <span class="row-meta">原值：{{ row.rawCells.join(' | ') }}</span>
+                <el-tag v-if="row.voided" type="info" size="small">已划掉/作废（{{ row.voidReason }}）</el-tag>
+                <el-tag v-if="row.warning" type="warning" size="small">复核提示：{{ row.warning }}</el-tag>
+                <span class="row-meta">第 {{ row.rowIndex + 1 }} 行</span>
               </div>
-              <div v-if="row.latestRevision" class="row-meta">
+              <div class="field-chips">
+                <span v-for="(pair, idx) in rowFieldPairs(row, false)" :key="idx" class="field-chip">
+                  <em>{{ pair.label }}</em>{{ pair.value || '—' }}
+                </span>
+              </div>
+              <div v-if="row.latestRevision && !row.voided" class="row-meta">
                 最新复核 v{{ row.latestRevision.revision }}（{{ row.latestRevision.reviewer }}）：
                 <strong>{{ row.latestRevision.reviewedCells.join(' | ') }}</strong>
               </div>
               <div v-if="row.activeBinding" class="row-meta">
                 <el-tag type="success" size="small">已关联：{{ row.activeBinding.historicalName }}（档案号 {{ row.activeBinding.archiveNo }}）</el-tag>
-                <el-button v-if="canReview" link type="danger" size="small" @click="handleRevokeBinding(row.activeBinding.bindingId)">撤销关联</el-button>
+                <el-button v-if="canReview" link type="danger" size="small" @click.stop="handleRevokeBinding(row.activeBinding.bindingId)">撤销关联</el-button>
               </div>
-              <div v-if="canReview" class="row-actions">
+              <div v-if="canReview" class="row-actions" @click.stop>
                 <template v-if="editingRowId === row.rowId">
-                  <el-input v-model="editingCellsText" size="small" placeholder="以 | 分隔更正后的列值" />
-                  <el-button size="small" type="primary" @click="saveRowRevision(row)">保存复核版</el-button>
-                  <el-button size="small" @click="editingRowId = ''">取消</el-button>
+                  <div class="edit-grid">
+                    <label v-for="(val, idx) in editingCells" :key="idx" class="edit-cell">
+                      <span>{{ (activeLayoutMeta?.runId === row.runId && activeLayoutMeta.headings[idx]) || `列${idx + 1}` }}</span>
+                      <el-input v-model="editingCells[idx]" size="small" />
+                    </label>
+                  </div>
+                  <div class="archive-toolbar">
+                    <el-button size="small" type="primary" @click="saveRowRevision(row)">保存复核版</el-button>
+                    <el-button size="small" @click="editingRowId = ''">取消</el-button>
+                  </div>
                 </template>
                 <template v-else>
                   <el-button size="small" :disabled="Boolean(row.activeBinding)" @click="startEditRow(row)">人工复核更正</el-button>
                   <el-button
                     size="small"
                     type="success"
-                    :disabled="row.kind !== 'main' || !row.latestRevision || Boolean(row.activeBinding)"
+                    :disabled="row.kind !== 'main' || row.voided || !row.latestRevision || Boolean(row.activeBinding)"
                     @click="openBindRow(row)"
                   >
                     关联档案人员
+                  </el-button>
+                  <el-button
+                    size="small"
+                    type="info"
+                    plain
+                    :disabled="row.voided || Boolean(row.activeBinding)"
+                    @click="handleMarkRowVoided(row)"
+                  >
+                    标记纸面划掉
                   </el-button>
                 </template>
               </div>
@@ -646,8 +905,11 @@ onMounted(() => {
         <div class="archive-split">
           <div class="archive-panel">
             <div class="archive-toolbar mb-12">
-              <el-input v-model="peopleKeyword" size="small" placeholder="按档案号/姓名/人员编号筛选" @keyup.enter="refreshAll" />
+              <el-input v-model="peopleKeyword" size="small" placeholder="按档案号/姓名/人员编号筛选" style="flex: 1" @keyup.enter="refreshAll" />
               <el-button size="small" @click="refreshAll">搜索</el-button>
+              <el-button v-if="canReview" size="small" type="success" plain @click="openCandidateImportDialog">
+                从工资表批量导入候选
+              </el-button>
             </div>
             <div v-if="canReview" class="person-form mb-12">
               <el-input v-model="newPersonForm.archiveNo" size="small" placeholder="校内档案号（唯一）" />
@@ -767,8 +1029,72 @@ onMounted(() => {
       </el-tab-pane>
     </el-tabs>
 
-    <el-dialog v-model="originalZoomOpen" title="档案原件放大对照" width="86%">
-      <img v-if="originalPreview" :src="originalPreview.dataUrl" alt="档案原件放大" style="width: 100%; height: auto" />
+    <el-dialog v-model="originalZoomOpen" title="档案原件放大对照（正立视图 + 行高亮）" width="90%">
+      <div v-if="originalPreview" class="original-stage">
+        <img :src="orientedOriginalUrl || originalPreview.dataUrl" alt="档案原件放大" style="width: 100%; height: auto; display: block" />
+        <svg
+          v-if="activeLayoutMeta && overlayBands.length"
+          class="original-overlay"
+          :viewBox="`0 0 ${activeLayoutMeta.width} ${activeLayoutMeta.height}`"
+          preserveAspectRatio="none"
+        >
+          <rect
+            v-for="box in overlayBands"
+            :key="box.rowId"
+            :x="box.x"
+            :y="box.y"
+            :width="box.width"
+            :height="box.height"
+            :class="{
+              'band-active': box.active,
+              'band-warn': !box.active && box.warn,
+              'band-voided': box.voided
+            }"
+            @click.stop="activeRowId = box.rowId"
+          />
+        </svg>
+      </div>
+    </el-dialog>
+
+    <el-dialog v-model="candidateDialogVisible" title="从本机工资表一键批量建档（自动写入身份哈希）" width="760px">
+      <p class="hint" style="margin-top: 0">
+        仅只读本机在职/退休/其他与历史工资记录，绝不修改工资表；已建档人员自动跳过，未建档人员勾选确认后批量入库并同步登记身份哈希。
+      </p>
+      <el-table
+        v-loading="candidateLoading"
+        :data="salaryCandidates"
+        size="small"
+        max-height="420"
+        @selection-change="handleCandidateSelectionChange"
+      >
+        <el-table-column type="selection" width="44" :selectable="(r: ArchiveSalaryCandidatePerson) => !r.alreadyInArchive" />
+        <el-table-column prop="name" label="姓名" width="95" />
+        <el-table-column prop="identityMask" label="证件脱敏" width="150" />
+        <el-table-column prop="sourceLabel" label="来源" width="90" />
+        <el-table-column label="建议档案号" width="130">
+          <template #default="{ row }">
+            <el-input v-model="row.suggestedArchiveNo" size="small" :disabled="row.alreadyInArchive" />
+          </template>
+        </el-table-column>
+        <el-table-column label="起任月" width="105">
+          <template #default="{ row }">
+            <el-input v-model.number="row.suggestedFirstMonth" size="small" :disabled="row.alreadyInArchive" />
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="85">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.alreadyInArchive ? 'info' : 'success'">
+              {{ row.alreadyInArchive ? '已建档' : '待建档' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="candidateDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="candidateSubmitting" @click="handleBatchCreatePeople">
+          确认批量建档（已选 {{ selectedCandidateKeys.length }} 人）
+        </el-button>
+      </template>
     </el-dialog>
   </main>
 </template>
@@ -791,12 +1117,25 @@ onMounted(() => {
 .archive-panel h4 { margin: 0 0 10px; font-size: 14px; color: #1e293b; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .original-box { text-align: center; }
-.original-img { max-width: 100%; max-height: 460px; border: 1px solid #cbd5e1; cursor: zoom-in; }
+.original-stage { position: relative; display: inline-block; max-width: 100%; }
+.original-img { max-width: 100%; max-height: 480px; display: block; border: 1px solid #cbd5e1; cursor: zoom-in; }
+.original-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: auto; }
+.original-overlay rect { fill: transparent; stroke: transparent; stroke-width: 2; cursor: pointer; }
+.original-overlay rect.band-warn { stroke: #f59e0b; stroke-dasharray: 6 4; fill: rgba(245, 158, 11, 0.08); }
+.original-overlay rect.band-active { stroke: #ef4444; stroke-width: 4; fill: rgba(239, 68, 68, 0.14); }
+.original-overlay rect.band-voided { stroke: #94a3b8; stroke-dasharray: 4 4; fill: rgba(148, 163, 184, 0.2); }
 .hint { font-size: 12px; color: #64748b; margin-top: 6px; }
-.row-card { border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; margin-bottom: 8px; background: #f8fafc; }
-.row-card-head { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
+.row-card { border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; margin-bottom: 8px; background: #f8fafc; cursor: pointer; }
+.row-card-active { border-color: #ef4444; background: #fff5f5; }
+.row-card-voided { opacity: 0.72; text-decoration: line-through; }
+.row-card-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+.field-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.field-chip { font-size: 11px; background: #fff; border: 1px solid #e2e8f0; border-radius: 4px; padding: 2px 6px; color: #0f172a; }
+.field-chip em { font-style: normal; color: #64748b; margin-right: 4px; }
+.edit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%; margin-bottom: 8px; }
+.edit-cell { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: #475569; }
 .row-meta { font-size: 12px; color: #334155; margin-bottom: 4px; }
-.row-actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
 .bind-box { display: flex; gap: 8px; align-items: center; margin-top: 10px; padding: 8px; background: #eff6ff; border-radius: 6px; font-size: 12px; }
 .person-form, .event-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .archive-empty { padding: 32px; text-align: center; color: #94a3b8; font-size: 13px; }

@@ -8,6 +8,7 @@ import { ensureArchiveSchema } from '../../src/main/db/archiveSchema'
 import {
   ARCHIVE_OCR_EXPECTED_ENGINE_SHA256,
   classifyOcrRows,
+  runArchiveBatchOcr,
   runArchivePageOcr,
   validateArchiveOcrPayload
 } from '../../src/main/services/archiveOcrService'
@@ -151,7 +152,34 @@ sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
         )
         .get(res.jobId)
       expect(jobRow).toEqual({ status: 'succeeded', error_message: null })
-      expect(getArchivePageDetail(db, unit.unitId, pageId).rows).toHaveLength(2)
+      const pageDetail = getArchivePageDetail(db, unit.unitId, pageId)
+      expect(pageDetail.rows).toHaveLength(2)
+      expect(pageDetail.layoutMeta?.headings).toEqual(['序号', '姓名', '金额'])
+      expect(pageDetail.layoutMeta?.bands).toEqual([
+        [50, 100],
+        [100, 150]
+      ])
+      expect(pageDetail.rows[1].warning).toBe('续行')
+
+      // 批次一键排队批量 OCR：第 1 页已有记录自动跳过，第 2 页自动识别落库
+      const imported2 = importArchiveBatchFiles(db, originalsRoot, {
+        unitId: unit.unitId,
+        batchId: '2026-OCR测试',
+        actor: '测试员',
+        files: [{ fileName: 'p2.jpg', bytes: SAMPLE_JPG, pageNo: 2 }]
+      })
+      expect(imported2.importedCount).toBe(1)
+      const batchOcr = await runArchiveBatchOcr(db, originalsRoot, {
+        unitId: unit.unitId,
+        batchId: '2026-OCR测试',
+        actor: '测试员',
+        onlyUnprocessed: true,
+        runtimeOverride: { pythonPath, workerPath: okWorker, runtimeSource: 'env' }
+      })
+      expect(batchOcr.totalPages).toBe(2)
+      expect(batchOcr.skippedCount).toBe(1)
+      expect(batchOcr.succeededCount).toBe(1)
+      expect(batchOcr.failedCount).toBe(0)
 
       // 2) 崩溃 worker：非零退出记 archive_jobs.status = 'failed'，且不影响既有行
       const crashWorker = join(root, 'crash_worker.py')

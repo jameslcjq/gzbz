@@ -723,7 +723,27 @@ const salaryApi = {
     lookupBySalaryPerson: (
       input: import('@shared/archiveTypes').ArchiveSalaryPersonLookupInput
     ): Promise<import('@shared/archiveTypes').ArchiveSalaryPersonLookupResult> =>
-      ipcRenderer.invoke('payroll-archive:lookup-by-salary-person', input)
+      ipcRenderer.invoke('payroll-archive:lookup-by-salary-person', input),
+    listSalaryCandidates: (): Promise<import('@shared/archiveTypes').ArchiveSalaryCandidatePerson[]> =>
+      ipcRenderer.invoke('payroll-archive:list-salary-candidates'),
+    batchCreatePeople: (
+      items: import('@shared/archiveTypes').ArchiveBatchCreatePersonItem[]
+    ): Promise<import('@shared/archiveTypes').ArchiveBatchCreatePeopleResult> =>
+      ipcRenderer.invoke('payroll-archive:batch-create-people', items),
+    runBatchOcr: (input: {
+      batchId: string
+      onlyUnprocessed?: boolean
+    }): Promise<import('@shared/archiveTypes').ArchiveBatchOcrResult> =>
+      ipcRenderer.invoke('payroll-archive:run-batch-ocr', input),
+    cancelBatchOcr: (batchId: string): Promise<{ cancelled: boolean }> =>
+      ipcRenderer.invoke('payroll-archive:cancel-batch-ocr', batchId),
+    markRowVoided: (input: {
+      pageId: string
+      rowId: string
+      runId: string
+      reason?: string
+    }): Promise<import('@shared/archiveTypes').ArchiveRowRevisionItem> =>
+      ipcRenderer.invoke('payroll-archive:mark-row-voided', input)
   }
 }
 
