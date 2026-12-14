@@ -104,7 +104,6 @@ const ocrStatus = ref<ArchiveOcrEngineStatus | null>(null)
 const ocrRunning = ref(false)
 const historyMatchReport = ref<ArchivePersonHistoryMatchReport | null>(null)
 const historyMatchLoading = ref(false)
-const rebuildIndexBusy = ref(false)
 
 const formatCents = (cents: number | null): string =>
   cents === null ? '-' : (cents / 100).toFixed(2)
@@ -520,21 +519,6 @@ async function loadPersonTimeline(personId: string): Promise<void> {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
     historyMatchLoading.value = false
-  }
-}
-
-async function handleRebuildMatchIndex(): Promise<void> {
-  rebuildIndexBusy.value = true
-  try {
-    const res = await window.salaryApi.payrollArchive.rebuildMatchIndex()
-    ElMessage.success(
-      `已重建派生对照索引：覆盖 ${res.rebuiltPeopleCount} 人、${res.indexedRows} 条（一致 ${res.matchedCount}，差异 ${res.diffCount}，待核 ${res.pendingReviewCount}）`
-    )
-    if (selectedPersonId.value) await loadPersonTimeline(selectedPersonId.value)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    rebuildIndexBusy.value = false
   }
 }
 
@@ -955,10 +939,7 @@ onMounted(() => {
               </el-table>
 
               <div class="panel-head" style="margin-top: 14px">
-                <h4>历史工资只读对照（不改工资表与封存状态）</h4>
-                <el-button v-if="canReview" size="small" :loading="rebuildIndexBusy" @click="handleRebuildMatchIndex">
-                  重建派生对照索引
-                </el-button>
+                <h4>历史工资只读联查（不改工资表与封存状态）</h4>
               </div>
               <el-alert
                 v-if="historyMatchReport && !historyMatchReport.amountsVisible"
@@ -972,7 +953,7 @@ onMounted(() => {
                 class="mb-12"
                 type="warning"
                 :closable="false"
-                title="该人员尚未登记确认身份哈希，以下仅按历史姓名与任期展示候选对照（标注待核，不会自动绑定）。"
+                title="该人员尚未登记确认身份哈希，以下仅按历史姓名与任期展示候选记录（不会自动绑定）。"
               />
               <el-table v-if="historyMatchReport" v-loading="historyMatchLoading" :data="historyMatchReport.items" size="small">
                 <el-table-column prop="period" label="期间" width="75" />
@@ -990,13 +971,13 @@ onMounted(() => {
                 <el-table-column label="应发" width="85">
                   <template #default="{ row }">{{ formatCents(row.grossPayCents) }}</template>
                 </el-table-column>
-                <el-table-column label="对照状态" width="90">
+                <el-table-column label="匹配方式" width="90">
                   <template #default="{ row }">
                     <el-tag
                       size="small"
-                      :type="row.matchStatus === 'matched' ? 'success' : row.matchStatus === 'diff' ? 'danger' : 'warning'"
+                      :type="row.matchBasis === 'identity_hash' ? 'success' : 'warning'"
                     >
-                      {{ row.matchStatus === 'matched' ? '一致' : row.matchStatus === 'diff' ? '差异' : row.matchStatus === 'pending_review' ? '待核' : '无事件' }}
+                      {{ row.matchBasis === 'identity_hash' ? '身份精确' : '姓名候选' }}
                     </el-tag>
                   </template>
                 </el-table-column>
