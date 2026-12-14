@@ -19,6 +19,9 @@ const roots = vi.hoisted(() => {
   }
 })
 
+// 本文件以文本模拟数据库，真实 SQLite 与 WAL 由 archiveRestoreGuard.test.ts 覆盖。
+const archiveGuard = vi.hoisted(() => vi.fn(() => 'safe'))
+vi.mock('../../src/main/services/archiveRestoreGuard', () => ({ guardArchiveRestore: archiveGuard }))
 const faults = vi.hoisted(() => ({ writes: 0, failAt: [] as number[], databaseBroken: false, licenseValid: true, confirmation: 0 }))
 vi.mock('../../src/main/services/emergencyRestoreDatabase', () => ({
   inspectEmergencyRestoreDatabase: () => ({ unitFullName: '虚构学校', unitImportCode: 'TEST' })
@@ -44,7 +47,7 @@ vi.mock('electron', () => ({
   dialog: {
     showSaveDialog: async () => ({ canceled: true, filePath: '' }),
     showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
-    showMessageBox: async () => ({ response: faults.confirmation })
+    showMessageBox: async (options: {title: string}) => ({ response: options.title === '无法核对工资档案' ? 1 : faults.confirmation })
   }
 }))
 
@@ -158,6 +161,7 @@ describe('全量备份恢复', () => {
   })
 
   beforeEach(() => {
+    archiveGuard.mockReset().mockReturnValue('safe')
     faults.writes = 0
     faults.failAt = []
     faults.databaseBroken = false
@@ -172,6 +176,26 @@ describe('全量备份恢复', () => {
 
   afterAll(() => rmSync(roots.root, { recursive: true, force: true }))
 
+  it('档案冲突时全量和应急恢复均在清理文件和写维护标记前停止', async () => {
+    const source = await buildPackage([{root:'data', relativePath:'salary-system.sqlite', content:'旧库'}], {fileName:'冲突.ljgzbackup'})
+    const output = join(roots.dataOutputRoot,'保留.xlsx')
+    write(output,'保留')
+    archiveGuard.mockImplementation(()=>{ throw new Error('档案不一致') })
+    await expect(restoreFullBackup('冲突.ljgzbackup')).rejects.toThrow('档案不一致')
+    await expect(restoreEmergencyFullBackup(source)).rejects.toThrow('档案不一致')
+    expect(archiveGuard).toHaveBeenCalledTimes(2)
+    expect(readFileSync(join(roots.dataRoot,'salary-system.sqlite'),'utf8')).toBe(DB_CONTENT)
+    expect(readFileSync(output,'utf8')).toBe('保留')
+    expect(readRestoreMaintenanceRequired()).toBeNull()
+  })
+
+  it('损坏库无法核对时第二次确认可取消，保留当前库', async () => {
+    const source = await buildPackage([{root:'data', relativePath:'salary-system.sqlite', content:'旧库'}], {fileName:'损坏.ljgzbackup'})
+    archiveGuard.mockReturnValue('unreadable')
+    await expect(restoreEmergencyFullBackup(source)).rejects.toThrow('已取消应急恢复')
+    expect(readFileSync(join(roots.dataRoot,'salary-system.sqlite'),'utf8')).toBe(DB_CONTENT)
+    expect(readRestoreMaintenanceRequired()).toBeNull()
+  })
   it('R-GZ-20261013-35 窗口恢复只安排重启，不在业务进程覆盖文件', async () => {
     await buildPackage([{ root: 'data', relativePath: 'salary-system.sqlite', content: '候选库' }], { fileName: '重启恢复.ljgzbackup' })
     vi.mocked(app.relaunch).mockClear()
@@ -248,7 +272,7 @@ describe('全量备份恢复', () => {
       { root: 'data-output', relativePath: '目标.xlsx', content: '目标文件' }
     ], { fileName: '中途失败.ljgzbackup' })
     write(join(roots.dataOutputRoot, '当前.xlsx'), '恢复前文件')
-    faults.failAt = [2]
+    faults.failAt = [3] // 临时候选库、业务库、第二个业务文件
     await expect(restoreFullBackup('中途失败.ljgzbackup')).rejects.toThrow('已使用恢复前安全备份自动还原')
     expect(readFileSync(join(roots.dataRoot, 'salary-system.sqlite'), 'utf8')).toBe(DB_CONTENT)
     expect(readFileSync(join(roots.dataOutputRoot, '当前.xlsx'), 'utf8')).toBe('恢复前文件')
@@ -260,7 +284,7 @@ describe('全量备份恢复', () => {
       { root: 'data', relativePath: 'salary-system.sqlite', content: '备份中的旧库' },
       { root: 'data-output', relativePath: '目标.xlsx', content: '目标文件' }
     ], { fileName: '二次失败.ljgzbackup' })
-    faults.failAt = [2, 3]
+    faults.failAt = [3, 4]
     await expect(restoreFullBackup('二次失败.ljgzbackup')).rejects.toThrow('自动回滚失败')
     const maintenance = readRestoreMaintenanceRequired()
     expect(maintenance?.message).toContain('模拟写盘失败')

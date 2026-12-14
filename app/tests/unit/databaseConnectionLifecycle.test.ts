@@ -10,6 +10,7 @@ vi.mock('node:module', () => ({ createRequire: () => () => class {
   open = true
   constructor() { state.connections.push(this) }
   close() { this.open = false }
+  transaction<T>(fn: () => T) { return () => fn() }
   exec() { if (!this.open) throw new Error('closed database') }
   prepare() { return { all: () => [], get: () => undefined, run: () => ({}) } }
 } }))

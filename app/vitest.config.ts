@@ -5,6 +5,8 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 // 原生模块和输出服务在 Windows 发布运行时验证；两组覆盖全部文件。
 const electronTests = [
+  'tests/unit/archiveRestoreGuard.test.ts',
+  'tests/unit/archiveStorageAndBackup.test.ts',
   'tests/unit/developmentIsolation.test.ts',
   'tests/unit/temporaryPayrollOutputService.test.ts'
 ]

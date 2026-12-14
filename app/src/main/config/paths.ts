@@ -98,6 +98,8 @@ export const portalDownloadPendingFolder = join(importFolder, '待确认')
 export const salaryOutputRoot = payrollInstance.salaryOutputRoot
 // 顶层「数据输出」：除工资报账外的一切输出，平铺不建子目录。
 export const dataOutputRoot = payrollInstance.dataOutputRoot
+// 顶层「工资档案原件」：按单位与 SHA-256 独立存放，不纳入常规工资备份与普通文件读取白名单。
+export const archiveOriginalsRoot = payrollInstance.archiveOriginalsRoot
 // 旧输出位置 gzbzdata\工资数据：只读回退，历史文件不迁移。
 export const legacySalaryOutputRoot = payrollInstance.legacySalaryOutputRoot
 export const tempRoot = payrollInstance.tempRoot
@@ -178,6 +180,10 @@ function uniquePath(fullPath: string): string {
 
 export function getTempPath(...segments: string[]): string {
   return checkedBusinessPath(join(tempRoot, ...segments))
+}
+
+export function getArchiveOriginalPath(...segments: string[]): string {
+  return checkedBusinessPath(join(archiveOriginalsRoot, ...segments))
 }
 
 // 「工资数据」根：每月工资报账归档，保留 YYYY-MM 结构。

@@ -26,7 +26,7 @@ describe('R-GZ-DEV-20261018 isolated development policy', () => {
   it('maps every business path, legacy fallback and userData into the explicit independent root', () => {
     const base = buildPayrollInstanceSummary({ id: 'main', isDevelopment: false })
     const dev = buildDevelopmentSummary(base, validateDevelopmentRoot(root, home, repo))
-    for (const key of ['dataRoot', 'installRoot', 'businessImportRoot', 'importFolder', 'salaryOutputRoot', 'dataOutputRoot', 'legacySalaryOutputRoot', 'tempRoot', 'userDataRoot'] as const) {
+    for (const key of ['dataRoot', 'installRoot', 'businessImportRoot', 'importFolder', 'salaryOutputRoot', 'dataOutputRoot', 'archiveOriginalsRoot', 'legacySalaryOutputRoot', 'tempRoot', 'userDataRoot'] as const) {
       expect(() => assertPathInsideDevelopmentRoot(root, dev[key]!)).not.toThrow()
       expect(dev[key]).not.toContain('D:\\laojiu')
     }

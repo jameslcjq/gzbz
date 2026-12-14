@@ -1,3 +1,4 @@
+import { guardArchiveRestore } from '../../services/archiveRestoreGuard'
 import fs from 'node:fs'
 import { createWriteStream } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
@@ -276,6 +277,7 @@ export async function restoreGlobalBackup(filePath: string): Promise<RestoreGlob
     assertSameUnit(currentUnit, backupUnit)
 
     const safetyBackup = await createGlobalBackup()
+    guardArchiveRestore(getDatabasePath(), dbSnapshotPath, safetyBackup.backupDir)
     // 必须在覆盖任何现有文件前留下恢复安全标记；写入失败则保持当前数据不动。
     markBusinessDataRestored()
     markRestoreMaintenanceRequired(safetyBackup.filePath, '旧备份恢复尚未完成，请使用恢复前安全备份处理。')

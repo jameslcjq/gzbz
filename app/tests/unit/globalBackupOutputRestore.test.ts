@@ -3,6 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const archiveGuard = vi.hoisted(() => vi.fn(() => 'safe'))
+vi.mock('../../src/main/services/archiveRestoreGuard', () => ({ guardArchiveRestore: archiveGuard }))
 const roots = vi.hoisted(() => {
   const root = `${(process.env.TEMP || process.env.TMPDIR || '/tmp').replace(/\\/g, '/')}/global-backup-output-${Date.now()}-${Math.random().toString(16).slice(2)}`
   return {
@@ -99,6 +101,11 @@ describe('全部备份恢复顶层输出目录', () => {
 
     fs.rmSync(salaryFile, { force: true })
     fs.rmSync(dataFile, { force: true })
+    fs.writeFileSync(salaryFile,'local-salary')
+    archiveGuard.mockImplementationOnce(()=>{ throw new Error('档案不一致') })
+    await expect(restoreGlobalBackup(backup.filePath)).rejects.toThrow('档案不一致')
+    expect(fs.readFileSync(salaryFile,'utf8')).toBe('local-salary')
+    expect(fs.readFileSync(roots.databasePath,'utf8')).toBe('mock-sqlite-database')
     const result = await restoreGlobalBackup(backup.filePath)
 
     expect(fs.readFileSync(salaryFile, 'utf8')).toBe('salary-output')

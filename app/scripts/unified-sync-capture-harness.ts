@@ -1,3 +1,9 @@
+import { ensureArchiveSchema } from '../src/main/db/archiveSchema'
+import { listStaticSyncTableRules } from '../src/shared/syncTableRegistry'
+import { readSyncInitialPackage } from '../src/main/services/sync/syncInitialPackage'
+import { readSyncPackage } from '../src/main/services/sync/syncPackageFile'
+import { getLocalSyncIdentity } from '../src/main/services/sync/syncIdentity'
+import { readFile } from 'node:fs/promises'
 import { invoiceProgress } from '../src/shared/invoiceInstallments'
 import { assertInitialSyncComplete } from '../src/main/services/sync/syncBusinessGuard'
 import { travelEditSyncUid } from '../src/shared/travelLocalEdit'
@@ -424,6 +430,15 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
   }
   try {
     for (const database of [authority, receiver]) {
+      ensureArchiveSchema(database)
+      const archiveRules = listStaticSyncTableRules().filter(rule => rule.table.startsWith('archive_'))
+      assert.equal(archiveRules.length, 9)
+      for (const rule of archiveRules) {
+        assert.equal(rule.syncClass, 'local')
+        database.prepare('INSERT INTO sync_table_registry(table_name,sync_class) VALUES(?,?)').run(rule.table, rule.syncClass)
+      }
+      database.prepare("INSERT INTO archive_units(unit_id,unit_key) VALUES('unit',?)")
+        .run(database === authority ? 'ARCHIVE-SOURCE' : 'ARCHIVE-RECEIVER')
       await ensureHistorySalarySchema(database)
       database.exec(`INSERT INTO sync_table_registry (table_name, sync_class)
         VALUES ('history_salary_periods', 'sync'), ('history_salary_records', 'sync')`)
@@ -524,6 +539,17 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     assert.ok(existsSync(initialBuilt.filePath!))
     assert.doesNotThrow(() => assertInitialSyncComplete(receiver))
     assert.equal(initialReceived.status.baselineError, undefined)
+    const assertNoArchive = async (bytes: Buffer, kind: 'baseline' | 'incremental') => {
+      const decoded = await readSyncPackage(bytes, key, await getLocalSyncIdentity(receiver))
+      assert.ok(decoded.ok)
+      assert.equal(decoded.payload.kind, kind)
+      const content = JSON.stringify(decoded.payload)
+      assert.match(content, /business_records/)
+      assert.doesNotMatch(content, /archive_|ARCHIVE-SOURCE|ARCHIVE-RECEIVER/)
+      assert.equal(receiver.prepare('SELECT unit_key FROM archive_units').get()!.unit_key, 'ARCHIVE-RECEIVER')
+    }
+    const initial = await readSyncInitialPackage(await readFile(initialBuilt.filePath!))
+    await assertNoArchive(initial.baselinePackage, 'baseline')
     const historyRecord = receiver.prepare(`SELECT r.period_id,p.id,p.snapshot_source,p.sealed
       FROM history_salary_records r JOIN history_salary_periods p ON p.id=r.period_id`).get()!
     assert.equal(historyRecord.period_id, historyRecord.id)
@@ -572,6 +598,8 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     assert.equal(JSON.parse(receiverTravelEdit(4)!.registration_json).lines[0].purpose, '原始事由')
     assert.equal(JSON.parse(receiverTravelEdit(4)!.settings_json).reimbursementSubject, '差旅费')
 
+    authority.exec("UPDATE archive_units SET unit_key='ARCHIVE-SOURCE-CHANGED'")
+    assert.equal(authority.prepare("SELECT count(*) n FROM sync_change_log WHERE table_name GLOB 'archive_*'").get()!.n, 0)
     const receiverInvoice = () => receiver.prepare("SELECT * FROM invoice WHERE invoice_no='partial-test'").get()!
     assert.notEqual(receiverInvoice().id, 73)
     assert.equal(invoiceProgress(receiverInvoice()).remaining, 10000000)
@@ -582,7 +610,11 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       `UPDATE business_records SET amount = 120 WHERE business_key = 'salary-202607'`
     ).run()
     await performUnifiedSync(authority, runtime)
+    const outgoing = (await readdir(mediaFolder)).filter(name => name.endsWith('.zip') && name !== baselineFiles[0])
+    assert.equal(outgoing.length, 1)
+    await assertNoArchive(await readFile(join(mediaFolder, outgoing[0])), 'incremental')
     const incrementReceived = await performUnifiedSync(receiver, runtime)
+    assert.equal(receiver.prepare('SELECT unit_key FROM archive_units').get()!.unit_key, 'ARCHIVE-RECEIVER')
     assert.equal(incrementReceived.receivedChanges, 1)
     assert.equal((receiver.prepare(
       `SELECT amount FROM business_records WHERE business_key = 'salary-202607'`

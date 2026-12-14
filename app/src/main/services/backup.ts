@@ -1,3 +1,4 @@
+import { guardArchiveRestore } from './archiveRestoreGuard'
 import { assertDevelopmentFilePath, assertDevelopmentExternalAction } from '../config/developmentIsolation'
 import { app, dialog } from 'electron'
 import { createHash } from 'node:crypto'
@@ -92,7 +93,7 @@ const FULL_BACKUP_EXTENSION = 'ljgzbackup'
 const FULL_BACKUP_FILTER = { name: '老九工资系统全量备份', extensions: [FULL_BACKUP_EXTENSION] }
 const DATA_ROOT_EXCLUDED_NAMES = new Set(['backups', 'license', 'userdata', 'temp', 'debug'])
 const BACKUP_FILE_EXTENSIONS = new Set(['.ljgzbackup'])
-const SQLITE_VOLATILE_FILES = new Set(['salary-system.sqlite-wal', 'salary-system.sqlite-shm'])
+const SQLITE_VOLATILE_FILES = new Set(['salary-system.sqlite-wal', 'salary-system.sqlite-shm', 'salary-system.sqlite-journal'])
 
 export function getBackupFolder(): string {
   const folder = join(dataRoot, 'backups')
@@ -312,7 +313,9 @@ export async function restoreFullBackup(fileName?: string, startupSourcePath?: s
 
   // 用清单实际条目数判断，不用 manifest.contains：迁移前生成的老备份包没有
   // salaryOutputFiles / dataOutputFiles 字段，读出来是 undefined。
+    const candidate = await extractRestoreDatabase(snapshotPath, snapshotDir)
     const safetyBackupPath = await createPreRestoreFullBackup()
+    guardArchiveRestore(getDatabasePath(), candidate, getBackupFolder())
     // 标记在任何当前数据被清理前持久化；失败时整次恢复尚未触碰业务数据。
     markBusinessDataRestored()
     markRestoreMaintenanceRequired(safetyBackupPath, '恢复尚未完成，请使用恢复前安全备份处理。')
@@ -480,6 +483,16 @@ export async function offerEmergencyRestore(reason: string): Promise<void> {
   }
 }
 
+async function extractRestoreDatabase(snapshot: string, temp: string): Promise<string> {
+  const candidate = join(temp, 'candidate.sqlite')
+  await visitSafeZip(snapshot, '恢复备份', BUSINESS_BACKUP_ZIP_LIMITS, async (entry, openStream) => {
+    if (entry.fileName === 'data/salary-system.sqlite') {
+      await pipeline(await openStream(), createWriteStream(candidate, { flags: 'wx' }))
+    }
+  })
+  return candidate
+}
+
 export async function restoreEmergencyFullBackup(sourcePath: string): Promise<void> {
   assertDevelopmentExternalAction('恢复备份')
   const temp = await mkdtemp(join(tmpdir(), 'gongzi-emergency-'))
@@ -489,12 +502,7 @@ export async function restoreEmergencyFullBackup(sourcePath: string): Promise<vo
     await copyFile(sourcePath, snapshot)
     const manifest = await readFullBackupManifest(snapshot)
     await validateFullBackupContents(snapshot, manifest)
-    const candidate = join(temp, 'candidate.sqlite')
-    await visitSafeZip(snapshot, '应急恢复备份', BUSINESS_BACKUP_ZIP_LIMITS, async (entry, openStream) => {
-      if (entry.fileName === 'data/salary-system.sqlite') {
-        await pipeline(await openStream(), createWriteStream(candidate, { flags: 'wx' }))
-      }
-    })
+    const candidate = await extractRestoreDatabase(snapshot, temp)
     const unit = inspectEmergencyRestoreDatabase(candidate)
     const license = await getEmergencyRestoreLicenseStatus(unit)
     if (!license.valid || (!license.customer_code && !license.customer_name)) {
@@ -521,6 +529,22 @@ export async function restoreEmergencyFullBackup(sourcePath: string): Promise<vo
         if (key === 'data' && DATA_ROOT_EXCLUDED_NAMES.has(child.toLowerCase())) continue
         await cp(join(root, child), join(original, key, child), { recursive: true, errorOnExist: true, force: false })
       }
+    }
+    // 只打开第二份副本，避免 SQLite 创建共享内存或改动留存的 WAL 原件。
+    const working = join(temp, 'current.sqlite')
+    const preserved = join(original, 'data', 'salary-system.sqlite')
+    for (const suffix of ['', '-wal', '-journal']) {
+      if (existsSync(preserved + suffix)) await copyFile(preserved + suffix, working + suffix)
+    }
+    const status = guardArchiveRestore(working, candidate, getBackupFolder(), true)
+    if (status === 'unreadable') {
+      const risk = await dialog.showMessageBox({
+        type: 'warning', title: '无法核对工资档案',
+        message: '当前数据库损坏，无法确认备份是否会回退工资档案。继续恢复可能丢失档案索引或复核记录。',
+        detail: '请先保管原件及 WAL 副本。恢复后需人工核对档案。原件保留位置：' + original,
+        buttons: ['已了解风险，保留原件并恢复', '取消'], defaultId: 1, cancelId: 1
+      })
+      if (risk.response !== 0) throw new Error('已取消应急恢复，当前数据未改动。')
     }
     markBusinessDataRestored()
     markRestoreMaintenanceRequired(original, '应急恢复尚未完成；此路径为原件目录，不是普通备份包。')

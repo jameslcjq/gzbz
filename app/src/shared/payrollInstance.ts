@@ -14,6 +14,8 @@ export type PayrollInstanceSummary = {
   salaryOutputRoot: string
   /** 顶层「数据输出」：除工资报账外的一切输出，平铺不建子目录。 */
   dataOutputRoot: string
+  /** 顶层「工资档案原件」：按学校与哈希受控存储，避开常规工资备份与清理目录。 */
+  archiveOriginalsRoot: string
   /** 旧输出位置 gzbzdata\工资数据：只读回退，不再写入。 */
   legacySalaryOutputRoot: string
   tempRoot: string
@@ -50,6 +52,8 @@ const salaryOutputRootName = '工资数据'
 const copy2SalaryOutputRootName = '工资数据2'
 const dataOutputRootName = '数据输出'
 const copy2DataOutputRootName = '数据输出2'
+const archiveOriginalsRootName = '工资档案原件'
+const copy2ArchiveOriginalsRootName = '工资档案原件2'
 
 export function resolvePayrollInstanceId(input: ResolveInput = {}): PayrollInstanceId {
   const execPath = String(input.execPath || '').toLowerCase()
@@ -96,6 +100,10 @@ export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceS
     businessRoot,
     isCopy2 ? copy2DataOutputRootName : dataOutputRootName
   )
+  const archiveOriginalsRoot = joinWin(
+    businessRoot,
+    isCopy2 ? copy2ArchiveOriginalsRootName : archiveOriginalsRootName
+  )
   // 旧输出位置：gzbzdata\工资数据。改造前的历史文件留在这里，只读回退，不再写入。
   const legacySalaryOutputRoot = joinWin(dataRoot, '工资数据')
   const tempRoot = joinWin(dataRoot, 'temp')
@@ -112,6 +120,7 @@ export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceS
     importFolder,
     salaryOutputRoot,
     dataOutputRoot,
+    archiveOriginalsRoot,
     legacySalaryOutputRoot,
     tempRoot,
     userDataRoot,

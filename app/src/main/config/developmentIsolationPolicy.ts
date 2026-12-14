@@ -56,6 +56,7 @@ export function buildDevelopmentSummary(base: PayrollInstanceSummary, root: stri
     importFolder: mapped(base.importFolder),
     salaryOutputRoot: mapped(base.salaryOutputRoot),
     dataOutputRoot: mapped(base.dataOutputRoot),
+    archiveOriginalsRoot: mapped(base.archiveOriginalsRoot),
     legacySalaryOutputRoot: mapped(base.legacySalaryOutputRoot),
     tempRoot: mapped(base.tempRoot),
     userDataRoot: win32.join(root, 'gzbzdata', 'userData'),

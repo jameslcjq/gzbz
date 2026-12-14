@@ -23,6 +23,7 @@ import {
   resolvePersonnelStatus
 } from '../services/personnelStatus'
 import { ensurePackagedLookupSeeds } from '../services/lookupSeeds'
+import { ensureArchiveSchema } from './archiveSchema'
 import { ensureHistorySalarySchema } from './historySalarySchema'
 import { ensureTemporaryPayrollSchema } from './temporaryPayrollSchema'
 
@@ -75,6 +76,7 @@ async function initDatabase(): Promise<DatabaseConnection> {
     await ensureSystemTables(database)
     await ensureHistorySalarySchema(database)
     await ensureTemporaryPayrollSchema(database)
+    ensureArchiveSchema(database)
     await syncWorksheetColumns(database)
     await ensurePackagedLookupSeeds(database)
     await refreshPersonnelStatusesWithoutSyncNoise(database)

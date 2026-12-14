@@ -120,6 +120,17 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   { table: 'history_salary_periods', syncClass: 'sync', note: '历史工资期间业务记录。' },
   { table: 'history_salary_records', syncClass: 'sync', note: '历史工资明细业务记录。' },
 
+  // 工资档案仅在归档机使用。普通基线及增量均不传档案，不按前缀放行新表。
+  { table: 'archive_units', syncClass: 'local', note: '归档单位与中台学校标识映射。' },
+  { table: 'archive_people', syncClass: 'local', note: '单位内档案号与中台人员标识映射。' },
+  { table: 'archive_positions', syncClass: 'local', note: '历史任期及人员编号。' },
+  { table: 'archive_files', syncClass: 'local', note: '原件哈希及大小，不含图片。' },
+  { table: 'archive_pages', syncClass: 'local', note: '档案批次页序和原件引用。' },
+  { table: 'archive_runs', syncClass: 'local', note: '本机识别版本与版式。' },
+  { table: 'archive_rows', syncClass: 'local', note: '识别原文及续行标识。' },
+  { table: 'archive_revisions', syncClass: 'local', note: '人工复核版本及经办记录。' },
+  { table: 'archive_bindings', syncClass: 'local', note: '档案人员关联及撤销记录。' },
+
   // ── 临时人员工资社保 ────────────────────────────────────────────────
   // 与三张工资表零耦合：自己的期间、自己的归档，不参与月结前滚。业务数据整表同步，
   // 机器本地路径单列一张 local 表，不做列级过滤。
