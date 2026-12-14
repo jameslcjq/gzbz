@@ -35,6 +35,10 @@ extraResources:
     to: reimbursement/server
     filter:
       - "**/*"
+  - from: installer/resources/archive-ocr
+    to: archive-ocr
+    filter:
+      - "**/*"
 asarUnpack:
   - node_modules/better-sqlite3/**
 win:

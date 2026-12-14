@@ -9,6 +9,8 @@ build/
 out/
 release/
 app/native/
+app/installer/resources/archive-ocr/*
+!app/installer/resources/archive-ocr/README.txt
 tools/**/bin/
 tools/**/obj/
 *.tsbuildinfo

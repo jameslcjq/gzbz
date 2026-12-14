@@ -9,6 +9,7 @@
     "dev": "vite",
     "clean:build": "node scripts/clean-build.mjs",
     "build:helper": "dotnet publish ../tools/laojiu-automation-helper/laojiu-automation-helper.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -p:IncludeNativeLibrariesForSelfExtract=true -o native",
+    "prepare:archive-ocr": "node scripts/prepare-archive-ocr-bundle.mjs",
     "build": "npm run clean:build && vue-tsc --noEmit && vite build && node scripts/patch-reimbursement-worker-imports.mjs",
     "dist": "npm run build && electron-builder --win nsis",
     "dist:copy2": "npm run build && electron-builder --win nsis --config installer/electron-builder.copy2.yml",
@@ -79,6 +80,13 @@
       {
         "from": "reimbursement/server",
         "to": "reimbursement/server",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "installer/resources/archive-ocr",
+        "to": "archive-ocr",
         "filter": [
           "**/*"
         ]

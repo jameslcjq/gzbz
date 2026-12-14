@@ -30,8 +30,10 @@ export type ArchiveOcrWorkerPayload = {
 }
 
 export type ArchiveOcrRuntimeConfig = {
-  pythonPath: string
-  workerPath: string
+  /** 独立打包可执行文件模式（PyInstaller onedir: archive-ocr-worker.exe）或 Python 解释器模式二选一。 */
+  executablePath?: string
+  pythonPath?: string
+  workerPath?: string
   runtimeSource: 'env' | 'packaged' | 'dev-venv'
   expectedEngineSha256?: string
 }
@@ -106,8 +108,18 @@ export function validateArchiveOcrPayload(
   return r as unknown as ArchiveOcrWorkerPayload
 }
 
-/** 探测本机可用的离线 OCR 运行时（环境变量 > 随包资源 > 开发环境 venv）。 */
+/** 探测本机可用的离线 OCR 运行时（环境变量 > 随主包内置可执行/Python > 开发环境 venv）。 */
 export function resolveArchiveOcrRuntime(override?: Partial<ArchiveOcrRuntimeConfig>): ArchiveOcrRuntimeConfig | null {
+  if (override?.executablePath) {
+    if (existsSync(override.executablePath)) {
+      return {
+        executablePath: override.executablePath,
+        runtimeSource: override.runtimeSource ?? 'env',
+        expectedEngineSha256: override.expectedEngineSha256
+      }
+    }
+    return null
+  }
   if (override?.pythonPath && override?.workerPath) {
     if (existsSync(override.pythonPath) && existsSync(override.workerPath)) {
       return {
@@ -120,9 +132,26 @@ export function resolveArchiveOcrRuntime(override?: Partial<ArchiveOcrRuntimeCon
     return null
   }
 
+  // 1) 环境变量指定的独立可执行文件
+  const envExe = String(process.env.PAYROLL_ARCHIVE_OCR_EXECUTABLE || '').trim()
+  if (envExe && existsSync(envExe)) {
+    return { executablePath: envExe, runtimeSource: 'env' }
+  }
+
+  // 2) 随主包内置的 PyInstaller 独立可执行文件（resources/archive-ocr/archive-ocr-worker.exe）
+  const packagedExeCandidates = [
+    process.resourcesPath ? join(process.resourcesPath, 'archive-ocr', 'archive-ocr-worker.exe') : '',
+    resolve(process.cwd(), 'installer/resources/archive-ocr/archive-ocr-worker.exe')
+  ].filter(Boolean)
+  const packagedExe = packagedExeCandidates.find((p) => existsSync(p))
+  if (packagedExe) {
+    return { executablePath: packagedExe, runtimeSource: 'packaged' }
+  }
+
+  // 3) Python 脚本模式（环境变量 > 随包嵌入式 Python > 开发环境 venv）
   const workerCandidates = [
     process.env.PAYROLL_ARCHIVE_OCR_WORKER || '',
-    join(process.resourcesPath || '', 'archive-ocr', 'worker.py'),
+    process.resourcesPath ? join(process.resourcesPath, 'archive-ocr', 'worker.py') : '',
     resolve(process.cwd(), 'scripts/archive-lab/worker.py'),
     resolve(dirname(process.cwd()), 'app/scripts/archive-lab/worker.py'),
     resolve(__dirname, '../../../scripts/archive-lab/worker.py')
@@ -135,8 +164,10 @@ export function resolveArchiveOcrRuntime(override?: Partial<ArchiveOcrRuntimeCon
     return { pythonPath: envPython, workerPath, runtimeSource: 'env' }
   }
 
-  const packagedPython = join(process.resourcesPath || '', 'archive-ocr', 'python', 'python.exe')
-  if (process.resourcesPath && existsSync(packagedPython)) {
+  const packagedPython = process.resourcesPath
+    ? join(process.resourcesPath, 'archive-ocr', 'python', 'python.exe')
+    : ''
+  if (packagedPython && existsSync(packagedPython)) {
     return { pythonPath: packagedPython, workerPath, runtimeSource: 'packaged' }
   }
 
@@ -228,7 +259,16 @@ export function invokeArchiveOcrWorker(
       fn()
     }
 
-    const child = spawn(options.runtime.pythonPath, ['-I', '-B', options.runtime.workerPath, options.jobId], {
+    const spawnCmd = options.runtime.executablePath ?? options.runtime.pythonPath
+    const spawnArgs = options.runtime.executablePath
+      ? [options.jobId]
+      : ['-I', '-B', options.runtime.workerPath ?? '', options.jobId]
+    if (!spawnCmd) {
+      finish(() => rejectPromise(new Error('离线 OCR 运行时配置缺少可执行程序路径')))
+      return
+    }
+
+    const child = spawn(spawnCmd, spawnArgs, {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
       signal: options.signal
