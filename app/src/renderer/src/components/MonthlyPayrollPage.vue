@@ -149,6 +149,35 @@ let sourceVersionsRequestId = 0
 const currentDate = ref(new Date())
 let currentDateTimer: ReturnType<typeof setInterval> | null = null
 
+const pushingInsuranceRunId = ref<number | null>(null)
+const pushingVoucherRunId = ref<number | null>(null)
+const pushingSalaryRunId = ref<number | null>(null)
+const pushingAllRunId = ref<number | null>(null)
+const rebuildingImportFilesRunId = ref<number | null>(null)
+
+/**
+ * 推送一体化前确保本机有导入文件。
+ *
+ * 统一同步只搬数据库：另一台机器拿到的月结记录带着完整报表快照，但四个路径列不同步、
+ * 文件也不在同步包里，于是推送按钮会误判成"没有文件可推送"。这里在真正判空之前，
+ * 先让主进程从快照把文件重出到本机 工资数据\<YYYY-MM>\，再把路径回填到当前行。
+ * 本机自己生成的记录文件都在，主进程会直接复用，不会重复写盘。
+ */
+const {
+  rebuildImportFiles,
+  pushAllToIntegrated,
+  pushInsuranceToIntegrated,
+  pushVoucherToIntegrated,
+  pushSalaryImportsToIntegrated,
+  clearPushResetTimers
+} = usePayrollPush({
+  rebuildingImportFilesRunId,
+  pushingAllRunId,
+  pushingInsuranceRunId,
+  pushingVoucherRunId,
+  pushingSalaryRunId
+})
+
 onMounted(() => {
   currentDate.value = new Date()
   currentDateTimer = setInterval(() => { currentDate.value = new Date() }, 60_000)
@@ -386,35 +415,6 @@ async function openCurrentMonthSalaryFolder(): Promise<void> {
   const err = await window.salaryApi.openSalaryPeriodFolder(period.year, period.month)
   if (err) ElMessage.error(`无法打开工资数据文件夹：${err}`)
 }
-
-const pushingInsuranceRunId = ref<number | null>(null)
-const pushingVoucherRunId = ref<number | null>(null)
-const pushingSalaryRunId = ref<number | null>(null)
-const pushingAllRunId = ref<number | null>(null)
-const rebuildingImportFilesRunId = ref<number | null>(null)
-
-/**
- * 推送一体化前确保本机有导入文件。
- *
- * 统一同步只搬数据库：另一台机器拿到的月结记录带着完整报表快照，但四个路径列不同步、
- * 文件也不在同步包里，于是推送按钮会误判成"没有文件可推送"。这里在真正判空之前，
- * 先让主进程从快照把文件重出到本机 工资数据\<YYYY-MM>\，再把路径回填到当前行。
- * 本机自己生成的记录文件都在，主进程会直接复用，不会重复写盘。
- */
-const {
-  rebuildImportFiles,
-  pushAllToIntegrated,
-  pushInsuranceToIntegrated,
-  pushVoucherToIntegrated,
-  pushSalaryImportsToIntegrated,
-  clearPushResetTimers
-} = usePayrollPush({
-  rebuildingImportFilesRunId,
-  pushingAllRunId,
-  pushingInsuranceRunId,
-  pushingVoucherRunId,
-  pushingSalaryRunId
-})
 
 /** 有快照但四个导入文件在本机一个都没有——同步过来的记录就长这样。 */
 function canRebuildImportFiles(row: MonthlyPayrollRun): boolean {
@@ -874,6 +874,22 @@ function reconciliationOfRun(
   return row.reconciliation ?? row.reportSnapshot?.reconciliation ?? null
 }
 
+const {
+  sourceVersionPath,
+  effectiveSourcePath,
+  effectiveSourceName,
+  sourceVersionHint,
+  canSwitchSourceVersion,
+  switchSourceVersion
+} = usePayrollSourceVersions({
+  sourceVersions,
+  switchingSourceVersionId,
+  manuallySelectedSourceVersionIds,
+  isSelectedMonthCurrent,
+  isSelectedMonthArchived,
+  refreshHistory
+})
+
 const salarySourcePath = computed(() => effectiveSourcePath('salary', detected.value?.salaryWorkbookPath))
 const socialSourcePath = computed(() => effectiveSourcePath('social', detected.value?.socialSecurityWorkbookPath))
 const taxSourcePath = computed(() => effectiveSourcePath('tax', detected.value?.taxWorkbookPath))
@@ -913,22 +929,6 @@ const modeText = computed(() => {
     .filter(Boolean)
     .join('+')
   return `${effectiveDataSourceMode.value === 'salary-workbook' ? 'Excel' : '本地'}：${scope}`
-})
-
-const {
-  sourceVersionPath,
-  effectiveSourcePath,
-  effectiveSourceName,
-  sourceVersionHint,
-  canSwitchSourceVersion,
-  switchSourceVersion
-} = usePayrollSourceVersions({
-  sourceVersions,
-  switchingSourceVersionId,
-  manuallySelectedSourceVersionIds,
-  isSelectedMonthCurrent,
-  isSelectedMonthArchived,
-  refreshHistory
 })
 
 const fileRows = computed(() => [
