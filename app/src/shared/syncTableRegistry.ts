@@ -130,6 +130,12 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   { table: 'archive_rows', syncClass: 'local', note: '识别原文及续行标识。' },
   { table: 'archive_revisions', syncClass: 'local', note: '人工复核版本及经办记录。' },
   { table: 'archive_bindings', syncClass: 'local', note: '档案人员关联及撤销记录。' },
+  { table: 'archive_identities', syncClass: 'local', note: '人员身份哈希映射与撤销记录。' },
+  { table: 'archive_events', syncClass: 'local', note: '资格、聘任、审批与待遇变动事件（含中台事件预留列）。' },
+  { table: 'archive_jobs', syncClass: 'local', note: '本机识别、导入、离线备份与协同任务状态。' },
+  { table: 'archive_file_locations', syncClass: 'local', note: '本机原件设备可用性与核验状态，不含绝对路径。' },
+  { table: 'archive_activity', syncClass: 'local', note: '档案本机操作不可变审计日志。' },
+  { table: 'archive_match_index', syncClass: 'derived', note: '档案与历史工资对照派生索引，可随时重建。' },
 
   // ── 临时人员工资社保 ────────────────────────────────────────────────
   // 与三张工资表零耦合：自己的期间、自己的归档，不参与月结前滚。业务数据整表同步，

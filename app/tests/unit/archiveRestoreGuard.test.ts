@@ -39,7 +39,7 @@ describe('工资恢复与本机档案保护', () => {
     expect(snapshots()).toHaveLength(1)
     const db = new Sqlite(join(root,snapshots()[0]),{readonly:true})
     try {
-      expect(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table'").get()).toEqual({n:9})
+      expect(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table'").get()).toEqual({n:15})
       expect(db.prepare('SELECT unit_key FROM archive_units').get()).toEqual({unit_key:'school'})
       expect(db.pragma('integrity_check',{simple:true})).toBe('ok')
     } finally { db.close() }

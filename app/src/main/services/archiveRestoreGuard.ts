@@ -9,12 +9,18 @@ export const ARCHIVE_TABLE_INSERT_ORDER = [
   'archive_units',
   'archive_people',
   'archive_positions',
+  'archive_identities',
   'archive_files',
+  'archive_file_locations',
   'archive_pages',
   'archive_runs',
   'archive_rows',
   'archive_revisions',
-  'archive_bindings'
+  'archive_bindings',
+  'archive_events',
+  'archive_match_index',
+  'archive_jobs',
+  'archive_activity'
 ] as const
 
 type ColumnSpec = {

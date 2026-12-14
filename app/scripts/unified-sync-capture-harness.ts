@@ -432,13 +432,24 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     for (const database of [authority, receiver]) {
       ensureArchiveSchema(database)
       const archiveRules = listStaticSyncTableRules().filter(rule => rule.table.startsWith('archive_'))
-      assert.equal(archiveRules.length, 9)
+      assert.equal(archiveRules.length, 15)
       for (const rule of archiveRules) {
-        assert.equal(rule.syncClass, 'local')
+        const expectedClass = rule.table === 'archive_match_index' ? 'derived' : 'local'
+        assert.equal(rule.syncClass, expectedClass)
         database.prepare('INSERT INTO sync_table_registry(table_name,sync_class) VALUES(?,?)').run(rule.table, rule.syncClass)
       }
-      database.prepare("INSERT INTO archive_units(unit_id,unit_key) VALUES('unit',?)")
-        .run(database === authority ? 'ARCHIVE-SOURCE' : 'ARCHIVE-RECEIVER')
+      const marker = database === authority ? 'ARCHIVE-SOURCE' : 'ARCHIVE-RECEIVER'
+      database.prepare("INSERT INTO archive_units(unit_id,unit_key) VALUES('unit',?)").run(marker)
+      database.prepare("INSERT INTO archive_people(unit_id,person_id,archive_no) VALUES('unit','p1','0001')").run()
+      database.prepare(
+        "INSERT INTO archive_events(unit_id,event_id,person_id,event_kind,recorded_by,basis_ref) VALUES('unit','e1','p1','qualification','tester',?)"
+      ).run(marker)
+      database.prepare(
+        "INSERT INTO archive_activity(unit_id,activity_id,action,actor,target_type,target_id,basis_ref) VALUES('unit','a1','test','tester','event','e1',?)"
+      ).run(marker)
+      database.prepare(
+        "INSERT INTO archive_match_index(unit_id,period,person_id,category,batch_code,event_id,history_source,match_status) VALUES('unit',202607,'p1','在职','001','e1','local','matched')"
+      ).run()
       await ensureHistorySalarySchema(database)
       database.exec(`INSERT INTO sync_table_registry (table_name, sync_class)
         VALUES ('history_salary_periods', 'sync'), ('history_salary_records', 'sync')`)

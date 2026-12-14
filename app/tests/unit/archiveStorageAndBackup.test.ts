@@ -115,6 +115,33 @@ function seedUnitAndHistory(db: import('better-sqlite3').Database, originalsRoot
     'INSERT INTO archive_bindings(unit_id, binding_id, page_id, row_id, revision, person_id, confirmed_by, confirmed_at, revoked_at, reason) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   ).run(unitId, 'bind_2', 'page_1', 'row_1', 2, 'p_001', 'reviewer_b', '2026-12-11T01:10:00Z', null, null)
 
+  // 新增 6 张表完整数据链：身份撤销与重绑、资格/聘任分开记录+中台事件预留、任务幂等、设备位置、不可变审计与派生对照索引。
+  const idHash = 'a'.repeat(64)
+  db.prepare(
+    'INSERT INTO archive_identities(unit_id, identity_id, person_id, source, identity_hash, identity_mask, valid_from, valid_to, confirmed_by, confirmed_at, revoked_at, revoke_reason) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(unitId, 'id_1', 'p_001', 'payroll_id_card', idHash, '321***********1234', 202401, null, 'reviewer_a', '2026-12-10T01:00:00Z', '2026-12-11T01:00:00Z', '核对更正')
+  db.prepare(
+    'INSERT INTO archive_identities(unit_id, identity_id, person_id, source, identity_hash, identity_mask, valid_from, valid_to, confirmed_by, confirmed_at, revoked_at, revoke_reason) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(unitId, 'id_2', 'p_001', 'payroll_id_card', idHash, '321***********1234', 202401, null, 'reviewer_b', '2026-12-11T01:05:00Z', null, null)
+  db.prepare(
+    'INSERT INTO archive_events(unit_id, event_id, person_id, event_kind, approval_date, benefit_month, pay_month, backpay_end_month, amount_cents, raw_amount_text, basis_ref, binding_id, recorded_by, recorded_at, revoked_at, revoke_reason, hub_event_uid, hub_event_version, hub_ack_status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(unitId, 'evt_qual', 'p_001', 'qualification', '2026-06-15', null, null, null, null, '', '职称证书-2026', null, 'hr_a', '2026-12-10T02:00:00Z', null, null, null, null, null)
+  db.prepare(
+    'INSERT INTO archive_events(unit_id, event_id, person_id, event_kind, approval_date, benefit_month, pay_month, backpay_end_month, amount_cents, raw_amount_text, basis_ref, binding_id, recorded_by, recorded_at, revoked_at, revoke_reason, hub_event_uid, hub_event_version, hub_ack_status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(unitId, 'evt_appt', 'p_001', 'appointment', '2026-09-01', 202610, 202611, 202611, 360000, '3600.00', '聘任文号-2026', 'bind_2', 'finance_a', '2026-12-11T02:00:00Z', null, null, 'hub_evt_001', 1, 'handled')
+  db.prepare(
+    'INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, error_message, attempts, idempotency_key, last_seq, created_by) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(unitId, 'job_1', 'ocr', 'succeeded', 'page_1', 'm5-v1', '{"page":"page_1"}', null, 1, 'idem-job-1', 12, 'reviewer_a')
+  db.prepare(
+    'INSERT INTO archive_file_locations(unit_id, file_id, device_id, availability, ext, note) VALUES(?, ?, ?, ?, ?, ?)'
+  ).run(unitId, f1.fileId, 'archive-pc-1', 'available', 'jpg', '已核验')
+  db.prepare(
+    'INSERT INTO archive_activity(unit_id, activity_id, action, actor, target_type, target_id, basis_ref, detail_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(unitId, 'act_1', 'confirm_binding', 'reviewer_b', 'binding', 'bind_2', '聘任文号-2026', '{"revision":2}')
+  db.prepare(
+    'INSERT INTO archive_match_index(unit_id, period, person_id, category, batch_code, event_id, history_source, match_status, diff_summary_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(unitId, 202611, 'p_001', '在职', '001', 'evt_appt', 'local', 'matched', '{"deltaCents":0}')
+
   return { f1, f2 }
 }
 
@@ -267,8 +294,28 @@ describe('独立离线档案备份、空目录恢复演练与双向恢复闭环'
       expect(verifyDb.prepare('SELECT reason FROM archive_bindings WHERE revoked_at IS NOT NULL').get()).toEqual({
         reason: '金额更正'
       })
-      // 恢复后不可变保护触发器已重新装回
+      // 恢复后不可变保护触发器已重新装回（含新增 6 表的撤销与审计约束）
       expect(() => verifyDb.exec("DELETE FROM archive_rows WHERE row_id = 'row_1'")).toThrow('immutable')
+      expect(() => verifyDb.exec("DELETE FROM archive_activity WHERE activity_id = 'act_1'")).toThrow('immutable')
+      expect(() => verifyDb.exec("UPDATE archive_activity SET action = 'hacked' WHERE activity_id = 'act_1'")).toThrow('immutable')
+      expect(() => verifyDb.exec("DELETE FROM archive_identities WHERE identity_id = 'id_2'")).toThrow('immutable')
+      expect(() => verifyDb.exec("UPDATE archive_identities SET identity_mask = 'x' WHERE identity_id = 'id_2'")).toThrow('revoke only')
+      expect(() => verifyDb.exec("DELETE FROM archive_events WHERE event_id = 'evt_appt'")).toThrow('immutable')
+      expect(() => verifyDb.exec("UPDATE archive_events SET amount_cents = 1 WHERE event_id = 'evt_appt'")).toThrow('revoke or hub ack only')
+      // 允许更新中台事件回执状态，禁止对无 hub_event_uid 的本地事件改写 hub_ack_status
+      expect(() => verifyDb.exec("UPDATE archive_events SET hub_ack_status = 'needs_review' WHERE event_id = 'evt_appt'")).not.toThrow()
+      expect(() => verifyDb.exec("UPDATE archive_events SET hub_ack_status = 'handled' WHERE event_id = 'evt_qual'")).toThrow('revoke or hub ack only')
+      // 资格与聘任均完整保留，派生对照索引与审计记录齐全
+      expect(verifyDb.prepare('SELECT count(*) n FROM archive_events').get()).toEqual({ n: 2 })
+      expect(verifyDb.prepare('SELECT count(*) n FROM archive_identities').get()).toEqual({ n: 2 })
+      expect(verifyDb.prepare('SELECT match_status FROM archive_match_index WHERE period = 202611').get()).toEqual({ match_status: 'matched' })
+      // 幂等键防重与中台事件防重约束生效
+      expect(() =>
+        verifyDb.exec("INSERT INTO archive_jobs(unit_id,job_id,job_kind,status,idempotency_key,created_by) VALUES('u_school_a','job_dup','ocr','pending','idem-job-1','tester')")
+      ).toThrow()
+      expect(() =>
+        verifyDb.exec("INSERT INTO archive_events(unit_id,event_id,person_id,event_kind,recorded_by,hub_event_uid,hub_event_version) VALUES('u_school_a','evt_dup','p_001','appointment','tester','hub_evt_001',1)")
+      ).toThrow()
       expect(auditArchiveOriginals(verifyDb, dstOriginals).healthy).toBe(true)
     } finally {
       verifyDb.close()
