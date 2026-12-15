@@ -695,4 +695,100 @@ describe('阶段 2：工资档案极简自动化流水线（监听入库 / 划�
     expect(pubState.readyRowCount).toBe(4)
     expect(pubState.issues).toEqual([])
   })
+
+  it('6. 整页 0 有效姓名的倒置/乱码页严禁跨页沿用上一页末人', () => {
+    const unit = ensureArchiveUnit(db, 'TEST-SCHOOL-01')
+    const imp = importArchiveBatchFiles(db, originalsRoot, {
+      unitId: unit.unitId,
+      batchId: '2024-乱码防误绑',
+      actor: '财务甲',
+      files: [
+        { fileName: 'p24.png', pageNo: 24, bytes: VALID_PNG },
+        { fileName: 'p25.png', pageNo: 25, bytes: VALID_PNG_2 }
+      ]
+    })
+    const p24Id = imp.items[0].pageId!
+    const p25Id = imp.items[1].pageId!
+    const generic22 = Array.from({ length: 22 }, (_, i) => `列${i + 1}`)
+
+    const run24 = recordArchiveOcrRun(db, {
+      unitId: unit.unitId,
+      pageId: p24Id,
+      engine: 'test-ocr',
+      template: 'grid-22col',
+      rotation: 1,
+      actor: '财务甲',
+      rows: [
+        { kind: 'main', cells: ['0166', '张明', '2008.09', '18年', '4年', '本科', '专技11级', '2024.07', '2642', '', '', '', '', '', '', '', '', '', '', '', '', ''] }
+      ]
+    })
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, 'ocr-job-g24', 'ocr', 'succeeded', ?, 'test-ocr', ?, 1, '财务甲')`
+    ).run(
+      unit.unitId,
+      p24Id,
+      JSON.stringify({
+        runId: run24.runId,
+        template: 'grid-22col',
+        turn: 1,
+        angle: 0,
+        width: 1000,
+        height: 700,
+        xs: Array.from({ length: 23 }, (_, i) => 20 + i * 40),
+        bands: [[160, 210]],
+        headings: generic22,
+        warnings: [''],
+        suspectedVoidIndices: []
+      })
+    )
+
+    // 模拟旧倒置乱码第 25 页（整页 0 个有效姓名）
+    const run25 = recordArchiveOcrRun(db, {
+      unitId: unit.unitId,
+      pageId: p25Id,
+      engine: 'test-ocr',
+      template: 'grid-22col',
+      rotation: 3,
+      actor: '财务甲',
+      rows: [
+        { kind: 'main', cells: ['5', '', '', '', '', '', '', '0', '', '', '', '', '', '', '', '', '', '', '', '', '', ''] },
+        { kind: 'main', cells: ['7', '乙', '', '', '', '岁0', '', '', '999', '', '', '', '', '', '', '', '', '', '', '', '', ''] }
+      ]
+    })
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, 'ocr-job-g25', 'ocr', 'succeeded', ?, 'test-ocr', ?, 1, '财务甲')`
+    ).run(
+      unit.unitId,
+      p25Id,
+      JSON.stringify({
+        runId: run25.runId,
+        template: 'grid-22col',
+        turn: 3,
+        angle: 0,
+        width: 1000,
+        height: 700,
+        xs: Array.from({ length: 23 }, (_, i) => 20 + i * 40),
+        bands: [
+          [160, 210],
+          [210, 260]
+        ],
+        headings: generic22,
+        warnings: ['', ''],
+        suspectedVoidIndices: []
+      })
+    )
+
+    const s24 = autoMatchArchivePageRows(db, unit.unitId, p24Id, unit.unitKey, '财务甲')
+    expect(s24.readyCount).toBe(1)
+
+    const s25 = autoMatchArchivePageRows(db, unit.unitId, p25Id, unit.unitKey, '财务甲')
+    expect(s25.readyCount).toBe(0)
+    expect(s25.unmatchedCount).toBe(2)
+
+    const d25 = getEnrichedArchivePageDetail(db, unit.unitId, p25Id, unit.unitKey)
+    expect(d25.rows[0].matchStatus).toBe('unmatched')
+    expect(d25.rows[1].matchStatus).toBe('unmatched')
+  })
 })

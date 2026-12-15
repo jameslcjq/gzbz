@@ -156,7 +156,25 @@ function isOcrTableHeaderRow(cells: readonly string[]): boolean {
 function isPlaceholderCell(text: string): boolean {
   const trimmed = String(text ?? '').trim()
   if (!trimmed) return true
-  return /^[-—–_－=~·•.]+$/.test(trimmed)
+  return /^[-—–_－=~·•.|｜]+$/.test(trimmed)
+}
+
+/** 续行序号列允许空、横线或 OCR 把双横线「--」误识为单字「一/二」。 */
+function isContinuationSerialCell(text: string): boolean {
+  const trimmed = String(text ?? '').trim()
+  return isPlaceholderCell(trimmed) || trimmed === '一' || trimmed === '二'
+}
+
+/** 续行右侧必须具备真实的调资/岗位/薪级/年月/4位金额结构，防止把整页倒置乱码当续行。 */
+function hasValidContinuationSalarySignal(cells: readonly string[]): boolean {
+  for (let i = 2; i < cells.length; i += 1) {
+    const val = String(cells[i] ?? '').trim()
+    if (!val) continue
+    if (/(专技|管理|工勤|技术工|普通工|见习|试用|本科|大专|\d{1,2}级)/.test(val)) return true
+    if (/(?:19|20)\d{2}[.\-/年]\d{1,2}/.test(val)) return true
+    if (/^[1-9]\d{3}(?:\.\d{1,2})?$/.test(val)) return true
+  }
+  return false
 }
 
 function hasSubstantiveRowContent(cells: readonly string[]): boolean {
@@ -820,6 +838,18 @@ export function autoMatchArchivePageRows(
     detail.page.pageNo
   )
 
+  // 安全闸门：统计本页是否存在至少 1 行自带有效姓名。若整页 0 有效姓名（如倒置/模糊乱码页），严禁跨页套用上一页末人！
+  const latestRunRows = latestRunId ? detail.rows.filter((r) => r.runId === latestRunId) : detail.rows
+  const pageHasOwnNamedRow = latestRunRows.some((r) => {
+    if (r.kind === 'unknown' || r.voided) return false
+    const c = r.latestRevision?.reviewedCells ?? r.rawCells
+    const s = extractRowStructuredSummary(c, headings)
+    return !s.isSummaryRow && Boolean(s.name)
+  })
+  if (!pageHasOwnNamedRow) {
+    carry = null
+  }
+
   let readyCount = 0
   let duplicateCount = 0
   let unmatchedCount = 0
@@ -849,7 +879,12 @@ export function autoMatchArchivePageRows(
         source: 'prev_row',
         sourcePageNo: detail.page.pageNo
       }
-    } else if (hasSubstantiveRowContent(cells) && carry) {
+    } else if (
+      hasSubstantiveRowContent(cells) &&
+      carry &&
+      (carry.source !== 'prev_page' ||
+        (isContinuationSerialCell(cells[0] ?? '') && hasValidContinuationSalarySignal(cells)))
+    ) {
       inheritedCarry = carry
       structured = {
         ...rawStructured,
@@ -866,6 +901,18 @@ export function autoMatchArchivePageRows(
     const decision = decisions[row.rowId]
     if (decision?.localOnly) {
       localOnlyCount += 1
+      continue
+    }
+
+    // 清理旧版本在整页 0 有效姓名乱码页上产生的跨页误沿用绑定
+    if (!pageHasOwnNamedRow && !hasOwnName && row.activeBinding) {
+      revokeArchiveBinding(
+        db,
+        unitId,
+        { bindingId: row.activeBinding.bindingId, reason: '清理整页无有效姓名的跨页误沿用绑定' },
+        actor
+      )
+      unmatchedCount += 1
       continue
     }
 
@@ -982,6 +1029,16 @@ export function getEnrichedArchivePageDetail(
     detail.page.batchId,
     detail.page.pageNo
   )
+  const latestRunRowsForPage = latestRunId ? detail.rows.filter((r) => r.runId === latestRunId) : detail.rows
+  const pageHasOwnNamedRow = latestRunRowsForPage.some((r) => {
+    if (r.kind === 'unknown' || r.voided) return false
+    const c = r.latestRevision?.reviewedCells ?? r.rawCells
+    const s = extractRowStructuredSummary(c, headings)
+    return !s.isSummaryRow && Boolean(s.name)
+  })
+  if (!pageHasOwnNamedRow) {
+    carry = null
+  }
 
   const enrichedRows: ArchiveRowDetail[] = detail.rows.map((row) => {
     const isLatestRun = !latestRunId || row.runId === latestRunId
@@ -1003,7 +1060,12 @@ export function getEnrichedArchivePageDetail(
           source: 'prev_row',
           sourcePageNo: detail.page.pageNo
         }
-      } else if (hasSubstantiveRowContent(cells) && carry) {
+      } else if (
+        hasSubstantiveRowContent(cells) &&
+        carry &&
+        (carry.source !== 'prev_page' ||
+          (isContinuationSerialCell(cells[0] ?? '') && hasValidContinuationSalarySignal(cells)))
+      ) {
         structured = {
           ...rawStructured,
           name: carry.name,

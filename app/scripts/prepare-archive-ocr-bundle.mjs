@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -99,7 +100,17 @@ try {
   }
   const builtEntries = readdirSync(builtDir)
   for (const entry of builtEntries) {
-    renameSync(join(builtDir, entry), join(TARGET_DIR, entry))
+    const src = join(builtDir, entry)
+    const dest = join(TARGET_DIR, entry)
+    try {
+      renameSync(src, dest)
+    } catch (error) {
+      if (error?.code === 'EPERM' || error?.code === 'EXDEV') {
+        cpSync(src, dest, { recursive: true, force: true })
+      } else {
+        throw error
+      }
+    }
   }
 
   const exeSizeMb = (statSync(join(TARGET_DIR, 'archive-ocr-worker.exe')).size / (1024 * 1024)).toFixed(2)
