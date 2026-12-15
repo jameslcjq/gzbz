@@ -25,9 +25,12 @@ import type {
  * 步骤 2：测算核对、告警筛选、行内微调与逐月实发对照抽屉；
  * 步骤 3：导出 20 列纯公式明细表 / 财政补发工资.xls 及 integrated 模式单事务落账与一键撤销。
  */
-const props = defineProps<{
-  filePath: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    filePath?: string
+  }>(),
+  { filePath: '' }
+)
 const emit = defineEmits<{ changed: [] }>()
 
 const now = new Date()
@@ -523,7 +526,9 @@ function round2(value: number): number {
         <div class="upload-box">
           <div class="upload-head">
             <strong>必填：最新《工资相关数据简表》</strong>
-            <el-button size="small" @click="pickBriefFile">更换简表</el-button>
+            <el-button size="small" :type="currentBriefPath ? 'default' : 'primary'" @click="pickBriefFile">
+              {{ currentBriefPath ? '更换简表' : '选择简表' }}
+            </el-button>
           </div>
           <div class="file-name">{{ preview?.fileName || currentBriefPath || '尚未选择' }}</div>
           <div v-if="preview" class="muted">

@@ -43,6 +43,7 @@ const TownshipAllowanceCheckPanel = defineAsyncComponent(() => import('./compone
 const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/MonthlyPayrollPage.vue'))
 const TemporaryPayrollPage = defineAsyncComponent(() => import('./components/TemporaryPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
+const SalaryBriefPanel = defineAsyncComponent(() => import('./components/SalaryBriefPanel.vue'))
 const HistorySalaryPage = defineAsyncComponent(() => import('./components/HistorySalaryPage.vue'))
 const ArchivePage = defineAsyncComponent(() => import('./components/ArchivePage.vue'))
 import { internalToolsEnabled } from './internalToolsMode'
@@ -159,6 +160,7 @@ type PayrollSubTab =
   | 'performance'
   | 'annualAdjustment'
   | 'township'
+  | 'salaryBrief'
   | 'historySalary'
 const payrollSubTab = ref<PayrollSubTab>('monthly')
 const monthlyPayrollRefreshKey = ref(0)
@@ -1078,6 +1080,14 @@ onUnmounted(() => {
               <el-icon><Tickets /></el-icon>
               <span>乡镇补贴</span>
             </div>
+            <div
+              class="md-sidebar-item"
+              :class="{ active: payrollSubTab === 'salaryBrief' }"
+              @click="selectPayrollSubTab('salaryBrief')"
+            >
+              <el-icon><Tickets /></el-icon>
+              <span>年度调资</span>
+            </div>
             <div class="md-sidebar-spacer" aria-hidden="true"></div>
             <div
               class="md-sidebar-item"
@@ -1099,6 +1109,9 @@ onUnmounted(() => {
             @workflow-notice="pushWorkflowNotice"
           />
           <PerformancePayrollPage v-if="payrollSubTab === 'performance'" />
+          <section v-if="payrollSubTab === 'salaryBrief'" class="md-salary-brief-page">
+            <SalaryBriefPanel @changed="onWorksheetRefresh" />
+          </section>
           <HistorySalaryPage
             v-if="payrollSubTab === 'historySalary'"
             :can-view-archive="archiveEntryEnabled && canUsePermission('archive.view')"
@@ -1883,6 +1896,14 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   background: var(--surface);
+}
+
+.md-salary-brief-page {
+  flex: 1;
+  min-width: 0;
+  padding: 18px;
+  background: var(--surface);
+  overflow: auto;
 }
 
 .md-empty-main {
