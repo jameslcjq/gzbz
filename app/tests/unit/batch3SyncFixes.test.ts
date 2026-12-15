@@ -33,10 +33,6 @@ vi.mock('../../src/main/db/connection', async (original) => {
   }
 })
 
-vi.mock('../../src/main/reimbursement/services/mobileSyncServer', () => ({
-  pauseMobileSyncServerForDatabaseWork: async () => async () => undefined
-}))
-
 vi.mock('../../src/main/services/businessOperationGate', async (original) => {
   const actual = await original<typeof import('../../src/main/services/businessOperationGate')>()
   return {

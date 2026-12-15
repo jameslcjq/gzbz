@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildAutoVoucherEntryScript as buildSharedAutoVoucherEntryScript } from '../../src/renderer/src/integration/autoVoucherEntryScript'
-import { buildAutoVoucherGenerateScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/autoVoucherGenerateScript'
-import { buildVoucherMergeScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/voucherMergeScript'
+import { buildAutoVoucherGenerateScript } from '../../src/renderer/src/integration/autoVoucherGenerateScript'
+import { buildVoucherMergeScript } from '../../src/renderer/src/integration/voucherMergeScript'
 
 // 原先这里还有一条断言：报账侧的 autoVoucherEntryScript 与公共入口产出必须逐字相同，
 // 防的是"复制一份改着改着就分叉"。那个文件是 2 行的 re-export 转发壳，随独立报账版

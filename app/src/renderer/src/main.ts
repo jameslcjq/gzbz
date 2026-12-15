@@ -6,7 +6,7 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 // 这里只保留全局基座样式（CSS 变量 / reset）。zh-CN 语言包改由 App.vue 的 <el-config-provider> 提供。
 import 'element-plus/theme-chalk/base.css'
 import './styles/base.css'
-import './reimbursement/styles/index.scss'
+import './styles/index.scss'
 import App from './App.vue'
 
 const router = createRouter({

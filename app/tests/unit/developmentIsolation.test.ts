@@ -54,7 +54,7 @@ describe('R-GZ-DEV-20261018 isolated development policy', () => {
     expect(() => inspectDevelopmentPaths(payload, p => assertPathInsideDevelopmentRoot(root, p))).toThrow()
     expect(() => inspectDevelopmentPaths({ archive: root + '\\工资数据\\salary.xls' }, p => assertPathInsideDevelopmentRoot(root, p))).not.toThrow()
   })
-  it.each(['sync:run', 'sync:get-status', 'sync:create-initial-package', 'integration:exec-in-all-frames', 'external-site-cred:get', 'reimbursement:mobileSync:pull', 'reimbursement:invoice:startWatch', 'reimbursement:invoice:scanWatchDir', 'travel-reimb:list', 'history-salary:sync-missing', 'history-salary:resync-period', 'backup:restore-full', 'worksheet:save-fields'])('blocks live side effect entry %s', channel => {
+  it.each(['sync:run', 'sync:get-status', 'sync:create-initial-package', 'integration:exec-in-all-frames', 'external-site-cred:get', 'history-salary:sync-missing', 'history-salary:resync-period', 'backup:restore-full', 'worksheet:save-fields'])('blocks live side effect entry %s', channel => {
     expect(developmentChannelBlocked(channel)).toBe(true)
   })
   it.each(['license:status', 'auth:login', 'temporary-payroll:preview', 'monthly-payroll:list', 'worksheet:list-records'])('does not replace ordinary local authorization for %s', channel => {

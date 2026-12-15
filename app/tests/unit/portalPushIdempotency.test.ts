@@ -1,37 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { transformSync } from 'esbuild'
 
-import { buildPushDirectPayExternalDataScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/pushDirectPayExternalDataScript'
-import { buildPushVoucherScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/pushVoucherScript'
+import { buildPushVoucherScript } from '../../src/renderer/src/integration/pushVoucherScript'
 import { buildPushInsuranceScript } from '../../src/renderer/src/integration/pushInsuranceScript'
 import { createPushStatusAggregation } from '../../src/renderer/src/integration/pushStatusAggregation'
 import { pushStatusText } from '../../src/renderer/src/components/monthlyPayrollPageHelpers'
-
-const state = vi.hoisted(() => ({
-  db: null as any,
-  dir: '',
-  handlers: new Map<string, (...args: any[]) => any>(),
-}))
-
-vi.mock('electron', () => ({
-  ipcMain: { handle: (name: string, fn: any) => state.handlers.set(name, fn) },
-  shell: {},
-}))
-vi.mock('../../src/main/reimbursement/db/client', () => ({ getDb: () => state.db }))
-vi.mock('../../src/main/reimbursement/paths', () => ({
-  getReimbursementExportDir: () => state.dir,
-  getUniqueReimbursementExportPath: (name: string) => join(state.dir, name),
-}))
-vi.mock('../../src/main/reimbursement/services/settingsService', () => ({
-  getSetting: (key: string) =>
-    ({ unit_code: '019124', unit_name: '测试学校', unit_short: '测试' } as Record<string, string>)[key] || '',
-}))
-
-import { setupReimbursementIpc } from '../../src/main/reimbursement/ipc/reimbursement'
 
 function sampleDirectPayRecord() {
   return {
@@ -144,48 +118,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('BUG-15 直接支付推送脚本结果分类（防重复支付）', () => {
-  it('savePayRawData 发送后断网或 5xx 返回 outcome=unknown（不得自动重试）', async () => {
-    const portal1 = setupFakeDirectPayPortal((url) =>
-      url.includes('savePayRawData') ? new Error('network timeout') : { body: {} }
-    )
-    const r1 = await (0, eval)(buildPushDirectPayExternalDataScript([sampleDirectPayRecord()], { batchNo: 'B1' }))
-    expect(r1.ok).toBe(false)
-    expect(r1.outcome).toBe('unknown')
-    expect(portal1.posts).toHaveLength(1)
-
-    const portal2 = setupFakeDirectPayPortal((url) =>
-      url.includes('savePayRawData') ? { status: 502, body: 'Bad Gateway' } : { body: {} }
-    )
-    const r2 = await (0, eval)(buildPushDirectPayExternalDataScript([sampleDirectPayRecord()], { batchNo: 'B1' }))
-    expect(r2.ok).toBe(false)
-    expect(r2.outcome).toBe('unknown')
-    expect(portal2.posts).toHaveLength(1)
-  })
-
-  it('savePayRawData 收到明确 4xx 或业务拒绝码返回 outcome=failed 且 rejected=true', async () => {
-    setupFakeDirectPayPortal((url) =>
-      url.includes('savePayRawData')
-        ? { status: 200, body: { status_code: '9999', reason: '账号格式不合法' } }
-        : { body: {} }
-    )
-    const r = await (0, eval)(buildPushDirectPayExternalDataScript([sampleDirectPayRecord()], { batchNo: 'B1' }))
-    expect(r.ok).toBe(false)
-    expect(r.outcome).toBe('failed')
-    expect(r.rejected).toBe(true)
-  })
-
-  it('进度接口返回 success:false + 100% 时不得判为成功，且返回 outcome=unknown', async () => {
-    setupFakeDirectPayPortal((url) => {
-      if (url.includes('savePayRawData')) return { body: { status_code: '200', success: true } }
-      return { body: { success: false, progress_value: '100%', progress_text: '处理完成，全部失败' } }
-    })
-    const r = await (0, eval)(buildPushDirectPayExternalDataScript([sampleDirectPayRecord()], { batchNo: 'B1' }))
-    expect(r.ok).toBe(false)
-    expect(r.outcome).toBe('unknown')
-  })
-})
-
 describe('BUG-16 凭证与保险推送脚本结果分类（防重复上传）', () => {
   const baseVoucherRoute = (uploadRes: ReturnType<FakeFetchRoute>): FakeFetchRoute => (url) => {
     if (url.includes('userAcctSets')) return { body: { status_code: '0000', data: [{ id: 'S1', code: '019124', name: '测试学校' }] } }
@@ -245,86 +177,7 @@ describe('BUG-16 凭证与保险推送脚本结果分类（防重复上传）', 
   })
 })
 
-describe('BUG-15 / BUG-16 状态汇总与待人工核实门禁', () => {
-  beforeEach(() => {
-    const raw = new DatabaseSync(':memory:')
-    state.db = {
-      prepare: (sql: string) => raw.prepare(sql),
-      exec: (sql: string) => raw.exec(sql),
-      close: () => raw.close(),
-      transaction: (fn: any) => () => {
-        raw.exec('BEGIN')
-        try {
-          const r = fn()
-          raw.exec('COMMIT')
-          return r
-        } catch (e) {
-          raw.exec('ROLLBACK')
-          throw e
-        }
-      },
-    }
-    state.dir = mkdtempSync(join(tmpdir(), 'push-guard-'))
-    state.db.exec(`
-      CREATE TABLE invoice (
-        id INTEGER PRIMARY KEY, invoice_code TEXT, invoice_no TEXT, invoice_date TEXT,
-        total_amount REAL, pay_amount REAL, status TEXT DEFAULT '待报销', batch_no TEXT, reimbursement_date TEXT,
-        seller_tax_no TEXT, seller_name TEXT, reimbursement_subject TEXT, summary TEXT, dept_eco_class TEXT,
-        payee_name TEXT, payee_bank TEXT, payee_account TEXT, reimburser_name TEXT, remark TEXT, notes TEXT DEFAULT '',
-        dup_warning_id INTEGER, file_hash TEXT, qr_raw TEXT
-      );
-      CREATE TABLE account_subject (id INTEGER PRIMARY KEY, name TEXT, default_summary TEXT, dept_eco_class TEXT);
-      INSERT INTO invoice (id, invoice_no, total_amount, pay_amount, payee_name, payee_bank, payee_account, reimbursement_subject, summary, dept_eco_class)
-      VALUES (1, 'INV-1', 100, 100, '张三', '工行', '6217001', '办公费', '支付办公费', '30201');
-    `)
-    for (const file of [
-      '021_reimbursement_batches.sql',
-      '027_reimbursement_batch_push_status.sql',
-      '032_invoice_installments.sql',
-      '033_reimbursement_source_items.sql',
-    ]) {
-      state.db.exec(readFileSync(`src/main/reimbursement/db/migrations/${file}`, 'utf8'))
-    }
-    state.handlers.clear()
-    setupReimbursementIpc()
-  })
-
-  afterEach(() => {
-    state.db.close()
-    rmSync(state.dir, { recursive: true, force: true })
-  })
-
-  it('直接支付批次标为 unknown 后，禁止直接 prepareBatchImportPush，须人工核实后再决定', async () => {
-    const call = (name: string, ...args: any[]) => state.handlers.get(`reimbursement:${name}`)!(null, ...args)
-    const prepared = await call('prepareBatchPackage', [1], '2026-10-15')
-    const { batchNo, importPath, reportFingerprint } = prepared.data
-    expect((await call('confirmBatch', [1], '2026-10-15', batchNo, undefined, { importPath, reportFingerprint })).success).toBe(true)
-
-    const marked = await call('markBatchImportPushResult', {
-      batchNo,
-      success: false,
-      status: 'unknown',
-      message: '直接支付推送超时，待人工核实',
-    })
-    expect(marked.success).toBe(true)
-    expect(marked.data.pushStatus).toBe('unknown')
-
-    // 未人工核实前禁止直接重推
-    const blocked = await call('prepareBatchImportPush', batchNo)
-    expect(blocked.success).toBe(false)
-    expect(String(blocked.error)).toContain('待人工核实')
-
-    // 人工核实门户未生成 -> 置 failed 后允许重新准备推送
-    await call('markBatchImportPushResult', {
-      batchNo,
-      success: false,
-      status: 'failed',
-      message: '人工核实门户未生成，允许重新推送',
-    })
-    const allowed = await call('prepareBatchImportPush', batchNo)
-    expect(allowed.success).toBe(true)
-  })
-
+describe('BUG-16 状态汇总与待人工核实门禁', () => {
   it('pushStatusAggregation 正确汇总 unknown 状态，且 helper 显示“待人工核实”', () => {
     const step1 = { runId: 1, pushTarget: 'salary' as const, fileName: 'a.xls' }
     const step2 = { runId: 1, pushTarget: 'salary' as const, fileName: 'b.xls' }
@@ -349,7 +202,7 @@ describe('BUG-15 / BUG-16 状态汇总与待人工核实门禁', () => {
       return fn(runOneStep, () => {}, () => '', {}, step, 1, '测试', 3, 0, { setTimeout: (cb: () => void) => cb() })
     }
 
-    for (const step of [{ kind: 'direct-pay' }, { kind: 'voucher' }, { kind: 'insurance' }, { kind: 'salary-system-import', mode: 'backpay' }]) {
+    for (const step of [{ kind: 'voucher' }, { kind: 'insurance' }, { kind: 'salary-system-import', mode: 'backpay' }]) {
       const runUnknown = vi.fn(async () => { throw Object.assign(new Error('timeout'), { noRetry: true, outcome: 'unknown' }) })
       const res1 = await runRetry(step, runUnknown)
       expect(res1.ok).toBe(false)

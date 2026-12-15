@@ -34,7 +34,6 @@ vi.mock('../../src/main/services/monthly-payroll/integratedPayrollRules', () => 
   applyIntegratedComputedFieldsToRows: () => undefined
 }))
 import { createRecord, updateRecord, deleteRecord, deleteRecords, clearWorksheet, wipeAllWorksheetData } from '../../src/main/services/worksheetRecords'
-import { sourceAlreadyReimbursed } from '../../src/main/reimbursement/services/sourceReimbursementService'
 import { restoreRecycleBinBatch } from '../../src/main/services/operationLog'
 
 beforeEach(() => {
@@ -122,7 +121,7 @@ describe('手工工资变更与报表状态同事务保存', () => {
   })
 })
 
-it('一键清空同时移除差旅报账事实并保留回收站快照', async () => {
+it('一键清空同时清理老库遗留报账表并保留回收站快照', async () => {
   for (const name of ['monthly_payroll_source_versions', 'exchange_packages', 'import_batches', 'import_logs', 'workflow_runs', 'personnel_status_index']) {
     state.db!.exec(`CREATE TABLE ${name}(id INTEGER)`)
   }
@@ -130,9 +129,8 @@ it('一键清空同时移除差旅报账事实并保留回收站快照', async (
     INSERT INTO reimbursement_batch VALUES(1,'batch1');
     CREATE TABLE reimbursement_source_item(id INTEGER,source_type TEXT,source_id INTEGER,batch_no TEXT,cancelled INTEGER);
     INSERT INTO reimbursement_source_item VALUES(1,'travel',123,'batch1',0);`)
-  expect(sourceAlreadyReimbursed(state.db, 'travel', 123)).toEqual({ batchNo: 'batch1' })
   await wipeAllWorksheetData()
-  expect(sourceAlreadyReimbursed(state.db, 'travel', 123)).toBeNull()
+  expect(state.db!.prepare('SELECT COUNT(*) n FROM reimbursement_source_item').get()!.n).toBe(0)
   expect(state.db!.prepare('SELECT COUNT(*) n FROM reimbursement_batch').get()!.n).toBe(0)
   const snapshot = state.db!.prepare("SELECT before_values FROM record_change_logs WHERE table_name='reimbursement_source_item'").get()!
   expect(JSON.parse(String(snapshot.before_values))).toMatchObject({ source_id: 123, batch_no: 'batch1' })

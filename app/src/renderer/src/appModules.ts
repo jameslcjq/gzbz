@@ -11,7 +11,6 @@ const baseModules: ModuleGroup[] = [
   { key: 'integration', label: '一体化系统', tables: [] },
   { key: 'integrated', label: '工资数据', tables: ['在职工资', '退休工资', '其他工资'] },
   { key: 'payroll', label: '工资业务', tables: [] },
-  { key: 'reimbursement', label: '报账业务', tables: [] },
   { key: 'archive', label: '工资档案', tables: [] },
   { key: 'township', label: '乡镇补贴', tables: ['乡镇补贴'], hidden: true },
   {
@@ -29,15 +28,14 @@ const baseModules: ModuleGroup[] = [
 ]
 
 export const modules: ModuleGroup[] = baseModules.map((module) =>
-  ((module.key === 'integrated' || module.key === 'payroll') && !moduleFeatures.payroll) ||
-  (module.key === 'reimbursement' && !moduleFeatures.reimbursement)
+  (module.key === 'integrated' || module.key === 'payroll') && !moduleFeatures.payroll
     ? { ...module, hidden: true }
     : module
 )
 
 export const visibleModules = modules.filter((module) => !module.hidden)
 
-export const nonWorksheetModuleKeys = new Set(['integration', 'payroll', 'reimbursement', 'archive'])
+export const nonWorksheetModuleKeys = new Set(['integration', 'payroll', 'archive'])
 
 const worksheetDisplayNames: Record<string, string> = {
   在职工资: '在职工资',

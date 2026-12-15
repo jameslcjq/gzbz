@@ -22,9 +22,8 @@ describe('R-GZ-DEV-20261018 main-process backend guards', () => {
   afterEach(() => vi.unstubAllGlobals())
   it.each([
     'sync:run', 'sync:get-status', 'sync:create-initial-package', 'sync:download',
-    'reimbursement:mobileSync:pull', 'reimbursement:mobileSync:push',
     'integration:exec-in-all-frames', 'history-salary:resync-period',
-    'reimbursement:invoice:startWatch', 'app:open-path', 'print:current-view'
+    'app:open-path', 'print:current-view'
   ])('rejects %s in the backend without resolving a data path', channel => {
     expect(isIsolatedDevelopment()).toBe(true)
     expect(() => assertDevelopmentIpc(channel)).toThrow('已禁用')

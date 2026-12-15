@@ -172,54 +172,30 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   },
   { table: 'funding_report_data', syncClass: 'sync', deprecated: true, note: '历史经费年报明细；功能已移除，旧数据继续保留。' },
 
-  // ── 报账表（reimbursement/db/migrations，同库）──────────────────────
-  { table: 'payment_voucher', syncClass: 'sync', note: '付款凭证业务数据。' },
-  { table: 'voucher_detail', syncClass: 'sync', note: '凭证明细业务数据。' },
-  { table: 'comparison', syncClass: 'sync', note: '比对汇总结果（业务确认：需同步）。量小、无开机重算路径，故按产出结果同步而非派生；阶段 C 归属规则：产出端记账、另一端只读，勿本地重算覆盖。' },
-  { table: 'account_subject', syncClass: 'sync', note: '会计科目对照，基础资料。' },
-  { table: 'invoice', syncClass: 'sync', hasFilePathColumns: true, note: '发票业务数据含 reimbursement_entries 分批明细（仅批次号、日期、金额与业务快照，无本机 ID/路径），随整行同步并参与冲突检查；文件哈希/图片引用按第 6 节迁移为附件库相对引用。' },
-  { table: 'balance', syncClass: 'sync', note: '余额业务数据。' },
-  { table: 'integration', syncClass: 'sync', note: '一体化对照/集成业务数据。' },
-  { table: 'bank_account', syncClass: 'sync', note: '银行账户基础资料。' },
-  { table: 'school_ref', syncClass: 'sync', note: '学校对照基础资料（报账侧）。' },
-  {
-    table: 'reimbursement_batch',
-    syncClass: 'sync',
-    hasFilePathColumns: true,
-    note: '报账批次业务数据；package/import/push_log 等本机文件路径不跨机同步。'
-  },
-  {
-    table: 'integrated_direct_payment_entry',
-    syncClass: 'local',
-    note: '一体化直接支付条目；具体用法未定，暂缓、暂不纳入同步（业务决定：暂时隐藏），待用途明确后再定归属。'
-  },
-  { table: 'integrated_direct_payment_notice', syncClass: 'local', note: '一体化直接支付通知；同 entry，暂缓、暂不纳入同步，待用途明确后再定。' },
-  {
-    table: 'mobile_invoice_captures',
-    syncClass: 'sync',
-    hasFilePathColumns: true,
-    note: '扫码发票捕获，纳入离线同步（业务确认：需同步——只在内网运行的客户端无云端租户通道，须靠外网客户端同步过去）；发票图片走附件库（第 6 节）。'
-  },
-  { table: 'ocr_result_cache', syncClass: 'local', note: 'OCR 结果缓存，本机可重建。' },
-  { table: 'ocr_quota_log', syncClass: 'local', note: 'OCR 配额记录，按节点计量。' },
-  { table: 'pending_files', syncClass: 'local', note: '待处理文件暂存台账，本机。' },
-  {
-    table: 'reimbursement_source_item',
-    syncClass: 'sync',
-    note: '非发票来源的报账明细（当前为差旅登记），与 invoice / reimbursement_batch 同为报账业务事实，需同步。source_id 存的是 travel-web 服务端的登记 ID，两台机器看到的是同一个值，不是本机自增 ID，因此不需要转 sync_uid 映射。也正因为两台看到同一个值，(source_type, source_id) 的分部唯一索引会在「两台各自报了同一条」时挡下对方的行、整包回滚：这是有意的（两条都收下就是重复报账），出口是撤销其中一个批次，报错说明见 shared/sync/uniqueCollision.ts。'
-  },
-  {
-    table: 'travel_application_cache',
-    syncClass: 'local',
-    note: '差旅网页传输缓存，本机可重建。原件、打印设置、修改和作废状态均已保存在同步表 travel_application_edit，业务不以缓存为准。'
-  },
-  {
-    table: 'travel_application_edit',
-    syncClass: 'sync',
-    note: '差旅登记本地主本：registration_json 原件、settings_json 打印设置、edited_json 修改及 voided_at 作废状态均同步，不依赖对端已有网页缓存。打印和报账都以改后的为准，两台必须一致。server_id 是 travel-web 登记 ID，两台看到同一个值；sync_uid 由它固定算出（shared/travelLocalEdit.ts），两台改同一条时进冲突列表由人选，而不是撞 server_id 唯一索引整包回滚。'
-  },
+  // ── 报账表（2026-12-15 已删除功能，表与旧数据保留，全部标记 deprecated: true）──
+  // 报账业务已迁往网页版，桌面端不再建表、不再写入、不再参与双机同步；
+  // 必须保留静态登记，确保老生产库升级后通过启动严格校验。
+  { table: 'payment_voucher', syncClass: 'sync', deprecated: true, note: '历史付款凭证表；报账模块已移除，旧数据继续保留。' },
+  { table: 'voucher_detail', syncClass: 'sync', deprecated: true, note: '历史凭证明细表；报账模块已移除，旧数据继续保留。' },
+  { table: 'comparison', syncClass: 'sync', deprecated: true, note: '历史比对汇总表；报账模块已移除，旧数据继续保留。' },
+  { table: 'account_subject', syncClass: 'sync', deprecated: true, note: '历史会计科目对照表；报账模块已移除，旧数据继续保留。' },
+  { table: 'invoice', syncClass: 'sync', hasFilePathColumns: true, deprecated: true, note: '历史发票登记表；报账模块已移除，旧数据继续保留。' },
+  { table: 'balance', syncClass: 'sync', deprecated: true, note: '历史余额表；报账模块已移除，旧数据继续保留。' },
+  { table: 'integration', syncClass: 'sync', deprecated: true, note: '历史报账一体化对照表；报账模块已移除，旧数据继续保留。' },
+  { table: 'bank_account', syncClass: 'sync', deprecated: true, note: '历史银行账户表；报账模块已移除，旧数据继续保留。' },
+  { table: 'school_ref', syncClass: 'sync', deprecated: true, note: '历史学校对照表（报账侧）；报账模块已移除，旧数据继续保留。' },
+  { table: 'reimbursement_batch', syncClass: 'sync', hasFilePathColumns: true, deprecated: true, note: '历史报账批次表；报账模块已移除，旧数据继续保留。' },
+  { table: 'integrated_direct_payment_entry', syncClass: 'local', deprecated: true, note: '历史一体化直接支付条目表；报账模块已移除，旧数据继续保留。' },
+  { table: 'integrated_direct_payment_notice', syncClass: 'local', deprecated: true, note: '历史一体化直接支付通知表；报账模块已移除，旧数据继续保留。' },
+  { table: 'mobile_invoice_captures', syncClass: 'sync', hasFilePathColumns: true, deprecated: true, note: '历史扫码发票捕获表；报账模块已移除，旧数据继续保留。' },
+  { table: 'ocr_result_cache', syncClass: 'local', deprecated: true, note: '历史发票 OCR 结果缓存；报账模块已移除，旧数据继续保留。' },
+  { table: 'ocr_quota_log', syncClass: 'local', deprecated: true, note: '历史发票 OCR 配额记录；报账模块已移除，旧数据继续保留。' },
+  { table: 'pending_files', syncClass: 'local', deprecated: true, note: '历史待处理发票文件暂存表；报账模块已移除，旧数据继续保留。' },
+  { table: 'reimbursement_source_item', syncClass: 'sync', deprecated: true, note: '历史非发票来源报账明细表；报账模块已移除，旧数据继续保留。' },
+  { table: 'travel_application_cache', syncClass: 'local', deprecated: true, note: '历史差旅网页传输缓存；报账模块已移除，旧数据继续保留。' },
+  { table: 'travel_application_edit', syncClass: 'sync', deprecated: true, note: '历史差旅登记本地主本；报账模块已移除，旧数据继续保留。' },
   { table: 'reimbursement_push_inbox', syncClass: 'local', deprecated: true, note: '旧报账推送收件箱，随下线（第 2.1 节）。' },
-  { table: 'reimbursement_migrations', syncClass: 'local', note: '报账迁移追踪表，基础设施。' },
+  { table: 'reimbursement_migrations', syncClass: 'local', deprecated: true, note: '历史报账迁移追踪表；报账模块已移除，旧数据继续保留。' },
 
   // ── 预算模块（**2026-09-19 已删除**，表保留）─────────────────────────
   //

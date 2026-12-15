@@ -73,8 +73,6 @@ vi.mock('../../src/main/core/permissions/permissions', () => ({
 import { getCachedLicenseStatus, importOfflineLicenseText } from '../../src/main/services/licenseService'
 import { assertIpcSecurity } from '../../src/main/ipc/ipcSecurity'
 import { trustMainWindow } from '../../src/main/ipc/ipcGuard'
-import { copyWatchRestoreContents } from '../../src/main/reimbursement/services/globalBackupService'
-import { setSetting } from '../../src/main/reimbursement/services/settingsService'
 
 function saveOnlineCache(value: object) {
   const token = 'cache-' + state.secrets.size
@@ -190,37 +188,5 @@ describe('B45 Batch 1 回归测试：未授权空库开通试用、离线授权�
     })
     const blockedDisabled = await importOfflineLicenseText(buildSignedOfflineFile(keys.privateKey, { expires_at: '2099-12-31' }))
     expect(blockedDisabled).toMatchObject({ valid: false, reason: 'disabled' })
-  })
-
-  it('R-GZ-20261128-34: 通用报账 setSetting 禁止写 unit_code/unit_name/unit_short；旧备份恢复不剥离「已导入」与单月归档子目录', () => {
-    expect(() => setSetting('unit_code', '999999')).toThrow(/单位设置/)
-    expect(() => setSetting('unit_name', '外校')).toThrow(/单位设置/)
-    expect(() => setSetting('unit_short', '外校')).toThrow(/单位设置/)
-
-    // 1) 仅含「已导入」单子目录时不能平铺到导入根目录
-    const srcImport = join(state.root, 'src-import')
-    const dstImport = join(state.root, '数据导入')
-    mkdirSync(join(srcImport, '已导入'), { recursive: true })
-    writeFileSync(join(srcImport, '已导入', '旧表.xlsx'), 'sheet-data')
-    copyWatchRestoreContents(srcImport, dstImport)
-    expect(existsSync(join(dstImport, '已导入', '旧表.xlsx'))).toBe(true)
-    expect(existsSync(join(dstImport, '旧表.xlsx'))).toBe(false)
-
-    // 2) 仅含单个 YYYY-MM 月份归档目录时不能剥离月份目录名
-    const srcSalary = join(state.root, 'src-salary')
-    const dstSalary = join(state.root, '工资数据')
-    mkdirSync(join(srcSalary, '2026-08'), { recursive: true })
-    writeFileSync(join(srcSalary, '2026-08', '月结归档.xlsx'), 'archive-data')
-    copyWatchRestoreContents(srcSalary, dstSalary)
-    expect(existsSync(join(dstSalary, '2026-08', '月结归档.xlsx'))).toBe(true)
-    expect(existsSync(join(dstSalary, '月结归档.xlsx'))).toBe(false)
-
-    // 3) 外层同名包装目录「工资数据/2026-08/...」仍正常剥离一层避免双层嵌套
-    const srcWrapped = join(state.root, 'src-wrapped')
-    const dstWrapped = join(state.root, '工资数据2')
-    mkdirSync(join(srcWrapped, '工资数据', '2026-08'), { recursive: true })
-    writeFileSync(join(srcWrapped, '工资数据', '2026-08', '月结归档.xlsx'), 'archive-data')
-    copyWatchRestoreContents(srcWrapped, dstWrapped)
-    expect(existsSync(join(dstWrapped, '2026-08', '月结归档.xlsx'))).toBe(true)
   })
 })

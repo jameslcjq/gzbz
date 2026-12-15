@@ -4,10 +4,8 @@ import data from '../fixtures/intranet-diagnostics.json'
 import { evaluate, functions, section, source } from './diagnosticSource'
 import { buildIntegrationPushPreflightScript } from '../../src/renderer/src/integration/integrationPushPreflightScript'
 import { buildPushInsuranceScript } from '../../src/renderer/src/integration/pushInsuranceScript'
-import { buildPushDirectPayExternalDataScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/pushDirectPayExternalDataScript'
-import { buildPushVoucherScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/pushVoucherScript'
-import { buildSyncDirectPaymentExportsScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/syncDirectPaymentExportsScript'
-import { buildVoucherMergeScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/voucherMergeScript'
+import { buildPushVoucherScript } from '../../src/renderer/src/integration/pushVoucherScript'
+import { buildVoucherMergeScript } from '../../src/renderer/src/integration/voucherMergeScript'
 import { diffRetireeHousing, parseHousingAmount } from '../../src/shared/retireeHousing'
 vi.mock('../../src/main/services/housing-subsidy/retireeHousingData', () => ({}))
 import { assembleRetireeHousingChangeFile } from '../../src/main/services/monthly-payroll/retireeHousingChangeFile'
@@ -84,7 +82,7 @@ async function progressCompleted(code: string, response: object) {
     fetchFn:async()=>({json:async()=>response})
   })
 }
-for (const [label, code] of [['保险',buildPushInsuranceScript([])], ['直接支付',buildPushDirectPayExternalDataScript([])]] as const) {
+for (const [label, code] of [['保险',buildPushInsuranceScript([])]] as const) {
   it.each(data.progress)(`R-GZ-20261014-35 ${label} 显式失败或未完成不能判成功：$progress_value`, async response => {
     expect(await progressCompleted(code,response)).toBe(false)
   })
@@ -93,35 +91,6 @@ for (const [label, code] of [['保险',buildPushInsuranceScript([])], ['直接�
     expect(await progressCompleted(code,{progress_value:'50%',progress_text:'处理中'})).toBe(false)
   })
 }
-
-async function queryRows(response: object) {
-  const code = buildSyncDirectPaymentExportsScript()
-  const helpers = functions(code, ['isObject','scoreRow','scoreArray','pickRows','pickTotal','isProbablyHtml','cloneBodyForPage','fetchJson','fetchAllRows'])
-  return evaluate(`${helpers}; fetchAllRows(win,target)`, {
-    note:noop, target:{label:'虚构查询',apiUrl:'/fictional',body:{},hints:[]},
-    win:{fetch:async()=>({ok:true,status:200,text:async()=>JSON.stringify(response)})}
-  })
-}
-it('R-GZ-20261014-36 查询明确业务失败必须拒绝，不能生成空快照', async () => {
-  await expect(queryRows(data.queryDenied)).rejects.toThrow()
-})
-it('对照：合法空表仍可返回空快照', async () => {
-  expect(await queryRows({status_code:'200',data:{rows:[],total:0}})).toEqual({rows:[],total:0})
-})
-
-it('R-GZ-20261015-07 已入库待 ACK 记录必须可见或进入补回执处理', async () => {
-  const db = new DatabaseSync(':memory:')
-  try {
-    db.exec('CREATE TABLE mobile_invoice_captures(id TEXT,sync_state TEXT,status TEXT,created_at TEXT,synced_at TEXT)')
-    db.prepare('INSERT INTO mobile_invoice_captures VALUES(?,?,?, ?, ?)').run(data.capture.id,data.capture.sync_state,'','2026-10-01','2026-10-01')
-    const imported = vi.fn(async()=>({reused:true}))
-    const code = functions(source('main/reimbursement/services/mobileInvoiceSyncService.ts'), ['autoImportPendingMobileCaptures','listPendingMobileCaptures'])
-    const result = await evaluate(`${code}; (async()=>{await autoImportPendingMobileCaptures(); return listPendingMobileCaptures()})()`, {
-      getDb:()=>db, importMobileCaptureRow:imported, text:(v:unknown)=>String(v??''),rowToPending:(row:unknown)=>row
-    })
-    expect(result.length + imported.mock.calls.length).toBeGreaterThan(0)
-  } finally { db.close() }
-})
 
 it('R-GZ-20261015-11 只有点击确认、没有服务端凭据不能宣称登记完成', async () => {
   const register = vi.fn()

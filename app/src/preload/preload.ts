@@ -3,15 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { PortalFrameExecutionResult } from '../shared/portalAutomationInstall'
 import type { PayrollInstanceSummary } from '../shared/payrollInstance'
 import type { ReportPrintKind, ReportPrintProfile } from '../shared/reportPrintSettings'
-import type { TravelEditInput } from '../shared/travelLocalEdit'
-import type {
-  TravelApplication,
-  TravelApplicationDeleteResult,
-  TravelApplicationListResult,
-  TravelIntegrationStatus,
-  TravelListQuery,
-  TravelReimbursementPreparation
-} from '../shared/travelReimbursement'
+import type { AutoVoucherGenerateRuleLibrary } from '../shared/autoVoucherGenerateRules'
 import type {
   AppSummary,
   BackupSummary,
@@ -381,6 +373,8 @@ const salaryApi = {
   ): Promise<ExternalSiteCredentialMeta> => ipcRenderer.invoke('external-site-cred:set', input),
   getVoucherCheckRuleLibrary: (): Promise<VoucherCheckRuleLibrary> =>
     ipcRenderer.invoke('voucher-check-rules:get'),
+  getAutoVoucherGenerateRuleLibrary: (): Promise<AutoVoucherGenerateRuleLibrary> =>
+    ipcRenderer.invoke('auto-voucher-generate-rules:get'),
   getRuleLibrary: (): Promise<UnifiedRuleLibrary> =>
     ipcRenderer.invoke('rule-library:get'),
   setRuleLibrary: (library: UnifiedRuleLibrary): Promise<UnifiedRuleLibrary> =>
@@ -615,45 +609,6 @@ const salaryApi = {
   ): Promise<{ total: number; rows: LookupFailureEntry[] }> =>
     ipcRenderer.invoke('archive:list-lookup-failures', query ?? {}),
 
-  // === 报账业务 · 差旅审批集成（走授权中心中转，凭已有授权拉取）===
-  getTravelIntegrationStatus: (): Promise<TravelIntegrationStatus> =>
-    ipcRenderer.invoke('travel-reimb:status'),
-  testTravelIntegration: (): Promise<{ ok: boolean; count: number }> =>
-    ipcRenderer.invoke('travel-reimb:test'),
-  listTravelApplications: (query?: TravelListQuery): Promise<TravelApplicationListResult> =>
-    ipcRenderer.invoke('travel-reimb:list', query ?? {}),
-  // 删除一条登记错了的差旅：发到服务端软删除，网页和本地一起看不见。
-  // 已进有效批次的会被主进程拦下，提示先撤销批次。
-  deleteTravelApplication: (applicationId: number): Promise<TravelApplicationDeleteResult> =>
-    ipcRenderer.invoke('travel-reimb:delete', applicationId),
-  // 本地修改：申请人扫码后自己改不了，填错在本机改，不回写服务器；两台机器同步。
-  saveTravelEdit: (applicationId: number, input: TravelEditInput): Promise<TravelApplication> =>
-    ipcRenderer.invoke('travel-reimb:save-edit', applicationId, input),
-  discardTravelEdit: (applicationId: number): Promise<void> =>
-    ipcRenderer.invoke('travel-reimb:discard-edit', applicationId),
-  // 差旅系统是「登记+打印模式」，不记录报账状态：没有"标记已报销"这个动作，
-  // 报账事实只在本机的统一批次里（reimbursement_source_item）。
-  prepareTravelReimbursement: (
-    applicationIds: number[],
-    dateStr: string,
-    subjectSelections?: Record<string, string>
-  ): Promise<TravelReimbursementPreparation> =>
-    ipcRenderer.invoke('travel-reimb:prepare-reimbursement', applicationIds, dateStr, subjectSelections),
-  confirmTravelReimbursement: (
-    applicationIds: number[],
-    dateStr: string,
-    batchNo: string,
-    generated?: { importPath?: string; reportFingerprint?: string },
-    subjectSelections?: Record<string, string>
-  ): Promise<{ batchNo: string; count: number }> =>
-    ipcRenderer.invoke(
-      'travel-reimb:confirm-reimbursement',
-      applicationIds,
-      dateStr,
-      batchNo,
-      generated,
-      subjectSelections
-    ),
   payrollArchive: {
     getOverview: (): Promise<import('@shared/archiveTypes').ArchiveOverview> =>
       ipcRenderer.invoke('payroll-archive:overview'),
@@ -748,134 +703,5 @@ const salaryApi = {
 }
 
 contextBridge.exposeInMainWorld('salaryApi', salaryApi)
-
-const reimbursementInvoke = (channel: string, ...args: unknown[]) =>
-  ipcRenderer.invoke(`reimbursement:${channel}`, ...args)
-
-const reimbursementApi = {
-  import: {
-    chooseFile: () => reimbursementInvoke('import:choose-file'),
-    readHeaders: (filePath: string) => reimbursementInvoke('import:readHeaders', filePath),
-    preview: (filePath: string, mapping: Record<string, string>) =>
-      reimbursementInvoke('import:preview', filePath, mapping),
-    execute: (options: unknown) => reimbursementInvoke('import:execute', options)
-  },
-  export: {
-    dictionary: (options: unknown) => reimbursementInvoke('export:dictionary', options),
-    openFile: (filePath: string) => reimbursementInvoke('export:openFile', filePath)
-  },
-  crud: {
-    findAll: (repoName: string) => reimbursementInvoke('crud:findAll', repoName),
-    insert: (repoName: string, data: unknown) => reimbursementInvoke('crud:insert', repoName, data),
-    update: (repoName: string, id: number, data: unknown) =>
-      reimbursementInvoke('crud:update', repoName, id, data),
-    delete: (repoName: string, id: number) => reimbursementInvoke('crud:delete', repoName, id),
-    search: (repoName: string, conditions: Record<string, unknown>) =>
-      reimbursementInvoke('crud:search', repoName, conditions)
-  },
-  print: {
-    listPrinters: () => reimbursementInvoke('print:listPrinters'),
-    currentView: (request?: unknown) => reimbursementInvoke('print:currentView', request || {})
-  },
-  settings: {
-    get: (key: string) => reimbursementInvoke('settings:get', key),
-    set: (key: string, value: string) => reimbursementInvoke('settings:set', key, value),
-    getBatch: (keys: string[]) => reimbursementInvoke('settings:getBatch', keys),
-    getAutoVoucherGenerateRuleLibrary: () =>
-      reimbursementInvoke('settings:getAutoVoucherGenerateRuleLibrary')
-  },
-  reimbursement: {
-    prepareBatchPackage: (invoiceIds: number[], dateStr: string, overrides?: unknown) =>
-      reimbursementInvoke('reimbursement:prepareBatchPackage', invoiceIds, dateStr, overrides),
-    confirmBatch: (
-      invoiceIds: number[],
-      dateStr: string,
-      batchNo: string,
-      overrides?: unknown,
-      generatedFiles?: unknown
-    ) => reimbursementInvoke('reimbursement:confirmBatch', invoiceIds, dateStr, batchNo, overrides, generatedFiles),
-    listBatches: (yearMonth?: string) => reimbursementInvoke('reimbursement:listBatches', yearMonth),
-    listArchived: (filter: { yearMonth?: string; batchNo?: string; keyword?: string }) =>
-      reimbursementInvoke('reimbursement:listArchived', filter),
-    getBatchReport: (batchNo: string) => reimbursementInvoke('reimbursement:getBatchReport', batchNo),
-    getAccountingCheckData: () => reimbursementInvoke('reimbursement:getAccountingCheckData'),
-    openBatchReport: (batchNo: string, kind?: 'import') =>
-      reimbursementInvoke('reimbursement:openBatchReport', batchNo, kind),
-    prepareBatchImportPush: (batchNo: string) =>
-      reimbursementInvoke('reimbursement:prepareBatchImportPush', batchNo),
-    markBatchImportPushResult: (payload: unknown) =>
-      reimbursementInvoke('reimbursement:markBatchImportPushResult', payload),
-    revertBatch: (batchNo: string, confirmText: string) =>
-      reimbursementInvoke('reimbursement:revertBatch', batchNo, confirmText)
-  },
-  mobileSync: {
-    getAuthStatus: () => reimbursementInvoke('mobileSync:getAuthStatus'),
-    login: (payload: { loginName: string; password: string }) => reimbursementInvoke('mobileSync:login', payload),
-    logout: () => reimbursementInvoke('mobileSync:logout'),
-    listPending: () => reimbursementInvoke('mobileSync:listPending'),
-    pull: () => reimbursementInvoke('mobileSync:pull'),
-    recover: () => reimbursementInvoke('mobileSync:recover'),
-    listAccounts: () => reimbursementInvoke('mobileSync:listAccounts'),
-    saveAccount: (payload: unknown) => reimbursementInvoke('mobileSync:saveAccount', payload),
-    resetAccountPassword: (payload: unknown) => reimbursementInvoke('mobileSync:resetAccountPassword', payload),
-    disableAccount: (accountId: string) => reimbursementInvoke('mobileSync:disableAccount', accountId),
-    importCapture: (payload: unknown) => reimbursementInvoke('mobileSync:importCapture', payload),
-    ignoreCapture: (captureId: string) => reimbursementInvoke('mobileSync:ignoreCapture', captureId),
-    uploadAttachment: (captureId: string) => reimbursementInvoke('mobileSync:uploadAttachment', captureId)
-  },
-  invoice: {
-    getWatchDir: () => reimbursementInvoke('invoice:getWatchDir'),
-    scanWatchDir: () => reimbursementInvoke('invoice:scanWatchDir'),
-    startWatch: () => reimbursementInvoke('invoice:startWatch'),
-    archiveFile: (sourcePath: string, ctx?: unknown) =>
-      reimbursementInvoke('invoice:archiveFile', sourcePath, ctx),
-    /** 按 收款人 + 开票日期 + 金额 查疑似重复的全部命中（只读）。 */
-    findSoftDuplicates: (input: {
-      payeeName?: string | null
-      invoiceDate?: string | null
-      payAmount?: number | null
-      excludeId?: number | null
-    }) => reimbursementInvoke('invoice:findSoftDuplicates', input),
-    quarantineFromWatch: (filePath: string) => reimbursementInvoke('invoice:quarantineFromWatch', filePath),
-    removeFromWatch: (filePath: string) => reimbursementInvoke('invoice:removeFromWatch', filePath),
-    openFile: (filePath: string) => reimbursementInvoke('invoice:openFile', filePath),
-    parseFile: (filePath: string) => reimbursementInvoke('invoice:parseFile', filePath),
-    deleteFile: (filePath: string) => reimbursementInvoke('invoice:deleteFile', filePath),
-    renameArchive: (payload: unknown) => reimbursementInvoke('invoice:renameArchive', payload),
-    attachFileToRecord: (payload: unknown) => reimbursementInvoke('invoice:attachFileToRecord', payload),
-    onFileDetected: (callback: (data: unknown) => void) => {
-      ipcRenderer.on('invoice:fileDetected', (_event, data) => callback(data))
-    },
-    offFileDetected: () => {
-      ipcRenderer.removeAllListeners('invoice:fileDetected')
-    },
-    enqueueProcess: (filePath: string) => reimbursementInvoke('invoice:enqueueProcess', filePath),
-    onProcessProgress: (callback: (data: unknown) => void) => {
-      ipcRenderer.on('invoice:processProgress', (_event, data) => callback(data))
-    },
-    offProcessProgress: () => {
-      ipcRenderer.removeAllListeners('invoice:processProgress')
-    },
-    onProcessItemDone: (callback: (data: unknown) => void) => {
-      ipcRenderer.on('invoice:processItemDone', (_event, data) => callback(data))
-    },
-    offProcessItemDone: () => {
-      ipcRenderer.removeAllListeners('invoice:processItemDone')
-    },
-    getPendingFiles: () => reimbursementInvoke('invoice:getPendingFiles'),
-    removePendingFile: (filePath: string) => reimbursementInvoke('invoice:removePendingFile', filePath),
-    savePendingFileState: (record: unknown) => reimbursementInvoke('invoice:savePendingFileState', record)
-  },
-  integration: {
-    saveDirectPaymentSync: (payload: unknown) =>
-      reimbursementInvoke('integration:save-direct-payment-sync', payload)
-  },
-  pushLog: {
-    append: (line: string) => ipcRenderer.invoke('push-log:append', line),
-    openFolder: () => ipcRenderer.invoke('push-log:open-folder')
-  }
-}
-
-contextBridge.exposeInMainWorld('api', reimbursementApi)
 
 export type SalaryApi = typeof salaryApi

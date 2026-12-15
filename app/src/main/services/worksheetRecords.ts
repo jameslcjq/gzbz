@@ -269,22 +269,7 @@ export async function clearWorksheet(
 
 export async function wipeAllWorksheetData(): Promise<{ tables: number; rows: number }> {
   const { withExclusiveBusinessOperation } = await import('./businessOperationGate')
-  return withExclusiveBusinessOperation('清空本机业务数据', async () => {
-    let resumeMobile: (() => Promise<void>) | undefined
-    try {
-      const { pauseMobileSyncServerForDatabaseWork } = await import('../reimbursement/services/mobileSyncServer')
-      resumeMobile = await pauseMobileSyncServerForDatabaseWork()
-    } catch {
-      // 隔离测试环境或未启用手机接收服务时继续执行。
-    }
-    try {
-      return await wipeAllWorksheetDataUnlocked()
-    } finally {
-      if (resumeMobile) {
-        await resumeMobile().catch((error) => console.error('清空业务数据结束，但手机接收服务未恢复，请手动启动', error))
-      }
-    }
-  })
+  return withExclusiveBusinessOperation('清空本机业务数据', () => wipeAllWorksheetDataUnlocked())
 }
 
 async function wipeAllWorksheetDataUnlocked(): Promise<{ tables: number; rows: number }> {

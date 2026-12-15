@@ -38,16 +38,10 @@ import { buildSalarySystemImportScript } from '../integration/salarySystemImport
 // 预算 xls 改成被动模式：用户在内网手动点导出，文件按"人员信息"名字拦截 → 预览确认后入库
 import { buildPushInsuranceScript } from '../integration/pushInsuranceScript'
 import { buildPushVoucherScript } from '../integration/pushVoucherScript'
-import { buildPushDirectPayExternalDataScript } from '../reimbursement/modules/integration/scripts/pushDirectPayExternalDataScript'
-import {
-  buildSyncDirectPaymentExportsScript,
-  type SyncDirectPaymentExportsResult
-} from '../reimbursement/modules/integration/scripts/syncDirectPaymentExportsScript'
 import {
   pendingPushAutomation,
   pendingPushQueue,
   pushInProgress,
-  type DirectPayPushStep,
   type PushQueueAutomation,
   type PushStep,
   type SalarySystemImportPushStep
@@ -98,11 +92,6 @@ const props = defineProps<{
 
 const portalUrl = `http://${PORTAL_HOST}/portal/login`
 const showInternalTools = internalToolsEnabled
-
-const directPaymentSyncing = ref(false)
-// 半成品·暂时搁置（2026-06）·勿删 —— 直接支付导出（余额表/入账通知书）。
-// 入口隐藏，脚本 syncDirectPaymentExportsScript 与服务保留备用。
-const directPaymentExportEnabled = false
 
 onMounted(() => {
   void loadExternalSiteUrls()
@@ -584,38 +573,6 @@ async function execStepScript(
   )
 }
 
-async function markDirectPaymentPushResult(
-  step: DirectPayPushStep,
-  status: 'success' | 'failed' | 'unknown',
-  message: string,
-  result: unknown
-): Promise<void> {
-  try {
-    const res = await window.api.reimbursement.markBatchImportPushResult({
-      batchNo: step.batchNo,
-      success: status === 'success',
-      status,
-      message,
-      result
-    })
-    if (!res.success) {
-      logPush(
-        currentPushRunId,
-        'warn',
-        '状态回写',
-        `报账批次 ${step.batchNo} 推送状态回写失败：${res.error || '未知错误'}`
-      )
-    }
-  } catch (error) {
-    logPush(
-      currentPushRunId,
-      'warn',
-      '状态回写',
-      `报账批次 ${step.batchNo} 推送状态回写异常：${error instanceof Error ? error.message : String(error)}`
-    )
-  }
-}
-
 async function runOneStep(
   wv: PortalWebview,
   step: PushStep,
@@ -675,87 +632,6 @@ async function runOneStep(
       throw retryableError(`凭证推送失败（尚未上传）：${r?.reason || '未知错误'}`)
     } else {
       throw unknownOutcomeError(`凭证推送结果不明（${r?.reason || '未知错误'}），已停止自动重试。${verifyHint}`)
-    }
-  } else if (step.kind === 'direct-pay') {
-    if (!step.records.length) {
-      const message = '当前批次没有可推送的导入数据'
-      await markDirectPaymentPushResult(step, 'failed', message, { ok: false, reason: message })
-      throw noRetryError(message)
-    }
-
-    ElMessage.info(`【报账】开始：${step.label}（${step.records.length} 条）`)
-    const verifyHint = `请先到一体化「直接支付外部数据」核实批次 ${step.batchNo} 是否已生成，避免重复支付`
-    let resultMarked = false
-    try {
-      let r: {
-        ok: boolean
-        outcome?: 'failed' | 'unknown'
-        submitted?: boolean
-        rejected?: boolean
-        reason?: string
-        recordCount?: number
-        batchNo?: string
-        trace?: string[]
-        traceText?: string
-      }
-      try {
-        const directPayUnit = await window.salaryApi.getUnitSettings().catch(() => undefined)
-        r = (await execStepScript(
-          wv,
-          buildPushDirectPayExternalDataScript(step.records, {
-            batchNo: step.batchNo,
-            unit: directPayUnit
-              ? {
-                  unitFullName: (directPayUnit.unitFullName || '').trim(),
-                  unitImportCode: (directPayUnit.unitImportCode || '').trim()
-                }
-              : undefined
-          }),
-          '报账'
-        )) as typeof r
-      } catch (execError) {
-        const message = execError instanceof Error ? execError.message : String(execError)
-        if (message.includes('页面未就绪')) {
-          await markDirectPaymentPushResult(step, 'failed', message, { ok: false, reason: message })
-          resultMarked = true
-          throw retryableError(message)
-        }
-        const unknownMsg = `报账推送结果不明（${message}），已停止自动重试。${verifyHint}`
-        await markDirectPaymentPushResult(step, 'unknown', unknownMsg, { ok: false, outcome: 'unknown', reason: message })
-        resultMarked = true
-        throw unknownOutcomeError(unknownMsg)
-      }
-      maybeLogStepTrace(runId, '报账', r?.trace, r?.traceText)
-      if (r?.ok) {
-        const count = Number(r.recordCount || step.records.length || 0)
-        const message = `已推送 ${count} 条到直接支付外部数据`
-        await markDirectPaymentPushResult(step, 'success', message, r)
-        resultMarked = true
-        ElMessage.success(`✅ 报账已推送 ${count} 条 / ${step.label}`)
-      } else if (r?.outcome === 'unknown' || (r?.submitted !== false && !r?.rejected)) {
-        const reason = r?.reason || '推送结果不明，未返回明确结果'
-        const unknownMsg = `报账推送结果不明（${reason}），已停止自动重试。${verifyHint}`
-        await markDirectPaymentPushResult(step, 'unknown', unknownMsg, r || { ok: false, outcome: 'unknown', reason })
-        resultMarked = true
-        throw unknownOutcomeError(unknownMsg)
-      } else if (r?.rejected) {
-        const reason = r?.reason || '门户拒绝了本次直接支付数据'
-        await markDirectPaymentPushResult(step, 'failed', reason, r)
-        resultMarked = true
-        throw noRetryError(`报账推送被门户拒绝：${reason}`)
-      } else {
-        const reason = r?.reason || '推送失败（尚未提交）'
-        await markDirectPaymentPushResult(step, 'failed', reason, r || { ok: false, reason })
-        resultMarked = true
-        throw retryableError(`报账推送失败：${reason}`)
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (!resultMarked) {
-        const status = (error as { outcome?: string }).outcome === 'unknown' ? 'unknown' : 'failed'
-        await markDirectPaymentPushResult(step, status, message, { ok: false, outcome: status, reason: message })
-      }
-      throw error
     }
   } else if (step.kind === 'salary-system-import') {
     await runSalarySystemImportStep(wv, step, runId)
@@ -906,7 +782,7 @@ function moduleTabTitle(target: 'budget' | 'accounting'): string {
 function collectInsuranceUnits(steps: PushStep[]): IntegrationPushPreflightUnit[] {
   const map = new Map<string, IntegrationPushPreflightUnit>()
   for (const step of steps) {
-    if (step.kind !== 'insurance' && step.kind !== 'direct-pay') continue
+    if (step.kind !== 'insurance') continue
     for (const record of step.records) {
       const code = String(record.agency_code || '').trim()
       const name = String(record.agency_code_name || '').trim()
@@ -920,7 +796,7 @@ function collectInsuranceUnits(steps: PushStep[]): IntegrationPushPreflightUnit[
 async function runPushPreflight(wv: PortalWebview, steps: PushStep[]): Promise<boolean> {
   // 真正注入前先在一体化页面核对单位和目标模块，防止把文件推到错误单位或错误页面。
   const needsSalary = steps.some((step) => step.kind === 'salary-system-import')
-  const needsInsurance = steps.some((step) => step.kind === 'insurance' || step.kind === 'direct-pay')
+  const needsInsurance = steps.some((step) => step.kind === 'insurance')
   const needsVoucher = steps.some((step) => step.kind === 'voucher')
   let unitFullName = ''
   let unitImportCode = ''
@@ -1109,11 +985,6 @@ async function processPushQueue(): Promise<void> {
       const msg = '0101 业务操作 webview 尚未就绪，推送任务已停止，请重新触发'
       logPush(runId, 'err', '等待页面', msg)
       ElMessage.error(msg)
-      for (const step of queuedSteps) {
-        if (step.kind === 'direct-pay') {
-          await markDirectPaymentPushResult(step, 'failed', msg, { ok: false, reason: msg })
-        }
-      }
       pendingPushQueue.value = []
       return
     }
@@ -1133,11 +1004,6 @@ async function processPushQueue(): Promise<void> {
       const msg = isFullAutomation ? '推送前检测未通过，流水线已停止' : '推送前检测未通过，已停止推送'
       logPush(runId, 'err', '停止', msg)
       ElMessage.error(msg)
-      for (const step of queuedSteps) {
-        if (step.kind === 'direct-pay') {
-          await markDirectPaymentPushResult(step, 'failed', msg, { ok: false, reason: msg })
-        }
-      }
       pendingPushQueue.value = []
       return
     }
@@ -1186,7 +1052,6 @@ async function processPushQueue(): Promise<void> {
             const isAppendOnlyStep =
               step.kind === 'voucher' ||
               step.kind === 'insurance' ||
-              step.kind === 'direct-pay' ||
               (step.kind === 'salary-system-import' && step.mode === 'backpay')
             if (
               (step.kind === 'voucher' && step.schoolHireOutputId) ||
@@ -1360,92 +1225,6 @@ watch(
   },
   { immediate: false }
 )
-
-function logDirectPaymentSyncTrace(runId: number, result: SyncDirectPaymentExportsResult): void {
-  if (result.traceText) {
-    logStepTrace(runId, '导出直接支付', undefined, result.traceText)
-  } else if (Array.isArray(result.trace)) {
-    logStepTrace(runId, '导出直接支付', result.trace)
-  } else {
-    logStepTrace(runId, '导出直接支付', [JSON.stringify(result || {})])
-  }
-}
-
-async function syncDirectPaymentData(): Promise<void> {
-  if (directPaymentSyncing.value) return
-  directPaymentSyncing.value = true
-  const runId = ++pushRunSeq
-  currentPushRunId = runId
-  pushPanelOpen.value = true
-  logPush(runId, 'info', '准备', '导出直接支付录入和入账通知书待登记数据')
-  try {
-    let unit = { unitFullName: '', unitImportCode: '' }
-    try {
-      const settings = await window.salaryApi.getUnitSettings()
-      unit = {
-        unitFullName: (settings.unitFullName || '').trim(),
-        unitImportCode: (settings.unitImportCode || '').trim()
-      }
-    } catch (error) {
-      logPush(
-        runId,
-        'warn',
-        '单位',
-        `读取系统单位信息失败，继续由一体化页面判断：${error instanceof Error ? error.message : String(error)}`
-      )
-    }
-
-    logPush(
-      runId,
-      'info',
-      '等待页面',
-      `等待 0101 业务操作 webview 就绪；系统设置单位：${[unit.unitImportCode, unit.unitFullName].filter(Boolean).join(' ') || '未设置'}`
-    )
-    const wv = await ensureBusinessWebview(45000)
-    if (!wv) throw new Error('0101 业务操作 webview 尚未就绪，请先打开并登录一体化系统')
-
-    const result = (await execStepScript(
-      wv,
-      buildSyncDirectPaymentExportsScript({ unit }),
-      '导出直接支付',
-      DIRECT_PAYMENT_SYNC_TIMEOUT_MS
-    )) as SyncDirectPaymentExportsResult
-    logDirectPaymentSyncTrace(runId, result)
-    if (!result?.ok) throw new Error(result?.reason || '门户未返回成功结果')
-
-    const saveResult = await window.api.integration.saveDirectPaymentSync({
-      entryRows: result.entryRows || [],
-      noticeRows: result.noticeRows || [],
-      entryFile: result.entryFile,
-      noticeFile: result.noticeFile,
-      source: 'portal-export-xls'
-    })
-    if (!saveResult.success) throw new Error(saveResult.error || '本地入库失败')
-
-    const data = saveResult.data
-    logPush(
-      runId,
-      'ok',
-      '入库',
-      `直接支付录入 ${data?.entryCount || 0} 条，入账通知书待登记 ${data?.noticeCount || 0} 条；未在本次返回的旧数据：录入 ${data?.entryStaleCount || 0} 条，通知书 ${data?.noticeStaleCount || 0} 条`
-    )
-    if (data?.entrySourceFilePath) logPush(runId, 'info', '入库', `直接支付录入源文件：${data.entrySourceFilePath}`)
-    if (data?.noticeSourceFilePath) logPush(runId, 'info', '入库', `入账通知书源文件：${data.noticeSourceFilePath}`)
-
-    const message = `导出入库完成：直接支付录入 ${data?.entryCount || 0} 条，入账通知书待登记 ${data?.noticeCount || 0} 条`
-    if ((data?.entryCount || 0) === 0 && (data?.noticeCount || 0) === 0) {
-      ElMessage.warning(message)
-    } else {
-      ElMessage.success(message)
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    logPush(runId, 'err', '失败', `导出直接支付失败：${message}`)
-    ElMessage.error(`导出直接支付失败：${message}`)
-  } finally {
-    directPaymentSyncing.value = false
-  }
-}
 
 async function mountRecorderDevTools(): Promise<void> {
   if (stopRecorderDevTools || !showInternalTools.value) return
@@ -1648,7 +1427,6 @@ const automationLogPrefixes = [
   '[salary-send-review]',
   '[salary-export]',
   '[voucher-merge]',
-  '[direct-pay-push]',
   '[auto-voucher-generate]',
   '[voucher-check]'
 ]
@@ -1680,7 +1458,6 @@ function onConsoleMessage(event: { message?: string; level?: number } | undefine
   else if (raw.startsWith('[salary-system-import]')) label = '工资'
   else if (raw.startsWith('[auto-voucher-entry]')) label = '自动录入'
   else if (raw.startsWith('[salary-send-review]')) label = '自动送审'
-  else if (raw.startsWith('[direct-pay-push]')) label = '报账直付'
   else if (raw.startsWith('[auto-voucher-generate]')) label = '凭证生成'
   else if (raw.startsWith('[voucher-check]')) label = '账务检查'
   else return
@@ -1914,13 +1691,6 @@ void nextTick(() => {
           :icon="Link"
           @click="openExternalSiteTab(site)"
           >{{ site.shortName }}</el-button
-        >
-        <el-button
-          v-if="directPaymentExportEnabled"
-          :icon="Download"
-          :loading="directPaymentSyncing"
-          @click="syncDirectPaymentData"
-          >导出直接支付</el-button
         >
         <el-button v-if="showInternalTools" :icon="Link" @click="openExternal">外部浏览器</el-button>
         <el-button v-if="showInternalTools" @click="revealPushLogFolder">推送日志</el-button>

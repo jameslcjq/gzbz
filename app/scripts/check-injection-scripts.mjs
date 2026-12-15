@@ -12,16 +12,6 @@ import { pathToFileURL, fileURLToPath } from 'node:url'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const integrationDir = path.join(appRoot, 'src', 'renderer', 'src', 'integration')
-const reimbursementIntegrationDir = path.join(
-  appRoot,
-  'src',
-  'renderer',
-  'src',
-  'reimbursement',
-  'modules',
-  'integration',
-  'scripts'
-)
 const userscriptsDir = path.join(appRoot, 'dev-userscripts')
 const tempDir = path.join(appRoot, '.tmp-script-check')
 
@@ -93,44 +83,8 @@ let failed = 0
 const skipped = []
 
 const scriptDirs = [
-  { label: 'integration', dir: integrationDir },
-  { label: 'reimbursement/integration', dir: reimbursementIntegrationDir },
+  { label: 'integration', dir: integrationDir }
 ].filter((entry) => fs.existsSync(entry.dir))
-
-function countChangedLines(left, right) {
-  const a = fs.readFileSync(left, 'utf-8').split(/\r?\n/)
-  const b = fs.readFileSync(right, 'utf-8').split(/\r?\n/)
-  const max = Math.max(a.length, b.length)
-  let diff = 0
-  for (let i = 0; i < max; i += 1) {
-    if ((a[i] || '') !== (b[i] || '')) diff += 1
-  }
-  return diff
-}
-
-function isReexportToScript(file, scriptName) {
-  const source = fs.readFileSync(file, 'utf-8').trim()
-  const escapedName = scriptName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`^export\\s+\\*\\s+from\\s+['"].*${escapedName.replace(/\\.ts$/, '')}['"];?$`).test(source)
-}
-
-function reportDuplicateScriptDrift() {
-  if (!fs.existsSync(integrationDir) || !fs.existsSync(reimbursementIntegrationDir)) return
-  const sharedNames = fs
-    .readdirSync(integrationDir)
-    .filter((name) => name.endsWith('.ts') && fs.existsSync(path.join(reimbursementIntegrationDir, name)))
-    .sort()
-  if (!sharedNames.length) return
-  console.log('\n同名注入脚本差异：')
-  for (const name of sharedNames) {
-    const left = path.join(integrationDir, name)
-    const right = path.join(reimbursementIntegrationDir, name)
-    const reexported = isReexportToScript(left, name) || isReexportToScript(right, name)
-    const diff = reexported ? 0 : countChangedLines(left, right)
-    const level = reexported ? '复用公共脚本' : diff === 0 ? '一致' : diff <= 10 ? '轻微分叉' : '明显分叉'
-    console.log(`  - ${name}: ${level}，差异行 ${diff}`)
-  }
-}
 
 for (const { label, dir } of scriptDirs) {
   const files = fs
@@ -209,6 +163,5 @@ if (skipped.length) {
   console.log(`\n跳过 ${skipped.length} 个 builder（请补参数候选）：`)
   for (const item of skipped) console.log(`  - ${item}`)
 }
-reportDuplicateScriptDrift()
 console.log(`\n校验 ${checked} 个脚本，失败 ${failed} 个`)
 process.exit(failed > 0 ? 1 : 0)

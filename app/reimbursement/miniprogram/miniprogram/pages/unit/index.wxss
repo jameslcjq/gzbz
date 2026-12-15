@@ -1,9 +1,0 @@
-.unit {
-  margin-bottom: 20rpx;
-}
-
-.unit-name {
-  color: #123534;
-  font-size: 32rpx;
-  font-weight: 650;
-}

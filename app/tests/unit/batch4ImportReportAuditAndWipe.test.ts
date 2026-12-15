@@ -69,10 +69,6 @@ vi.mock('../../src/main/services/businessOperationGate', () => ({
   withBusinessOperation: async <T>(fn: () => Promise<T>): Promise<T> => fn()
 }))
 
-vi.mock('../../src/main/reimbursement/services/mobileSyncServer', () => ({
-  pauseMobileSyncServerForDatabaseWork: async () => async () => undefined
-}))
-
 vi.mock('../../src/main/db/initialSyncGate', () => ({
   assertInitialSyncComplete: () => undefined
 }))

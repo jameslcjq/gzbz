@@ -9,7 +9,6 @@ import type {
   UnifiedSyncRunResult,
   UnifiedSyncStatus
 } from '@shared/sync/runtime'
-import { summarizeTravelEditForConflict, compareTravelConflictValues } from '@shared/travelLocalEdit'
 
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ (event: 'update:modelValue', value: boolean): void }>()
@@ -19,9 +18,6 @@ const actionLoading = ref('')
 const status = ref<UnifiedSyncStatus | null>(null)
 const result = ref<UnifiedSyncRunResult | null>(null)
 const conflicts = ref<UnifiedSyncConflict[]>([])
-function travelConflictRowClass({ row }: { row: { different: boolean } }): string {
-  return row.different ? 'travel-conflict-difference' : ''
-}
 const initialMessage = ref('')
 const initialError = ref('')
 const canResumeInitial = computed(() => status.value?.paired &&
@@ -224,10 +220,8 @@ async function importInitialPackage(): Promise<void> {
   await runInitialAction('import', () => window.salaryApi.importUnifiedSyncInitialPackage())
 }
 
-// 冲突界面里的表名和记录摘要。大多数表直接列前几个字段就看得懂；
-// 差旅本地修改的内容是一整段 JSON，要单独翻译成人话，否则没法判断保留哪边。
+// 冲突界面里的表名和记录摘要。
 const conflictTableLabels: Record<string, string> = {
-  travel_application_edit: '差旅登记',
   app_settings: '系统设置',
   monthly_payroll_identity_aliases: '身份证核对对应关系'
 }
@@ -236,9 +230,8 @@ function conflictTableLabel(tableName: string): string {
   return conflictTableLabels[tableName] || tableName
 }
 
-function summarizeConflictValues(tableName: string, values: Record<string, unknown>, emptyText: string): string {
+function summarizeConflictValues(_tableName: string, values: Record<string, unknown>, emptyText: string): string {
   if (!values || !Object.keys(values).length) return emptyText
-  if (tableName === 'travel_application_edit') return summarizeTravelEditForConflict(values)
   return summarizeValues(values, emptyText)
 }
 
@@ -398,15 +391,6 @@ watch(
                     <el-table-column prop="field" label="不同项目" min-width="160" />
                     <el-table-column prop="local" label="本机内容" min-width="200" />
                     <el-table-column prop="peer" label="对端内容" min-width="200" />
-                  </el-table>
-                </div>
-                <div v-if="row.tableName === 'travel_application_edit'" class="travel-conflict-details">
-                  <p>逐项核对两台机器的完整登记内容；黄色标出的项目存在差异。</p>
-                  <el-table :data="compareTravelConflictValues(row.localValues || {}, row.incomingOperation === 'delete' ? {} : (row.incomingValues || {}))" border size="small"
-                    :row-class-name="travelConflictRowClass">
-                    <el-table-column prop="label" label="填报项目" width="190" />
-                    <el-table-column prop="local" label="本机内容" min-width="230" />
-                    <el-table-column prop="peer" label="对端内容" min-width="230" />
                   </el-table>
                 </div>
               </template>

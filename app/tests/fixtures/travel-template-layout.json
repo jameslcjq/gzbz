@@ -1,9 +1,0 @@
-{
-  "version": 1,
-  "forms": {
-    "approval": { "fields": { "table:1/tbody:1/tr:1/td:2": { "x": 3, "y": -2, "fontPt": 11, "widthMm": 40, "align": "left" } } },
-    "reimbursement": { "fields": {} },
-    "school-expense": { "fields": { "table:2/tbody:1/tr:9/td:1": { "x": 0, "y": 10, "fontPt": null, "widthMm": null, "align": "original" } } },
-    "school-audit": { "fields": {} }
-  }
-}

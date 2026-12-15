@@ -10,7 +10,7 @@ vi.mock('../../src/main/core/permissions/permissions', () => ({ assertPermission
 import { assertIpcSecurity } from '../../src/main/ipc/ipcSecurity'
 beforeEach(() => { state.db = new DatabaseSync(':memory:'); state.db.exec("CREATE TABLE sync_local_state (key TEXT PRIMARY KEY,value TEXT); INSERT INTO sync_local_state VALUES ('baseline_role','receiver'),('baseline_status','failed')") })
 afterEach(() => state.db?.close())
-it.each(['worksheet:list-records', 'history-salary:list-periods', 'monthly-payroll:archive-run', 'app:run-workflow', 'reimbursement:reimbursement:listBatches'])('R-GZ-20261013-27: incomplete baseline blocks %s', async channel => {
+it.each(['worksheet:list-records', 'history-salary:list-periods', 'monthly-payroll:archive-run', 'app:run-workflow', 'temporary-payroll:list-ledger-periods'])('R-GZ-20261013-27: incomplete baseline blocks %s', async channel => {
   await expect(assertIpcSecurity({} as any, channel)).rejects.toThrow('首次同步尚未完成')
   state.db!.exec("UPDATE sync_local_state SET value='complete' WHERE key='baseline_status'")
   await expect(assertIpcSecurity({} as any, channel)).resolves.toBeDefined()

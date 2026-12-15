@@ -6,9 +6,7 @@
 export function appendPushLogLine(line: string): void {
   try {
     const anyWindow = window as any
-    const append =
-      anyWindow.salaryApi?.appendPushLog ||
-      anyWindow.api?.pushLog?.append
+    const append = anyWindow.salaryApi?.appendPushLog
     if (typeof append === 'function') void append(line).catch(() => {})
   } catch {
     /* 忽略：日志不可用时不能阻断推送 */
@@ -17,9 +15,7 @@ export function appendPushLogLine(line: string): void {
 
 export function openPushLogFolder(): Promise<string> {
   const anyWindow = window as any
-  const open =
-    anyWindow.salaryApi?.openPushLogFolder ||
-    anyWindow.api?.pushLog?.openFolder
+  const open = anyWindow.salaryApi?.openPushLogFolder
   if (typeof open !== 'function') return Promise.reject(new Error('推送日志接口不可用'))
   return open()
 }

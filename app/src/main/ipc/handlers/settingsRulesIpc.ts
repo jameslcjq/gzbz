@@ -1,7 +1,9 @@
 import type { IpcMain } from 'electron'
 import type { MonthlyPayrollSettings, UnitSettings } from '../../../shared/types'
 import type { UnifiedRuleLibrary, UnifiedRuleLibraryFileResult } from '../../../shared/ruleLibrary'
+import type { AutoVoucherGenerateRuleLibrary } from '../../../shared/autoVoucherGenerateRules'
 import type { VoucherCheckRuleLibrary } from '../../../shared/voucherCheckRules'
+import { readAutoVoucherGenerateRuleLibrary } from '../../services/autoVoucherGenerateRules'
 import { exportUnifiedRuleLibrary, importUnifiedRuleLibrary, readUnifiedRuleLibrary, resetUnifiedRuleLibrary, writeUnifiedRuleLibrary } from '../../services/ruleLibrary'
 import { readVoucherCheckRuleLibrary } from '../../services/voucherCheckRules'
 import type {
@@ -63,6 +65,11 @@ export function registerSettingsRulesIpc(ipcMain: Pick<IpcMain, 'handle'>): void
   ipcMain.handle(
     'voucher-check-rules:get',
     (): Promise<VoucherCheckRuleLibrary> => readVoucherCheckRuleLibrary()
+  )
+
+  ipcMain.handle(
+    'auto-voucher-generate-rules:get',
+    (): Promise<AutoVoucherGenerateRuleLibrary> => readAutoVoucherGenerateRuleLibrary()
   )
 
   ipcMain.handle(

@@ -4,10 +4,7 @@ import { readSyncInitialPackage } from '../src/main/services/sync/syncInitialPac
 import { readSyncPackage } from '../src/main/services/sync/syncPackageFile'
 import { getLocalSyncIdentity } from '../src/main/services/sync/syncIdentity'
 import { readFile } from 'node:fs/promises'
-import { invoiceProgress } from '../src/shared/invoiceInstallments'
 import { assertInitialSyncComplete } from '../src/main/services/sync/syncBusinessGuard'
-import { travelEditSyncUid } from '../src/shared/travelLocalEdit'
-import { saveInstallment, cancelInstallmentBatch } from '../src/main/reimbursement/services/invoiceInstallmentService'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -389,8 +386,8 @@ function openIntegrationDatabase(
     VALUES
       ('business_records', 'sync', 1, 0, 0),
       ('app_settings', 'sync', 0, 0, 1),
-      ('mobile_invoice_captures', 'sync', 1, 0, 0), ('invoice', 'sync', 1, 0, 0),
-      ('travel_application_edit', 'sync', 0, 0, 0),
+      ('mobile_invoice_captures', 'sync', 1, 1, 0), ('invoice', 'sync', 1, 1, 0),
+      ('travel_application_edit', 'sync', 0, 1, 0),
       ('temporary_payroll_records', 'sync', 0, 0, 0);
   `)
   return database as DatabaseConnection
@@ -478,9 +475,7 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
        VALUES ('old-local-row', 1, 'D:\\receiver\\old.xlsx')`
     ).run()
 
-    const installmentDetail = { amount: 50000, invoiceNo: 'partial-test', payeeName: '学校', payeeBank: '银行', payeeAccount: '123', reimbursementSubject: '办公费', summary: '分批报账', deptEcoClass: '30201', remark: '' }
-    authority.exec("INSERT INTO invoice (id,invoice_no,total_amount,pay_amount) VALUES(73,'partial-test',150000,150000)")
-    saveInstallment(authority, 73, '2026-09-15', 'partial-1', installmentDetail)
+    authority.exec("INSERT INTO invoice (id,invoice_no,total_amount,pay_amount) VALUES(73,'LEGACY-DEPRECATED-INVOICE',150000,150000)")
 
     const scopeKey = 'monthly-payroll.salary-import-scope.2026-09'
     const initialScope = JSON.stringify({ fields: ['岗位工资'], idCards: ['test-history-id'] })
@@ -492,19 +487,9 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       (period_id,salary_type_id,salary_category,batch_id,batch_name,name,id_card,row_index,values_json)
       VALUES (41,'active','事业','batch','工资','测试人员','test-history-id',0,'{"amount":100}')`)
 
-    // 差旅登记本地修改：sync_uid 由服务器登记 ID 固定算出（shared/travelLocalEdit.ts）。
-    const insertTravelEdit = (database: DatabaseConnection, serverId: number, applicant: string): void => {
-      database.prepare(`INSERT INTO travel_application_edit
-        (server_id, application_no, edited_json, base_server_updated_at, edited_at, sync_uid, registration_json, settings_json)
-        VALUES (?, ?, ?, '2026-10-07 19:08:18', '2026-10-07T12:00:00Z', ?, ?, ?)`)
-        .run(serverId, `CL${serverId}`, JSON.stringify({ applicant_name: applicant, total_amount: 1840 }), travelEditSyncUid(serverId),
-          JSON.stringify({ id: serverId, application_no: `CL${serverId}`, applicant_name: '填报原件', unit_name: '测试学校', lines: [{ purpose: '原始事由', hotel_fee: 360 }] }),
-          JSON.stringify({ reimbursementSubject: '差旅费' }))
-    }
-    const receiverTravelEdit = (serverId: number) => receiver.prepare(
-      'SELECT edited_json, sync_uid, registration_json, settings_json, voided_at FROM travel_application_edit WHERE server_id = ?'
-    ).get(serverId) as { edited_json: string; sync_uid: string; registration_json: string; settings_json: string; voided_at: string | null } | undefined
-    insertTravelEdit(authority, 4, '李毅')
+    authority.prepare(`INSERT INTO travel_application_edit
+      (server_id, application_no, edited_json, base_server_updated_at, edited_at, sync_uid, registration_json, settings_json)
+      VALUES (4, 'CL4', '{"applicant_name":"LEGACY-TRAVEL"}', '2026-10-07', '2026-10-07T12:00:00Z', 'legacy-travel-uid', '{}', '{}')`).run()
 
     const initialBuilt = await createUnifiedSyncInitialPackage(authority, {
       saveFilePath: join(mediaFolder, 'selected.zip'),
@@ -556,7 +541,7 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
       assert.equal(decoded.payload.kind, kind)
       const content = JSON.stringify(decoded.payload)
       assert.match(content, /business_records/)
-      assert.doesNotMatch(content, /archive_|ARCHIVE-SOURCE|ARCHIVE-RECEIVER/)
+      assert.doesNotMatch(content, /archive_|ARCHIVE-SOURCE|ARCHIVE-RECEIVER|LEGACY-DEPRECATED-INVOICE|LEGACY-TRAVEL|capture-business-id/)
       assert.equal(receiver.prepare('SELECT unit_key FROM archive_units').get()!.unit_key, 'ARCHIVE-RECEIVER')
     }
     const initial = await readSyncInitialPackage(await readFile(initialBuilt.filePath!))
@@ -585,36 +570,18 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     assert.deepEqual(receiver.prepare(
       `SELECT business_key, amount, file_path FROM business_records`
     ).all(), [{ business_key: 'salary-202607', amount: 100, file_path: '' }])
-    // 扫码发票捕获：处理状态过机器，指向本机发票的行号不过。
-    // 业务用法是"一台扫码+登记、另一台做后续处理"——状态若不同步，接收端会把
-    // 已登记的记录按默认值显示成 pending，既误导人，误点还会重复建发票。
-    // local_invoice_id 必须留在本机：两台机器上同一张发票行号不同，且这张表没有
-    // 声明外键、引擎无法按 sync_uid 映射，搬过去会指向错误的发票。
-    assert.deepEqual(receiver.prepare(
-      `SELECT id, raw_json, sync_state, local_invoice_id
-       FROM mobile_invoice_captures`
-    ).all(), [{
-      id: 'capture-business-id',
-      raw_json: '{"invoice":"001"}',
-      sync_state: 'imported',
-      local_invoice_id: null
-    }])
+    // 已停用的报账旧表即使存在于老库中，也绝不进入基线或增量同步。
+    assert.equal(receiver.prepare('SELECT COUNT(*) AS n FROM mobile_invoice_captures').get()!.n, 0)
+    assert.equal(receiver.prepare('SELECT COUNT(*) AS n FROM invoice').get()!.n, 0)
+    assert.equal(receiver.prepare('SELECT COUNT(*) AS n FROM travel_application_edit').get()!.n, 0)
     assert.deepEqual(receiver.prepare(
       'SELECT name, coverage_injury, coverage_known_mask FROM temporary_payroll_records'
     ).all(), [{ name: '临时人员', coverage_injury: 0, coverage_known_mask: 0 }])
 
-    // 差旅本地修改随首次基线过去，sync_uid 原样保留（两台按同一个值认同一条登记）。
-    assert.equal(JSON.parse(receiverTravelEdit(4)!.edited_json).applicant_name, '李毅')
-    assert.equal(receiverTravelEdit(4)!.sync_uid, travelEditSyncUid(4))
-    assert.equal(JSON.parse(receiverTravelEdit(4)!.registration_json).lines[0].purpose, '原始事由')
-    assert.equal(JSON.parse(receiverTravelEdit(4)!.settings_json).reimbursementSubject, '差旅费')
-
     authority.exec("UPDATE archive_units SET unit_key='ARCHIVE-SOURCE-CHANGED'")
     assert.equal(authority.prepare("SELECT count(*) n FROM sync_change_log WHERE table_name GLOB 'archive_*'").get()!.n, 0)
-    const receiverInvoice = () => receiver.prepare("SELECT * FROM invoice WHERE invoice_no='partial-test'").get()!
-    assert.notEqual(receiverInvoice().id, 73)
-    assert.equal(invoiceProgress(receiverInvoice()).remaining, 10000000)
-    assert.equal(receiverInvoice().status, '待报销')
+    authority.exec("UPDATE invoice SET status='已报销' WHERE id=73")
+    assert.equal(authority.prepare("SELECT count(*) n FROM sync_change_log WHERE table_name='invoice'").get()!.n, 0)
 
     await performUnifiedSync(authority, runtime)
     authority.prepare(
@@ -732,76 +699,6 @@ async function testTwoNodeBaselineIncrementalAndConflict(): Promise<void> {
     await performUnifiedSync(receiver, runtime)
     assert.equal(receiver.prepare('SELECT COUNT(*) AS n FROM history_salary_records').get()!.n, 1)
 
-    // 分批明细通过真实同步包传输，追加、撤销、完成及并发冲突均按整张发票处理。
-    const syncInvoices = async () => {
-      await performUnifiedSync(authority, runtime)
-      await performUnifiedSync(receiver, runtime)
-      await performUnifiedSync(authority, runtime)
-    }
-    saveInstallment(authority, 73, '2026-09-16', 'partial-2', installmentDetail)
-    await syncInvoices()
-    assert.equal(invoiceProgress(receiverInvoice()).remaining, 5000000)
-    saveInstallment(authority, 73, '2026-09-17', 'partial-3', installmentDetail)
-    await syncInvoices()
-    assert.equal(receiverInvoice().status, '已报销')
-    cancelInstallmentBatch(authority, 'partial-2')
-    await syncInvoices()
-    assert.equal(receiverInvoice().status, '待报销')
-    assert.equal(invoiceProgress(receiverInvoice()).remaining, 5000000)
-    saveInstallment(authority, 73, '2026-09-18', 'partial-A', installmentDetail)
-    saveInstallment(receiver, Number(receiverInvoice().id), '2026-09-18', 'partial-B', installmentDetail)
-    await performUnifiedSync(authority, runtime)
-    const invoiceConflict = await performUnifiedSync(receiver, runtime)
-    assert.equal(invoiceConflict.conflicts, 1)
-    assert.equal(invoiceProgress(receiverInvoice()).used, 15000000)
-    const invoiceConflictRecord = (await listUnifiedSyncConflicts(receiver))[0]
-    await resolveUnifiedSyncConflict(receiver, invoiceConflictRecord.id, 'take-peer')
-    await performUnifiedSync(receiver, runtime)
-    await syncInvoices()
-    assert.equal(invoiceProgress(receiverInvoice()).entries.some(entry => entry.batchNo === 'partial-B'), false)
-    authority.exec("INSERT INTO invoice (invoice_no,total_amount,pay_amount) VALUES('new-invoice',10,10)")
-    await syncInvoices()
-    assert.equal(receiver.prepare("SELECT COUNT(*) AS n FROM invoice WHERE invoice_no='new-invoice'").get()!.n, 1)
-    authority.exec("DELETE FROM invoice WHERE invoice_no='new-invoice'")
-    await syncInvoices()
-    assert.equal(receiver.prepare("SELECT COUNT(*) AS n FROM invoice WHERE invoice_no='new-invoice'").get()!.n, 0)
-
-    // 差旅本地修改：增量的修改、删除（恢复服务器版本）、删除后再改，都要过机器。
-    authority.prepare(`UPDATE travel_application_edit SET edited_json = ? WHERE server_id = 4`)
-      .run(JSON.stringify({ applicant_name: '卢其胜', total_amount: 1800 }))
-    await syncInvoices()
-    assert.equal(JSON.parse(receiverTravelEdit(4)!.edited_json).applicant_name, '卢其胜')
-    // 恢复服务器版本只清空内容、不删行；之后再改是更新同一行（删了再插同一个 sync_uid 会被对方当冲突）。
-    authority.prepare('UPDATE travel_application_edit SET edited_json = NULL WHERE server_id = 4').run()
-    await syncInvoices()
-    assert.equal(receiverTravelEdit(4)!.edited_json, null)
-    authority.prepare('UPDATE travel_application_edit SET edited_json = ? WHERE server_id = 4')
-      .run(JSON.stringify({ applicant_name: '单建昌', total_amount: 1800 }))
-    await syncInvoices()
-    assert.equal(JSON.parse(receiverTravelEdit(4)!.edited_json).applicant_name, '单建昌')
-    assert.equal((await listUnifiedSyncConflicts(receiver)).length, 0)
-    // 两台同时改同一条登记：同一个 sync_uid，进冲突列表由人选，而不是撞 server_id 唯一索引整包回滚。
-    insertTravelEdit(authority, 7, '石奇建')
-    insertTravelEdit(receiver, 7, '郝琮宁')
-    await performUnifiedSync(authority, runtime)
-    const travelConflictRun = await performUnifiedSync(receiver, runtime)
-    assert.equal(travelConflictRun.conflicts, 1)
-    assert.equal(JSON.parse(receiverTravelEdit(7)!.edited_json).applicant_name, '郝琮宁')
-    const travelConflict = (await listUnifiedSyncConflicts(receiver)).find((one) => one.tableName === 'travel_application_edit')
-    assert.ok(travelConflict)
-    await resolveUnifiedSyncConflict(receiver, travelConflict.id, 'take-peer')
-    assert.equal(JSON.parse(receiverTravelEdit(7)!.edited_json).applicant_name, '石奇建')
-    assert.equal(receiver.prepare('SELECT COUNT(*) AS n FROM travel_application_edit WHERE server_id = 7').get()!.n, 1)
-    await syncInvoices()
-    // 作废属于业务状态，保留原件和修改内容；增量同步必须传递作废状态。
-    authority.prepare('UPDATE travel_application_edit SET voided_at = ? WHERE server_id = 7').run('2026-10-08T08:00:00Z')
-    await syncInvoices()
-    assert.equal(receiverTravelEdit(7)!.voided_at, '2026-10-08T08:00:00Z')
-    assert.equal(JSON.parse(receiverTravelEdit(7)!.registration_json).lines[0].purpose, '原始事由')
-    // 底层同步仍需保留删除操作的协议覆盖，业务作废不走删除。
-    authority.prepare('DELETE FROM travel_application_edit WHERE server_id = 7').run()
-    await syncInvoices()
-    assert.equal(receiverTravelEdit(7), undefined)
 
     // R-GZ-20261013-16/17：真实捕获→冻结→加密ZIP→收件→整月选择→回传。
     const addMonth = (database: DatabaseConnection, month: number, source: string, amount: number) => {

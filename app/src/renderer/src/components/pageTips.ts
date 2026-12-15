@@ -19,8 +19,6 @@
 import annualHousingDownloadMd from '../tips/annual-housing-download.md?raw'
 import payrollMonthlyMd from '../tips/payroll-monthly.md?raw'
 import payrollRetireeMd from '../tips/payroll-retiree.md?raw'
-import reimbursementInvoiceMd from '../tips/reimbursement-invoice.md?raw'
-import reimbursementTravelMd from '../tips/reimbursement-travel.md?raw'
 
 export type PageTipItem = {
   heading: string
@@ -100,9 +98,7 @@ const SOURCES: Record<string, string> = {
   'annual.housing-download': annualHousingDownloadMd,
   'payroll.monthly': payrollMonthlyMd,
   'payroll.monthly-local': payrollMonthlyLocalMd,
-  'payroll.retiree': payrollRetireeMd,
-  'reimbursement.invoice': reimbursementInvoiceMd,
-  'reimbursement.travel': reimbursementTravelMd
+  'payroll.retiree': payrollRetireeMd
 }
 
 export const PAGE_TIPS: Record<string, PageTip> = Object.fromEntries(

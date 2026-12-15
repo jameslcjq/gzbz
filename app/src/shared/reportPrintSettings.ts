@@ -3,8 +3,9 @@ import { isPayrollSummarySheetName } from './reportSheetNames'
 
 export const REPORT_PRINT_KINDS = [
   'automatic', 'insurance', 'summary', 'retired-housing', 'salary', 'survivor',
-  'temporary-payroll', 'reimbursement-detail', 'reimbursement-import'
+  'temporary-payroll'
 ] as const
+const LEGACY_REPORT_PRINT_KINDS = new Set(['reimbursement-detail', 'reimbursement-import'])
 export type ReportPrintKind = typeof REPORT_PRINT_KINDS[number]
 
 /** scalePercent 就是最终比例；模板和打印驱动不得再追加一个隐藏比例。 */
@@ -28,7 +29,8 @@ export type ReportPrintProfile = {
   footerPosition?: 'flow' | 'bottom'
   showPageNumbers?: boolean
 }
-export type VoucherPrintKind = 'salary' | 'reimbursement'
+export type VoucherPrintKind = 'salary'
+const LEGACY_VOUCHER_PRINT_KINDS = new Set(['reimbursement'])
 export type VoucherPrintProfile = {
   fontFamily: string
   fontScale: number
@@ -128,15 +130,19 @@ export function voucherPrintProfileKey(printerName: string, kind: VoucherPrintKi
   return JSON.stringify([printerName.trim(), kind])
 }
 
-function assertProfileKey(key: string, voucher = false): void {
+function assertProfileKey(key: string, voucher = false): 'active' | 'legacy' {
   let parts: unknown
   try { parts = JSON.parse(key) } catch { throw new Error('打印配置索引无效') }
   if (!Array.isArray(parts) || parts.length !== (voucher ? 2 : 3) || typeof parts[0] !== 'string') throw new Error('打印配置索引无效')
   if (voucher) {
-    if (parts[1] !== 'salary' && parts[1] !== 'reimbursement') throw new Error('打印凭证类型无效')
-  } else if (!REPORT_PRINT_KINDS.some((kind) => parts[1] === kind) || (parts[2] !== 'small' && parts[2] !== 'a4')) {
-    throw new Error('打印报表类型或纸张无效')
+    if (parts[1] === 'salary') return 'active'
+    if (typeof parts[1] === 'string' && LEGACY_VOUCHER_PRINT_KINDS.has(parts[1])) return 'legacy'
+    throw new Error('打印凭证类型无效')
   }
+  if (parts[2] !== 'small' && parts[2] !== 'a4') throw new Error('打印报表类型或纸张无效')
+  if (REPORT_PRINT_KINDS.some((kind) => parts[1] === kind)) return 'active'
+  if (typeof parts[1] === 'string' && LEGACY_REPORT_PRINT_KINDS.has(parts[1])) return 'legacy'
+  throw new Error('打印报表类型或纸张无效')
 }
 
 function legacyReportPrintProfile(settings: Partial<MonthlyPayrollPrintSettings>, kind: ReportPrintKind, paper: SalaryPrintPaper): ReportPrintProfile {
@@ -196,12 +202,12 @@ export function getVoucherPrintProfile(
 export function migratePrintProfiles(settings: Partial<MonthlyPayrollPrintSettings>): Pick<MonthlyPayrollPrintSettings, 'printProfileVersion' | 'reportProfiles' | 'voucherProfiles'> {
   const reportProfiles: Record<string, ReportPrintProfile> = {}
   for (const [key, value] of Object.entries(plainRecord(settings.reportProfiles, '报表配置'))) {
-    assertProfileKey(key)
+    if (assertProfileKey(key) === 'legacy') continue
     reportProfiles[key] = normalizeReportPrintProfile(value)
   }
   const voucherProfiles: Record<string, VoucherPrintProfile> = {}
   for (const [key, value] of Object.entries(plainRecord(settings.voucherProfiles, '凭证配置'))) {
-    assertProfileKey(key, true)
+    if (assertProfileKey(key, true) === 'legacy') continue
     voucherProfiles[key] = normalizeVoucherPrintProfile(value)
   }
   if (settings.printProfileVersion !== 1) {

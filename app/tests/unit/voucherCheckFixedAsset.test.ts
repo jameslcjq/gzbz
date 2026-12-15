@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import ts from 'typescript'
-import { buildVoucherCheckScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/voucherCheckScript'
+import { buildVoucherCheckScript } from '../../src/renderer/src/integration/voucherCheckScript'
 
 // Execute the generated JavaScript, including its serialized business input. Extract only
 // the accounting calculation so the regression never needs a portal, network or DOM.

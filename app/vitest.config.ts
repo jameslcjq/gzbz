@@ -20,7 +20,6 @@ export default defineConfig({
     alias: {
       // 与打包主进程保持一致；SheetJS ESM 入口默认不加载 fs 和旧式编码表。
       'xlsx': require.resolve('xlsx'),
-      '@': resolve(__dirname, 'src/renderer/src/reimbursement'),
       '@shared': resolve(__dirname, 'src/shared'),
       '@renderer': resolve(__dirname, 'src/renderer/src'),
       '~': resolve(__dirname, 'src/shared')

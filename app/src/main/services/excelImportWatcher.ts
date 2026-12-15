@@ -208,10 +208,6 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
   if (!importableExtensions.has(extension) || basename(filePath).startsWith('~$')) return
   let commitAttempted = false
   try {
-  if (await isReimbursementInvoiceWorkbookFile(filePath)) {
-    // 发票登记工作簿由报账模块只读取“发票登记”表；工资导入监控器不要抢先判失败。
-    return
-  }
   if ((await reservedWorkflowWorksheetName(filePath))) {
     // 专项处理文件保留给业务模块使用，不在导入监控里刷提示。
     return
@@ -303,11 +299,6 @@ async function importExcelFileUnguarded(filePath: string): Promise<void> {
       await persistFailedLog(basename(filePath), message)
     }
   }
-}
-
-async function isReimbursementInvoiceWorkbookFile(filePath: string): Promise<boolean> {
-  const { shouldRouteToInvoiceWorkbookFile } = await import('../reimbursement/services/invoiceWorkbookImport')
-  return (await shouldRouteToInvoiceWorkbookFile(filePath))
 }
 
 function scanExistingImportFiles(path: string): void {

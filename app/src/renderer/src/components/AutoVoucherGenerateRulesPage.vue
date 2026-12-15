@@ -194,9 +194,8 @@ function applyAutoVoucherRuleLibrary(library: AutoVoucherGenerateRuleLibrary) {
 async function loadAutoVoucherRules() {
   autoVoucherRulesLoading.value = true
   try {
-    const res = await window.api.settings.getAutoVoucherGenerateRuleLibrary()
-    if (!res.success || !res.data) throw new Error(res.error || '读取规则库失败')
-    applyAutoVoucherRuleLibrary(res.data)
+    const data = await window.salaryApi.getAutoVoucherGenerateRuleLibrary()
+    applyAutoVoucherRuleLibrary(data)
   } catch (error: any) {
     ElMessage.error('加载自动生成凭证规则失败：' + (error?.message || error))
     applyAutoVoucherRuleLibrary(createDefaultAutoVoucherGenerateRuleLibrary())

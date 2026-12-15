@@ -12,14 +12,6 @@ import { ensureSchoolLookupSeed } from './schoolLookup'
 const STORAGE_KEY = 'unit'
 const retainedBaseTables = new Set(['乡镇工作年限对照', '学校对照表'])
 const businessLockTables = [
-  { table: 'invoice', name: '发票登记' },
-  { table: 'reimbursement_batch', name: '报账批次' },
-  { table: 'reimbursement_source_item', name: '非发票报账明细' },
-  { table: 'travel_application_edit', name: '差旅申请' },
-  { table: 'payment_voucher', name: '付款凭证' },
-  { table: 'mobile_invoice_captures', name: '扫码发票记录' },
-  { table: 'integrated_direct_payment_entry', name: '一体化直接支付记录' },
-  { table: 'integrated_direct_payment_notice', name: '一体化直接支付通知' },
   { table: 'history_salary_periods', name: '历史工资期间' },
   { table: 'history_salary_records', name: '历史工资明细' },
   { table: 'temporary_payroll_periods', name: '临聘工资期间' },

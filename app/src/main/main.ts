@@ -19,9 +19,6 @@ import { payrollInstance } from './config/paths'
 import { getDatabase } from './db/connection'
 import { registerAppIpc } from './ipc/appApi'
 import { registerLicenseIpc } from './ipc/licenseApi'
-import { registerTravelReimbursementIpc } from './ipc/travelReimbursementApi'
-import { initializeReimbursementModule } from './reimbursement/register'
-import { registerSafeFileProtocol } from './reimbursement/safeFileProtocol'
 import {
   appDisplayName,
   dataOutputRoot,
@@ -47,11 +44,6 @@ import { EXTERNAL_SITE_KEYS, externalSitePartition, type ExternalSiteKey } from 
 import { readExternalSiteCredentialSecret } from './services/externalSiteCredentials'
 import { buildExternalSiteAutofillScript } from './services/externalSiteAutofill'
 import { resolvePortalHost } from '../shared/portalHost'
-import { moduleFeatures } from '../shared/moduleFeatures'
-import {
-  startMobileSyncServer,
-  stopMobileSyncServer
-} from './reimbursement/services/mobileSyncServer'
 
 const isDev = process.env.NODE_ENV === 'development'
 const isolatedDevelopment = isIsolatedDevelopment()
@@ -67,7 +59,7 @@ function isolateRendererNetwork(target: Session): void {
   target.webRequest.onBeforeRequest((details, callback) => {
     try {
       const url = new URL(details.url)
-      let localAsset = ['safe-file:', 'data:', 'blob:'].includes(url.protocol)
+      let localAsset = ['data:', 'blob:'].includes(url.protocol)
       if (url.protocol === 'file:' && !url.hostname) {
         const file = fileURLToPath(url)
         try {
@@ -581,7 +573,6 @@ app.whenReady().then(async () => {
   appendMainLog('info', 'startup', `应用启动 ${appDisplayName} v${app.getVersion()}`)
   ensureBusinessFolders()
   ensureImportFolderDesktopShortcut()
-  registerSafeFileProtocol()
 
   // 先初始化数据库和注册 IPC，再建窗。渲染层不得在 handler 尚未注册时启动，
   // 否则慢磁盘/首次迁移时会把 "No handler" 当成未登录且不再重试。
@@ -600,17 +591,15 @@ app.whenReady().then(async () => {
   runDailyAutoBackup().catch((error) => {
     console.error('每日自动备份失败', error)
   })
-  // IPC 注册依赖 DB 已就绪（reimbursement 的 runMigrations/runSeed 在注册时同步执行）。
+  // IPC 注册依赖 DB 已就绪。
   try {
     registerAppIpc()
     registerLicenseIpc()
-    registerTravelReimbursementIpc()
-    initializeReimbursementModule()
   } catch (error) {
     appendMainLog('fatal', 'startup', '业务模块初始化失败', error)
     dialog.showErrorBox(
       '业务模块初始化失败',
-      `报账数据库升级或基础数据初始化失败，程序无法继续运行。\n\n${error instanceof Error ? error.message : String(error)}\n\n请保留当前数据，不要反复操作；排除磁盘或数据库问题后重试。`
+      `业务模块或接口初始化失败，程序无法继续运行。\n\n${error instanceof Error ? error.message : String(error)}\n\n请保留当前数据，不要反复操作；排除磁盘或数据库问题后重试。`
     )
     app.quit()
     return
@@ -683,16 +672,6 @@ app.whenReady().then(async () => {
     console.error('乡镇补贴年度递增检查失败', error)
   }
 
-  // 手机扫码同步是报账（发票）功能，仅在报账模块启用时启动。
-  if (moduleFeatures.reimbursement && !isolatedDevelopment) {
-    startMobileSyncServer().catch((error) => {
-      appendMainLog('warn', 'mobile-sync', '手机扫码同步服务启动失败', error)
-      console.error('手机扫码同步服务启动失败', error)
-    })
-  } else {
-    appendMainLog('info', 'mobile-sync', '跳过手机扫码同步服务（报账功能未启用）')
-  }
-
   if (!isolatedDevelopment) startExcelImportWatcher().catch((error) => {
     console.error('Excel 导入监听启动失败', error)
   })
@@ -704,8 +683,4 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
-})
-
-app.on('before-quit', () => {
-  stopMobileSyncServer()
 })

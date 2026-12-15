@@ -49,7 +49,6 @@ export async function assertIpcSecurity(event: IpcMainInvokeEvent, channel: stri
   assertDevelopmentIpc(channel)
   const policy = getIpcChannelPolicy(channel)
   if (policy.module === 'payroll' && !moduleFeatures.payroll) throw new Error('工资模块已关闭')
-  if (policy.module === 'reimbursement' && !moduleFeatures.reimbursement) throw new Error('报账模块已关闭')
   await assertLicenseForPolicy(channel, policy)
   if (policy.permission) assertPermission(policy.permission)
   await assertIpcInitialSyncReady(channel)

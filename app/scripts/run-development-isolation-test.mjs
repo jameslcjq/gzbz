@@ -164,7 +164,7 @@ async function runtimeProbe() {
     let databaseTouches = 0
     const poison = new Proxy({}, { get() { databaseTouches += 1; throw new Error('Blocked gateway touched its DB') } })
     await withoutIO('runtime IPC', async () => {
-      for (const channel of ['sync:run','sync:get-status','sync:create-initial-package','sync:download','reimbursement:mobileSync:pull','reimbursement:mobileSync:push','integration:exec-in-all-frames','history-salary:resync-period','reimbursement:invoice:startWatch','backup:restore-full','app:open-path','print:current-view']) {
+      for (const channel of ['sync:run','sync:get-status','sync:create-initial-package','sync:download','integration:exec-in-all-frames','history-salary:resync-period','backup:restore-full','app:open-path','print:current-view']) {
         assert.throws(() => isolation.assertDevelopmentIpc(channel), /开发隔离模式已禁用外部业务操作/)
       }
     })

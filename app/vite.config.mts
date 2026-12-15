@@ -18,16 +18,13 @@ const envFlag = (name: string, fallback = true) => {
 const flavorDefine = {
   __PORTAL_HOST__: JSON.stringify(portalHost),
   __PAYROLL_MODULE_ENABLED__: JSON.stringify(envFlag('PAYROLL_MODULE_ENABLED')),
-  __REIMBURSEMENT_MODULE_ENABLED__: JSON.stringify(envFlag('REIMBURSEMENT_MODULE_ENABLED')),
-  __PAYROLL_AUTOMATION_ENABLED__: JSON.stringify(envFlag('PAYROLL_AUTOMATION_ENABLED')),
-  __REIMBURSEMENT_AUTOMATION_ENABLED__: JSON.stringify(envFlag('REIMBURSEMENT_AUTOMATION_ENABLED')),
+  __PAYROLL_AUTOMATION_ENABLED__: JSON.stringify(envFlag('PAYROLL_AUTOMATION_ENABLED'))
 }
 
 export default defineConfig({
   define: flavorDefine,
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'src/renderer/src/reimbursement'),
       '@renderer': resolve(__dirname, 'src/renderer/src'),
       '@shared': resolve(__dirname, 'src/shared'),
       '~': resolve(__dirname, 'src/shared')
@@ -66,43 +63,11 @@ export default defineConfig({
                 // Node 运行时使用 SheetJS CommonJS 入口，保留文件系统与旧式中文编码支持。
                 'xlsx',
                 'better-sqlite3',
-                'pdf-parse',
-                'pdf-parse/lib/pdf-parse.js',
                 'exceljs',
                 'chokidar',
-                'adm-zip',
-                'fast-xml-parser',
-                'imapflow',
-                'mailparser',
                 ...builtinModules,
                 ...builtinModules.map((name) => `node:${name}`)
               ]
-            }
-          }
-        }
-      },
-      {
-        entry: 'src/main/reimbursement/workers/invoiceProcessorWorker.ts',
-        vite: {
-          define: flavorDefine,
-          build: {
-            outDir: 'dist-electron',
-            rollupOptions: {
-              external: [
-                'xlsx',
-                'better-sqlite3',
-                'pdf-parse',
-                'pdf-parse/lib/pdf-parse.js',
-                'exceljs',
-                'chokidar',
-                'adm-zip',
-                'fast-xml-parser',
-                ...builtinModules,
-                ...builtinModules.map((name) => `node:${name}`)
-              ],
-              output: {
-                entryFileNames: 'invoiceProcessorWorker.js'
-              }
             }
           }
         }

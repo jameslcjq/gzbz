@@ -44,7 +44,6 @@ const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/Month
 const TemporaryPayrollPage = defineAsyncComponent(() => import('./components/TemporaryPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
 const HistorySalaryPage = defineAsyncComponent(() => import('./components/HistorySalaryPage.vue'))
-const ReimbursementWorkspace = defineAsyncComponent(() => import('./components/ReimbursementWorkspace.vue'))
 const ArchivePage = defineAsyncComponent(() => import('./components/ArchivePage.vue'))
 import { internalToolsEnabled } from './internalToolsMode'
 import type {
@@ -108,12 +107,11 @@ const appVersion = ref('dev')
 const activeModuleKey = ref((visibleModules[0] ?? modules[0]).key)
 const hasVisitedPayrollModule = ref(activeModuleKey.value === 'payroll')
 const hasVisitedIntegrationModule = ref(activeModuleKey.value === 'integration')
-const hasVisitedReimbursementModule = ref(activeModuleKey.value === 'reimbursement')
 const hasVisitedArchiveModule = ref(activeModuleKey.value === 'archive')
 const archiveEntryStorageKey = 'salary-system:archive-entry-enabled'
 const archiveEntryEnabled = ref(localStorage.getItem(archiveEntryStorageKey) !== '0')
 // 工资表格大块（工资数据/乡镇/房补）共用一个 WorksheetView；
-// 一体化、工资业务、报账业务这三个模块没有自己的工作表侧栏。
+// 一体化、工资业务、工资档案这三个模块没有自己的工作表侧栏。
 const showWorksheetGroup = computed(() => !nonWorksheetModuleKeys.has(activeModuleKey.value))
 const hasVisitedWorksheetGroup = ref(showWorksheetGroup.value)
 const selectedWorksheetId = ref('')
@@ -173,7 +171,6 @@ const modulePermissionMap: Record<string, PermissionId[]> = {
   integration: ['portal.access'],
   integrated: ['payroll.view'],
   payroll: ['payroll.view'],
-  reimbursement: ['reimbursement.view'],
   archive: ['archive.view'],
   budget: ['payroll.view'],
   township: ['payroll.view'],
@@ -214,7 +211,7 @@ function setArchiveEntryEnabled(enabled: boolean): void {
 }
 
 const canViewSystemNotice = computed(() =>
-  canUseAnyPermission(['audit.read', 'payroll.view', 'reimbursement.view'])
+  canUseAnyPermission(['audit.read', 'payroll.view'])
 )
 
 const activeModule = computed(
@@ -355,9 +352,6 @@ watch(activeModuleKey, () => {
   }
   if (activeModuleKey.value === 'integration') {
     hasVisitedIntegrationModule.value = true
-  }
-  if (activeModuleKey.value === 'reimbursement') {
-    hasVisitedReimbursementModule.value = true
   }
   if (activeModuleKey.value === 'archive') {
     hasVisitedArchiveModule.value = true
@@ -1039,11 +1033,6 @@ onUnmounted(() => {
         v-show="activeModuleKey === 'integration'"
         :active="activeModuleKey === 'integration'"
         :refresh-key="monthlyPayrollRefreshKey + portalAutomationRefreshKey"
-      />
-
-      <ReimbursementWorkspace
-        v-if="hasVisitedReimbursementModule"
-        v-show="activeModuleKey === 'reimbursement'"
       />
 
       <ArchivePage

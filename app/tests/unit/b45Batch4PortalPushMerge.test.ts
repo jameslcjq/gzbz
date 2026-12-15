@@ -49,8 +49,8 @@ vi.mock('../../src/main/db/connection', async (importOriginal) => {
 
 import { prepareMonthlyPayrollSalaryPush } from '../../src/main/services/monthly-payroll/salaryPushPreparation'
 import { recordMonthlyPayrollPushFileResult } from '../../src/main/services/monthly-payroll/monthlyPayrollRuns'
-import { buildPushVoucherScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/pushVoucherScript'
-import { buildVoucherMergeScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/voucherMergeScript'
+import { buildPushVoucherScript } from '../../src/renderer/src/integration/pushVoucherScript'
+import { buildVoucherMergeScript } from '../../src/renderer/src/integration/voucherMergeScript'
 
 type FakeFetchRoute = (url: string, init?: RequestInit) => { status?: number; body: unknown } | Error
 

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 describe('R-GZ-20261014-32 凭证规则等于比较', () => {
-  const body = readFileSync(resolve(process.cwd(), 'src/renderer/src/reimbursement/modules/integration/scripts/autoVoucherGenerateScript.ts'), 'utf8')
+  const body = readFileSync(resolve(process.cwd(), 'src/renderer/src/integration/autoVoucherGenerateScript.ts'), 'utf8')
 
   it('中文文本按完整文字比较，只有编码字段使用编码归一化', () => {
     expect(body).toContain("var codeFields = ['gov_exp_eco_code', 'expense_eco_code']")

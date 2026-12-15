@@ -1,17 +1,15 @@
 import { ref } from 'vue'
 import type { InsuranceRecord } from './pushInsuranceScript'
 import type { MonthlyPayrollPushFileKind, MonthlyPayrollPushTarget } from '@shared/types'
-import type { DirectPayRawRecord } from '@shared/types/ipc'
 
 /**
  * 跨页面共享的"推送队列"：MonthlyPayrollPage 把要做的步骤塞进去，
  * IntegratedPortalPage 监听到非空就 active webview 上顺序跑。
  *
- * 支持两种步骤：
+ * 支持步骤：
  *   - insurance：保险记录数组，POST /pay-voucher-server/.../savePayRawData
  *   - voucher：凭证文件 base64，POST /gld-account-server/.../gl_import_file_json (multipart)
  *   - salary-system-import：工资系统的工资变动/补发工资 Excel 导入
- *   - direct-pay：报账导入用记录，POST 到一体化"直接支付外部数据"
  *
  * 一次塞多步 → 串行处理（先保险再凭证）。一步失败立即停止，避免外部系统半成功。
  */
@@ -55,22 +53,10 @@ export type SalarySystemImportPushStep = {
   pushTarget?: MonthlyPayrollPushTarget
 }
 
-export type DirectPayPushStep = {
-  kind: 'direct-pay'
-  batchNo: string
-  importPath: string
-  regenerated: boolean
-  importFileHash: string
-  recordCount: number
-  records: DirectPayRawRecord[]
-  label: string
-}
-
 export type PushStep =
   | InsurancePushStep
   | VoucherPushStep
   | SalarySystemImportPushStep
-  | DirectPayPushStep
 
 export const pendingPushQueue = ref<PushStep[]>([])
 

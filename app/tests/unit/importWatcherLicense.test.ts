@@ -10,7 +10,6 @@ vi.mock('../../src/main/db/connection', () => ({ getDatabase: async () => ({}), 
 vi.mock('../../src/main/services/readExternalWorkbook', () => ({ readExternalWorkbook: async () => ({ SheetNames: ['测试'], Sheets: { 测试: {} } }) }))
 vi.mock('../../src/main/services/worksheetInference', () => ({ inferWorksheet: async () => ({ worksheet: { name: '在职工资', worksheetId: 'test-active' } }) }))
 vi.mock('../../src/main/services/personnelExpensePlanPrefill', () => ({ isPersonnelExpensePlanWorkbook: async () => false }))
-vi.mock('../../src/main/reimbursement/services/invoiceWorkbookImport', () => ({ shouldRouteToInvoiceWorkbookFile: async () => false }))
 vi.mock('../../src/main/services/licenseService', () => ({ getCachedLicenseStatus: async () => ({ valid: state.valid }) }))
 vi.mock('../../src/main/services/excelImport', () => ({ commitExcelImport: async (_path: string, _sheet: string, options: any) => {
   expect(options.backgroundImport).toBe(true)

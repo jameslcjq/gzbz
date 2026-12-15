@@ -35,10 +35,6 @@ vi.mock('../../src/main/db/connection', async (original) => {
   }
 })
 
-vi.mock('../../src/main/reimbursement/services/mobileSyncServer', () => ({
-  pauseMobileSyncServerForDatabaseWork: async () => async () => undefined
-}))
-
 import { ensureSyncSchema } from '../../src/main/services/sync/syncSchema'
 import { ensureHistorySalarySchema } from '../../src/main/db/historySalarySchema'
 import { ensureSyncCaptureTriggers } from '../../src/main/services/sync/syncCapture'

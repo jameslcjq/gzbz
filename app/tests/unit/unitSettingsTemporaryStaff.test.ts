@@ -93,9 +93,9 @@ describe('本单位有临时人员', () => {
     ).rejects.toThrow('只能修改预算项目编码')
   })
 
-  it('R-GZ-20261015-13：只有报账数据时也锁定单位基础信息', async () => {
+  it('R-GZ-20261015-13：只有历史工资或临聘数据时也锁定单位基础信息', async () => {
     await writeUnitSettings({ ...defaultUnitSettings, unitFullName: '甲学校' })
-    state.tableRows.invoice = 1
+    state.tableRows.history_salary_periods = 1
 
     await expect(
       writeUnitSettings({ ...defaultUnitSettings, unitFullName: '乙学校' })

@@ -53,10 +53,10 @@ describe('提示 markdown 解析', () => {
 })
 
 describe('已登记的页面提示', () => {
-  it('三个业务页都取得到', () => {
+  it('工资业务页提示取得到', () => {
     expect(getPageTip('payroll.monthly')).not.toBeNull()
-    expect(getPageTip('reimbursement.invoice')).not.toBeNull()
-    expect(getPageTip('reimbursement.travel')).not.toBeNull()
+    expect(getPageTip('payroll.retiree')).not.toBeNull()
+    expect(getPageTip('annual.housing-download')).not.toBeNull()
   })
 
   it('没登记的页面取不到', () => {
@@ -74,14 +74,6 @@ describe('已登记的页面提示', () => {
         expect(item.heading, `${key} 有条目缺小标题`).toBeTruthy()
       }
     }
-  })
-
-  it('发票流程有「确认已生成并入库」这一步，差旅讲到不点确认就不算报完', () => {
-    // 这两页最大的坑是同一个：生成了文件不等于入了库。
-    const invoice = getPageTip('reimbursement.invoice')!
-    expect(invoice.items.map((i) => i.heading)).toContain('5. 确认已生成并入库')
-    const travel = getPageTip('reimbursement.travel')!
-    expect(travel.items.map((i) => i.body).join('')).toContain('必须点「确认报账」纳入批次')
   })
 
   it('工资报账讲清楚预处理会自动继续生成', () => {
@@ -106,13 +98,6 @@ describe('已登记的页面提示', () => {
         expect(item.body).not.toContain('请立即')
       }
     }
-  })
-
-  it('差旅说明接收后以本地为准以及断网可继续办理', () => {
-    const travel = getPageTip('reimbursement.travel')!
-    const all = travel.items.map((i) => i.body).join('')
-    expect(all).toContain('审核、修改、作废和报账都以本地为准')
-    expect(all).toContain('断网时，已经接收的登记仍可以查看、修改、作废、打印和报账')
   })
 })
 

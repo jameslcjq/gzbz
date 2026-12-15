@@ -99,6 +99,22 @@ describe('同步表分类登记', () => {
     }
   })
 
+  it('已移除的报账模块 21 张旧表必须保持静态登记并全部标记 deprecated，确保老库升级通过校验且不再参与同步', () => {
+    const removedReimbursement = [
+      'payment_voucher', 'voucher_detail', 'comparison', 'account_subject', 'invoice', 'balance',
+      'integration', 'bank_account', 'school_ref', 'reimbursement_batch', 'reimbursement_source_item',
+      'integrated_direct_payment_entry', 'integrated_direct_payment_notice', 'mobile_invoice_captures',
+      'ocr_result_cache', 'ocr_quota_log', 'pending_files', 'reimbursement_push_inbox',
+      'reimbursement_migrations', 'travel_application_cache', 'travel_application_edit'
+    ]
+    expect(findUnclassifiedTables(removedReimbursement, WORKSHEET_TABLES)).toEqual([])
+    for (const table of removedReimbursement) {
+      const rule = classifySyncTable(table, WORKSHEET_TABLES)
+      expect(rule, `${table} 必须仍有静态登记`).toBeTruthy()
+      expect(rule?.deprecated, `${table} 应标记为已停用`).toBe(true)
+    }
+  })
+
   it('未登记的新表会被检出', () => {
     const live = ['在职工资', 'some_new_unregistered_table']
     expect(findUnclassifiedTables(live, WORKSHEET_TABLES)).toEqual(['some_new_unregistered_table'])

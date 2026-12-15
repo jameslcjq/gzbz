@@ -27,9 +27,6 @@ vi.mock('../../src/main/services/unitSettings', () => ({
 vi.mock('../../src/main/services/historySalary', async original => ({ ...await original<typeof import('../../src/main/services/historySalary')>(), historyUnitKey: (code: string, name: string) => `${code}|${name}` }))
 vi.mock('../../src/main/services/localSalaryCycle', () => ({ resolveCurrentSalaryPeriod: async () => ({ year: 2026, month: 10 }) }))
 vi.mock('../../src/main/services/monthly-payroll/integratedPayroll', () => ({ loadIntegratedRows: async () => [] }))
-vi.mock('../../src/main/reimbursement/services/mobileSyncServer', () => ({
-  pauseMobileSyncServerForDatabaseWork: async () => async () => {}
-}))
 
 vi.mock('../../src/main/config/paths', () => ({
   appDisplayName: 'temporary-ledger-sync-test',

@@ -51,40 +51,6 @@ vi.mock('../../src/main/db/connection', async (importOriginal) => {
   }
 })
 
-function wrapBetterSqliteCompat(raw: DatabaseSync) {
-  return {
-    prepare: (sql: string) => {
-      const stmt = raw.prepare(sql)
-      const norm = (args: unknown[]) => args.map((v) => (v === undefined ? null : v)) as never[]
-      return {
-        all: (...args: unknown[]) => stmt.all(...norm(args)),
-        get: (...args: unknown[]) => stmt.get(...norm(args)),
-        run: (...args: unknown[]) => stmt.run(...norm(args)),
-      }
-    },
-    exec: (sql: string) => raw.exec(sql),
-  }
-}
-
-vi.mock('../../src/main/reimbursement/db/client', () => ({
-  getDb: () => wrapBetterSqliteCompat(state.db!),
-  runInTransaction: <T>(fn: () => T) => {
-    state.db!.exec('BEGIN')
-    try {
-      const res = fn()
-      state.db!.exec('COMMIT')
-      return res
-    } catch (error) {
-      state.db!.exec('ROLLBACK')
-      throw error
-    }
-  },
-}))
-
-vi.mock('../../src/main/reimbursement/services/mobileSyncServer', () => ({
-  pauseMobileSyncServerForDatabaseWork: async () => async () => undefined,
-}))
-
 import { readWorksheetMetadata } from '../../src/main/db/metadata'
 import { getWorksheetLocalColumns, quoteIdentifier } from '../../src/main/db/schema'
 import { getWorksheetByName } from '../../src/main/services/worksheetTable'
@@ -94,14 +60,9 @@ import { wipeAllWorksheetData } from '../../src/main/services/worksheetRecords'
 import { listRecycleBinBatches, restoreRecycleBinBatch } from '../../src/main/services/operationLog'
 import { increaseTownshipYears } from '../../src/main/services/township-allowance/townshipAllowance'
 import { modules as appModules } from '../../src/renderer/src/appModules'
-import { IPC_CHANNEL_POLICIES } from '../../src/main/ipc/ipcChannelPolicies'
-import { roleHasPermission } from '../../src/shared/permissions'
-import { assertWritableRendererSettingKey } from '../../src/main/reimbursement/security/settingsAccess'
-import { importMobileCapture } from '../../src/main/reimbursement/services/mobileInvoiceSyncService'
-import { buildVoucherCheckScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/voucherCheckScript'
-import { buildAutoVoucherGenerateScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/autoVoucherGenerateScript'
+import { buildVoucherCheckScript } from '../../src/renderer/src/integration/voucherCheckScript'
+import { buildAutoVoucherGenerateScript } from '../../src/renderer/src/integration/autoVoucherGenerateScript'
 import { buildAutoVoucherEntryScript } from '../../src/renderer/src/integration/autoVoucherEntryScript'
-import { buildPushDirectPayExternalDataScript } from '../../src/renderer/src/reimbursement/modules/integration/scripts/pushDirectPayExternalDataScript'
 
 function createTestDatabase(): DatabaseSync {
   const db = new DatabaseSync(':memory:')
@@ -500,61 +461,11 @@ describe('B45 Batch 7 — 用户拍板确认的 7 项业务口径回归', () => 
     expect((state.db!.prepare(`SELECT COUNT(*) AS c FROM app_settings WHERE key = 'unit'`).get() as { c: number }).c).toBe(1)
   })
 
-  it('R-GZ-20261128-09: 单管理员架构保留隐藏基础对照表导航，且报账查看角色可保存本机报账打印偏好但不可篡改单位', () => {
+  it('R-GZ-20261128-09: 单管理员架构保留隐藏基础对照表导航', () => {
     const lookupsModule = appModules.find((m) => m.key === 'lookups')
     expect(lookupsModule).toBeDefined()
     expect(lookupsModule?.hidden).toBe(true)
     expect(lookupsModule?.tables).toEqual(['乡镇工作年限对照', '学校对照表'])
-
-    const policy = IPC_CHANNEL_POLICIES['reimbursement:settings:set']
-    expect(policy?.permission).toBe('reimbursement.view')
-    expect(roleHasPermission(['reimbursement-admin'], policy!.permission!)).toBe(true)
-    expect(roleHasPermission(['reimbursement-viewer'], policy!.permission!)).toBe(true)
-
-    expect(() => assertWritableRendererSettingKey('reimbursement.print.reportPrinterName')).not.toThrow()
-    expect(() => assertWritableRendererSettingKey('unit_code')).toThrow()
-    expect(() => assertWritableRendererSettingKey('unit_name')).toThrow()
-  })
-
-  it('R-GZ-20261128-14: 手机扫码缺含税总额或零/负金额记录留在待核实队列，人工补填正数含税总额后方可入库', async () => {
-    state.db!
-      .prepare(
-        `INSERT INTO mobile_invoice_captures (
-          id, invoice_code, invoice_no, issue_date, amount_without_tax, total_amount,
-          seller_name, qr_raw, verify_status, status, sync_state, attachments_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', '[]')`
-      )
-      .run('cap-net-only', '032002100111', '88001122', '2026-11-10', 100, null, '虚构文具店', '01,04,032002100111,88001122,100.00,20261110,,ABCD', 'error')
-
-    state.db!
-      .prepare(
-        `INSERT INTO mobile_invoice_captures (
-          id, invoice_code, invoice_no, issue_date, amount_without_tax, total_amount,
-          seller_name, qr_raw, verify_status, status, sync_state, attachments_json
-        ) VALUES (?, '', '26322000000077778888', '2026-11-10', -50, -56.5, '虚构红冲店', 'QR-NEG', 'verified', 'pending', 'pending', '[]')`
-      )
-      .run('cap-negative')
-
-    await expect(importMobileCapture({ captureId: 'cap-net-only' })).rejects.toThrow('缺少已核实的含税总额')
-    await expect(importMobileCapture({ captureId: 'cap-negative' })).rejects.toThrow('零金额或红字负数发票不能直接入库')
-
-    expect((state.db!.prepare(`SELECT COUNT(*) AS c FROM invoice`).get() as { c: number }).c).toBe(0)
-    expect(
-      (state.db!.prepare(`SELECT sync_state FROM mobile_invoice_captures WHERE id = 'cap-net-only'`).get() as { sync_state: string })
-        .sync_state
-    ).toBe('pending')
-
-    const confirmed = await importMobileCapture({
-      captureId: 'cap-net-only',
-      confirmedTotalAmount: 113,
-    })
-    expect(confirmed.reused).toBe(false)
-    const saved = state.db!
-      .prepare(`SELECT total_amount, pay_amount, notes FROM invoice WHERE id = ?`)
-      .get(confirmed.invoiceId) as { total_amount: number; pay_amount: number; notes: string }
-    expect(saved.total_amount).toBe(113)
-    expect(saved.pay_amount).toBe(113)
-    expect(saved.notes).toContain('[人工确认含税总额]')
   })
 
   it('R-GZ-20261128-32: 乡镇跨年涨年限对未满最低档新进人员保留原标准不置空，且单连接异步事务期间阻断同步嵌套事务', async () => {
@@ -770,65 +681,5 @@ describe('B45 Batch 7 — 用户拍板确认的 7 项业务口径回归', () => 
     expect(buildDefaultQuarterlySummary(new Date('2027-01-15T09:00:00+08:00'))).toBe('2027年第一季度人员经费')
     expect(buildDefaultQuarterlySummary(new Date('2026-10-10T09:00:00+08:00'))).toBe('2026年第四季度人员经费')
     expect(salaryPlanSource).toContain('window.confirm(')
-
-    // 5) pushDirectPayExternalDataScript: 门户会话单位不一致时在发请求前立即拒绝
-    const posts: string[] = []
-    const dpWin: any = {
-      location: { href: 'http://portal/pay-voucher-web/record/templateslist.html?menuid=1a4a2a50831b467088f25dbbf13d5453' },
-      frames: [],
-      fetch: async (url: string) => {
-        if (String(url).includes('savePayRawData')) posts.push(String(url))
-        if (String(url).includes('userSession/user')) {
-          return {
-            ok: true,
-            status: 200,
-            text: async () => JSON.stringify({ data: { agency_code: '099888', agency_name: '外校附属中学' } }),
-            json: async () => ({ data: { agency_code: '099888', agency_name: '外校附属中学' } }),
-          }
-        }
-        return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) }
-      },
-      document: {
-        body: { innerText: '直接支付外部数据', appendChild: () => undefined },
-        getElementById: () => null,
-        createElement: () => ({ style: {}, textContent: '', parentNode: null }),
-        querySelectorAll: () => [],
-      },
-    }
-    dpWin.top = dpWin
-    vi.stubGlobal('window', dpWin)
-    vi.stubGlobal('document', dpWin.document)
-    vi.stubGlobal('fetch', dpWin.fetch)
-
-    const dpRes = await (0, eval)(
-      buildPushDirectPayExternalDataScript(
-        [
-          {
-            agency_code: '019124',
-            agency_code_name: '虚构测试小学',
-            dep_bgt_eco_code: '30201',
-            dep_bgt_eco_code_name: '办公费',
-            use_des: '支付办公费',
-            pay_sum_amt: '100.00',
-            payee_acct_name: '虚构供应商',
-            payee_acct_bank_name: '工行',
-            payee_acct_no: '6217000000000000',
-            operate_user: '',
-            audit_user: '',
-            hold1: '',
-            is_gov_pur_pay: '2',
-          },
-        ],
-        {
-          batchNo: 'BX-TEST-01',
-          unit: { unitImportCode: '019124', unitFullName: '虚构测试小学' },
-        }
-      )
-    )
-    expect(dpRes.ok).toBe(false)
-    expect(dpRes.outcome).toBe('failed')
-    expect(dpRes.rejected).toBe(true)
-    expect(String(dpRes.reason)).toContain('不一致')
-    expect(posts).toHaveLength(0)
   })
 })

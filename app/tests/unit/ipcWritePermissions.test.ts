@@ -57,26 +57,4 @@ describe('工资写接口权限矩阵', () => {
     state.roles = ['payroll-viewer']
     await expect(assertIpcSecurity(event, 'monthly-payroll:future-operation')).rejects.toThrow()
   })
-  it('只读报账角色不能执行移动写操作', async () => {
-    state.roles = ['reimbursement-viewer']
-    for (const channel of ['mobileSync:pull', 'mobileSync:recover', 'mobileSync:importCapture', 'mobileSync:ignoreCapture', 'mobileSync:uploadAttachment', 'mobileSync:saveAccount', 'mobileSync:resetAccountPassword', 'mobileSync:disableAccount']) {
-      await expect(assertIpcSecurity(event, `reimbursement:${channel}`)).rejects.toThrow()
-    }
-    for (const channel of ['listPending', 'listAccounts']) {
-      await expect(assertIpcSecurity(event, `reimbursement:mobileSync:${channel}`)).resolves.toBeDefined()
-    }
-  })
-  it('普通报账用户可导入，管理账号需要报账管理员', async () => {
-    state.roles = ['reimbursement-user']
-    await expect(assertIpcSecurity(event, 'reimbursement:mobileSync:importCapture')).resolves.toBeDefined()
-    for (const action of ['saveAccount', 'resetAccountPassword', 'disableAccount']) {
-      await expect(assertIpcSecurity(event, `reimbursement:mobileSync:${action}`)).rejects.toThrow()
-    }
-    state.roles = ['reimbursement-admin']
-    for (const action of ['saveAccount', 'resetAccountPassword', 'disableAccount']) {
-      const policy = await assertIpcSecurity(event, `reimbursement:mobileSync:${action}`)
-      expect(policy.audit).toBe(true)
-    }
-    await expect(assertIpcSecurity(event, 'reimbursement:mobileSync:futureAction')).rejects.toThrow('未配置权限策略')
-  })
 })

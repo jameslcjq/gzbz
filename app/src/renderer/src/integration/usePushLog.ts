@@ -43,13 +43,11 @@ export function describeWebviewState(
 export function stepKindLabel(step: PushStep): string {
   if (step.kind === 'insurance') return '保险'
   if (step.kind === 'voucher') return '凭证'
-  if (step.kind === 'direct-pay') return '报账'
   return step.mode === 'backpay' ? '补发工资' : '工资'
 }
 
 export function stepDetail(step: PushStep): string {
   if (step.kind === 'insurance') return `${step.records.length} 条`
-  if (step.kind === 'direct-pay') return `${step.recordCount || step.records.length} 条`
   return step.fileName
 }
 

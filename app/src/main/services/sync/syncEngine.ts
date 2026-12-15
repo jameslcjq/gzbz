@@ -1548,10 +1548,7 @@ export async function createUnifiedSyncInitialPackage(
 ): Promise<SyncInitialActionResult> {
   assertDevelopmentExternalAction('统一同步')
   return withExclusiveBusinessOperation('创建首次同步', async () => {
-    const { pauseMobileSyncServerForDatabaseWork } = await import('../../reimbursement/services/mobileSyncServer')
-    const resume = await pauseMobileSyncServerForDatabaseWork()
-    try { return await createUnifiedSyncInitialPackageExclusive(database, runtime) }
-    finally { await resume().catch(error => console.error('首次导出结束，但手机接收服务未恢复，请手动启动', error)) }
+    return createUnifiedSyncInitialPackageExclusive(database, runtime)
   })
 }
 
@@ -1670,10 +1667,7 @@ async function importUnifiedSyncInitialPackageExclusive(
 ): Promise<SyncInitialActionResult> {
   if (initialImports.has(database) || activeRun) throw new Error('当前正在同步，请等待完成后再导入')
   initialImports.add(database)
-  let resumeMobile: (() => Promise<void>) | undefined
   try {
-    const { pauseMobileSyncServerForDatabaseWork } = await import('../../reimbursement/services/mobileSyncServer')
-    resumeMobile = await pauseMobileSyncServerForDatabaseWork()
     return await importUnifiedSyncInitialPackageInternal(database, runtime)
   } catch (error) {
     const status = await getUnifiedSyncStatus(database)
@@ -1684,7 +1678,6 @@ async function importUnifiedSyncInitialPackageExclusive(
     throw error
   } finally {
     initialImports.delete(database)
-    if (resumeMobile) await resumeMobile().catch(error => console.error('同步已结束，但手机接收服务未恢复，请手动启动', error))
   }
 }
 
@@ -2015,10 +2008,7 @@ export function runUnifiedSync(database: DatabaseConnection): Promise<UnifiedSyn
   if (initialImports.has(database)) return Promise.reject(new Error('正在导入首次同步包，请等待完成'))
   if (!activeRun) {
     activeRun = withExclusiveBusinessOperation('同步数据', async () => {
-      const { pauseMobileSyncServerForDatabaseWork } = await import('../../reimbursement/services/mobileSyncServer')
-      const resume = await pauseMobileSyncServerForDatabaseWork()
-      try { return await performUnifiedSync(database) }
-      finally { await resume().catch(error => console.error('同步已结束，但手机接收服务未恢复，请手动启动', error)) }
+      return performUnifiedSync(database)
     }).finally(() => {
       activeRun = undefined
     })
@@ -2032,15 +2022,11 @@ export async function resetUnifiedSync(
 ): Promise<UnifiedSyncStatus> {
   assertDevelopmentExternalAction('统一同步')
   return withExclusiveBusinessOperation('备份并重建同步', async () => {
-    const { pauseMobileSyncServerForDatabaseWork } = await import('../../reimbursement/services/mobileSyncServer')
-    const resume = await pauseMobileSyncServerForDatabaseWork()
-    try {
-      const backupPath = runtime.createRecoveryBackup
-        ? await runtime.createRecoveryBackup()
-        : (await (await import('../backup')).createBackup()).filePath
-      if (!backupPath) throw new Error('未取得重建前备份，已停止重建')
-      return await resetUnifiedSyncAfterBackup(database, backupPath)
-    } finally { await resume().catch(error => console.error('重建结束，但手机接收服务未恢复，请手动启动', error)) }
+    const backupPath = runtime.createRecoveryBackup
+      ? await runtime.createRecoveryBackup()
+      : (await (await import('../backup')).createBackup()).filePath
+    if (!backupPath) throw new Error('未取得重建前备份，已停止重建')
+    return resetUnifiedSyncAfterBackup(database, backupPath)
   })
 }
 

@@ -35,8 +35,6 @@
   CreateDirectory "D:\laojiu\gzbz2\gzbzdata\工资数据"
   CreateDirectory "D:\laojiu\gzbz2\gzbzdata\temp"
   CreateDirectory "D:\laojiu\gzbz2\gzbzdata\userData"
-  CreateDirectory "D:\laojiu\gzbz2\gzbzdata\invoice_files"
-  CreateDirectory "D:\laojiu\gzbz2\gzbzdata\exports\reimbursement"
   CreateDirectory "D:\laojiu\gzbz2\gzbzdata\backups"
   CreateDirectory "D:\laojiu\gzbz2\gzbzdata\交换包\inbox"
   CreateDirectory "D:\laojiu\gzbz2\gzbzdata\交换包\imported"

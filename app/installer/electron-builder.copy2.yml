@@ -23,18 +23,6 @@ extraResources:
     to: templates
     filter:
       - "*"
-  - from: src/main/reimbursement/db/migrations
-    to: migrations/reimbursement
-    filter:
-      - "*.sql"
-  - from: reimbursement/resources
-    to: reimbursement/resources
-    filter:
-      - "**/*"
-  - from: reimbursement/server
-    to: reimbursement/server
-    filter:
-      - "**/*"
   - from: installer/resources/archive-ocr
     to: archive-ocr
     filter:

@@ -76,7 +76,7 @@ describe('仓库结构与工程不变量（机械校验）', () => {
     expect(violations).toEqual([])
   })
 
-  it('4. 动态同步表完整性：worksheets-retained.json、connection.ts 与报账迁移中的所有表均已在 syncTableRegistry 登记', () => {
+  it('4. 动态同步表完整性：worksheets-retained.json 与 main/db 中的所有表均已在 syncTableRegistry 登记', () => {
     const metadataPath = join(REPO_ROOT, 'docs/data/worksheets-retained.json')
     expect(existsSync(metadataPath)).toBe(true)
     const metadata = JSON.parse(readFileSync(metadataPath, 'utf8'))
@@ -99,14 +99,7 @@ describe('仓库结构与工程不变量（机械校验）', () => {
       }
     }
 
-    // 扫描报账迁移 SQL 中的 CREATE TABLE
-    for (const file of walkFiles(join(APP_ROOT, 'src/main/reimbursement/db/migrations'), ['.sql'])) {
-      for (const tbl of extractSqlTableNames(readFileSync(file, 'utf8'))) {
-        discoveredTables.add(tbl)
-      }
-    }
-
-    expect(discoveredTables.size).toBeGreaterThan(30)
+    expect(discoveredTables.size).toBeGreaterThan(20)
     expect(findUnclassifiedTables([...discoveredTables], worksheetTables)).toEqual([])
   })
 
@@ -154,7 +147,12 @@ describe('仓库结构与工程不变量（机械校验）', () => {
       'src/shared/localMasterCutover.ts',
       'src/shared/appFlavor.ts',
       'src/main/services/exchange',
-      'scripts/local-master-cycle-harness.ts'
+      'scripts/local-master-cycle-harness.ts',
+      'reimbursement',
+      'src/main/reimbursement',
+      'src/renderer/src/reimbursement',
+      'src/main/services/travel-reimbursement',
+      'src/main/ipc/travelReimbursementApi.ts'
     ]
     for (const rel of deletedPaths) {
       expect(existsSync(join(APP_ROOT, rel)), `已删除模块不应存在: ${rel}`).toBe(false)
@@ -188,7 +186,6 @@ describe('仓库结构与工程不变量（机械校验）', () => {
           p.startsWith('app/public/templates/') ||
           p.startsWith('app/tests/fixtures/') ||
           p.startsWith('tests/fixtures/') ||
-          p.startsWith('app/reimbursement/resources/') ||
           p === 'docs/数据金标分类清单.xlsx'
         return !allowed
       }

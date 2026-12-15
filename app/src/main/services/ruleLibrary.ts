@@ -16,13 +16,13 @@ import {
 import {
   readAutoVoucherGenerateRuleLibrary,
   writeAutoVoucherGenerateRuleLibrary
-} from '../reimbursement/services/autoVoucherGenerateRules'
+} from './autoVoucherGenerateRules'
 
 export async function readUnifiedRuleLibrary(): Promise<UnifiedRuleLibrary> {
   return normalizeUnifiedRuleLibrary({
     ...createDefaultUnifiedRuleLibrary(),
     voucherCheckRules: await readVoucherCheckRuleLibrary(),
-    autoVoucherGenerateRules: readAutoVoucherGenerateRuleLibrary(),
+    autoVoucherGenerateRules: await readAutoVoucherGenerateRuleLibrary(),
     updatedAt: new Date().toISOString()
   })
 }
@@ -33,7 +33,7 @@ export async function writeUnifiedRuleLibrary(library: UnifiedRuleLibrary): Prom
     updatedAt: new Date().toISOString()
   })
   const voucherCheckRules = await writeVoucherCheckRuleLibrary(normalized.voucherCheckRules)
-  const autoVoucherGenerateRules = writeAutoVoucherGenerateRuleLibrary(normalized.autoVoucherGenerateRules)
+  const autoVoucherGenerateRules = await writeAutoVoucherGenerateRuleLibrary(normalized.autoVoucherGenerateRules)
   return normalizeUnifiedRuleLibrary({
     ...normalized,
     voucherCheckRules,

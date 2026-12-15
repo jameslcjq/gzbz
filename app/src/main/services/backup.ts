@@ -252,7 +252,7 @@ export async function restoreFullBackup(fileName?: string, startupSourcePath?: s
     const picked = await dialog.showOpenDialog({
       title: '选择全量数据备份',
       properties: ['openFile'],
-      filters: [{ name: '全量备份（含旧版）', extensions: ['ljgzbackup', 'zip'] }, { name: '所有文件', extensions: ['*'] }]
+      filters: [{ name: '全量备份', extensions: ['ljgzbackup'] }, { name: '所有文件', extensions: ['*'] }]
     })
     if (picked.canceled || picked.filePaths.length === 0) return null
     sourcePath = picked.filePaths[0]
@@ -262,25 +262,6 @@ export async function restoreFullBackup(fileName?: string, startupSourcePath?: s
   const sourceStatBeforeCopy = await stat(sourcePath)
   if (sourceStatBeforeCopy.size > BUSINESS_BACKUP_ZIP_LIMITS.maxArchiveBytes) {
     throw new Error('全量备份包超过安全大小上限')
-  }
-  if (sourcePath.toLowerCase().endsWith('.zip')) {
-    const license = await getCachedLicenseStatus()
-    if (!license.valid) throw new Error(license.message || '授权无效，不能恢复备份')
-    const confirmation = await dialog.showMessageBox({
-      type: 'warning', title: '恢复旧版全部备份',
-      message: '将覆盖当前业务数据，恢复前会自动保存当前全量备份，完成后程序重启。',
-      buttons: ['确认恢复并重启', '取消'], defaultId: 1, cancelId: 1
-    })
-    if (confirmation.response !== 0) return null
-    const { restoreGlobalBackup } = await import('../reimbursement/services/globalBackupService')
-    const restored = await restoreGlobalBackup(sourcePath)
-    if (!startupSourcePath) relaunchSoon()
-    return {
-      fileName: basename(sourcePath), filePath: sourcePath,
-      sizeBytes: sourceStatBeforeCopy.size, createdAt: sourceStatBeforeCopy.mtime.toISOString(),
-      includedFiles: restored.restoredFileCount, databaseIncluded: true,
-      importFolderIncluded: true, exchangeFolderIncluded: false
-    }
   }
   // 后续会先校验、再询问、再写盘，期间不能继续读取可能被替换的外部文件。
   // 固定到临时快照后，校验与恢复始终针对同一组字节。

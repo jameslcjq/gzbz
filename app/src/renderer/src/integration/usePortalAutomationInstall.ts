@@ -1,4 +1,4 @@
-import { buildVoucherMergeScript } from '../reimbursement/modules/integration/scripts/voucherMergeScript'
+import { buildVoucherMergeScript } from './voucherMergeScript'
 import { buildVoucherCheckScript } from './voucherCheckScript'
 import { createDefaultVoucherCheckRuleLibrary } from '@shared/voucherCheckRules'
 import { createDefaultAutoVoucherGenerateRuleLibrary } from '@shared/autoVoucherGenerateRules'
@@ -6,7 +6,7 @@ import { buildSalaryPlanInputScript } from './salaryPlanInputScript'
 import { buildAutoVoucherEntryScript } from './autoVoucherEntryScript'
 import { buildSalaryQuotaMatchScript } from './salaryQuotaMatchScript'
 import { buildSalarySendReviewScript } from './salarySendReviewScript'
-import { buildAutoVoucherGenerateScript } from '../reimbursement/modules/integration/scripts/autoVoucherGenerateScript'
+import { buildAutoVoucherGenerateScript } from './autoVoucherGenerateScript'
 import type { SalaryQuotaMatchLocalSummary } from '@shared/types'
 import {
   boundedPortalAutomationDelay,
@@ -63,7 +63,6 @@ export async function buildPortalAutomationScriptsUncached(): Promise<PortalAuto
   let voucherCheckUnit = { unitFullName: '', unitImportCode: '', functionCode: '', retiredFunctionCode: '' }
   let voucherCheckRules = createDefaultVoucherCheckRuleLibrary()
   let autoVoucherGenerateRules = createDefaultAutoVoucherGenerateRuleLibrary()
-  let reimbursementAccountingCheckData = null
   try {
     const unit = await window.salaryApi.getUnitSettings()
     planUnit = { name: (unit.unitFullName || '').trim(), code: (unit.unitImportCode || '').trim() }
@@ -82,16 +81,9 @@ export async function buildPortalAutomationScriptsUncached(): Promise<PortalAuto
     console.warn('读取凭证检查规则库失败，使用内置默认规则', error)
   }
   try {
-    const res = await window.api.settings.getAutoVoucherGenerateRuleLibrary()
-    if (res.success && res.data) autoVoucherGenerateRules = res.data
+    autoVoucherGenerateRules = await window.salaryApi.getAutoVoucherGenerateRuleLibrary()
   } catch (error) {
-    console.warn('读取报账自动生成凭证规则失败，使用内置默认规则', error)
-  }
-  try {
-    const res = await window.api.reimbursement.getAccountingCheckData()
-    if (res.success && res.data) reimbursementAccountingCheckData = res.data
-  } catch (error) {
-    console.warn('读取报账固定资产候选失败，凭证检查仍会检查一体化凭证、余额表和入账通知书', error)
+    console.warn('读取自动生成凭证规则失败，使用内置默认规则', error)
   }
   const salaryQuotaMatchScript = buildSalaryQuotaMatchScript({ autoStart: false, localSummary })
   const salarySendReviewScript = buildSalarySendReviewScript({
@@ -112,8 +104,7 @@ export async function buildPortalAutomationScriptsUncached(): Promise<PortalAuto
       name: '凭证检查',
       code: buildVoucherCheckScript({
         unit: voucherCheckUnit,
-        ruleLibrary: voucherCheckRules,
-        accountingCheckData: reimbursementAccountingCheckData
+        ruleLibrary: voucherCheckRules
       })
     },
     { name: '自动生成凭证', code: buildAutoVoucherGenerateScript({ autoStart: false, ruleLibrary: autoVoucherGenerateRules }) },

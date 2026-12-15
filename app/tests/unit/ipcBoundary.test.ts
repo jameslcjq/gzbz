@@ -44,8 +44,8 @@ describe('IPC 信任边界', () => {
       }
     }
     scan(resolve('src/main'))
-    // 下限只防扫描器静默失效（扫不到任何注册），不是通道数量要求；清理死通道后约 228 条。
-    expect(channels.size).toBeGreaterThan(200)
+    // 下限只防扫描器静默失效（扫不到任何注册），不是通道数量要求；移除报账通道后约 170+ 条。
+    expect(channels.size).toBeGreaterThan(150)
     for (const channel of channels) expect(() => getIpcChannelPolicy(channel), channel).not.toThrow()
     for (const channel of ['unknown:write', 'reimbursement:future:read', '__proto__']) expect(() => getIpcChannelPolicy(channel)).toThrow('未配置权限策略')
   })
