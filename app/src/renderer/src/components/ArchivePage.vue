@@ -45,7 +45,8 @@ const activeTab = ref<'workspace' | 'issues' | 'backup'>('workspace')
 const issueFilter = ref<'all' | 'duplicate_name' | 'suspected_void' | 'unmatched' | 'other'>('all')
 const batchDirtySincePublish = ref(false)
 const issueActionBusy = ref(false)
-const previewMode = ref<'mask' | 'original'>('mask')
+const showNonMainRows = ref(false)
+const previewMode = ref<'mask' | 'original'>('original')
 const loading = ref(false)
 const overview = ref<ArchiveOverview | null>(null)
 const watcherStatus = ref<ArchiveImportWatcherStatus | null>(null)
@@ -113,18 +114,51 @@ const currentRunRows = computed<ArchiveRowDetail[]>(() => {
   return rows.filter((r) => r.runId === latestRunId.value)
 })
 
+const visibleRunRows = computed<ArchiveRowDetail[]>(() => {
+  if (showNonMainRows.value) return currentRunRows.value
+  return currentRunRows.value.filter((r) => r.matchStatus !== 'non_main')
+})
+
+const hiddenNonMainCount = computed(() =>
+  currentRunRows.value.filter((r) => r.matchStatus === 'non_main').length
+)
+
+const currentPageNo = computed(() => pages.value.find((p) => p.pageId === selectedPageId.value)?.pageNo ?? null)
+
+function conciseRowNote(row: ArchiveRowDetail): string {
+  const rawNote = String(row.matchNote ?? '')
+  const inheritMatch = /^(姓名沿用[^·]+)/.exec(rawNote)
+  const inheritPrefix = inheritMatch ? `${inheritMatch[1].trim()} · ` : ''
+  switch (row.matchStatus) {
+    case 'ready':
+      return inheritMatch ? inheritMatch[1].trim() : ''
+    case 'unmatched':
+      return `${inheritPrefix}不在工资库（发布自动跳过）`
+    case 'suspected_void':
+      return `${inheritPrefix}疑似纸面划掉，请确认`
+    case 'duplicate_name':
+      return `${inheritPrefix}全校重名，请点选：`
+    case 'local_only':
+      return '已跳过（仅本地留档）'
+    case 'voided':
+      return row.voidReason || '已标作废'
+    default:
+      return rawNote
+  }
+}
+
+function handleBatchCommand(command: string): void {
+  if (command === 'batch-ocr') void runBatchOcr(true)
+  else if (command === 'batch-match') void autoMatchEntireBatch()
+  else if (command === 'export-pkg') void exportPublishPackage()
+  else if (command === 'recall') void recallCurrentBatch()
+}
+
 const unmatchedRowsOnPage = computed(() =>
   currentRunRows.value.filter((r) => r.matchStatus === 'unmatched')
 )
 
 const batchIssues = computed<ArchiveBatchIssueItem[]>(() => batchPublishState.value?.issues ?? [])
-const batchCriticalIssueCount = computed(
-  () =>
-    (batchPublishState.value?.duplicateRowCount ?? 0) +
-    (batchPublishState.value?.suspectedVoidCount ?? 0) +
-    (batchPublishState.value?.unknownLayoutRowCount ?? 0) +
-    (batchPublishState.value?.unprocessedPageCount ?? 0)
-)
 const batchOtherIssueCount = computed(
   () => (batchPublishState.value?.unknownLayoutRowCount ?? 0) + (batchPublishState.value?.unprocessedPageCount ?? 0)
 )
@@ -188,19 +222,19 @@ const publishStatusMeta = computed(() => {
 function matchStatusBadge(status?: ArchiveRowMatchStatus): { label: string; type: 'success' | 'danger' | 'warning' | 'info' } {
   switch (status) {
     case 'ready':
-      return { label: '自动就绪', type: 'success' }
+      return { label: '就绪', type: 'success' }
     case 'duplicate_name':
-      return { label: '重名待选', type: 'danger' }
+      return { label: '重名', type: 'danger' }
     case 'suspected_void':
       return { label: '疑似划掉', type: 'warning' }
     case 'unmatched':
-      return { label: '查无此人(跳过)', type: 'info' }
+      return { label: '查无此人', type: 'info' }
     case 'voided':
-      return { label: '已标作废', type: 'info' }
+      return { label: '已作废', type: 'info' }
     case 'local_only':
-      return { label: '已跳过(留档)', type: 'info' }
+      return { label: '已跳过', type: 'info' }
     default:
-      return { label: '非主行/合计', type: 'info' }
+      return { label: '表头/合计', type: 'info' }
   }
 }
 
@@ -1104,190 +1138,198 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="archive-page">
-    <header class="archive-header">
-      <div class="archive-title-block">
-        <h2>工资档案（自动采集与发布）</h2>
-        <span class="archive-subtitle">
-          免手工建档 · 丢图自动旋正识别 · 自动匹配本校教师（重名强提醒） · 白名单遮罩预览后确认发布
-        </span>
+  <div
+    class="archive-page"
+    :class="{ 'is-dragging': isDraggingFiles }"
+    @dragover.prevent="isDraggingFiles = true"
+    @dragleave.prevent="isDraggingFiles = false"
+    @drop.prevent="handleFileDrop"
+  >
+    <!-- 顶部单行导航与核心操作 -->
+    <header class="archive-topbar">
+      <div class="topbar-left">
+        <h2 class="topbar-title">工资档案</h2>
+        <div class="nav-pills">
+          <button
+            type="button"
+            class="nav-pill"
+            :class="{ active: activeTab === 'workspace' }"
+            @click="activeTab = 'workspace'"
+          >
+            核对发布
+          </button>
+          <button
+            type="button"
+            class="nav-pill"
+            :class="{ active: activeTab === 'issues' }"
+            @click="activeTab = 'issues'"
+          >
+            问题汇总
+            <span v-if="batchIssues.length > 0" class="pill-count">{{ batchIssues.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="nav-pill"
+            :class="{ active: activeTab === 'backup' }"
+            @click="activeTab = 'backup'"
+          >
+            原件备份
+          </button>
+        </div>
       </div>
-      <div class="archive-header-actions">
-        <el-tag v-if="ocrStatus" :type="ocrStatus.available ? 'success' : 'warning'" size="small">
-          离线 OCR：{{ ocrStatus.available ? '已就绪' : '未就绪' }}
-        </el-tag>
-        <el-button size="small" :loading="loading" @click="refreshAll">刷新</el-button>
-        <el-button size="small" text @click="emit('disable-entry')">隐藏入口</el-button>
-      </div>
-    </header>
 
-    <el-tabs v-model="activeTab" class="archive-tabs">
-      <!-- Tab 1: 唯一日常工作台 -->
-      <el-tab-pane label="1. 自动采集与发布" name="workspace">
-        <!-- 固定监听目录状态栏 + 拖放区 -->
-        <section
-          class="watcher-bar"
-          :class="{ 'is-dragging': isDraggingFiles }"
-          @dragover.prevent="isDraggingFiles = true"
-          @dragleave.prevent="isDraggingFiles = false"
-          @drop.prevent="handleFileDrop"
-        >
-          <div class="watcher-row">
-            <div class="watcher-info">
-              <el-tag :type="watcherStatus?.running ? 'success' : 'info'" size="small">
-                {{ watcherStatus?.running ? '自动监听运行中' : '自动监听已暂停' }}
-              </el-tag>
-              <span class="watcher-path" :title="watcherStatus?.folderPath">
-                监听目录：<code>{{ watcherStatus?.folderPath || '初始化中…' }}</code>
-              </span>
-              <span v-if="watcherStatus && watcherStatus.processingCount > 0" class="watcher-busy">
-                正在处理 {{ watcherStatus.processingCount }} 项（队列 {{ watcherStatus.queueLength }}）…
-              </span>
-            </div>
-            <div class="watcher-actions">
+      <div class="topbar-right">
+        <span v-if="watcherStatus && watcherStatus.processingCount > 0" class="watcher-busy">
+          正在识别 {{ watcherStatus.processingCount }} 项…
+        </span>
+        <el-button v-if="canCollect" size="small" type="primary" @click="pickAndImportFiles">
+          导入图片
+        </el-button>
+
+        <el-popover placement="bottom-end" :width="340" trigger="click">
+          <template #reference>
+            <button type="button" class="watch-trigger" :class="{ running: watcherStatus?.running }">
+              <span class="watch-dot" />
+              <span>{{ watcherStatus?.running ? '自动监听中' : '监听已暂停' }}</span>
+            </button>
+          </template>
+          <div class="watch-popover">
+            <div class="watch-pop-row">
+              <span>自动监听目录</span>
               <el-switch
                 v-if="canCollect && watcherStatus"
                 :model-value="watcherStatus.enabled"
                 :loading="watcherBusy"
-                active-text="监听开"
-                inactive-text="监听关"
                 size="small"
                 @change="onWatcherSwitchChange"
               />
-              <el-button v-if="canCollect" size="small" :loading="watcherBusy" @click="scanWatchFolder">
-                立即扫描
-              </el-button>
+            </div>
+            <div class="watch-pop-path" :title="watcherStatus?.folderPath">
+              {{ watcherStatus?.folderPath || '初始化中…' }}
+            </div>
+            <div class="watch-pop-row" v-if="canCollect">
+              <span>导入批次名</span>
+              <el-input v-model="importBatchId" size="small" style="width: 190px" placeholder="默认按日期命名" />
+            </div>
+            <div class="watch-pop-row">
+              <span>离线 OCR 引擎</span>
+              <el-tag v-if="ocrStatus" :type="ocrStatus.available ? 'success' : 'warning'" size="small">
+                {{ ocrStatus.available ? '已就绪' : '未就绪' }}
+              </el-tag>
+            </div>
+            <div class="watch-pop-actions">
+              <el-button v-if="canCollect" size="small" :loading="watcherBusy" @click="scanWatchFolder">立即扫描</el-button>
               <el-button v-if="canCollect" size="small" @click="openWatchFolder">打开目录</el-button>
-              <el-input
-                v-if="canCollect"
-                v-model="importBatchId"
-                size="small"
-                style="width: 170px"
-                placeholder="手动/拖入批次名"
-              />
-              <el-button v-if="canCollect" size="small" type="primary" @click="pickAndImportFiles">
-                选择/拖入图片
-              </el-button>
+              <el-button size="small" text @click="emit('disable-entry')">隐藏入口</el-button>
             </div>
           </div>
-          <div class="watcher-hint">
-            把扫描件或手机拍照原图（JPG/PNG，≤ 12 MiB）丢进监听目录或直接拖到此处 → 自动 SHA-256 去重归档、旋正 OCR、检测划掉并匹配本校工资库。
-          </div>
-        </section>
+        </el-popover>
 
-        <!-- 顶部识别问题柔和提醒条（不阻断发布，可直达「2. 批次问题汇总」） -->
-        <div class="alert-strip" v-if="batchPublishState && batchIssues.length > 0">
-          <div class="issue-summary-banner" :class="{ 'has-critical': batchCriticalIssueCount > 0 }">
-            <span>
-              本批次识别提醒：
-              <strong v-if="batchPublishState.duplicateRowCount">重名待选 {{ batchPublishState.duplicateRowCount }} 行</strong>
-              <strong v-if="batchPublishState.suspectedVoidCount"> · 疑似划掉 {{ batchPublishState.suspectedVoidCount }} 行</strong>
-              <span v-if="batchPublishState.unmatchedRowCount"> · 查无此人(自动跳过) {{ batchPublishState.unmatchedRowCount }} 行</span>
-              <span v-if="batchOtherIssueCount"> · 未识别/未知版式 {{ batchOtherIssueCount }} 项</span>
-              （均不拦停发布，未确认行暂不公开，可随时修改后点「更新发布」）
-            </span>
-            <el-button size="small" type="primary" plain @click="activeTab = 'issues'">
-              查看批次问题汇总（{{ batchIssues.length }}）
-            </el-button>
-          </div>
+        <el-button size="small" :loading="loading" @click="refreshAll">刷新</el-button>
+      </div>
+    </header>
+
+    <!-- 视图 1：核对与发布（主工作区） -->
+    <template v-if="activeTab === 'workspace'">
+      <section v-if="selectedBatchId && batchPublishState" class="publish-bar">
+        <div class="publish-summary">
+          <strong class="batch-title">{{ selectedBatchId }}</strong>
+          <el-tag :type="publishStatusMeta.type" size="small">{{ publishStatusMeta.label }}</el-tag>
+          <el-tag v-if="batchDirtySincePublish" type="warning" size="small">已修改 · 待更新</el-tag>
+          <span class="stat-pill ok">就绪 {{ batchPublishState.readyRowCount }}</span>
+          <span
+            v-if="batchPublishState.duplicateRowCount"
+            class="stat-pill danger clickable"
+            @click="issueFilter = 'duplicate_name'; activeTab = 'issues'"
+          >
+            重名 {{ batchPublishState.duplicateRowCount }}
+          </span>
+          <span
+            v-if="batchPublishState.suspectedVoidCount"
+            class="stat-pill warn clickable"
+            @click="issueFilter = 'suspected_void'; activeTab = 'issues'"
+          >
+            疑似划掉 {{ batchPublishState.suspectedVoidCount }}
+          </span>
+          <span
+            v-if="batchPublishState.unmatchedRowCount"
+            class="stat-pill muted clickable"
+            @click="issueFilter = 'unmatched'; activeTab = 'issues'"
+          >
+            查无此人 {{ batchPublishState.unmatchedRowCount }}
+          </span>
+          <span v-if="batchPublishState.voidedRowCount || batchPublishState.localOnlyRowCount" class="stat-pill muted">
+            作废 {{ batchPublishState.voidedRowCount }} · 跳过 {{ batchPublishState.localOnlyRowCount }}
+          </span>
         </div>
 
-        <!-- 批次发布控制栏 -->
-        <section v-if="selectedBatchId && batchPublishState" class="publish-bar">
-          <div class="publish-summary">
-            <strong>当前批次：{{ selectedBatchId }}</strong>
-            <el-tag :type="publishStatusMeta.type" size="small">{{ publishStatusMeta.label }}</el-tag>
-            <el-tag v-if="batchDirtySincePublish" type="warning" size="small">内容已改 · 待更新发布</el-tag>
-            <span class="stat-pill ok">就绪 {{ batchPublishState.readyRowCount }}</span>
-            <span
-              v-if="batchPublishState.duplicateRowCount"
-              class="stat-pill danger clickable"
-              @click="issueFilter = 'duplicate_name'; activeTab = 'issues'"
-            >
-              重名 {{ batchPublishState.duplicateRowCount }}
-            </span>
-            <span
-              v-if="batchPublishState.suspectedVoidCount"
-              class="stat-pill warn clickable"
-              @click="issueFilter = 'suspected_void'; activeTab = 'issues'"
-            >
-              疑似划掉 {{ batchPublishState.suspectedVoidCount }}
-            </span>
-            <span
-              v-if="batchPublishState.unmatchedRowCount"
-              class="stat-pill muted clickable"
-              @click="issueFilter = 'unmatched'; activeTab = 'issues'"
-            >
-              查无此人(跳过) {{ batchPublishState.unmatchedRowCount }}
-            </span>
-            <span class="stat-pill muted">
-              作废 {{ batchPublishState.voidedRowCount }} · 仅留档 {{ batchPublishState.localOnlyRowCount }}
-            </span>
-          </div>
-          <div class="publish-actions">
-            <el-button
-              v-if="canCollect && !batchOcrRunning"
-              size="small"
-              :disabled="!ocrStatus?.available"
-              @click="runBatchOcr(true)"
-            >
-              批量识别未处理页
-            </el-button>
-            <el-button v-if="batchOcrRunning" size="small" type="danger" @click="cancelBatchOcr">
-              中止批量识别
-            </el-button>
-            <el-button
-              v-if="canReview && pages.some((p) => p.runCount > 0)"
-              size="small"
-              :loading="batchMatching"
-              :disabled="batchOcrRunning"
-              @click="autoMatchEntireBatch"
-            >
-              {{ batchMatching ? `批量匹配中 (${batchMatchProgress})` : '批量重新自动匹配' }}
-            </el-button>
-            <el-button
-              v-if="canReview && batchPublishState.status !== 'published'"
-              size="small"
-              type="success"
-              :loading="publishBusy"
-              @click="confirmPublishBatch"
-            >
-              确认发布
-            </el-button>
-            <el-button
-              v-if="canReview && batchPublishState.status === 'published'"
-              size="small"
-              type="primary"
-              :loading="publishBusy"
-              @click="confirmPublishBatch"
-            >
-              更新发布{{ batchDirtySincePublish ? ' *' : '' }}
-            </el-button>
-            <el-button
-              v-if="canReview && batchPublishState.status === 'published'"
-              size="small"
-              type="warning"
-              plain
-              :loading="publishBusy"
-              @click="recallCurrentBatch"
-            >
-              撤回发布
-            </el-button>
-            <el-button
-              v-if="canExport"
-              size="small"
-              :loading="publishBusy"
-              :disabled="batchPublishState.readyRowCount === 0"
-              @click="exportPublishPackage"
-            >
-              导出核验包 (.json)
-            </el-button>
-          </div>
-        </section>
+        <div class="publish-actions">
+          <el-button v-if="batchOcrRunning" size="small" type="danger" @click="cancelBatchOcr">
+            中止识别
+          </el-button>
+          <span v-if="batchMatching" class="batch-progress">正在重配 {{ batchMatchProgress }}…</span>
 
-        <!-- 主体三栏：左侧批次/页 + 中间识别行清单 + 右侧遮罩/原图预览 -->
-        <div class="workspace-grid">
-          <aside class="sidebar-pane">
+          <el-button
+            v-if="canReview && batchPublishState.status !== 'published'"
+            size="small"
+            type="success"
+            :loading="publishBusy"
+            @click="confirmPublishBatch"
+          >
+            确认发布
+          </el-button>
+          <el-button
+            v-if="canReview && batchPublishState.status === 'published'"
+            size="small"
+            type="primary"
+            :loading="publishBusy"
+            @click="confirmPublishBatch"
+          >
+            更新发布{{ batchDirtySincePublish ? ' *' : '' }}
+          </el-button>
+
+          <el-dropdown trigger="click" @command="handleBatchCommand">
+            <el-button size="small">更多 ▾</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item
+                  v-if="canCollect"
+                  command="batch-ocr"
+                  :disabled="!ocrStatus?.available || batchOcrRunning"
+                >
+                  批量识别未处理页
+                </el-dropdown-item>
+                <el-dropdown-item
+                  v-if="canReview"
+                  command="batch-match"
+                  :disabled="batchOcrRunning || batchMatching || !pages.some((p) => p.runCount > 0)"
+                >
+                  批量重新自动匹配
+                </el-dropdown-item>
+                <el-dropdown-item
+                  v-if="canExport"
+                  command="export-pkg"
+                  :disabled="publishBusy || batchPublishState.readyRowCount === 0"
+                >
+                  导出核验包 (.json)
+                </el-dropdown-item>
+                <el-dropdown-item
+                  v-if="canReview && batchPublishState.status === 'published'"
+                  command="recall"
+                  divided
+                >
+                  撤回发布
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
+      </section>
+
+      <!-- 主体三栏：占满剩余高度 -->
+      <div class="workspace-grid">
+        <aside class="sidebar-pane">
+          <template v-if="batches.length > 1">
             <div class="pane-title">批次（{{ batches.length }}）</div>
             <div class="batch-list">
               <div
@@ -1298,95 +1340,106 @@ onBeforeUnmount(() => {
                 @click="loadBatch(b.batchId)"
               >
                 <div class="item-main">{{ b.batchId }}</div>
-                <div class="item-sub">{{ b.pageCount }} 页 · 已配 {{ b.boundRowCount }}/{{ b.rowCount }}</div>
+                <div class="item-sub">{{ b.pageCount }} 页</div>
               </div>
-              <div v-if="batches.length === 0" class="empty-hint">暂无批次，请放图进监听目录或拖入图片</div>
             </div>
+          </template>
+          <div v-if="batches.length === 0" class="empty-hint">拖入图片或点右上角「导入图片」</div>
 
-            <div class="pane-title" style="margin-top: 12px">页序（{{ pages.length }}）</div>
+          <template v-if="pages.length > 0">
+            <div class="pane-title" :style="batches.length > 1 ? 'margin-top: 10px' : ''">
+              页码（{{ pages.length }}）
+            </div>
             <div class="page-list">
               <div
                 v-for="p in pages"
                 :key="p.pageId"
-                class="list-item"
+                class="list-item page-item"
                 :class="{ active: p.pageId === selectedPageId }"
                 @click="loadPageDetail(p.pageId)"
               >
-                <div class="item-main">第 {{ p.pageNo }} 页</div>
-                <div class="item-sub">
-                  {{ p.runCount > 0 ? `已配 ${p.boundRowCount}/${p.rowCount}` : '待识别' }}
-                </div>
+                <span class="item-main">第 {{ p.pageNo }} 页</span>
+                <span class="item-sub">{{ p.runCount > 0 ? `${p.boundRowCount}/${p.rowCount}` : '待识' }}</span>
               </div>
             </div>
-          </aside>
+          </template>
+        </aside>
 
-          <!-- 中间行处理与重名消歧表 -->
-          <section class="rows-pane">
-            <div class="pane-toolbar">
-              <span>
-                识别与自动匹配明细（{{ currentRunRows.length }} 行）
-              </span>
-              <div class="toolbar-btns">
-                <el-button
-                  v-if="canCollect && selectedPageId"
-                  size="small"
-                  :loading="ocrRunning"
-                  :disabled="!ocrStatus?.available"
-                  @click="runPageOcrNow"
-                >
-                  识别本页
-                </el-button>
-                <el-button
-                  v-if="canReview && selectedPageId && currentRunRows.length > 0"
-                  size="small"
-                  @click="autoMatchCurrentPage"
-                >
-                  重新自动匹配
-                </el-button>
-                <el-button
-                  v-if="canReview && unmatchedRowsOnPage.length > 0"
-                  size="small"
-                  @click="skipAllUnmatchedOnPage"
-                >
-                  一键跳过本页查无此人（{{ unmatchedRowsOnPage.length }}）
-                </el-button>
-              </div>
+        <!-- 中间精简人员表 -->
+        <section class="rows-pane">
+          <div class="pane-toolbar">
+            <div class="pane-toolbar-left">
+              <span>{{ currentPageNo ? `第 ${currentPageNo} 页` : '识别明细' }}（{{ visibleRunRows.length }} 条）</span>
+              <el-checkbox v-if="hiddenNonMainCount > 0" v-model="showNonMainRows" size="small">
+                显示表头/合计 ({{ hiddenNonMainCount }})
+              </el-checkbox>
             </div>
+            <div class="toolbar-btns">
+              <el-button
+                v-if="canCollect && selectedPageId"
+                size="small"
+                text
+                :loading="ocrRunning"
+                :disabled="!ocrStatus?.available"
+                @click="runPageOcrNow"
+              >
+                重识本页
+              </el-button>
+              <el-button
+                v-if="canReview && selectedPageId && currentRunRows.length > 0"
+                size="small"
+                text
+                @click="autoMatchCurrentPage"
+              >
+                重配本页
+              </el-button>
+              <el-button
+                v-if="canReview && unmatchedRowsOnPage.length > 0"
+                size="small"
+                text
+                type="primary"
+                @click="skipAllUnmatchedOnPage"
+              >
+                跳过查无此人({{ unmatchedRowsOnPage.length }})
+              </el-button>
+            </div>
+          </div>
 
+          <div class="table-fill">
             <el-table
-              :data="currentRunRows"
+              :data="visibleRunRows"
               size="small"
-              border
-              height="520"
+              height="100%"
               highlight-current-row
               :row-class-name="tableRowClassName"
               @row-click="selectRow"
             >
-              <el-table-column label="#" width="44" align="center">
+              <el-table-column label="#" width="38" align="center">
                 <template #default="{ row }">{{ row.rowIndex + 1 }}</template>
               </el-table-column>
-              <el-table-column label="姓名" width="90">
+              <el-table-column label="姓名" width="94">
                 <template #default="{ row }">
-                  <strong>{{ row.matchedTeacher?.name || row.structured?.name || '-' }}</strong>
+                  <div class="name-main">{{ row.matchedTeacher?.name || row.structured?.name || '-' }}</div>
                   <div v-if="row.matchedTeacher?.identityLast4" class="cell-sub">
                     尾号 {{ row.matchedTeacher.identityLast4 }}
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="状态" width="96" align="center">
+              <el-table-column label="状态与说明" min-width="200">
                 <template #default="{ row }">
-                  <el-tag :type="matchStatusBadge(row.matchStatus).type" size="small">
-                    {{ matchStatusBadge(row.matchStatus).label }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column label="变动明细 / 处理说明" min-width="210">
-                <template #default="{ row }">
-                  <div class="cell-summary">{{ row.structured?.changeSummary || row.rawCells.filter(Boolean).slice(0, 4).join(' / ') }}</div>
-                  <div class="cell-note" :class="{ 'is-danger': row.matchStatus === 'duplicate_name' }">
-                    {{ row.matchNote }}
+                  <div class="status-line">
+                    <el-tag :type="matchStatusBadge(row.matchStatus).type" size="small" effect="light">
+                      {{ matchStatusBadge(row.matchStatus).label }}
+                    </el-tag>
+                    <span class="cell-summary">{{ row.structured?.changeSummary || '' }}</span>
                   </div>
-                  <!-- 重名一键点选候选列表 -->
+                  <div
+                    v-if="conciseRowNote(row)"
+                    class="cell-note"
+                    :class="{ 'is-danger': row.matchStatus === 'duplicate_name' }"
+                  >
+                    {{ conciseRowNote(row) }}
+                  </div>
                   <div
                     v-if="canReview && row.matchStatus === 'duplicate_name' && row.duplicateCandidates?.length"
                     class="dup-candidates"
@@ -1399,313 +1452,261 @@ onBeforeUnmount(() => {
                       plain
                       @click.stop="quickAssignTeacher(row, cand.key)"
                     >
-                      选：{{ cand.name }}（{{ cand.category }}{{ cand.workStartMonth ? ' · ' + cand.workStartMonth : '' }}{{ cand.identityLast4 ? ' · 尾号' + cand.identityLast4 : '' }}）
+                      {{ cand.name }}（{{ cand.workStartMonth || cand.category }}{{ cand.identityLast4 ? ' · ' + cand.identityLast4 : '' }}）
                     </el-button>
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="165" fixed="right">
+              <el-table-column label="操作" width="124" align="right" fixed="right">
                 <template #default="{ row }">
                   <div class="row-actions" @click.stop>
                     <template v-if="row.matchStatus === 'suspected_void' && canReview">
-                      <el-button size="small" type="danger" link @click="markVoided(row)">标作废</el-button>
-                      <el-button size="small" type="success" link @click="dismissSuspectedVoid(row)">保留有效</el-button>
+                      <el-button size="small" type="danger" link @click="markVoided(row)">作废</el-button>
+                      <el-button size="small" type="success" link @click="dismissSuspectedVoid(row)">保留</el-button>
                     </template>
                     <template v-else-if="row.matchStatus === 'unmatched' && canReview">
-                      <el-button size="small" link @click="toggleLocalOnly(row, true)">跳过</el-button>
-                      <el-button size="small" type="primary" link @click="openFixDialog(row)">改错字</el-button>
+                      <el-button size="small" type="primary" link @click="openFixDialog(row)">改名</el-button>
                       <el-button size="small" link @click="openAssignDialog(row)">手选</el-button>
+                      <el-button size="small" link @click="toggleLocalOnly(row, true)">跳过</el-button>
                     </template>
                     <template v-else-if="row.matchStatus === 'local_only' && canReview">
-                      <el-button size="small" type="primary" link @click="toggleLocalOnly(row, false)">恢复公开</el-button>
+                      <el-button size="small" type="primary" link @click="toggleLocalOnly(row, false)">恢复</el-button>
                     </template>
                     <template v-else-if="row.matchStatus === 'ready'">
-                      <el-button size="small" type="primary" link @click="previewMode = 'mask'; selectRow(row)">遮罩</el-button>
-                      <el-button size="small" link @click="openHistoryLookup(row)">历史工资</el-button>
+                      <el-button size="small" link @click="openHistoryLookup(row)">历史</el-button>
                       <el-button v-if="canReview" size="small" type="danger" link @click="markVoided(row)">作废</el-button>
                     </template>
                     <template v-else-if="row.matchStatus === 'duplicate_name' && canReview">
-                      <el-button size="small" link @click="openFixDialog(row)">改错字</el-button>
+                      <el-button size="small" link @click="openFixDialog(row)">改名</el-button>
                       <el-button size="small" type="danger" link @click="markVoided(row)">作废</el-button>
                     </template>
                   </div>
                 </template>
               </el-table-column>
             </el-table>
-          </section>
-
-          <!-- 右侧：教师视角白名单遮罩预览 / 原图联动高亮 -->
-          <section class="preview-pane">
-            <div class="pane-toolbar">
-              <el-radio-group v-model="previewMode" size="small">
-                <el-radio-button value="mask">教师视角遮罩预览</el-radio-button>
-                <el-radio-button value="original">原图行高亮</el-radio-button>
-              </el-radio-group>
-              <el-button
-                v-if="orientedOriginalUrl"
-                size="small"
-                link
-                @click="originalZoomOpen = true"
-              >
-                放大原图
-              </el-button>
-            </div>
-
-            <div class="preview-body" v-loading="originalLoading">
-              <template v-if="!canViewOriginal">
-                <div class="empty-hint">当前账号无原件查看权限（archive.view_original）</div>
-              </template>
-              <template v-else-if="!orientedOriginalUrl">
-                <div class="empty-hint">请选择左侧档案页查看预览</div>
-              </template>
-              <template v-else-if="previewMode === 'mask'">
-                <div v-if="!maskLayout" class="empty-hint">本页尚未完成离线 OCR，识别后自动生成教师视角遮罩预览</div>
-                <div v-else class="mask-preview-box">
-                  <div class="mask-caption">
-                    当前视角：<strong>{{ activeRow?.matchedTeacher?.name || activeRow?.structured?.name || '未选中行' }}</strong>
-                    <span v-if="activeRow?.matchedTeacher?.identityLast4">（身份证尾号 {{ activeRow.matchedTeacher.identityLast4 }}）</span>
-                    · 仅放行标题/红章/表头与本人行（内缩 2px），其余同事与合计行已全部遮死
-                  </div>
-                  <div v-if="maskPreviewError" class="empty-hint">{{ maskPreviewError }}</div>
-                  <canvas ref="maskCanvasRef" class="mask-canvas" />
-                </div>
-              </template>
-              <template v-else>
-                <div class="original-svg-wrap">
-                  <img :src="orientedOriginalUrl" class="original-img" alt="工资档案原件" />
-                  <svg
-                    v-if="pageDetail?.layoutMeta && pageDetail.layoutMeta.bands.length"
-                    class="original-overlay"
-                    :viewBox="`0 0 ${pageDetail.layoutMeta.width} ${pageDetail.layoutMeta.height}`"
-                    preserveAspectRatio="none"
-                  >
-                    <g v-for="row in currentRunRows" :key="row.rowId">
-                      <rect
-                        v-if="pageDetail.layoutMeta.bands[row.rowIndex]"
-                        :x="pageDetail.layoutMeta.xs[0] ?? 0"
-                        :y="pageDetail.layoutMeta.bands[row.rowIndex][0]"
-                        :width="(pageDetail.layoutMeta.xs[pageDetail.layoutMeta.xs.length - 1] ?? pageDetail.layoutMeta.width) - (pageDetail.layoutMeta.xs[0] ?? 0)"
-                        :height="Math.max(4, pageDetail.layoutMeta.bands[row.rowIndex][1] - pageDetail.layoutMeta.bands[row.rowIndex][0])"
-                        :fill="rowBoxColor(row).fill"
-                        :stroke="rowBoxColor(row).stroke"
-                        stroke-width="2"
-                        style="cursor: pointer"
-                        @click="selectRow(row)"
-                      />
-                    </g>
-                  </svg>
-                </div>
-              </template>
-            </div>
-          </section>
-        </div>
-      </el-tab-pane>
-
-      <!-- Tab 2: 批次问题汇总（独立标签页，集中查看整批异常并一键定位回改） -->
-      <el-tab-pane
-        :label="batchIssues.length > 0 ? `2. 批次问题汇总 (${batchIssues.length})` : '2. 批次问题汇总'"
-        name="issues"
-      >
-        <div class="issues-panel" v-loading="issueActionBusy">
-          <div class="issues-toolbar">
-            <div class="issues-toolbar-left">
-              <strong>当前批次：</strong>
-              <el-select
-                v-if="batches.length"
-                :model-value="selectedBatchId"
-                size="small"
-                style="width: 220px"
-                @change="(val: string) => loadBatch(val)"
-              >
-                <el-option
-                  v-for="b in batches"
-                  :key="b.batchId"
-                  :label="`${b.batchId} (${b.pageCount}页)`"
-                  :value="b.batchId"
-                />
-              </el-select>
-              <el-tag v-if="batchPublishState" :type="publishStatusMeta.type" size="small">
-                {{ publishStatusMeta.label }}
-              </el-tag>
-              <el-tag v-if="batchDirtySincePublish" type="warning" size="small">已修改 · 待更新发布</el-tag>
-            </div>
-            <div class="issues-toolbar-right">
-              <el-button
-                v-if="canReview && (batchPublishState?.unmatchedRowCount ?? 0) > 0"
-                size="small"
-                @click="skipAllUnmatchedInBatch"
-              >
-                一键跳过全部查无此人（{{ batchPublishState?.unmatchedRowCount }}）
-              </el-button>
-              <el-button
-                v-if="canReview && pages.some((p) => p.runCount > 0)"
-                size="small"
-                :loading="batchMatching"
-                @click="autoMatchEntireBatch"
-              >
-                {{ batchMatching ? `批量匹配中 (${batchMatchProgress})` : '批量重新自动匹配' }}
-              </el-button>
-              <el-button
-                v-if="canReview && batchPublishState && batchPublishState.status !== 'published'"
-                size="small"
-                type="success"
-                :loading="publishBusy"
-                @click="confirmPublishBatch"
-              >
-                确认发布
-              </el-button>
-              <el-button
-                v-if="canReview && batchPublishState && batchPublishState.status === 'published'"
-                size="small"
-                type="primary"
-                :loading="publishBusy"
-                @click="confirmPublishBatch"
-              >
-                更新发布{{ batchDirtySincePublish ? ' *' : '' }}
-              </el-button>
-            </div>
           </div>
+        </section>
 
-          <div class="issues-filter-bar" v-if="batchPublishState">
-            <el-radio-group v-model="issueFilter" size="small">
-              <el-radio-button value="all">全部问题（{{ batchIssues.length }}）</el-radio-button>
-              <el-radio-button value="duplicate_name">
-                重名待选（{{ batchPublishState.duplicateRowCount }}）
-              </el-radio-button>
-              <el-radio-button value="suspected_void">
-                疑似划掉（{{ batchPublishState.suspectedVoidCount }}）
-              </el-radio-button>
-              <el-radio-button value="unmatched">
-                查无此人（{{ batchPublishState.unmatchedRowCount }}）
-              </el-radio-button>
-              <el-radio-button value="other">
-                未识别/未知版式（{{ batchOtherIssueCount }}）
-              </el-radio-button>
+        <!-- 右侧大画幅原图 / 遮罩预览 -->
+        <section class="preview-pane">
+          <div class="pane-toolbar">
+            <el-radio-group v-model="previewMode" size="small">
+              <el-radio-button value="original">原图对照</el-radio-button>
+              <el-radio-button value="mask">教师遮罩</el-radio-button>
             </el-radio-group>
-            <span class="issues-tip">
-              所有未确认问题均不会拦停发布，且发布包会自动跳过未确认行；修正后点「更新发布」即可把新确认的教师补发出去。
-            </span>
+            <el-button v-if="orientedOriginalUrl" size="small" text @click="originalZoomOpen = true">
+              放大查看
+            </el-button>
           </div>
 
-          <el-table
-            v-if="filteredBatchIssues.length > 0"
-            :data="filteredBatchIssues"
-            size="small"
-            border
-            height="540"
-          >
-            <el-table-column label="页码" width="76" align="center">
-              <template #default="{ row }">第 {{ row.pageNo }} 页</template>
-            </el-table-column>
-            <el-table-column label="行号" width="70" align="center">
-              <template #default="{ row }">{{ row.rowIndex !== undefined ? `第 ${row.rowIndex + 1} 行` : '整页' }}</template>
-            </el-table-column>
-            <el-table-column label="问题类型" width="116" align="center">
-              <template #default="{ row }">
-                <el-tag :type="issueKindBadge(row.kind).type" size="small">
-                  {{ issueKindBadge(row.kind).label }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="识别姓名" width="100">
-              <template #default="{ row }">
-                <strong>{{ row.name }}</strong>
-              </template>
-            </el-table-column>
-            <el-table-column label="变动摘要 / 问题说明" min-width="280">
-              <template #default="{ row }">
-                <div v-if="row.changeSummary" class="cell-summary">{{ row.changeSummary }}</div>
-                <div class="cell-note" :class="{ 'is-danger': row.kind === 'duplicate_name' }">
-                  {{ row.note }}
+          <div class="preview-body" v-loading="originalLoading">
+            <template v-if="!canViewOriginal">
+              <div class="empty-hint">当前账号无原件查看权限</div>
+            </template>
+            <template v-else-if="!orientedOriginalUrl">
+              <div class="empty-hint">选择左侧页码查看扫描原件</div>
+            </template>
+            <template v-else-if="previewMode === 'mask'">
+              <div v-if="!maskLayout" class="empty-hint">本页尚未识别</div>
+              <div v-else class="mask-preview-box">
+                <div class="mask-caption">
+                  <strong>{{ activeRow?.matchedTeacher?.name || activeRow?.structured?.name || '未选中行' }}</strong>
+                  <span v-if="activeRow?.matchedTeacher?.identityLast4">（尾号 {{ activeRow.matchedTeacher.identityLast4 }}）</span>
+                  · 仅放行表头、红章与本人行
                 </div>
-                <div
-                  v-if="canReview && row.kind === 'duplicate_name' && row.duplicateCandidates?.length"
-                  class="dup-candidates"
+                <div v-if="maskPreviewError" class="empty-hint">{{ maskPreviewError }}</div>
+                <canvas ref="maskCanvasRef" class="mask-canvas" />
+              </div>
+            </template>
+            <template v-else>
+              <div class="original-svg-wrap">
+                <img :src="orientedOriginalUrl" class="original-img" alt="工资档案原件" />
+                <svg
+                  v-if="pageDetail?.layoutMeta && pageDetail.layoutMeta.bands.length"
+                  class="original-overlay"
+                  :viewBox="`0 0 ${pageDetail.layoutMeta.width} ${pageDetail.layoutMeta.height}`"
+                  preserveAspectRatio="none"
                 >
-                  <el-button
-                    v-for="cand in row.duplicateCandidates"
-                    :key="cand.key"
-                    size="small"
-                    type="danger"
-                    plain
-                    @click="quickAssignIssueTeacher(row, cand.key)"
-                  >
-                    选：{{ cand.name }}（{{ cand.category }}{{ cand.workStartMonth ? ' · ' + cand.workStartMonth : '' }}{{ cand.identityLast4 ? ' · 尾号' + cand.identityLast4 : '' }}）
-                  </el-button>
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="快捷操作" width="210" fixed="right">
-              <template #default="{ row }">
-                <div class="row-actions">
-                  <el-button size="small" type="primary" link @click="locateIssueInWorkspace(row)">
-                    定位查看原图
-                  </el-button>
-                  <template v-if="canReview && row.kind === 'suspected_void'">
-                    <el-button size="small" type="danger" link @click="markIssueVoided(row)">标作废</el-button>
-                    <el-button size="small" type="success" link @click="dismissIssueSuspectedVoid(row)">保留有效</el-button>
-                  </template>
-                  <template v-else-if="canReview && row.kind === 'unmatched'">
-                    <el-button size="small" link @click="skipIssueUnmatched(row)">跳过</el-button>
-                  </template>
-                  <template v-else-if="canCollect && row.kind === 'unprocessed_page'">
-                    <el-button size="small" type="primary" link :disabled="!ocrStatus?.available" @click="runOcrForIssuePage(row)">
-                      立即识别
-                    </el-button>
-                  </template>
-                </div>
-              </template>
-            </el-table-column>
-          </el-table>
-
-          <div v-else class="issues-empty">
-            <strong>{{ batchIssues.length === 0 ? '当前批次没有待处理的识别问题' : '当前筛选分类下暂无问题' }}</strong>
-            <span>可直接确认发布或导出核验包；后续发现新情况随时可以回到此批次修改并更新发布。</span>
+                  <g v-for="row in currentRunRows" :key="row.rowId">
+                    <rect
+                      v-if="pageDetail.layoutMeta.bands[row.rowIndex]"
+                      :x="pageDetail.layoutMeta.xs[0] ?? 0"
+                      :y="pageDetail.layoutMeta.bands[row.rowIndex][0]"
+                      :width="(pageDetail.layoutMeta.xs[pageDetail.layoutMeta.xs.length - 1] ?? pageDetail.layoutMeta.width) - (pageDetail.layoutMeta.xs[0] ?? 0)"
+                      :height="Math.max(4, pageDetail.layoutMeta.bands[row.rowIndex][1] - pageDetail.layoutMeta.bands[row.rowIndex][0])"
+                      :fill="rowBoxColor(row).fill"
+                      :stroke="rowBoxColor(row).stroke"
+                      stroke-width="2"
+                      style="cursor: pointer"
+                      @click="selectRow(row)"
+                    />
+                  </g>
+                </svg>
+              </div>
+            </template>
           </div>
+        </section>
+      </div>
+    </template>
+
+    <!-- 视图 2：批次问题汇总 -->
+    <div v-else-if="activeTab === 'issues'" class="issues-panel" v-loading="issueActionBusy">
+      <div class="issues-toolbar">
+        <div class="issues-toolbar-left">
+          <el-select
+            v-if="batches.length > 1"
+            :model-value="selectedBatchId"
+            size="small"
+            style="width: 200px"
+            @change="(val: string) => loadBatch(val)"
+          >
+            <el-option v-for="b in batches" :key="b.batchId" :label="`${b.batchId} (${b.pageCount}页)`" :value="b.batchId" />
+          </el-select>
+          <strong v-else>{{ selectedBatchId }}</strong>
+          <el-tag v-if="batchPublishState" :type="publishStatusMeta.type" size="small">{{ publishStatusMeta.label }}</el-tag>
+          <el-tag v-if="batchDirtySincePublish" type="warning" size="small">已修改 · 待更新</el-tag>
         </div>
-      </el-tab-pane>
-
-      <!-- Tab 3: 原件与离线备份 -->
-      <el-tab-pane label="3. 原件与离线备份" name="backup">
-        <div class="backup-panel">
-          <div class="backup-actions">
-            <el-button v-if="canExport" type="primary" :loading="backupBusy" @click="runAuditOriginals">
-              校验全部原件完整性
-            </el-button>
-            <el-button v-if="canExport" type="success" :loading="backupBusy" @click="exportOfflineBackup">
-              导出离线备份包 (.ljarchive)
-            </el-button>
-            <el-button v-if="canExport" :loading="backupBusy" @click="restoreOfflineBackup('fresh-directory')">
-              换机空目录恢复
-            </el-button>
-            <el-button
-              v-if="canExport"
-              type="warning"
-              :loading="backupBusy"
-              @click="restoreOfflineBackup('replace-archive-only')"
-            >
-              仅覆盖恢复档案
-            </el-button>
-          </div>
-
-          <el-descriptions v-if="overview" :column="4" border size="small" style="margin-top: 16px">
-            <el-descriptions-item label="归档单位">{{ overview.unit.unitKey }}</el-descriptions-item>
-            <el-descriptions-item label="批次数">{{ overview.stats.batches }}</el-descriptions-item>
-            <el-descriptions-item label="已归档原件">{{ overview.stats.files }} 份</el-descriptions-item>
-            <el-descriptions-item label="已匹配行">{{ overview.stats.activeBindings }} 行</el-descriptions-item>
-          </el-descriptions>
-
-          <el-alert
-            v-if="auditSummary"
-            :type="auditSummary.healthy ? 'success' : 'error'"
-            show-icon
-            :closable="false"
-            style="margin-top: 16px"
-            :title="`核验完成（${auditSummary.checkedAt}）：总原件 ${auditSummary.totalDbFiles}，完整 ${auditSummary.verifiedCount}，缺失 ${auditSummary.missingCount}，损坏 ${auditSummary.corruptedCount}，孤立文件 ${auditSummary.orphanCount}`"
-          />
+        <div class="issues-toolbar-right">
+          <el-button
+            v-if="canReview && (batchPublishState?.unmatchedRowCount ?? 0) > 0"
+            size="small"
+            @click="skipAllUnmatchedInBatch"
+          >
+            一键跳过查无此人 ({{ batchPublishState?.unmatchedRowCount }})
+          </el-button>
+          <el-button
+            v-if="canReview && batchPublishState && batchPublishState.status !== 'published'"
+            size="small"
+            type="success"
+            :loading="publishBusy"
+            @click="confirmPublishBatch"
+          >
+            确认发布
+          </el-button>
+          <el-button
+            v-if="canReview && batchPublishState && batchPublishState.status === 'published'"
+            size="small"
+            type="primary"
+            :loading="publishBusy"
+            @click="confirmPublishBatch"
+          >
+            更新发布{{ batchDirtySincePublish ? ' *' : '' }}
+          </el-button>
         </div>
-      </el-tab-pane>
-    </el-tabs>
+      </div>
+
+      <div class="issues-filter-bar" v-if="batchPublishState">
+        <el-radio-group v-model="issueFilter" size="small">
+          <el-radio-button value="all">全部 ({{ batchIssues.length }})</el-radio-button>
+          <el-radio-button value="duplicate_name">重名 ({{ batchPublishState.duplicateRowCount }})</el-radio-button>
+          <el-radio-button value="suspected_void">疑似划掉 ({{ batchPublishState.suspectedVoidCount }})</el-radio-button>
+          <el-radio-button value="unmatched">查无此人 ({{ batchPublishState.unmatchedRowCount }})</el-radio-button>
+          <el-radio-button value="other">未识别/未知 ({{ batchOtherIssueCount }})</el-radio-button>
+        </el-radio-group>
+        <span class="issues-tip">未确认项发布时自动跳过，修完点「更新发布」即可补发。</span>
+      </div>
+
+      <div class="table-fill">
+        <el-table v-if="filteredBatchIssues.length > 0" :data="filteredBatchIssues" size="small" height="100%">
+          <el-table-column label="位置" width="108" align="center">
+            <template #default="{ row }">
+              第{{ row.pageNo }}页 {{ row.rowIndex !== undefined ? `· 第${row.rowIndex + 1}行` : '' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="类型" width="96" align="center">
+            <template #default="{ row }">
+              <el-tag :type="issueKindBadge(row.kind).type" size="small">{{ issueKindBadge(row.kind).label }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="姓名" width="96">
+            <template #default="{ row }"><strong>{{ row.name }}</strong></template>
+          </el-table-column>
+          <el-table-column label="说明" min-width="260">
+            <template #default="{ row }">
+              <div class="cell-note" :class="{ 'is-danger': row.kind === 'duplicate_name' }">{{ row.note }}</div>
+              <div
+                v-if="canReview && row.kind === 'duplicate_name' && row.duplicateCandidates?.length"
+                class="dup-candidates"
+              >
+                <el-button
+                  v-for="cand in row.duplicateCandidates"
+                  :key="cand.key"
+                  size="small"
+                  type="danger"
+                  plain
+                  @click="quickAssignIssueTeacher(row, cand.key)"
+                >
+                  {{ cand.name }}（{{ cand.workStartMonth || cand.category }}{{ cand.identityLast4 ? ' · ' + cand.identityLast4 : '' }}）
+                </el-button>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="186" align="right" fixed="right">
+            <template #default="{ row }">
+              <div class="row-actions">
+                <el-button size="small" type="primary" link @click="locateIssueInWorkspace(row)">定位原图</el-button>
+                <template v-if="canReview && row.kind === 'suspected_void'">
+                  <el-button size="small" type="danger" link @click="markIssueVoided(row)">作废</el-button>
+                  <el-button size="small" type="success" link @click="dismissIssueSuspectedVoid(row)">保留</el-button>
+                </template>
+                <template v-else-if="canReview && row.kind === 'unmatched'">
+                  <el-button size="small" link @click="skipIssueUnmatched(row)">跳过</el-button>
+                </template>
+                <template v-else-if="canCollect && row.kind === 'unprocessed_page'">
+                  <el-button size="small" type="primary" link :disabled="!ocrStatus?.available" @click="runOcrForIssuePage(row)">
+                    识别
+                  </el-button>
+                </template>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <div v-else class="issues-empty">
+          <strong>{{ batchIssues.length === 0 ? '当前批次无异常问题' : '该分类下暂无问题' }}</strong>
+          <span>可直接发布，或随时回来修改后点击「更新发布」。</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 视图 3：原件与离线备份 -->
+    <div v-else class="backup-panel">
+      <div class="backup-actions">
+        <el-button v-if="canExport" type="primary" :loading="backupBusy" @click="runAuditOriginals">
+          校验原件完整性
+        </el-button>
+        <el-button v-if="canExport" type="success" :loading="backupBusy" @click="exportOfflineBackup">
+          导出离线备份 (.ljarchive)
+        </el-button>
+        <el-button v-if="canExport" :loading="backupBusy" @click="restoreOfflineBackup('fresh-directory')">
+          换机空目录恢复
+        </el-button>
+        <el-button v-if="canExport" type="warning" :loading="backupBusy" @click="restoreOfflineBackup('replace-archive-only')">
+          仅覆盖恢复档案
+        </el-button>
+      </div>
+
+      <el-descriptions v-if="overview" :column="4" border size="small" style="margin-top: 16px">
+        <el-descriptions-item label="归档单位">{{ overview.unit.unitKey }}</el-descriptions-item>
+        <el-descriptions-item label="批次数">{{ overview.stats.batches }}</el-descriptions-item>
+        <el-descriptions-item label="原件数">{{ overview.stats.files }} 份</el-descriptions-item>
+        <el-descriptions-item label="已匹配">{{ overview.stats.activeBindings }} 行</el-descriptions-item>
+      </el-descriptions>
+
+      <el-alert
+        v-if="auditSummary"
+        :type="auditSummary.healthy ? 'success' : 'error'"
+        show-icon
+        :closable="false"
+        style="margin-top: 16px"
+        :title="`核验完成（${auditSummary.checkedAt}）：总原件 ${auditSummary.totalDbFiles}，完整 ${auditSummary.verifiedCount}，缺失 ${auditSummary.missingCount}，损坏 ${auditSummary.corruptedCount}，孤立 ${auditSummary.orphanCount}`"
+      />
+    </div>
+
+    <!-- 拖入图片全屏提示层 -->
+    <div v-if="isDraggingFiles" class="drop-overlay">
+      <span>松开鼠标即可导入 JPG / PNG 扫描件</span>
+    </div>
 
     <!-- 改 OCR 错字并自动重配弹窗 -->
     <el-dialog v-model="fixDialogVisible" title="修正识别错字并重新自动匹配" width="640px">
@@ -1786,95 +1787,138 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .archive-page {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: 14px 18px;
-  gap: 10px;
-  overflow: auto;
+  padding: 10px 14px;
+  gap: 8px;
+  overflow: hidden;
+  box-sizing: border-box;
 }
-.archive-header {
+.archive-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-shrink: 0;
 }
-.archive-title-block h2 {
-  margin: 0;
-  font-size: 18px;
-}
-.archive-subtitle {
-  font-size: 12px;
-  color: var(--text-3);
-}
-.archive-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.watcher-bar {
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  padding: 10px 12px;
-  margin-bottom: 10px;
-  transition: border-color 0.15s, background 0.15s;
-}
-.watcher-bar.is-dragging {
-  border-color: var(--primary);
-  background: var(--primary-soft);
-}
-.watcher-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.watcher-info {
+.topbar-left,
+.topbar-right {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
 }
-.watcher-path code {
-  font-family: var(--mono);
-  background: var(--gray-soft);
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-.watcher-busy {
-  color: var(--primary);
+.topbar-title {
+  margin: 0;
+  font-size: 16px;
   font-weight: 600;
 }
-.watcher-actions {
-  display: flex;
+.nav-pills {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  background: var(--gray-soft, #f1f5f9);
+  border-radius: 6px;
 }
-.watcher-hint {
-  margin-top: 6px;
+.nav-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.nav-pill.active {
+  background: var(--surface, #fff);
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.pill-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #fee2e2;
+  color: #dc2626;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.watch-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
   font-size: 12px;
-  color: var(--text-3);
+  cursor: pointer;
 }
-.alert-strip {
+.watch-trigger:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.watch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+.watch-trigger.running .watch-dot {
+  background: #16a34a;
+}
+.watch-popover {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.watch-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.watch-pop-path {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-2);
+  background: var(--gray-soft);
+  padding: 5px 8px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+.watch-pop-actions {
+  display: flex;
+  align-items: center;
   gap: 6px;
-  margin-bottom: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.watcher-busy,
+.batch-progress {
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
 }
 .publish-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 10px;
-  padding: 8px 12px;
+  padding: 6px 12px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  margin-bottom: 10px;
+  flex-shrink: 0;
 }
 .publish-summary,
 .publish-actions {
@@ -1883,9 +1927,12 @@ onBeforeUnmount(() => {
   gap: 8px;
   flex-wrap: wrap;
 }
+.batch-title {
+  font-size: 13px;
+}
 .stat-pill {
   font-size: 12px;
-  padding: 2px 8px;
+  padding: 1px 8px;
   border-radius: 999px;
 }
 .stat-pill.ok {
@@ -1905,38 +1952,64 @@ onBeforeUnmount(() => {
   background: var(--gray-soft);
   color: var(--text-3);
 }
+.stat-pill.clickable {
+  cursor: pointer;
+}
+.stat-pill.clickable:hover {
+  opacity: 0.82;
+}
 .workspace-grid {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 200px minmax(430px, 1.15fr) minmax(380px, 1fr);
-  gap: 12px;
-  align-items: start;
+  grid-template-columns: 152px minmax(380px, 1fr) minmax(420px, 1.25fr);
+  gap: 10px;
 }
 .sidebar-pane,
 .rows-pane,
 .preview-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 10px;
+  padding: 8px 10px;
 }
 .pane-title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: 12px;
+  color: var(--text-2);
   margin-bottom: 6px;
+  flex-shrink: 0;
 }
-.batch-list,
-.page-list {
-  max-height: 240px;
+.batch-list {
+  max-height: 120px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.page-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .list-item {
-  padding: 6px 8px;
+  padding: 5px 8px;
   border-radius: 4px;
   cursor: pointer;
   border: 1px solid transparent;
+}
+.page-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
 }
 .list-item:hover {
   background: var(--surface-2);
@@ -1948,7 +2021,6 @@ onBeforeUnmount(() => {
 .item-main {
   font-weight: 600;
   font-size: 12px;
-  word-break: break-all;
 }
 .item-sub {
   font-size: 11px;
@@ -1959,23 +2031,42 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   font-weight: 600;
+  font-size: 12.5px;
+  flex-shrink: 0;
 }
+.pane-toolbar-left,
 .toolbar-btns {
   display: flex;
+  align-items: center;
   gap: 6px;
+}
+.table-fill {
+  flex: 1;
+  min-height: 0;
+}
+.name-main {
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1.3;
 }
 .cell-sub {
   font-size: 11px;
   color: var(--text-3);
 }
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 .cell-summary {
   font-size: 12px;
-  color: var(--text);
+  color: var(--text-2);
 }
 .cell-note {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-3);
   margin-top: 2px;
 }
@@ -1987,25 +2078,26 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 6px;
+  margin-top: 4px;
 }
 .row-actions {
   display: flex;
+  justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 2px;
 }
 .preview-body {
-  min-height: 480px;
-  max-height: 560px;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   background: var(--surface-2);
   border-radius: 4px;
-  padding: 8px;
+  padding: 6px;
 }
 .mask-preview-box {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 .mask-caption {
   font-size: 12px;
@@ -2013,23 +2105,17 @@ onBeforeUnmount(() => {
   background: #fff;
   border: 1px solid var(--border);
   border-radius: 4px;
-  padding: 6px 8px;
+  padding: 5px 8px;
 }
-.mask-canvas {
-  width: 100%;
-  height: auto;
-  display: block;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-}
-.original-svg-wrap {
-  position: relative;
-  width: 100%;
-}
+.mask-canvas,
 .original-img {
   width: 100%;
   height: auto;
   display: block;
+}
+.original-svg-wrap {
+  position: relative;
+  width: 100%;
 }
 .original-overlay {
   position: absolute;
@@ -2043,6 +2129,52 @@ onBeforeUnmount(() => {
   padding: 28px 12px;
   font-size: 12px;
 }
+.issues-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+}
+.issues-toolbar,
+.issues-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.issues-toolbar-left,
+.issues-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.issues-tip {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.issues-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 56px 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  color: var(--text-2);
+}
+.issues-empty strong {
+  color: #15803d;
+  font-size: 14px;
+}
 .backup-panel {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -2053,6 +2185,21 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+}
+.drop-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--primary);
+  border-radius: 10px;
+  background: rgba(239, 246, 255, 0.9);
+  color: var(--primary);
+  font-size: 16px;
+  font-weight: 600;
+  pointer-events: none;
 }
 .fix-grid {
   display: grid;
@@ -2078,80 +2225,5 @@ onBeforeUnmount(() => {
 .zoom-img {
   max-width: 100%;
   height: auto;
-}
-.issue-summary-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
-  border-radius: var(--radius);
-  border: 1px solid #cbd5e1;
-  background: #f8fafc;
-  color: #334155;
-  font-size: 12.5px;
-}
-.issue-summary-banner.has-critical {
-  border-color: #fde68a;
-  background: #fffbeb;
-  color: #92400e;
-}
-.stat-pill.clickable {
-  cursor: pointer;
-}
-.stat-pill.clickable:hover {
-  opacity: 0.85;
-  text-decoration: underline;
-}
-.issues-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 14px 16px;
-}
-.issues-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.issues-toolbar-left,
-.issues-toolbar-right {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.issues-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.issues-tip {
-  font-size: 12px;
-  color: var(--text-2);
-}
-.issues-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 48px 16px;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius);
-  color: var(--text-2);
-  text-align: center;
-}
-.issues-empty strong {
-  color: #15803d;
-  font-size: 14px;
 }
 </style>
