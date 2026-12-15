@@ -855,10 +855,11 @@ export function getEnrichedArchivePageDetail(
   db: Database,
   unitId: string,
   pageId: string,
-  unitKey?: string
+  unitKey?: string,
+  preloadedTeachers?: readonly ArchiveTeacherCandidate[]
 ): ArchivePageDetail {
   const detail = getArchivePageDetail(db, unitId, pageId)
-  const teachers = buildSchoolTeacherIndex(db, unitKey)
+  const teachers = preloadedTeachers ?? buildSchoolTeacherIndex(db, unitKey)
   const indexByName = buildNameLookup(teachers)
   const decisions = loadPageRowDecisions(db, unitId, pageId)
   const headings = detail.layoutMeta?.headings ?? []

@@ -480,6 +480,26 @@ export type ArchivePageWhitelistMaskLayout = {
 
 export type ArchiveBatchPublishStatus = 'draft' | 'published' | 'recalled'
 
+export type ArchiveBatchIssueKind =
+  | 'duplicate_name'
+  | 'suspected_void'
+  | 'unmatched'
+  | 'unknown_layout'
+  | 'unprocessed_page'
+
+export type ArchiveBatchIssueItem = {
+  kind: ArchiveBatchIssueKind
+  pageId: string
+  pageNo: number
+  rowId?: string
+  runId?: string
+  rowIndex?: number
+  name: string
+  changeSummary: string
+  note: string
+  duplicateCandidates?: ArchiveTeacherCandidate[]
+}
+
 export type ArchiveBatchPublishState = {
   batchId: string
   status: ArchiveBatchPublishStatus
@@ -493,6 +513,9 @@ export type ArchiveBatchPublishState = {
   unmatchedRowCount: number
   voidedRowCount: number
   localOnlyRowCount: number
+  unprocessedPageCount: number
+  unknownLayoutRowCount: number
+  issues: ArchiveBatchIssueItem[]
 }
 
 export type ArchivePublishPayloadItem = {

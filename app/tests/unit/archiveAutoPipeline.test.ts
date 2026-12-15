@@ -302,12 +302,21 @@ describe('阶段 2：工资档案极简自动化流水线（监听入库 / 划�
     expect(mask.summaryRowIds).toEqual([detail.rows[5].rowId])
     expect(mask.rowBoxes[detail.rows[5].rowId]).toBeUndefined()
 
-    // 未解决重名时严禁发布
-    expect(() => publishArchiveBatch(db, unit.unitId, '2026-职称变动', unit.unitKey, '财务甲')).toThrow(
-      /全校重名待选/
-    )
+    // 不论是否仍存在重名或疑似划掉，均可直接确认发布；但未确认行绝不进入发布包，且在 issues 汇总清单中清晰提醒
+    const initialPub = publishArchiveBatch(db, unit.unitId, '2026-职称变动', unit.unitKey, '财务甲')
+    expect(initialPub.status).toBe('published')
+    expect(initialPub.readyRowCount).toBe(2)
+    expect(initialPub.duplicateRowCount).toBe(1)
+    expect(initialPub.suspectedVoidCount).toBe(1)
+    expect(initialPub.unmatchedRowCount).toBe(1)
+    expect(initialPub.issues.map((i) => i.kind)).toEqual(['duplicate_name', 'suspected_void', 'unmatched'])
 
-    // 一键解决重名：点选 2018-09 入职的王芳（后4位 8910）
+    const partialPayload = buildArchiveBatchPublishPayload(db, originalsRoot, unit, '2026-职称变动', '财务甲', {
+      includeCompressedImages: false
+    })
+    expect(partialPayload.items).toHaveLength(2) // 仅放行已就绪的 2 条，重名与划掉行严格暂不公开
+
+    // 已发布状态下无需先撤回，直接回来解决重名：点选 2018-09 入职的王芳（后4位 8910）
     const targetWangFang = detail.rows[2].duplicateCandidates!.find((c) => c.identityLast4 === '8910')!
     const afterAssign = assignArchiveRowTeacher(
       db,
@@ -317,11 +326,6 @@ describe('阶段 2：工资档案极简自动化流水线（监听入库 / 划�
     )
     expect(afterAssign.rows[2].matchStatus).toBe('ready')
     expect(afterAssign.rows[2].matchedTeacher?.identityLast4).toBe('8910')
-
-    // 仍有疑似划掉行时同样拦截发布
-    expect(() => publishArchiveBatch(db, unit.unitId, '2026-职称变动', unit.unitKey, '财务甲')).toThrow(
-      /疑似手写划掉/
-    )
 
     // 先演示「保留有效」后再标作废（或保留有效自动匹配李雷）
     const afterDismiss = dismissSuspectedVoidAndRematch(
@@ -366,11 +370,12 @@ describe('阶段 2：工资档案极简自动化流水线（监听入库 / 划�
     expect(afterFix.rows[4].matchStatus).toBe('ready')
     expect(afterFix.rows[4].matchedTeacher?.identityLast4).toBe('2222')
 
-    // 确认发布成功（draft -> published）
+    // 直接在已发布状态下点击「更新发布」，补发新修好的记录并清空问题清单
     const published = publishArchiveBatch(db, unit.unitId, '2026-职称变动', unit.unitKey, '财务甲')
     expect(published.status).toBe('published')
     expect(published.readyRowCount).toBe(4)
     expect(published.voidedRowCount).toBe(1)
+    expect(published.issues).toEqual([])
 
     // 校验发布载荷与核验包导出：仅含 4 条就绪记录，不含作废行与合计行
     const payload = buildArchiveBatchPublishPayload(db, originalsRoot, unit, '2026-职称变动', '财务甲', {

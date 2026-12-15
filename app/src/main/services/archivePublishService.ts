@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import type { Database } from 'better-sqlite3'
 import type {
+  ArchiveBatchIssueItem,
+  ArchiveBatchIssueKind,
   ArchiveBatchPublishPayload,
   ArchiveBatchPublishState,
   ArchiveBatchPublishStatus,
@@ -15,7 +17,7 @@ import type {
 } from '../../shared/archiveTypes'
 import { getUniqueDataOutputPath } from '../config/paths'
 import { listArchiveBatchPages } from './archiveService'
-import { getEnrichedArchivePageDetail } from './archiveAutoMatchService'
+import { buildSchoolTeacherIndex, getEnrichedArchivePageDetail } from './archiveAutoMatchService'
 import { readArchiveOriginal } from './archiveStorage'
 
 export const ARCHIVE_PUBLISH_MAX_IMAGE_BYTES = 500 * 1024 // <= 500 KB（对齐服务中台规范）
@@ -150,7 +152,15 @@ function persistPublishMeta(db: Database, unitId: string, meta: StoredPublishMet
   }
 }
 
-/** 汇总指定批次的匹配就绪/重名/划掉/未匹配统计与当前发布状态（draft / published / recalled）。 */
+const ISSUE_KIND_ORDER: Record<ArchiveBatchIssueKind, number> = {
+  duplicate_name: 0,
+  suspected_void: 1,
+  unknown_layout: 2,
+  unprocessed_page: 3,
+  unmatched: 4
+}
+
+/** 汇总指定批次的匹配就绪/重名/划掉/未匹配/未识别页统计、整批问题清单与当前发布状态。 */
 export function getArchiveBatchPublishState(
   db: Database,
   unitId: string,
@@ -159,6 +169,7 @@ export function getArchiveBatchPublishState(
 ): ArchiveBatchPublishState {
   const meta = loadStoredPublishMeta(db, unitId, batchId)
   const pages = listArchiveBatchPages(db, unitId, batchId)
+  const teachers = buildSchoolTeacherIndex(db, unitKey)
 
   let readyRowCount = 0
   let duplicateRowCount = 0
@@ -166,20 +177,97 @@ export function getArchiveBatchPublishState(
   let unmatchedRowCount = 0
   let voidedRowCount = 0
   let localOnlyRowCount = 0
+  let unprocessedPageCount = 0
+  let unknownLayoutRowCount = 0
+  const issues: ArchiveBatchIssueItem[] = []
 
   for (const page of pages) {
-    const detail = getEnrichedArchivePageDetail(db, unitId, page.pageId, unitKey)
+    if (page.runCount === 0) {
+      unprocessedPageCount += 1
+      issues.push({
+        kind: 'unprocessed_page',
+        pageId: page.pageId,
+        pageNo: page.pageNo,
+        name: '整页未识别',
+        changeSummary: '',
+        note: '本页尚未执行离线 OCR 识别，发布时暂不含本页内容'
+      })
+      continue
+    }
+
+    const detail = getEnrichedArchivePageDetail(db, unitId, page.pageId, unitKey, teachers)
     const latestRunId = detail.runs[detail.runs.length - 1]?.runId ?? ''
     for (const row of detail.rows) {
       if (latestRunId && row.runId !== latestRunId) continue
-      if (row.matchStatus === 'ready') readyRowCount += 1
-      else if (row.matchStatus === 'duplicate_name') duplicateRowCount += 1
-      else if (row.matchStatus === 'suspected_void') suspectedVoidCount += 1
-      else if (row.matchStatus === 'unmatched') unmatchedRowCount += 1
-      else if (row.matchStatus === 'voided') voidedRowCount += 1
-      else if (row.matchStatus === 'local_only') localOnlyRowCount += 1
+      if (row.matchStatus === 'ready') {
+        readyRowCount += 1
+      } else if (row.matchStatus === 'duplicate_name') {
+        duplicateRowCount += 1
+        issues.push({
+          kind: 'duplicate_name',
+          pageId: page.pageId,
+          pageNo: page.pageNo,
+          rowId: row.rowId,
+          runId: row.runId,
+          rowIndex: row.rowIndex,
+          name: row.structured?.name || '（未识别姓名）',
+          changeSummary: row.structured?.changeSummary || '',
+          note: row.matchNote || '全校重名待选（暂不公开，确认后更新发布即可补发）',
+          duplicateCandidates: row.duplicateCandidates ?? []
+        })
+      } else if (row.matchStatus === 'suspected_void') {
+        suspectedVoidCount += 1
+        issues.push({
+          kind: 'suspected_void',
+          pageId: page.pageId,
+          pageNo: page.pageNo,
+          rowId: row.rowId,
+          runId: row.runId,
+          rowIndex: row.rowIndex,
+          name: row.structured?.name || '（未识别姓名）',
+          changeSummary: row.structured?.changeSummary || '',
+          note: row.matchNote || '疑似纸面手写划掉（暂不公开，请核对后标作废或保留有效）'
+        })
+      } else if (row.matchStatus === 'unmatched') {
+        unmatchedRowCount += 1
+        issues.push({
+          kind: 'unmatched',
+          pageId: page.pageId,
+          pageNo: page.pageNo,
+          rowId: row.rowId,
+          runId: row.runId,
+          rowIndex: row.rowIndex,
+          name: row.structured?.name || '（未识别姓名）',
+          changeSummary: row.structured?.changeSummary || '',
+          note: row.matchNote || '工资库未找到（可能已调出/辞职/退休，发布时自动跳过）'
+        })
+      } else if (row.matchStatus === 'voided') {
+        voidedRowCount += 1
+      } else if (row.matchStatus === 'local_only') {
+        localOnlyRowCount += 1
+      } else if (row.kind === 'unknown' && !row.voided) {
+        unknownLayoutRowCount += 1
+        issues.push({
+          kind: 'unknown_layout',
+          pageId: page.pageId,
+          pageNo: page.pageNo,
+          rowId: row.rowId,
+          runId: row.runId,
+          rowIndex: row.rowIndex,
+          name: row.structured?.name || '未知版式行',
+          changeSummary: row.rawCells.filter(Boolean).slice(0, 4).join(' / '),
+          note: row.matchNote || '未知版式待人工核对（发布时暂不公开）'
+        })
+      }
     }
   }
+
+  issues.sort((a, b) => {
+    const kDiff = ISSUE_KIND_ORDER[a.kind] - ISSUE_KIND_ORDER[b.kind]
+    if (kDiff !== 0) return kDiff
+    if (a.pageNo !== b.pageNo) return a.pageNo - b.pageNo
+    return (a.rowIndex ?? -1) - (b.rowIndex ?? -1)
+  })
 
   return {
     batchId,
@@ -193,11 +281,19 @@ export function getArchiveBatchPublishState(
     suspectedVoidCount,
     unmatchedRowCount,
     voidedRowCount,
-    localOnlyRowCount
+    localOnlyRowCount,
+    unprocessedPageCount,
+    unknownLayoutRowCount,
+    issues
   }
 }
 
-/** 财务确认发布批次（方案 A）：存在未解决的全校重名行时强拦停，防止错发给同名同事。 */
+/**
+ * 财务确认发布 / 更新发布批次：
+ * - 不论当前批次是否仍存在重名待选、疑似划掉或查无此人，均放行确认发布/更新发布，避免阻塞整批进度；
+ * - 实际发布载荷仅包含已明确就绪（ready）的教师行，重名/划掉/未匹配行自动暂不公开，严防错发；
+ * - 事后可在已发布状态下直接修改本批次并再次点击「更新发布」。
+ */
 export function publishArchiveBatch(
   db: Database,
   unitId: string,
@@ -209,19 +305,7 @@ export function publishArchiveBatch(
   if (!cleanActor) throw new Error('缺少经办人身份，无法确认发布。')
 
   const state = getArchiveBatchPublishState(db, unitId, batchId, unitKey)
-  if (state.duplicateRowCount > 0) {
-    throw new Error(
-      `本批次仍有 ${state.duplicateRowCount} 行「全校重名待选」，请先确认对应教师后再发布，严禁误发。`
-    )
-  }
-  if (state.suspectedVoidCount > 0) {
-    throw new Error(
-      `本批次仍有 ${state.suspectedVoidCount} 行「疑似手写划掉」，请先点「标作废」或「保留有效」后再发布。`
-    )
-  }
-  if (state.readyRowCount === 0) {
-    throw new Error('本批次当前没有已匹配就绪的教师记录，无法发布。')
-  }
+  const isUpdate = state.status === 'published'
 
   const now = new Date().toISOString()
   persistPublishMeta(
@@ -248,9 +332,14 @@ export function publishArchiveBatch(
     batchId,
     batchId,
     JSON.stringify({
+      isUpdate,
       readyRowCount: state.readyRowCount,
+      duplicateRowCount: state.duplicateRowCount,
+      suspectedVoidCount: state.suspectedVoidCount,
+      unmatchedRowCount: state.unmatchedRowCount,
       voidedRowCount: state.voidedRowCount,
-      localOnlyRowCount: state.localOnlyRowCount
+      localOnlyRowCount: state.localOnlyRowCount,
+      unprocessedPageCount: state.unprocessedPageCount
     })
   )
 
@@ -343,11 +432,12 @@ export function buildArchiveBatchPublishPayload(
 ): ArchiveBatchPublishPayload {
   const publishState = getArchiveBatchPublishState(db, unit.unitId, batchId, unit.unitKey)
   const batchPages = listArchiveBatchPages(db, unit.unitId, batchId)
+  const teachers = buildSchoolTeacherIndex(db, unit.unitKey)
   const pages: ArchivePublishPayloadPage[] = []
   const items: ArchivePublishPayloadItem[] = []
 
   for (const page of batchPages) {
-    const detail = getEnrichedArchivePageDetail(db, unit.unitId, page.pageId, unit.unitKey)
+    const detail = getEnrichedArchivePageDetail(db, unit.unitId, page.pageId, unit.unitKey, teachers)
     const layout = computePageWhitelistMaskLayout(detail)
     const latestRunId = detail.runs[detail.runs.length - 1]?.runId ?? ''
 

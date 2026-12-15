@@ -5,6 +5,8 @@ import type { PermissionId } from '@shared/permissions'
 import type {
   ArchiveAuditSummary,
   ArchiveBatchImportResult,
+  ArchiveBatchIssueItem,
+  ArchiveBatchIssueKind,
   ArchiveBatchOcrResult,
   ArchiveBatchPublishState,
   ArchiveBatchSummary,
@@ -39,7 +41,10 @@ const canViewOriginal = computed(() => hasPerm('archive.view_original'))
 const canReview = computed(() => hasPerm('archive.review'))
 const canExport = computed(() => hasPerm('archive.export'))
 
-const activeTab = ref<'workspace' | 'backup'>('workspace')
+const activeTab = ref<'workspace' | 'issues' | 'backup'>('workspace')
+const issueFilter = ref<'all' | 'duplicate_name' | 'suspected_void' | 'unmatched' | 'other'>('all')
+const batchDirtySincePublish = ref(false)
+const issueActionBusy = ref(false)
 const previewMode = ref<'mask' | 'original'>('mask')
 const loading = ref(false)
 const overview = ref<ArchiveOverview | null>(null)
@@ -108,15 +113,50 @@ const currentRunRows = computed<ArchiveRowDetail[]>(() => {
   return rows.filter((r) => r.runId === latestRunId.value)
 })
 
-const duplicateRowsOnPage = computed(() =>
-  currentRunRows.value.filter((r) => r.matchStatus === 'duplicate_name')
-)
-const suspectedVoidRowsOnPage = computed(() =>
-  currentRunRows.value.filter((r) => r.matchStatus === 'suspected_void')
-)
 const unmatchedRowsOnPage = computed(() =>
   currentRunRows.value.filter((r) => r.matchStatus === 'unmatched')
 )
+
+const batchIssues = computed<ArchiveBatchIssueItem[]>(() => batchPublishState.value?.issues ?? [])
+const batchCriticalIssueCount = computed(
+  () =>
+    (batchPublishState.value?.duplicateRowCount ?? 0) +
+    (batchPublishState.value?.suspectedVoidCount ?? 0) +
+    (batchPublishState.value?.unknownLayoutRowCount ?? 0) +
+    (batchPublishState.value?.unprocessedPageCount ?? 0)
+)
+const batchOtherIssueCount = computed(
+  () => (batchPublishState.value?.unknownLayoutRowCount ?? 0) + (batchPublishState.value?.unprocessedPageCount ?? 0)
+)
+const filteredBatchIssues = computed<ArchiveBatchIssueItem[]>(() => {
+  const list = batchIssues.value
+  if (issueFilter.value === 'all') return list
+  if (issueFilter.value === 'other') {
+    return list.filter((item) => item.kind === 'unknown_layout' || item.kind === 'unprocessed_page')
+  }
+  return list.filter((item) => item.kind === issueFilter.value)
+})
+
+function issueKindBadge(kind: ArchiveBatchIssueKind): { label: string; type: 'danger' | 'warning' | 'info' } {
+  switch (kind) {
+    case 'duplicate_name':
+      return { label: '重名待选', type: 'danger' }
+    case 'suspected_void':
+      return { label: '疑似划掉', type: 'warning' }
+    case 'unmatched':
+      return { label: '查无此人(跳过)', type: 'info' }
+    case 'unknown_layout':
+      return { label: '未知版式', type: 'warning' }
+    case 'unprocessed_page':
+      return { label: '未识别页', type: 'warning' }
+  }
+}
+
+function markEditedIfPublished(): void {
+  if (batchPublishState.value?.status === 'published') {
+    batchDirtySincePublish.value = true
+  }
+}
 
 const activeRow = computed<ArchiveRowDetail | null>(() => {
   if (!activeRowId.value) return currentRunRows.value.find((r) => r.matchStatus === 'ready') ?? currentRunRows.value[0] ?? null
@@ -359,6 +399,9 @@ async function refreshWatcherOnly(): Promise<void> {
 }
 
 async function loadBatch(batchId: string): Promise<void> {
+  if (selectedBatchId.value !== batchId) {
+    batchDirtySincePublish.value = false
+  }
   selectedBatchId.value = batchId
   const [pageList, pubState] = await Promise.all([
     window.salaryApi.payrollArchive.listPages(batchId),
@@ -615,6 +658,7 @@ async function quickAssignTeacher(row: ArchiveRowDetail, teacherKey: string): Pr
     })
     batchPublishState.value = await window.salaryApi.payrollArchive.getBatchPublishState(selectedBatchId.value)
     activeRowId.value = row.rowId
+    markEditedIfPublished()
     ElMessage.success('已确认对应教师，该行已就绪')
     await nextTick()
     await renderWhitelistMaskCanvas()
@@ -658,6 +702,7 @@ async function saveFixAndRematch(): Promise<void> {
     })
     batchPublishState.value = await window.salaryApi.payrollArchive.getBatchPublishState(selectedBatchId.value)
     fixDialogVisible.value = false
+    markEditedIfPublished()
     ElMessage.success('已保存修正内容并重新自动匹配')
     await nextTick()
     await renderWhitelistMaskCanvas()
@@ -678,6 +723,7 @@ async function markVoided(row: ArchiveRowDetail): Promise<void> {
       reason: '纸面划掉/作废'
     })
     ElMessage.success('已标记作废，不会向教师公开')
+    markEditedIfPublished()
     await loadBatch(selectedBatchId.value)
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
@@ -692,6 +738,7 @@ async function dismissSuspectedVoid(row: ArchiveRowDetail): Promise<void> {
       rowId: row.rowId
     })
     batchPublishState.value = await window.salaryApi.payrollArchive.getBatchPublishState(selectedBatchId.value)
+    markEditedIfPublished()
     ElMessage.success('已确认保留有效并重新匹配')
     await nextTick()
     await renderWhitelistMaskCanvas()
@@ -709,6 +756,7 @@ async function toggleLocalOnly(row: ArchiveRowDetail, localOnly: boolean): Promi
       localOnly
     })
     batchPublishState.value = await window.salaryApi.payrollArchive.getBatchPublishState(selectedBatchId.value)
+    markEditedIfPublished()
     ElMessage.success(localOnly ? '已跳过该行（仅本地留档，不对教师公开）' : '已恢复公开匹配')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
@@ -751,23 +799,169 @@ async function openHistoryLookup(row: ArchiveRowDetail): Promise<void> {
 
 async function confirmPublishBatch(): Promise<void> {
   if (!selectedBatchId.value || !batchPublishState.value) return
+  const st = batchPublishState.value
+  const isUpdate = st.status === 'published'
+  const skippedNotes: string[] = []
+  if (st.duplicateRowCount > 0) skippedNotes.push(`重名待选 ${st.duplicateRowCount} 条`)
+  if (st.suspectedVoidCount > 0) skippedNotes.push(`疑似划掉 ${st.suspectedVoidCount} 条`)
+  if (st.unmatchedRowCount > 0) skippedNotes.push(`查无此人 ${st.unmatchedRowCount} 条`)
+  if (st.unknownLayoutRowCount > 0) skippedNotes.push(`未知版式 ${st.unknownLayoutRowCount} 条`)
+  if (st.unprocessedPageCount > 0) skippedNotes.push(`未识别页 ${st.unprocessedPageCount} 页`)
+  if (st.voidedRowCount > 0) skippedNotes.push(`已作废 ${st.voidedRowCount} 条`)
+  if (st.localOnlyRowCount > 0) skippedNotes.push(`仅留档 ${st.localOnlyRowCount} 条`)
+
+  const summaryMsg = isUpdate
+    ? `确认更新发布批次「${selectedBatchId.value}」？本次将按最新核对结果更新 ${st.readyRowCount} 条就绪教师记录。`
+    : `确认发布批次「${selectedBatchId.value}」？本次将发布 ${st.readyRowCount} 条已匹配就绪的教师记录。`
+  const detailMsg = skippedNotes.length
+    ? `\n\n以下未确认/跳过项将暂不公开（严防错发，可随时在「2. 批次问题汇总」修正后点「更新发布」）：${skippedNotes.join('、')}。`
+    : '\n\n当前批次无未处理异常。'
+
   try {
-    await ElMessageBox.confirm(
-      `确认发布批次「${selectedBatchId.value}」？本次将确认就绪 ${batchPublishState.value.readyRowCount} 条教师变动明细（作废 ${batchPublishState.value.voidedRowCount} 条、仅本地留档 ${batchPublishState.value.localOnlyRowCount} 条、查无此人 ${batchPublishState.value.unmatchedRowCount} 条均自动跳过不公开）。`,
-      '确认发布（方案 A）',
-      { type: 'warning', confirmButtonText: '确认发布', cancelButtonText: '取消' }
-    )
+    await ElMessageBox.confirm(summaryMsg + detailMsg, isUpdate ? '更新发布批次' : '确认发布批次', {
+      type: skippedNotes.length ? 'warning' : 'info',
+      confirmButtonText: isUpdate ? '更新发布' : '确认发布',
+      cancelButtonText: '取消'
+    })
   } catch {
     return
   }
   publishBusy.value = true
   try {
     batchPublishState.value = await window.salaryApi.payrollArchive.publishBatch(selectedBatchId.value)
-    ElMessage.success('批次已确认发布，已就绪待对接中台或导出核验包')
+    batchDirtySincePublish.value = false
+    ElMessage.success(
+      isUpdate
+        ? `批次已更新发布（当前就绪 ${batchPublishState.value.readyRowCount} 条）`
+        : `批次已确认发布（就绪 ${batchPublishState.value.readyRowCount} 条，未确认项已自动暂不公开）`
+    )
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
     publishBusy.value = false
+  }
+}
+
+async function locateIssueInWorkspace(issue: ArchiveBatchIssueItem): Promise<void> {
+  activeTab.value = 'workspace'
+  if (issue.rowId) activeRowId.value = issue.rowId
+  previewMode.value = 'original'
+  await loadPageDetail(issue.pageId)
+  if (issue.rowId) {
+    activeRowId.value = issue.rowId
+  }
+}
+
+async function quickAssignIssueTeacher(issue: ArchiveBatchIssueItem, teacherKey: string): Promise<void> {
+  if (!issue.rowId || !issue.runId || !teacherKey) return
+  issueActionBusy.value = true
+  try {
+    await window.salaryApi.payrollArchive.assignRowTeacher({
+      pageId: issue.pageId,
+      rowId: issue.rowId,
+      runId: issue.runId,
+      teacherKey
+    })
+    markEditedIfPublished()
+    ElMessage.success('已确认对应教师，修改后请点「更新发布」同步结果')
+    await loadBatch(selectedBatchId.value)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    issueActionBusy.value = false
+  }
+}
+
+async function markIssueVoided(issue: ArchiveBatchIssueItem): Promise<void> {
+  if (!issue.rowId || !issue.runId) return
+  issueActionBusy.value = true
+  try {
+    await window.salaryApi.payrollArchive.markRowVoided({
+      pageId: issue.pageId,
+      rowId: issue.rowId,
+      runId: issue.runId,
+      reason: '纸面划掉/作废'
+    })
+    markEditedIfPublished()
+    ElMessage.success('已标记作废')
+    await loadBatch(selectedBatchId.value)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    issueActionBusy.value = false
+  }
+}
+
+async function dismissIssueSuspectedVoid(issue: ArchiveBatchIssueItem): Promise<void> {
+  if (!issue.rowId) return
+  issueActionBusy.value = true
+  try {
+    await window.salaryApi.payrollArchive.dismissSuspectedVoid({
+      pageId: issue.pageId,
+      rowId: issue.rowId
+    })
+    markEditedIfPublished()
+    ElMessage.success('已确认保留有效并自动重新匹配')
+    await loadBatch(selectedBatchId.value)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    issueActionBusy.value = false
+  }
+}
+
+async function skipIssueUnmatched(issue: ArchiveBatchIssueItem): Promise<void> {
+  if (!issue.rowId) return
+  issueActionBusy.value = true
+  try {
+    await window.salaryApi.payrollArchive.setRowLocalOnly({
+      pageId: issue.pageId,
+      rowId: issue.rowId,
+      localOnly: true
+    })
+    markEditedIfPublished()
+    ElMessage.success('已跳过该行（仅本地留档）')
+    await loadBatch(selectedBatchId.value)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    issueActionBusy.value = false
+  }
+}
+
+async function skipAllUnmatchedInBatch(): Promise<void> {
+  const targets = batchIssues.value.filter((item) => item.kind === 'unmatched' && item.rowId)
+  if (!targets.length) return
+  issueActionBusy.value = true
+  try {
+    for (const item of targets) {
+      await window.salaryApi.payrollArchive.setRowLocalOnly({
+        pageId: item.pageId,
+        rowId: item.rowId!,
+        localOnly: true
+      })
+    }
+    markEditedIfPublished()
+    ElMessage.success(`已一键跳过本批次全部 ${targets.length} 条查无此人记录`)
+    await loadBatch(selectedBatchId.value)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    issueActionBusy.value = false
+  }
+}
+
+async function runOcrForIssuePage(issue: ArchiveBatchIssueItem): Promise<void> {
+  issueActionBusy.value = true
+  try {
+    const res = await window.salaryApi.payrollArchive.runPageOcr(issue.pageId)
+    markEditedIfPublished()
+    ElMessage.success(`第 ${issue.pageNo} 页识别完成：${res.rowCount} 行`)
+    await loadBatch(selectedBatchId.value)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    issueActionBusy.value = false
   }
 }
 
@@ -981,29 +1175,21 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- 顶部异常强提醒条 -->
-        <div class="alert-strip" v-if="batchPublishState">
-          <el-alert
-            v-if="batchPublishState.duplicateRowCount > 0"
-            type="error"
-            show-icon
-            :closable="false"
-            :title="`全校重名强提醒：本批次有 ${batchPublishState.duplicateRowCount} 行重名未确认（本页 ${duplicateRowsOnPage.length} 行），系统已阻止自动绑定与发布，请核对部门/参加工作时间/身份证后4位后一键点选！`"
-          />
-          <el-alert
-            v-if="batchPublishState.suspectedVoidCount > 0"
-            type="warning"
-            show-icon
-            :closable="false"
-            :title="`疑似划掉拦截：本批次有 ${batchPublishState.suspectedVoidCount} 行检测到纸面手写横线划掉（本页 ${suspectedVoidRowsOnPage.length} 行），请点「标作废」或「保留有效」`"
-          />
-          <el-alert
-            v-if="batchPublishState.unmatchedRowCount > 0"
-            type="info"
-            show-icon
-            :closable="false"
-            :title="`非在库人员提示：本批次有 ${batchPublishState.unmatchedRowCount} 行查无此人（本页 ${unmatchedRowsOnPage.length} 行，多为已调出、辞职或退休人员），发布时自动跳过，无需逐条处理；若为识别错字可点「改错字」或「手选」`"
-          />
+        <!-- 顶部识别问题柔和提醒条（不阻断发布，可直达「2. 批次问题汇总」） -->
+        <div class="alert-strip" v-if="batchPublishState && batchIssues.length > 0">
+          <div class="issue-summary-banner" :class="{ 'has-critical': batchCriticalIssueCount > 0 }">
+            <span>
+              本批次识别提醒：
+              <strong v-if="batchPublishState.duplicateRowCount">重名待选 {{ batchPublishState.duplicateRowCount }} 行</strong>
+              <strong v-if="batchPublishState.suspectedVoidCount"> · 疑似划掉 {{ batchPublishState.suspectedVoidCount }} 行</strong>
+              <span v-if="batchPublishState.unmatchedRowCount"> · 查无此人(自动跳过) {{ batchPublishState.unmatchedRowCount }} 行</span>
+              <span v-if="batchOtherIssueCount"> · 未识别/未知版式 {{ batchOtherIssueCount }} 项</span>
+              （均不拦停发布，未确认行暂不公开，可随时修改后点「更新发布」）
+            </span>
+            <el-button size="small" type="primary" plain @click="activeTab = 'issues'">
+              查看批次问题汇总（{{ batchIssues.length }}）
+            </el-button>
+          </div>
         </div>
 
         <!-- 批次发布控制栏 -->
@@ -1011,14 +1197,27 @@ onBeforeUnmount(() => {
           <div class="publish-summary">
             <strong>当前批次：{{ selectedBatchId }}</strong>
             <el-tag :type="publishStatusMeta.type" size="small">{{ publishStatusMeta.label }}</el-tag>
+            <el-tag v-if="batchDirtySincePublish" type="warning" size="small">内容已改 · 待更新发布</el-tag>
             <span class="stat-pill ok">就绪 {{ batchPublishState.readyRowCount }}</span>
-            <span v-if="batchPublishState.duplicateRowCount" class="stat-pill danger">
+            <span
+              v-if="batchPublishState.duplicateRowCount"
+              class="stat-pill danger clickable"
+              @click="issueFilter = 'duplicate_name'; activeTab = 'issues'"
+            >
               重名 {{ batchPublishState.duplicateRowCount }}
             </span>
-            <span v-if="batchPublishState.suspectedVoidCount" class="stat-pill warn">
+            <span
+              v-if="batchPublishState.suspectedVoidCount"
+              class="stat-pill warn clickable"
+              @click="issueFilter = 'suspected_void'; activeTab = 'issues'"
+            >
               疑似划掉 {{ batchPublishState.suspectedVoidCount }}
             </span>
-            <span v-if="batchPublishState.unmatchedRowCount" class="stat-pill muted">
+            <span
+              v-if="batchPublishState.unmatchedRowCount"
+              class="stat-pill muted clickable"
+              @click="issueFilter = 'unmatched'; activeTab = 'issues'"
+            >
               查无此人(跳过) {{ batchPublishState.unmatchedRowCount }}
             </span>
             <span class="stat-pill muted">
@@ -1051,11 +1250,6 @@ onBeforeUnmount(() => {
               size="small"
               type="success"
               :loading="publishBusy"
-              :disabled="
-                batchPublishState.readyRowCount === 0 ||
-                batchPublishState.duplicateRowCount > 0 ||
-                batchPublishState.suspectedVoidCount > 0
-              "
               @click="confirmPublishBatch"
             >
               确认发布
@@ -1063,7 +1257,17 @@ onBeforeUnmount(() => {
             <el-button
               v-if="canReview && batchPublishState.status === 'published'"
               size="small"
+              type="primary"
+              :loading="publishBusy"
+              @click="confirmPublishBatch"
+            >
+              更新发布{{ batchDirtySincePublish ? ' *' : '' }}
+            </el-button>
+            <el-button
+              v-if="canReview && batchPublishState.status === 'published'"
+              size="small"
               type="warning"
+              plain
               :loading="publishBusy"
               @click="recallCurrentBatch"
             >
@@ -1297,8 +1501,172 @@ onBeforeUnmount(() => {
         </div>
       </el-tab-pane>
 
-      <!-- Tab 2: 原件与离线备份 -->
-      <el-tab-pane label="2. 原件与离线备份" name="backup">
+      <!-- Tab 2: 批次问题汇总（独立标签页，集中查看整批异常并一键定位回改） -->
+      <el-tab-pane
+        :label="batchIssues.length > 0 ? `2. 批次问题汇总 (${batchIssues.length})` : '2. 批次问题汇总'"
+        name="issues"
+      >
+        <div class="issues-panel" v-loading="issueActionBusy">
+          <div class="issues-toolbar">
+            <div class="issues-toolbar-left">
+              <strong>当前批次：</strong>
+              <el-select
+                v-if="batches.length"
+                :model-value="selectedBatchId"
+                size="small"
+                style="width: 220px"
+                @change="(val: string) => loadBatch(val)"
+              >
+                <el-option
+                  v-for="b in batches"
+                  :key="b.batchId"
+                  :label="`${b.batchId} (${b.pageCount}页)`"
+                  :value="b.batchId"
+                />
+              </el-select>
+              <el-tag v-if="batchPublishState" :type="publishStatusMeta.type" size="small">
+                {{ publishStatusMeta.label }}
+              </el-tag>
+              <el-tag v-if="batchDirtySincePublish" type="warning" size="small">已修改 · 待更新发布</el-tag>
+            </div>
+            <div class="issues-toolbar-right">
+              <el-button
+                v-if="canReview && (batchPublishState?.unmatchedRowCount ?? 0) > 0"
+                size="small"
+                @click="skipAllUnmatchedInBatch"
+              >
+                一键跳过全部查无此人（{{ batchPublishState?.unmatchedRowCount }}）
+              </el-button>
+              <el-button
+                v-if="canReview && pages.some((p) => p.runCount > 0)"
+                size="small"
+                :loading="batchMatching"
+                @click="autoMatchEntireBatch"
+              >
+                {{ batchMatching ? `批量匹配中 (${batchMatchProgress})` : '批量重新自动匹配' }}
+              </el-button>
+              <el-button
+                v-if="canReview && batchPublishState && batchPublishState.status !== 'published'"
+                size="small"
+                type="success"
+                :loading="publishBusy"
+                @click="confirmPublishBatch"
+              >
+                确认发布
+              </el-button>
+              <el-button
+                v-if="canReview && batchPublishState && batchPublishState.status === 'published'"
+                size="small"
+                type="primary"
+                :loading="publishBusy"
+                @click="confirmPublishBatch"
+              >
+                更新发布{{ batchDirtySincePublish ? ' *' : '' }}
+              </el-button>
+            </div>
+          </div>
+
+          <div class="issues-filter-bar" v-if="batchPublishState">
+            <el-radio-group v-model="issueFilter" size="small">
+              <el-radio-button value="all">全部问题（{{ batchIssues.length }}）</el-radio-button>
+              <el-radio-button value="duplicate_name">
+                重名待选（{{ batchPublishState.duplicateRowCount }}）
+              </el-radio-button>
+              <el-radio-button value="suspected_void">
+                疑似划掉（{{ batchPublishState.suspectedVoidCount }}）
+              </el-radio-button>
+              <el-radio-button value="unmatched">
+                查无此人（{{ batchPublishState.unmatchedRowCount }}）
+              </el-radio-button>
+              <el-radio-button value="other">
+                未识别/未知版式（{{ batchOtherIssueCount }}）
+              </el-radio-button>
+            </el-radio-group>
+            <span class="issues-tip">
+              所有未确认问题均不会拦停发布，且发布包会自动跳过未确认行；修正后点「更新发布」即可把新确认的教师补发出去。
+            </span>
+          </div>
+
+          <el-table
+            v-if="filteredBatchIssues.length > 0"
+            :data="filteredBatchIssues"
+            size="small"
+            border
+            height="540"
+          >
+            <el-table-column label="页码" width="76" align="center">
+              <template #default="{ row }">第 {{ row.pageNo }} 页</template>
+            </el-table-column>
+            <el-table-column label="行号" width="70" align="center">
+              <template #default="{ row }">{{ row.rowIndex !== undefined ? `第 ${row.rowIndex + 1} 行` : '整页' }}</template>
+            </el-table-column>
+            <el-table-column label="问题类型" width="116" align="center">
+              <template #default="{ row }">
+                <el-tag :type="issueKindBadge(row.kind).type" size="small">
+                  {{ issueKindBadge(row.kind).label }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="识别姓名" width="100">
+              <template #default="{ row }">
+                <strong>{{ row.name }}</strong>
+              </template>
+            </el-table-column>
+            <el-table-column label="变动摘要 / 问题说明" min-width="280">
+              <template #default="{ row }">
+                <div v-if="row.changeSummary" class="cell-summary">{{ row.changeSummary }}</div>
+                <div class="cell-note" :class="{ 'is-danger': row.kind === 'duplicate_name' }">
+                  {{ row.note }}
+                </div>
+                <div
+                  v-if="canReview && row.kind === 'duplicate_name' && row.duplicateCandidates?.length"
+                  class="dup-candidates"
+                >
+                  <el-button
+                    v-for="cand in row.duplicateCandidates"
+                    :key="cand.key"
+                    size="small"
+                    type="danger"
+                    plain
+                    @click="quickAssignIssueTeacher(row, cand.key)"
+                  >
+                    选：{{ cand.name }}（{{ cand.category }}{{ cand.workStartMonth ? ' · ' + cand.workStartMonth : '' }}{{ cand.identityLast4 ? ' · 尾号' + cand.identityLast4 : '' }}）
+                  </el-button>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="快捷操作" width="210" fixed="right">
+              <template #default="{ row }">
+                <div class="row-actions">
+                  <el-button size="small" type="primary" link @click="locateIssueInWorkspace(row)">
+                    定位查看原图
+                  </el-button>
+                  <template v-if="canReview && row.kind === 'suspected_void'">
+                    <el-button size="small" type="danger" link @click="markIssueVoided(row)">标作废</el-button>
+                    <el-button size="small" type="success" link @click="dismissIssueSuspectedVoid(row)">保留有效</el-button>
+                  </template>
+                  <template v-else-if="canReview && row.kind === 'unmatched'">
+                    <el-button size="small" link @click="skipIssueUnmatched(row)">跳过</el-button>
+                  </template>
+                  <template v-else-if="canCollect && row.kind === 'unprocessed_page'">
+                    <el-button size="small" type="primary" link :disabled="!ocrStatus?.available" @click="runOcrForIssuePage(row)">
+                      立即识别
+                    </el-button>
+                  </template>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <div v-else class="issues-empty">
+            <strong>{{ batchIssues.length === 0 ? '当前批次没有待处理的识别问题' : '当前筛选分类下暂无问题' }}</strong>
+            <span>可直接确认发布或导出核验包；后续发现新情况随时可以回到此批次修改并更新发布。</span>
+          </div>
+        </div>
+      </el-tab-pane>
+
+      <!-- Tab 3: 原件与离线备份 -->
+      <el-tab-pane label="3. 原件与离线备份" name="backup">
         <div class="backup-panel">
           <div class="backup-actions">
             <el-button v-if="canExport" type="primary" :loading="backupBusy" @click="runAuditOriginals">
@@ -1710,5 +2078,80 @@ onBeforeUnmount(() => {
 .zoom-img {
   max-width: 100%;
   height: auto;
+}
+.issue-summary-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12.5px;
+}
+.issue-summary-banner.has-critical {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+}
+.stat-pill.clickable {
+  cursor: pointer;
+}
+.stat-pill.clickable:hover {
+  opacity: 0.85;
+  text-decoration: underline;
+}
+.issues-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+.issues-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.issues-toolbar-left,
+.issues-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.issues-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.issues-tip {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.issues-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 48px 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  color: var(--text-2);
+  text-align: center;
+}
+.issues-empty strong {
+  color: #15803d;
+  font-size: 14px;
 }
 </style>
