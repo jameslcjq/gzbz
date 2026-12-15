@@ -61,6 +61,8 @@ const isDraggingFiles = ref(false)
 const lastImportResult = ref<ArchiveBatchImportResult | null>(null)
 const batchOcrRunning = ref(false)
 const lastBatchOcrResult = ref<ArchiveBatchOcrResult | null>(null)
+const batchMatching = ref(false)
+const batchMatchProgress = ref('')
 const ocrRunning = ref(false)
 const publishBusy = ref(false)
 
@@ -566,6 +568,42 @@ async function autoMatchCurrentPage(): Promise<void> {
   }
 }
 
+async function autoMatchEntireBatch(): Promise<void> {
+  if (!selectedBatchId.value || batchMatching.value) return
+  const targets = [...pages.value]
+    .filter((p) => p.runCount > 0)
+    .sort((a, b) => a.pageNo - b.pageNo)
+  if (!targets.length) {
+    ElMessage.warning('当前批次暂无已识别页面，请先执行批量识别')
+    return
+  }
+  batchMatching.value = true
+  batchMatchProgress.value = `0/${targets.length}`
+  let totalReady = 0
+  let totalDuplicate = 0
+  let totalSuspected = 0
+  let totalUnmatched = 0
+  try {
+    for (let i = 0; i < targets.length; i += 1) {
+      batchMatchProgress.value = `${i + 1}/${targets.length}`
+      const sum = await window.salaryApi.payrollArchive.autoMatchPage(targets[i].pageId)
+      totalReady += sum.readyCount
+      totalDuplicate += sum.duplicateCount
+      totalSuspected += sum.suspectedVoidCount
+      totalUnmatched += sum.unmatchedCount
+    }
+    ElMessage.success(
+      `整批 ${targets.length} 页按页序重配完成：就绪 ${totalReady} 行，重名待选 ${totalDuplicate} 行，疑似划掉 ${totalSuspected} 行，查无此人(跳过) ${totalUnmatched} 行`
+    )
+    await loadBatch(selectedBatchId.value)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    batchMatching.value = false
+    batchMatchProgress.value = ''
+  }
+}
+
 async function quickAssignTeacher(row: ArchiveRowDetail, teacherKey: string): Promise<void> {
   if (!selectedPageId.value || !teacherKey) return
   try {
@@ -998,6 +1036,15 @@ onBeforeUnmount(() => {
             </el-button>
             <el-button v-if="batchOcrRunning" size="small" type="danger" @click="cancelBatchOcr">
               中止批量识别
+            </el-button>
+            <el-button
+              v-if="canReview && pages.some((p) => p.runCount > 0)"
+              size="small"
+              :loading="batchMatching"
+              :disabled="batchOcrRunning"
+              @click="autoMatchEntireBatch"
+            >
+              {{ batchMatching ? `批量匹配中 (${batchMatchProgress})` : '批量重新自动匹配' }}
             </el-button>
             <el-button
               v-if="canReview && batchPublishState.status !== 'published'"
