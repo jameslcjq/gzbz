@@ -32,6 +32,10 @@ import {
   getCachedImportFolder,
   startExcelImportWatcher
 } from './services/excelImportWatcher'
+import {
+  startArchiveImportWatcher,
+  stopArchiveImportWatcher
+} from './services/archiveImportWatcher'
 import { applyAnnualTownshipYearIncreaseIfNeeded } from './services/township-allowance/townshipAllowance'
 import { appendMainLog, installMainProcessLogging } from './services/mainLog'
 import { offerEmergencyRestore, runDailyAutoBackup, runScheduledRestoreAtStartup } from './services/backup'
@@ -672,9 +676,14 @@ app.whenReady().then(async () => {
     console.error('乡镇补贴年度递增检查失败', error)
   }
 
-  if (!isolatedDevelopment) startExcelImportWatcher().catch((error) => {
-    console.error('Excel 导入监听启动失败', error)
-  })
+  if (!isolatedDevelopment) {
+    startExcelImportWatcher().catch((error) => {
+      console.error('Excel 导入监听启动失败', error)
+    })
+    startArchiveImportWatcher().catch((error) => {
+      console.error('工资档案目录监听启动失败', error)
+    })
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -683,4 +692,8 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('before-quit', () => {
+  void stopArchiveImportWatcher()
 })

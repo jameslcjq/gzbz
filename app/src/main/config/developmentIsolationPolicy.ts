@@ -57,6 +57,7 @@ export function buildDevelopmentSummary(base: PayrollInstanceSummary, root: stri
     salaryOutputRoot: mapped(base.salaryOutputRoot),
     dataOutputRoot: mapped(base.dataOutputRoot),
     archiveOriginalsRoot: mapped(base.archiveOriginalsRoot),
+    archiveImportFolder: mapped(base.archiveImportFolder),
     legacySalaryOutputRoot: mapped(base.legacySalaryOutputRoot),
     tempRoot: mapped(base.tempRoot),
     userDataRoot: win32.join(root, 'gzbzdata', 'userData'),
@@ -69,7 +70,7 @@ export function buildDevelopmentSummary(base: PayrollInstanceSummary, root: stri
 // These restrictions supplement, never replace, ordinary authentication and licensing.
 export function developmentChannelBlocked(channel: string): boolean {
   return /^(sync:|integration:|automation:|external-site|push-log:)/.test(channel) ||
-    /^(history-salary:(sync-missing|resync-period)|import-watcher:(start|restart|open-folder)|backup:restore-full|system:wipe-all|worksheet:save-fields|app:open-path|salary-output:open-period-folder|print:current-view|monthly-payroll:print-salary-html|temporary-payroll:print-report|monthly-payroll:record-push-file-result)$/.test(channel)
+    /^(history-salary:(sync-missing|resync-period)|import-watcher:(start|restart|open-folder)|payroll-archive:watcher:(open-folder|set-enabled)|backup:restore-full|system:wipe-all|worksheet:save-fields|app:open-path|salary-output:open-period-folder|print:current-view|monthly-payroll:print-salary-html|temporary-payroll:print-report|monthly-payroll:record-push-file-result)$/.test(channel)
 }
 
 /** Inspect both ordinary IPC objects and path-bearing JSON snapshots; never print their values. */

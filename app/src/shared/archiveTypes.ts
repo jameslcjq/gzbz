@@ -78,6 +78,41 @@ export type ArchivePageOcrLayoutMeta = {
   bands: Array<[number, number]>
   headings: string[]
   warnings: string[]
+  suspectedVoidIndices?: number[]
+}
+
+export type ArchiveRowMatchStatus =
+  | 'ready'
+  | 'duplicate_name'
+  | 'unmatched'
+  | 'suspected_void'
+  | 'voided'
+  | 'local_only'
+  | 'non_main'
+
+export type ArchiveTeacherCandidate = {
+  key: string
+  name: string
+  gender: string
+  category: string
+  department: string
+  workStartMonth: string
+  personnelNo: string
+  identityHash: string | null
+  identityMask: string
+  identityLast4: string
+  sourceLabel: string
+  earliestMonth: number
+}
+
+export type ArchiveRowStructuredSummary = {
+  name: string
+  personnelNo: string
+  workStartMonth: string
+  gender: string
+  isSummaryRow: boolean
+  changeSummary: string
+  fields: Record<string, string>
 }
 
 export type ArchiveRowDetail = {
@@ -89,6 +124,14 @@ export type ArchiveRowDetail = {
   warning: string
   voided: boolean
   voidReason: string | null
+  suspectedVoid?: boolean
+  suspectedVoidDismissed?: boolean
+  localOnly?: boolean
+  matchStatus?: ArchiveRowMatchStatus
+  matchNote?: string
+  matchedTeacher?: ArchiveTeacherCandidate | null
+  duplicateCandidates?: ArchiveTeacherCandidate[]
+  structured?: ArchiveRowStructuredSummary
   latestRevision: ArchiveRowRevisionItem | null
   revisions: ArchiveRowRevisionItem[]
   activeBinding: ArchiveRowBindingItem | null
@@ -384,4 +427,116 @@ export type ArchiveBatchCreatePeopleResult = {
   createdCount: number
   skippedCount: number
   createdPersonIds: string[]
+}
+
+export type ArchiveImportWatcherLog = {
+  id: string
+  fileName: string
+  batchId?: string
+  pageId?: string
+  status: 'imported' | 'deduplicated' | 'failed'
+  message: string
+  createdAt: string
+}
+
+export type ArchiveImportWatcherStatus = {
+  enabled: boolean
+  running: boolean
+  folderPath: string
+  succeededFolderPath: string
+  failedFolderPath: string
+  processingCount: number
+  queueLength: number
+  recentLogs: ArchiveImportWatcherLog[]
+}
+
+export type ArchiveDropImportItem = {
+  fileName: string
+  base64: string
+}
+
+export type ArchiveAutoMatchSummary = {
+  pageId: string
+  readyCount: number
+  duplicateCount: number
+  unmatchedCount: number
+  suspectedVoidCount: number
+  voidedCount: number
+  localOnlyCount: number
+}
+
+export type ArchiveMaskRect = [number, number, number, number]
+
+export type ArchivePageWhitelistMaskLayout = {
+  pageId: string
+  turn: 0 | 1 | 2 | 3
+  width: number
+  height: number
+  headerBox: ArchiveMaskRect
+  footerStampBoxes: ArchiveMaskRect[]
+  rowBoxes: Record<string, ArchiveMaskRect>
+  summaryRowIds: string[]
+}
+
+export type ArchiveBatchPublishStatus = 'draft' | 'published' | 'recalled'
+
+export type ArchiveBatchPublishState = {
+  batchId: string
+  status: ArchiveBatchPublishStatus
+  publishedAt: string | null
+  publishedBy: string | null
+  recalledAt: string | null
+  recalledBy: string | null
+  readyRowCount: number
+  duplicateRowCount: number
+  suspectedVoidCount: number
+  unmatchedRowCount: number
+  voidedRowCount: number
+  localOnlyRowCount: number
+}
+
+export type ArchivePublishPayloadItem = {
+  rowId: string
+  pageId: string
+  pageNo: number
+  identityHash: string
+  identityMask: string
+  teacherName: string
+  rowBox: ArchiveMaskRect | null
+  changeSummary: string
+  fields: Record<string, string>
+}
+
+export type ArchivePublishPayloadPage = {
+  pageId: string
+  pageNo: number
+  sha256: string
+  turn: 0 | 1 | 2 | 3
+  width: number
+  height: number
+  headerBox: ArchiveMaskRect
+  footerStampBoxes: ArchiveMaskRect[]
+  compressedImageBase64?: string
+  compressedImageMime?: 'image/jpeg' | 'image/webp'
+  compressedByteLength?: number
+}
+
+export type ArchiveBatchPublishPayload = {
+  schemaVersion: '1.0'
+  unitKey: string
+  schoolUid: string | null
+  batchId: string
+  status: ArchiveBatchPublishStatus
+  generatedAt: string
+  generatedBy: string
+  pages: ArchivePublishPayloadPage[]
+  items: ArchivePublishPayloadItem[]
+}
+
+export type ArchiveExportPublishPackageResult = {
+  filePath: string
+  batchId: string
+  pageCount: number
+  itemCount: number
+  maxImageBytes: number
 }

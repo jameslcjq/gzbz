@@ -1,7 +1,8 @@
-import { dialog, type IpcMain } from 'electron'
+import { dialog, shell, type IpcMain } from 'electron'
 import { basename } from 'node:path'
 import { readFileSync } from 'node:fs'
 import {
+  archiveImportFolder,
   archiveOriginalsRoot,
   businessImportRoot,
   dataOutputRoot,
@@ -55,15 +56,42 @@ import {
   revokeArchiveBinding,
   saveArchiveReviewRevision
 } from '../../services/archiveService'
+import {
+  assignArchiveRowTeacher,
+  autoMatchArchivePageRows,
+  buildSchoolTeacherIndex,
+  dismissSuspectedVoidAndRematch,
+  fixArchiveRowAndRematch,
+  getEnrichedArchivePageDetail,
+  setArchiveRowLocalOnly
+} from '../../services/archiveAutoMatchService'
+import {
+  getArchiveWatcherStatus,
+  importDroppedArchiveImages,
+  scanArchiveWatchFolderNow,
+  setArchiveWatcherEnabled
+} from '../../services/archiveImportWatcher'
+import {
+  computePageWhitelistMaskLayout,
+  exportArchivePublishVerificationPackage,
+  getArchiveBatchPublishState,
+  publishArchiveBatch,
+  recallArchiveBatch
+} from '../../services/archivePublishService'
 import type {
   ArchiveAuditSummary,
+  ArchiveAutoMatchSummary,
   ArchiveBatchCreatePeopleResult,
   ArchiveBatchCreatePersonItem,
   ArchiveBatchImportResult,
   ArchiveBatchOcrResult,
+  ArchiveBatchPublishState,
   ArchiveBatchSummary,
   ArchiveConfirmBindingInput,
   ArchiveCreatePersonInput,
+  ArchiveDropImportItem,
+  ArchiveExportPublishPackageResult,
+  ArchiveImportWatcherStatus,
   ArchiveOcrEngineStatus,
   ArchiveOfflineExportResult,
   ArchiveOfflineRestoreResult,
@@ -72,6 +100,7 @@ import type {
   ArchivePageDetail,
   ArchivePageOcrResult,
   ArchivePageSummary,
+  ArchivePageWhitelistMaskLayout,
   ArchivePersonHistoryMatchReport,
   ArchivePersonSummary,
   ArchivePersonTimeline,
@@ -83,11 +112,12 @@ import type {
   ArchiveSalaryCandidatePerson,
   ArchiveSalaryPersonLookupInput,
   ArchiveSalaryPersonLookupResult,
-  ArchiveSaveRevisionInput
+  ArchiveSaveRevisionInput,
+  ArchiveTeacherCandidate
 } from '../../../shared/archiveTypes'
 
 function getForbiddenRoots(): string[] {
-  return [dataRoot, businessImportRoot, salaryOutputRoot, dataOutputRoot, desktopInstallRoot]
+  return [dataRoot, businessImportRoot, salaryOutputRoot, dataOutputRoot, desktopInstallRoot, archiveImportFolder]
 }
 
 function resolveSessionActor(): string {
@@ -141,7 +171,7 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     'payroll-archive:get-page-detail',
     async (_event, pageId: string): Promise<ArchivePageDetail> => {
       const { database, unit } = await resolveCurrentArchiveUnit()
-      return getArchivePageDetail(database, unit.unitId, String(pageId ?? '').trim())
+      return getEnrichedArchivePageDetail(database, unit.unitId, String(pageId ?? '').trim(), unit.unitKey)
     }
   )
 
@@ -366,12 +396,15 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     async (_event, pageId: string): Promise<ArchivePageOcrResult> => {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
-      return runArchivePageOcr(database, archiveOriginalsRoot, {
+      const cleanPageId = String(pageId ?? '').trim()
+      const result = await runArchivePageOcr(database, archiveOriginalsRoot, {
         unitId: unit.unitId,
-        pageId: String(pageId ?? '').trim(),
+        pageId: cleanPageId,
         actor,
         forbiddenRoots: getForbiddenRoots()
       })
+      autoMatchArchivePageRows(database, unit.unitId, cleanPageId, unit.unitKey, actor)
+      return result
     }
   )
 
@@ -427,13 +460,19 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     async (_event, input: { batchId: string; onlyUnprocessed?: boolean }): Promise<ArchiveBatchOcrResult> => {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
-      return runArchiveBatchOcr(database, archiveOriginalsRoot, {
+      const result = await runArchiveBatchOcr(database, archiveOriginalsRoot, {
         unitId: unit.unitId,
         batchId: String(input?.batchId ?? '').trim(),
         onlyUnprocessed: input?.onlyUnprocessed !== false,
         actor,
         forbiddenRoots: getForbiddenRoots()
       })
+      for (const item of result.items) {
+        if (item.status === 'succeeded') {
+          autoMatchArchivePageRows(database, unit.unitId, item.pageId, unit.unitKey, actor)
+        }
+      }
+      return result
     }
   )
 
@@ -450,6 +489,194 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
       return markArchiveRowVoided(database, unit.unitId, input, actor)
+    }
+  )
+
+  ipcMain.handle('payroll-archive:watcher:status', (): ArchiveImportWatcherStatus => {
+    return getArchiveWatcherStatus()
+  })
+
+  ipcMain.handle(
+    'payroll-archive:watcher:set-enabled',
+    async (_event, enabled: boolean): Promise<ArchiveImportWatcherStatus> => {
+      return setArchiveWatcherEnabled(Boolean(enabled))
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:watcher:scan-now',
+    async (): Promise<{ queuedCount: number; status: ArchiveImportWatcherStatus }> => {
+      return scanArchiveWatchFolderNow()
+    }
+  )
+
+  ipcMain.handle('payroll-archive:watcher:open-folder', async (): Promise<{ ok: true; folderPath: string }> => {
+    const status = getArchiveWatcherStatus()
+    await shell.openPath(status.folderPath)
+    return { ok: true, folderPath: status.folderPath }
+  })
+
+  ipcMain.handle(
+    'payroll-archive:drop-import',
+    async (_event, input: { batchId: string; items: ArchiveDropImportItem[] }): Promise<ArchiveBatchImportResult> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return importDroppedArchiveImages(database, archiveOriginalsRoot, {
+        unitId: unit.unitId,
+        unitKey: unit.unitKey,
+        batchId: String(input?.batchId ?? '').trim(),
+        items: Array.isArray(input?.items) ? input.items : [],
+        actor,
+        forbiddenRoots: getForbiddenRoots()
+      })
+    }
+  )
+
+  ipcMain.handle('payroll-archive:list-teachers', async (): Promise<ArchiveTeacherCandidate[]> => {
+    const { database, unit } = await resolveCurrentArchiveUnit()
+    return buildSchoolTeacherIndex(database, unit.unitKey)
+  })
+
+  ipcMain.handle(
+    'payroll-archive:auto-match-page',
+    async (_event, pageId: string): Promise<ArchiveAutoMatchSummary> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return autoMatchArchivePageRows(database, unit.unitId, String(pageId ?? '').trim(), unit.unitKey, actor)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:assign-row-teacher',
+    async (
+      _event,
+      input: { pageId: string; rowId: string; runId: string; teacherKey: string }
+    ): Promise<ArchivePageDetail> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return assignArchiveRowTeacher(
+        database,
+        unit.unitId,
+        {
+          pageId: String(input?.pageId ?? '').trim(),
+          rowId: String(input?.rowId ?? '').trim(),
+          runId: String(input?.runId ?? '').trim(),
+          teacherKey: String(input?.teacherKey ?? '').trim(),
+          unitKey: unit.unitKey
+        },
+        actor
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:fix-row-and-rematch',
+    async (
+      _event,
+      input: { pageId: string; rowId: string; runId: string; reviewedCells: string[] }
+    ): Promise<ArchivePageDetail> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return fixArchiveRowAndRematch(
+        database,
+        unit.unitId,
+        {
+          pageId: String(input?.pageId ?? '').trim(),
+          rowId: String(input?.rowId ?? '').trim(),
+          runId: String(input?.runId ?? '').trim(),
+          reviewedCells: Array.isArray(input?.reviewedCells) ? input.reviewedCells : [],
+          unitKey: unit.unitKey
+        },
+        actor
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:set-row-local-only',
+    async (_event, input: { pageId: string; rowId: string; localOnly: boolean }): Promise<ArchivePageDetail> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return setArchiveRowLocalOnly(
+        database,
+        unit.unitId,
+        {
+          pageId: String(input?.pageId ?? '').trim(),
+          rowId: String(input?.rowId ?? '').trim(),
+          localOnly: Boolean(input?.localOnly),
+          unitKey: unit.unitKey
+        },
+        actor
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:dismiss-suspected-void',
+    async (_event, input: { pageId: string; rowId: string }): Promise<ArchivePageDetail> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return dismissSuspectedVoidAndRematch(
+        database,
+        unit.unitId,
+        {
+          pageId: String(input?.pageId ?? '').trim(),
+          rowId: String(input?.rowId ?? '').trim(),
+          unitKey: unit.unitKey
+        },
+        actor
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:get-mask-layout',
+    async (_event, pageId: string): Promise<ArchivePageWhitelistMaskLayout | null> => {
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      const detail = getEnrichedArchivePageDetail(database, unit.unitId, String(pageId ?? '').trim(), unit.unitKey)
+      return computePageWhitelistMaskLayout(detail)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:batch-publish-state',
+    async (_event, batchId: string): Promise<ArchiveBatchPublishState> => {
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return getArchiveBatchPublishState(database, unit.unitId, String(batchId ?? '').trim(), unit.unitKey)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:publish-batch',
+    async (_event, batchId: string): Promise<ArchiveBatchPublishState> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return publishArchiveBatch(database, unit.unitId, String(batchId ?? '').trim(), unit.unitKey, actor)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:recall-batch',
+    async (_event, batchId: string): Promise<ArchiveBatchPublishState> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return recallArchiveBatch(database, unit.unitId, String(batchId ?? '').trim(), unit.unitKey, actor)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:export-publish-package',
+    async (_event, batchId: string): Promise<ArchiveExportPublishPackageResult> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return exportArchivePublishVerificationPackage(
+        database,
+        archiveOriginalsRoot,
+        unit,
+        String(batchId ?? '').trim(),
+        actor,
+        { forbiddenRoots: getForbiddenRoots() }
+      )
     }
   )
 }

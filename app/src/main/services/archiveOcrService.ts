@@ -12,6 +12,7 @@ import type {
 } from '../../shared/archiveTypes'
 import { ARCHIVE_MAX_ORIGINAL_BYTES, readArchiveOriginal } from './archiveStorage'
 import { recordArchiveOcrRun } from './archiveService'
+import { detectSuspectedVoidRowIndices } from './archiveStrikethrough'
 
 export const ARCHIVE_OCR_EXPECTED_ENGINE_SHA256 =
   '041cda8e4f2c40179aa47b48038473a0aca2d8a76a82afad7c5092ceb72fe083'
@@ -539,6 +540,15 @@ export async function runArchivePageOcr(
       actor
     })
 
+    const suspectedVoidIndices = detectSuspectedVoidRowIndices(original.bytes, {
+      turn: payload.turn,
+      width: payload.width,
+      height: payload.height,
+      xs: payload.xs,
+      bands: payload.bands,
+      warnings: payload.warnings
+    })
+
     db.prepare(
       `UPDATE archive_jobs
        SET status = 'succeeded', payload_json = ?, error_message = NULL, updated_at = CURRENT_TIMESTAMP
@@ -554,7 +564,8 @@ export async function runArchivePageOcr(
         xs: payload.xs,
         bands: payload.bands,
         headings: payload.headings,
-        warnings: payload.warnings
+        warnings: payload.warnings,
+        suspectedVoidIndices
       }),
       input.unitId,
       jobId

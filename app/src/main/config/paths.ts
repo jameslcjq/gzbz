@@ -100,6 +100,10 @@ export const salaryOutputRoot = payrollInstance.salaryOutputRoot
 export const dataOutputRoot = payrollInstance.dataOutputRoot
 // 顶层「工资档案原件」：按单位与 SHA-256 独立存放，不纳入常规工资备份与普通文件读取白名单。
 export const archiveOriginalsRoot = payrollInstance.archiveOriginalsRoot
+// 顶层「工资档案待导入」：扫描件/照片自动监听目录，已入库移入「已归档」，失败移入「导入失败」。
+export const archiveImportFolder = payrollInstance.archiveImportFolder
+export const archiveImportSucceededFolder = join(archiveImportFolder, '已归档')
+export const archiveImportFailedFolder = join(archiveImportFolder, '导入失败')
 // 旧输出位置 gzbzdata\工资数据：只读回退，历史文件不迁移。
 export const legacySalaryOutputRoot = payrollInstance.legacySalaryOutputRoot
 export const tempRoot = payrollInstance.tempRoot
@@ -228,6 +232,9 @@ export function ensureBusinessFolders(): void {
     portalDownloadPendingFolder,
     salaryOutputRoot,
     dataOutputRoot,
+    archiveImportFolder,
+    archiveImportSucceededFolder,
+    archiveImportFailedFolder,
     tempRoot,
     automationDebugRoot
   ]) {

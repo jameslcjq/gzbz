@@ -1,0 +1,398 @@
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../../src/main/config/developmentIsolation', () => ({
+  isIsolatedDevelopment: () => false,
+  assertDevelopmentFilePath: () => undefined
+}))
+vi.mock('../../src/main/config/paths', () => ({
+  archiveImportFolder: join(tmpdir(), 'mock-archive-watch'),
+  archiveImportSucceededFolder: join(tmpdir(), 'mock-archive-watch', '已归档'),
+  archiveImportFailedFolder: join(tmpdir(), 'mock-archive-watch', '导入失败'),
+  archiveOriginalsRoot: join(tmpdir(), 'mock-archive-originals'),
+  businessImportRoot: join(tmpdir(), 'mock-import'),
+  dataOutputRoot: join(tmpdir(), 'mock-output'),
+  dataRoot: join(tmpdir(), 'mock-data'),
+  desktopInstallRoot: join(tmpdir(), 'mock-install'),
+  salaryOutputRoot: join(tmpdir(), 'mock-salary'),
+  getUniqueDataOutputPath: (fileName: string) => join(tmpdir(), fileName)
+}))
+vi.mock('../../src/main/db/connection', () => ({
+  getDatabase: async () => {
+    throw new Error('test should pass db explicitly')
+  }
+}))
+vi.mock('../../src/main/services/unitSettings', () => ({
+  readUnitSettings: async () => ({ unitImportCode: 'TEST-SCHOOL-01', unitFullName: '测试学校' })
+}))
+
+import { ensureArchiveSchema } from '../../src/main/db/archiveSchema'
+import { ensureArchiveUnit, importArchiveBatchFiles, markArchiveRowVoided, recordArchiveOcrRun } from '../../src/main/services/archiveService'
+import { detectHorizontalStrikethroughFromGray } from '../../src/main/services/archiveStrikethrough'
+import {
+  assignArchiveRowTeacher,
+  autoMatchArchivePageRows,
+  dismissSuspectedVoidAndRematch,
+  fixArchiveRowAndRematch,
+  getEnrichedArchivePageDetail,
+  setArchiveRowLocalOnly
+} from '../../src/main/services/archiveAutoMatchService'
+import {
+  buildArchiveBatchPublishPayload,
+  computePageWhitelistMaskLayout,
+  exportArchivePublishVerificationPackage,
+  getArchiveBatchPublishState,
+  publishArchiveBatch,
+  recallArchiveBatch
+} from '../../src/main/services/archivePublishService'
+import { processWatchedArchiveImageFile } from '../../src/main/services/archiveImportWatcher'
+
+// 最小合法 PNG 字节（1x1 像素）
+const VALID_PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc000000301010018dd8db00000000049454e44ae426082',
+  'hex'
+)
+
+const VALID_PNG_2 = Buffer.from(
+  '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c6360f8cf0000020201007a5f9d0e0000000049454e44ae426082',
+  'hex'
+)
+
+describe('阶段 2：工资档案极简自动化流水线（监听入库 / 划掉检测 / 自动匹配 / 重名强提醒 / 遮罩与发布）', () => {
+  let root = ''
+  let originalsRoot = ''
+  let watchDir = ''
+  let succeededDir = ''
+  let failedDir = ''
+  let db: Database.Database
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'archive-auto-phase2-'))
+    originalsRoot = join(root, 'originals')
+    watchDir = join(root, 'watch')
+    succeededDir = join(watchDir, '已归档')
+    failedDir = join(watchDir, '导入失败')
+    mkdirSync(originalsRoot, { recursive: true })
+    mkdirSync(watchDir, { recursive: true })
+
+    db = new Database(':memory:')
+    ensureArchiveSchema(db as never)
+    // 准备本机三张权威工资表（测试用虚构人员，含全校重名“王芳”）
+    db.exec(`
+      CREATE TABLE "在职工资" (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        "姓名" TEXT,
+        "证件号码*" TEXT,
+        "人员编号" TEXT,
+        "性别" TEXT,
+        "参加工作时间" TEXT,
+        "工资类别名称" TEXT
+      );
+      INSERT INTO "在职工资" ("姓名", "证件号码*", "人员编号", "性别", "参加工作时间", "工资类别名称") VALUES
+        ('张明', '320101198501011234', 'P1001', '男', '2008-09', '002事业'),
+        ('王芳', '320101198803034567', 'P1002', '女', '2010-09', '002事业'),
+        ('王芳', '320101199506068910', 'P1003', '女', '2018-09', '002事业'),
+        ('李雷', '320101199105052222', 'P1004', '男', '2014-09', '002事业');
+    `)
+  })
+
+  afterEach(() => {
+    db.close()
+    const makeWritable = (dir: string) => {
+      if (!existsSync(dir)) return
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) makeWritable(full)
+        else {
+          try { chmodSync(full, 0o666) } catch { /* ignore */ }
+        }
+      }
+    }
+    makeWritable(root)
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('1. 固定监听目录入库：合法 PNG 自动归档、重复图 SHA-256 去重、伪造文件移入导入失败', async () => {
+    const unit = ensureArchiveUnit(db, 'TEST-SCHOOL-01')
+
+    const img1 = join(watchDir, '2026定级_01.png')
+    writeFileSync(img1, VALID_PNG)
+    const r1 = await processWatchedArchiveImageFile(img1, {
+      db,
+      unitId: unit.unitId,
+      unitKey: unit.unitKey,
+      originalsRoot,
+      succeededFolder: succeededDir,
+      failedFolder: failedDir,
+      batchId: '2026-12-15 自动采集',
+      runOcr: false
+    })
+    expect(r1.status).toBe('imported')
+    expect(r1.pageId).toBeTruthy()
+    expect(existsSync(img1)).toBe(false)
+    expect(existsSync(join(succeededDir, '2026定级_01.png'))).toBe(true)
+
+    // 同字节图片重丢 -> SHA-256 去重
+    const imgDup = join(watchDir, '2026定级_副本.png')
+    writeFileSync(imgDup, VALID_PNG)
+    const rDup = await processWatchedArchiveImageFile(imgDup, {
+      db,
+      unitId: unit.unitId,
+      unitKey: unit.unitKey,
+      originalsRoot,
+      succeededFolder: succeededDir,
+      failedFolder: failedDir,
+      batchId: '2026-12-15 自动采集',
+      runOcr: false
+    })
+    expect(rDup.status).toBe('deduplicated')
+    expect(existsSync(join(succeededDir, '2026定级_副本.png'))).toBe(true)
+
+    // 伪造扩展名文件 -> 魔数校验拦截并移入「导入失败」
+    const badFile = join(watchDir, 'fake.jpg')
+    writeFileSync(badFile, Buffer.from('not-a-real-jpeg-file'))
+    const rBad = await processWatchedArchiveImageFile(badFile, {
+      db,
+      unitId: unit.unitId,
+      unitKey: unit.unitKey,
+      originalsRoot,
+      succeededFolder: succeededDir,
+      failedFolder: failedDir,
+      batchId: '2026-12-15 自动采集',
+      runOcr: false
+    })
+    expect(rBad.status).toBe('failed')
+    expect(existsSync(join(failedDir, 'fake.jpg'))).toBe(true)
+  })
+
+  it('2. 手写横线划掉自动检测：正常行不误报，贯穿行中部的横线（含 90° 旋正）精准检出', () => {
+    // 构造 200x120 旋正后图像（turn = 1 时原图宽 120、高 200）
+    const origW = 120
+    const origH = 200
+    const gray = new Uint8Array(origW * origH).fill(245)
+
+    // 辅助函数：按 turn=1（顺时针 90°）的旋正后坐标写入深色像素
+    const setRotatedDark = (rx: number, ry: number, val = 30) => {
+      const ox = ry
+      const oy = origH - 1 - rx
+      gray[oy * origW + ox] = val
+    }
+
+    // 行 0 [20..50]：正常文字散点（不连续）
+    for (let x = 20; x < 180; x += 12) {
+      setRotatedDark(x, 34)
+      setRotatedDark(x + 1, 35)
+    }
+    // 行 1 [50..80]：手写贯穿横线（覆盖 25..170，超过行宽 70%，允许 1px 抖动）
+    for (let x = 25; x <= 170; x += 1) {
+      if (x % 35 === 0) continue // 模拟轻微笔迹断点
+      const y = 65 + (x > 100 ? 1 : 0)
+      setRotatedDark(x, y, 35)
+    }
+
+    const detections = detectHorizontalStrikethroughFromGray(
+      { width: origW, height: origH, gray },
+      {
+        turn: 1,
+        width: 200,
+        height: 120,
+        xs: [10, 80, 140, 190],
+        bands: [
+          [20, 50],
+          [50, 80]
+        ]
+      }
+    )
+
+    expect(detections).toHaveLength(2)
+    expect(detections[0].suspectedVoid).toBe(false)
+    expect(detections[1].suspectedVoid).toBe(true)
+    expect(detections[1].longestRunRatio).toBeGreaterThan(0.7)
+  })
+
+  it('3. 免手工建档自动匹配 + 重名强提醒 + 划掉拦截 + 改错字重配 + 遮罩坐标与发布闭环', () => {
+    const unit = ensureArchiveUnit(db, 'TEST-SCHOOL-01')
+    const imp = importArchiveBatchFiles(db, originalsRoot, {
+      unitId: unit.unitId,
+      batchId: '2026-职称变动',
+      actor: '财务甲',
+      files: [{ fileName: 'page_01.png', pageNo: 1, bytes: VALID_PNG_2 }]
+    })
+    const pageId = imp.items[0].pageId!
+
+    const headings = ['序号', '姓名', '参加工作时间', '变动后岗位', '月增资额']
+    const run = recordArchiveOcrRun(db, {
+      unitId: unit.unitId,
+      pageId,
+      engine: 'test-ocr',
+      template: 'grid-5col',
+      rotation: 0,
+      actor: '财务甲',
+      rows: [
+        // 0: 唯一命中 -> 自动静默建档并就绪
+        { kind: 'main', cells: ['1', '张明', '2008-09', '专技七级', '320'] },
+        // 1: 重名但工作时间不同 -> 二次消歧自动命中王芳(2010-09)
+        { kind: 'main', cells: ['2', '王芳', '2010-09', '专技八级', '280'] },
+        // 2: 重名且缺工作时间 -> 严禁自动绑定，强提醒给出两位候选（含后4位）
+        { kind: 'main', cells: ['3', '王芳', '', '专技九级', '260'] },
+        // 3: 疑似手写划掉 -> 标黄拦截不自动绑定
+        { kind: 'main', cells: ['4', '李雷', '2014-09', '专技九级', '240'] },
+        // 4: OCR 错字导致查无此人（“张明”错识别成“张朋”）
+        { kind: 'main', cells: ['5', '张朋', '2008-09', '专技七级', '320'] },
+        // 5: 合计行 -> 不绑定、遮罩隐藏、不进发布包
+        { kind: 'main', cells: ['合计', '', '', '', '1420'] }
+      ]
+    })
+
+    // 写入带像素坐标与疑似划掉行索引(index=3)的 OCR layoutMeta
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, 'ocr-job-1', 'ocr', 'succeeded', ?, 'test-ocr', ?, 1, '财务甲')`
+    ).run(
+      unit.unitId,
+      pageId,
+      JSON.stringify({
+        runId: run.runId,
+        template: 'grid-5col',
+        turn: 0,
+        angle: 0,
+        width: 1000,
+        height: 700,
+        xs: [40, 120, 260, 440, 720, 960],
+        bands: [
+          [180, 230],
+          [230, 280],
+          [280, 330],
+          [330, 380],
+          [380, 430],
+          [430, 480]
+        ],
+        headings,
+        warnings: ['', '', '', '', '', ''],
+        suspectedVoidIndices: [3]
+      })
+    )
+
+    const summary = autoMatchArchivePageRows(db, unit.unitId, pageId, unit.unitKey, '财务甲')
+    expect(summary.readyCount).toBe(2) // 张明 + 王芳(2010-09 消歧命中)
+    expect(summary.duplicateCount).toBe(1) // 王芳(缺工作时间)
+    expect(summary.suspectedVoidCount).toBe(1) // 李雷(疑似划掉)
+    expect(summary.unmatchedCount).toBe(1) // 张朋(错字)
+
+    const detail = getEnrichedArchivePageDetail(db, unit.unitId, pageId, unit.unitKey)
+    expect(detail.rows[0].matchStatus).toBe('ready')
+    expect(detail.rows[0].matchedTeacher?.identityLast4).toBe('1234')
+    expect(detail.rows[1].matchStatus).toBe('ready')
+    expect(detail.rows[1].matchedTeacher?.identityLast4).toBe('4567')
+    expect(detail.rows[2].matchStatus).toBe('duplicate_name')
+    expect(detail.rows[2].duplicateCandidates).toHaveLength(2)
+    expect(detail.rows[2].duplicateCandidates!.map((c) => c.identityLast4).sort()).toEqual(['4567', '8910'])
+    expect(detail.rows[3].matchStatus).toBe('suspected_void')
+    expect(detail.rows[4].matchStatus).toBe('unmatched')
+    expect(detail.rows[5].matchStatus).toBe('non_main')
+
+    // 白名单遮罩坐标校验：headerBox 含表头、footerStampBoxes 含底部盖章、rowBox 内缩 2px、合计行被剔除
+    const mask = computePageWhitelistMaskLayout(detail)!
+    expect(mask.headerBox).toEqual([0, 0, 1000, 180])
+    expect(mask.footerStampBoxes).toEqual([[0, 480, 1000, 700]])
+    expect(mask.rowBoxes[detail.rows[0].rowId]).toEqual([40, 182, 960, 228])
+    expect(mask.summaryRowIds).toEqual([detail.rows[5].rowId])
+    expect(mask.rowBoxes[detail.rows[5].rowId]).toBeUndefined()
+
+    // 未解决重名时严禁发布
+    expect(() => publishArchiveBatch(db, unit.unitId, '2026-职称变动', unit.unitKey, '财务甲')).toThrow(
+      /全校重名待选/
+    )
+
+    // 一键解决重名：点选 2018-09 入职的王芳（后4位 8910）
+    const targetWangFang = detail.rows[2].duplicateCandidates!.find((c) => c.identityLast4 === '8910')!
+    const afterAssign = assignArchiveRowTeacher(
+      db,
+      unit.unitId,
+      { pageId, rowId: detail.rows[2].rowId, runId: run.runId, teacherKey: targetWangFang.key, unitKey: unit.unitKey },
+      '财务甲'
+    )
+    expect(afterAssign.rows[2].matchStatus).toBe('ready')
+    expect(afterAssign.rows[2].matchedTeacher?.identityLast4).toBe('8910')
+
+    // 仍有疑似划掉行时同样拦截发布
+    expect(() => publishArchiveBatch(db, unit.unitId, '2026-职称变动', unit.unitKey, '财务甲')).toThrow(
+      /疑似手写划掉/
+    )
+
+    // 先演示「保留有效」后再标作废（或保留有效自动匹配李雷）
+    const afterDismiss = dismissSuspectedVoidAndRematch(
+      db,
+      unit.unitId,
+      { pageId, rowId: detail.rows[3].rowId, unitKey: unit.unitKey },
+      '财务甲'
+    )
+    expect(afterDismiss.rows[3].matchStatus).toBe('ready')
+    expect(afterDismiss.rows[3].matchedTeacher?.identityLast4).toBe('2222')
+
+    // 改错字重配失败案例演示：先把第 4 行改错字标为「仅本地留档」再演示改错字重配
+    const afterLocal = setArchiveRowLocalOnly(
+      db,
+      unit.unitId,
+      { pageId, rowId: detail.rows[4].rowId, localOnly: true, unitKey: unit.unitKey },
+      '财务甲'
+    )
+    expect(afterLocal.rows[4].matchStatus).toBe('local_only')
+
+    // 再把第 3 行标作废（模拟确认纸面划掉）
+    markArchiveRowVoided(
+      db,
+      unit.unitId,
+      { pageId, rowId: detail.rows[3].rowId, runId: run.runId, reason: '纸面手写划掉' },
+      '财务甲'
+    )
+
+    // 再试把第 4 行改错字为「李雷」自动重配
+    const afterFix = fixArchiveRowAndRematch(
+      db,
+      unit.unitId,
+      {
+        pageId,
+        rowId: detail.rows[4].rowId,
+        runId: run.runId,
+        reviewedCells: ['5', '李雷', '2014-09', '专技九级', '240'],
+        unitKey: unit.unitKey
+      },
+      '财务甲'
+    )
+    expect(afterFix.rows[4].matchStatus).toBe('ready')
+    expect(afterFix.rows[4].matchedTeacher?.identityLast4).toBe('2222')
+
+    // 确认发布成功（draft -> published）
+    const published = publishArchiveBatch(db, unit.unitId, '2026-职称变动', unit.unitKey, '财务甲')
+    expect(published.status).toBe('published')
+    expect(published.readyRowCount).toBe(4)
+    expect(published.voidedRowCount).toBe(1)
+
+    // 校验发布载荷与核验包导出：仅含 4 条就绪记录，不含作废行与合计行
+    const payload = buildArchiveBatchPublishPayload(db, originalsRoot, unit, '2026-职称变动', '财务甲', {
+      includeCompressedImages: true
+    })
+    expect(payload.status).toBe('published')
+    expect(payload.pages).toHaveLength(1)
+    expect(payload.items).toHaveLength(4)
+    expect(payload.items.every((item) => item.identityHash.length === 64 && item.rowBox !== null)).toBe(true)
+
+    const outJson = join(root, 'publish-verify.json')
+    const exported = exportArchivePublishVerificationPackage(db, originalsRoot, unit, '2026-职称变动', '财务甲', {
+      outputPathOverride: outJson
+    })
+    expect(exported.itemCount).toBe(4)
+    expect(existsSync(outJson)).toBe(true)
+    const parsedOut = JSON.parse(readFileSync(outJson, 'utf8'))
+    expect(parsedOut.items).toHaveLength(4)
+
+    // 撤回发布（published -> recalled）
+    const recalled = recallArchiveBatch(db, unit.unitId, '2026-职称变动', unit.unitKey, '财务甲')
+    expect(recalled.status).toBe('recalled')
+    expect(getArchiveBatchPublishState(db, unit.unitId, '2026-职称变动', unit.unitKey).status).toBe('recalled')
+  })
+})

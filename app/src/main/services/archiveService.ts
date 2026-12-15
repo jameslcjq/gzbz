@@ -270,7 +270,10 @@ function loadLatestPageOcrLayoutMeta(db: Database, unitId: string, pageId: strin
             .map((b) => [Number(b[0]), Number(b[1])] as [number, number])
         : [],
       headings: parsed.headings.map((h) => String(h ?? '')),
-      warnings: Array.isArray(parsed.warnings) ? parsed.warnings.map((w) => String(w ?? '')) : []
+      warnings: Array.isArray(parsed.warnings) ? parsed.warnings.map((w) => String(w ?? '')) : [],
+      suspectedVoidIndices: Array.isArray(parsed.suspectedVoidIndices)
+        ? parsed.suspectedVoidIndices.filter((n): n is number => Number.isInteger(n) && n >= 0)
+        : []
     }
   } catch {
     return null
@@ -764,7 +767,7 @@ export function confirmArchiveBinding(
   return { bindingId }
 }
 
-/** 将纸面被手动画线划掉/作废的行记录为不可绑定的复核版本（仍保留 archive_rows 原始识别值与审计链）。 */
+/** 将纸面被手动画线划掉/作废的行记录为不可绑定的复核版本（若已有生效绑定，先自动撤销再作废，全程留审计链）。 */
 export function markArchiveRowVoided(
   db: Database,
   unitId: string,
@@ -773,6 +776,16 @@ export function markArchiveRowVoided(
 ): ArchiveRowRevisionItem {
   const cleanActor = requireActor(actor)
   const reason = String(input.reason ?? '').trim() || '纸面划掉/作废'
+  const activeBinding = db
+    .prepare<[string, string, string], { binding_id: string }>(
+      `SELECT binding_id FROM archive_bindings
+       WHERE unit_id = ? AND page_id = ? AND row_id = ? AND revoked_at IS NULL
+       LIMIT 1`
+    )
+    .get(unitId, input.pageId, input.rowId)
+  if (activeBinding?.binding_id) {
+    revokeArchiveBinding(db, unitId, { bindingId: activeBinding.binding_id, reason: `标记作废：${reason}` }, cleanActor)
+  }
   return saveArchiveReviewRevision(
     db,
     unitId,

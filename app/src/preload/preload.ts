@@ -698,7 +698,73 @@ const salaryApi = {
       runId: string
       reason?: string
     }): Promise<import('@shared/archiveTypes').ArchiveRowRevisionItem> =>
-      ipcRenderer.invoke('payroll-archive:mark-row-voided', input)
+      ipcRenderer.invoke('payroll-archive:mark-row-voided', input),
+    getWatcherStatus: (): Promise<import('@shared/archiveTypes').ArchiveImportWatcherStatus> =>
+      ipcRenderer.invoke('payroll-archive:watcher:status'),
+    setWatcherEnabled: (
+      enabled: boolean
+    ): Promise<import('@shared/archiveTypes').ArchiveImportWatcherStatus> =>
+      ipcRenderer.invoke('payroll-archive:watcher:set-enabled', enabled),
+    scanWatchFolderNow: (): Promise<{
+      queuedCount: number
+      status: import('@shared/archiveTypes').ArchiveImportWatcherStatus
+    }> => ipcRenderer.invoke('payroll-archive:watcher:scan-now'),
+    openWatchFolder: (): Promise<{ ok: true; folderPath: string }> =>
+      ipcRenderer.invoke('payroll-archive:watcher:open-folder'),
+    dropImportImages: (input: {
+      batchId: string
+      items: import('@shared/archiveTypes').ArchiveDropImportItem[]
+    }): Promise<import('@shared/archiveTypes').ArchiveBatchImportResult> =>
+      ipcRenderer.invoke('payroll-archive:drop-import', input),
+    listTeachers: (): Promise<import('@shared/archiveTypes').ArchiveTeacherCandidate[]> =>
+      ipcRenderer.invoke('payroll-archive:list-teachers'),
+    autoMatchPage: (pageId: string): Promise<import('@shared/archiveTypes').ArchiveAutoMatchSummary> =>
+      ipcRenderer.invoke('payroll-archive:auto-match-page', pageId),
+    assignRowTeacher: (input: {
+      pageId: string
+      rowId: string
+      runId: string
+      teacherKey: string
+    }): Promise<import('@shared/archiveTypes').ArchivePageDetail> =>
+      ipcRenderer.invoke('payroll-archive:assign-row-teacher', input),
+    fixRowAndRematch: (input: {
+      pageId: string
+      rowId: string
+      runId: string
+      reviewedCells: string[]
+    }): Promise<import('@shared/archiveTypes').ArchivePageDetail> =>
+      ipcRenderer.invoke('payroll-archive:fix-row-and-rematch', input),
+    setRowLocalOnly: (input: {
+      pageId: string
+      rowId: string
+      localOnly: boolean
+    }): Promise<import('@shared/archiveTypes').ArchivePageDetail> =>
+      ipcRenderer.invoke('payroll-archive:set-row-local-only', input),
+    dismissSuspectedVoid: (input: {
+      pageId: string
+      rowId: string
+    }): Promise<import('@shared/archiveTypes').ArchivePageDetail> =>
+      ipcRenderer.invoke('payroll-archive:dismiss-suspected-void', input),
+    getMaskLayout: (
+      pageId: string
+    ): Promise<import('@shared/archiveTypes').ArchivePageWhitelistMaskLayout | null> =>
+      ipcRenderer.invoke('payroll-archive:get-mask-layout', pageId),
+    getBatchPublishState: (
+      batchId: string
+    ): Promise<import('@shared/archiveTypes').ArchiveBatchPublishState> =>
+      ipcRenderer.invoke('payroll-archive:batch-publish-state', batchId),
+    publishBatch: (
+      batchId: string
+    ): Promise<import('@shared/archiveTypes').ArchiveBatchPublishState> =>
+      ipcRenderer.invoke('payroll-archive:publish-batch', batchId),
+    recallBatch: (
+      batchId: string
+    ): Promise<import('@shared/archiveTypes').ArchiveBatchPublishState> =>
+      ipcRenderer.invoke('payroll-archive:recall-batch', batchId),
+    exportPublishPackage: (
+      batchId: string
+    ): Promise<import('@shared/archiveTypes').ArchiveExportPublishPackageResult> =>
+      ipcRenderer.invoke('payroll-archive:export-publish-package', batchId)
   }
 }
 
