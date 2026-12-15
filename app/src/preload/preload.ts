@@ -46,6 +46,14 @@ import type {
   UnitSettingsLockState,
   AnnualAdjustmentChooseFilesRequest,
   AnnualAdjustmentFilePick,
+  PayrollAnnualReportBasePeriodOption,
+  PayrollAnnualReportDetail,
+  PayrollAnnualReportExportInput,
+  PayrollAnnualReportExportResult,
+  PayrollAnnualReportGenerateInput,
+  PayrollAnnualReportGenerateResult,
+  PayrollAnnualReportSaveRowsInput,
+  PayrollAnnualReportYearSummary,
   PerformancePayrollGenerateResult,
   PerformancePayrollHistoryGenerateInput,
   PersonalTaxImportGenerateInput,
@@ -545,6 +553,24 @@ const salaryApi = {
     input: PerformancePayrollHistoryGenerateInput
   ): Promise<PerformancePayrollGenerateResult> =>
     ipcRenderer.invoke('performance-payroll:generate-from-history', input),
+  listPayrollAnnualReportYears: (): Promise<PayrollAnnualReportYearSummary[]> =>
+    ipcRenderer.invoke('annual-report:list-years'),
+  listPayrollAnnualReportBasePeriods: (): Promise<PayrollAnnualReportBasePeriodOption[]> =>
+    ipcRenderer.invoke('annual-report:list-base-periods'),
+  getPayrollAnnualReport: (year: number): Promise<PayrollAnnualReportDetail | null> =>
+    ipcRenderer.invoke('annual-report:get', year),
+  generatePayrollAnnualReport: (
+    input: PayrollAnnualReportGenerateInput
+  ): Promise<PayrollAnnualReportGenerateResult> =>
+    ipcRenderer.invoke('annual-report:generate', input),
+  savePayrollAnnualReportRows: (
+    input: PayrollAnnualReportSaveRowsInput
+  ): Promise<PayrollAnnualReportDetail> =>
+    ipcRenderer.invoke('annual-report:save-rows', input),
+  exportPayrollAnnualReport: (
+    input: PayrollAnnualReportExportInput
+  ): Promise<PayrollAnnualReportExportResult> =>
+    ipcRenderer.invoke('annual-report:export', input),
   openLocalPath: (path: string): Promise<string> => ipcRenderer.invoke('app:open-path', path),
   openSalaryPeriodFolder: (year: number, month: number): Promise<string> =>
     ipcRenderer.invoke('salary-output:open-period-folder', year, month),

@@ -25,6 +25,7 @@ import {
 import { ensurePackagedLookupSeeds } from '../services/lookupSeeds'
 import { ensureArchiveSchema } from './archiveSchema'
 import { ensureHistorySalarySchema } from './historySalarySchema'
+import { ensurePayrollAnnualReportSchema } from './payrollAnnualReportSchema'
 import { ensureTemporaryPayrollSchema } from './temporaryPayrollSchema'
 
 const require = createRequire(import.meta.url)
@@ -75,6 +76,7 @@ async function initDatabase(): Promise<DatabaseConnection> {
     await exec(database, readRetainedSchemaSql())
     await ensureSystemTables(database)
     await ensureHistorySalarySchema(database)
+    await ensurePayrollAnnualReportSchema(database)
     await ensureTemporaryPayrollSchema(database)
     ensureArchiveSchema(database)
     await syncWorksheetColumns(database)

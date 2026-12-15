@@ -1,6 +1,25 @@
 import { previewInsuranceAssessment, exportInsuranceAssessment, applyInsuranceAssessment, listInsuranceFinalResults, changeInsuranceFinalResult } from '../../services/insuranceAssessment'
 import type { AssessmentInput, AssessmentToken, InsuranceResultAction } from '../../../shared/insuranceAssessment'
-import type { AnnualAdjustmentChooseFilesRequest, AnnualAdjustmentFilePick, PerformancePayrollGenerateResult, PerformancePayrollHistoryGenerateInput, PersonalTaxImportGenerateInput, PersonalTaxImportGenerateResult, SocialBaseApplyInput, SocialBaseApplyResult, SocialBasePreview, SocialBasePreviewInput } from '../../../shared/types'
+import type {
+  AnnualAdjustmentChooseFilesRequest,
+  AnnualAdjustmentFilePick,
+  PayrollAnnualReportBasePeriodOption,
+  PayrollAnnualReportDetail,
+  PayrollAnnualReportExportInput,
+  PayrollAnnualReportExportResult,
+  PayrollAnnualReportGenerateInput,
+  PayrollAnnualReportGenerateResult,
+  PayrollAnnualReportSaveRowsInput,
+  PayrollAnnualReportYearSummary,
+  PerformancePayrollGenerateResult,
+  PerformancePayrollHistoryGenerateInput,
+  PersonalTaxImportGenerateInput,
+  PersonalTaxImportGenerateResult,
+  SocialBaseApplyInput,
+  SocialBaseApplyResult,
+  SocialBasePreview,
+  SocialBasePreviewInput
+} from '../../../shared/types'
 import type { IpcMain } from 'electron'
 import type {
   SalaryBriefApplyInput,
@@ -38,6 +57,14 @@ import { applyRetireeHousing, previewRetireeHousing, revertLastRetireeHousing } 
 import { applySocialInsuranceBase, exportSocialInsuranceBase, chooseAnnualAdjustmentFiles, generatePersonalTaxImportWorkbook, previewSocialInsuranceBase } from '../../services/annualAdjustment'
 import type { SocialBaseExportInput } from '../../../shared/types'
 import { generatePerformancePayrollFromHistory } from '../../services/performancePayroll'
+import {
+  exportPayrollAnnualReport,
+  generatePayrollAnnualReport,
+  getPayrollAnnualReport,
+  listPayrollAnnualReportBasePeriods,
+  listPayrollAnnualReportYears,
+  savePayrollAnnualReportRows
+} from '../../services/payrollAnnualReportService'
 // 年度调整/社保基数/个税导入/绩效工资（从 appApi.ts 抽出）
 export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   ipcMain.handle('insurance-assessment:preview', (_event, input: AssessmentInput) => previewInsuranceAssessment(input))
@@ -147,6 +174,35 @@ export function registerAdjustmentIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     'performance-payroll:generate-from-history',
     (_event, input: PerformancePayrollHistoryGenerateInput): Promise<PerformancePayrollGenerateResult> =>
       generatePerformancePayrollFromHistory(input)
+  )
+
+  // 工资年报（按年度生成、保存微调、导出 42 列标准表或回填 75 列官方模板）
+  ipcMain.handle(
+    'annual-report:list-years',
+    (): Promise<PayrollAnnualReportYearSummary[]> => listPayrollAnnualReportYears()
+  )
+  ipcMain.handle(
+    'annual-report:list-base-periods',
+    (): Promise<PayrollAnnualReportBasePeriodOption[]> => listPayrollAnnualReportBasePeriods()
+  )
+  ipcMain.handle(
+    'annual-report:get',
+    (_event, year: number): Promise<PayrollAnnualReportDetail | null> => getPayrollAnnualReport(year)
+  )
+  ipcMain.handle(
+    'annual-report:generate',
+    (_event, input: PayrollAnnualReportGenerateInput): Promise<PayrollAnnualReportGenerateResult> =>
+      generatePayrollAnnualReport(input)
+  )
+  ipcMain.handle(
+    'annual-report:save-rows',
+    (_event, input: PayrollAnnualReportSaveRowsInput): Promise<PayrollAnnualReportDetail> =>
+      savePayrollAnnualReportRows(input)
+  )
+  ipcMain.handle(
+    'annual-report:export',
+    (_event, input: PayrollAnnualReportExportInput): Promise<PayrollAnnualReportExportResult> =>
+      exportPayrollAnnualReport(input)
   )
 }
 

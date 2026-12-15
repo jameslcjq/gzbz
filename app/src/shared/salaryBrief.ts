@@ -37,6 +37,12 @@ export type SalaryBriefRecord = {
   teachingAllowance: number
   /** 备注（提示调入、停发、带资调入等人工核查信息）。 */
   remark: string
+  /** 最高学历（可选，工资年报参考）。 */
+  education?: string
+  /** 工作年限 / 工龄（可选，工资年报参考）。 */
+  workingYears?: number | null
+  /** 应计学龄 / 大专以上学龄（可选，工资年报参考）。 */
+  schoolingYears?: number | null
 }
 
 export type SalaryBriefParseResult = {
@@ -146,6 +152,9 @@ export function parseSalaryBrief(aoa: unknown[][]): SalaryBriefParseResult {
   const raiseTenCol = findColumnIndex(headers, ['提高10%', '提高10％', '教护提高10%', '基本工资提高10%'])
   const teachingAllowanceCol = findColumnIndex(headers, ['教护津贴', '教护龄津贴', '教龄津贴', '教护补贴'])
   const remarkCol = findColumnIndex(headers, ['备注', '说明'])
+  const educationCol = findColumnIndex(headers, ['最高学历', '学历'])
+  const workingYearsCol = findColumnIndex(headers, ['工作年限', '工龄', '工龄(年)', '工龄（年）'])
+  const schoolingYearsCol = findColumnIndex(headers, ['应计学龄', '学龄', '不计算工龄的大专以上学龄'])
 
   const title = String((aoa.slice(0, headerRow).flat().find((cell) => String(cell ?? '').trim()) ?? '')).trim()
   const cutoffMatch = /截止[:：]?\s*(\d{4})[.\-年/]?(\d{1,2})/.exec(title)
@@ -195,7 +204,10 @@ export function parseSalaryBrief(aoa: unknown[][]): SalaryBriefParseResult {
       levelGrade: levelGradeCol >= 0 ? String(row[levelGradeCol] ?? '').trim() : '',
       raiseTenPercent,
       teachingAllowance,
-      remark: remarkCol >= 0 ? String(row[remarkCol] ?? '').trim() : ''
+      remark: remarkCol >= 0 ? String(row[remarkCol] ?? '').trim() : '',
+      ...(educationCol >= 0 ? { education: String(row[educationCol] ?? '').trim() } : {}),
+      ...(workingYearsCol >= 0 ? { workingYears: optionalNumber(row[workingYearsCol]) } : {}),
+      ...(schoolingYearsCol >= 0 ? { schoolingYears: optionalNumber(row[schoolingYearsCol]) } : {})
     })
   }
   if (!records.length) throw new Error('调资简表里没有人员数据')
@@ -369,4 +381,10 @@ function money(value: unknown): number {
 
 function round(value: number): number {
   return Math.round(value * 100) / 100
+}
+
+function optionalNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const parsed = Number(String(value).replace(/[^\d.-]/g, '').trim())
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : null
 }

@@ -119,6 +119,11 @@ const STATIC_TABLE_RULES: SyncTableRule[] = [
   // ── 服务表 ─────────────────────────────────────────────────────────
   { table: 'history_salary_periods', syncClass: 'sync', note: '历史工资期间业务记录。' },
   { table: 'history_salary_records', syncClass: 'sync', note: '历史工资明细业务记录。' },
+  {
+    table: 'payroll_annual_reports',
+    syncClass: 'sync',
+    note: '工资年报按年度保存的生成参数与 42 列明细快照（不含本机文件路径），随业务双机同步。'
+  },
 
   // 工资档案仅在归档机使用。普通基线及增量均不传档案，不按前缀放行新表。
   { table: 'archive_units', syncClass: 'local', note: '归档单位与中台学校标识映射。' },

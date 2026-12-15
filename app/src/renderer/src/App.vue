@@ -43,6 +43,7 @@ const TownshipAllowanceCheckPanel = defineAsyncComponent(() => import('./compone
 const MonthlyPayrollPage = defineAsyncComponent(() => import('./components/MonthlyPayrollPage.vue'))
 const TemporaryPayrollPage = defineAsyncComponent(() => import('./components/TemporaryPayrollPage.vue'))
 const PerformancePayrollPage = defineAsyncComponent(() => import('./components/PerformancePayrollPage.vue'))
+const PayrollAnnualReportPage = defineAsyncComponent(() => import('./components/PayrollAnnualReportPage.vue'))
 const SalaryBriefPanel = defineAsyncComponent(() => import('./components/SalaryBriefPanel.vue'))
 const HistorySalaryPage = defineAsyncComponent(() => import('./components/HistorySalaryPage.vue'))
 const ArchivePage = defineAsyncComponent(() => import('./components/ArchivePage.vue'))
@@ -161,6 +162,7 @@ type PayrollSubTab =
   | 'annualAdjustment'
   | 'township'
   | 'salaryBrief'
+  | 'annualReport'
   | 'historySalary'
 const payrollSubTab = ref<PayrollSubTab>('monthly')
 const monthlyPayrollRefreshKey = ref(0)
@@ -1088,6 +1090,14 @@ onUnmounted(() => {
               <el-icon><Tickets /></el-icon>
               <span>年度调资</span>
             </div>
+            <div
+              class="md-sidebar-item"
+              :class="{ active: payrollSubTab === 'annualReport' }"
+              @click="selectPayrollSubTab('annualReport')"
+            >
+              <el-icon><Tickets /></el-icon>
+              <span>工资年报</span>
+            </div>
             <div class="md-sidebar-spacer" aria-hidden="true"></div>
             <div
               class="md-sidebar-item"
@@ -1112,6 +1122,7 @@ onUnmounted(() => {
           <section v-if="payrollSubTab === 'salaryBrief'" class="md-salary-brief-page">
             <SalaryBriefPanel @changed="onWorksheetRefresh" />
           </section>
+          <PayrollAnnualReportPage v-if="payrollSubTab === 'annualReport'" />
           <HistorySalaryPage
             v-if="payrollSubTab === 'historySalary'"
             :can-view-archive="archiveEntryEnabled && canUsePermission('archive.view')"

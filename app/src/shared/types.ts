@@ -1505,3 +1505,91 @@ export type UnifiedSyncAutoResult = {
   warnings: string[]
   message: string
 }
+
+// ---------------------------------------------------------------------------
+// 工资年报（shared/payrollAnnualReport.ts 的对外形状）
+// ---------------------------------------------------------------------------
+
+import type { AnnualReportRow } from './payrollAnnualReport'
+
+export type PayrollAnnualReportBaseSource = 'history' | 'active'
+
+export type PayrollAnnualReportBasePeriodOption = {
+  /** 形如 YYYY-MM */
+  period: string
+  year: number
+  month: number
+  source: PayrollAnnualReportBaseSource
+  label: string
+  rowCount: number
+}
+
+export type PayrollAnnualReportYearSummary = {
+  year: number
+  basePeriod: string
+  baseSource: PayrollAnnualReportBaseSource
+  rowCount: number
+  updatedAt: string
+}
+
+export type PayrollAnnualReportDetail = {
+  year: number
+  basePeriod: string
+  baseSource: PayrollAnnualReportBaseSource
+  totalPerformance: number
+  totalHeadTeacher: number
+  totalOvertime: number
+  defaultCompulsoryEdu: '是' | '否'
+  defaultRaiseTen: '是' | '否'
+  defaultRuralAllowance: number
+  referenceFileName: string
+  rows: AnnualReportRow[]
+  updatedByName: string
+  updatedAt: string
+}
+
+export type PayrollAnnualReportGenerateInput = {
+  year: number
+  basePeriod: string
+  baseSource?: PayrollAnnualReportBaseSource
+  totalPerformance: number
+  totalHeadTeacher: number
+  totalOvertime: number
+  defaultCompulsoryEdu?: '是' | '否'
+  defaultRaiseTen?: '是' | '否'
+  defaultRuralAllowance?: number
+  /** 可选：上一年工资年报文件（75 列官方表或 42 列简表）；不传也能生成。 */
+  previousReportPath?: string
+  /** 可选：最新工资相关数据简表（辅助补全学历、工龄、任职时间）。 */
+  briefPath?: string
+}
+
+export type PayrollAnnualReportGenerateResult = {
+  report: PayrollAnnualReportDetail
+  inheritedCount: number
+  newOrUnmatchedCount: number
+  rowsWithMissingFields: number
+  warnings: string[]
+}
+
+export type PayrollAnnualReportSaveRowsInput = {
+  year: number
+  rows: AnnualReportRow[]
+}
+
+export type PayrollAnnualReportExportFormat = 'standard42' | 'official75'
+
+export type PayrollAnnualReportExportInput = {
+  year: number
+  format: PayrollAnnualReportExportFormat
+  /** format === 'official75' 时必填：官方 8-sheet 75 列事业单位年报模板/上年表路径。 */
+  templatePath?: string
+}
+
+export type PayrollAnnualReportExportResult = {
+  filePath: string
+  fileName: string
+  format: PayrollAnnualReportExportFormat
+  rowCount: number
+  warnings: string[]
+}
