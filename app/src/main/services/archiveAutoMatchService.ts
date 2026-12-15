@@ -76,6 +76,83 @@ function isSummaryRowText(text: string): boolean {
   return /^(小计|合计|总计|本页小计|页小计|本页合计|人数合计|金额合计|累计)/.test(clean)
 }
 
+const NON_PERSON_NAME_WORDS = new Set([
+  '本科',
+  '大学本科',
+  '大专',
+  '大学专科',
+  '硕士',
+  '硕士研究生',
+  '博士',
+  '博士研究生',
+  '研究生',
+  '中专',
+  '中师',
+  '高中',
+  '职高',
+  '技校',
+  '初中',
+  '小学',
+  '合计',
+  '小计',
+  '本页小计',
+  '页小计',
+  '本页合计',
+  '总计',
+  '累计',
+  '人数合计',
+  '金额合计',
+  '男',
+  '女',
+  '在编',
+  '编外',
+  '专技',
+  '管理',
+  '工勤',
+  '普通工',
+  '试用期',
+  '见习期',
+  '见习试用',
+  '初期',
+  '变动前',
+  '变动后',
+  '岗位工资',
+  '薪级工资',
+  '基本工资',
+  '绩效工资',
+  '月增资额',
+  '起薪年月',
+  '起薪时间',
+  '工作时间',
+  '工作年限',
+  '应计学龄',
+  '最高学历',
+  '岗位等级',
+  '人员编号',
+  '姓名',
+  '序号'
+])
+
+function looksLikePersonNameCell(text: string): boolean {
+  const clean = normalizeTeacherName(text)
+  if (!clean || clean.length < 2 || clean.length > 6) return false
+  if (NON_PERSON_NAME_WORDS.has(clean) || isSummaryRowText(clean)) return false
+  return /^[\u4e00-\u9fa5]{2,6}$/.test(clean)
+}
+
+/** 识别 OCR 误吞的多行表头残影行（如「变动前工资 / 变动后工资 / 序号+人员编号+姓名」）。 */
+function isOcrTableHeaderRow(cells: readonly string[]): boolean {
+  const joined = cells.map((c) => String(c ?? '').replace(/[\s\r\n]+/g, '')).join('')
+  if (!joined) return false
+  if (/(变动前工资|变动后工资|动前工资|动后工资|力后工资|边后工资)/.test(joined)) {
+    return true
+  }
+  if (/(序号|人员编号)/.test(joined) && /(姓名|工作时间|岗位等级|最高学历)/.test(joined)) {
+    return true
+  }
+  return false
+}
+
 function isPlaceholderCell(text: string): boolean {
   const trimmed = String(text ?? '').trim()
   if (!trimmed) return true
@@ -103,17 +180,49 @@ export function extractRowStructuredSummary(
   const normHeadings = headings.map((h) => String(h ?? '').trim())
 
   let nameIdx = findHeadingIndex(normHeadings, /^姓名$|姓名/)
+  const genderIdx = findHeadingIndex(normHeadings, /^性别$|性别/)
+  let personnelNoIdx = findHeadingIndex(normHeadings, /人员编号|个人编号|工号|档案号/)
+  let workStartIdx = findHeadingIndex(normHeadings, /参加工作|工作时间|入职时间/)
+
   if (nameIdx < 0) {
-    // 25/26 列人社定级/职称/晋级花名册：第 0 列通常为序号或姓名，第 1 列常为姓名
-    if (safeCells.length >= 2 && (/^\d{1,3}$/.test(safeCells[0]) || isPlaceholderCell(safeCells[0]))) {
+    // 22/23 列通用占位表头（列1, 列2, ...）或无具名表头时，按前 4 列内容智能识别「序号 / 人员编号 / 姓名」
+    const c0 = safeCells[0] ?? ''
+    const c1 = safeCells[1] ?? ''
+    const c2 = safeCells[2] ?? ''
+    if (
+      safeCells.length >= 3 &&
+      looksLikePersonNameCell(c2) &&
+      (isPlaceholderCell(c0) || /^\d{1,4}$/.test(c0)) &&
+      (isPlaceholderCell(c1) || /^[A-Za-z]?\d{3,6}$/.test(c1))
+    ) {
+      nameIdx = 2
+      if (personnelNoIdx < 0 && /^[A-Za-z]?\d{3,6}$/.test(c1)) personnelNoIdx = 1
+    } else if (
+      safeCells.length >= 2 &&
+      looksLikePersonNameCell(c1) &&
+      (isPlaceholderCell(c0) || /^[A-Za-z]?\d{1,6}$/.test(c0))
+    ) {
       nameIdx = 1
-    } else if (safeCells.length >= 1) {
-      nameIdx = 0
+      if (personnelNoIdx < 0 && /^[A-Za-z]?\d{4,6}$/.test(c0)) personnelNoIdx = 0
+    } else {
+      for (let i = 0; i < Math.min(4, safeCells.length); i += 1) {
+        if (looksLikePersonNameCell(safeCells[i])) {
+          nameIdx = i
+          break
+        }
+      }
     }
   }
-  const genderIdx = findHeadingIndex(normHeadings, /^性别$|性别/)
-  const personnelNoIdx = findHeadingIndex(normHeadings, /人员编号|个人编号|工号|档案号/)
-  const workStartIdx = findHeadingIndex(normHeadings, /参加工作|工作时间|入职时间/)
+
+  if (workStartIdx < 0 && nameIdx >= 0) {
+    const scanEnd = Math.min(safeCells.length - 1, nameIdx + 3)
+    for (let i = nameIdx + 1; i <= scanEnd; i += 1) {
+      if (normalizeWorkStartMonth(safeCells[i])) {
+        workStartIdx = i
+        break
+      }
+    }
+  }
 
   const rawName = nameIdx >= 0 ? (safeCells[nameIdx] ?? '').trim() : ''
   const name = isPlaceholderCell(rawName) ? '' : rawName
@@ -123,7 +232,8 @@ export function extractRowStructuredSummary(
   const workStartMonth = workStartIdx >= 0 ? normalizeWorkStartMonth(safeCells[workStartIdx]) : ''
 
   const firstThree = safeCells.slice(0, 3).join('')
-  const isSummaryRow = isSummaryRowText(name) || isSummaryRowText(firstThree)
+  const isSummaryRow =
+    isSummaryRowText(name) || isSummaryRowText(firstThree) || isOcrTableHeaderRow(safeCells)
 
   const fields: Record<string, string> = {}
   const maxLen = Math.max(safeCells.length, normHeadings.length)
@@ -919,7 +1029,11 @@ export function getEnrichedArchivePageDetail(
       matchNote = row.voidReason || '已标作废'
     } else if (row.kind === 'unknown' || rawStructured.isSummaryRow) {
       matchStatus = 'non_main'
-      matchNote = rawStructured.isSummaryRow ? '小计/合计行（遮罩隐藏）' : '未知版式待核'
+      matchNote = rawStructured.isSummaryRow
+        ? isOcrTableHeaderRow(cells)
+          ? '表头行（遮罩隐藏）'
+          : '小计/合计行（遮罩隐藏）'
+        : '未知版式待核'
     } else if (row.kind === 'continuation' && !structured.name && !row.activeBinding && !decision?.manualTeacherKey) {
       matchStatus = 'non_main'
       matchNote = '续行（无上一行或上一页姓名可沿用）'

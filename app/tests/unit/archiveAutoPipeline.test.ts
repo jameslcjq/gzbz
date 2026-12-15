@@ -553,4 +553,146 @@ describe('阶段 2：工资档案极简自动化流水线（监听入库 / 划�
     expect(payload.items.filter((item) => item.teacherName === '李雷')).toHaveLength(2)
     expect(payload.items.filter((item) => item.teacherName === '王芳')).toHaveLength(2)
   })
+
+  it('5. 通用占位表头（列1..列23 / grid-22col）智能识别姓名与工作时间，并过滤 OCR 误吞的表头残影行', () => {
+    const unit = ensureArchiveUnit(db, 'TEST-SCHOOL-01')
+    const imp = importArchiveBatchFiles(db, originalsRoot, {
+      unitId: unit.unitId,
+      batchId: '2024-23列通用表头',
+      actor: '财务甲',
+      files: [
+        { fileName: 'p12.png', pageNo: 12, bytes: VALID_PNG },
+        { fileName: 'p13.png', pageNo: 13, bytes: VALID_PNG_2 }
+      ]
+    })
+    const p12Id = imp.items[0].pageId!
+    const p13Id = imp.items[1].pageId!
+    const generic23 = Array.from({ length: 23 }, (_, i) => `列${i + 1}`)
+    const generic22 = Array.from({ length: 22 }, (_, i) => `列${i + 1}`)
+
+    // 第 12 页（grid-23col，通用表头 列1..列23）：第 0 行为表头残影，第 1 行为张明，第 2 行为重名王芳(2010.09 应自动消歧)
+    const run12 = recordArchiveOcrRun(db, {
+      unitId: unit.unitId,
+      pageId: p12Id,
+      engine: 'test-ocr',
+      template: 'grid-23col',
+      rotation: 0,
+      actor: '财务甲',
+      rows: [
+        {
+          kind: 'main',
+          cells: ['', '--', '', '', '7', '1', '1', '', '', '', '变', '动前工资', '', '', '', '变', '力后工资', '', '', '', '', '至', '025年01']
+        },
+        {
+          kind: 'main',
+          cells: ['74', '0080', '张明', '2008.09', '18年', '4年', '本科', '专技11级', '2024.07', '2642', '1914', '', '10级', '728', '2965', '2145', '', '10级', '820', '323', '2024.07', '7', '2261']
+        },
+        {
+          kind: 'main',
+          cells: ['75', '0081', '王芳', '2010.09', '16年', '4年', '本科', '专技11级', '2024.07', '2642', '1914', '', '10级', '728', '2965', '2145', '', '10级', '820', '323', '2024.07', '7', '2261']
+        }
+      ]
+    })
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, 'ocr-job-g12', 'ocr', 'succeeded', ?, 'test-ocr', ?, 1, '财务甲')`
+    ).run(
+      unit.unitId,
+      p12Id,
+      JSON.stringify({
+        runId: run12.runId,
+        template: 'grid-23col',
+        turn: 0,
+        angle: 0,
+        width: 1000,
+        height: 700,
+        xs: Array.from({ length: 24 }, (_, i) => 20 + i * 40),
+        bands: [
+          [160, 210],
+          [210, 260],
+          [260, 310]
+        ],
+        headings: generic23,
+        warnings: ['', '', ''],
+        suspectedVoidIndices: []
+      })
+    )
+
+    // 第 13 页（grid-22col，丢最左序号列，第 0 列为 4 位人员编号）：第 0 行为表头残影，第 1 行为跨页续行（沿用第 12 页王芳 4567），第 2 行为李雷
+    const run13 = recordArchiveOcrRun(db, {
+      unitId: unit.unitId,
+      pageId: p13Id,
+      engine: 'test-ocr',
+      template: 'grid-22col',
+      rotation: 0,
+      actor: '财务甲',
+      rows: [
+        {
+          kind: 'continuation',
+          cells: ['', '', '', '', '', '', '', '', '', '变', '动前工资', '', '', '', '变', '力后工资', '', '', '', '', '至2', '025年01']
+        },
+        {
+          kind: 'main',
+          cells: ['--', '', '', '', '', '', '专技11级', '2024.10', '2642', '1914', '', '10级', '728', '2965', '2145', '', '10级', '820', '323', '2024.10', '4', '1292']
+        },
+        {
+          kind: 'main',
+          cells: ['0140', '李雷', '2014.09', '12年', '4年', '本科', '专技12级', '2024.07', '2620', '1892', '', '10级', '728', '2938', '2118', '', '10级', '820', '318', '2024.07', '3', '954']
+        }
+      ]
+    })
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, 'ocr-job-g13', 'ocr', 'succeeded', ?, 'test-ocr', ?, 1, '财务甲')`
+    ).run(
+      unit.unitId,
+      p13Id,
+      JSON.stringify({
+        runId: run13.runId,
+        template: 'grid-22col',
+        turn: 0,
+        angle: 0,
+        width: 1000,
+        height: 700,
+        xs: Array.from({ length: 23 }, (_, i) => 20 + i * 40),
+        bands: [
+          [160, 210],
+          [210, 260],
+          [260, 310]
+        ],
+        headings: generic22,
+        warnings: ['', '', ''],
+        suspectedVoidIndices: []
+      })
+    )
+
+    const s12 = autoMatchArchivePageRows(db, unit.unitId, p12Id, unit.unitKey, '财务甲')
+    expect(s12.readyCount).toBe(2)
+    expect(s12.unmatchedCount).toBe(0)
+    expect(s12.duplicateCount).toBe(0)
+
+    const d12 = getEnrichedArchivePageDetail(db, unit.unitId, p12Id, unit.unitKey)
+    expect(d12.rows[0].matchStatus).toBe('non_main')
+    expect(d12.rows[0].matchNote).toContain('表头行')
+    expect(d12.rows[1].matchStatus).toBe('ready')
+    expect(d12.rows[1].matchedTeacher?.name).toBe('张明')
+    expect(d12.rows[2].matchStatus).toBe('ready')
+    expect(d12.rows[2].matchedTeacher?.identityLast4).toBe('4567') // 按推断出的 2010-09 自动消歧命中！
+
+    const s13 = autoMatchArchivePageRows(db, unit.unitId, p13Id, unit.unitKey, '财务甲')
+    expect(s13.readyCount).toBe(2)
+    expect(s13.unmatchedCount).toBe(0)
+
+    const d13 = getEnrichedArchivePageDetail(db, unit.unitId, p13Id, unit.unitKey)
+    expect(d13.rows[0].matchStatus).toBe('non_main')
+    expect(d13.rows[1].matchStatus).toBe('ready')
+    expect(d13.rows[1].matchedTeacher?.identityLast4).toBe('4567') // 跳过表头行后准确沿用第 12 页末行王芳！
+    expect(d13.rows[1].matchNote).toContain('姓名沿用第12页末行')
+    expect(d13.rows[2].matchStatus).toBe('ready')
+    expect(d13.rows[2].matchedTeacher?.name).toBe('李雷')
+
+    const pubState = getArchiveBatchPublishState(db, unit.unitId, '2024-23列通用表头', unit.unitKey)
+    expect(pubState.readyRowCount).toBe(4)
+    expect(pubState.issues).toEqual([])
+  })
 })
