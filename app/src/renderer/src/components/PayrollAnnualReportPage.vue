@@ -283,9 +283,10 @@ async function handleSaveRows(): Promise<void> {
   if (!reportDetail.value || !editableRows.value.length) return
   saving.value = true
   try {
+    const plainRows = editableRows.value.map((row) => ({ ...row }))
     const saved = await window.salaryApi.savePayrollAnnualReportRows({
       year: selectedYear.value,
-      rows: editableRows.value
+      rows: plainRows
     })
     reportDetail.value = saved
     editableRows.value = cloneRows(saved.rows)

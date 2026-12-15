@@ -698,7 +698,7 @@ async function saveFixAndRematch(): Promise<void> {
       pageId: selectedPageId.value,
       rowId: fixTargetRow.value.rowId,
       runId: fixTargetRow.value.runId,
-      reviewedCells: fixCells.value
+      reviewedCells: fixCells.value.map((cell) => String(cell ?? ''))
     })
     batchPublishState.value = await window.salaryApi.payrollArchive.getBatchPublishState(selectedBatchId.value)
     fixDialogVisible.value = false
