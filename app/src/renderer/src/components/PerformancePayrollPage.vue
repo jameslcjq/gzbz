@@ -13,6 +13,10 @@ const firstYear = ref(defaultYear)
 const firstMonth = ref(2)
 const secondYear = ref(defaultYear)
 const secondMonth = ref(12)
+const briefPath = ref('')
+const briefName = ref('')
+const templatePath = ref('')
+const templateName = ref('')
 const result = ref<PerformancePayrollGenerateResult | null>(null)
 
 const yearOptions = Array.from({ length: 8 }, (_, index) => new Date().getFullYear() - 5 + index)
@@ -40,6 +44,40 @@ function validatePeriods(): { first: IntegratedHistorySalaryPeriod; second: Inte
   return { first, second }
 }
 
+async function pickBriefFile(): Promise<void> {
+  const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({
+    title: '选择《工资相关数据简表》（可选，用于自动计算晋级分段月数）',
+    multi: false
+  })
+  if (!picked?.length) return
+  briefPath.value = picked[0].filePath
+  briefName.value = picked[0].fileName
+}
+
+function clearBriefFile(): void {
+  briefPath.value = ''
+  briefName.value = ''
+}
+
+async function pickTemplateFile(): Promise<void> {
+  const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({
+    title: '选择官方《奖励性绩效工资计算过渡表》.xlsx 模板（可选）',
+    multi: false
+  })
+  if (!picked?.length) return
+  if (!/\.xlsx$/i.test(picked[0].filePath)) {
+    ElMessage.warning('过渡表模板请使用 .xlsx 格式（若是旧版 .xls 请先另存为 .xlsx）')
+    return
+  }
+  templatePath.value = picked[0].filePath
+  templateName.value = picked[0].fileName
+}
+
+function clearTemplateFile(): void {
+  templatePath.value = ''
+  templateName.value = ''
+}
+
 async function generateFromIntegrated(): Promise<void> {
   const periods = validatePeriods()
   if (!periods) return
@@ -48,7 +86,9 @@ async function generateFromIntegrated(): Promise<void> {
   try {
     const next = await window.salaryApi.generatePerformancePayrollFromHistory({
       firstPeriod: periods.first,
-      secondPeriod: periods.second
+      secondPeriod: periods.second,
+      ...(briefPath.value ? { briefPath: briefPath.value } : {}),
+      ...(templatePath.value ? { templatePath: templatePath.value } : {})
     })
     result.value = next
     ElMessage.success(`绩效工资已生成：${formatPeriod(periods.first)} → ${formatPeriod(periods.second)}`)
@@ -71,14 +111,16 @@ async function openResult(): Promise<void> {
     <header class="performance-header">
       <div>
         <h1>绩效工资</h1>
-        <p class="performance-warning">只含工资类别为“事业”的人员</p>
+        <p class="performance-warning">
+          只含工资类别为“事业”的 001 基本工资批次；基本工资取前月，岗位津贴与生活补贴取后月（或所选简表最新标准），全表采用原生 Excel 公式与合计行。
+        </p>
       </div>
     </header>
 
     <section class="performance-panel">
       <div class="period-grid">
         <label>
-          <span>前月工资</span>
+          <span>前月工资（基本工资基数）</span>
           <div class="month-selects">
             <el-select v-model="firstYear">
               <el-option v-for="year in yearOptions" :key="year" :label="`${year}年`" :value="year" />
@@ -89,7 +131,7 @@ async function openResult(): Promise<void> {
           </div>
         </label>
         <label>
-          <span>后月工资</span>
+          <span>后月工资（最新津贴与人员核对）</span>
           <div class="month-selects">
             <el-select v-model="secondYear">
               <el-option v-for="year in yearOptions" :key="year" :label="`${year}年`" :value="year" />
@@ -108,21 +150,51 @@ async function openResult(): Promise<void> {
           生成绩效工资
         </el-button>
       </div>
+
+      <div class="optional-files">
+        <div class="optional-row">
+          <div class="optional-info">
+            <strong>可选：工资相关数据简表</strong>
+            <span class="optional-file-name">{{ briefName || '未选择（未选时年中晋级拆 2 行留空月数供手填）' }}</span>
+          </div>
+          <div class="optional-actions">
+            <el-button size="small" @click="pickBriefFile">{{ briefPath ? '更换简表' : '选择简表' }}</el-button>
+            <el-button v-if="briefPath" size="small" link type="danger" @click="clearBriefFile">清除</el-button>
+          </div>
+        </div>
+
+        <div class="optional-row">
+          <div class="optional-info">
+            <strong>可选：过渡表官方模板（.xlsx）</strong>
+            <span class="optional-file-name">{{ templateName || '未选择（默认输出 13 列原生公式版 + 核对差异与提醒页）' }}</span>
+          </div>
+          <div class="optional-actions">
+            <el-button size="small" @click="pickTemplateFile">{{ templatePath ? '更换模板' : '选择模板' }}</el-button>
+            <el-button v-if="templatePath" size="small" link type="danger" @click="clearTemplateFile">清除</el-button>
+          </div>
+        </div>
+      </div>
+
       <p class="note">
-        缺月份时先到历史工资信息表同步。
+        缺月份时先到历史工资信息表同步；上传简表后自动按「任职时间」拆分年中晋级分段月数并处理次年执行。
       </p>
     </section>
 
     <section v-if="result" class="result-panel">
       <div>
-        <strong>已生成绩效工资表</strong>
-        <p>输出 {{ result.rowCount }} 行，匹配 {{ result.matchedCount }} 人，晋级/小档 {{ result.changedCount }} 人。</p>
+        <strong>
+          已生成绩效工资表
+          <el-tag v-if="result.usedTemplate" size="small" type="success" effect="plain" style="margin-left: 6px">已套用官方过渡表模板</el-tag>
+          <el-tag v-if="result.usedBrief" size="small" type="primary" effect="plain" style="margin-left: 6px">已联动简表自动分段</el-tag>
+        </strong>
+        <p>
+          输出 {{ result.rowCount }} 行（正常 {{ result.normalCount ?? (result.matchedCount - result.changedCount) }} 人，
+          晋级分段 {{ result.changedCount }} 人，新进/调入 {{ result.firstMissingCount }} 人，
+          退休/调出/缺失 {{ result.secondMissingCount }} 人），附「核对差异与提醒」{{ result.diffCount ?? 0 }} 条。
+        </p>
         <p>
           前月符合条件 {{ result.firstEligibleCount }} 人、排除 {{ result.firstExcludedCount }} 人；
           后月符合条件 {{ result.secondEligibleCount }} 人、排除 {{ result.secondExcludedCount }} 人。
-        </p>
-        <p v-if="result.firstMissingCount || result.secondMissingCount">
-          前月缺 {{ result.firstMissingCount }} 人，后月缺 {{ result.secondMissingCount }} 人。
         </p>
         <p class="path">{{ result.filePath }}</p>
       </div>
@@ -159,8 +231,7 @@ async function openResult(): Promise<void> {
 }
 
 .performance-warning {
-  font-weight: 700;
-  font-style: italic;
+  font-weight: 600;
 }
 
 .performance-panel,
@@ -201,6 +272,41 @@ async function openResult(): Promise<void> {
 
 .month-selects .el-select:last-child {
   width: 88px;
+}
+
+.optional-files {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+  display: grid;
+  gap: 8px;
+}
+
+.optional-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.optional-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.optional-file-name {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.optional-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .note {

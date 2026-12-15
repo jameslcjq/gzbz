@@ -509,11 +509,28 @@ export type PerformancePayrollGenerateInput = {
   unitName?: string
   first: IntegratedHistorySalaryDataset
   second: IntegratedHistorySalaryDataset
+  /** 可选：解析后的调资简表记录（用于按任职时间自动拆分年中晋级月数与取最新津贴补贴）。 */
+  briefRecords?: Array<{
+    rowNumber: number
+    personCode: string
+    name: string
+    workStartYm: string
+    appointmentYm: string
+    amounts: Record<string, number>
+  }>
+  /** 可选：官方《奖励性绩效工资计算过渡表》.xlsx 模板路径，套用并保留原样表与签字说明。 */
+  templatePath?: string
+  /** 可选：目标考核年度，默认取后月所属年度。 */
+  targetYear?: number
 }
 
 export type PerformancePayrollHistoryGenerateInput = {
   firstPeriod: IntegratedHistorySalaryPeriod
   secondPeriod: IntegratedHistorySalaryPeriod
+  /** 可选：最新《工资相关数据简表》路径（用于自动计算年中晋级分段月数与最新津贴）。 */
+  briefPath?: string
+  /** 可选：官方《奖励性绩效工资计算过渡表》.xlsx 模板路径。 */
+  templatePath?: string
 }
 
 export type PerformancePayrollLocalGenerateInput = PerformancePayrollHistoryGenerateInput & {
@@ -527,12 +544,16 @@ export type PerformancePayrollGenerateResult = {
   rowCount: number
   matchedCount: number
   changedCount: number
+  normalCount?: number
   firstMissingCount: number
   secondMissingCount: number
   firstEligibleCount: number
   secondEligibleCount: number
   firstExcludedCount: number
   secondExcludedCount: number
+  diffCount?: number
+  usedBrief?: boolean
+  usedTemplate?: boolean
   warnings: string[]
 }
 
