@@ -227,14 +227,22 @@ export function classifyOcrRows(payload: ArchiveOcrWorkerPayload): {
       ? `unknown-${colCount}col`
       : `grid-${colCount}col`
 
+  const isEmptyOrDash = (val: string | undefined): boolean => {
+    const t = String(val ?? '').trim()
+    return !t || /^[-—–_－=~·•.]+$/.test(t)
+  }
+  const nameColIdx = payload.headings.findIndex((h) => /姓名/.test(String(h ?? '').replace(/\s+/g, '')))
+
   const rows: Array<{ kind: ArchiveRowKind; cells: string[] }> = payload.rows.map((cells, idx) => {
     if (isUnknownTemplate) {
       return { kind: 'unknown', cells }
     }
     const warning = payload.warnings[idx] ?? ''
-    const firstNonEmpty = cells.findIndex((c) => c.trim().length > 0)
+    const firstSubstantive = cells.findIndex((c) => !isEmptyOrDash(c))
+    const nameMissing = nameColIdx >= 0 ? isEmptyOrDash(cells[nameColIdx]) : isEmptyOrDash(cells[1])
     const looksLikeContinuation =
-      /续行/.test(warning) || (cells.length >= 3 && !cells[0].trim() && !cells[1].trim() && firstNonEmpty >= 2)
+      /续行/.test(warning) ||
+      (cells.length >= 3 && isEmptyOrDash(cells[0]) && nameMissing && firstSubstantive >= 2)
     return { kind: looksLikeContinuation ? 'continuation' : 'main', cells }
   })
 

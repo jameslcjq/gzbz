@@ -18,6 +18,7 @@ import {
 export type ArchiveRowDecision = {
   localOnly?: boolean
   dismissedSuspectedVoid?: boolean
+  manualTeacherKey?: string
   updatedBy?: string
   updatedAt?: string
 }
@@ -75,6 +76,16 @@ function isSummaryRowText(text: string): boolean {
   return /^(小计|合计|总计|本页小计|页小计|本页合计|人数合计|金额合计|累计)/.test(clean)
 }
 
+function isPlaceholderCell(text: string): boolean {
+  const trimmed = String(text ?? '').trim()
+  if (!trimmed) return true
+  return /^[-—–_－=~·•.]+$/.test(trimmed)
+}
+
+function hasSubstantiveRowContent(cells: readonly string[]): boolean {
+  return cells.some((cell) => !isPlaceholderCell(cell))
+}
+
 function normalizeHeading(text: string): string {
   return String(text ?? '').replace(/[\s\r\n()（）]/g, '')
 }
@@ -94,7 +105,7 @@ export function extractRowStructuredSummary(
   let nameIdx = findHeadingIndex(normHeadings, /^姓名$|姓名/)
   if (nameIdx < 0) {
     // 25/26 列人社定级/职称/晋级花名册：第 0 列通常为序号或姓名，第 1 列常为姓名
-    if (safeCells.length >= 2 && /^\d{1,3}$/.test(safeCells[0])) {
+    if (safeCells.length >= 2 && (/^\d{1,3}$/.test(safeCells[0]) || isPlaceholderCell(safeCells[0]))) {
       nameIdx = 1
     } else if (safeCells.length >= 1) {
       nameIdx = 0
@@ -104,9 +115,11 @@ export function extractRowStructuredSummary(
   const personnelNoIdx = findHeadingIndex(normHeadings, /人员编号|个人编号|工号|档案号/)
   const workStartIdx = findHeadingIndex(normHeadings, /参加工作|工作时间|入职时间/)
 
-  const name = nameIdx >= 0 ? (safeCells[nameIdx] ?? '').trim() : ''
+  const rawName = nameIdx >= 0 ? (safeCells[nameIdx] ?? '').trim() : ''
+  const name = isPlaceholderCell(rawName) ? '' : rawName
   const gender = genderIdx >= 0 ? (safeCells[genderIdx] ?? '').trim() : ''
-  const personnelNo = personnelNoIdx >= 0 ? (safeCells[personnelNoIdx] ?? '').trim() : ''
+  const rawPersonnelNo = personnelNoIdx >= 0 ? (safeCells[personnelNoIdx] ?? '').trim() : ''
+  const personnelNo = isPlaceholderCell(rawPersonnelNo) ? '' : rawPersonnelNo
   const workStartMonth = workStartIdx >= 0 ? normalizeWorkStartMonth(safeCells[workStartIdx]) : ''
 
   const firstThree = safeCells.slice(0, 3).join('')
@@ -591,7 +604,90 @@ function resolveTeacherForBoundPerson(
   }
 }
 
-/** 对指定档案页执行自动人员匹配：唯一命中静默落账，重名/划掉/查无此人自动拦截待人工确认。 */
+type CarryOverIdentity = {
+  name: string
+  personnelNo: string
+  workStartMonth: string
+  boundPersonId: string | null
+  source: 'prev_row' | 'prev_page'
+  sourcePageNo: number
+}
+
+/**
+ * 向上查找同批次紧邻上一页的最后一条有效人员记录（供本页第一行缺姓名时的跨页续行沿用）。
+ * 若上一页尚未识别则停止向上跨越，防止跳页错配。
+ */
+function resolvePreviousPageCarryOver(
+  db: Database,
+  unitId: string,
+  batchId: string,
+  currentPageNo: number
+): CarryOverIdentity | null {
+  const prevPages = db
+    .prepare<[string, string, number], { page_id: string; page_no: number }>(
+      `SELECT page_id, page_no FROM archive_pages
+       WHERE unit_id = ? AND batch_id = ? AND page_no < ?
+       ORDER BY page_no DESC
+       LIMIT 3`
+    )
+    .all(unitId, batchId, currentPageNo)
+
+  for (const prevPage of prevPages) {
+    const prevDetail = getArchivePageDetail(db, unitId, prevPage.page_id)
+    const prevLatestRunId = prevDetail.runs[prevDetail.runs.length - 1]?.runId ?? ''
+    const prevRows = prevLatestRunId
+      ? prevDetail.rows.filter((r) => r.runId === prevLatestRunId)
+      : prevDetail.rows
+    if (prevRows.length === 0) {
+      // 紧邻上一页未识别，不可跳过它去拿更早页的姓名
+      return null
+    }
+    const prevHeadings = prevDetail.layoutMeta?.headings ?? []
+    for (let i = prevRows.length - 1; i >= 0; i -= 1) {
+      const row = prevRows[i]
+      if (row.kind === 'unknown' || row.voided) continue
+      const cells = row.latestRevision?.reviewedCells ?? row.rawCells
+      const structured = extractRowStructuredSummary(cells, prevHeadings)
+      if (structured.isSummaryRow) continue
+      if (structured.name) {
+        return {
+          name: structured.name,
+          personnelNo: structured.personnelNo,
+          workStartMonth: structured.workStartMonth,
+          boundPersonId: row.activeBinding?.personId ?? null,
+          source: 'prev_page',
+          sourcePageNo: prevPage.page_no
+        }
+      }
+      if (row.activeBinding?.personId) {
+        const pos = db
+          .prepare<[string, string], { historical_name: string; personnel_no: string }>(
+            `SELECT historical_name, personnel_no FROM archive_positions
+             WHERE unit_id = ? AND person_id = ?
+             ORDER BY first_month DESC LIMIT 1`
+          )
+          .get(unitId, row.activeBinding.personId)
+        if (pos?.historical_name) {
+          return {
+            name: pos.historical_name,
+            personnelNo: pos.personnel_no || '',
+            workStartMonth: '',
+            boundPersonId: row.activeBinding.personId,
+            source: 'prev_page',
+            sourcePageNo: prevPage.page_no
+          }
+        }
+      }
+    }
+  }
+  return null
+}
+
+function formatInheritanceTag(source: 'prev_row' | 'prev_page', sourcePageNo: number): string {
+  return source === 'prev_page' ? `姓名沿用第${sourcePageNo}页末行` : '姓名沿用上一行'
+}
+
+/** 对指定档案页执行自动人员匹配：支持页内/跨页无姓名续行沿用上一行姓名；唯一命中静默落账，重名/划掉拦截，查无此人发布时自动跳过。 */
 export function autoMatchArchivePageRows(
   db: Database,
   unitId: string,
@@ -607,6 +703,13 @@ export function autoMatchArchivePageRows(
   const suspectedSet = new Set(detail.layoutMeta?.suspectedVoidIndices ?? [])
   const latestRunId = detail.runs[detail.runs.length - 1]?.runId ?? ''
 
+  let carry: CarryOverIdentity | null = resolvePreviousPageCarryOver(
+    db,
+    unitId,
+    detail.page.batchId,
+    detail.page.pageNo
+  )
+
   let readyCount = 0
   let duplicateCount = 0
   let unmatchedCount = 0
@@ -616,7 +719,36 @@ export function autoMatchArchivePageRows(
 
   for (const row of detail.rows) {
     if (latestRunId && row.runId !== latestRunId) continue
-    if (row.kind !== 'main') continue
+    if (row.kind === 'unknown') continue
+
+    const cells = row.latestRevision?.reviewedCells ?? row.rawCells
+    const rawStructured = extractRowStructuredSummary(cells, headings)
+    if (rawStructured.isSummaryRow) {
+      continue
+    }
+
+    const hasOwnName = Boolean(rawStructured.name)
+    let inheritedCarry: CarryOverIdentity | null = null
+    let structured = rawStructured
+    if (hasOwnName) {
+      carry = {
+        name: rawStructured.name,
+        personnelNo: rawStructured.personnelNo,
+        workStartMonth: rawStructured.workStartMonth,
+        boundPersonId: row.activeBinding?.personId ?? null,
+        source: 'prev_row',
+        sourcePageNo: detail.page.pageNo
+      }
+    } else if (hasSubstantiveRowContent(cells) && carry) {
+      inheritedCarry = carry
+      structured = {
+        ...rawStructured,
+        name: carry.name,
+        personnelNo: rawStructured.personnelNo || carry.personnelNo,
+        workStartMonth: rawStructured.workStartMonth || carry.workStartMonth
+      }
+    }
+
     if (row.voided) {
       voidedCount += 1
       continue
@@ -627,9 +759,8 @@ export function autoMatchArchivePageRows(
       continue
     }
 
-    const cells = row.latestRevision?.reviewedCells ?? row.rawCells
-    const structured = extractRowStructuredSummary(cells, headings)
-    if (structured.isSummaryRow) {
+    // 既无自有姓名也无法沿用且非主行（如首页纯空白/未知续行）直接跳过
+    if (!structured.name && row.kind === 'continuation') {
       continue
     }
 
@@ -640,6 +771,47 @@ export function autoMatchArchivePageRows(
     }
 
     if (row.activeBinding) {
+      readyCount += 1
+      if (hasOwnName && carry) carry.boundPersonId = row.activeBinding.personId
+      continue
+    }
+
+    // 续行（kind === 'continuation'）受数据库触发器保护不写入 archive_bindings，
+    // 但直接按继承的上一行/上一页绑定或唯一匹配归属同一教师并计入就绪。
+    if (row.kind === 'continuation') {
+      if (decision?.manualTeacherKey && teachers.some((t) => t.key === decision.manualTeacherKey)) {
+        readyCount += 1
+        continue
+      }
+      if (inheritedCarry?.boundPersonId) {
+        readyCount += 1
+        continue
+      }
+      const contMatch = findTeacherCandidatesForRow(structured, indexByName)
+      if (contMatch.unique) readyCount += 1
+      else if (contMatch.candidates.length >= 2) duplicateCount += 1
+      else unmatchedCount += 1
+      continue
+    }
+
+    // 主行（含跨页首行无姓名但 kind === 'main'）：若沿用已明确绑定的同一人员，直接绑定
+    if (inheritedCarry?.boundPersonId) {
+      let revision = row.latestRevision?.revision
+      if (!revision) {
+        const saved = saveArchiveReviewRevision(
+          db,
+          unitId,
+          { pageId, rowId: row.rowId, runId: row.runId, reviewedCells: cells },
+          actor
+        )
+        revision = saved.revision
+      }
+      confirmArchiveBinding(
+        db,
+        unitId,
+        { pageId, rowId: row.rowId, revision, personId: inheritedCarry.boundPersonId },
+        actor
+      )
       readyCount += 1
       continue
     }
@@ -658,6 +830,7 @@ export function autoMatchArchivePageRows(
         revision = saved.revision
       }
       confirmArchiveBinding(db, unitId, { pageId, rowId: row.rowId, revision, personId }, actor)
+      if (hasOwnName && carry) carry.boundPersonId = personId
       readyCount += 1
     } else if (match.candidates.length >= 2) {
       duplicateCount += 1
@@ -677,7 +850,7 @@ export function autoMatchArchivePageRows(
   }
 }
 
-/** 读取档案页详情并附带每行自动匹配状态、重名候选列表、疑似划掉标记与结构化字段。 */
+/** 读取档案页详情并附带每行自动匹配状态、续行姓名沿用、重名候选列表、疑似划掉标记与结构化字段。 */
 export function getEnrichedArchivePageDetail(
   db: Database,
   unitId: string,
@@ -690,11 +863,47 @@ export function getEnrichedArchivePageDetail(
   const decisions = loadPageRowDecisions(db, unitId, pageId)
   const headings = detail.layoutMeta?.headings ?? []
   const suspectedSet = new Set(detail.layoutMeta?.suspectedVoidIndices ?? [])
+  const latestRunId = detail.runs[detail.runs.length - 1]?.runId ?? ''
+
+  let carry: CarryOverIdentity | null = resolvePreviousPageCarryOver(
+    db,
+    unitId,
+    detail.page.batchId,
+    detail.page.pageNo
+  )
 
   const enrichedRows: ArchiveRowDetail[] = detail.rows.map((row) => {
+    const isLatestRun = !latestRunId || row.runId === latestRunId
     const decision = decisions[row.rowId]
     const cells = row.latestRevision?.reviewedCells ?? row.rawCells
-    const structured = extractRowStructuredSummary(cells, headings)
+    const rawStructured = extractRowStructuredSummary(cells, headings)
+
+    let structured = rawStructured
+    let inheritedTag = ''
+    let inheritedBoundPersonId: string | null = null
+
+    if (isLatestRun && row.kind !== 'unknown' && !rawStructured.isSummaryRow) {
+      if (rawStructured.name) {
+        carry = {
+          name: rawStructured.name,
+          personnelNo: rawStructured.personnelNo,
+          workStartMonth: rawStructured.workStartMonth,
+          boundPersonId: row.activeBinding?.personId ?? null,
+          source: 'prev_row',
+          sourcePageNo: detail.page.pageNo
+        }
+      } else if (hasSubstantiveRowContent(cells) && carry) {
+        structured = {
+          ...rawStructured,
+          name: carry.name,
+          personnelNo: rawStructured.personnelNo || carry.personnelNo,
+          workStartMonth: rawStructured.workStartMonth || carry.workStartMonth
+        }
+        inheritedTag = formatInheritanceTag(carry.source, carry.sourcePageNo)
+        inheritedBoundPersonId = carry.boundPersonId
+      }
+    }
+
     const suspectedVoid = suspectedSet.has(row.rowIndex)
     const suspectedVoidDismissed = Boolean(decision?.dismissedSuspectedVoid)
     const localOnly = Boolean(decision?.localOnly)
@@ -707,12 +916,15 @@ export function getEnrichedArchivePageDetail(
     if (row.voided) {
       matchStatus = 'voided'
       matchNote = row.voidReason || '已标作废'
-    } else if (row.kind !== 'main' || structured.isSummaryRow) {
+    } else if (row.kind === 'unknown' || rawStructured.isSummaryRow) {
       matchStatus = 'non_main'
-      matchNote = structured.isSummaryRow ? '小计/合计行（遮罩隐藏）' : row.kind === 'continuation' ? '续行' : '未知版式待核'
+      matchNote = rawStructured.isSummaryRow ? '小计/合计行（遮罩隐藏）' : '未知版式待核'
+    } else if (row.kind === 'continuation' && !structured.name && !row.activeBinding && !decision?.manualTeacherKey) {
+      matchStatus = 'non_main'
+      matchNote = '续行（无上一行或上一页姓名可沿用）'
     } else if (localOnly) {
       matchStatus = 'local_only'
-      matchNote = '仅本地留档，不对教师公开'
+      matchNote = '已跳过（仅本地留档，不对教师公开）'
     } else if (suspectedVoid && !suspectedVoidDismissed) {
       matchStatus = 'suspected_void'
       matchNote = '检测到疑似手写横线划掉，请确认「标作废」或「保留有效」'
@@ -722,6 +934,41 @@ export function getEnrichedArchivePageDetail(
       matchNote = matchedTeacher?.identityLast4
         ? `已匹配（身份证后4位 ${matchedTeacher.identityLast4}）`
         : '已匹配本校人员'
+    } else if (row.kind === 'continuation') {
+      const manualTeacher = decision?.manualTeacherKey
+        ? teachers.find((t) => t.key === decision.manualTeacherKey) ?? null
+        : null
+      if (manualTeacher) {
+        matchStatus = 'ready'
+        matchedTeacher = manualTeacher
+        matchNote = matchedTeacher.identityLast4
+          ? `已匹配（身份证后4位 ${matchedTeacher.identityLast4}）`
+          : '已匹配本校人员'
+      } else if (inheritedBoundPersonId) {
+        matchStatus = 'ready'
+        matchedTeacher = resolveTeacherForBoundPerson(db, unitId, inheritedBoundPersonId, teachers)
+        matchNote = matchedTeacher?.identityLast4
+          ? `已匹配（身份证后4位 ${matchedTeacher.identityLast4}）`
+          : '已匹配本校人员'
+      } else {
+        const match = findTeacherCandidatesForRow(structured, indexByName)
+        if (match.candidates.length >= 2) {
+          matchStatus = 'duplicate_name'
+          duplicateCandidates = match.candidates
+          matchNote = `全校重名（${match.candidates.length} 人），请先点选上方主行或直接点选对应教师`
+        } else if (match.unique) {
+          matchStatus = 'ready'
+          matchedTeacher = match.unique
+          matchNote = matchedTeacher.identityLast4
+            ? `已匹配（身份证后4位 ${matchedTeacher.identityLast4}）`
+            : '已匹配本校人员'
+        } else {
+          matchStatus = 'unmatched'
+          matchNote = structured.name
+            ? `工资库未找到「${structured.name}」（可能已调出/辞职/退休，发布时自动跳过）`
+            : '未识别到姓名且无上一行可沿用（发布时自动跳过，或可手工选人）'
+        }
+      }
     } else {
       const match = findTeacherCandidatesForRow(structured, indexByName)
       if (match.candidates.length >= 2) {
@@ -734,8 +981,14 @@ export function getEnrichedArchivePageDetail(
         matchNote = '待自动确认匹配'
       } else {
         matchStatus = 'unmatched'
-        matchNote = structured.name ? `工资库未找到「${structured.name}」` : '未识别到姓名，请修正错字或手工选人'
+        matchNote = structured.name
+          ? `工资库未找到「${structured.name}」（可能已调出/辞职/退休，发布时自动跳过）`
+          : '未识别到姓名且无上一行可沿用（发布时自动跳过，或可手工选人）'
       }
+    }
+
+    if (inheritedTag && matchStatus !== 'non_main') {
+      matchNote = `${inheritedTag} · ${matchNote}`
     }
 
     return {
@@ -757,7 +1010,7 @@ export function getEnrichedArchivePageDetail(
   }
 }
 
-/** 财务一键点选候选老师（解决全校重名或查无此人手工指定）。 */
+/** 财务一键点选候选老师（解决全校重名或查无此人手工指定；若下方紧跟无姓名续行，自动联动沿用绑定）。 */
 export function assignArchiveRowTeacher(
   db: Database,
   unitId: string,
@@ -777,7 +1030,20 @@ export function assignArchiveRowTeacher(
   const detail = getArchivePageDetail(db, unitId, input.pageId)
   const row = detail.rows.find((r) => r.rowId === input.rowId && r.runId === input.runId)
   if (!row) throw new Error('未找到目标识别行。')
-  if (row.kind !== 'main') throw new Error('仅主行可绑定教师身份。')
+  if (row.kind === 'unknown') throw new Error('未知版式行暂不可直接绑定教师身份。')
+
+  if (row.kind === 'continuation') {
+    ensureSilentArchivePersonForTeacher(db, unitId, teacher, actor)
+    savePageRowDecision(
+      db,
+      unitId,
+      input.pageId,
+      input.rowId,
+      { localOnly: false, dismissedSuspectedVoid: true, manualTeacherKey: teacher.key },
+      actor
+    )
+    return getEnrichedArchivePageDetail(db, unitId, input.pageId, input.unitKey)
+  }
 
   if (row.activeBinding) {
     revokeArchiveBinding(db, unitId, { bindingId: row.activeBinding.bindingId, reason: '人工重新选择匹配教师' }, actor)
@@ -797,6 +1063,9 @@ export function assignArchiveRowTeacher(
   const personId = ensureSilentArchivePersonForTeacher(db, unitId, teacher, actor)
   confirmArchiveBinding(db, unitId, { pageId: input.pageId, rowId: input.rowId, revision, personId }, actor)
   savePageRowDecision(db, unitId, input.pageId, input.rowId, { localOnly: false, dismissedSuspectedVoid: true }, actor)
+
+  // 联动本页紧随其后的无姓名续行（自动沿用刚确认的同一位教师）
+  autoMatchArchivePageRows(db, unitId, input.pageId, input.unitKey ?? '', actor)
 
   return getEnrichedArchivePageDetail(db, unitId, input.pageId, input.unitKey)
 }

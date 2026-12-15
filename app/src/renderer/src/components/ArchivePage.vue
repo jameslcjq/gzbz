@@ -152,11 +152,11 @@ function matchStatusBadge(status?: ArchiveRowMatchStatus): { label: string; type
     case 'suspected_void':
       return { label: '疑似划掉', type: 'warning' }
     case 'unmatched':
-      return { label: '查无此人', type: 'warning' }
+      return { label: '查无此人(跳过)', type: 'info' }
     case 'voided':
       return { label: '已标作废', type: 'info' }
     case 'local_only':
-      return { label: '仅本地留档', type: 'info' }
+      return { label: '已跳过(留档)', type: 'info' }
     default:
       return { label: '非主行/合计', type: 'info' }
   }
@@ -172,8 +172,9 @@ function rowBoxColor(row: ArchiveRowDetail): { fill: string; stroke: string } {
     case 'duplicate_name':
       return { fill: 'rgba(220, 38, 38, 0.22)', stroke: '#dc2626' }
     case 'suspected_void':
-    case 'unmatched':
       return { fill: 'rgba(217, 119, 6, 0.20)', stroke: '#d97706' }
+    case 'unmatched':
+      return { fill: 'rgba(107, 114, 128, 0.16)', stroke: '#6b7280' }
     default:
       return { fill: 'rgba(107, 114, 128, 0.14)', stroke: '#6b7280' }
   }
@@ -249,12 +250,27 @@ async function renderWhitelistMaskCanvas(): Promise<void> {
       revealRect(footerRect)
     }
 
-    // 4. 白名单放行：当前选中老师本人这一行（已安全内缩 2px 防蹭上下行文字）
-    const selectedRowBox = row ? layout.rowBoxes[row.rowId] : undefined
-    if (selectedRowBox && row && row.matchStatus !== 'voided' && row.matchStatus !== 'local_only') {
-      revealRect(selectedRowBox)
-      // 轻边框标注本人行
-      const [x0, y0, x1, y1] = selectedRowBox
+    // 4. 白名单放行：当前选中老师本人行（同页含续行时一并放行同一位老师的所有已就绪行，上下内缩 2px 防蹭邻行）
+    const rowsToReveal: ArchiveRowDetail[] = []
+    if (row && row.matchStatus !== 'voided' && row.matchStatus !== 'local_only') {
+      const targetPersonId = row.activeBinding?.personId
+      const targetTeacherKey = row.matchedTeacher?.key
+      if (targetPersonId || targetTeacherKey) {
+        for (const candidate of currentRunRows.value) {
+          if (candidate.matchStatus === 'voided' || candidate.matchStatus === 'local_only') continue
+          const samePerson =
+            (targetPersonId && candidate.activeBinding?.personId === targetPersonId) ||
+            (targetTeacherKey && candidate.matchedTeacher?.key === targetTeacherKey)
+          if (samePerson) rowsToReveal.push(candidate)
+        }
+      }
+      if (rowsToReveal.length === 0) rowsToReveal.push(row)
+    }
+    for (const revealRow of rowsToReveal) {
+      const box = layout.rowBoxes[revealRow.rowId]
+      if (!box) continue
+      revealRect(box)
+      const [x0, y0, x1, y1] = box
       ctx.strokeStyle = '#16a34a'
       ctx.lineWidth = Math.max(2, Math.round(imgW / 600))
       ctx.strokeRect(
@@ -655,7 +671,25 @@ async function toggleLocalOnly(row: ArchiveRowDetail, localOnly: boolean): Promi
       localOnly
     })
     batchPublishState.value = await window.salaryApi.payrollArchive.getBatchPublishState(selectedBatchId.value)
-    ElMessage.success(localOnly ? '已标为仅本地留档，不对教师公开' : '已恢复公开匹配')
+    ElMessage.success(localOnly ? '已跳过该行（仅本地留档，不对教师公开）' : '已恢复公开匹配')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  }
+}
+
+async function skipAllUnmatchedOnPage(): Promise<void> {
+  if (!selectedPageId.value || unmatchedRowsOnPage.value.length === 0) return
+  const targets = [...unmatchedRowsOnPage.value]
+  try {
+    for (const row of targets) {
+      pageDetail.value = await window.salaryApi.payrollArchive.setRowLocalOnly({
+        pageId: selectedPageId.value,
+        rowId: row.rowId,
+        localOnly: true
+      })
+    }
+    batchPublishState.value = await window.salaryApi.payrollArchive.getBatchPublishState(selectedBatchId.value)
+    ElMessage.success(`已一键跳过本页 ${targets.length} 条查无此人记录（仅本地留档）`)
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   }
@@ -681,7 +715,7 @@ async function confirmPublishBatch(): Promise<void> {
   if (!selectedBatchId.value || !batchPublishState.value) return
   try {
     await ElMessageBox.confirm(
-      `确认发布批次「${selectedBatchId.value}」？本次将确认就绪 ${batchPublishState.value.readyRowCount} 条教师变动明细（作废 ${batchPublishState.value.voidedRowCount} 条、仅本地留档 ${batchPublishState.value.localOnlyRowCount} 条不公开）。`,
+      `确认发布批次「${selectedBatchId.value}」？本次将确认就绪 ${batchPublishState.value.readyRowCount} 条教师变动明细（作废 ${batchPublishState.value.voidedRowCount} 条、仅本地留档 ${batchPublishState.value.localOnlyRowCount} 条、查无此人 ${batchPublishState.value.unmatchedRowCount} 条均自动跳过不公开）。`,
       '确认发布（方案 A）',
       { type: 'warning', confirmButtonText: '确认发布', cancelButtonText: '取消' }
     )
@@ -927,10 +961,10 @@ onBeforeUnmount(() => {
           />
           <el-alert
             v-if="batchPublishState.unmatchedRowCount > 0"
-            type="warning"
+            type="info"
             show-icon
             :closable="false"
-            :title="`查无此人提醒：本批次有 ${batchPublishState.unmatchedRowCount} 行未命中本校工资库（本页 ${unmatchedRowsOnPage.length} 行），可改错字重配、手工选人或标为「仅本地留档」`"
+            :title="`非在库人员提示：本批次有 ${batchPublishState.unmatchedRowCount} 行查无此人（本页 ${unmatchedRowsOnPage.length} 行，多为已调出、辞职或退休人员），发布时自动跳过，无需逐条处理；若为识别错字可点「改错字」或「手选」`"
           />
         </div>
 
@@ -946,8 +980,8 @@ onBeforeUnmount(() => {
             <span v-if="batchPublishState.suspectedVoidCount" class="stat-pill warn">
               疑似划掉 {{ batchPublishState.suspectedVoidCount }}
             </span>
-            <span v-if="batchPublishState.unmatchedRowCount" class="stat-pill warn">
-              查无此人 {{ batchPublishState.unmatchedRowCount }}
+            <span v-if="batchPublishState.unmatchedRowCount" class="stat-pill muted">
+              查无此人(跳过) {{ batchPublishState.unmatchedRowCount }}
             </span>
             <span class="stat-pill muted">
               作废 {{ batchPublishState.voidedRowCount }} · 仅留档 {{ batchPublishState.localOnlyRowCount }}
@@ -1058,6 +1092,13 @@ onBeforeUnmount(() => {
                 >
                   重新自动匹配
                 </el-button>
+                <el-button
+                  v-if="canReview && unmatchedRowsOnPage.length > 0"
+                  size="small"
+                  @click="skipAllUnmatchedOnPage"
+                >
+                  一键跳过本页查无此人（{{ unmatchedRowsOnPage.length }}）
+                </el-button>
               </div>
             </div>
 
@@ -1120,9 +1161,9 @@ onBeforeUnmount(() => {
                       <el-button size="small" type="success" link @click="dismissSuspectedVoid(row)">保留有效</el-button>
                     </template>
                     <template v-else-if="row.matchStatus === 'unmatched' && canReview">
+                      <el-button size="small" link @click="toggleLocalOnly(row, true)">跳过</el-button>
                       <el-button size="small" type="primary" link @click="openFixDialog(row)">改错字</el-button>
                       <el-button size="small" link @click="openAssignDialog(row)">手选</el-button>
-                      <el-button size="small" link @click="toggleLocalOnly(row, true)">仅留档</el-button>
                     </template>
                     <template v-else-if="row.matchStatus === 'local_only' && canReview">
                       <el-button size="small" type="primary" link @click="toggleLocalOnly(row, false)">恢复公开</el-button>

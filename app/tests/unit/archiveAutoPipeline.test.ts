@@ -395,4 +395,157 @@ describe('阶段 2：工资档案极简自动化流水线（监听入库 / 划�
     expect(recalled.status).toBe('recalled')
     expect(getArchiveBatchPublishState(db, unit.unitId, '2026-职称变动', unit.unitKey).status).toBe('recalled')
   })
+
+  it('4. 页内/跨页无姓名续行自动沿用上一行姓名 + 重名点选联动续行 + 查无此人直接跳过不拦发布', () => {
+    const unit = ensureArchiveUnit(db, 'TEST-SCHOOL-01')
+    const imp = importArchiveBatchFiles(db, originalsRoot, {
+      unitId: unit.unitId,
+      batchId: '2024-调资花名册',
+      actor: '财务甲',
+      files: [
+        { fileName: 'page_12.png', pageNo: 12, bytes: VALID_PNG },
+        { fileName: 'page_13.png', pageNo: 13, bytes: VALID_PNG_2 }
+      ]
+    })
+    const page12Id = imp.items[0].pageId!
+    const page13Id = imp.items[1].pageId!
+    const headings = ['序号', '人员编号', '姓名', '工作时间', '岗位等级', '起薪时间', '月增资额']
+
+    // 第 12 页：张明（含页内续行）+ 李雷（本页末人）+ 本页小计/合计
+    const run12 = recordArchiveOcrRun(db, {
+      unitId: unit.unitId,
+      pageId: page12Id,
+      engine: 'test-ocr',
+      template: 'grid-7col',
+      rotation: 0,
+      actor: '财务甲',
+      rows: [
+        { kind: 'main', cells: ['106', 'P1001', '张明', '2008.09', '专技12级', '2024.07', '318'] },
+        { kind: 'continuation', cells: ['--', '', '', '', '专技11级', '2024.10', '323'] },
+        { kind: 'main', cells: ['107', 'P1004', '李雷', '2014.09', '专技12级', '2024.07', '326'] },
+        { kind: 'main', cells: ['本页小计', '', '', '', '', '', '967'] },
+        { kind: 'main', cells: ['合计', '', '', '', '', '', '10000'] }
+      ]
+    })
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, 'ocr-job-p12', 'ocr', 'succeeded', ?, 'test-ocr', ?, 1, '财务甲')`
+    ).run(
+      unit.unitId,
+      page12Id,
+      JSON.stringify({
+        runId: run12.runId,
+        template: 'grid-7col',
+        turn: 0,
+        angle: 0,
+        width: 1000,
+        height: 700,
+        xs: [20, 80, 160, 260, 380, 520, 680, 960],
+        bands: [
+          [160, 210],
+          [210, 260],
+          [260, 310],
+          [310, 360],
+          [360, 410]
+        ],
+        headings,
+        warnings: ['', '', '', '', ''],
+        suspectedVoidIndices: []
+      })
+    )
+
+    // 第 13 页：第一行无姓名（续第 12 页末行李雷）+ 重名王芳及其无姓名续行 + 调出/辞职人员「赵已调出」+ 本页小计
+    const run13 = recordArchiveOcrRun(db, {
+      unitId: unit.unitId,
+      pageId: page13Id,
+      engine: 'test-ocr',
+      template: 'grid-7col',
+      rotation: 0,
+      actor: '财务甲',
+      rows: [
+        { kind: 'main', cells: ['--', '', '', '', '专技11级', '2024.10', '354'] },
+        { kind: 'main', cells: ['108', '', '王芳', '', '专技12级', '2024.07', '312'] },
+        { kind: 'continuation', cells: ['--', '', '', '', '专技11级', '2024.12', '317'] },
+        { kind: 'main', cells: ['109', 'P9999', '赵已调出', '2019.09', '专技12级', '2024.07', '300'] },
+        { kind: 'main', cells: ['本页小计', '', '', '', '', '', '1283'] }
+      ]
+    })
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, 'ocr-job-p13', 'ocr', 'succeeded', ?, 'test-ocr', ?, 1, '财务甲')`
+    ).run(
+      unit.unitId,
+      page13Id,
+      JSON.stringify({
+        runId: run13.runId,
+        template: 'grid-7col',
+        turn: 0,
+        angle: 0,
+        width: 1000,
+        height: 700,
+        xs: [20, 80, 160, 260, 380, 520, 680, 960],
+        bands: [
+          [160, 210],
+          [210, 260],
+          [260, 310],
+          [310, 360],
+          [360, 410]
+        ],
+        headings,
+        warnings: ['', '', '', '', ''],
+        suspectedVoidIndices: []
+      })
+    )
+
+    // 先自动匹配第 12 页，再自动匹配第 13 页
+    const sum12 = autoMatchArchivePageRows(db, unit.unitId, page12Id, unit.unitKey, '财务甲')
+    expect(sum12.readyCount).toBe(3) // 张明主行 + 张明页内续行 + 李雷主行
+    expect(sum12.unmatchedCount).toBe(0)
+
+    const detail12 = getEnrichedArchivePageDetail(db, unit.unitId, page12Id, unit.unitKey)
+    expect(detail12.rows[1].matchStatus).toBe('ready')
+    expect(detail12.rows[1].matchedTeacher?.name).toBe('张明')
+    expect(detail12.rows[1].matchNote).toContain('姓名沿用上一行')
+    expect(detail12.rows[3].matchStatus).toBe('non_main')
+    expect(detail12.rows[4].matchStatus).toBe('non_main')
+
+    const sum13 = autoMatchArchivePageRows(db, unit.unitId, page13Id, unit.unitKey, '财务甲')
+    expect(sum13.readyCount).toBe(1) // 第 13 页首行跨页沿用第 12 页末行「李雷」自动命中！
+    expect(sum13.duplicateCount).toBe(2) // 王芳主行 + 王芳续行（未选人前均为重名）
+    expect(sum13.unmatchedCount).toBe(1) // 赵已调出（查无此人）
+
+    const detail13 = getEnrichedArchivePageDetail(db, unit.unitId, page13Id, unit.unitKey)
+    expect(detail13.rows[0].matchStatus).toBe('ready')
+    expect(detail13.rows[0].matchedTeacher?.name).toBe('李雷')
+    expect(detail13.rows[0].matchedTeacher?.identityLast4).toBe('2222')
+    expect(detail13.rows[0].matchNote).toContain('姓名沿用第12页末行')
+    expect(detail13.rows[3].matchStatus).toBe('unmatched')
+    expect(detail13.rows[3].matchNote).toContain('发布时自动跳过')
+
+    // 点选重名「王芳(尾号8910)」主行，紧随其后的无姓名续行自动联动绑定到同一人！
+    const wangFang = detail13.rows[1].duplicateCandidates!.find((c) => c.identityLast4 === '8910')!
+    const afterAssign = assignArchiveRowTeacher(
+      db,
+      unit.unitId,
+      { pageId: page13Id, rowId: detail13.rows[1].rowId, runId: run13.runId, teacherKey: wangFang.key, unitKey: unit.unitKey },
+      '财务甲'
+    )
+    expect(afterAssign.rows[1].matchStatus).toBe('ready')
+    expect(afterAssign.rows[2].matchStatus).toBe('ready')
+    expect(afterAssign.rows[2].matchedTeacher?.identityLast4).toBe('8910')
+
+    // 即使仍有「赵已调出」查无此人行，直接发布也不被拦停，且发布包自动跳过该行
+    const published = publishArchiveBatch(db, unit.unitId, '2024-调资花名册', unit.unitKey, '财务甲')
+    expect(published.status).toBe('published')
+    expect(published.readyRowCount).toBe(6) // 第12页3条 + 第13页3条(李雷续行 + 王芳2条)
+    expect(published.unmatchedRowCount).toBe(1)
+
+    const payload = buildArchiveBatchPublishPayload(db, originalsRoot, unit, '2024-调资花名册', '财务甲', {
+      includeCompressedImages: false
+    })
+    expect(payload.items).toHaveLength(6)
+    expect(payload.items.some((item) => item.teacherName === '赵已调出')).toBe(false)
+    expect(payload.items.filter((item) => item.teacherName === '李雷')).toHaveLength(2)
+    expect(payload.items.filter((item) => item.teacherName === '王芳')).toHaveLength(2)
+  })
 })
