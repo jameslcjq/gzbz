@@ -15,6 +15,13 @@ import type {
 } from '../../shared/historySalary'
 import { historyPeriodWriteRejection, resolveHistorySalaryCategoryLabel, schoolHireCloseReceipts } from '../../shared/historySalary'
 import { isRetireeSalaryCategory } from '../../shared/retireeHousing'
+import {
+  enumerateMonthsInclusive,
+  isValidYm,
+  type HistoryPersonMonthRecord,
+  type HistorySalaryRangeData
+} from '../../shared/salaryAdjustmentBackpay'
+import type { PayFieldKey } from '../../shared/salaryRosterParser'
 import { createOperationBatch, logRowsBeforeDelete } from './operationLog'
 import {
   mergeHistorySalaryFieldColumns,
@@ -102,6 +109,124 @@ export async function listHistorySalaryRecords(period: HistorySalaryPeriod): Pro
     [historyUnitKey(unit.unitImportCode, unit.unitFullName), period.year, period.month]
   )
   return rows.map(toHistorySalaryRecord)
+}
+
+type StoredHistoryRangeRow = {
+  year: number
+  month: number
+  salary_type_id: string
+  salary_category: string
+  batch_id: string
+  name: string
+  id_card: string
+  values_json: string
+}
+
+/**
+ * 按期间区间只读批量拉取历史在职工资记录（严格 SELECT，绝不写入历史表）。
+ * 过滤掉退休、校聘（local-temporary）与其他工资（local-other），按指定 batchId（默认 '001'）返回逐月实发五项。
+ */
+export async function queryHistorySalaryByPeriodRange(
+  unitKey: string,
+  startYm: string,
+  endYm: string,
+  batchId = '001'
+): Promise<HistorySalaryRangeData> {
+  const allWindowMonths =
+    isValidYm(startYm) && isValidYm(endYm) ? enumerateMonthsInclusive(startYm, endYm) : []
+  if (!allWindowMonths.length) {
+    return { startYm, endYm, availableMonths: [], missingMonths: [], recordsByMonth: {} }
+  }
+  const database = await getDatabase()
+  await ensureHistorySalaryTables()
+
+  const startNum = ymToNumber(startYm)
+  const endNum = ymToNumber(endYm)
+  const rows = await all<StoredHistoryRangeRow>(
+    database,
+    `SELECT p.year, p.month, r.salary_type_id, r.salary_category, r.batch_id, r.name, r.id_card, r.values_json
+     FROM history_salary_records r
+     JOIN history_salary_periods p ON p.id = r.period_id
+     WHERE p.unit_key = ?
+       AND (p.year * 100 + p.month) BETWEEN ? AND ?
+       AND (TRIM(r.batch_id) = ? OR (TRIM(r.batch_id) = '' AND ? = '001'))
+       AND r.salary_type_id NOT IN ('local-temporary', 'local-other')
+       AND TRIM(r.name) <> ''
+     ORDER BY p.year ASC, p.month ASC, r.id ASC`,
+    [unitKey, startNum, endNum, batchId, batchId]
+  )
+
+  const recordsByMonth: Record<string, HistoryPersonMonthRecord[]> = {}
+  const availableSet = new Set<string>()
+
+  for (const row of rows) {
+    if (isRetireeSalaryCategory(row.salary_category)) continue
+    const ym = `${row.year}-${String(row.month).padStart(2, '0')}`
+    availableSet.add(ym)
+    const values = parseObject(row.values_json)
+    const amounts = extractHistoryPayAmounts(values)
+    const list = recordsByMonth[ym] ?? []
+    list.push({
+      ym,
+      idCard: text(row.id_card).replace(/[\s,]/g, '').toUpperCase(),
+      name: normalize(row.name),
+      amounts
+    })
+    recordsByMonth[ym] = list
+  }
+
+  const availableMonths = allWindowMonths.filter((ym) => availableSet.has(ym))
+  const missingMonths = allWindowMonths.filter((ym) => !availableSet.has(ym))
+  return {
+    startYm,
+    endYm,
+    availableMonths,
+    missingMonths,
+    recordsByMonth
+  }
+}
+
+export async function queryCurrentUnitHistorySalaryByPeriodRange(
+  startYm: string,
+  endYm: string,
+  batchId = '001'
+): Promise<HistorySalaryRangeData> {
+  const unit = await readUnitSettings()
+  return queryHistorySalaryByPeriodRange(
+    historyUnitKey(unit.unitImportCode, unit.unitFullName),
+    startYm,
+    endYm,
+    batchId
+  )
+}
+
+function ymToNumber(ym: string): number {
+  const [y, m] = ym.split('-').map(Number)
+  return y * 100 + m
+}
+
+function extractHistoryPayAmounts(values: Record<string, unknown>): Partial<Record<PayFieldKey, number>> {
+  const readAlias = (keys: string[]): number | undefined => {
+    for (const key of keys) {
+      if (values[key] !== undefined && values[key] !== null && values[key] !== '') {
+        const parsed = Number(String(values[key]).replace(/,/g, '').trim())
+        if (Number.isFinite(parsed)) return Math.round(parsed * 100) / 100
+      }
+    }
+    return undefined
+  }
+  const out: Partial<Record<PayFieldKey, number>> = {}
+  const post = readAlias(['岗位工资', '职务工资'])
+  const scale = readAlias(['薪级工资', '级别工资'])
+  const allowance = readAlias(['岗位津贴', '义教津贴'])
+  const subsidy = readAlias(['生活补贴', '义教补贴'])
+  const teaching = readAlias(['教护津贴', '教护龄津贴', '教龄津贴', '护龄津贴'])
+  if (post !== undefined) out['岗位工资'] = post
+  if (scale !== undefined) out['薪级工资'] = scale
+  if (allowance !== undefined) out['岗位津贴'] = allowance
+  if (subsidy !== undefined) out['生活补贴'] = subsidy
+  if (teaching !== undefined) out['教护津贴'] = teaching
+  return out
 }
 
 export async function queryHistorySalaryRecords(

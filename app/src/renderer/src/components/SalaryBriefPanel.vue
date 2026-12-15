@@ -1,59 +1,188 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import type { SalaryBriefApplyResult, SalaryBriefChangeView, SalaryBriefPreview } from '@shared/types'
+import BackpayMonthlyDrawer from './BackpayMonthlyDrawer.vue'
+import {
+  compareYm,
+  enumerateMonthsInclusive,
+  prevMonth,
+  type EnginePreference,
+  type ManualOverridePatch,
+  type ManualOverrideSegmentPatch,
+  type PersonAdjustmentPreview
+} from '@shared/salaryAdjustmentBackpay'
+import type { ParsedRosterFile } from '@shared/salaryRosterParser'
+import type {
+  SalaryBriefBackpayApplyMode,
+  SalaryBriefBackpayApplyResult,
+  SalaryBriefBackpayPreview,
+  SalaryBriefExportResult
+} from '@shared/types'
 
 /**
- * 调资简表比对（在职工资页「调资」→ 选简表后在抽屉里打开）。
- *
- * 流程：选简表 → 比对 → 对不上的人手工指定 → 勾选要采用的差异 → 写入。
- * 本地数据模式写「在职工资」，生成月度报表时会自动出在职变动文件；工资表模式只导出差异清单。
- * 清零、降低两类差异默认不勾选，逐条确认（见习人员、薪级倒挂这类原因没弄清前不能照单写入）。
+ * 年度调资补发测算与落账三步向导（在职工资页「调资」→ 选简表后在抽屉打开）。
+ * 步骤 1：参数设置、历史库就绪度检查、简表与可选多花名册闭环校验；
+ * 步骤 2：测算核对、告警筛选、行内微调与逐月实发对照抽屉；
+ * 步骤 3：导出 20 列纯公式明细表 / 财政补发工资.xls 及 integrated 模式单事务落账与一键撤销。
  */
 const props = defineProps<{
   filePath: string
 }>()
 const emit = defineEmits<{ changed: [] }>()
 
+const now = new Date()
+const activeStep = ref<0 | 1 | 2>(0)
+
+// 步骤 1 全局参数
+const currentBriefPath = ref('')
+const adjustmentYear = ref<number>(now.getFullYear())
+const cashOutYm = ref<string>(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)
+const defaultPromotionEffectiveYm = ref<string>(`${now.getFullYear()}-01`)
+const enginePreference = ref<EnginePreference>('auto')
+const rosterPaths = ref<string[]>([])
+const rosterCards = ref<ParsedRosterFile[]>([])
+const rosterAnomalyAcknowledged = ref(false)
 const assignments = ref<Record<string, string>>({})
-const preview = ref<SalaryBriefPreview | null>(null)
-const selectedKeys = ref<string[]>([])
+
+// 测算结果与微调补丁
+const preview = ref<SalaryBriefBackpayPreview | null>(null)
+const overridesMap = ref<Record<string, ManualOverridePatch>>({})
 const previewLoading = ref(false)
+const rosterLoading = ref(false)
+
+// 步骤 2 筛选与抽屉
+type FilterTab = 'all' | 'warning' | 'estimated' | 'probation' | 'dual' | 'isolated'
+const activeFilter = ref<FilterTab>('all')
+const drawerVisible = ref(false)
+const drawerPersonKey = ref<string>('')
+
+// 步骤 3 导出与落账
+const applyStandards = ref(true)
+const applyBasicBackpay = ref(true)
+const basicBackpayMode = ref<SalaryBriefBackpayApplyMode>('overwrite')
+const exportDetailLoading = ref(false)
+const exportFiscalLoading = ref(false)
 const applyLoading = ref(false)
 const revertLoading = ref(false)
-const result = ref<SalaryBriefApplyResult | null>(null)
-
-const filePath = computed(() => props.filePath)
-
-const flagText: Record<SalaryBriefChangeView['flag'], string> = {
-  normal: '',
-  decrease: '简表低于本地',
-  zeroing: '简表为 0'
-}
+const exportResults = ref<SalaryBriefExportResult[]>([])
+const applyResult = ref<SalaryBriefBackpayApplyResult | null>(null)
 
 watch(
-  filePath,
-  async () => {
+  () => props.filePath,
+  async (nextPath) => {
+    currentBriefPath.value = nextPath
     preview.value = null
     assignments.value = {}
-    result.value = null
-    if (filePath.value) await runPreview()
+    overridesMap.value = {}
+    rosterPaths.value = []
+    rosterCards.value = []
+    rosterAnomalyAcknowledged.value = false
+    exportResults.value = []
+    applyResult.value = null
+    activeStep.value = 0
+    if (nextPath) {
+      await runPreview({ initializePeriod: true })
+    }
   },
   { immediate: true }
 )
 
-async function runPreview(options: { preserveResult?: boolean } = {}): Promise<void> {
-  if (!filePath.value) {
-    ElMessage.warning('请先选择调资简表，或把简表放进导入目录')
+watch(adjustmentYear, (nextYear) => {
+  if (Number.isInteger(nextYear) && nextYear >= 1900) {
+    defaultPromotionEffectiveYm.value = `${nextYear}-01`
+  }
+})
+
+const traceWindowSummary = computed(() => {
+  if (!/^\d{4}-\d{2}$/.test(cashOutYm.value) || !/^\d{4}-\d{2}$/.test(defaultPromotionEffectiveYm.value)) {
+    return ''
+  }
+  if (compareYm(defaultPromotionEffectiveYm.value, cashOutYm.value) >= 0) {
+    return '起薪月 ≥ 兑现月，默认追溯 0 个月（仅更新当期标准）'
+  }
+  const endYm = prevMonth(cashOutYm.value)
+  const months = enumerateMonthsInclusive(defaultPromotionEffectiveYm.value, endYm)
+  return `默认追溯 ${defaultPromotionEffectiveYm.value} ~ ${endYm}，共 ${months.length} 个月`
+})
+
+const hasRosterApprovalFailure = computed(() =>
+  (preview.value?.rosters ?? rosterCards.value).some((r) => !r.approvalCheck.passed)
+)
+
+const canProceedApply = computed(() => !hasRosterApprovalFailure.value || rosterAnomalyAcknowledged.value)
+
+const drawerPerson = computed<PersonAdjustmentPreview | null>(() => {
+  if (!preview.value || !drawerPersonKey.value) return null
+  return (
+    preview.value.calculation.activeItems.find((i) => i.personKey === drawerPersonKey.value) ??
+    preview.value.calculation.isolatedItems.find((i) => i.personKey === drawerPersonKey.value) ??
+    null
+  )
+})
+
+const filteredActiveItems = computed<PersonAdjustmentPreview[]>(() => {
+  const items = preview.value?.calculation.activeItems ?? []
+  switch (activeFilter.value) {
+    case 'warning':
+      return items.filter((i) => i.warnings.length > 0)
+    case 'estimated':
+      return items.filter((i) => i.calcMode !== 'history_exact' || i.missingHistoryMonths.length > 0)
+    case 'probation':
+      return items.filter((i) => i.isProbationConversion)
+    case 'dual':
+      return items.filter((i) => i.hasDualAllowanceWarning)
+    case 'isolated':
+      return []
+    default:
+      return items
+  }
+})
+
+const selectedActiveItems = computed(() =>
+  (preview.value?.calculation.activeItems ?? []).filter((i) => i.status === 'active' && i.selectedForApply)
+)
+
+const selectedBackpayNet = computed(() =>
+  round2(selectedActiveItems.value.reduce((acc, item) => acc + item.totalBackpay, 0))
+)
+
+function buildPreviewPayload() {
+  return {
+    filePath: currentBriefPath.value,
+    rosterPaths: [...rosterPaths.value],
+    adjustmentYear: adjustmentYear.value,
+    cashOutYm: cashOutYm.value,
+    defaultPromotionEffectiveYm: defaultPromotionEffectiveYm.value,
+    enginePreference: enginePreference.value,
+    assignments: { ...assignments.value },
+    overrides: Object.values(overridesMap.value)
+  }
+}
+
+async function runPreview(options: { initializePeriod?: boolean; preserveResult?: boolean } = {}): Promise<void> {
+  if (!currentBriefPath.value) {
+    ElMessage.warning('请先选择《工资相关数据简表》Excel 文件')
     return
   }
   previewLoading.value = true
   try {
-    const next = await window.salaryApi.previewSalaryBrief({ filePath: filePath.value, assignments: { ...assignments.value } })
-    preview.value = next
-    // 普通差异默认勾选；清零、降低默认不勾，逐条确认。
-    selectedKeys.value = next.changes.filter((change) => change.flag === 'normal').map((change) => change.key)
-    if (!options.preserveResult) result.value = null
+    const res = await window.salaryApi.previewSalaryBriefWithBackpay(buildPreviewPayload())
+    if (options.initializePeriod) {
+      const periodYm = `${res.period.year}-${String(res.period.month).padStart(2, '0')}`
+      if (periodYm !== cashOutYm.value) {
+        cashOutYm.value = periodYm
+        adjustmentYear.value = res.period.month === 1 ? res.period.year - 1 : res.period.year
+        defaultPromotionEffectiveYm.value = `${adjustmentYear.value}-01`
+        const refreshed = await window.salaryApi.previewSalaryBriefWithBackpay(buildPreviewPayload())
+        preview.value = refreshed
+        rosterCards.value = refreshed.rosters
+        if (!options.preserveResult) applyResult.value = null
+        return
+      }
+    }
+    preview.value = res
+    rosterCards.value = res.rosters
+    if (!options.preserveResult) applyResult.value = null
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -61,21 +190,169 @@ async function runPreview(options: { preserveResult?: boolean } = {}): Promise<v
   }
 }
 
-async function assign(personCode: string, idCard: string): Promise<void> {
+async function pickBriefFile(): Promise<void> {
+  const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({
+    title: '选择最新《工资相关数据简表》（.xls / .xlsx）',
+    multi: false
+  })
+  if (!picked?.length) return
+  currentBriefPath.value = picked[0].filePath
+  overridesMap.value = {}
+  assignments.value = {}
+  await runPreview()
+}
+
+async function pickRosterFiles(): Promise<void> {
+  const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({
+    title: '选择人社审批《花名册》（支持一次多选职称/晋级/定级花名册）',
+    multi: true
+  })
+  if (!picked?.length) return
+  rosterLoading.value = true
+  try {
+    const merged = Array.from(new Set([...rosterPaths.value, ...picked.map((p) => p.filePath)]))
+    const parsed = await window.salaryApi.parseSalaryRosters({ filePaths: merged })
+    rosterPaths.value = merged
+    rosterCards.value = parsed.rosters
+    rosterAnomalyAcknowledged.value = false
+    if (parsed.rosters.some((r) => !r.approvalCheck.passed)) {
+      ElMessage.warning('部分花名册审批意见闭环核对存在差异，请先核对红色告警卡片')
+    } else {
+      ElMessage.success(`已解析 ${parsed.rosters.length} 份人社花名册，审批意见闭环核对全部通过`)
+    }
+    if (currentBriefPath.value) await runPreview()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    rosterLoading.value = false
+  }
+}
+
+async function removeRoster(filePath?: string): Promise<void> {
+  if (!filePath) return
+  rosterPaths.value = rosterPaths.value.filter((p) => p !== filePath)
+  rosterCards.value = rosterCards.value.filter((r) => r.filePath !== filePath)
+  rosterAnomalyAcknowledged.value = false
+  if (currentBriefPath.value) await runPreview()
+}
+
+async function assignUnmatched(personCode: string, idCard: string): Promise<void> {
   assignments.value = { ...assignments.value, [personCode]: idCard }
   await runPreview()
 }
 
-async function apply(): Promise<void> {
+async function toggleSelectPerson(person: PersonAdjustmentPreview, checked: boolean): Promise<void> {
+  if (person.status !== 'active') return
+  const existing = overridesMap.value[person.personKey]
+  overridesMap.value = {
+    ...overridesMap.value,
+    [person.personKey]: {
+      ...(existing ?? { personKey: person.personKey }),
+      selectedForApply: checked
+    }
+  }
+  await recalcWithOverrides()
+}
+
+async function toggleSelectAllFiltered(checked: boolean): Promise<void> {
+  const next = { ...overridesMap.value }
+  for (const item of filteredActiveItems.value) {
+    if (item.status !== 'active') continue
+    next[item.personKey] = {
+      ...(next[item.personKey] ?? { personKey: item.personKey }),
+      selectedForApply: checked
+    }
+  }
+  overridesMap.value = next
+  await recalcWithOverrides()
+}
+
+async function onSaveDrawerSegments(payload: {
+  personKey: string
+  segments: ManualOverrideSegmentPatch[]
+}): Promise<void> {
+  const existing = overridesMap.value[payload.personKey]
+  overridesMap.value = {
+    ...overridesMap.value,
+    [payload.personKey]: {
+      ...(existing ?? { personKey: payload.personKey }),
+      segments: payload.segments
+    }
+  }
+  await recalcWithOverrides()
+  ElMessage.success('已应用分段微调并重新核算')
+}
+
+async function recalcWithOverrides(): Promise<void> {
+  if (!currentBriefPath.value) return
+  previewLoading.value = true
+  try {
+    preview.value = await window.salaryApi.recalcSalaryBriefWithOverrides(buildPreviewPayload())
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+function openMonthlyDrawer(person: PersonAdjustmentPreview): void {
+  drawerPersonKey.value = person.personKey
+  drawerVisible.value = true
+}
+
+async function handleExportChangeDetail(): Promise<void> {
   if (!preview.value) return
+  exportDetailLoading.value = true
+  try {
+    const res = await window.salaryApi.exportSalaryAdjustmentChangeDetail(buildPreviewPayload())
+    exportResults.value = [res, ...exportResults.value]
+    ElMessage.success(res.messages[0] ?? '已导出 20 列公式版明细表')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    exportDetailLoading.value = false
+  }
+}
+
+async function handleExportFiscalBackpay(): Promise<void> {
+  if (!preview.value) return
+  exportFiscalLoading.value = true
+  try {
+    const res = await window.salaryApi.exportFiscalBackpayWorkbook({
+      ...buildPreviewPayload(),
+      selectedPersonKeys: selectedActiveItems.value.map((i) => i.personKey)
+    })
+    exportResults.value = [res, ...exportResults.value]
+    ElMessage.success(res.messages[0] ?? '已导出财政导入版补发工资.xls')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    exportFiscalLoading.value = false
+  }
+}
+
+async function handleApplyAtomic(): Promise<void> {
+  if (!preview.value) return
+  if (!canProceedApply.value) {
+    ElMessage.warning('存在审批意见闭环异常的花名册，请先在步骤 1 确认核对后再落账')
+    return
+  }
+  if (!selectedActiveItems.value.length) {
+    ElMessage.warning('请至少勾选 1 名在职变动人员')
+    return
+  }
   applyLoading.value = true
   try {
-    result.value = await window.salaryApi.applySalaryBrief({
-      filePath: filePath.value,
-      assignments: { ...assignments.value },
-      selectedKeys: [...selectedKeys.value]
+    const res = await window.salaryApi.applySalaryBriefWithBackpay({
+      ...buildPreviewPayload(),
+      snapshotHash: preview.value.snapshotHash,
+      applyStandards: applyStandards.value,
+      applyBasicBackpay: applyBasicBackpay.value,
+      basicBackpayMode: basicBackpayMode.value,
+      selectedPersonKeys: selectedActiveItems.value.map((i) => i.personKey)
     })
-    ElMessage.success(result.value.messages[0] ?? '已完成')
+    applyResult.value = res
+    ElMessage.success(res.messages[0] ?? '落账完成')
     emit('changed')
     await runPreview({ preserveResult: true })
   } catch (error) {
@@ -85,13 +362,13 @@ async function apply(): Promise<void> {
   }
 }
 
-async function revertLast(): Promise<void> {
+async function handleRevertLast(): Promise<void> {
   revertLoading.value = true
   try {
     const reverted = await window.salaryApi.revertLastSalaryBrief()
     ElMessage.success(reverted.message)
     emit('changed')
-    if (preview.value) await runPreview()
+    if (currentBriefPath.value) await runPreview()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -99,65 +376,238 @@ async function revertLast(): Promise<void> {
   }
 }
 
-async function openPath(path?: string): Promise<void> {
-  if (path) await window.salaryApi.openLocalPath(path)
+async function openPath(filePath?: string): Promise<void> {
+  if (filePath) await window.salaryApi.openLocalPath(filePath)
 }
 
-function rowClass({ row }: { row: SalaryBriefChangeView }): string {
-  return row.flag === 'normal' ? '' : 'brief-flag-row'
+function formatDiffSummary(person: PersonAdjustmentPreview): string {
+  const parts: string[] = []
+  const fields: Array<keyof PersonAdjustmentPreview['standardDiff']> = [
+    '岗位工资',
+    '薪级工资',
+    '岗位津贴',
+    '生活补贴',
+    '教护津贴'
+  ]
+  for (const field of fields) {
+    const diff = person.standardDiff[field]
+    if (!diff) continue
+    const shortName = field.replace('工资', '').replace('补贴', '补').replace('津贴', '津')
+    parts.push(`${shortName} ${diff.delta > 0 ? '+' : ''}${diff.delta.toFixed(0)}`)
+  }
+  return parts.join(' / ') || '无标准差额'
 }
 
-const applyLabel = computed(() =>
-  preview.value?.mode === 'integrated' ? `写入在职工资（${selectedKeys.value.length} 项）` : `导出差异清单（${selectedKeys.value.length || preview.value?.changes.length || 0} 项）`
-)
+function formatSegmentSummary(person: PersonAdjustmentPreview): string {
+  if (!person.segments.length) return '0 月'
+  return person.segments
+    .map((s) => `${s.field.slice(0, 2)}(${s.effectiveYm}, ${s.monthsCount}月)`)
+    .join('；')
+}
+
+function rowClassName({ row }: { row: PersonAdjustmentPreview }): string {
+  if (row.hasDualAllowanceWarning || row.isProbationConversion) return 'brief-flag-row'
+  if (row.missingHistoryMonths.length > 0) return 'brief-est-row'
+  return ''
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100
+}
 </script>
 
 <template>
-  <section class="annual-panel">
-    <div class="panel-title-row">
-      <h2>调资简表比对</h2>
-      <div class="brief-actions">
-        <el-button :loading="previewLoading" @click="runPreview">重新比对</el-button>
-        <el-button :loading="revertLoading" @click="revertLast">撤销上次写入</el-button>
+  <section class="annual-wizard">
+    <!-- 顶栏标题与步骤条 -->
+    <header class="wizard-header">
+      <div>
+        <h2>年度调资补发测算与落账</h2>
+        <small class="subtitle" v-if="preview">
+          {{ preview.title || preview.fileName }} ·
+          {{ preview.mode === 'integrated' ? '本地一体化模式（支持原子落账与导出）' : '工资表模式（导出财政补发与明细表）' }}
+        </small>
       </div>
-    </div>
-    <div class="file-row">
-      <strong>调资简表</strong>
-      <span>{{ preview?.fileName || filePath }}</span>
-    </div>
-    <div v-if="preview" class="preview-body">
-      <div class="preview-summary">
-        <span>{{ preview.title || preview.fileName }}</span>
-        <span>简表 {{ preview.briefCount }} 人，对上 {{ preview.matchedCount }} 人（其中按姓名 {{ preview.matchedByName }} 人）</span>
-        <el-tag :type="preview.mode === 'integrated' ? 'success' : 'warning'" effect="plain">
-          {{ preview.mode === 'integrated' ? '本地数据模式：写入在职工资' : '工资表模式：只导出差异清单' }}
-        </el-tag>
+      <div class="header-actions">
+        <el-button size="small" :loading="previewLoading" @click="runPreview()">重新测算</el-button>
+        <el-button size="small" :loading="revertLoading" @click="handleRevertLast">撤销上次写入</el-button>
+      </div>
+    </header>
+
+    <el-steps :active="activeStep" finish-status="success" simple class="wizard-steps">
+      <el-step title="1. 参数与文件导入" @click="activeStep = 0" />
+      <el-step title="2. 测算核对与微调" @click="activeStep = 1" />
+      <el-step title="3. 导出与双模式落账" @click="activeStep = 2" />
+    </el-steps>
+
+    <!-- ==================== 步骤 1：参数设置与文件导入 ==================== -->
+    <div v-show="activeStep === 0" class="step-body">
+      <div class="param-card">
+        <div class="param-grid">
+          <label class="param-item">
+            <span>调资归属年度</span>
+            <el-input-number
+              v-model="adjustmentYear"
+              :min="2020"
+              :max="2040"
+              size="small"
+              controls-position="right"
+              @change="runPreview()"
+            />
+          </label>
+          <label class="param-item">
+            <span>本次兑现月份 T</span>
+            <el-date-picker
+              v-model="cashOutYm"
+              type="month"
+              value-format="YYYY-MM"
+              size="small"
+              style="width: 140px"
+              @change="runPreview()"
+            />
+          </label>
+          <label class="param-item">
+            <span>默认晋级起薪月</span>
+            <el-date-picker
+              v-model="defaultPromotionEffectiveYm"
+              type="month"
+              value-format="YYYY-MM"
+              size="small"
+              style="width: 140px"
+              @change="runPreview()"
+            />
+          </label>
+          <label class="param-item">
+            <span>核算引擎模式</span>
+            <el-select v-model="enginePreference" size="small" style="width: 220px" @change="runPreview()">
+              <el-option value="auto" label="自动优先历史逐月实算（缺月降级）" />
+              <el-option value="force_estimate" label="强制降级估算（全部打标）" />
+            </el-select>
+          </label>
+        </div>
+        <div class="window-hint">{{ traceWindowSummary }}</div>
       </div>
 
-      <div v-if="preview.unmatched.length" class="preview-section">
-        <strong class="warning-line">对不上的人（{{ preview.unmatched.length }}）：请指定对应的在职人员，指定后会重新比对</strong>
-        <el-table :data="preview.unmatched" size="small" border max-height="260">
+      <!-- 历史工资库就绪度检查条 -->
+      <div v-if="preview" class="readiness-card">
+        <div class="readiness-head">
+          <strong>历史工资库就绪度（只读扫描 `history_salary_records`）</strong>
+          <el-tag
+            :type="preview.calculation.windowReadiness.missingMonths.length === 0 ? 'success' : 'warning'"
+            size="small"
+            effect="plain"
+          >
+            {{
+              preview.calculation.windowReadiness.missingMonths.length === 0
+                ? '追溯期历史齐全（逐月实算）'
+                : `缺失 ${preview.calculation.windowReadiness.missingMonths.length} 个月（缺月自动降级估算）`
+            }}
+          </el-tag>
+        </div>
+        <div class="month-badges">
+          <span
+            v-for="item in preview.calculation.windowReadiness.months"
+            :key="item.ym"
+            class="month-pill"
+            :class="item.available ? 'pill-ok' : 'pill-missing'"
+          >
+            {{ item.ym }} {{ item.available ? '✓' : '缺' }}
+          </span>
+          <span v-if="!preview.calculation.windowReadiness.months.length" class="muted">
+            当前参数无需追溯历史月份（补 0 月）
+          </span>
+        </div>
+      </div>
+
+      <!-- 双上传区 -->
+      <div class="upload-grid">
+        <div class="upload-box">
+          <div class="upload-head">
+            <strong>必填：最新《工资相关数据简表》</strong>
+            <el-button size="small" @click="pickBriefFile">更换简表</el-button>
+          </div>
+          <div class="file-name">{{ preview?.fileName || currentBriefPath || '尚未选择' }}</div>
+          <div v-if="preview" class="muted">
+            解析 {{ preview.briefCount }} 人 · 匹配在职 {{ preview.matchedCount }} 人（按姓名 {{ preview.matchedByName }} 人）
+          </div>
+        </div>
+
+        <div class="upload-box">
+          <div class="upload-head">
+            <strong>可选：人社审批《花名册》（0~N 份，支持混传）</strong>
+            <el-button size="small" type="primary" plain :loading="rosterLoading" @click="pickRosterFiles">
+              添加花名册（可多选）
+            </el-button>
+          </div>
+          <div v-if="!rosterCards.length" class="muted">
+            未上传花名册时自动按「简表 + 历史工资 + 页面微调月数」运行；上传后自动拆分职称/晋级/定级多段起薪月。
+          </div>
+          <div v-else class="roster-list">
+            <div
+              v-for="roster in rosterCards"
+              :key="roster.filePath || roster.sourceFileName"
+              class="roster-card"
+              :class="roster.approvalCheck.passed ? 'roster-ok' : 'roster-err'"
+            >
+              <div class="roster-card-head">
+                <div>
+                  <el-tag size="small" effect="plain">{{ roster.rosterTypeLabel }}</el-tag>
+                  <strong class="roster-name">{{ roster.sourceFileName }}</strong>
+                </div>
+                <el-button size="small" link type="danger" @click="removeRoster(roster.filePath)">移除</el-button>
+              </div>
+              <div class="roster-meta">
+                <span>提取 {{ roster.approvalCheck.parsedCount }} 人</span>
+                <span>月增资 {{ roster.approvalCheck.parsedMonthlyTotal.toFixed(2) }} 元</span>
+                <el-tag :type="roster.approvalCheck.passed ? 'success' : 'danger'" size="small">
+                  {{ roster.approvalCheck.passed ? '审批闭环 ✓ 通过' : '审批闭环 ✗ 异常' }}
+                </el-tag>
+              </div>
+              <div v-for="w in roster.approvalCheck.warnings" :key="w" class="roster-warn">{{ w }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <el-alert
+        v-if="hasRosterApprovalFailure"
+        type="error"
+        :closable="false"
+        show-icon
+        title="存在花名册审批意见闭环核对异常，请核查是否存在漏行或差额"
+      >
+        <el-checkbox v-model="rosterAnomalyAcknowledged">
+          我已核对上述花名册告警差异，确认仍继续测算与落账
+        </el-checkbox>
+      </el-alert>
+
+      <!-- 简表未匹配人工指定 -->
+      <div v-if="preview?.calculation.unmatchedBrief.length" class="sub-card">
+        <strong class="warn-title">
+          简表对不上在职台账（{{ preview.calculation.unmatchedBrief.length }} 人）：如系错别字或重名请在此指定，否则将隔离至非在职组
+        </strong>
+        <el-table :data="preview.calculation.unmatchedBrief" size="small" border max-height="220">
           <el-table-column prop="personCode" label="人员编号" width="120" />
-          <el-table-column prop="name" label="简表姓名" width="100" />
-          <el-table-column prop="rank" label="工资职级" width="100" />
-          <el-table-column prop="reason" label="原因" min-width="220" show-overflow-tooltip />
-          <el-table-column label="指定为" width="220">
+          <el-table-column prop="name" label="简表姓名" width="96" />
+          <el-table-column prop="rank" label="职级" width="96" />
+          <el-table-column prop="reason" label="原因" min-width="200" show-overflow-tooltip />
+          <el-table-column label="指定为在职人员" width="210">
             <template #default="{ row }">
               <el-select
                 size="small"
                 filterable
+                clearable
                 placeholder="选择在职人员"
                 :model-value="assignments[row.personCode]"
-                @update:model-value="(value: string) => assign(row.personCode, value)"
+                @update:model-value="(val: string) => assignUnmatched(row.personCode, val)"
               >
                 <el-option
-                  v-for="candidate in row.candidates"
-                  :key="'c' + candidate.idCard"
-                  :label="`${candidate.name}（建议）`"
-                  :value="candidate.idCard"
+                  v-for="cand in row.candidates"
+                  :key="'c:' + cand.idCard"
+                  :label="`${cand.name}（建议）`"
+                  :value="cand.idCard"
                 />
                 <el-option
-                  v-for="person in preview.localOnly"
+                  v-for="person in preview.calculation.localOnly"
                   :key="person.idCard"
                   :label="person.name"
                   :value="person.idCard"
@@ -168,134 +618,538 @@ const applyLabel = computed(() =>
         </el-table>
       </div>
 
-      <div class="preview-section">
-        <div class="panel-title-row">
-          <strong>差异（{{ preview.changes.length }} 项，已勾选 {{ selectedKeys.length }}）</strong>
-          <el-button type="primary" :loading="applyLoading" :disabled="!preview.changes.length || !selectedKeys.length" @click="apply">
-            {{ applyLabel }}
-          </el-button>
+      <div class="step-footer">
+        <el-button type="primary" :disabled="!preview" @click="activeStep = 1">
+          下一步：测算核对与行内微调 →
+        </el-button>
+      </div>
+    </div>
+
+    <!-- ==================== 步骤 2：测算核对与行内微调 ==================== -->
+    <div v-show="activeStep === 1" class="step-body">
+      <template v-if="preview">
+        <!-- 顶部汇总 KPI 卡 -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">变动在职 / 非在职隔离</span>
+            <strong class="kpi-val">
+              {{ preview.calculation.summary.activeChangedCount }} 人
+              <small>/ 隔离 {{ preview.calculation.summary.isolatedCount }} 人</small>
+            </strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">月度标准净增额</span>
+            <strong class="kpi-val">
+              {{ preview.calculation.summary.monthlyNetDeltaTotal >= 0 ? '+' : '' }}{{ preview.calculation.summary.monthlyNetDeltaTotal.toFixed(2) }} 元
+            </strong>
+            <small class="kpi-sub">
+              岗{{ preview.calculation.summary.monthlyNetDeltaByField['岗位工资'].toFixed(0) }} /
+              薪{{ preview.calculation.summary.monthlyNetDeltaByField['薪级工资'].toFixed(0) }} /
+              津{{ preview.calculation.summary.monthlyNetDeltaByField['岗位津贴'].toFixed(0) }} /
+              补{{ preview.calculation.summary.monthlyNetDeltaByField['生活补贴'].toFixed(0) }}
+            </small>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">补发总额（正数补发 / 负数补扣）</span>
+            <strong class="kpi-val" :class="preview.calculation.summary.netBackpayTotal >= 0 ? 'money-pos' : 'money-neg'">
+              净额 {{ preview.calculation.summary.netBackpayTotal >= 0 ? '+' : '' }}{{ preview.calculation.summary.netBackpayTotal.toFixed(2) }} 元
+            </strong>
+            <small class="kpi-sub">
+              补发 +{{ preview.calculation.summary.positiveBackpayTotal.toFixed(2) }} ｜ 补扣 {{ preview.calculation.summary.negativeBackpayTotal.toFixed(2) }}
+            </small>
+          </div>
         </div>
-        <el-checkbox-group v-model="selectedKeys">
-          <el-table :data="preview.changes" size="small" border max-height="420" :row-class-name="rowClass">
-            <el-table-column width="46" align="center">
+
+        <!-- 筛选胶囊与全选操作 -->
+        <div class="filter-bar">
+          <el-radio-group v-model="activeFilter" size="small">
+            <el-radio-button value="all">全部在职 ({{ preview.calculation.activeItems.length }})</el-radio-button>
+            <el-radio-button value="warning">需核对告警 ({{ preview.calculation.summary.warningCount }})</el-radio-button>
+            <el-radio-button value="estimated">降级估算 ({{ preview.calculation.summary.estimatedCount }})</el-radio-button>
+            <el-radio-button value="probation">见习转正 ({{ preview.calculation.summary.probationCount }})</el-radio-button>
+            <el-radio-button value="dual">
+              双重津贴 ({{ preview.calculation.activeItems.filter((i) => i.hasDualAllowanceWarning).length }})
+            </el-radio-button>
+            <el-radio-button value="isolated">
+              非在职隔离 ({{ preview.calculation.isolatedItems.length }})
+            </el-radio-button>
+          </el-radio-group>
+
+          <div v-if="activeFilter !== 'isolated'" class="select-actions">
+            <el-button size="small" @click="toggleSelectAllFiltered(true)">全选当前页</el-button>
+            <el-button size="small" @click="toggleSelectAllFiltered(false)">取消全选</el-button>
+          </div>
+        </div>
+
+        <!-- 在职变动核对主表 -->
+        <el-table
+          v-if="activeFilter !== 'isolated'"
+          :data="filteredActiveItems"
+          size="small"
+          border
+          max-height="420"
+          :row-class-name="rowClassName"
+        >
+          <el-table-column label="落账" width="54" align="center">
+            <template #default="{ row }">
+              <el-checkbox
+                :model-value="row.selectedForApply"
+                @update:model-value="(val: unknown) => toggleSelectPerson(row, Boolean(val))"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column type="index" label="序" width="46" align="center" />
+          <el-table-column prop="name" label="姓名" width="84" />
+          <el-table-column prop="idCard" label="身份证号" width="166" show-overflow-tooltip />
+          <el-table-column label="来源与状态" min-width="150">
+            <template #default="{ row }">
+              <div class="tag-group">
+                <el-tag v-if="row.rosterVerified" type="success" size="small" effect="plain">花名册已核</el-tag>
+                <el-tag v-else size="small" effect="plain">简表推定</el-tag>
+                <el-tag v-if="row.manualAdjusted" type="primary" size="small" effect="plain">人工微调</el-tag>
+                <el-tag v-if="row.isProbationConversion" type="warning" size="small" effect="plain">见习转正</el-tag>
+                <el-tag v-if="row.hasDualAllowanceWarning" type="danger" size="small" effect="plain">双重津贴待拆</el-tag>
+                <el-tag v-if="row.missingHistoryMonths.length" type="warning" size="small">
+                  降级估算·缺{{ row.missingHistoryMonths.length }}月
+                </el-tag>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="标准月增减" min-width="175" show-overflow-tooltip>
+            <template #default="{ row }">{{ formatDiffSummary(row) }}</template>
+          </el-table-column>
+          <el-table-column label="起薪月 / 补发月数" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">{{ formatSegmentSummary(row) }}</template>
+          </el-table-column>
+          <el-table-column label="补发合计" width="108" align="right">
+            <template #default="{ row }">
+              <strong :class="row.totalBackpay >= 0 ? 'money-pos' : 'money-neg'">
+                {{ row.totalBackpay >= 0 ? '+' : '' }}{{ row.totalBackpay.toFixed(2) }}
+              </strong>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="120" fixed="right" align="center">
+            <template #default="{ row }">
+              <el-button size="small" type="primary" link @click="openMonthlyDrawer(row)">
+                逐月对照 / 调段
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <!-- 非在职 / 离校 / 未匹配隔离表 -->
+        <div v-else class="sub-card">
+          <el-alert
+            type="warning"
+            :closable="false"
+            show-icon
+            title="以下人员不在当期在职工资台账中（如年内调出、退休、停发或未匹配），已严格隔离禁止写入在职工资，仅导出至明细表 Sheet2。"
+          />
+          <el-table :data="preview.calculation.isolatedItems" size="small" border max-height="380">
+            <el-table-column prop="name" label="姓名" width="90" />
+            <el-table-column prop="personCode" label="人员编号" width="115" />
+            <el-table-column prop="idCard" label="历史身份证号" width="166" />
+            <el-table-column label="隔离类型" width="120">
               <template #default="{ row }">
-                <el-checkbox :value="row.key" />
+                <el-tag :type="row.status === 'departed_or_inactive' ? 'warning' : 'info'" size="small">
+                  {{ row.status === 'departed_or_inactive' ? '非在职/已离校' : '未匹配在职' }}
+                </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="personCode" label="人员编号" width="120" />
-            <el-table-column prop="name" label="姓名" width="90" />
-            <el-table-column prop="field" label="项目" width="100" />
-            <el-table-column prop="localValue" label="本地现值" width="100" align="right" />
-            <el-table-column prop="briefValue" label="简表值" width="100" align="right" />
-            <el-table-column label="说明" min-width="120">
+            <el-table-column label="测算参考补发额" width="120" align="right">
+              <template #default="{ row }">{{ row.totalBackpay.toFixed(2) }}</template>
+            </el-table-column>
+            <el-table-column label="说明" min-width="220" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.warnings.join('；') }}</template>
+            </el-table-column>
+            <el-table-column label="明细" width="90" align="center">
               <template #default="{ row }">
-                <el-tag v-if="row.flag !== 'normal'" type="danger" size="small" effect="plain">{{ flagText[row.flag as SalaryBriefChangeView['flag']] }}，请确认</el-tag>
+                <el-button size="small" link type="primary" @click="openMonthlyDrawer(row)">查看逐月</el-button>
               </template>
             </el-table-column>
           </el-table>
-        </el-checkbox-group>
-      </div>
+        </div>
 
-      <div v-if="preview.localOnly.length" class="preview-section">
-        <strong>在职工资里有、简表里没有（{{ preview.localOnly.length }}）：</strong>
-        <span class="brief-names">{{ preview.localOnly.map((person) => person.name).join('、') }}</span>
-      </div>
-      <small v-for="warning in preview.warnings" :key="warning" class="warning-line">{{ warning }}</small>
+        <div class="step-footer">
+          <el-button @click="activeStep = 0">← 返回步骤 1</el-button>
+          <el-button type="primary" @click="activeStep = 2">下一步：导出与落账 →</el-button>
+        </div>
+      </template>
     </div>
 
-    <div v-if="result" class="output-list">
-      <small v-for="message in result.messages" :key="message">{{ message }}</small>
-      <button v-if="result.exportPath" @click="openPath(result.exportPath)">差异清单：{{ result.exportPath }}</button>
+    <!-- ==================== 步骤 3：导出与双模式落账 ==================== -->
+    <div v-show="activeStep === 2" class="step-body">
+      <template v-if="preview">
+        <div class="action-card">
+          <h3>一、导出核验与财政导入文件（随时可用，不改变本地台账）</h3>
+          <p class="muted">
+            文件平铺输出至「数据输出」目录且永不覆盖已有文件；财政导入版按方案 6.3 规则将正数补发写入「岗位工资」列、负数补扣写入「薪级工资」列，兼容按工资类别自动拆分。
+          </p>
+          <div class="export-buttons">
+            <el-button type="primary" plain :loading="exportDetailLoading" @click="handleExportChangeDetail">
+              导出 20 列纯公式版《{{ cashOutYm }}工资变动人员明细表（含身份证号）.xlsx》
+            </el-button>
+            <el-button type="success" plain :loading="exportFiscalLoading" @click="handleExportFiscalBackpay">
+              导出财政系统导入版《补发工资.xls》（已选 {{ selectedActiveItems.length }} 人）
+            </el-button>
+          </div>
+
+          <div v-if="exportResults.length" class="output-list">
+            <div v-for="item in exportResults" :key="item.filePath" class="output-item">
+              <button @click="openPath(item.filePath)">打开文件：{{ item.filePath }}</button>
+              <small>{{ item.messages.join(' ｜ ') }}</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="action-card">
+          <h3>二、写入本地在职工资（仅 `integrated` 本地一体化模式启用）</h3>
+          <template v-if="preview.mode === 'integrated'">
+            <div class="apply-options">
+              <el-checkbox v-model="applyStandards">更新在职工资四项标准（岗位工资、薪级工资、岗位津贴、生活补贴）</el-checkbox>
+              <el-checkbox v-model="applyBasicBackpay">写入补发金额至「基本补发 / 补发工资」列（绝不触碰补扣工资/个税与社保公积金）</el-checkbox>
+              <el-radio-group v-if="applyBasicBackpay" v-model="basicBackpayMode" size="small">
+                <el-radio value="overwrite">覆盖当前补发值</el-radio>
+                <el-radio value="accumulate">累加到当前补发值</el-radio>
+              </el-radio-group>
+            </div>
+            <div class="apply-summary">
+              <span>待落账在职人员：<strong>{{ selectedActiveItems.length }} 人</strong>（非在职 {{ preview.calculation.isolatedItems.length }} 人已自动隔离）</span>
+              <span>本次补发净额：<strong>{{ selectedBackpayNet >= 0 ? '+' : '' }}{{ selectedBackpayNet.toFixed(2) }} 元</strong></span>
+              <span class="muted">防陈旧签名：{{ preview.snapshotHash }}</span>
+            </div>
+            <div class="export-buttons">
+              <el-button
+                type="primary"
+                :loading="applyLoading"
+                :disabled="!canProceedApply || !selectedActiveItems.length || (!applyStandards && !applyBasicBackpay)"
+                @click="handleApplyAtomic"
+              >
+                确认单事务原子落账（{{ selectedActiveItems.length }} 人）
+              </el-button>
+              <el-button :loading="revertLoading" @click="handleRevertLast">一键撤销上次写入</el-button>
+            </div>
+            <div v-if="applyResult" class="apply-result-box">
+              <div v-for="msg in applyResult.messages" :key="msg">{{ msg }}</div>
+            </div>
+          </template>
+          <el-alert
+            v-else
+            type="info"
+            :closable="false"
+            show-icon
+            title="当前单位处于「工资表模式（salary-workbook）」：本地在职工资不可直接改写，请使用上方按钮导出财政导入版《补发工资.xls》与 20 列明细表核验后更新源工资表。"
+          />
+        </div>
+
+        <div class="step-footer">
+          <el-button @click="activeStep = 1">← 返回步骤 2 核对</el-button>
+        </div>
+      </template>
     </div>
+
+    <!-- 逐月实发对照与拆段抽屉 -->
+    <BackpayMonthlyDrawer
+      v-model="drawerVisible"
+      :person="drawerPerson"
+      :cash-out-ym="cashOutYm"
+      :default-promotion-effective-ym="defaultPromotionEffectiveYm"
+      @save-segments="onSaveDrawerSegments"
+    />
   </section>
 </template>
 
 <style scoped>
-.annual-panel {
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  background: #fff;
-  padding: 16px;
-}
-
-.panel-title-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-  margin-bottom: 12px;
-}
-
-.panel-title-row h2 {
-  margin: 0;
-  font-size: 16px;
-}
-
-.brief-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.file-row {
-  display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-  gap: 12px;
-  align-items: center;
-  padding: 10px 0;
-  border-bottom: 1px solid #edf2f7;
-}
-
-.file-row span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #475569;
-}
-
-.preview-body {
+.annual-wizard {
   display: grid;
   gap: 14px;
-  margin-top: 14px;
 }
 
-.preview-summary {
+.wizard-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.wizard-header h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.subtitle {
+  color: var(--el-text-color-secondary);
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.wizard-steps {
+  cursor: pointer;
+}
+
+.step-body {
+  display: grid;
+  gap: 14px;
+}
+
+.param-card,
+.readiness-card,
+.upload-box,
+.sub-card,
+.action-card {
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 8px;
+  background: var(--el-bg-color);
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.param-grid {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 16px;
+  gap: 12px 18px;
   align-items: center;
-  color: #334155;
 }
 
-.preview-section {
+.param-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.window-hint {
+  font-size: 12px;
+  color: var(--el-color-primary);
+}
+
+.readiness-head,
+.upload-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.month-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.month-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+
+.pill-ok {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.pill-missing {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.upload-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.file-name {
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.roster-list {
   display: grid;
   gap: 8px;
 }
 
-.warning-line {
-  color: #b45309;
+.roster-card {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--el-border-color-light);
+  display: grid;
+  gap: 4px;
 }
 
-.brief-names {
-  color: #475569;
+.roster-ok {
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.roster-err {
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+
+.roster-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.roster-name {
+  margin-left: 6px;
   font-size: 13px;
+}
+
+.roster-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.roster-warn {
+  font-size: 12px;
+  color: #b91c1c;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.kpi-card {
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+}
+
+.kpi-label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.kpi-val {
+  font-size: 17px;
+}
+
+.kpi-sub {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.filter-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.select-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.tag-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.money-pos {
+  color: #15803d;
+}
+
+.money-neg {
+  color: #b91c1c;
+}
+
+.warn-title {
+  color: #b45309;
+  font-size: 13px;
+}
+
+.muted {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.action-card h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.export-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.apply-options {
+  display: grid;
+  gap: 8px;
+}
+
+.apply-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 13px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
+}
+
+.apply-result-box {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+  color: #166534;
+  font-size: 13px;
+  display: grid;
+  gap: 4px;
 }
 
 .output-list {
   display: grid;
   gap: 6px;
-  margin-top: 12px;
 }
 
-.output-list button {
+.output-item {
+  display: grid;
+  gap: 2px;
+}
+
+.output-item button {
   border: 0;
   background: transparent;
   color: #2563eb;
   text-align: left;
   cursor: pointer;
   padding: 0;
+  font-size: 13px;
+}
+
+.step-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
 }
 
 :deep(.brief-flag-row) {
   background: #fff7ed;
+}
+
+:deep(.brief-est-row) {
+  background: #fefce8;
 }
 </style>

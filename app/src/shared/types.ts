@@ -1283,6 +1283,97 @@ export type SalaryBriefRevertResult = {
 }
 
 // ---------------------------------------------------------------------------
+// 年度调资补发测算与落账（Phase 3 扩展）
+// ---------------------------------------------------------------------------
+
+import type {
+  BackpayCalculationOutput,
+  EnginePreference,
+  ManualOverridePatch,
+  PersonAdjustmentPreview
+} from './salaryAdjustmentBackpay'
+import type { ParsedRosterFile } from './salaryRosterParser'
+
+export type SalaryBriefParseRostersInput = {
+  filePaths: string[]
+}
+
+export type SalaryBriefParseRostersResult = {
+  rosters: ParsedRosterFile[]
+  warnings: string[]
+}
+
+export type SalaryBriefBackpayPreviewInput = {
+  filePath: string
+  rosterPaths?: string[]
+  adjustmentYear: number
+  cashOutYm: string
+  defaultPromotionEffectiveYm?: string
+  enginePreference?: EnginePreference
+  assignments?: Record<string, string>
+  overrides?: ManualOverridePatch[]
+}
+
+export type SalaryBriefBackpayPreview = {
+  filePath: string
+  fileName: string
+  title: string
+  cutoff: string
+  mode: MonthlyPayrollDataSourceMode
+  period: { year: number; month: number }
+  briefCount: number
+  matchedCount: number
+  matchedByName: number
+  /** 防陈旧落账签名：绑定当前在职台账四项标准+基本补发+期间+模式。 */
+  snapshotHash: string
+  rosters: ParsedRosterFile[]
+  calculation: BackpayCalculationOutput
+  /** 兼容展示与核对的原简表汇总告警。 */
+  warnings: string[]
+}
+
+export type SalaryBriefBackpayApplyMode = 'overwrite' | 'accumulate'
+
+export type SalaryBriefBackpayApplyInput = SalaryBriefBackpayPreviewInput & {
+  snapshotHash: string
+  /** 是否更新在职工资四项标准（岗位工资、薪级工资、岗位津贴、生活补贴；含教护津贴时联动）。 */
+  applyStandards: boolean
+  /** 是否将补发金额写入在职工资「基本补发」列（正数=补发，负数=补扣）。 */
+  applyBasicBackpay: boolean
+  /** 基本补发写入策略：覆盖当前值或累加到当前值。 */
+  basicBackpayMode: SalaryBriefBackpayApplyMode
+  /** 明确勾选要落账的在职人员 personKey（即 idCard）列表。 */
+  selectedPersonKeys: string[]
+}
+
+export type SalaryBriefBackpayApplyResult = {
+  batchId: number
+  mode: MonthlyPayrollDataSourceMode
+  updatedRows: number
+  updatedStandardFields: number
+  updatedBackpayRows: number
+  totalBackpayWritten: number
+  messages: string[]
+}
+
+export type SalaryBriefExportChangeDetailInput = SalaryBriefBackpayPreviewInput
+
+export type SalaryBriefExportFiscalBackpayInput = SalaryBriefBackpayPreviewInput & {
+  /** 仅导出勾选人员或导出全部变动在职人员（默认仅勾选）。 */
+  selectedPersonKeys?: string[]
+}
+
+export type SalaryBriefExportResult = {
+  filePath: string
+  fileName: string
+  rowCount: number
+  totalBackpay: number
+  messages: string[]
+}
+
+export type SalaryBriefPersonPreviewItem = PersonAdjustmentPreview
+
+// ---------------------------------------------------------------------------
 // 乡镇补贴核对（shared/townshipAllowanceCheck.ts 的对外形状）
 // ---------------------------------------------------------------------------
 

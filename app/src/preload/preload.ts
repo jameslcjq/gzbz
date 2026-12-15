@@ -58,6 +58,15 @@ import type {
   FullBackupSummary,
   SalaryBriefApplyInput,
   SalaryBriefApplyResult,
+  SalaryBriefBackpayApplyInput,
+  SalaryBriefBackpayApplyResult,
+  SalaryBriefBackpayPreview,
+  SalaryBriefBackpayPreviewInput,
+  SalaryBriefExportChangeDetailInput,
+  SalaryBriefExportFiscalBackpayInput,
+  SalaryBriefExportResult,
+  SalaryBriefParseRostersInput,
+  SalaryBriefParseRostersResult,
   SalaryBriefPreview,
   SalaryBriefPreviewInput,
   SalaryBriefRevertResult,
@@ -492,6 +501,18 @@ const salaryApi = {
   applySalaryBrief: (input: SalaryBriefApplyInput): Promise<SalaryBriefApplyResult> =>
     ipcRenderer.invoke('salary-brief:apply', input),
   revertLastSalaryBrief: (): Promise<SalaryBriefRevertResult> => ipcRenderer.invoke('salary-brief:revert-last'),
+  parseSalaryRosters: (input: SalaryBriefParseRostersInput): Promise<SalaryBriefParseRostersResult> =>
+    ipcRenderer.invoke('salary-brief:parse-rosters', input),
+  previewSalaryBriefWithBackpay: (input: SalaryBriefBackpayPreviewInput): Promise<SalaryBriefBackpayPreview> =>
+    ipcRenderer.invoke('salary-brief:preview-with-backpay', input),
+  recalcSalaryBriefWithOverrides: (input: SalaryBriefBackpayPreviewInput): Promise<SalaryBriefBackpayPreview> =>
+    ipcRenderer.invoke('salary-brief:recalc-with-overrides', input),
+  applySalaryBriefWithBackpay: (input: SalaryBriefBackpayApplyInput): Promise<SalaryBriefBackpayApplyResult> =>
+    ipcRenderer.invoke('salary-brief:apply-with-backpay', input),
+  exportSalaryAdjustmentChangeDetail: (input: SalaryBriefExportChangeDetailInput): Promise<SalaryBriefExportResult> =>
+    ipcRenderer.invoke('salary-brief:export-change-detail', input),
+  exportFiscalBackpayWorkbook: (input: SalaryBriefExportFiscalBackpayInput): Promise<SalaryBriefExportResult> =>
+    ipcRenderer.invoke('salary-brief:export-fiscal-backpay', input),
   previewTownshipCheck: (): Promise<TownshipCheckPreview> => ipcRenderer.invoke('township-check:preview'),
   applyTownshipCheck: (input: { selectedKeys: string[] }): Promise<TownshipCheckApplyResult> =>
     ipcRenderer.invoke('township-check:apply', input),
