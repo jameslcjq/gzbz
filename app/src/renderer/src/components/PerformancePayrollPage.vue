@@ -2,19 +2,23 @@
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Calendar, FolderOpened } from '@element-plus/icons-vue'
+import ArchivePayrollSourceDialog from './ArchivePayrollSourceDialog.vue'
+import type { ArchiveBatchPayrollSummary } from '@shared/archiveTypes'
 import type {
   IntegratedHistorySalaryPeriod,
   PerformancePayrollGenerateResult
 } from '@shared/types'
 
 const running = ref(false)
-const defaultYear = new Date().getFullYear() - 1
-const firstYear = ref(defaultYear)
-const firstMonth = ref(2)
-const secondYear = ref(defaultYear)
-const secondMonth = ref(12)
+const now = new Date()
+const firstYear = ref(now.getFullYear() - 1)
+const firstMonth = ref(12)
+const secondYear = ref(now.getFullYear())
+const secondMonth = ref(now.getMonth() + 1)
 const briefPath = ref('')
 const briefName = ref('')
+const archiveSourceRef = ref<InstanceType<typeof ArchivePayrollSourceDialog> | null>(null)
+const archiveBatches = ref<ArchiveBatchPayrollSummary[]>([])
 const templatePath = ref('')
 const templateName = ref('')
 const result = ref<PerformancePayrollGenerateResult | null>(null)
@@ -59,6 +63,32 @@ function clearBriefFile(): void {
   briefName.value = ''
 }
 
+function openArchivePicker(): void {
+  archiveSourceRef.value?.openArchivePicker(archiveBatches.value.map((b) => b.batchId))
+}
+
+function importPhotosForPerformance(): void {
+  void archiveSourceRef.value?.runPhotoOcrImport('绩效工资')
+}
+
+function calibrateArchiveBatch(batchId: string): void {
+  void archiveSourceRef.value?.openCalibrationForBatch(batchId)
+}
+
+function removeArchiveBatch(batchId: string): void {
+  archiveBatches.value = archiveBatches.value.filter((b) => b.batchId !== batchId)
+}
+
+function onArchiveBatchesConfirmed(summaries: ArchiveBatchPayrollSummary[]): void {
+  const map = new Map<string, ArchiveBatchPayrollSummary>(
+    archiveBatches.value.map((item) => [item.batchId, item])
+  )
+  for (const sum of summaries) {
+    map.set(sum.batchId, sum)
+  }
+  archiveBatches.value = Array.from(map.values())
+}
+
 async function pickTemplateFile(): Promise<void> {
   const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({
     title: '选择官方《奖励性绩效工资计算过渡表》.xlsx 模板（可选）',
@@ -88,6 +118,9 @@ async function generateFromIntegrated(): Promise<void> {
       firstPeriod: periods.first,
       secondPeriod: periods.second,
       ...(briefPath.value ? { briefPath: briefPath.value } : {}),
+      ...(archiveBatches.value.length
+        ? { archiveBatchIds: archiveBatches.value.map((b) => b.batchId) }
+        : {}),
       ...(templatePath.value ? { templatePath: templatePath.value } : {})
     })
     result.value = next
@@ -155,11 +188,51 @@ async function openResult(): Promise<void> {
         <div class="optional-row">
           <div class="optional-info">
             <strong>可选：工资相关数据简表</strong>
-            <span class="optional-file-name">{{ briefName || '未选择（未选时年中晋级拆 2 行留空月数供手填）' }}</span>
+            <span class="optional-file-name">{{ briefName || '未选择（未选时可从下方引入工资档案或照片，否则年中晋级留空月数供手填）' }}</span>
           </div>
           <div class="optional-actions">
             <el-button size="small" @click="pickBriefFile">{{ briefPath ? '更换简表' : '选择简表' }}</el-button>
             <el-button v-if="briefPath" size="small" link type="danger" @click="clearBriefFile">清除</el-button>
+          </div>
+        </div>
+
+        <div class="optional-row">
+          <div class="optional-info">
+            <strong>可选：工资档案 / 审批表照片（无 Excel 时直接调用或识别）</strong>
+            <span class="optional-file-name">
+              {{ archiveBatches.length ? `已引入 ${archiveBatches.length} 个批次` : '未选择（自动按官方工资标准表校准，不一致时弹窗人工核对）' }}
+            </span>
+          </div>
+          <div class="optional-actions">
+            <el-button size="small" type="primary" plain @click="openArchivePicker">从工资档案引入</el-button>
+            <el-button size="small" type="success" plain @click="importPhotosForPerformance">选照片自动识别</el-button>
+          </div>
+        </div>
+
+        <div v-if="archiveBatches.length" class="archive-batch-chips">
+          <div v-for="batch in archiveBatches" :key="batch.batchId" class="archive-batch-chip">
+            <div class="chip-main">
+              <strong>{{ batch.title }}</strong>
+              <span class="chip-meta">{{ batch.archiveYear }}年 · {{ batch.entryCount }} 条</span>
+              <el-tag
+                size="small"
+                :type="batch.issueCount === 0 ? 'success' : 'warning'"
+                effect="plain"
+              >
+                {{ batch.issueCount === 0 ? '标准表校验通过' : `待校准 ${batch.issueCount} 条` }}
+              </el-tag>
+            </div>
+            <div class="chip-actions">
+              <el-button
+                size="small"
+                link
+                :type="batch.issueCount > 0 ? 'warning' : 'primary'"
+                @click="calibrateArchiveBatch(batch.batchId)"
+              >
+                {{ batch.issueCount > 0 ? '立即校准' : '查看/校准' }}
+              </el-button>
+              <el-button size="small" link type="danger" @click="removeArchiveBatch(batch.batchId)">移除</el-button>
+            </div>
           </div>
         </div>
 
@@ -176,9 +249,16 @@ async function openResult(): Promise<void> {
       </div>
 
       <p class="note">
-        缺月份时先到历史工资信息表同步；上传简表后自动按「任职时间」拆分年中晋级分段月数并处理次年执行。
+        缺月份时先到历史工资信息表同步；上传简表或引入工资档案/照片后自动按起薪年月拆分年中晋级分段月数并处理次年执行。
       </p>
     </section>
+
+    <ArchivePayrollSourceDialog
+      ref="archiveSourceRef"
+      scene-label="绩效工资"
+      :default-year="secondYear"
+      @confirmed="onArchiveBatchesConfirmed"
+    />
 
     <section v-if="result" class="result-panel">
       <div>
@@ -307,6 +387,42 @@ async function openResult(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.archive-batch-chips {
+  display: grid;
+  gap: 6px;
+  padding: 6px 0 2px;
+}
+
+.archive-batch-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-soft, #f8fafc);
+  flex-wrap: wrap;
+}
+
+.chip-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.chip-meta {
+  color: var(--text-3);
+}
+
+.chip-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .note {

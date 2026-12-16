@@ -10,10 +10,12 @@ import type {
 } from '../../shared/archiveTypes'
 import {
   confirmArchiveBinding,
+  getArchiveBatchMetadata,
   getArchivePageDetail,
   revokeArchiveBinding,
   saveArchiveReviewRevision
 } from './archiveService'
+import { calibrateArchiveSalaryRow } from '../../shared/officialSalaryStandards'
 
 export type ArchiveRowDecision = {
   localOnly?: boolean
@@ -1040,6 +1042,8 @@ export function getEnrichedArchivePageDetail(
     carry = null
   }
 
+  const batchMeta = getArchiveBatchMetadata(db, unitId, detail.page.batchId)
+
   const enrichedRows: ArchiveRowDetail[] = detail.rows.map((row) => {
     const isLatestRun = !latestRunId || row.runId === latestRunId
     const decision = decisions[row.rowId]
@@ -1168,6 +1172,11 @@ export function getEnrichedArchivePageDetail(
       matchNote = `${inheritedTag} · ${matchNote}`
     }
 
+    const calibration =
+      row.kind !== 'unknown' && !row.voided && !structured.isSummaryRow && headings.length > 0
+        ? calibrateArchiveSalaryRow(cells, headings, { archiveYear: batchMeta.archiveYear })
+        : undefined
+
     return {
       ...row,
       suspectedVoid,
@@ -1177,7 +1186,8 @@ export function getEnrichedArchivePageDetail(
       matchNote,
       matchedTeacher,
       duplicateCandidates,
-      structured
+      structured,
+      calibration
     }
   })
 

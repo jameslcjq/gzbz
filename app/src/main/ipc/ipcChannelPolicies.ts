@@ -36,6 +36,7 @@ export const IPC_CHANNEL_POLICIES: Record<string, IpcChannelPolicy> = {
   "archive:list-lookup-failures": {"module":"core","action":"archive:list-lookup-failures","permission":"core.read","sensitiveLevel":"internal"},
   "payroll-archive:overview": {"module":"archive","action":"payroll-archive:overview","permission":"archive.view","sensitiveLevel":"sensitive"},
   "payroll-archive:list-batches": {"module":"archive","action":"payroll-archive:list-batches","permission":"archive.view","sensitiveLevel":"sensitive"},
+  "payroll-archive:extract-payroll-batch": {"module":"archive","action":"payroll-archive:extract-payroll-batch","permission":"archive.view","sensitiveLevel":"sensitive"},
   "payroll-archive:list-pages": {"module":"archive","action":"payroll-archive:list-pages","permission":"archive.view","sensitiveLevel":"sensitive"},
   "payroll-archive:get-page-detail": {"module":"archive","action":"payroll-archive:get-page-detail","permission":"archive.view","sensitiveLevel":"sensitive"},
   "payroll-archive:list-people": {"module":"archive","action":"payroll-archive:list-people","permission":"archive.view","sensitiveLevel":"sensitive"},

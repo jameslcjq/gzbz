@@ -203,7 +203,7 @@ export async function exportSalaryAdjustmentChangeDetail(
   const ctx = await buildBackpayContext(input)
   const preview: SalaryBriefBackpayPreview = {
     filePath: input.filePath,
-    fileName: basename(input.filePath),
+    fileName: input.filePath ? basename(input.filePath) : ctx.parsed.title || '照片/工资档案调资',
     title: ctx.parsed.title,
     cutoff: ctx.parsed.cutoff,
     mode: ctx.dataSourceMode,
@@ -239,7 +239,7 @@ export async function exportFiscalBackpayWorkbook(
   const ctx = await buildBackpayContext(input)
   const preview: SalaryBriefBackpayPreview = {
     filePath: input.filePath,
-    fileName: basename(input.filePath),
+    fileName: input.filePath ? basename(input.filePath) : ctx.parsed.title || '照片/工资档案调资',
     title: ctx.parsed.title,
     cutoff: ctx.parsed.cutoff,
     mode: ctx.dataSourceMode,

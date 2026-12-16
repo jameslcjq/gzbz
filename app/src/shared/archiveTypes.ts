@@ -1,3 +1,5 @@
+import type { ArchiveRowCalibrationResult } from './officialSalaryStandards'
+
 export type ArchiveRowKind = 'main' | 'continuation' | 'unknown'
 
 export type ArchiveEventKind = 'qualification' | 'appointment' | 'salary_approval' | 'adjustment' | 'other'
@@ -162,6 +164,7 @@ export type ArchiveRowDetail = {
   matchedTeacher?: ArchiveTeacherCandidate | null
   duplicateCandidates?: ArchiveTeacherCandidate[]
   structured?: ArchiveRowStructuredSummary
+  calibration?: ArchiveRowCalibrationResult
   latestRevision: ArchiveRowRevisionItem | null
   revisions: ArchiveRowRevisionItem[]
   activeBinding: ArchiveRowBindingItem | null
@@ -658,4 +661,33 @@ export type ArchiveHubRecallBatchResult = {
   revokedCount: number
   failedCount: number
   errors: string[]
+}
+
+export type ArchiveBatchCalibrationRowIssue = {
+  batchId: string
+  pageId: string
+  pageNo: number
+  fileId: string
+  rowId: string
+  runId: string
+  rowIndex: number
+  name: string
+  matchStatus: ArchiveRowMatchStatus
+  headings: string[]
+  cells: string[]
+  issues: ArchiveRowCalibrationResult['issues']
+}
+
+export type ArchiveBatchPayrollSummary = {
+  batchId: string
+  title: string
+  archiveYear: number
+  changeType: ArchiveBatchChangeType | ''
+  pageCount: number
+  recognizedPageCount: number
+  entryCount: number
+  autoVerifiedCount: number
+  issueCount: number
+  issues: ArchiveBatchCalibrationRowIssue[]
+  warnings: string[]
 }

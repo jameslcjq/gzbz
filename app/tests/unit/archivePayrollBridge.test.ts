@@ -1,0 +1,248 @@
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../../src/main/config/developmentIsolation', () => ({
+  isIsolatedDevelopment: () => false,
+  assertDevelopmentFilePath: () => undefined
+}))
+vi.mock('../../src/main/config/paths', () => ({
+  archiveImportFolder: join(tmpdir(), 'mock-bridge-watch'),
+  archiveImportSucceededFolder: join(tmpdir(), 'mock-bridge-watch', '已归档'),
+  archiveImportFailedFolder: join(tmpdir(), 'mock-bridge-watch', '导入失败'),
+  archiveOriginalsRoot: join(tmpdir(), 'mock-bridge-originals'),
+  businessImportRoot: join(tmpdir(), 'mock-bridge-import'),
+  dataOutputRoot: join(tmpdir(), 'mock-bridge-output'),
+  dataRoot: join(tmpdir(), 'mock-bridge-data'),
+  desktopInstallRoot: join(tmpdir(), 'mock-bridge-install'),
+  salaryOutputRoot: join(tmpdir(), 'mock-bridge-salary'),
+  getUniqueDataOutputPath: (fileName: string) => join(tmpdir(), fileName)
+}))
+vi.mock('../../src/main/db/connection', () => ({
+  getDatabase: async () => {
+    throw new Error('test should pass db explicitly')
+  }
+}))
+
+import { ensureArchiveSchema } from '../../src/main/db/archiveSchema'
+import {
+  ensureArchiveUnit,
+  importArchiveBatchFiles,
+  recordArchiveOcrRun,
+  saveArchiveBatchMetadata
+} from '../../src/main/services/archiveService'
+import { autoMatchArchivePageRows, fixArchiveRowAndRematch } from '../../src/main/services/archiveAutoMatchService'
+import {
+  extractArchiveBatchForPayroll,
+  extractBriefRecordsFromArchiveBatches,
+  synthesizeBriefFromRostersAndActive
+} from '../../src/main/services/archivePayrollBridgeService'
+import type { BackpayActivePerson } from '../../src/shared/salaryAdjustmentBackpay'
+
+const VALID_PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc000000301010018dd8db00000000049454e44ae426082',
+  'hex'
+)
+
+const ADJUST_HEADINGS = [
+  '序号', '人员编号', '姓名', '参加工作时间', '工作年限', '应计学龄', '最高学历',
+  '岗位等级', '起薪时间',
+  '小计', '岗位工资', '见习工资', '薪级', '薪级工资',
+  '小计', '岗位工资', '见习工资', '薪级', '薪级工资',
+  '月增资额', '起薪年月', '月数', '金额'
+]
+
+describe('工资档案 → 年度调资 / 绩效工资桥接与标准表自动校准', () => {
+  let root = ''
+  let originalsRoot = ''
+  let db: Database.Database
+  let unitId = ''
+  const unitKey = 'TEST-BRIDGE-01'
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'archive-payroll-bridge-'))
+    originalsRoot = join(root, 'originals')
+    mkdirSync(originalsRoot, { recursive: true })
+
+    db = new Database(':memory:')
+    ensureArchiveSchema(db as never)
+    db.exec(`
+      CREATE TABLE "在职工资" (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        "姓名" TEXT,
+        "证件号码*" TEXT,
+        "人员编号" TEXT,
+        "性别" TEXT,
+        "参加工作时间" TEXT,
+        "工资类别名称" TEXT
+      );
+      INSERT INTO "在职工资" ("姓名", "证件号码*", "人员编号", "性别", "参加工作时间", "工资类别名称") VALUES
+        ('张明', '320101199001011234', '0118', '男', '2020-10', '002事业'),
+        ('李雷', '320101199105052222', '0119', '男', '2021-11', '002事业');
+    `)
+    unitId = ensureArchiveUnit(db as never, unitKey).unitId
+  })
+
+  afterEach(() => {
+    db.close()
+    const makeWritable = (dir: string) => {
+      if (!existsSync(dir)) return
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) makeWritable(full)
+        else {
+          try { chmodSync(full, 0o666) } catch { /* ignore */ }
+        }
+      }
+    }
+    makeWritable(root)
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('无 Excel 时直接提取档案批次：正确行自动校准通过、错数字行拦出校准并在修正后自动通过', () => {
+    const imported = importArchiveBatchFiles(db as never, originalsRoot, {
+      unitId,
+      batchId: '2024-adjust-batch',
+      files: [{ fileName: 'page1.png', bytes: VALID_PNG, pageNo: 1 }],
+      actor: '测试经办'
+    })
+    saveArchiveBatchMetadata(
+      db as never,
+      unitId,
+      {
+        batchId: '2024-adjust-batch',
+        archiveYear: 2024,
+        title: '2024调整工资标准花名册',
+        changeType: 'salary_adjust'
+      },
+      '测试经办'
+    )
+
+    const pageId = imported.items[0].pageId!
+    const ocrRun = recordArchiveOcrRun(db as never, {
+      unitId,
+      pageId,
+      engine: 'test-ocr',
+      template: 'adjust-2024',
+      rotation: 0,
+      actor: '测试经办',
+      rows: [
+        {
+          kind: 'main',
+          // 张明：2024 高中+10% 专技12级 2118 / 10级薪级 820 → 全部吻合标准表
+          cells: [
+            '108', '0118', '张明', '2020.10', '6年', '4年', '本科',
+            '专技12级', '2024.07',
+            '2620', '1892', '--', '10级', '728',
+            '2938', '2118', '--', '10级', '820',
+            '318', '2024.07', '3', '954'
+          ]
+        },
+        {
+          kind: 'main',
+          // 李雷：故意把变动后岗位工资 2118 识别错成 2119
+          cells: [
+            '109', '0119', '李雷', '2021.11', '5年', '4年', '本科',
+            '专技12级', '2024.07',
+            '2568', '1892', '--', '9级', '676',
+            '2880', '2119', '--', '9级', '762',
+            '312', '2024.07', '5', '1560'
+          ]
+        }
+      ]
+    })
+
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, 'ocr-bridge-1', 'ocr', 'succeeded', ?, 'test-ocr', ?, 1, '测试经办')`
+    ).run(
+      unitId,
+      pageId,
+      JSON.stringify({
+        runId: ocrRun.runId,
+        template: 'adjust-2024',
+        turn: 0,
+        angle: 0,
+        width: 1000,
+        height: 800,
+        xs: [0, 1000],
+        bands: [
+          [100, 150],
+          [150, 200]
+        ],
+        headings: ADJUST_HEADINGS,
+        warnings: ['', ''],
+        suspectedVoidIndices: []
+      })
+    )
+
+    autoMatchArchivePageRows(db as never, unitId, pageId, unitKey, '测试经办')
+
+    // 首次提取：张明自动通过，李雷被标为 calibration issue
+    const firstExtract = extractArchiveBatchForPayroll(db as never, unitId, unitKey, '2024-adjust-batch')
+    expect(firstExtract.summary.entryCount).toBe(2)
+    expect(firstExtract.summary.autoVerifiedCount).toBe(1)
+    expect(firstExtract.summary.issueCount).toBe(1)
+    expect(firstExtract.summary.issues[0].name).toBe('李雷')
+    expect(firstExtract.roster.approvalCheck.passed).toBe(false)
+    expect(firstExtract.roster.filePath).toBe('archive-batch:2024-adjust-batch')
+
+    // 人工采纳标准值 2118 修正李雷这一行后，再次提取应全部自动通过
+    const fixedCells = [...firstExtract.summary.issues[0].cells]
+    fixedCells[15] = '2118'
+    fixArchiveRowAndRematch(
+      db as never,
+      unitId,
+      {
+        pageId,
+        rowId: firstExtract.summary.issues[0].rowId,
+        runId: ocrRun.runId,
+        reviewedCells: fixedCells,
+        unitKey
+      },
+      '测试经办'
+    )
+
+    const secondExtract = extractArchiveBatchForPayroll(db as never, unitId, unitKey, '2024-adjust-batch')
+    expect(secondExtract.summary.autoVerifiedCount).toBe(2)
+    expect(secondExtract.summary.issueCount).toBe(0)
+    expect(secondExtract.roster.approvalCheck.passed).toBe(true)
+
+    // 验证无 Excel 简表模式：自动合成年度调资目标记录
+    const activePeople: BackpayActivePerson[] = [
+      {
+        personKey: 'id:320101199001011234',
+        recordId: 1,
+        name: '张明',
+        idCard: '320101199001011234',
+        salaryCategory: '002事业',
+        workStartYm: '2020-10',
+        amounts: { 岗位工资: 1892, 薪级工资: 728, 岗位津贴: 705, 生活补贴: 985 }
+      },
+      {
+        personKey: 'id:320101199105052222',
+        recordId: 2,
+        name: '李雷',
+        idCard: '320101199105052222',
+        salaryCategory: '002事业',
+        workStartYm: '2021-11',
+        amounts: { 岗位工资: 1892, 薪级工资: 676, 岗位津贴: 705, 生活补贴: 985 }
+      }
+    ]
+    const synth = synthesizeBriefFromRostersAndActive([secondExtract.roster], activePeople)
+    expect(synth.records).toHaveLength(2)
+    const zhang = synth.records.find((r) => r.name === '张明')
+    expect(zhang?.amounts['岗位工资']).toBe(2118)
+    expect(zhang?.amounts['薪级工资']).toBe(820)
+    expect(zhang?.amounts['岗位津贴']).toBe(705) // 未出现在花名册中的津贴沿用现行标准
+    expect(zhang?.appointmentYm).toBe('2024-07')
+
+    // 验证绩效工资分段记录提取
+    const perfBrief = extractBriefRecordsFromArchiveBatches(db as never, unitId, unitKey, ['2024-adjust-batch'])
+    expect(perfBrief.records).toHaveLength(2)
+    expect(perfBrief.records.find((r) => r.name === '李雷')?.appointmentYm).toBe('2024-07')
+    expect(perfBrief.records.find((r) => r.name === '李雷')?.amounts['岗位工资']).toBe(2118)
+  })
+})

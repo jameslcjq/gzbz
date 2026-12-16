@@ -7,6 +7,8 @@ import { getDataOutputPath, getUniqueDataOutputPath } from '../config/paths'
 import { getDatabase, loadPersonnelStatusIdentitySets } from '../db/connection'
 import { readUnitSettings } from './unitSettings'
 import { listHistorySalaryRecords } from './historySalary'
+import { ensureArchiveUnit } from './archiveService'
+import { extractBriefRecordsFromArchiveBatches } from './archivePayrollBridgeService'
 import {
   normalizeIdentityValue,
   resolvePersonnelStatus,
@@ -114,8 +116,48 @@ export async function generatePerformancePayrollFromHistory(
     )
   }
 
-  const briefRecords = input.briefPath ? await readBriefRecordsFromFile(input.briefPath) : undefined
   const unit = await readUnitSettings()
+  const excelBriefRecords = input.briefPath ? await readBriefRecordsFromFile(input.briefPath) : []
+  const archiveBatchIds = (input.archiveBatchIds ?? []).map((id) => String(id ?? '').trim()).filter(Boolean)
+  let archiveBriefRecords: BriefLiteRecord[] = []
+  if (archiveBatchIds.length > 0) {
+    const unitKey = String(unit.unitImportCode || unit.unitFullName || '').trim()
+    if (!unitKey) {
+      throw new Error('请先在「单位设置」中配置单位全称或预算编码，再引入工资档案批次')
+    }
+    const db = await getDatabase()
+    const archiveUnit = ensureArchiveUnit(db, unitKey)
+    archiveBriefRecords = extractBriefRecordsFromArchiveBatches(
+      db,
+      archiveUnit.unitId,
+      archiveUnit.unitKey,
+      archiveBatchIds
+    ).records
+  }
+  let briefRecords: BriefLiteRecord[] | undefined
+  if (excelBriefRecords.length > 0 && archiveBriefRecords.length > 0) {
+    const mergedByName = new Map<string, BriefLiteRecord>()
+    for (const rec of excelBriefRecords) mergedByName.set(rec.name.replace(/\s+/g, ''), rec)
+    for (const rec of archiveBriefRecords) {
+      const k = rec.name.replace(/\s+/g, '')
+      const prev = mergedByName.get(k)
+      if (!prev) {
+        mergedByName.set(k, rec)
+      } else {
+        mergedByName.set(k, {
+          ...prev,
+          appointmentYm: rec.appointmentYm || prev.appointmentYm,
+          workStartYm: prev.workStartYm || rec.workStartYm,
+          amounts: { ...prev.amounts, ...rec.amounts }
+        })
+      }
+    }
+    briefRecords = Array.from(mergedByName.values())
+  } else if (excelBriefRecords.length > 0) {
+    briefRecords = excelBriefRecords
+  } else if (archiveBriefRecords.length > 0) {
+    briefRecords = archiveBriefRecords
+  }
   const resolveStatusByIdCard = await loadPersonnelStatusResolver()
   return generatePerformancePayrollAsync(
     {

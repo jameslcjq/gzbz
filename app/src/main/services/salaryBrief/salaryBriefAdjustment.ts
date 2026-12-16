@@ -10,6 +10,12 @@ import { findColumnByName, getWorksheetByName, tableNameOf, tryFindColumnByName 
 import { readMonthlyPayrollSettings } from '../monthly-payroll/monthlyPayrollSettings'
 import { resolveCurrentSalaryPeriod } from '../localSalaryCycle'
 import { queryCurrentUnitHistorySalaryByPeriodRange } from '../historySalary'
+import { readUnitSettings } from '../unitSettings'
+import { ensureArchiveUnit } from '../archiveService'
+import {
+  extractArchiveBatchForPayroll,
+  synthesizeBriefFromRostersAndActive
+} from '../archivePayrollBridgeService'
 import {
   SALARY_BRIEF_FIELDS,
   diffSalaryBrief,
@@ -259,15 +265,29 @@ export async function parseSalaryRosters(
 }
 
 export async function buildBackpayContext(input: SalaryBriefBackpayPreviewInput) {
-  const parsed = await readBrief(input.filePath)
+  const database = await getDatabase()
   const rosters: ParsedRosterFile[] = []
+  const archiveWarnings: string[] = []
   for (const rosterPath of input.rosterPaths ?? []) {
     const trimmed = String(rosterPath ?? '').trim()
     if (!trimmed) continue
     rosters.push(await readSingleRosterFile(trimmed))
   }
+  const archiveBatchIds = (input.archiveBatchIds ?? []).map((id) => String(id ?? '').trim()).filter(Boolean)
+  if (archiveBatchIds.length > 0) {
+    const unitSettings = await readUnitSettings()
+    const unitKey = String(unitSettings.unitImportCode || unitSettings.unitFullName || '').trim()
+    if (!unitKey) {
+      throw new Error('请先在「单位设置」中配置单位全称或预算编码，再引入工资档案批次')
+    }
+    const unit = ensureArchiveUnit(database, unitKey)
+    for (const batchId of archiveBatchIds) {
+      const extracted = extractArchiveBatchForPayroll(database, unit.unitId, unit.unitKey, batchId)
+      rosters.push(extracted.roster)
+      archiveWarnings.push(...extracted.summary.warnings)
+    }
+  }
 
-  const database = await getDatabase()
   const active = getWorksheetByName(ACTIVE)
   const idCardCol = findColumnByName(active, '证件号码')
   const nameCol = findColumnByName(active, '姓名')
@@ -296,13 +316,13 @@ export async function buildBackpayContext(input: SalaryBriefBackpayPreviewInput)
     rowsByIdCard.set(idCard, list)
   }
 
-  const warnings = [...parsed.warnings]
   const activePeople: BackpayActivePerson[] = []
   const rowByIdCard = new Map<string, ActiveRow>()
+  const duplicateRowWarnings: string[] = []
   let order = 0
   for (const [idCard, rows] of rowsByIdCard) {
     if (rows.length > 1) {
-      warnings.push(`在职工资里 ${String(rows[0][nameCol] ?? idCard)} 的 001 批次有 ${rows.length} 行，未参加比对，请先清理`)
+      duplicateRowWarnings.push(`在职工资里 ${String(rows[0][nameCol] ?? idCard)} 的 001 批次有 ${rows.length} 行，未参加比对，请先清理`)
       continue
     }
     order += 1
@@ -324,6 +344,12 @@ export async function buildBackpayContext(input: SalaryBriefBackpayPreviewInput)
       ...(workStartCol && row[workStartCol] ? { workStartYm: String(row[workStartCol]).trim() } : {})
     })
   }
+
+  const hasBriefFile = Boolean(String(input.filePath ?? '').trim())
+  const parsed = hasBriefFile
+    ? await readBrief(input.filePath)
+    : synthesizeBriefFromRostersAndActive(rosters, activePeople)
+  const warnings = [...parsed.warnings, ...archiveWarnings, ...duplicateRowWarnings]
 
   const { dataSourceMode } = await readMonthlyPayrollSettings()
   const period = await resolveCurrentSalaryPeriod()
@@ -422,7 +448,7 @@ export async function previewSalaryBriefWithBackpay(
   const ctx = await buildBackpayContext(input)
   return {
     filePath: input.filePath,
-    fileName: basename(input.filePath),
+    fileName: input.filePath ? basename(input.filePath) : ctx.parsed.title || '照片/工资档案调资',
     title: ctx.parsed.title,
     cutoff: ctx.parsed.cutoff,
     mode: ctx.dataSourceMode,
@@ -522,7 +548,7 @@ async function applySalaryBriefWithBackpayUnlocked(
   const batchId = await applyLoggedUpdates({
     kind: APPLY_KIND,
     targetName: ACTIVE,
-    reason: `年度调资与补发落账（兑现月 ${ctx.calculation.cashOutYm}，简表 ${basename(input.filePath)}）`,
+    reason: `年度调资与补发落账（兑现月 ${ctx.calculation.cashOutYm}，来源 ${input.filePath ? basename(input.filePath) : ctx.parsed.title || '照片/工资档案'}）`,
     meta: {
       filePath: input.filePath,
       rosterFileNames: ctx.rosters.map((r) => r.sourceFileName),

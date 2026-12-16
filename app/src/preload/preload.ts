@@ -661,6 +661,10 @@ const salaryApi = {
       ipcRenderer.invoke('payroll-archive:overview'),
     listBatches: (): Promise<import('@shared/archiveTypes').ArchiveBatchSummary[]> =>
       ipcRenderer.invoke('payroll-archive:list-batches'),
+    extractPayrollBatch: (
+      batchId: string
+    ): Promise<import('@shared/archiveTypes').ArchiveBatchPayrollSummary> =>
+      ipcRenderer.invoke('payroll-archive:extract-payroll-batch', batchId),
     listPages: (batchId: string): Promise<import('@shared/archiveTypes').ArchivePageSummary[]> =>
       ipcRenderer.invoke('payroll-archive:list-pages', batchId),
     getPageDetail: (pageId: string): Promise<import('@shared/archiveTypes').ArchivePageDetail> =>

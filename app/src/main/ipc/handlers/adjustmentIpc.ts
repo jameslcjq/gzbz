@@ -227,12 +227,25 @@ function assertRostersInput(input: SalaryBriefParseRostersInput): SalaryBriefPar
 }
 
 function assertBackpayPreviewInput(input: SalaryBriefBackpayPreviewInput): SalaryBriefBackpayPreviewInput {
-  const base = assertBriefInput(input)
+  const filePath = String(input?.filePath ?? '').trim()
   const rosterPaths = Array.isArray(input?.rosterPaths)
     ? input.rosterPaths.map((p) => String(p ?? '').trim()).filter(Boolean)
     : []
+  const archiveBatchIds = Array.isArray(input?.archiveBatchIds)
+    ? input.archiveBatchIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+    : []
+  if (filePath && !/\.(xls|xlsx)$/i.test(filePath)) {
+    throw new Error('调资简表必须是 Excel 文件（.xls / .xlsx）')
+  }
+  if (!filePath && rosterPaths.length === 0 && archiveBatchIds.length === 0) {
+    throw new Error('请至少选择调资简表 Excel、人社花名册 Excel、工资档案批次或扫描照片')
+  }
   for (const fp of rosterPaths) {
     if (!/\.(xls|xlsx)$/i.test(fp)) throw new Error(`花名册文件必须是 Excel（.xls / .xlsx）：${fp}`)
+  }
+  const assignments: Record<string, string> = {}
+  for (const [code, idCard] of Object.entries(input?.assignments ?? {})) {
+    if (typeof idCard === 'string' && idCard) assignments[String(code)] = idCard
   }
   const adjustmentYear = Number(input?.adjustmentYear)
   const cashOutYm = String(input?.cashOutYm ?? '').trim()
@@ -243,8 +256,10 @@ function assertBackpayPreviewInput(input: SalaryBriefBackpayPreviewInput): Salar
   const enginePreference = input?.enginePreference === 'force_estimate' ? 'force_estimate' : 'auto'
   const overrides = Array.isArray(input?.overrides) ? input.overrides : []
   return {
-    ...base,
+    filePath,
+    assignments,
     rosterPaths,
+    archiveBatchIds,
     adjustmentYear: Number.isInteger(adjustmentYear) && adjustmentYear >= 1900 ? adjustmentYear : Number(cashOutYm.slice(0, 4)),
     cashOutYm,
     ...(defaultPromotionEffectiveYm ? { defaultPromotionEffectiveYm } : {}),

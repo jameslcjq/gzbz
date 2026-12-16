@@ -88,6 +88,7 @@ import {
   recallArchiveBatchFromHub,
   saveArchiveHubConfig
 } from '../../services/archiveHubSyncService'
+import { extractArchiveBatchForPayroll } from '../../services/archivePayrollBridgeService'
 import type {
   ArchiveAuditSummary,
   ArchiveAutoMatchSummary,
@@ -96,6 +97,7 @@ import type {
   ArchiveBatchImportResult,
   ArchiveBatchMetadata,
   ArchiveBatchOcrResult,
+  ArchiveBatchPayrollSummary,
   ArchiveBatchPublishState,
   ArchiveBatchSummary,
   ArchiveConfirmBindingInput,
@@ -176,6 +178,16 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     const { database, unit } = await resolveCurrentArchiveUnit()
     return listArchiveBatches(database, unit.unitId)
   })
+
+  ipcMain.handle(
+    'payroll-archive:extract-payroll-batch',
+    async (_event, batchId: string): Promise<ArchiveBatchPayrollSummary> => {
+      const cleanId = String(batchId ?? '').trim()
+      if (!cleanId) throw new Error('请选择有效的工资档案批次')
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return extractArchiveBatchForPayroll(database, unit.unitId, unit.unitKey, cleanId).summary
+    }
+  )
 
   ipcMain.handle(
     'payroll-archive:list-pages',

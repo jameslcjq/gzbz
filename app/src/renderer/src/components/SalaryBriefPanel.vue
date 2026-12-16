@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import BackpayMonthlyDrawer from './BackpayMonthlyDrawer.vue'
+import ArchivePayrollSourceDialog from './ArchivePayrollSourceDialog.vue'
+import type { ArchiveBatchPayrollSummary } from '@shared/archiveTypes'
 import {
   compareYm,
   enumerateMonthsInclusive,
@@ -44,6 +46,9 @@ const defaultPromotionEffectiveYm = ref<string>(`${now.getFullYear()}-01`)
 const enginePreference = ref<EnginePreference>('auto')
 const rosterPaths = ref<string[]>([])
 const rosterCards = ref<ParsedRosterFile[]>([])
+const archiveSourceRef = ref<InstanceType<typeof ArchivePayrollSourceDialog> | null>(null)
+const archiveBatchIds = ref<string[]>([])
+const archiveBatchSummaries = ref<Record<string, ArchiveBatchPayrollSummary>>({})
 const rosterAnomalyAcknowledged = ref(false)
 const assignments = ref<Record<string, string>>({})
 
@@ -79,6 +84,8 @@ watch(
     overridesMap.value = {}
     rosterPaths.value = []
     rosterCards.value = []
+    archiveBatchIds.value = []
+    archiveBatchSummaries.value = {}
     rosterAnomalyAcknowledged.value = false
     exportResults.value = []
     applyResult.value = null
@@ -107,6 +114,10 @@ const traceWindowSummary = computed(() => {
   const months = enumerateMonthsInclusive(defaultPromotionEffectiveYm.value, endYm)
   return `默认追溯 ${defaultPromotionEffectiveYm.value} ~ ${endYm}，共 ${months.length} 个月`
 })
+
+const hasAnySource = computed(
+  () => Boolean(currentBriefPath.value || rosterPaths.value.length > 0 || archiveBatchIds.value.length > 0)
+)
 
 const hasRosterApprovalFailure = computed(() =>
   (preview.value?.rosters ?? rosterCards.value).some((r) => !r.approvalCheck.passed)
@@ -153,6 +164,7 @@ function buildPreviewPayload() {
   return {
     filePath: currentBriefPath.value,
     rosterPaths: [...rosterPaths.value],
+    archiveBatchIds: [...archiveBatchIds.value],
     adjustmentYear: adjustmentYear.value,
     cashOutYm: cashOutYm.value,
     defaultPromotionEffectiveYm: defaultPromotionEffectiveYm.value,
@@ -163,8 +175,8 @@ function buildPreviewPayload() {
 }
 
 async function runPreview(options: { initializePeriod?: boolean; preserveResult?: boolean } = {}): Promise<void> {
-  if (!currentBriefPath.value) {
-    ElMessage.warning('请先选择《工资相关数据简表》Excel 文件')
+  if (!hasAnySource.value) {
+    ElMessage.warning('请先选择简表/花名册，或从工资档案引入 / 选照片自动识别')
     return
   }
   previewLoading.value = true
@@ -174,8 +186,8 @@ async function runPreview(options: { initializePeriod?: boolean; preserveResult?
       const periodYm = `${res.period.year}-${String(res.period.month).padStart(2, '0')}`
       if (periodYm !== cashOutYm.value) {
         cashOutYm.value = periodYm
-        adjustmentYear.value = res.period.month === 1 ? res.period.year - 1 : res.period.year
-        defaultPromotionEffectiveYm.value = `${adjustmentYear.value}-01`
+        adjustmentYear.value = res.period.year
+        defaultPromotionEffectiveYm.value = `${res.period.year}-01`
         const refreshed = await window.salaryApi.previewSalaryBriefWithBackpay(buildPreviewPayload())
         preview.value = refreshed
         rosterCards.value = refreshed.rosters
@@ -195,13 +207,56 @@ async function runPreview(options: { initializePeriod?: boolean; preserveResult?
 
 async function pickBriefFile(): Promise<void> {
   const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({
-    title: '选择最新《工资相关数据简表》（.xls / .xlsx）',
+    title: '选择最新《工资相关数据简表》（.xls / .xlsx，可选）',
     multi: false
   })
   if (!picked?.length) return
   currentBriefPath.value = picked[0].filePath
   overridesMap.value = {}
   assignments.value = {}
+  await runPreview()
+}
+
+async function clearBriefFile(): Promise<void> {
+  currentBriefPath.value = ''
+  overridesMap.value = {}
+  assignments.value = {}
+  if (hasAnySource.value) {
+    await runPreview()
+  } else {
+    preview.value = null
+    applyResult.value = null
+  }
+}
+
+function openArchivePicker(): void {
+  archiveSourceRef.value?.openArchivePicker(archiveBatchIds.value)
+}
+
+function importPhotosForAdjustment(): void {
+  void archiveSourceRef.value?.runPhotoOcrImport('年度调资')
+}
+
+function extractArchiveBatchId(filePath?: string): string {
+  if (!filePath || !filePath.startsWith('archive-batch:')) return ''
+  return filePath.slice('archive-batch:'.length)
+}
+
+function calibrateArchiveBatch(batchId: string): void {
+  if (!batchId) return
+  void archiveSourceRef.value?.openCalibrationForBatch(batchId)
+}
+
+async function onArchiveBatchesConfirmed(summaries: ArchiveBatchPayrollSummary[]): Promise<void> {
+  const nextIds = new Set(archiveBatchIds.value)
+  const nextMap = { ...archiveBatchSummaries.value }
+  for (const sum of summaries) {
+    nextIds.add(sum.batchId)
+    nextMap[sum.batchId] = sum
+  }
+  archiveBatchIds.value = Array.from(nextIds)
+  archiveBatchSummaries.value = nextMap
+  rosterAnomalyAcknowledged.value = false
   await runPreview()
 }
 
@@ -216,14 +271,17 @@ async function pickRosterFiles(): Promise<void> {
     const merged = Array.from(new Set([...rosterPaths.value, ...picked.map((p) => p.filePath)]))
     const parsed = await window.salaryApi.parseSalaryRosters({ filePaths: merged })
     rosterPaths.value = merged
-    rosterCards.value = parsed.rosters
+    rosterCards.value = [
+      ...parsed.rosters,
+      ...rosterCards.value.filter((r) => Boolean(extractArchiveBatchId(r.filePath)))
+    ]
     rosterAnomalyAcknowledged.value = false
     if (parsed.rosters.some((r) => !r.approvalCheck.passed)) {
       ElMessage.warning('部分花名册审批意见闭环核对存在差异，请先核对红色告警卡片')
     } else {
       ElMessage.success(`已解析 ${parsed.rosters.length} 份人社花名册，审批意见闭环核对全部通过`)
     }
-    if (currentBriefPath.value) await runPreview()
+    if (hasAnySource.value) await runPreview()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -233,10 +291,23 @@ async function pickRosterFiles(): Promise<void> {
 
 async function removeRoster(filePath?: string): Promise<void> {
   if (!filePath) return
-  rosterPaths.value = rosterPaths.value.filter((p) => p !== filePath)
+  const batchId = extractArchiveBatchId(filePath)
+  if (batchId) {
+    archiveBatchIds.value = archiveBatchIds.value.filter((id) => id !== batchId)
+    const nextMap = { ...archiveBatchSummaries.value }
+    delete nextMap[batchId]
+    archiveBatchSummaries.value = nextMap
+  } else {
+    rosterPaths.value = rosterPaths.value.filter((p) => p !== filePath)
+  }
   rosterCards.value = rosterCards.value.filter((r) => r.filePath !== filePath)
   rosterAnomalyAcknowledged.value = false
-  if (currentBriefPath.value) await runPreview()
+  if (hasAnySource.value) {
+    await runPreview()
+  } else {
+    preview.value = null
+    applyResult.value = null
+  }
 }
 
 async function assignUnmatched(personCode: string, idCard: string): Promise<void> {
@@ -287,7 +358,7 @@ async function onSaveDrawerSegments(payload: {
 }
 
 async function recalcWithOverrides(): Promise<void> {
-  if (!currentBriefPath.value) return
+  if (!hasAnySource.value) return
   previewLoading.value = true
   try {
     preview.value = await window.salaryApi.recalcSalaryBriefWithOverrides(buildPreviewPayload())
@@ -371,7 +442,7 @@ async function handleRevertLast(): Promise<void> {
     const reverted = await window.salaryApi.revertLastSalaryBrief()
     ElMessage.success(reverted.message)
     emit('changed')
-    if (currentBriefPath.value) await runPreview()
+    if (hasAnySource.value) await runPreview()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -525,12 +596,25 @@ function round2(value: number): number {
       <div class="upload-grid">
         <div class="upload-box">
           <div class="upload-head">
-            <strong>必填：最新《工资相关数据简表》</strong>
-            <el-button size="small" :type="currentBriefPath ? 'default' : 'primary'" @click="pickBriefFile">
-              {{ currentBriefPath ? '更换简表' : '选择简表' }}
-            </el-button>
+            <strong>可选：最新《工资相关数据简表》</strong>
+            <div class="upload-head-btns">
+              <el-button size="small" :type="currentBriefPath ? 'default' : 'primary'" @click="pickBriefFile">
+                {{ currentBriefPath ? '更换简表' : '选择简表' }}
+              </el-button>
+              <el-button v-if="currentBriefPath" size="small" link type="danger" @click="clearBriefFile">
+                清除
+              </el-button>
+            </div>
           </div>
-          <div class="file-name">{{ preview?.fileName || currentBriefPath || '尚未选择' }}</div>
+          <div class="file-name">
+            {{
+              currentBriefPath
+                ? preview?.fileName || currentBriefPath
+                : archiveBatchIds.length || rosterPaths.length
+                  ? '未选简表（已直接按右侧花名册 / 档案照片参与测算）'
+                  : '尚未选择（无 Excel 时可直接从右侧引入工资档案或选照片识别）'
+            }}
+          </div>
           <div v-if="preview" class="muted">
             解析 {{ preview.briefCount }} 人 · 匹配在职 {{ preview.matchedCount }} 人（按姓名 {{ preview.matchedByName }} 人）
           </div>
@@ -538,13 +622,21 @@ function round2(value: number): number {
 
         <div class="upload-box">
           <div class="upload-head">
-            <strong>可选：人社审批《花名册》（0~N 份，支持混传）</strong>
-            <el-button size="small" type="primary" plain :loading="rosterLoading" @click="pickRosterFiles">
-              添加花名册（可多选）
-            </el-button>
+            <strong>人社审批《花名册》 / 工资档案 / 拍照识别（可混传）</strong>
+            <div class="upload-head-btns">
+              <el-button size="small" type="primary" plain :loading="rosterLoading" @click="pickRosterFiles">
+                添加花名册
+              </el-button>
+              <el-button size="small" type="primary" plain @click="openArchivePicker">
+                从工资档案引入
+              </el-button>
+              <el-button size="small" type="success" plain @click="importPhotosForAdjustment">
+                选照片自动识别
+              </el-button>
+            </div>
           </div>
           <div v-if="!rosterCards.length" class="muted">
-            未上传花名册时自动按「简表 + 历史工资 + 页面微调月数」运行；上传后自动拆分职称/晋级/定级多段起薪月。
+            支持无 Excel 直接引入「工资档案」已识别批次或选择审批表照片自动识别（自动对照官方标准表校准，不一致时人工介入）。
           </div>
           <div v-else class="roster-list">
             <div
@@ -556,15 +648,43 @@ function round2(value: number): number {
               <div class="roster-card-head">
                 <div>
                   <el-tag size="small" effect="plain">{{ roster.rosterTypeLabel }}</el-tag>
+                  <el-tag
+                    v-if="extractArchiveBatchId(roster.filePath)"
+                    size="small"
+                    type="info"
+                    effect="plain"
+                    style="margin-left: 4px"
+                  >
+                    档案/照片
+                  </el-tag>
                   <strong class="roster-name">{{ roster.sourceFileName }}</strong>
                 </div>
-                <el-button size="small" link type="danger" @click="removeRoster(roster.filePath)">移除</el-button>
+                <div class="roster-card-actions">
+                  <el-button
+                    v-if="extractArchiveBatchId(roster.filePath)"
+                    size="small"
+                    link
+                    :type="roster.approvalCheck.passed ? 'primary' : 'warning'"
+                    @click="calibrateArchiveBatch(extractArchiveBatchId(roster.filePath))"
+                  >
+                    {{ roster.approvalCheck.passed ? '查看/校准' : '立即校准' }}
+                  </el-button>
+                  <el-button size="small" link type="danger" @click="removeRoster(roster.filePath)">移除</el-button>
+                </div>
               </div>
               <div class="roster-meta">
                 <span>提取 {{ roster.approvalCheck.parsedCount }} 人</span>
                 <span>月增资 {{ roster.approvalCheck.parsedMonthlyTotal.toFixed(2) }} 元</span>
                 <el-tag :type="roster.approvalCheck.passed ? 'success' : 'danger'" size="small">
-                  {{ roster.approvalCheck.passed ? '审批闭环 ✓ 通过' : '审批闭环 ✗ 异常' }}
+                  {{
+                    extractArchiveBatchId(roster.filePath)
+                      ? roster.approvalCheck.passed
+                        ? '标准表校准 ✓ 通过'
+                        : '标准表校准 ✗ 待核对'
+                      : roster.approvalCheck.passed
+                        ? '审批闭环 ✓ 通过'
+                        : '审批闭环 ✗ 异常'
+                  }}
                 </el-tag>
               </div>
               <div v-for="w in roster.approvalCheck.warnings" :key="w" class="roster-warn">{{ w }}</div>
@@ -572,6 +692,13 @@ function round2(value: number): number {
           </div>
         </div>
       </div>
+
+      <ArchivePayrollSourceDialog
+        ref="archiveSourceRef"
+        scene-label="年度调资"
+        :default-year="adjustmentYear"
+        @confirmed="onArchiveBatchesConfirmed"
+      />
 
       <el-alert
         v-if="hasRosterApprovalFailure"
@@ -967,6 +1094,14 @@ function round2(value: number): number {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 12px;
+}
+
+.upload-head-btns,
+.roster-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .file-name {

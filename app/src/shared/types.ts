@@ -529,6 +529,8 @@ export type PerformancePayrollHistoryGenerateInput = {
   secondPeriod: IntegratedHistorySalaryPeriod
   /** 可选：最新《工资相关数据简表》路径（用于自动计算年中晋级分段月数与最新津贴）。 */
   briefPath?: string
+  /** 可选：工资档案已识别批次 ID 列表（无 Excel 简表时可直接调用档案批次或照片识别结果参与计算）。 */
+  archiveBatchIds?: string[]
   /** 可选：官方《奖励性绩效工资计算过渡表》.xlsx 模板路径。 */
   templatePath?: string
 }
@@ -1327,6 +1329,8 @@ export type SalaryBriefParseRostersResult = {
 export type SalaryBriefBackpayPreviewInput = {
   filePath: string
   rosterPaths?: string[]
+  /** 可选：引入「工资档案」中已识别的批次 ID 列表（支持与简表/花名册组合，也支持无 Excel 单独测算）。 */
+  archiveBatchIds?: string[]
   adjustmentYear: number
   cashOutYm: string
   defaultPromotionEffectiveYm?: string

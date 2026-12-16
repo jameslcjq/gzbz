@@ -1080,6 +1080,14 @@ function openFixDialog(row: ArchiveRowDetail): void {
   fixDialogVisible.value = true
 }
 
+function fixIssueForCell(colIndex: number) {
+  return fixTargetRow.value?.calibration?.issues.find((item) => item.cellIndex === colIndex) ?? null
+}
+
+function applyCalibrationSuggestion(colIndex: number, suggestedValue: number): void {
+  fixCells.value[colIndex] = String(suggestedValue)
+}
+
 async function saveFixAndRematch(): Promise<void> {
   if (!fixTargetRow.value || !selectedPageId.value) return
   fixSaving.value = true
@@ -2040,6 +2048,13 @@ onBeforeUnmount(() => {
                     {{ conciseRowNote(row) }}
                   </div>
                   <div
+                    v-if="row.calibration?.status === 'mismatch' && row.calibration.issues.length > 0"
+                    class="cell-note is-calibration-warn"
+                  >
+                    标准校验：{{ row.calibration.issues[0].message }}
+                    <span v-if="row.calibration.issues.length > 1">（共 {{ row.calibration.issues.length }} 项）</span>
+                  </div>
+                  <div
                     v-if="canReview && row.matchStatus === 'duplicate_name' && row.duplicateCandidates?.length"
                     class="dup-candidates"
                   >
@@ -2072,6 +2087,15 @@ onBeforeUnmount(() => {
                       <el-button size="small" type="primary" link @click="toggleLocalOnly(row, false)">恢复</el-button>
                     </template>
                     <template v-else-if="row.matchStatus === 'ready'">
+                      <el-button
+                        v-if="canReview && row.calibration?.status === 'mismatch'"
+                        size="small"
+                        type="warning"
+                        link
+                        @click="openFixDialog(row)"
+                      >
+                        校准
+                      </el-button>
                       <el-button size="small" link @click="openHistoryLookup(row)">历史</el-button>
                       <el-button v-if="canReview" size="small" type="danger" link @click="markVoided(row)">作废</el-button>
                     </template>
@@ -2497,12 +2521,40 @@ onBeforeUnmount(() => {
       </template>
     </el-dialog>
 
-    <!-- 改 OCR 错字并自动重配弹窗 -->
-    <el-dialog v-model="fixDialogVisible" title="修正识别错字并重新自动匹配" width="640px">
+    <!-- 改 OCR 错字 / 标准表校准并自动重配弹窗 -->
+    <el-dialog v-model="fixDialogVisible" title="修正识别错字 / 工资标准校准" width="680px">
+      <div
+        v-if="fixTargetRow?.calibration?.status === 'mismatch' && fixTargetRow.calibration.issues.length > 0"
+        class="fix-cal-alert"
+      >
+        <div v-for="(issue, i) in fixTargetRow.calibration.issues" :key="i" class="fix-cal-line">
+          <span>· {{ issue.message }}</span>
+        </div>
+      </div>
       <div class="fix-grid">
-        <div v-for="(val, idx) in fixCells" :key="idx" class="fix-field">
+        <div
+          v-for="(val, idx) in fixCells"
+          :key="idx"
+          class="fix-field"
+          :class="{ 'is-cal-error': Boolean(fixIssueForCell(idx)) }"
+        >
           <label>{{ pageDetail?.layoutMeta?.headings[idx] || `列 ${idx + 1}` }}</label>
           <el-input v-model="fixCells[idx]" size="small" />
+          <div
+            v-if="fixIssueForCell(idx)?.suggestedValues?.length"
+            class="fix-cal-suggest"
+          >
+            <el-button
+              v-for="cand in fixIssueForCell(idx)!.suggestedValues"
+              :key="cand"
+              size="small"
+              type="warning"
+              plain
+              @click="applyCalibrationSuggestion(idx, cand)"
+            >
+              改用标准值 {{ cand }}
+            </el-button>
+          </div>
         </div>
       </div>
       <template #footer>
@@ -3153,6 +3205,33 @@ onBeforeUnmount(() => {
 .fix-field label {
   font-size: 12px;
   color: var(--text-2);
+}
+.fix-field.is-cal-error {
+  padding: 6px;
+  border-radius: 6px;
+  border: 1px solid #fdba74;
+  background: #fff7ed;
+}
+.fix-cal-alert {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #fdba74;
+  background: #fff7ed;
+  color: #c2410c;
+  font-size: 12px;
+  display: grid;
+  gap: 3px;
+}
+.fix-cal-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+.cell-note.is-calibration-warn {
+  color: #c2410c;
+  font-weight: 500;
 }
 .preview-actions {
   display: inline-flex;
