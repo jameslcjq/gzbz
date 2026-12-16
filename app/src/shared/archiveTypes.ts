@@ -599,3 +599,60 @@ export type ArchiveExportPublishPackageResult = {
   itemCount: number
   maxImageBytes: number
 }
+
+export type ArchiveHubConnectionConfig = {
+  configured: boolean
+  baseUrl: string
+  instanceUid: string
+  hasInstanceToken: boolean
+  loggedIn: boolean
+  userDisplayName: string
+  userLoginName: string
+  userRoles: string[]
+  userTokenExpiresAt: number | null
+  schoolUid: string
+  schoolName: string
+  financeCode: string
+  platformEnabled: boolean
+  schoolEnabled: boolean
+  teacherSelfViewEnabled: boolean
+  maxBytes: number
+}
+
+export type ArchiveHubSaveConfigInput = {
+  baseUrl: string
+  instanceUid: string
+  instanceToken?: string
+}
+
+export type ArchiveHubLoginInput = {
+  loginName: string
+  password: string
+}
+
+export type ArchiveHubPublishPageInput = {
+  batchId: string
+  pageId: string
+  /** 已经按当前页 layoutMeta.turn 旋正并压缩后的 JPEG Base64（不含 data: 前缀或含前缀均可） */
+  jpegBase64: string
+  width: number
+  height: number
+}
+
+export type ArchiveHubPublishPageResult = {
+  pageId: string
+  pageNo: number
+  action: 'created' | 'updated' | 'skipped'
+  remotePageUid: string | null
+  uploadedImage: boolean
+  mappedRowCount: number
+  unmappedNames: string[]
+  message: string
+}
+
+export type ArchiveHubRecallBatchResult = {
+  batchId: string
+  revokedCount: number
+  failedCount: number
+  errors: string[]
+}

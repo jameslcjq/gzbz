@@ -12,6 +12,7 @@ import type {
   ArchiveBatchPublishState,
   ArchiveBatchSummary,
   ArchiveDropImportItem,
+  ArchiveHubConnectionConfig,
   ArchiveImportWatcherStatus,
   ArchiveOcrEngineStatus,
   ArchiveOriginalPreview,
@@ -168,6 +169,20 @@ const batchMatching = ref(false)
 const batchMatchProgress = ref('')
 const ocrRunning = ref(false)
 const publishBusy = ref(false)
+const hubSyncProgress = ref('')
+const hubStatus = ref<ArchiveHubConnectionConfig | null>(null)
+const hubDialogVisible = ref(false)
+const hubSaving = ref(false)
+const hubLoggingIn = ref(false)
+const hubConfigForm = ref({
+  baseUrl: '',
+  instanceUid: '',
+  instanceToken: ''
+})
+const hubLoginForm = ref({
+  loginName: '',
+  password: ''
+})
 
 const originalPreview = ref<ArchiveOriginalPreview | null>(null)
 const orientedOriginalUrl = ref('')
@@ -387,6 +402,55 @@ async function buildOrientedImageDataUrl(dataUrl: string, turn: 0 | 1 | 2 | 3): 
   return canvas.toDataURL('image/jpeg', 0.92)
 }
 
+/** 旋正并自适应压缩为 <= maxBytes（默认 500 KB）的 JPEG，返回真实压缩宽高用于精确换算中台遮罩坐标。 */
+async function renderOrientedCompressedJpeg(
+  dataUrl: string,
+  turn: 0 | 1 | 2 | 3,
+  maxBytes: number
+): Promise<{ jpegBase64: string; width: number; height: number }> {
+  const img = await loadImage(dataUrl)
+  const swap = turn === 1 || turn === 3
+  const baseW = swap ? img.naturalHeight : img.naturalWidth
+  const baseH = swap ? img.naturalWidth : img.naturalHeight
+  const targetMaxBytes = Math.max(64 * 1024, Math.min(maxBytes - 8192, 500 * 1024))
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('浏览器 Canvas 初始化失败')
+
+  const drawAtScale = (scale: number): { width: number; height: number } => {
+    const w = Math.max(400, Math.round(baseW * scale))
+    const h = Math.max(400, Math.round(baseH * scale))
+    canvas.width = w
+    canvas.height = h
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, w, h)
+    ctx.save()
+    ctx.translate(w / 2, h / 2)
+    ctx.rotate((turn * Math.PI) / 2)
+    const drawW = swap ? h : w
+    const drawH = swap ? w : h
+    ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH)
+    ctx.restore()
+    return { width: w, height: h }
+  }
+
+  const estimateBytes = (b64: string): number => Math.floor((b64.length * 3) / 4)
+
+  let lastResult = { jpegBase64: '', width: baseW, height: baseH }
+  for (const scale of [1, 0.85, 0.72, 0.6, 0.48]) {
+    const { width, height } = drawAtScale(scale)
+    for (const quality of [0.84, 0.74, 0.64, 0.54, 0.44]) {
+      const encoded = canvas.toDataURL('image/jpeg', quality)
+      const b64 = encoded.replace(/^data:image\/jpeg;base64,/, '')
+      lastResult = { jpegBase64: b64, width, height }
+      if (estimateBytes(b64) <= targetMaxBytes) {
+        return lastResult
+      }
+    }
+  }
+  return lastResult
+}
+
 /** 渲染「教师手机视角白名单遮罩图」：只放行公共标题/红章/表头、底部盖章与当前选中老师本人行，其余同事与合计行全实色盖死并叠淡水印。 */
 async function renderWhitelistMaskCanvas(): Promise<void> {
   maskPreviewError.value = ''
@@ -488,18 +552,20 @@ async function renderWhitelistMaskCanvas(): Promise<void> {
 async function refreshAll(): Promise<void> {
   loading.value = true
   try {
-    const [ov, batchList, wStatus, engineStatus, teacherList] = await Promise.all([
+    const [ov, batchList, wStatus, engineStatus, teacherList, hubInfo] = await Promise.all([
       window.salaryApi.payrollArchive.getOverview(),
       window.salaryApi.payrollArchive.listBatches(),
       window.salaryApi.payrollArchive.getWatcherStatus(),
       window.salaryApi.payrollArchive.getOcrStatus(),
-      window.salaryApi.payrollArchive.listTeachers()
+      window.salaryApi.payrollArchive.listTeachers(),
+      window.salaryApi.payrollArchive.getHubStatus(true).catch(() => null)
     ])
     overview.value = ov
     batches.value = batchList
     watcherStatus.value = wStatus
     ocrStatus.value = engineStatus
     teachers.value = teacherList
+    if (hubInfo) hubStatus.value = hubInfo
 
     if (selectedBatchId.value && batchList.some((b) => b.batchId === selectedBatchId.value)) {
       await loadBatch(selectedBatchId.value)
@@ -964,6 +1030,148 @@ async function openHistoryLookup(row: ArchiveRowDetail): Promise<void> {
   }
 }
 
+async function openHubDialog(): Promise<void> {
+  hubDialogVisible.value = true
+  try {
+    const st = await window.salaryApi.payrollArchive.getHubStatus(true)
+    hubStatus.value = st
+    hubConfigForm.value = {
+      baseUrl: st.baseUrl || '',
+      instanceUid: st.instanceUid || '',
+      instanceToken: ''
+    }
+    hubLoginForm.value = {
+      loginName: st.userLoginName || '',
+      password: ''
+    }
+  } catch (error) {
+    ElMessage.warning(error instanceof Error ? error.message : String(error))
+  }
+}
+
+async function saveHubConfigAction(): Promise<void> {
+  hubSaving.value = true
+  try {
+    const st = await window.salaryApi.payrollArchive.saveHubConfig({
+      baseUrl: String(hubConfigForm.value.baseUrl ?? '').trim(),
+      instanceUid: String(hubConfigForm.value.instanceUid ?? '').trim(),
+      instanceToken: String(hubConfigForm.value.instanceToken ?? '').trim() || undefined
+    })
+    hubStatus.value = st
+    hubConfigForm.value.instanceToken = ''
+    ElMessage.success(`已连接服务中台：${st.schoolName || st.schoolUid}`)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    hubSaving.value = false
+  }
+}
+
+async function loginHubAction(): Promise<void> {
+  hubLoggingIn.value = true
+  try {
+    const st = await window.salaryApi.payrollArchive.loginHubUser({
+      loginName: String(hubLoginForm.value.loginName ?? '').trim(),
+      password: String(hubLoginForm.value.password ?? '')
+    })
+    hubStatus.value = st
+    hubLoginForm.value.password = ''
+    ElMessage.success(`已登录服务中台账号：${st.userDisplayName || st.userLoginName}`)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    hubLoggingIn.value = false
+  }
+}
+
+async function logoutHubAction(): Promise<void> {
+  hubLoggingIn.value = true
+  try {
+    hubStatus.value = await window.salaryApi.payrollArchive.logoutHubUser()
+    ElMessage.info('已退出服务中台登录')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    hubLoggingIn.value = false
+  }
+}
+
+async function syncCurrentBatchToHub(): Promise<{
+  synced: boolean
+  created: number
+  updated: number
+  skipped: number
+  failed: number
+  unmappedNames: string[]
+  errors: string[]
+}> {
+  const st = await window.salaryApi.payrollArchive.getHubStatus(true).catch(() => hubStatus.value)
+  if (st) hubStatus.value = st
+  if (!st || !st.loggedIn) {
+    return { synced: false, created: 0, updated: 0, skipped: 0, failed: 0, unmappedNames: [], errors: [] }
+  }
+  if (!st.platformEnabled || !st.schoolEnabled) {
+    ElMessage.warning('已完成本地发布；服务中台尚未开启本校「档案查验图」开关，未推送至云端')
+    return { synced: false, created: 0, updated: 0, skipped: 0, failed: 0, unmappedNames: [], errors: [] }
+  }
+
+  const targetPages = [...pages.value]
+    .filter((p) => p.runCount > 0)
+    .sort((a, b) => a.pageNo - b.pageNo)
+  let created = 0
+  let updated = 0
+  let skipped = 0
+  let failed = 0
+  const unmappedSet = new Set<string>()
+  const errors: string[] = []
+
+  try {
+    for (let i = 0; i < targetPages.length; i += 1) {
+      const p = targetPages[i]
+      hubSyncProgress.value = `${i + 1}/${targetPages.length}`
+      try {
+        const detail = await window.salaryApi.payrollArchive.getPageDetail(p.pageId)
+        if (!detail.layoutMeta || detail.layoutMeta.bands.length === 0) {
+          skipped += 1
+          continue
+        }
+        const orig = await window.salaryApi.payrollArchive.viewOriginal(p.fileId)
+        const compressed = await renderOrientedCompressedJpeg(
+          orig.dataUrl,
+          detail.layoutMeta.turn,
+          st.maxBytes || 1_048_576
+        )
+        const res = await window.salaryApi.payrollArchive.publishPageToHub({
+          batchId: selectedBatchId.value,
+          pageId: p.pageId,
+          jpegBase64: compressed.jpegBase64,
+          width: compressed.width,
+          height: compressed.height
+        })
+        if (res.action === 'created') created += 1
+        else if (res.action === 'updated') updated += 1
+        else skipped += 1
+        for (const nm of res.unmappedNames) unmappedSet.add(nm)
+      } catch (err) {
+        failed += 1
+        errors.push(`第${p.pageNo}页：${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+  } finally {
+    hubSyncProgress.value = ''
+  }
+
+  return {
+    synced: true,
+    created,
+    updated,
+    skipped,
+    failed,
+    unmappedNames: Array.from(unmappedSet),
+    errors
+  }
+}
+
 async function confirmPublishBatch(): Promise<void> {
   if (!selectedBatchId.value || !batchPublishState.value) return
   const st = batchPublishState.value
@@ -977,11 +1185,15 @@ async function confirmPublishBatch(): Promise<void> {
   if (st.voidedRowCount > 0) skippedNotes.push(`已作废 ${st.voidedRowCount} 条`)
   if (st.localOnlyRowCount > 0) skippedNotes.push(`仅留档 ${st.localOnlyRowCount} 条`)
 
+  const hubReady = Boolean(hubStatus.value?.loggedIn && hubStatus.value?.schoolEnabled)
+  const targetDesc = hubReady
+    ? `并同步推送至服务中台（${hubStatus.value?.schoolName || '本校'}）与 R2`
+    : '（当前未登录服务中台，本次仅保存本地发布状态）'
   const summaryMsg = isUpdate
-    ? `确认更新发布批次「${selectedBatchId.value}」？本次将按最新核对结果更新 ${st.readyRowCount} 条就绪教师记录。`
-    : `确认发布批次「${selectedBatchId.value}」？本次将发布 ${st.readyRowCount} 条已匹配就绪的教师记录。`
+    ? `确认更新发布批次「${st.title || selectedBatchId.value}」？本次将按最新核对结果更新 ${st.readyRowCount} 条就绪教师记录${targetDesc}。`
+    : `确认发布批次「${st.title || selectedBatchId.value}」？本次将发布 ${st.readyRowCount} 条已匹配就绪的教师记录${targetDesc}。`
   const detailMsg = skippedNotes.length
-    ? `\n\n以下未确认/跳过项将暂不公开（严防错发，可随时在「2. 批次问题汇总」修正后点「更新发布」）：${skippedNotes.join('、')}。`
+    ? `\n\n以下未确认/跳过项将暂不公开（严防错发，可随时在「问题汇总」修正后点「更新发布」）：${skippedNotes.join('、')}。`
     : '\n\n当前批次无未处理异常。'
 
   try {
@@ -996,12 +1208,27 @@ async function confirmPublishBatch(): Promise<void> {
   publishBusy.value = true
   try {
     batchPublishState.value = await window.salaryApi.payrollArchive.publishBatch(selectedBatchId.value)
-    batchDirtySincePublish.value = false
-    ElMessage.success(
-      isUpdate
-        ? `批次已更新发布（当前就绪 ${batchPublishState.value.readyRowCount} 条）`
-        : `批次已确认发布（就绪 ${batchPublishState.value.readyRowCount} 条，未确认项已自动暂不公开）`
-    )
+    const hubRes = await syncCurrentBatchToHub()
+    if (!hubRes.synced) {
+      batchDirtySincePublish.value = false
+      ElMessage.success(
+        isUpdate
+          ? `本地批次已更新发布（就绪 ${batchPublishState.value.readyRowCount} 条）`
+          : `本地批次已确认发布（就绪 ${batchPublishState.value.readyRowCount} 条；连接并登录中台后点「更新发布」即可同步云端）`
+      )
+    } else if (hubRes.failed > 0) {
+      ElMessage.warning(
+        `中台同步部分失败：新增 ${hubRes.created} 页、更新 ${hubRes.updated} 页、失败 ${hubRes.failed} 页（${hubRes.errors[0] || ''}）`
+      )
+    } else {
+      batchDirtySincePublish.value = false
+      const unmappedNote = hubRes.unmappedNames.length
+        ? `；另有 ${hubRes.unmappedNames.length} 人未在中台花名册匹配到（如 ${hubRes.unmappedNames.slice(0, 3).join('、')}）`
+        : ''
+      ElMessage.success(
+        `已发布并同步到服务中台：新增 ${hubRes.created} 页、更新 ${hubRes.updated} 页、跳过 ${hubRes.skipped} 页${unmappedNote}`
+      )
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -1146,7 +1373,23 @@ async function recallCurrentBatch(): Promise<void> {
   publishBusy.value = true
   try {
     batchPublishState.value = await window.salaryApi.payrollArchive.recallBatch(selectedBatchId.value)
-    ElMessage.success('已撤回本批次发布状态')
+    if (hubStatus.value?.loggedIn) {
+      const hubRecall = await window.salaryApi.payrollArchive.recallBatchFromHub(
+        selectedBatchId.value,
+        '经办人在桌面端撤回批次发布'
+      )
+      if (hubRecall.failedCount > 0) {
+        ElMessage.warning(
+          `本地已撤回；云端撤回 ${hubRecall.revokedCount} 页、失败 ${hubRecall.failedCount} 页`
+        )
+      } else if (hubRecall.revokedCount > 0) {
+        ElMessage.success(`已撤回本批次发布状态，并同步下架服务中台 ${hubRecall.revokedCount} 页`)
+      } else {
+        ElMessage.success('已撤回本批次发布状态')
+      }
+    } else {
+      ElMessage.success('已撤回本批次发布状态')
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -1319,6 +1562,27 @@ onBeforeUnmount(() => {
           导入图片
         </el-button>
 
+        <button
+          v-if="canReview"
+          type="button"
+          class="watch-trigger"
+          :class="{ running: hubStatus?.loggedIn && hubStatus?.schoolEnabled }"
+          @click="openHubDialog"
+        >
+          <span class="watch-dot" />
+          <span>
+            {{
+              hubStatus?.loggedIn && hubStatus?.schoolEnabled
+                ? `中台已连 · ${hubStatus.userDisplayName || hubStatus.userLoginName}`
+                : hubStatus?.loggedIn
+                  ? '中台开关未开'
+                  : hubStatus?.configured
+                    ? '中台未登录'
+                    : '连接中台'
+            }}
+          </span>
+        </button>
+
         <el-popover placement="bottom-end" :width="340" trigger="click">
           <template #reference>
             <button type="button" class="watch-trigger" :class="{ running: watcherStatus?.running }">
@@ -1410,6 +1674,7 @@ onBeforeUnmount(() => {
             中止识别
           </el-button>
           <span v-if="batchMatching" class="batch-progress">正在重配 {{ batchMatchProgress }}…</span>
+          <span v-if="hubSyncProgress" class="batch-progress">同步中台 {{ hubSyncProgress }}…</span>
 
           <el-button
             v-if="canReview && batchPublishState.status !== 'published'"
@@ -1914,6 +2179,86 @@ onBeforeUnmount(() => {
     <div v-if="isDraggingFiles" class="drop-overlay">
       <span>松开鼠标即可导入 JPG / PNG 扫描件</span>
     </div>
+
+    <!-- 连接与登录服务中台弹窗 -->
+    <el-dialog v-model="hubDialogVisible" title="连接服务中台（档案查验图发布）" width="500px">
+      <div class="hub-section">
+        <div class="hub-section-title">1. 服务器与客户端实例凭证</div>
+        <el-form label-width="92px" size="small">
+          <el-form-item label="中台地址">
+            <el-input v-model="hubConfigForm.baseUrl" placeholder="https://你的服务中台域名" />
+          </el-form-item>
+          <el-form-item label="实例标识">
+            <el-input v-model="hubConfigForm.instanceUid" placeholder="中台「学校与账号」签发的 instanceUid" />
+          </el-form-item>
+          <el-form-item label="接入令牌">
+            <el-input
+              v-model="hubConfigForm.instanceToken"
+              type="password"
+              show-password
+              :placeholder="hubStatus?.hasInstanceToken ? '已安全加密保存（留空则不修改）' : '粘贴中台签发的实例接入令牌'"
+            />
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" :loading="hubSaving" @click="saveHubConfigAction">
+              保存并测试连接
+            </el-button>
+            <span v-if="hubStatus?.schoolName" class="meta-hint">
+              已绑定：{{ hubStatus.schoolName }}（{{ hubStatus.financeCode || hubStatus.schoolUid }}）
+            </span>
+          </el-form-item>
+        </el-form>
+      </div>
+
+      <el-divider style="margin: 12px 0" />
+
+      <div class="hub-section">
+        <div class="hub-section-title">2. 经办人中台账号登录（12 小时有效，不存密码）</div>
+        <div v-if="hubStatus?.configured" class="hub-cap-row">
+          <el-tag size="small" :type="hubStatus.platformEnabled ? 'success' : 'info'">
+            平台查验图：{{ hubStatus.platformEnabled ? '已开启' : '未开启' }}
+          </el-tag>
+          <el-tag size="small" :type="hubStatus.schoolEnabled ? 'success' : 'warning'">
+            本校开关：{{ hubStatus.schoolEnabled ? '已开启' : '未开启' }}
+          </el-tag>
+          <el-tag size="small" :type="hubStatus.teacherSelfViewEnabled ? 'success' : 'info'">
+            教师自助看图：{{ hubStatus.teacherSelfViewEnabled ? '已开启' : '未开启' }}
+          </el-tag>
+        </div>
+
+        <div v-if="hubStatus?.loggedIn" class="hub-logged-bar">
+          <div>
+            <strong>{{ hubStatus.userDisplayName || hubStatus.userLoginName }}</strong>
+            <span class="meta-hint">角色：{{ hubStatus.userRoles.join('、') || '经办人' }}</span>
+          </div>
+          <el-button size="small" :loading="hubLoggingIn" @click="logoutHubAction">退出登录</el-button>
+        </div>
+        <el-form v-else label-width="92px" size="small">
+          <el-form-item label="登录账号">
+            <el-input v-model="hubLoginForm.loginName" placeholder="本校财务 / 人事 / 管理员账号" />
+          </el-form-item>
+          <el-form-item label="登录密码">
+            <el-input
+              v-model="hubLoginForm.password"
+              type="password"
+              show-password
+              placeholder="输入服务中台登录密码"
+              @keyup.enter="loginHubAction"
+            />
+          </el-form-item>
+          <el-form-item>
+            <el-button
+              type="success"
+              :loading="hubLoggingIn"
+              :disabled="!hubStatus?.configured"
+              @click="loginHubAction"
+            >
+              登录中台账号
+            </el-button>
+          </el-form-item>
+        </el-form>
+      </div>
+    </el-dialog>
 
     <!-- 编辑批次年度与标题弹窗 -->
     <el-dialog v-model="batchMetaDialogVisible" title="编辑批次年度与名称" width="440px">
@@ -2514,6 +2859,27 @@ onBeforeUnmount(() => {
   margin-left: 8px;
   font-size: 11.5px;
   color: var(--text-3);
+}
+.hub-section-title {
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.hub-cap-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.hub-logged-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
 }
 .rotate-pending-bar {
   display: flex;

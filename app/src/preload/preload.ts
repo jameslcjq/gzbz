@@ -815,6 +815,29 @@ const salaryApi = {
       input: import('@shared/archiveTypes').ArchiveUpdateBatchMetaInput
     ): Promise<import('@shared/archiveTypes').ArchiveBatchMetadata> =>
       ipcRenderer.invoke('payroll-archive:update-batch-meta', input),
+    getHubStatus: (
+      probeRemote?: boolean
+    ): Promise<import('@shared/archiveTypes').ArchiveHubConnectionConfig> =>
+      ipcRenderer.invoke('payroll-archive:hub:status', probeRemote),
+    saveHubConfig: (
+      input: import('@shared/archiveTypes').ArchiveHubSaveConfigInput
+    ): Promise<import('@shared/archiveTypes').ArchiveHubConnectionConfig> =>
+      ipcRenderer.invoke('payroll-archive:hub:save-config', input),
+    loginHubUser: (
+      input: import('@shared/archiveTypes').ArchiveHubLoginInput
+    ): Promise<import('@shared/archiveTypes').ArchiveHubConnectionConfig> =>
+      ipcRenderer.invoke('payroll-archive:hub:login', input),
+    logoutHubUser: (): Promise<import('@shared/archiveTypes').ArchiveHubConnectionConfig> =>
+      ipcRenderer.invoke('payroll-archive:hub:logout'),
+    publishPageToHub: (
+      input: import('@shared/archiveTypes').ArchiveHubPublishPageInput
+    ): Promise<import('@shared/archiveTypes').ArchiveHubPublishPageResult> =>
+      ipcRenderer.invoke('payroll-archive:hub:publish-page', input),
+    recallBatchFromHub: (
+      batchId: string,
+      reason?: string
+    ): Promise<import('@shared/archiveTypes').ArchiveHubRecallBatchResult> =>
+      ipcRenderer.invoke('payroll-archive:hub:recall-batch', batchId, reason),
     exportPublishPackage: (
       batchId: string
     ): Promise<import('@shared/archiveTypes').ArchiveExportPublishPackageResult> =>

@@ -79,6 +79,14 @@ import {
   publishArchiveBatch,
   recallArchiveBatch
 } from '../../services/archivePublishService'
+import {
+  getArchiveHubStatus,
+  loginArchiveHubUser,
+  logoutArchiveHubUser,
+  publishArchivePageToHub,
+  recallArchiveBatchFromHub,
+  saveArchiveHubConfig
+} from '../../services/archiveHubSyncService'
 import type {
   ArchiveAuditSummary,
   ArchiveAutoMatchSummary,
@@ -93,6 +101,12 @@ import type {
   ArchiveCreatePersonInput,
   ArchiveDropImportItem,
   ArchiveExportPublishPackageResult,
+  ArchiveHubConnectionConfig,
+  ArchiveHubLoginInput,
+  ArchiveHubPublishPageInput,
+  ArchiveHubPublishPageResult,
+  ArchiveHubRecallBatchResult,
+  ArchiveHubSaveConfigInput,
   ArchiveImportWatcherStatus,
   ArchiveOcrEngineStatus,
   ArchiveOfflineExportResult,
@@ -690,6 +704,74 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
           title: String(input?.title ?? '').trim()
         },
         actor
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:hub:status',
+    async (_event, probeRemote?: boolean): Promise<ArchiveHubConnectionConfig> => {
+      return getArchiveHubStatus({ probeRemote: probeRemote !== false })
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:hub:save-config',
+    async (_event, input: ArchiveHubSaveConfigInput): Promise<ArchiveHubConnectionConfig> => {
+      return saveArchiveHubConfig({
+        baseUrl: String(input?.baseUrl ?? '').trim(),
+        instanceUid: String(input?.instanceUid ?? '').trim(),
+        instanceToken: input?.instanceToken !== undefined ? String(input.instanceToken).trim() : undefined
+      })
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:hub:login',
+    async (_event, input: ArchiveHubLoginInput): Promise<ArchiveHubConnectionConfig> => {
+      return loginArchiveHubUser({
+        loginName: String(input?.loginName ?? '').trim(),
+        password: String(input?.password ?? '')
+      })
+    }
+  )
+
+  ipcMain.handle('payroll-archive:hub:logout', async (): Promise<ArchiveHubConnectionConfig> => {
+    return logoutArchiveHubUser()
+  })
+
+  ipcMain.handle(
+    'payroll-archive:hub:publish-page',
+    async (_event, input: ArchiveHubPublishPageInput): Promise<ArchiveHubPublishPageResult> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return publishArchivePageToHub(
+        database,
+        unit.unitId,
+        unit.unitKey,
+        {
+          batchId: String(input?.batchId ?? '').trim(),
+          pageId: String(input?.pageId ?? '').trim(),
+          jpegBase64: String(input?.jpegBase64 ?? ''),
+          width: Number(input?.width ?? 0),
+          height: Number(input?.height ?? 0)
+        },
+        actor
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:hub:recall-batch',
+    async (_event, batchId: string, reason?: string): Promise<ArchiveHubRecallBatchResult> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return recallArchiveBatchFromHub(
+        database,
+        unit.unitId,
+        String(batchId ?? '').trim(),
+        actor,
+        reason ? String(reason).trim() : undefined
       )
     }
   )
