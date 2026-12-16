@@ -175,7 +175,7 @@ const hubDialogVisible = ref(false)
 const hubSaving = ref(false)
 const hubLoggingIn = ref(false)
 const hubConfigForm = ref({
-  baseUrl: '',
+  baseUrl: 'https://jyj.yunbg.vip',
   instanceUid: '',
   instanceToken: ''
 })
@@ -1036,7 +1036,7 @@ async function openHubDialog(): Promise<void> {
     const st = await window.salaryApi.payrollArchive.getHubStatus(true)
     hubStatus.value = st
     hubConfigForm.value = {
-      baseUrl: st.baseUrl || '',
+      baseUrl: st.baseUrl || 'https://jyj.yunbg.vip',
       instanceUid: st.instanceUid || '',
       instanceToken: ''
     }
@@ -2186,7 +2186,7 @@ onBeforeUnmount(() => {
         <div class="hub-section-title">1. 服务器与客户端实例凭证</div>
         <el-form label-width="92px" size="small">
           <el-form-item label="中台地址">
-            <el-input v-model="hubConfigForm.baseUrl" placeholder="https://你的服务中台域名" />
+            <el-input v-model="hubConfigForm.baseUrl" placeholder="https://jyj.yunbg.vip" />
           </el-form-item>
           <el-form-item label="实例标识">
             <el-input v-model="hubConfigForm.instanceUid" placeholder="中台「学校与账号」签发的 instanceUid" />

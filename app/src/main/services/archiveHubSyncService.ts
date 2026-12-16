@@ -20,7 +20,8 @@ const HUB_CONFIG_FILE = 'archive-hub-client.json'
 const HUB_PAGE_TARGET_PREFIX = 'hub-page:'
 const CLIENT_APP_CODE = 'payroll'
 const CLIENT_PROTOCOL_VERSION = '1'
-const DEFAULT_CLIENT_VERSION = '2.6.79'
+const DEFAULT_CLIENT_VERSION = '2.6.80'
+export const DEFAULT_ARCHIVE_HUB_BASE_URL = 'https://jyj.yunbg.vip'
 const DEFAULT_MAX_BYTES = 1_048_576
 const REQUEST_TIMEOUT_MS = 25_000
 const SUSPECTED_ID_RE = /(?<!\d)\d{17}[\dXx](?!\d)/g
@@ -250,7 +251,7 @@ async function callHubApi<T>(
 function emptyConnectionConfig(): ArchiveHubConnectionConfig {
   return {
     configured: false,
-    baseUrl: '',
+    baseUrl: DEFAULT_ARCHIVE_HUB_BASE_URL,
     instanceUid: '',
     hasInstanceToken: false,
     loggedIn: false,
@@ -355,7 +356,7 @@ export async function saveArchiveHubConfig(
 ): Promise<ArchiveHubConnectionConfig> {
   const configPath = getHubConfigPath(options.configPath)
   const prev = readStoredConfig(configPath)
-  const baseUrl = normalizeHubBaseUrl(input.baseUrl)
+  const baseUrl = normalizeHubBaseUrl(input.baseUrl || prev?.baseUrl || DEFAULT_ARCHIVE_HUB_BASE_URL)
   const instanceUid = String(input.instanceUid ?? '').trim()
   if (!instanceUid) throw new Error('请填写客户端实例标识（instanceUid）')
 

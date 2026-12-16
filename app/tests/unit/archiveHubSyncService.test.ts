@@ -23,6 +23,8 @@ import {
 } from '../../src/main/services/archiveService'
 import { autoMatchArchivePageRows } from '../../src/main/services/archiveAutoMatchService'
 import {
+  DEFAULT_ARCHIVE_HUB_BASE_URL,
+  getArchiveHubStatus,
   loginArchiveHubUser,
   matchTeacherToHubPersonUid,
   publishArchivePageToHub,
@@ -291,7 +293,12 @@ describe('服务中台档案查验图推送与撤回（client/v1 + R2 预签名�
       return jsonRes({ ok: false, error: { code: 'unexpected', message: `${method} ${url}` } }, 404)
     }
 
-    const opts = { configPath, fetchImpl: mockFetch, clientVersion: '2.6.79' }
+    const opts = { configPath, fetchImpl: mockFetch, clientVersion: '2.6.80' }
+
+    const initialStatus = await getArchiveHubStatus({ ...opts, probeRemote: false })
+    expect(initialStatus.configured).toBe(false)
+    expect(initialStatus.baseUrl).toBe(DEFAULT_ARCHIVE_HUB_BASE_URL)
+    expect(DEFAULT_ARCHIVE_HUB_BASE_URL).toBe('https://jyj.yunbg.vip')
 
     const cfg = await saveArchiveHubConfig(
       { baseUrl: 'https://hub.example.invalid', instanceUid: 'inst-01', instanceToken: 'inst-tok-1' },
