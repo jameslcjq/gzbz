@@ -616,6 +616,7 @@ export type ArchiveHubConnectionConfig = {
   platformEnabled: boolean
   schoolEnabled: boolean
   teacherSelfViewEnabled: boolean
+  supportsIdentityBinding?: boolean
   maxBytes: number
 }
 

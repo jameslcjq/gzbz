@@ -24,11 +24,12 @@ const HUB_CONFIG_FILE = 'archive-hub-client.json'
 const HUB_PAGE_TARGET_PREFIX = 'hub-page:'
 const CLIENT_APP_CODE = 'payroll'
 const CLIENT_PROTOCOL_VERSION = '1'
-const DEFAULT_CLIENT_VERSION = '2.6.80'
+const DEFAULT_CLIENT_VERSION = '2.6.82'
 export const DEFAULT_ARCHIVE_HUB_BASE_URL = 'https://jyj.yunbg.vip'
 const DEFAULT_MAX_BYTES = 1_048_576
 const REQUEST_TIMEOUT_MS = 25_000
 const SUSPECTED_ID_RE = /(?<!\d)\d{17}[\dXx](?!\d)/g
+const ID_CARD_18_RE = /^\d{17}[\dX]$/
 
 type StoredHubConfig = {
   baseUrl: string
@@ -77,6 +78,7 @@ type HubBootstrapData = {
       platformEnabled: boolean
       schoolEnabled: boolean
       teacherSelfViewEnabled: boolean
+      supportsIdentityBinding?: boolean
       maxBytes: number
     }
   }
@@ -276,6 +278,7 @@ function emptyConnectionConfig(): ArchiveHubConnectionConfig {
     platformEnabled: false,
     schoolEnabled: false,
     teacherSelfViewEnabled: false,
+    supportsIdentityBinding: true,
     maxBytes: DEFAULT_MAX_BYTES
   }
 }
@@ -364,6 +367,7 @@ export async function connectArchiveHubByLicense(
         platformEnabled: boolean
         schoolEnabled: boolean
         teacherSelfViewEnabled: boolean
+        supportsIdentityBinding?: boolean
         maxBytes: number
       }
     }
@@ -414,6 +418,7 @@ export async function connectArchiveHubByLicense(
     platformEnabled: Boolean(cap?.platformEnabled),
     schoolEnabled: Boolean(cap?.schoolEnabled),
     teacherSelfViewEnabled: Boolean(cap?.teacherSelfViewEnabled),
+    supportsIdentityBinding: cap?.supportsIdentityBinding !== false,
     maxBytes: cap?.maxBytes && cap.maxBytes > 0 ? cap.maxBytes : DEFAULT_MAX_BYTES
   }
 }
@@ -507,6 +512,7 @@ export async function getArchiveHubStatus(
       platformEnabled: Boolean(cap?.platformEnabled),
       schoolEnabled: Boolean(cap?.schoolEnabled),
       teacherSelfViewEnabled: Boolean(cap?.teacherSelfViewEnabled),
+      supportsIdentityBinding: cap?.supportsIdentityBinding !== false,
       maxBytes: cap?.maxBytes && cap.maxBytes > 0 ? cap.maxBytes : DEFAULT_MAX_BYTES
     }
   } catch {
@@ -819,23 +825,86 @@ function extractPageEffectiveMonth(detail: ArchivePageDetail): string {
   return best
 }
 
-/** 按压缩后旋正 JPEG 的真实像素尺寸，换算中台 Sharp 遮罩所需的 maskLayout 与按人合并的 bands。 */
+/**
+ * 仅在主进程内存中按本地工资表与历史工资表构建「身份证 SHA-256 -> 规范化 18 位身份证号」反查表，
+ * 用于在服务中台人事库尚未建档时通过迁移 048 的 personName + identityNumber 绑定通道直推；
+ * 绝不落盘、绝不写日志、绝不返回给渲染进程。
+ */
+export function buildLocalIdentityMapByHash(db: Database): Map<string, string> {
+  const map = new Map<string, string>()
+  const addRaw = (raw: unknown): void => {
+    const clean = String(raw ?? '').trim().toUpperCase()
+    if (!ID_CARD_18_RE.test(clean)) return
+    const h = sha256Text(clean)
+    if (!map.has(h)) map.set(h, clean)
+  }
+
+  for (const table of ['在职工资', '退休工资', '其他工资']) {
+    try {
+      const cols = db
+        .prepare<[], { name: string }>(`PRAGMA table_info("${table}")`)
+        .all()
+        .map((c) => c.name)
+      const idCol = cols.find((c) => ['身份证号', '身份证号码', '证件号码', 'id_card'].includes(c))
+      if (!idCol) continue
+      const rows = db
+        .prepare<[], { id_val: unknown }>(`SELECT "${idCol}" AS id_val FROM "${table}" WHERE "${idCol}" IS NOT NULL`)
+        .all()
+      for (const r of rows) addRaw(r.id_val)
+    } catch {
+      // 表不存在或列缺失时静默跳过
+    }
+  }
+
+  try {
+    const hasHist = db
+      .prepare<[], { n: number }>(
+        "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='history_salary_records'"
+      )
+      .get()
+    if (hasHist && hasHist.n > 0) {
+      const rows = db
+        .prepare<[], { id_card: unknown }>(
+          "SELECT DISTINCT id_card FROM history_salary_records WHERE id_card IS NOT NULL AND TRIM(id_card) <> ''"
+        )
+        .all()
+      for (const r of rows) addRaw(r.id_card)
+    }
+  } catch {
+    // ignore
+  }
+
+  return map
+}
+
+export type HubRowPayload =
+  | {
+      personUid: string
+      rowIndex: number
+      bands: Array<{ x1: number; y1: number; x2: number; y2: number }>
+      summary: string
+    }
+  | {
+      personName: string
+      identityNumber: string
+      rowIndex: number
+      bands: Array<{ x1: number; y1: number; x2: number; y2: number }>
+      summary: string
+    }
+
+/** 按压缩后旋正 JPEG 的真实像素尺寸，换算中台 Sharp 遮罩所需的 maskLayout 与按人合并的 bands（支持中台迁移 048 身份证直绑回退）。 */
 export function buildHubMaskAndRows(
   detail: ArchivePageDetail,
   targetWidth: number,
   targetHeight: number,
-  roster: readonly HubRosterItem[]
+  roster: readonly HubRosterItem[],
+  identityByHash?: ReadonlyMap<string, string>
 ): {
   maskLayout: {
     tableArea: { x1: number; y1: number; x2: number; y2: number }
     headerArea: { x1: number; y1: number; x2: number; y2: number }
   }
-  rows: Array<{
-    personUid: string
-    rowIndex: number
-    bands: Array<{ x1: number; y1: number; x2: number; y2: number }>
-    summary: string
-  }>
+  rows: HubRowPayload[]
   unmappedNames: string[]
 } {
   const meta = detail.layoutMeta
@@ -868,7 +937,9 @@ export function buildHubMaskAndRows(
   const grouped = new Map<
     string,
     {
-      personUid: string
+      personUid: string | null
+      personName: string
+      identityNumber: string | null
       rowIndex: number
       bands: Array<{ x1: number; y1: number; x2: number; y2: number }>
       summaries: string[]
@@ -883,23 +954,32 @@ export function buildHubMaskAndRows(
     if (!band) continue
 
     const personUid = matchTeacherToHubPersonUid(row.matchedTeacher, roster)
-    if (!personUid) {
-      unmappedSet.add(row.matchedTeacher.name || row.structured?.name || `第${row.rowIndex + 1}行`)
+    const fallbackName = sanitizeSummary(row.matchedTeacher.name || row.structured?.name || '').slice(0, 80)
+    const fallbackId =
+      !personUid && row.matchedTeacher.identityHash && identityByHash
+        ? identityByHash.get(row.matchedTeacher.identityHash) ?? null
+        : null
+
+    if (!personUid && (!fallbackId || !fallbackName)) {
+      unmappedSet.add(fallbackName || `第${row.rowIndex + 1}行`)
       continue
     }
 
+    const groupKey = personUid ? `uid:${personUid}` : `id:${fallbackId}`
     const rawY1 = clampInt(band[0] * scaleY + insetY, 0, targetHeight - 2)
     const rawY2 = clampInt(band[1] * scaleY - insetY, rawY1 + 1, targetHeight)
     const rectBand = { x1: tableLeft, y1: rawY1, x2: tableRight, y2: rawY2 }
 
-    const existing = grouped.get(personUid)
+    const existing = grouped.get(groupKey)
     const summaryText = sanitizeSummary(row.structured?.changeSummary ?? '')
     if (existing) {
       if (existing.bands.length < 10) existing.bands.push(rectBand)
       if (summaryText && !existing.summaries.includes(summaryText)) existing.summaries.push(summaryText)
     } else {
-      grouped.set(personUid, {
+      grouped.set(groupKey, {
         personUid,
+        personName: fallbackName,
+        identityNumber: fallbackId,
         rowIndex: row.rowIndex + 1,
         bands: [rectBand],
         summaries: summaryText ? [summaryText] : []
@@ -907,12 +987,24 @@ export function buildHubMaskAndRows(
     }
   }
 
-  const rows = Array.from(grouped.values()).map((entry) => ({
-    personUid: entry.personUid,
-    rowIndex: entry.rowIndex,
-    bands: entry.bands,
-    summary: sanitizeSummary(entry.summaries.join('；'))
-  }))
+  const rows: HubRowPayload[] = Array.from(grouped.values()).map((entry) => {
+    const summary = sanitizeSummary(entry.summaries.join('；'))
+    if (entry.personUid) {
+      return {
+        personUid: entry.personUid,
+        rowIndex: entry.rowIndex,
+        bands: entry.bands,
+        summary
+      }
+    }
+    return {
+      personName: entry.personName,
+      identityNumber: entry.identityNumber!,
+      rowIndex: entry.rowIndex,
+      bands: entry.bands,
+      summary
+    }
+  })
 
   return { maskLayout, rows, unmappedNames: Array.from(unmappedSet) }
 }
@@ -1017,7 +1109,8 @@ export async function publishArchivePageToHub(
   }
 
   const roster = await fetchHubRosterCached(ctx, options)
-  const { maskLayout, rows, unmappedNames } = buildHubMaskAndRows(detail, width, height, roster)
+  const identityByHash = buildLocalIdentityMapByHash(db)
+  const { maskLayout, rows, unmappedNames } = buildHubMaskAndRows(detail, width, height, roster, identityByHash)
 
   if (rows.length === 0) {
     return {

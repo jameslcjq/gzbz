@@ -170,10 +170,22 @@ const batchMatchProgress = ref('')
 const ocrRunning = ref(false)
 const publishBusy = ref(false)
 const hubSyncProgress = ref('')
+const autoUploading = ref(false)
+const autoUploadAfterOcr = ref(
+  typeof window !== 'undefined' ? window.localStorage.getItem('archive.autoUploadAfterOcr') !== '0' : true
+)
 const hubStatus = ref<ArchiveHubConnectionConfig | null>(null)
 const hubDialogVisible = ref(false)
 const hubConnecting = ref(false)
 const hubFinanceCodeInput = ref('')
+
+watch(autoUploadAfterOcr, (val) => {
+  try {
+    window.localStorage.setItem('archive.autoUploadAfterOcr', val ? '1' : '0')
+  } catch {
+    // ignore storage errors
+  }
+})
 
 const originalPreview = ref<ArchiveOriginalPreview | null>(null)
 const orientedOriginalUrl = ref('')
@@ -581,13 +593,23 @@ async function refreshAll(): Promise<void> {
 async function refreshWatcherOnly(): Promise<void> {
   try {
     const prevCount = overview.value?.stats.pages ?? 0
+    const prevRows = overview.value?.stats.rows ?? 0
+    const prevRecognizedIds = new Set(pages.value.filter((p) => p.runCount > 0).map((p) => p.pageId))
     const [wStatus, ov] = await Promise.all([
       window.salaryApi.payrollArchive.getWatcherStatus(),
       window.salaryApi.payrollArchive.getOverview()
     ])
     watcherStatus.value = wStatus
-    if (ov.stats.pages !== prevCount || ov.stats.rows !== (overview.value?.stats.rows ?? 0)) {
+    if (ov.stats.pages !== prevCount || ov.stats.rows !== prevRows) {
       await refreshAll()
+      if (autoUploadAfterOcr.value && !publishBusy.value && !autoUploading.value) {
+        const newlyRecognizedIds = pages.value
+          .filter((p) => p.runCount > 0 && !prevRecognizedIds.has(p.pageId))
+          .map((p) => p.pageId)
+        if (newlyRecognizedIds.length > 0) {
+          void autoUploadRecognizedPages(newlyRecognizedIds)
+        }
+      }
     }
   } catch {
     // 后台轮询静默忽略
@@ -777,11 +799,13 @@ async function handleFileDrop(event: DragEvent): Promise<void> {
 
 async function runPageOcrNow(explicitTurn?: 0 | 1 | 2 | 3): Promise<void> {
   if (!selectedPageId.value) return
+  const targetPageId = selectedPageId.value
+  const wasUnprocessed = (pages.value.find((p) => p.pageId === targetPageId)?.runCount ?? 0) === 0
   const forcedTurn = explicitTurn !== undefined ? explicitTurn : hasPendingRotation.value ? previewTurn.value : undefined
   ocrRunning.value = true
   try {
     const res = await window.salaryApi.payrollArchive.runPageOcr(
-      selectedPageId.value,
+      targetPageId,
       forcedTurn !== undefined ? { forcedTurn } : undefined
     )
     markEditedIfPublished()
@@ -789,6 +813,10 @@ async function runPageOcrNow(explicitTurn?: 0 | 1 | 2 | 3): Promise<void> {
       `识别完成：${res.rowCount} 行（${res.template}），已自动完成本校人员匹配`
     )
     await loadBatch(selectedBatchId.value)
+    // 首次识别完成后自动上传中台；已识别页的手动旋转/重识修改则留待人工点「更新发布」手动上传
+    if (wasUnprocessed && autoUploadAfterOcr.value && forcedTurn === undefined) {
+      await autoUploadRecognizedPages([targetPageId])
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -809,6 +837,12 @@ async function runBatchOcr(onlyUnprocessed = true): Promise<void> {
       `批量识别完成：成功 ${res.succeededCount} 页，跳过 ${res.skippedCount} 页，失败 ${res.failedCount} 页`
     )
     await loadBatch(selectedBatchId.value)
+    if (autoUploadAfterOcr.value) {
+      const succeededIds = res.items.filter((it) => it.status === 'succeeded').map((it) => it.pageId)
+      if (succeededIds.length > 0) {
+        await autoUploadRecognizedPages(succeededIds)
+      }
+    }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
@@ -1052,7 +1086,7 @@ async function connectHubByLicenseAction(): Promise<void> {
   }
 }
 
-async function syncCurrentBatchToHub(): Promise<{
+async function syncCurrentBatchToHub(onlyPageIds?: string[], silentIfUnavailable = false): Promise<{
   synced: boolean
   created: number
   updated: number
@@ -1067,12 +1101,15 @@ async function syncCurrentBatchToHub(): Promise<{
     return { synced: false, created: 0, updated: 0, skipped: 0, failed: 0, unmappedNames: [], errors: [] }
   }
   if (!st.platformEnabled || !st.schoolEnabled) {
-    ElMessage.warning('已完成本地发布；服务中台尚未开启本校「档案查验图」开关，未推送至云端')
+    if (!silentIfUnavailable) {
+      ElMessage.warning('已完成本地发布；服务中台尚未开启本校「档案查验图」开关，未推送至云端')
+    }
     return { synced: false, created: 0, updated: 0, skipped: 0, failed: 0, unmappedNames: [], errors: [] }
   }
 
+  const filterSet = onlyPageIds && onlyPageIds.length > 0 ? new Set(onlyPageIds) : null
   const targetPages = [...pages.value]
-    .filter((p) => p.runCount > 0)
+    .filter((p) => p.runCount > 0 && (!filterSet || filterSet.has(p.pageId)))
     .sort((a, b) => a.pageNo - b.pageNo)
   let created = 0
   let updated = 0
@@ -1125,6 +1162,29 @@ async function syncCurrentBatchToHub(): Promise<{
     failed,
     unmappedNames: Array.from(unmappedSet),
     errors
+  }
+}
+
+/** 新识别完成后自动静默上传就绪页到服务中台（仅含已就绪行，后续修改由用户点「更新发布」手动上传）。 */
+async function autoUploadRecognizedPages(pageIds: string[]): Promise<void> {
+  if (!selectedBatchId.value || pageIds.length === 0 || autoUploading.value || publishBusy.value) return
+  autoUploading.value = true
+  try {
+    const res = await syncCurrentBatchToHub(pageIds, true)
+    if (!res.synced) return
+    if (res.created > 0 || res.updated > 0) {
+      batchPublishState.value = await window.salaryApi.payrollArchive.publishBatch(selectedBatchId.value)
+      batchDirtySincePublish.value = false
+      ElMessage.success(
+        `已自动上传 ${res.created + res.updated} 页到服务中台（后续修改完成后请点「更新发布」手动同步）`
+      )
+    } else if (res.failed > 0) {
+      ElMessage.warning(`自动上传中台有 ${res.failed} 页失败：${res.errors[0] || ''}，稍后可点「更新发布」重试`)
+    }
+  } catch {
+    // 自动上传失败不打断正常本地识别流程
+  } finally {
+    autoUploading.value = false
   }
 }
 
@@ -1561,6 +1621,10 @@ onBeforeUnmount(() => {
             <div class="watch-pop-row" v-if="canCollect">
               <span>导入批次名</span>
               <el-input v-model="importBatchId" size="small" style="width: 190px" placeholder="默认按日期命名" />
+            </div>
+            <div class="watch-pop-row">
+              <span>识别后自动上传中台</span>
+              <el-switch v-model="autoUploadAfterOcr" size="small" />
             </div>
             <div class="watch-pop-row">
               <span>离线 OCR 引擎</span>

@@ -416,4 +416,143 @@ describe('服务中台档案查验图推送与撤回（client/v1 + R2 预签名�
     expect((receivedBodies[0] as Record<string, unknown>).financeCode).toBe('019124')
     expect((receivedBodies[0] as Record<string, unknown>).licenseKey).toBe('LIC-TEST-019124')
   })
+
+  it('4. 服务中台人事花名册为 0 人时，自动改传 personName + identityNumber（迁移 048）完成 R2 上传与登记', async () => {
+    const unit = ensureArchiveUnit(db, 'TEST-SCHOOL-01')
+    const imp = importArchiveBatchFiles(db, originalsRoot, {
+      unitId: unit.unitId,
+      batchId: '2024-空人事库直推',
+      actor: '财务甲',
+      files: [{ fileName: 'p1.png', pageNo: 1, bytes: VALID_PNG }]
+    })
+    const pageId = imp.items[0].pageId!
+    const run = recordArchiveOcrRun(db, {
+      unitId: unit.unitId,
+      pageId,
+      engine: 'test-ocr',
+      template: 'grid-7col',
+      rotation: 0,
+      actor: '财务甲',
+      rows: [
+        { kind: 'main', cells: ['1', '0001', '张明', '2010.09', '专技十级', '2024.07', '354'] },
+        { kind: 'continuation', cells: ['', '', '', '', '专技九级', '2024.10', '380'] }
+      ]
+    })
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, 'ocr-job-hub-048', 'ocr', 'succeeded', ?, 'test-ocr', ?, 1, '财务甲')`
+    ).run(
+      unit.unitId,
+      pageId,
+      JSON.stringify({
+        runId: run.runId,
+        template: 'grid-7col',
+        turn: 0,
+        angle: 0,
+        width: 1000,
+        height: 700,
+        xs: [50, 120, 220, 340, 500, 680, 820, 950],
+        bands: [
+          [160, 210],
+          [210, 260]
+        ],
+        headings: ['序号', '人员编号', '姓名', '工作时间', '岗位等级', '起薪时间', '月增资额'],
+        warnings: ['', ''],
+        suspectedVoidIndices: []
+      })
+    )
+    autoMatchArchivePageRows(db, unit.unitId, pageId, unit.unitKey, '财务甲')
+
+    let registeredBody: Record<string, unknown> | null = null
+    let r2PutCalled = false
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      if (url.startsWith('https://r2-presigned.example.invalid/')) {
+        r2PutCalled = true
+        return new Response(null, { status: 200 })
+      }
+      if (url.endsWith('/api/client/v1/auth/license-session')) {
+        return jsonRes({
+          ok: true,
+          data: {
+            instanceUid: 'ci-auto-048',
+            token: 'ptk_048',
+            tokenType: 'Bearer',
+            expiresAt: Date.now() + 3_600_000,
+            school: { schoolUid: 'school-24', name: '沭阳塘沟高级中学', financeCode: '019124' },
+            account: { accountUid: 'acc-cw', loginName: '019124cw', displayName: '财务', roles: ['school_finance'] },
+            capabilities: {
+              archiveImages: {
+                platformEnabled: true,
+                schoolEnabled: true,
+                teacherSelfViewEnabled: true,
+                supportsIdentityBinding: true,
+                maxBytes: 1_048_576
+              }
+            }
+          }
+        })
+      }
+      if (url.includes('/hr/roster')) {
+        // 模拟中台人事花名册 0 人
+        return jsonRes({ ok: true, data: { total: 0, items: [] } })
+      }
+      if (url.endsWith('/archive-images/upload-url')) {
+        return jsonRes({
+          ok: true,
+          data: {
+            alreadyExists: false,
+            objectKey: `archive/reg1/school-24/aa/${parsedBody.cloudSha256}.jpg`,
+            existingPageUid: null,
+            upload: {
+              method: 'PUT',
+              url: `https://r2-presigned.example.invalid/${parsedBody.cloudSha256}.jpg`,
+              headers: { 'Content-Type': 'image/jpeg', 'Content-Length': String(parsedBody.contentLength) },
+              expiresAt: Date.now() + 300_000
+            }
+          }
+        })
+      }
+      if (url.endsWith('/archive-images/pages') && method === 'POST') {
+        registeredBody = parsedBody as Record<string, unknown>
+        return jsonRes({ ok: true, data: { page: { pageUid: 'apg-048-1', objectKey: 'archive/reg1/school-24/aa/p1.jpg' } } }, 201)
+      }
+      return jsonRes({ ok: false, error: { code: 'unexpected', message: `${method} ${url}` } }, 404)
+    }
+
+    const res = await publishArchivePageToHub(
+      db,
+      unit.unitId,
+      unit.unitKey,
+      { batchId: '2024-空人事库直推', pageId, jpegBase64: FAKE_JPEG_1.toString('base64'), width: 1000, height: 700 },
+      '财务甲',
+      {
+        configPath: join(root, 'hub-048.json'),
+        fetchImpl: mockFetch,
+        clientVersion: '2.6.82',
+        licenseProvider: async () => ({
+          financeCode: '019124',
+          licenseKey: 'LIC-019124',
+          deviceId: 'dev-048',
+          deviceName: 'PC-048',
+          hardware: 'hw-048'
+        })
+      }
+    )
+
+    expect(r2PutCalled).toBe(true)
+    expect(res.action).toBe('created')
+    expect(res.uploadedImage).toBe(true)
+    expect(res.mappedRowCount).toBe(1)
+    expect(res.unmappedNames).toEqual([])
+    expect(registeredBody).not.toBeNull()
+    const rows = (registeredBody as unknown as { rows: Array<Record<string, unknown>> }).rows
+    expect(rows).toHaveLength(1)
+    expect(rows[0].personUid).toBeUndefined()
+    expect(rows[0].personName).toBe('张明')
+    expect(rows[0].identityNumber).toBe('321322198801011111')
+    expect(rows[0].bands).toHaveLength(2)
+  })
 })
