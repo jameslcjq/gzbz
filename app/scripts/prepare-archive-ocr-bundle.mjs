@@ -118,5 +118,9 @@ try {
     `[prepare-archive-ocr] 完成！已输出 ${builtEntries.length} 项至 ${TARGET_DIR}（exe ${exeSizeMb} MiB，冒烟识别 24 列 4 行通过）`
   )
 } finally {
-  rmSync(workRoot, { recursive: true, force: true })
+  try {
+    rmSync(workRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
+  } catch {
+    // Windows 杀软扫描临时目录可能短暂占用句柄，忽略清理失败
+  }
 }

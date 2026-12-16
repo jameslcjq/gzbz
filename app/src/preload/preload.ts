@@ -712,8 +712,11 @@ const salaryApi = {
       ipcRenderer.invoke('payroll-archive:restore-offline-backup', mode),
     getOcrStatus: (): Promise<import('@shared/archiveTypes').ArchiveOcrEngineStatus> =>
       ipcRenderer.invoke('payroll-archive:ocr-status'),
-    runPageOcr: (pageId: string): Promise<import('@shared/archiveTypes').ArchivePageOcrResult> =>
-      ipcRenderer.invoke('payroll-archive:run-page-ocr', pageId),
+    runPageOcr: (
+      pageId: string,
+      options?: { forcedTurn?: 0 | 1 | 2 | 3 }
+    ): Promise<import('@shared/archiveTypes').ArchivePageOcrResult> =>
+      ipcRenderer.invoke('payroll-archive:run-page-ocr', pageId, options?.forcedTurn),
     cancelOcr: (jobId: string): Promise<{ cancelled: boolean }> =>
       ipcRenderer.invoke('payroll-archive:cancel-ocr', jobId),
     getPersonHistoryMatch: (

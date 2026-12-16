@@ -255,12 +255,22 @@ export function invokeArchiveOcrWorker(
   options: {
     jobId: string
     runtime: ArchiveOcrRuntimeConfig
+    forcedTurn?: 0 | 1 | 2 | 3
     timeoutMs?: number
     signal?: AbortSignal
   }
 ): Promise<ArchiveOcrWorkerPayload> {
   if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > ARCHIVE_MAX_ORIGINAL_BYTES) {
     return Promise.reject(new Error('原件字节大小异常，已拒绝送入离线 OCR'))
+  }
+  if (
+    options.forcedTurn !== undefined &&
+    options.forcedTurn !== 0 &&
+    options.forcedTurn !== 1 &&
+    options.forcedTurn !== 2 &&
+    options.forcedTurn !== 3
+  ) {
+    return Promise.reject(new Error('手动旋转角度参数无效（仅支持 0/1/2/3）'))
   }
   const expectedSha = createHash('sha256').update(bytes).digest('hex')
   const timeoutMs = options.timeoutMs ?? DEFAULT_OCR_TIMEOUT_MS
@@ -276,9 +286,10 @@ export function invokeArchiveOcrWorker(
     }
 
     const spawnCmd = options.runtime.executablePath ?? options.runtime.pythonPath
+    const turnArgs = options.forcedTurn !== undefined ? [`--turn=${options.forcedTurn}`] : []
     const spawnArgs = options.runtime.executablePath
-      ? [options.jobId]
-      : ['-I', '-B', options.runtime.workerPath ?? '', options.jobId]
+      ? [options.jobId, ...turnArgs]
+      : ['-I', '-B', options.runtime.workerPath ?? '', options.jobId, ...turnArgs]
     if (!spawnCmd) {
       finish(() => rejectPromise(new Error('离线 OCR 运行时配置缺少可执行程序路径')))
       return
@@ -481,6 +492,7 @@ export async function runArchivePageOcr(
     unitId: string
     pageId: string
     actor: string
+    forcedTurn?: 0 | 1 | 2 | 3
     timeoutMs?: number
     forbiddenRoots?: readonly string[]
     runtimeOverride?: Partial<ArchiveOcrRuntimeConfig>
@@ -489,6 +501,15 @@ export async function runArchivePageOcr(
 ): Promise<ArchivePageOcrResult> {
   const actor = String(input.actor ?? '').trim()
   if (!actor) throw new Error('缺少经办人身份，无法发起离线 OCR')
+  if (
+    input.forcedTurn !== undefined &&
+    input.forcedTurn !== 0 &&
+    input.forcedTurn !== 1 &&
+    input.forcedTurn !== 2 &&
+    input.forcedTurn !== 3
+  ) {
+    throw new Error('手动旋转角度参数无效（仅支持 0/1/2/3）')
+  }
 
   const runtime = resolveArchiveOcrRuntime(input.runtimeOverride)
   if (!runtime) {
@@ -526,7 +547,11 @@ export async function runArchivePageOcr(
     jobId,
     input.pageId,
     runtime.expectedEngineSha256 ?? ARCHIVE_OCR_EXPECTED_ENGINE_SHA256,
-    JSON.stringify({ fileId: pageFile.file_id, sha256: pageFile.sha256 }),
+    JSON.stringify({
+      fileId: pageFile.file_id,
+      sha256: pageFile.sha256,
+      ...(input.forcedTurn !== undefined ? { forcedTurn: input.forcedTurn } : {})
+    }),
     actor
   )
 
@@ -534,6 +559,7 @@ export async function runArchivePageOcr(
     const payload = await invokeArchiveOcrWorker(original.bytes, {
       jobId,
       runtime,
+      forcedTurn: input.forcedTurn,
       timeoutMs: input.timeoutMs,
       signal: controller.signal
     })

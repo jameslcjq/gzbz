@@ -393,14 +393,22 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
 
   ipcMain.handle(
     'payroll-archive:run-page-ocr',
-    async (_event, pageId: string): Promise<ArchivePageOcrResult> => {
+    async (_event, pageId: string, forcedTurnRaw?: unknown): Promise<ArchivePageOcrResult> => {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
       const cleanPageId = String(pageId ?? '').trim()
+      let forcedTurn: 0 | 1 | 2 | 3 | undefined
+      if (forcedTurnRaw !== undefined && forcedTurnRaw !== null) {
+        if (forcedTurnRaw !== 0 && forcedTurnRaw !== 1 && forcedTurnRaw !== 2 && forcedTurnRaw !== 3) {
+          throw new Error('手动旋转角度参数无效（仅支持 0/1/2/3）')
+        }
+        forcedTurn = forcedTurnRaw
+      }
       const result = await runArchivePageOcr(database, archiveOriginalsRoot, {
         unitId: unit.unitId,
         pageId: cleanPageId,
         actor,
+        forcedTurn,
         forbiddenRoots: getForbiddenRoots()
       })
       autoMatchArchivePageRows(database, unit.unitId, cleanPageId, unit.unitKey, actor)

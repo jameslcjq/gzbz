@@ -74,11 +74,19 @@ const publishBusy = ref(false)
 
 const originalPreview = ref<ArchiveOriginalPreview | null>(null)
 const orientedOriginalUrl = ref('')
+const previewTurn = ref<0 | 1 | 2 | 3>(0)
+const rotatingPreview = ref(false)
 const originalLoading = ref(false)
 const originalZoomOpen = ref(false)
 const activeRowId = ref('')
 const maskCanvasRef = ref<HTMLCanvasElement | null>(null)
 const maskPreviewError = ref('')
+
+const baseTurn = computed<0 | 1 | 2 | 3>(() => {
+  const t = pageDetail.value?.layoutMeta?.turn
+  return t === 1 || t === 2 || t === 3 ? t : 0
+})
+const hasPendingRotation = computed(() => Boolean(originalPreview.value) && previewTurn.value !== baseTurn.value)
 
 // 改错字重配弹窗
 const fixDialogVisible = ref(false)
@@ -476,8 +484,11 @@ async function loadPageDetail(pageId: string): Promise<void> {
     activeRowId.value = preferred?.rowId ?? ''
   }
 
+  const initialTurn = (detail.layoutMeta?.turn ?? 0) as 0 | 1 | 2 | 3
+  previewTurn.value = initialTurn
+
   if (canViewOriginal.value && detail.page.fileId) {
-    await loadOriginalImage(detail.page.fileId, detail.layoutMeta?.turn ?? 0)
+    await loadOriginalImage(detail.page.fileId, initialTurn)
   } else {
     originalPreview.value = null
     orientedOriginalUrl.value = ''
@@ -491,6 +502,7 @@ async function loadOriginalImage(fileId: string, turn: 0 | 1 | 2 | 3): Promise<v
   try {
     const preview = await window.salaryApi.payrollArchive.viewOriginal(fileId)
     originalPreview.value = preview
+    previewTurn.value = turn
     orientedOriginalUrl.value = await buildOrientedImageDataUrl(preview.dataUrl, turn)
   } catch (error) {
     originalPreview.value = null
@@ -498,6 +510,23 @@ async function loadOriginalImage(fileId: string, turn: 0 | 1 | 2 | 3): Promise<v
     ElMessage.warning(error instanceof Error ? error.message : String(error))
   } finally {
     originalLoading.value = false
+  }
+}
+
+async function rotatePreview(delta: 1 | 3): Promise<void> {
+  if (!originalPreview.value || rotatingPreview.value) return
+  const nextTurn = ((previewTurn.value + delta) % 4) as 0 | 1 | 2 | 3
+  rotatingPreview.value = true
+  try {
+    previewTurn.value = nextTurn
+    if (previewMode.value === 'mask') {
+      previewMode.value = 'original'
+    }
+    orientedOriginalUrl.value = await buildOrientedImageDataUrl(originalPreview.value.dataUrl, nextTurn)
+  } catch (error) {
+    ElMessage.warning(error instanceof Error ? error.message : String(error))
+  } finally {
+    rotatingPreview.value = false
   }
 }
 
@@ -592,12 +621,19 @@ async function handleFileDrop(event: DragEvent): Promise<void> {
   }
 }
 
-async function runPageOcrNow(): Promise<void> {
+async function runPageOcrNow(explicitTurn?: 0 | 1 | 2 | 3): Promise<void> {
   if (!selectedPageId.value) return
+  const forcedTurn = explicitTurn !== undefined ? explicitTurn : hasPendingRotation.value ? previewTurn.value : undefined
   ocrRunning.value = true
   try {
-    const res = await window.salaryApi.payrollArchive.runPageOcr(selectedPageId.value)
-    ElMessage.success(`识别完成：${res.rowCount} 行（${res.template}），已自动完成本校人员匹配`)
+    const res = await window.salaryApi.payrollArchive.runPageOcr(
+      selectedPageId.value,
+      forcedTurn !== undefined ? { forcedTurn } : undefined
+    )
+    markEditedIfPublished()
+    ElMessage.success(
+      `识别完成：${res.rowCount} 行（${res.template}），已自动完成本校人员匹配`
+    )
     await loadBatch(selectedBatchId.value)
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
@@ -1381,7 +1417,7 @@ onBeforeUnmount(() => {
                 text
                 :loading="ocrRunning"
                 :disabled="!ocrStatus?.available"
-                @click="runPageOcrNow"
+                @click="runPageOcrNow()"
               >
                 重识本页
               </el-button>
@@ -1492,14 +1528,55 @@ onBeforeUnmount(() => {
           <div class="pane-toolbar">
             <el-radio-group v-model="previewMode" size="small">
               <el-radio-button value="original">原图对照</el-radio-button>
-              <el-radio-button value="mask">教师遮罩</el-radio-button>
+              <el-radio-button value="mask" :disabled="hasPendingRotation">教师遮罩</el-radio-button>
             </el-radio-group>
-            <el-button v-if="orientedOriginalUrl" size="small" text @click="originalZoomOpen = true">
-              放大查看
+            <div class="preview-actions" v-if="orientedOriginalUrl">
+              <el-button
+                size="small"
+                text
+                :disabled="rotatingPreview || ocrRunning"
+                @click="rotatePreview(3)"
+              >
+                ↺ 左旋90°
+              </el-button>
+              <el-button
+                size="small"
+                text
+                :disabled="rotatingPreview || ocrRunning"
+                @click="rotatePreview(1)"
+              >
+                ↻ 右旋90°
+              </el-button>
+              <el-button
+                v-if="canCollect && hasPendingRotation"
+                size="small"
+                type="primary"
+                :loading="ocrRunning"
+                :disabled="!ocrStatus?.available"
+                @click="runPageOcrNow(previewTurn)"
+              >
+                按当前方向重识
+              </el-button>
+              <el-button size="small" text @click="originalZoomOpen = true">放大</el-button>
+            </div>
+          </div>
+
+          <div v-if="hasPendingRotation" class="rotate-pending-bar">
+            <span>已手动调整画面方向（{{ previewTurn * 90 }}°），确认画面端正后请点击</span>
+            <el-button
+              v-if="canCollect"
+              size="small"
+              type="primary"
+              link
+              :loading="ocrRunning"
+              :disabled="!ocrStatus?.available"
+              @click="runPageOcrNow(previewTurn)"
+            >
+              按当前方向重新识别
             </el-button>
           </div>
 
-          <div class="preview-body" v-loading="originalLoading">
+          <div class="preview-body" v-loading="originalLoading || rotatingPreview">
             <template v-if="!canViewOriginal">
               <div class="empty-hint">当前账号无原件查看权限</div>
             </template>
@@ -1522,7 +1599,7 @@ onBeforeUnmount(() => {
               <div class="original-svg-wrap">
                 <img :src="orientedOriginalUrl" class="original-img" alt="工资档案原件" />
                 <svg
-                  v-if="pageDetail?.layoutMeta && pageDetail.layoutMeta.bands.length"
+                  v-if="!hasPendingRotation && pageDetail?.layoutMeta && pageDetail.layoutMeta.bands.length"
                   class="original-overlay"
                   :viewBox="`0 0 ${pageDetail.layoutMeta.width} ${pageDetail.layoutMeta.height}`"
                   preserveAspectRatio="none"
@@ -1778,6 +1855,20 @@ onBeforeUnmount(() => {
 
     <!-- 原图放大预览弹窗 -->
     <el-dialog v-model="originalZoomOpen" title="扫描原件高清预览" width="90%" top="3vh">
+      <div class="zoom-toolbar" v-if="orientedOriginalUrl">
+        <el-button size="small" :disabled="rotatingPreview || ocrRunning" @click="rotatePreview(3)">↺ 左旋90°</el-button>
+        <el-button size="small" :disabled="rotatingPreview || ocrRunning" @click="rotatePreview(1)">↻ 右旋90°</el-button>
+        <el-button
+          v-if="canCollect && hasPendingRotation"
+          size="small"
+          type="primary"
+          :loading="ocrRunning"
+          :disabled="!ocrStatus?.available"
+          @click="runPageOcrNow(previewTurn)"
+        >
+          按当前方向重新识别
+        </el-button>
+      </div>
       <div class="zoom-wrap">
         <img v-if="orientedOriginalUrl" :src="orientedOriginalUrl" class="zoom-img" alt="工资档案原件放大" />
       </div>
@@ -2216,6 +2307,30 @@ onBeforeUnmount(() => {
 .fix-field label {
   font-size: 12px;
   color: var(--text-2);
+}
+.preview-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.rotate-pending-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: #eff6ff;
+  border-bottom: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.zoom-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 .zoom-wrap {
   max-height: 82vh;

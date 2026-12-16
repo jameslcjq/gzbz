@@ -116,17 +116,21 @@ describe('阶段 3/4：离线 OCR 协议守卫与任务调度', () => {
       })
       const pageId = imported.items[0].pageId!
 
-      // 1) 正常模拟 worker：返回 1 主行 + 1 续行
+      // 1) 正常模拟 worker：返回 1 主行 + 1 续行，并支持读取 --turn=N
       const okWorker = join(root, 'ok_worker.py')
       writeFileSync(
         okWorker,
         `import hashlib, json, sys
 data = sys.stdin.buffer.read()
 sha = hashlib.sha256(data).hexdigest()
+turn = 0
+for arg in sys.argv[2:]:
+  if arg.startswith("--turn="):
+    turn = int(arg.split("=", 1)[1])
 out = {
   "v": 1, "job": sys.argv[1], "sha": sha,
   "engine": "${ARCHIVE_OCR_EXPECTED_ENGINE_SHA256}",
-  "turn": 0, "angle": 0.1, "width": 800, "height": 600,
+  "turn": turn, "angle": 0.1, "width": 800, "height": 600,
   "xs": [10, 200, 450, 780], "bands": [[50, 100], [100, 150]],
   "headings": ["序号", "姓名", "金额"],
   "rows": [["1", "模拟甲", "3600"], ["", "", "补发100"]],
@@ -181,6 +185,27 @@ sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
       expect(batchOcr.succeededCount).toBe(1)
       expect(batchOcr.failedCount).toBe(0)
 
+      // 1b) 手动指定 forcedTurn=2 时传递 --turn=2 并按新方向落库；非法角度被拒绝
+      const rotatedRes = await runArchivePageOcr(db, originalsRoot, {
+        unitId: unit.unitId,
+        pageId,
+        actor: '测试员',
+        forcedTurn: 2,
+        runtimeOverride: { pythonPath, workerPath: okWorker, runtimeSource: 'env' }
+      })
+      expect(rotatedRes.rotation).toBe(2)
+      expect(getArchivePageDetail(db, unit.unitId, pageId).layoutMeta?.turn).toBe(2)
+
+      await expect(
+        runArchivePageOcr(db, originalsRoot, {
+          unitId: unit.unitId,
+          pageId,
+          actor: '测试员',
+          forcedTurn: 9 as unknown as 0,
+          runtimeOverride: { pythonPath, workerPath: okWorker, runtimeSource: 'env' }
+        })
+      ).rejects.toThrow('手动旋转角度参数无效')
+
       // 2) 崩溃 worker：非零退出记 archive_jobs.status = 'failed'，且不影响既有行
       const crashWorker = join(root, 'crash_worker.py')
       writeFileSync(crashWorker, 'import sys\nsys.exit(7)\n')
@@ -196,7 +221,8 @@ sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
         .prepare<[], { n: number }>("SELECT COUNT(*) AS n FROM archive_jobs WHERE status = 'failed'")
         .get()
       expect(failedCount).toEqual({ n: 1 })
-      expect(getArchivePageDetail(db, unit.unitId, pageId).rows).toHaveLength(2)
+      // 初始 run 2 行 + forcedTurn=2 run 2 行 = 4 行，崩溃 run 不应破坏既有行
+      expect(getArchivePageDetail(db, unit.unitId, pageId).rows).toHaveLength(4)
     } finally {
       db.close()
     }
