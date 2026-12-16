@@ -2,10 +2,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { Database } from 'better-sqlite3'
 import type {
   ArchiveAuditSummary,
+  ArchiveBatchChangeType,
   ArchiveBatchCreatePeopleResult,
   ArchiveBatchCreatePersonItem,
   ArchiveBatchImportFileResult,
   ArchiveBatchImportResult,
+  ArchiveBatchMetadata,
   ArchiveBatchSummary,
   ArchiveConfirmBindingInput,
   ArchiveCreatePersonInput,
@@ -27,7 +29,8 @@ import type {
   ArchiveRowRevisionItem,
   ArchiveSalaryCandidatePerson,
   ArchiveSaveRevisionInput,
-  ArchiveUnitInfo
+  ArchiveUnitInfo,
+  ArchiveUpdateBatchMetaInput
 } from '../../shared/archiveTypes'
 import {
   auditArchiveOriginals,
@@ -126,6 +129,200 @@ export function getArchiveOverview(db: Database, unit: ArchiveUnitInfo): Archive
   }
 }
 
+const BATCH_META_TARGET_PREFIX = 'batch-meta:'
+const VALID_BATCH_CHANGE_TYPES = new Set<ArchiveBatchChangeType>([
+  'salary_standard',
+  'grade_promotion',
+  'post_appointment',
+  'probation_regular',
+  'other'
+])
+
+function normalizeBatchChangeType(raw: unknown): ArchiveBatchChangeType | '' {
+  const s = String(raw ?? '').trim() as ArchiveBatchChangeType
+  return VALID_BATCH_CHANGE_TYPES.has(s) ? s : ''
+}
+
+function batchMetaTargetRef(batchId: string): string {
+  return `${BATCH_META_TARGET_PREFIX}${batchId}`
+}
+
+/** 从批次已识别行的靠后列提取最晚起薪年月众数作为默认业务年度；若尚无识别行则回退批次名或当前年。 */
+export function inferArchiveBatchYear(db: Database, unitId: string, batchId: string): number {
+  const sampleRows = db
+    .prepare<[string, string], { raw_json: string }>(
+      `SELECT ar.raw_json
+       FROM archive_pages p
+       JOIN archive_runs r ON r.unit_id = p.unit_id AND r.page_id = p.page_id
+         AND r.rowid = (
+           SELECT MAX(r2.rowid) FROM archive_runs r2
+           WHERE r2.unit_id = p.unit_id AND r2.page_id = p.page_id
+         )
+       JOIN archive_rows ar ON ar.unit_id = r.unit_id AND ar.page_id = r.page_id AND ar.run_id = r.run_id
+       WHERE p.unit_id = ? AND p.batch_id = ?
+       LIMIT 240`
+    )
+    .all(unitId, batchId)
+
+  const yearVotes = new Map<number, number>()
+  const ymRe = /(?:^|[^\d])(20\d{2})[.\-/](0?[1-9]|1[0-2])(?:[^\d]|$)/
+  for (const row of sampleRows) {
+    const cells = parseJsonStringArray(row.raw_json)
+    let latestYmInRow = 0
+    for (let idx = 4; idx < cells.length; idx += 1) {
+      const m = ymRe.exec(String(cells[idx] ?? '').trim())
+      if (!m) continue
+      const y = Number(m[1])
+      const mo = Number(m[2])
+      if (y < 2000 || y > 2099) continue
+      const ym = y * 100 + mo
+      if (ym > latestYmInRow) latestYmInRow = ym
+    }
+    if (latestYmInRow > 0) {
+      const y = Math.floor(latestYmInRow / 100)
+      yearVotes.set(y, (yearVotes.get(y) ?? 0) + 1)
+    }
+  }
+
+  if (yearVotes.size > 0) {
+    let bestYear = 0
+    let bestCount = -1
+    for (const [y, cnt] of yearVotes.entries()) {
+      if (cnt > bestCount || (cnt === bestCount && y > bestYear)) {
+        bestYear = y
+        bestCount = cnt
+      }
+    }
+    if (bestYear >= 2000 && bestYear <= 2099) return bestYear
+  }
+
+  const fromName = /(?:^|[^\d])((?:19|20)\d{2})(?:[^\d]|$)/.exec(batchId)
+  if (fromName) {
+    const y = Number(fromName[1])
+    if (y >= 1990 && y <= 2099) return y
+  }
+  return new Date().getFullYear()
+}
+
+/** 读取批次元数据（若尚未手工保存，则自动推断所属年度并返回默认标题）。 */
+export function getArchiveBatchMetadata(
+  db: Database,
+  unitId: string,
+  batchId: string
+): ArchiveBatchMetadata {
+  const cleanBatchId = String(batchId ?? '').trim()
+  const row = db
+    .prepare<[string, string], { payload_json: string; updated_at: string; created_by: string }>(
+      `SELECT payload_json, updated_at, created_by FROM archive_jobs
+       WHERE unit_id = ? AND job_kind = 'batch_import' AND target_ref = ?
+       ORDER BY rowid DESC LIMIT 1`
+    )
+    .get(unitId, batchMetaTargetRef(cleanBatchId))
+
+  if (row?.payload_json) {
+    try {
+      const parsed = JSON.parse(row.payload_json) as Partial<ArchiveBatchMetadata>
+      const year = Number(parsed.archiveYear)
+      if (Number.isInteger(year) && year >= 1990 && year <= 2099) {
+        const title = String(parsed.title ?? '').trim() || cleanBatchId
+        return {
+          batchId: cleanBatchId,
+          archiveYear: year,
+          changeType: normalizeBatchChangeType(parsed.changeType),
+          title,
+          yearInferred: false,
+          updatedAt: parsed.updatedAt ?? row.updated_at ?? null,
+          updatedBy: parsed.updatedBy ?? row.created_by ?? null
+        }
+      }
+    } catch {
+      // ignore malformed
+    }
+  }
+
+  return {
+    batchId: cleanBatchId,
+    archiveYear: inferArchiveBatchYear(db, unitId, cleanBatchId),
+    changeType: '',
+    title: cleanBatchId,
+    yearInferred: true,
+    updatedAt: null,
+    updatedBy: null
+  }
+}
+
+/** 保存批次的所属年度、变动类别与展示标题（存 archive_jobs 元数据，不改表结构，全程记入 archive_activity 审计）。 */
+export function saveArchiveBatchMetadata(
+  db: Database,
+  unitId: string,
+  input: ArchiveUpdateBatchMetaInput,
+  actor: string
+): ArchiveBatchMetadata {
+  const cleanActor = requireActor(actor)
+  const batchId = String(input.batchId ?? '').trim()
+  if (!batchId) throw new Error('批次编号不能为空。')
+  const exists = db
+    .prepare<[string, string], { n: number }>(
+      'SELECT COUNT(*) AS n FROM archive_pages WHERE unit_id = ? AND batch_id = ?'
+    )
+    .get(unitId, batchId)
+  if (!exists || exists.n === 0) {
+    throw new Error(`未找到指定批次：${batchId}`)
+  }
+
+  const archiveYear = Number(input.archiveYear)
+  if (!Number.isInteger(archiveYear) || archiveYear < 1990 || archiveYear > 2099) {
+    throw new Error('所属年度必须为 1990 至 2099 之间的有效年份。')
+  }
+  const changeType = normalizeBatchChangeType(input.changeType)
+  const title = String(input.title ?? '').trim().slice(0, 80) || batchId
+  const now = new Date().toISOString()
+
+  const payloadObj: ArchiveBatchMetadata = {
+    batchId,
+    archiveYear,
+    changeType,
+    title,
+    yearInferred: false,
+    updatedAt: now,
+    updatedBy: cleanActor
+  }
+  const targetRef = batchMetaTargetRef(batchId)
+  const existing = db
+    .prepare<[string, string], { job_id: string }>(
+      `SELECT job_id FROM archive_jobs
+       WHERE unit_id = ? AND job_kind = 'batch_import' AND target_ref = ?
+       ORDER BY rowid DESC LIMIT 1`
+    )
+    .get(unitId, targetRef)
+
+  if (existing) {
+    db.prepare(
+      `UPDATE archive_jobs SET payload_json = ?, status = 'succeeded', updated_at = CURRENT_TIMESTAMP
+       WHERE unit_id = ? AND job_id = ?`
+    ).run(JSON.stringify(payloadObj), unitId, existing.job_id)
+  } else {
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, ?, 'batch_import', 'succeeded', ?, 'batch-meta-v1', ?, 1, ?)`
+    ).run(unitId, randomUUID(), targetRef, JSON.stringify(payloadObj), cleanActor)
+  }
+
+  db.prepare(
+    `INSERT INTO archive_activity(unit_id, activity_id, action, actor, target_type, target_id, basis_ref, detail_json)
+     VALUES(?, ?, 'update_batch_meta', ?, 'batch', ?, ?, ?)`
+  ).run(
+    unitId,
+    randomUUID(),
+    cleanActor,
+    batchId,
+    title,
+    JSON.stringify({ archiveYear, changeType, title })
+  )
+
+  return payloadObj
+}
+
 export function listArchiveBatches(db: Database, unitId: string): ArchiveBatchSummary[] {
   const batchRows = db
     .prepare<[string], { batch_id: string; page_no: number; page_id: string }>(
@@ -160,8 +357,13 @@ export function listArchiveBatches(db: Database, unitId: string): ArchiveBatchSu
   const results: ArchiveBatchSummary[] = []
   for (const [batchId, info] of grouped.entries()) {
     const sorted = [...info.pageNos].sort((a, b) => a - b)
+    const meta = getArchiveBatchMetadata(db, unitId, batchId)
     results.push({
       batchId,
+      archiveYear: meta.archiveYear,
+      changeType: meta.changeType,
+      title: meta.title,
+      yearInferred: meta.yearInferred,
       pageCount: sorted.length,
       minPageNo: sorted[0] ?? 0,
       maxPageNo: sorted[sorted.length - 1] ?? 0,
@@ -171,6 +373,10 @@ export function listArchiveBatches(db: Database, unitId: string): ArchiveBatchSu
       boundRowCount: Number(boundCountStmt.get(unitId, batchId)?.n ?? 0)
     })
   }
+  results.sort((a, b) => {
+    if (b.archiveYear !== a.archiveYear) return b.archiveYear - a.archiveYear
+    return b.batchId.localeCompare(a.batchId)
+  })
   return results
 }
 

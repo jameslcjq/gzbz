@@ -30,7 +30,14 @@ vi.mock('../../src/main/services/unitSettings', () => ({
 }))
 
 import { ensureArchiveSchema } from '../../src/main/db/archiveSchema'
-import { ensureArchiveUnit, importArchiveBatchFiles, markArchiveRowVoided, recordArchiveOcrRun } from '../../src/main/services/archiveService'
+import {
+  ensureArchiveUnit,
+  importArchiveBatchFiles,
+  listArchiveBatches,
+  markArchiveRowVoided,
+  recordArchiveOcrRun,
+  saveArchiveBatchMetadata
+} from '../../src/main/services/archiveService'
 import { detectHorizontalStrikethroughFromGray } from '../../src/main/services/archiveStrikethrough'
 import {
   assignArchiveRowTeacher,
@@ -790,5 +797,105 @@ describe('阶段 2：工资档案极简自动化流水线（监听入库 / 划�
     const d25 = getEnrichedArchivePageDetail(db, unit.unitId, p25Id, unit.unitKey)
     expect(d25.rows[0].matchStatus).toBe('unmatched')
     expect(d25.rows[1].matchStatus).toBe('unmatched')
+  })
+
+  it('7. 批次自动按起薪年月推断所属年度、支持编辑年度/类别/标题并按年倒序、发布包携带年度与起薪月', () => {
+    const unit = ensureArchiveUnit(db, 'TEST-SCHOOL-01')
+
+    // 批次 A：虽然 2026 年采集命名，但表内起薪年月为 2024.07，应自动推断为 2024 年
+    const impA = importArchiveBatchFiles(db, originalsRoot, {
+      unitId: unit.unitId,
+      batchId: '2026-12-15 自动采集',
+      actor: '财务甲',
+      files: [{ fileName: 'a1.png', pageNo: 1, bytes: VALID_PNG }]
+    })
+    const pageA = impA.items[0].pageId!
+    const runA = recordArchiveOcrRun(db, {
+      unitId: unit.unitId,
+      pageId: pageA,
+      engine: 'test-ocr',
+      template: 'grid-7col',
+      rotation: 0,
+      actor: '财务甲',
+      rows: [
+        { kind: 'main', cells: ['1', '0001', '张明', '2010.09', '专技十级', '2024.07', '354'] },
+        { kind: 'main', cells: ['2', '0002', '李雷', '2014.09', '专技九级', '2024.07', '318'] }
+      ]
+    })
+    db.prepare(
+      `INSERT INTO archive_jobs(unit_id, job_id, job_kind, status, target_ref, engine_version, payload_json, attempts, created_by)
+       VALUES(?, 'ocr-job-yr-a', 'ocr', 'succeeded', ?, 'test-ocr', ?, 1, '财务甲')`
+    ).run(
+      unit.unitId,
+      pageA,
+      JSON.stringify({
+        runId: runA.runId,
+        template: 'grid-7col',
+        turn: 0,
+        angle: 0,
+        width: 1000,
+        height: 700,
+        xs: [20, 80, 180, 300, 440, 620, 780, 960],
+        bands: [
+          [160, 210],
+          [210, 260]
+        ],
+        headings: ['序号', '人员编号', '姓名', '工作时间', '岗位等级', '起薪时间', '月增资额'],
+        warnings: ['', ''],
+        suspectedVoidIndices: []
+      })
+    )
+    autoMatchArchivePageRows(db, unit.unitId, pageA, unit.unitKey, '财务甲')
+
+    // 批次 B：2025 年晋升薪级（尚未识别时从批次名推断 2025）
+    importArchiveBatchFiles(db, originalsRoot, {
+      unitId: unit.unitId,
+      batchId: '2025年正常晋升薪级',
+      actor: '财务甲',
+      files: [{ fileName: 'b1.png', pageNo: 1, bytes: VALID_PNG_2 }]
+    })
+
+    const initialList = listArchiveBatches(db, unit.unitId)
+    expect(initialList.map((b) => [b.batchId, b.archiveYear, b.yearInferred])).toEqual([
+      ['2025年正常晋升薪级', 2025, true],
+      ['2026-12-15 自动采集', 2024, true]
+    ])
+
+    // 财务手动修改批次 A 的年度、类别与展示标题
+    const savedMeta = saveArchiveBatchMetadata(
+      db,
+      unit.unitId,
+      {
+        batchId: '2026-12-15 自动采集',
+        archiveYear: 2024,
+        changeType: 'salary_standard',
+        title: '2024年调整工资标准'
+      },
+      '财务甲'
+    )
+    expect(savedMeta.yearInferred).toBe(false)
+    expect(savedMeta.title).toBe('2024年调整工资标准')
+
+    const updatedList = listArchiveBatches(db, unit.unitId)
+    const batchA = updatedList.find((b) => b.batchId === '2026-12-15 自动采集')!
+    expect(batchA.archiveYear).toBe(2024)
+    expect(batchA.changeType).toBe('salary_standard')
+    expect(batchA.title).toBe('2024年调整工资标准')
+    expect(batchA.yearInferred).toBe(false)
+
+    // 发布载荷应携带年度、变动类别、批次标题与每条记录的起薪年月
+    const payload = buildArchiveBatchPublishPayload(
+      db,
+      originalsRoot,
+      unit,
+      '2026-12-15 自动采集',
+      '财务甲',
+      { includeCompressedImages: false }
+    )
+    expect(payload.archiveYear).toBe(2024)
+    expect(payload.changeType).toBe('salary_standard')
+    expect(payload.batchTitle).toBe('2024年调整工资标准')
+    expect(payload.items).toHaveLength(2)
+    expect(payload.items.every((it) => it.effectiveMonth === '2024.07')).toBe(true)
   })
 })

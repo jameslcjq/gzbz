@@ -16,7 +16,7 @@ import type {
   ArchiveUnitInfo
 } from '../../shared/archiveTypes'
 import { getUniqueDataOutputPath } from '../config/paths'
-import { listArchiveBatchPages } from './archiveService'
+import { getArchiveBatchMetadata, listArchiveBatchPages } from './archiveService'
 import { buildSchoolTeacherIndex, getEnrichedArchivePageDetail } from './archiveAutoMatchService'
 import { readArchiveOriginal } from './archiveStorage'
 
@@ -269,8 +269,13 @@ export function getArchiveBatchPublishState(
     return (a.rowIndex ?? -1) - (b.rowIndex ?? -1)
   })
 
+  const batchMeta = getArchiveBatchMetadata(db, unitId, batchId)
   return {
     batchId,
+    archiveYear: batchMeta.archiveYear,
+    changeType: batchMeta.changeType,
+    title: batchMeta.title,
+    yearInferred: batchMeta.yearInferred,
     status: meta.status,
     publishedAt: meta.publishedAt,
     publishedBy: meta.publishedBy,
@@ -418,6 +423,26 @@ export function compressOriginalUnderLimit(
   }
 }
 
+function extractRowEffectiveMonth(fields: Record<string, string>, rawCells: string[]): string {
+  for (const key of ['起薪年月', '起薪时间', '变动时间']) {
+    const val = String(fields[key] ?? '').trim()
+    const m = /(20\d{2})[.\-/](0?[1-9]|1[0-2])/.exec(val)
+    if (m) return `${m[1]}.${m[2].padStart(2, '0')}`
+  }
+  let best = ''
+  let bestNum = 0
+  for (let idx = 4; idx < rawCells.length; idx += 1) {
+    const m = /(?:^|[^\d])(20\d{2})[.\-/](0?[1-9]|1[0-2])(?:[^\d]|$)/.exec(String(rawCells[idx] ?? '').trim())
+    if (!m) continue
+    const num = Number(m[1]) * 100 + Number(m[2])
+    if (num > bestNum) {
+      bestNum = num
+      best = `${m[1]}.${m[2].padStart(2, '0')}`
+    }
+  }
+  return best
+}
+
 /** 生成标准化发布载荷（对齐服务中台规范：整页压缩图 + 白名单坐标 + 结构化变动明细，仅含 ready 行）。 */
 export function buildArchiveBatchPublishPayload(
   db: Database,
@@ -454,6 +479,7 @@ export function buildArchiveBatchPublishPayload(
         identityHash,
         identityMask: row.matchedTeacher?.identityMask ?? '',
         teacherName: row.matchedTeacher?.name ?? row.structured?.name ?? '',
+        effectiveMonth: extractRowEffectiveMonth(row.structured?.fields ?? {}, row.latestRevision?.reviewedCells ?? row.rawCells),
         rowBox: layout?.rowBoxes[row.rowId] ?? null,
         changeSummary: row.structured?.changeSummary ?? '',
         fields: row.structured?.fields ?? {}
@@ -502,6 +528,9 @@ export function buildArchiveBatchPublishPayload(
     unitKey: unit.unitKey,
     schoolUid: unit.schoolUid,
     batchId,
+    archiveYear: publishState.archiveYear,
+    changeType: publishState.changeType,
+    batchTitle: publishState.title,
     status: publishState.status,
     generatedAt: new Date().toISOString(),
     generatedBy: actor,

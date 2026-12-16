@@ -811,6 +811,10 @@ const salaryApi = {
       batchId: string
     ): Promise<import('@shared/archiveTypes').ArchiveBatchPublishState> =>
       ipcRenderer.invoke('payroll-archive:recall-batch', batchId),
+    updateBatchMeta: (
+      input: import('@shared/archiveTypes').ArchiveUpdateBatchMetaInput
+    ): Promise<import('@shared/archiveTypes').ArchiveBatchMetadata> =>
+      ipcRenderer.invoke('payroll-archive:update-batch-meta', input),
     exportPublishPackage: (
       batchId: string
     ): Promise<import('@shared/archiveTypes').ArchiveExportPublishPackageResult> =>

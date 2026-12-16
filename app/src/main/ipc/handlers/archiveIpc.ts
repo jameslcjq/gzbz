@@ -54,6 +54,7 @@ import {
   recordArchiveEvent,
   recordArchiveOcrRun,
   revokeArchiveBinding,
+  saveArchiveBatchMetadata,
   saveArchiveReviewRevision
 } from '../../services/archiveService'
 import {
@@ -84,6 +85,7 @@ import type {
   ArchiveBatchCreatePeopleResult,
   ArchiveBatchCreatePersonItem,
   ArchiveBatchImportResult,
+  ArchiveBatchMetadata,
   ArchiveBatchOcrResult,
   ArchiveBatchPublishState,
   ArchiveBatchSummary,
@@ -113,7 +115,8 @@ import type {
   ArchiveSalaryPersonLookupInput,
   ArchiveSalaryPersonLookupResult,
   ArchiveSaveRevisionInput,
-  ArchiveTeacherCandidate
+  ArchiveTeacherCandidate,
+  ArchiveUpdateBatchMetaInput
 } from '../../../shared/archiveTypes'
 
 function getForbiddenRoots(): string[] {
@@ -669,6 +672,25 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
       return recallArchiveBatch(database, unit.unitId, String(batchId ?? '').trim(), unit.unitKey, actor)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:update-batch-meta',
+    async (_event, input: ArchiveUpdateBatchMetaInput): Promise<ArchiveBatchMetadata> => {
+      const actor = resolveSessionActor()
+      const { database, unit } = await resolveCurrentArchiveUnit()
+      return saveArchiveBatchMetadata(
+        database,
+        unit.unitId,
+        {
+          batchId: String(input?.batchId ?? '').trim(),
+          archiveYear: Number(input?.archiveYear),
+          changeType: input?.changeType ?? '',
+          title: String(input?.title ?? '').trim()
+        },
+        actor
+      )
     }
   )
 

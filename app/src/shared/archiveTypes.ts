@@ -22,8 +22,36 @@ export type ArchiveOverview = {
   }
 }
 
+export type ArchiveBatchChangeType =
+  | 'salary_standard'
+  | 'grade_promotion'
+  | 'post_appointment'
+  | 'probation_regular'
+  | 'other'
+
+export type ArchiveBatchMetadata = {
+  batchId: string
+  archiveYear: number
+  changeType: ArchiveBatchChangeType | ''
+  title: string
+  yearInferred: boolean
+  updatedAt?: string | null
+  updatedBy?: string | null
+}
+
+export type ArchiveUpdateBatchMetaInput = {
+  batchId: string
+  archiveYear: number
+  changeType?: ArchiveBatchChangeType | ''
+  title?: string
+}
+
 export type ArchiveBatchSummary = {
   batchId: string
+  archiveYear: number
+  changeType: ArchiveBatchChangeType | ''
+  title: string
+  yearInferred: boolean
   pageCount: number
   minPageNo: number
   maxPageNo: number
@@ -502,6 +530,10 @@ export type ArchiveBatchIssueItem = {
 
 export type ArchiveBatchPublishState = {
   batchId: string
+  archiveYear: number
+  changeType: ArchiveBatchChangeType | ''
+  title: string
+  yearInferred: boolean
   status: ArchiveBatchPublishStatus
   publishedAt: string | null
   publishedBy: string | null
@@ -525,6 +557,7 @@ export type ArchivePublishPayloadItem = {
   identityHash: string
   identityMask: string
   teacherName: string
+  effectiveMonth: string
   rowBox: ArchiveMaskRect | null
   changeSummary: string
   fields: Record<string, string>
@@ -549,6 +582,9 @@ export type ArchiveBatchPublishPayload = {
   unitKey: string
   schoolUid: string | null
   batchId: string
+  archiveYear: number
+  changeType: ArchiveBatchChangeType | ''
+  batchTitle: string
   status: ArchiveBatchPublishStatus
   generatedAt: string
   generatedBy: string

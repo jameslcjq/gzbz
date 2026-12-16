@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { PermissionId } from '@shared/permissions'
 import type {
   ArchiveAuditSummary,
+  ArchiveBatchChangeType,
   ArchiveBatchImportResult,
   ArchiveBatchIssueItem,
   ArchiveBatchIssueKind,
@@ -54,7 +55,103 @@ const watcherBusy = ref(false)
 const ocrStatus = ref<ArchiveOcrEngineStatus | null>(null)
 
 const batches = ref<ArchiveBatchSummary[]>([])
+const selectedYearFilter = ref<'all' | number>('all')
 const selectedBatchId = ref('')
+const batchMetaDialogVisible = ref(false)
+const batchMetaSaving = ref(false)
+const batchMetaForm = ref<{
+  batchId: string
+  archiveYear: number
+  changeType: ArchiveBatchChangeType | ''
+  title: string
+}>({
+  batchId: '',
+  archiveYear: new Date().getFullYear(),
+  changeType: '',
+  title: ''
+})
+
+const BATCH_CHANGE_TYPE_OPTIONS: Array<{ value: ArchiveBatchChangeType | ''; label: string; shortLabel: string }> = [
+  { value: '', label: '未分类', shortLabel: '' },
+  { value: 'salary_standard', label: '调整工资标准', shortLabel: '调标' },
+  { value: 'grade_promotion', label: '正常晋升薪级', shortLabel: '晋薪' },
+  { value: 'post_appointment', label: '岗位聘任变动', shortLabel: '聘任' },
+  { value: 'probation_regular', label: '转正定级', shortLabel: '转正' },
+  { value: 'other', label: '其他变动', shortLabel: '其他' }
+]
+
+function batchChangeTypeLabel(type?: ArchiveBatchChangeType | '', short = false): string {
+  if (!type) return ''
+  const item = BATCH_CHANGE_TYPE_OPTIONS.find((o) => o.value === type)
+  if (!item) return ''
+  return short ? item.shortLabel : item.label
+}
+
+const availableBatchYears = computed<number[]>(() => {
+  const set = new Set<number>()
+  for (const b of batches.value) {
+    if (b.archiveYear) set.add(b.archiveYear)
+  }
+  return Array.from(set).sort((a, b) => b - a)
+})
+
+const filteredBatches = computed<ArchiveBatchSummary[]>(() => {
+  if (selectedYearFilter.value === 'all') return batches.value
+  return batches.value.filter((b) => b.archiveYear === selectedYearFilter.value)
+})
+
+const currentBatchSummary = computed<ArchiveBatchSummary | null>(
+  () => batches.value.find((b) => b.batchId === selectedBatchId.value) ?? null
+)
+
+function openBatchMetaDialog(): void {
+  const cur = currentBatchSummary.value
+  if (!cur) return
+  batchMetaForm.value = {
+    batchId: cur.batchId,
+    archiveYear: cur.archiveYear,
+    changeType: cur.changeType ?? '',
+    title: cur.title || cur.batchId
+  }
+  batchMetaDialogVisible.value = true
+}
+
+async function saveBatchMetaDialog(): Promise<void> {
+  if (!batchMetaForm.value.batchId) return
+  const year = Number(batchMetaForm.value.archiveYear)
+  if (!Number.isInteger(year) || year < 1990 || year > 2099) {
+    ElMessage.warning('请输入 1990 至 2099 之间的有效年度')
+    return
+  }
+  batchMetaSaving.value = true
+  try {
+    await window.salaryApi.payrollArchive.updateBatchMeta({
+      batchId: String(batchMetaForm.value.batchId),
+      archiveYear: year,
+      changeType: (batchMetaForm.value.changeType || '') as ArchiveBatchChangeType | '',
+      title: String(batchMetaForm.value.title ?? '').trim()
+    })
+    markEditedIfPublished()
+    batchMetaDialogVisible.value = false
+    if (selectedYearFilter.value !== 'all' && selectedYearFilter.value !== year) {
+      selectedYearFilter.value = year
+    }
+    ElMessage.success('批次年度与标题已更新')
+    await refreshAll()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    batchMetaSaving.value = false
+  }
+}
+
+watch(selectedYearFilter, (year) => {
+  if (year === 'all') return
+  const list = filteredBatches.value
+  if (list.length > 0 && !list.some((b) => b.batchId === selectedBatchId.value)) {
+    void loadBatch(list[0].batchId)
+  }
+})
 const batchPublishState = ref<ArchiveBatchPublishState | null>(null)
 const pages = ref<ArchivePageSummary[]>([])
 const selectedPageId = ref('')
@@ -1269,7 +1366,16 @@ onBeforeUnmount(() => {
     <template v-if="activeTab === 'workspace'">
       <section v-if="selectedBatchId && batchPublishState" class="publish-bar">
         <div class="publish-summary">
-          <strong class="batch-title">{{ selectedBatchId }}</strong>
+          <el-tag size="small" effect="plain" type="primary" :title="batchPublishState.yearInferred ? '系统按表内起薪年月自动推断，点右侧「编辑」可修改' : '已确认所属年度'">
+            {{ batchPublishState.archiveYear }}年
+          </el-tag>
+          <strong class="batch-title">{{ batchPublishState.title || selectedBatchId }}</strong>
+          <el-tag v-if="batchPublishState.changeType" size="small" effect="plain">
+            {{ batchChangeTypeLabel(batchPublishState.changeType, true) }}
+          </el-tag>
+          <el-button v-if="canReview" size="small" text type="primary" @click="openBatchMetaDialog">
+            编辑
+          </el-button>
           <el-tag :type="publishStatusMeta.type" size="small">{{ publishStatusMeta.label }}</el-tag>
           <el-tag v-if="batchDirtySincePublish" type="warning" size="small">已修改 · 待更新</el-tag>
           <span class="stat-pill ok">就绪 {{ batchPublishState.readyRowCount }}</span>
@@ -1365,18 +1471,34 @@ onBeforeUnmount(() => {
       <!-- 主体三栏：占满剩余高度 -->
       <div class="workspace-grid">
         <aside class="sidebar-pane">
-          <template v-if="batches.length > 1">
-            <div class="pane-title">批次（{{ batches.length }}）</div>
+          <template v-if="batches.length > 1 || availableBatchYears.length > 1">
+            <div class="pane-title-row">
+              <span class="pane-title">批次（{{ filteredBatches.length }}）</span>
+              <el-select
+                v-if="availableBatchYears.length > 1"
+                v-model="selectedYearFilter"
+                size="small"
+                class="year-filter-select"
+              >
+                <el-option label="全部年份" value="all" />
+                <el-option v-for="y in availableBatchYears" :key="y" :label="`${y}年`" :value="y" />
+              </el-select>
+            </div>
             <div class="batch-list">
               <div
-                v-for="b in batches"
+                v-for="b in filteredBatches"
                 :key="b.batchId"
                 class="list-item"
                 :class="{ active: b.batchId === selectedBatchId }"
                 @click="loadBatch(b.batchId)"
               >
-                <div class="item-main">{{ b.batchId }}</div>
-                <div class="item-sub">{{ b.pageCount }} 页</div>
+                <div class="item-main">
+                  <span class="batch-year-badge">{{ b.archiveYear }}</span>
+                  <span class="batch-name-ellipsis">{{ b.title || b.batchId }}</span>
+                </div>
+                <div class="item-sub">
+                  {{ b.pageCount }} 页{{ b.changeType ? ` · ${batchChangeTypeLabel(b.changeType, true)}` : '' }}
+                </div>
               </div>
             </div>
           </template>
@@ -1634,12 +1756,20 @@ onBeforeUnmount(() => {
             v-if="batches.length > 1"
             :model-value="selectedBatchId"
             size="small"
-            style="width: 200px"
+            style="width: 240px"
             @change="(val: string) => loadBatch(val)"
           >
-            <el-option v-for="b in batches" :key="b.batchId" :label="`${b.batchId} (${b.pageCount}页)`" :value="b.batchId" />
+            <el-option
+              v-for="b in batches"
+              :key="b.batchId"
+              :label="`[${b.archiveYear}年] ${b.title || b.batchId} (${b.pageCount}页)`"
+              :value="b.batchId"
+            />
           </el-select>
-          <strong v-else>{{ selectedBatchId }}</strong>
+          <strong v-else>
+            [{{ batchPublishState?.archiveYear ?? currentBatchSummary?.archiveYear }}年]
+            {{ batchPublishState?.title || selectedBatchId }}
+          </strong>
           <el-tag v-if="batchPublishState" :type="publishStatusMeta.type" size="small">{{ publishStatusMeta.label }}</el-tag>
           <el-tag v-if="batchDirtySincePublish" type="warning" size="small">已修改 · 待更新</el-tag>
         </div>
@@ -1784,6 +1914,44 @@ onBeforeUnmount(() => {
     <div v-if="isDraggingFiles" class="drop-overlay">
       <span>松开鼠标即可导入 JPG / PNG 扫描件</span>
     </div>
+
+    <!-- 编辑批次年度与标题弹窗 -->
+    <el-dialog v-model="batchMetaDialogVisible" title="编辑批次年度与名称" width="440px">
+      <el-form label-width="84px" size="small">
+        <el-form-item label="所属年度">
+          <el-input-number
+            v-model="batchMetaForm.archiveYear"
+            :min="1990"
+            :max="2099"
+            :step="1"
+            controls-position="right"
+            style="width: 150px"
+          />
+          <span class="meta-hint">按调资所属年度归类（非扫描日期）</span>
+        </el-form-item>
+        <el-form-item label="变动类别">
+          <el-select v-model="batchMetaForm.changeType" style="width: 100%" placeholder="可选">
+            <el-option
+              v-for="opt in BATCH_CHANGE_TYPE_OPTIONS"
+              :key="opt.value || 'none'"
+              :label="opt.label"
+              :value="opt.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="批次名称">
+          <el-input
+            v-model="batchMetaForm.title"
+            maxlength="80"
+            placeholder="例如：2024年调整工资标准 / 2025年7月岗位聘任"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchMetaDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="batchMetaSaving" @click="saveBatchMetaDialog">保存</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 改 OCR 错字并自动重配弹窗 -->
     <el-dialog v-model="fixDialogVisible" title="修正识别错字并重新自动匹配" width="640px">
@@ -2313,6 +2481,39 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 2px;
   flex-wrap: wrap;
+}
+.pane-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.pane-title-row .pane-title {
+  margin-bottom: 0;
+}
+.year-filter-select {
+  width: 82px;
+}
+.batch-year-badge {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 600;
+}
+.batch-name-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.meta-hint {
+  margin-left: 8px;
+  font-size: 11.5px;
+  color: var(--text-3);
 }
 .rotate-pending-bar {
   display: flex;
