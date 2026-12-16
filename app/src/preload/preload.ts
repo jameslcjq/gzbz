@@ -819,6 +819,10 @@ const salaryApi = {
       probeRemote?: boolean
     ): Promise<import('@shared/archiveTypes').ArchiveHubConnectionConfig> =>
       ipcRenderer.invoke('payroll-archive:hub:status', probeRemote),
+    connectHubByLicense: (
+      financeCode?: string
+    ): Promise<import('@shared/archiveTypes').ArchiveHubConnectionConfig> =>
+      ipcRenderer.invoke('payroll-archive:hub:connect-license', financeCode),
     saveHubConfig: (
       input: import('@shared/archiveTypes').ArchiveHubSaveConfigInput
     ): Promise<import('@shared/archiveTypes').ArchiveHubConnectionConfig> =>

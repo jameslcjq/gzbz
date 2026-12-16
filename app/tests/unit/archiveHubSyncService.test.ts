@@ -23,6 +23,7 @@ import {
 } from '../../src/main/services/archiveService'
 import { autoMatchArchivePageRows } from '../../src/main/services/archiveAutoMatchService'
 import {
+  connectArchiveHubByLicense,
   DEFAULT_ARCHIVE_HUB_BASE_URL,
   getArchiveHubStatus,
   loginArchiveHubUser,
@@ -369,5 +370,50 @@ describe('服务中台档案查验图推送与撤回（client/v1 + R2 预签名�
     expect(recalled.revokedCount).toBe(1)
     expect(recalled.failedCount).toBe(0)
     expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/archive-images/pages/apg-remote-2/revoke'))).toBe(true)
+  })
+
+  it('3. 通过 6 位财政编码 + 本机软件授权码零配置自动直连服务中台', async () => {
+    const receivedBodies: unknown[] = []
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input)
+      if (url === `${DEFAULT_ARCHIVE_HUB_BASE_URL}/api/client/v1/auth/license-session`) {
+        receivedBodies.push(JSON.parse(String(init?.body ?? '{}')))
+        return jsonRes({
+          ok: true,
+          data: {
+            instanceUid: 'ci-auto-1',
+            token: 'ptk_auto_session_token',
+            tokenType: 'Bearer',
+            expiresAt: Date.now() + 3_600_000,
+            school: { schoolUid: 'school-24', name: '沭阳塘沟高级中学', financeCode: '019124' },
+            account: { accountUid: 'acc-cw', loginName: '019124cw', displayName: '沭阳塘沟高级中学财务', roles: ['school_finance'] },
+            capabilities: {
+              archiveImages: { platformEnabled: true, schoolEnabled: true, teacherSelfViewEnabled: true, maxBytes: 1_048_576 }
+            }
+          }
+        })
+      }
+      return jsonRes({ ok: false, error: { code: 'not_found', message: url } }, 404)
+    }
+
+    const st = await connectArchiveHubByLicense(undefined, {
+      configPath: join(root, 'hub-license-only.json'),
+      fetchImpl: mockFetch,
+      clientVersion: '2.6.81',
+      licenseProvider: async () => ({
+        financeCode: '019124',
+        licenseKey: 'LIC-TEST-019124',
+        deviceId: 'dev-hw-001',
+        deviceName: 'FIN-PC-01',
+        hardware: 'hw-fp-001'
+      })
+    })
+    expect(st.loggedIn).toBe(true)
+    expect(st.schoolUid).toBe('school-24')
+    expect(st.financeCode).toBe('019124')
+    expect(st.schoolEnabled).toBe(true)
+    expect(receivedBodies).toHaveLength(1)
+    expect((receivedBodies[0] as Record<string, unknown>).financeCode).toBe('019124')
+    expect((receivedBodies[0] as Record<string, unknown>).licenseKey).toBe('LIC-TEST-019124')
   })
 })

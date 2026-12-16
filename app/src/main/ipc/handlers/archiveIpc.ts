@@ -80,6 +80,7 @@ import {
   recallArchiveBatch
 } from '../../services/archivePublishService'
 import {
+  connectArchiveHubByLicense,
   getArchiveHubStatus,
   loginArchiveHubUser,
   logoutArchiveHubUser,
@@ -712,6 +713,13 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     'payroll-archive:hub:status',
     async (_event, probeRemote?: boolean): Promise<ArchiveHubConnectionConfig> => {
       return getArchiveHubStatus({ probeRemote: probeRemote !== false })
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:hub:connect-license',
+    async (_event, financeCode?: string): Promise<ArchiveHubConnectionConfig> => {
+      return connectArchiveHubByLicense(financeCode ? String(financeCode).trim() : undefined)
     }
   )
 

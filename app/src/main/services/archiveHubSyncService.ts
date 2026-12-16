@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Database } from 'better-sqlite3'
 import type {
@@ -15,6 +16,9 @@ import type {
 import { dataRoot } from '../config/paths'
 import { buildSchoolTeacherIndex, getEnrichedArchivePageDetail } from './archiveAutoMatchService'
 import { getArchiveBatchMetadata } from './archiveService'
+import { getHardwareIdentity } from './hardwareFingerprint'
+import { getSavedLicenseKey } from './licenseService'
+import { readUnitSettings } from './unitSettings'
 
 const HUB_CONFIG_FILE = 'archive-hub-client.json'
 const HUB_PAGE_TARGET_PREFIX = 'hub-page:'
@@ -83,6 +87,13 @@ export type ArchiveHubRuntimeOptions = {
   clientVersion?: string
   fetchImpl?: typeof fetch
   now?: () => number
+  licenseProvider?: () => Promise<{
+    financeCode: string
+    licenseKey: string
+    deviceId: string
+    deviceName: string
+    hardware: string
+  }>
 }
 
 const rosterCache = new Map<string, { fetchedAt: number; items: HubRosterItem[] }>()
@@ -269,23 +280,177 @@ function emptyConnectionConfig(): ArchiveHubConnectionConfig {
   }
 }
 
-/** 查询当前中台配置状态，并（在已配置时）通过 /bootstrap 实时探测本校档案查验图开关。 */
+async function resolveLocalLicenseCredentials(
+  financeCodeOverride?: string,
+  options: ArchiveHubRuntimeOptions = {}
+): Promise<{
+  financeCode: string
+  licenseKey: string
+  deviceId: string
+  deviceName: string
+  hardware: string
+}> {
+  if (options.licenseProvider) {
+    const provided = await options.licenseProvider()
+    return {
+      ...provided,
+      financeCode: String(financeCodeOverride ?? '').trim() || provided.financeCode
+    }
+  }
+  const unit = await readUnitSettings()
+  const financeCode = String(financeCodeOverride ?? '').trim() || String(unit.unitImportCode ?? '').trim()
+  const licenseKey = getSavedLicenseKey()
+  const hw = await getHardwareIdentity()
+  return {
+    financeCode,
+    licenseKey,
+    deviceId: hw.deviceId,
+    deviceName: os.hostname() || 'desktop',
+    hardware: hw.hardware
+  }
+}
+
+/** 通过本机 6 位财政编码 + 已激活软件授权码静默换取服务中台会话，无需手工填写实例令牌或账号密码。 */
+export async function connectArchiveHubByLicense(
+  financeCodeOverride?: string,
+  options: ArchiveHubRuntimeOptions = {}
+): Promise<ArchiveHubConnectionConfig> {
+  const configPath = getHubConfigPath(options.configPath)
+  const prev = readStoredConfig(configPath)
+  const baseUrl = normalizeHubBaseUrl(prev?.baseUrl || DEFAULT_ARCHIVE_HUB_BASE_URL)
+  const creds = await resolveLocalLicenseCredentials(financeCodeOverride, options)
+  if (!/^\d{6}$/.test(creds.financeCode)) {
+    throw new Error('请先在「单位设置」中填写 6 位财政编码（例如 019124）')
+  }
+  if (!creds.licenseKey) {
+    throw new Error('当前客户端尚未激活软件授权码，授权激活后自动开通中台发布')
+  }
+
+  const fetchFn = options.fetchImpl ?? fetch
+  const url = `${baseUrl}/api/client/v1/auth/license-session`
+  let res: Response
+  try {
+    res = await fetchFn(url, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Protocol-Version': CLIENT_PROTOCOL_VERSION,
+        'X-Client-App': CLIENT_APP_CODE,
+        'X-Client-Version': getClientVersion(options.clientVersion)
+      },
+      body: JSON.stringify({
+        financeCode: creds.financeCode,
+        licenseKey: creds.licenseKey,
+        deviceId: creds.deviceId,
+        deviceName: creds.deviceName,
+        hardware: creds.hardware
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    })
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    throw new Error(`无法连接服务中台（${msg}）`)
+  }
+
+  type LicenseSessionData = {
+    instanceUid: string
+    token: string
+    expiresAt: number
+    school: { schoolUid: string; name: string; financeCode: string }
+    account: { accountUid: string; loginName: string; displayName: string; roles: string[] }
+    capabilities?: {
+      archiveImages?: {
+        platformEnabled: boolean
+        schoolEnabled: boolean
+        teacherSelfViewEnabled: boolean
+        maxBytes: number
+      }
+    }
+  }
+
+  let parsed: HubEnvelope<LicenseSessionData> | null = null
+  try {
+    parsed = (await res.json()) as HubEnvelope<LicenseSessionData>
+  } catch {
+    throw new Error(`服务中台返回格式异常（HTTP ${res.status}）`)
+  }
+  if (!res.ok || !parsed?.ok || !parsed.data) {
+    const code = parsed?.error?.code ? `[${parsed.error.code}] ` : ''
+    const message = parsed?.error?.message || `授权直连服务中台失败（HTTP ${res.status}）`
+    throw new Error(`${code}${message}`)
+  }
+
+  const d = parsed.data
+  writeStoredConfig(configPath, {
+    baseUrl,
+    instanceUid: d.instanceUid,
+    instanceTokenEnc: prev?.instanceTokenEnc ?? '',
+    userTokenEnc: encodeSecret(d.token),
+    userTokenExpiresAt: d.expiresAt,
+    userDisplayName: d.account.displayName,
+    userLoginName: d.account.loginName,
+    userRoles: d.account.roles,
+    schoolUid: d.school.schoolUid,
+    schoolName: d.school.name,
+    financeCode: d.school.financeCode
+  })
+  rosterCache.clear()
+
+  const cap = d.capabilities?.archiveImages
+  return {
+    configured: true,
+    baseUrl,
+    instanceUid: d.instanceUid,
+    hasInstanceToken: Boolean(prev?.instanceTokenEnc),
+    loggedIn: true,
+    userDisplayName: d.account.displayName,
+    userLoginName: d.account.loginName,
+    userRoles: d.account.roles,
+    userTokenExpiresAt: d.expiresAt,
+    schoolUid: d.school.schoolUid,
+    schoolName: d.school.name,
+    financeCode: d.school.financeCode,
+    platformEnabled: Boolean(cap?.platformEnabled),
+    schoolEnabled: Boolean(cap?.schoolEnabled),
+    teacherSelfViewEnabled: Boolean(cap?.teacherSelfViewEnabled),
+    maxBytes: cap?.maxBytes && cap.maxBytes > 0 ? cap.maxBytes : DEFAULT_MAX_BYTES
+  }
+}
+
+/** 查询当前中台配置状态，未连接或会话过期时自动尝试通过本机财政编码 + 软件授权静默连接。 */
 export async function getArchiveHubStatus(
   options: ArchiveHubRuntimeOptions & { probeRemote?: boolean } = {}
 ): Promise<ArchiveHubConnectionConfig> {
   const configPath = getHubConfigPath(options.configPath)
   const stored = readStoredConfig(configPath)
-  if (!stored || !stored.baseUrl || !stored.instanceUid) {
-    return emptyConnectionConfig()
+  const nowMs = (options.now ?? Date.now)()
+
+  const instanceToken = decodeSecret(stored?.instanceTokenEnc)
+  const rawUserToken = decodeSecret(stored?.userTokenEnc)
+  const userValid = Boolean(rawUserToken && (!stored?.userTokenExpiresAt || stored.userTokenExpiresAt > nowMs + 30_000))
+
+  if ((!stored || !userValid) && options.probeRemote !== false) {
+    try {
+      return await connectArchiveHubByLicense(undefined, options)
+    } catch {
+      // 授权未激活/离线/未配财政编码时静默回退本地状态，不阻塞离线工作
+    }
   }
 
-  const nowMs = (options.now ?? Date.now)()
-  const instanceToken = decodeSecret(stored.instanceTokenEnc)
-  const rawUserToken = decodeSecret(stored.userTokenEnc)
-  const userValid = Boolean(rawUserToken && (!stored.userTokenExpiresAt || stored.userTokenExpiresAt > nowMs + 30_000))
+  if (!stored || !stored.baseUrl || !stored.instanceUid) {
+    const empty = emptyConnectionConfig()
+    try {
+      const creds = await resolveLocalLicenseCredentials(undefined, options)
+      if (creds.financeCode) empty.financeCode = creds.financeCode
+    } catch {
+      // ignore
+    }
+    return empty
+  }
 
   const baseStatus: ArchiveHubConnectionConfig = {
-    configured: Boolean(stored.baseUrl && stored.instanceUid && instanceToken),
+    configured: Boolean(stored.baseUrl && stored.instanceUid && (instanceToken || userValid)),
     baseUrl: stored.baseUrl,
     instanceUid: stored.instanceUid,
     hasInstanceToken: Boolean(instanceToken),
@@ -479,25 +644,27 @@ export async function logoutArchiveHubUser(
   return getArchiveHubStatus({ ...options, probeRemote: false })
 }
 
-function requireLoggedInHubContext(options: ArchiveHubRuntimeOptions): {
+async function requireLoggedInHubContext(options: ArchiveHubRuntimeOptions): Promise<{
   baseUrl: string
   instanceUid: string
   userToken: string
   schoolUid: string
   userRoles: string[]
-} {
+}> {
   const configPath = getHubConfigPath(options.configPath)
-  const stored = readStoredConfig(configPath)
-  if (!stored || !stored.baseUrl || !stored.instanceUid) {
-    throw new Error('尚未配置服务中台连接，请先点击「中台连接」完成配置。')
-  }
+  let stored = readStoredConfig(configPath)
   const nowMs = (options.now ?? Date.now)()
-  const userToken = decodeSecret(stored.userTokenEnc)
-  if (!userToken || (stored.userTokenExpiresAt && stored.userTokenExpiresAt <= nowMs + 15_000)) {
-    throw new Error('中台账号未登录或凭证已过期，请点击「中台连接」重新登录。')
+  let userToken = decodeSecret(stored?.userTokenEnc)
+  const expired = !userToken || Boolean(stored?.userTokenExpiresAt && stored.userTokenExpiresAt <= nowMs + 15_000)
+
+  if (!stored || !stored.baseUrl || !stored.instanceUid || !stored.schoolUid || expired) {
+    await connectArchiveHubByLicense(undefined, options)
+    stored = readStoredConfig(configPath)
+    userToken = decodeSecret(stored?.userTokenEnc)
   }
-  if (!stored.schoolUid) {
-    throw new Error('尚未获取学校标识（schoolUid），请重新测试并保存中台连接。')
+
+  if (!stored || !stored.baseUrl || !stored.instanceUid || !stored.schoolUid || !userToken) {
+    throw new Error('服务中台自动鉴权未就绪，请检查本机 6 位财政编码与软件授权状态。')
   }
   return {
     baseUrl: stored.baseUrl,
@@ -824,7 +991,7 @@ export async function publishArchivePageToHub(
   actor: string,
   options: ArchiveHubRuntimeOptions = {}
 ): Promise<ArchiveHubPublishPageResult> {
-  const ctx = requireLoggedInHubContext(options)
+  const ctx = await requireLoggedInHubContext(options)
   const fetchFn = options.fetchImpl ?? fetch
   const teachers = buildSchoolTeacherIndex(db, unitKey)
   const detail = getEnrichedArchivePageDetail(db, unitId, input.pageId, unitKey, teachers)
@@ -1105,7 +1272,7 @@ export async function recallArchiveBatchFromHub(
   reason = '经办人在桌面端撤回批次发布',
   options: ArchiveHubRuntimeOptions = {}
 ): Promise<ArchiveHubRecallBatchResult> {
-  const ctx = requireLoggedInHubContext(options)
+  const ctx = await requireLoggedInHubContext(options)
   const pages = db
     .prepare<[string, string], { page_id: string }>(
       'SELECT page_id FROM archive_pages WHERE unit_id = ? AND batch_id = ? ORDER BY page_no ASC'

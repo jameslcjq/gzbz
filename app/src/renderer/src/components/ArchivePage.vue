@@ -172,17 +172,8 @@ const publishBusy = ref(false)
 const hubSyncProgress = ref('')
 const hubStatus = ref<ArchiveHubConnectionConfig | null>(null)
 const hubDialogVisible = ref(false)
-const hubSaving = ref(false)
-const hubLoggingIn = ref(false)
-const hubConfigForm = ref({
-  baseUrl: 'https://jyj.yunbg.vip',
-  instanceUid: '',
-  instanceToken: ''
-})
-const hubLoginForm = ref({
-  loginName: '',
-  password: ''
-})
+const hubConnecting = ref(false)
+const hubFinanceCodeInput = ref('')
 
 const originalPreview = ref<ArchiveOriginalPreview | null>(null)
 const orientedOriginalUrl = ref('')
@@ -1035,64 +1026,29 @@ async function openHubDialog(): Promise<void> {
   try {
     const st = await window.salaryApi.payrollArchive.getHubStatus(true)
     hubStatus.value = st
-    hubConfigForm.value = {
-      baseUrl: st.baseUrl || 'https://jyj.yunbg.vip',
-      instanceUid: st.instanceUid || '',
-      instanceToken: ''
-    }
-    hubLoginForm.value = {
-      loginName: st.userLoginName || '',
-      password: ''
-    }
+    hubFinanceCodeInput.value = st.financeCode || ''
   } catch (error) {
     ElMessage.warning(error instanceof Error ? error.message : String(error))
   }
 }
 
-async function saveHubConfigAction(): Promise<void> {
-  hubSaving.value = true
+async function connectHubByLicenseAction(): Promise<void> {
+  hubConnecting.value = true
   try {
-    const st = await window.salaryApi.payrollArchive.saveHubConfig({
-      baseUrl: String(hubConfigForm.value.baseUrl ?? '').trim(),
-      instanceUid: String(hubConfigForm.value.instanceUid ?? '').trim(),
-      instanceToken: String(hubConfigForm.value.instanceToken ?? '').trim() || undefined
-    })
+    const st = await window.salaryApi.payrollArchive.connectHubByLicense(
+      String(hubFinanceCodeInput.value ?? '').trim() || undefined
+    )
     hubStatus.value = st
-    hubConfigForm.value.instanceToken = ''
-    ElMessage.success(`已连接服务中台：${st.schoolName || st.schoolUid}`)
+    hubFinanceCodeInput.value = st.financeCode || hubFinanceCodeInput.value
+    ElMessage.success(
+      st.schoolEnabled
+        ? `已通过本机授权自动连接：${st.schoolName}（${st.financeCode}）`
+        : `已连接 ${st.schoolName}，但本校尚未在服务中台开启「档案查验图」开关`
+    )
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   } finally {
-    hubSaving.value = false
-  }
-}
-
-async function loginHubAction(): Promise<void> {
-  hubLoggingIn.value = true
-  try {
-    const st = await window.salaryApi.payrollArchive.loginHubUser({
-      loginName: String(hubLoginForm.value.loginName ?? '').trim(),
-      password: String(hubLoginForm.value.password ?? '')
-    })
-    hubStatus.value = st
-    hubLoginForm.value.password = ''
-    ElMessage.success(`已登录服务中台账号：${st.userDisplayName || st.userLoginName}`)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    hubLoggingIn.value = false
-  }
-}
-
-async function logoutHubAction(): Promise<void> {
-  hubLoggingIn.value = true
-  try {
-    hubStatus.value = await window.salaryApi.payrollArchive.logoutHubUser()
-    ElMessage.info('已退出服务中台登录')
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    hubLoggingIn.value = false
+    hubConnecting.value = false
   }
 }
 
@@ -1188,7 +1144,7 @@ async function confirmPublishBatch(): Promise<void> {
   const hubReady = Boolean(hubStatus.value?.loggedIn && hubStatus.value?.schoolEnabled)
   const targetDesc = hubReady
     ? `并同步推送至服务中台（${hubStatus.value?.schoolName || '本校'}）与 R2`
-    : '（当前未登录服务中台，本次仅保存本地发布状态）'
+    : '（若本机已激活软件授权并配好财政编码，将自动连接服务中台同步推送）'
   const summaryMsg = isUpdate
     ? `确认更新发布批次「${st.title || selectedBatchId.value}」？本次将按最新核对结果更新 ${st.readyRowCount} 条就绪教师记录${targetDesc}。`
     : `确认发布批次「${st.title || selectedBatchId.value}」？本次将发布 ${st.readyRowCount} 条已匹配就绪的教师记录${targetDesc}。`
@@ -1214,7 +1170,7 @@ async function confirmPublishBatch(): Promise<void> {
       ElMessage.success(
         isUpdate
           ? `本地批次已更新发布（就绪 ${batchPublishState.value.readyRowCount} 条）`
-          : `本地批次已确认发布（就绪 ${batchPublishState.value.readyRowCount} 条；连接并登录中台后点「更新发布」即可同步云端）`
+          : `本地批次已确认发布（就绪 ${batchPublishState.value.readyRowCount} 条；确认已激活授权并配置 6 位财政编码后点「更新发布」即可同步云端）`
       )
     } else if (hubRes.failed > 0) {
       ElMessage.warning(
@@ -1573,12 +1529,10 @@ onBeforeUnmount(() => {
           <span>
             {{
               hubStatus?.loggedIn && hubStatus?.schoolEnabled
-                ? `中台已连 · ${hubStatus.userDisplayName || hubStatus.userLoginName}`
+                ? `中台已连 · ${hubStatus.schoolName || hubStatus.financeCode}`
                 : hubStatus?.loggedIn
                   ? '中台开关未开'
-                  : hubStatus?.configured
-                    ? '中台未登录'
-                    : '连接中台'
+                  : '中台状态'
             }}
           </span>
         </button>
@@ -2180,80 +2134,42 @@ onBeforeUnmount(() => {
       <span>松开鼠标即可导入 JPG / PNG 扫描件</span>
     </div>
 
-    <!-- 连接与登录服务中台弹窗 -->
-    <el-dialog v-model="hubDialogVisible" title="连接服务中台（档案查验图发布）" width="500px">
+    <!-- 服务中台状态（财政编码 + 本机软件授权自动直连，免令牌免登录） -->
+    <el-dialog v-model="hubDialogVisible" title="服务中台连接状态（授权自动直连）" width="460px">
       <div class="hub-section">
-        <div class="hub-section-title">1. 服务器与客户端实例凭证</div>
-        <el-form label-width="92px" size="small">
-          <el-form-item label="中台地址">
-            <el-input v-model="hubConfigForm.baseUrl" placeholder="https://jyj.yunbg.vip" />
+        <el-form label-width="84px" size="small">
+          <el-form-item label="服务中台">
+            <span>https://jyj.yunbg.vip</span>
           </el-form-item>
-          <el-form-item label="实例标识">
-            <el-input v-model="hubConfigForm.instanceUid" placeholder="中台「学校与账号」签发的 instanceUid" />
-          </el-form-item>
-          <el-form-item label="接入令牌">
+          <el-form-item label="财政编码">
             <el-input
-              v-model="hubConfigForm.instanceToken"
-              type="password"
-              show-password
-              :placeholder="hubStatus?.hasInstanceToken ? '已安全加密保存（留空则不修改）' : '粘贴中台签发的实例接入令牌'"
+              v-model="hubFinanceCodeInput"
+              maxlength="6"
+              style="width: 160px"
+              placeholder="默认读取单位设置"
             />
+            <span class="meta-hint">自动校验本机软件授权</span>
+          </el-form-item>
+          <el-form-item label="绑定学校" v-if="hubStatus?.schoolName">
+            <strong>{{ hubStatus.schoolName }}</strong>
+            <span class="meta-hint">（{{ hubStatus.financeCode }}）</span>
+          </el-form-item>
+          <el-form-item label="查验图开关" v-if="hubStatus?.loggedIn">
+            <div class="hub-cap-row" style="margin-bottom: 0">
+              <el-tag size="small" :type="hubStatus.platformEnabled ? 'success' : 'info'">
+                平台：{{ hubStatus.platformEnabled ? '开' : '关' }}
+              </el-tag>
+              <el-tag size="small" :type="hubStatus.schoolEnabled ? 'success' : 'warning'">
+                本校：{{ hubStatus.schoolEnabled ? '开' : '关' }}
+              </el-tag>
+              <el-tag size="small" :type="hubStatus.teacherSelfViewEnabled ? 'success' : 'info'">
+                教师看图：{{ hubStatus.teacherSelfViewEnabled ? '开' : '关' }}
+              </el-tag>
+            </div>
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" :loading="hubSaving" @click="saveHubConfigAction">
-              保存并测试连接
-            </el-button>
-            <span v-if="hubStatus?.schoolName" class="meta-hint">
-              已绑定：{{ hubStatus.schoolName }}（{{ hubStatus.financeCode || hubStatus.schoolUid }}）
-            </span>
-          </el-form-item>
-        </el-form>
-      </div>
-
-      <el-divider style="margin: 12px 0" />
-
-      <div class="hub-section">
-        <div class="hub-section-title">2. 经办人中台账号登录（12 小时有效，不存密码）</div>
-        <div v-if="hubStatus?.configured" class="hub-cap-row">
-          <el-tag size="small" :type="hubStatus.platformEnabled ? 'success' : 'info'">
-            平台查验图：{{ hubStatus.platformEnabled ? '已开启' : '未开启' }}
-          </el-tag>
-          <el-tag size="small" :type="hubStatus.schoolEnabled ? 'success' : 'warning'">
-            本校开关：{{ hubStatus.schoolEnabled ? '已开启' : '未开启' }}
-          </el-tag>
-          <el-tag size="small" :type="hubStatus.teacherSelfViewEnabled ? 'success' : 'info'">
-            教师自助看图：{{ hubStatus.teacherSelfViewEnabled ? '已开启' : '未开启' }}
-          </el-tag>
-        </div>
-
-        <div v-if="hubStatus?.loggedIn" class="hub-logged-bar">
-          <div>
-            <strong>{{ hubStatus.userDisplayName || hubStatus.userLoginName }}</strong>
-            <span class="meta-hint">角色：{{ hubStatus.userRoles.join('、') || '经办人' }}</span>
-          </div>
-          <el-button size="small" :loading="hubLoggingIn" @click="logoutHubAction">退出登录</el-button>
-        </div>
-        <el-form v-else label-width="92px" size="small">
-          <el-form-item label="登录账号">
-            <el-input v-model="hubLoginForm.loginName" placeholder="本校财务 / 人事 / 管理员账号" />
-          </el-form-item>
-          <el-form-item label="登录密码">
-            <el-input
-              v-model="hubLoginForm.password"
-              type="password"
-              show-password
-              placeholder="输入服务中台登录密码"
-              @keyup.enter="loginHubAction"
-            />
-          </el-form-item>
-          <el-form-item>
-            <el-button
-              type="success"
-              :loading="hubLoggingIn"
-              :disabled="!hubStatus?.configured"
-              @click="loginHubAction"
-            >
-              登录中台账号
+            <el-button type="primary" :loading="hubConnecting" @click="connectHubByLicenseAction">
+              {{ hubStatus?.loggedIn ? '刷新连接状态' : '立即自动连接' }}
             </el-button>
           </el-form-item>
         </el-form>
