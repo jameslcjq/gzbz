@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { PermissionId } from '@shared/permissions'
+import type { ExcelImportLog } from '@shared/types'
 import type {
   ArchiveAuditSummary,
   ArchiveBatchChangeType,
@@ -33,6 +34,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'disable-entry'): void
+  (e: 'archive-notices', notices: ExcelImportLog[]): void
 }>()
 
 const hasPerm = (perm: PermissionId): boolean =>
@@ -58,6 +60,8 @@ const ocrStatus = ref<ArchiveOcrEngineStatus | null>(null)
 const batches = ref<ArchiveBatchSummary[]>([])
 const selectedYearFilter = ref<'all' | number>('all')
 const selectedBatchId = ref('')
+const completedExpanded = ref(false)
+const archiveRuntimeNotices = ref<ExcelImportLog[]>([])
 const batchMetaDialogVisible = ref(false)
 const batchMetaSaving = ref(false)
 const batchMetaForm = ref<{
@@ -88,22 +92,141 @@ function batchChangeTypeLabel(type?: ArchiveBatchChangeType | '', short = false)
   return short ? item.shortLabel : item.label
 }
 
-const availableBatchYears = computed<number[]>(() => {
+function isBatchCompleted(batch: ArchiveBatchSummary): boolean {
+  return batch.pageCount > 0 && batch.recognizedPageCount >= batch.pageCount
+}
+
+const pendingBatches = computed<ArchiveBatchSummary[]>(() =>
+  batches.value.filter((b) => !isBatchCompleted(b))
+)
+
+const completedBatches = computed<ArchiveBatchSummary[]>(() =>
+  batches.value.filter((b) => isBatchCompleted(b))
+)
+
+const availableCompletedYears = computed<number[]>(() => {
   const set = new Set<number>()
-  for (const b of batches.value) {
+  for (const b of completedBatches.value) {
     if (b.archiveYear) set.add(b.archiveYear)
   }
   return Array.from(set).sort((a, b) => b - a)
 })
 
-const filteredBatches = computed<ArchiveBatchSummary[]>(() => {
-  if (selectedYearFilter.value === 'all') return batches.value
-  return batches.value.filter((b) => b.archiveYear === selectedYearFilter.value)
+const filteredCompletedBatches = computed<ArchiveBatchSummary[]>(() => {
+  if (selectedYearFilter.value === 'all') return completedBatches.value
+  return completedBatches.value.filter((b) => b.archiveYear === selectedYearFilter.value)
 })
 
 const currentBatchSummary = computed<ArchiveBatchSummary | null>(
   () => batches.value.find((b) => b.batchId === selectedBatchId.value) ?? null
 )
+
+const currentBatchIsCompleted = computed<boolean>(() =>
+  Boolean(currentBatchSummary.value && isBatchCompleted(currentBatchSummary.value))
+)
+
+function clearSelectedBatch(): void {
+  selectedBatchId.value = ''
+  batchPublishState.value = null
+  batchDirtySincePublish.value = false
+  pages.value = []
+  selectedPageId.value = ''
+  pageDetail.value = null
+  maskLayout.value = null
+  originalPreview.value = null
+  orientedOriginalUrl.value = ''
+}
+
+const archiveStatusNotices = computed<ExcelImportLog[]>(() => {
+  const list: ExcelImportLog[] = []
+  const now = new Date().toISOString()
+  const hub = hubStatus.value
+  if (hub) {
+    if (!hub.loggedIn) {
+      list.push({
+        fileName: '工资档案 · 服务中台',
+        worksheetName: '工作流',
+        ok: false,
+        importedRows: 0,
+        message: '服务中台未连接，请检查本机授权及单位设置中的 6 位财政编码（可在「工资档案 → 原件备份」重连）',
+        createdAt: now
+      })
+    } else if (!hub.platformEnabled || !hub.schoolEnabled) {
+      list.push({
+        fileName: '工资档案 · 服务中台',
+        worksheetName: '工作流',
+        ok: false,
+        importedRows: 0,
+        message: `服务中台档案查验开关未开启（${hub.schoolName || hub.financeCode}），教师端暂无法查看脱敏图`,
+        createdAt: now
+      })
+    }
+  }
+  const watcher = watcherStatus.value
+  if (watcher) {
+    const failedWatchLog = watcher.recentLogs.find((l) => l.status === 'failed')
+    if (failedWatchLog) {
+      list.push({
+        fileName: `工资档案 · ${failedWatchLog.fileName || '自动监听'}`,
+        worksheetName: '工作流',
+        ok: false,
+        importedRows: 0,
+        message: `自动监听识别失败：${failedWatchLog.message || '请查看失败目录'}`,
+        createdAt: failedWatchLog.createdAt || now
+      })
+    }
+    if (!watcher.running) {
+      list.push({
+        fileName: '工资档案 · 自动监听',
+        worksheetName: '工作流',
+        ok: false,
+        importedRows: 0,
+        message: watcher.enabled
+          ? '工资档案自动监听服务未运行，请检查待导入目录'
+          : '工资档案自动监听已暂停（可在「工资档案 → 原件备份」重新开启）',
+        createdAt: now
+      })
+    }
+  }
+  if (ocrStatus.value && !ocrStatus.value.available) {
+    list.push({
+      fileName: '工资档案 · 离线识别',
+      worksheetName: '工作流',
+      ok: false,
+      importedRows: 0,
+      message: ocrStatus.value.message || '离线 OCR 识别引擎未就绪，暂无法自动识别扫描件',
+      createdAt: now
+    })
+  }
+  return [...archiveRuntimeNotices.value, ...list]
+})
+
+watch(
+  archiveStatusNotices,
+  (notices) => {
+    emit('archive-notices', notices)
+  },
+  { immediate: true, deep: true }
+)
+
+function pushArchiveRuntimeWarning(fileName: string, message: string): void {
+  const entry: ExcelImportLog = {
+    fileName,
+    worksheetName: '工作流',
+    ok: false,
+    importedRows: 0,
+    message,
+    createdAt: new Date().toISOString()
+  }
+  archiveRuntimeNotices.value = [
+    entry,
+    ...archiveRuntimeNotices.value.filter((item) => item.fileName !== fileName)
+  ].slice(0, 6)
+}
+
+function clearArchiveRuntimeWarning(fileName: string): void {
+  archiveRuntimeNotices.value = archiveRuntimeNotices.value.filter((item) => item.fileName !== fileName)
+}
 
 function openBatchMetaDialog(): void {
   const cur = currentBatchSummary.value
@@ -148,8 +271,8 @@ async function saveBatchMetaDialog(): Promise<void> {
 
 watch(selectedYearFilter, (year) => {
   if (year === 'all') return
-  const list = filteredBatches.value
-  if (list.length > 0 && !list.some((b) => b.batchId === selectedBatchId.value)) {
+  const list = filteredCompletedBatches.value
+  if (selectedBatchId.value && currentBatchIsCompleted.value && list.length > 0 && !list.some((b) => b.batchId === selectedBatchId.value)) {
     void loadBatch(list[0].batchId)
   }
 })
@@ -572,16 +695,11 @@ async function refreshAll(): Promise<void> {
 
     if (selectedBatchId.value && batchList.some((b) => b.batchId === selectedBatchId.value)) {
       await loadBatch(selectedBatchId.value)
-    } else if (batchList.length > 0) {
-      selectedBatchId.value = batchList[0].batchId
-      await loadBatch(batchList[0].batchId)
+    } else if (pendingBatches.value.length > 0) {
+      selectedBatchId.value = pendingBatches.value[0].batchId
+      await loadBatch(pendingBatches.value[0].batchId)
     } else {
-      selectedBatchId.value = ''
-      batchPublishState.value = null
-      pages.value = []
-      selectedPageId.value = ''
-      pageDetail.value = null
-      maskLayout.value = null
+      clearSelectedBatch()
     }
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
@@ -595,6 +713,7 @@ async function refreshWatcherOnly(): Promise<void> {
     const prevCount = overview.value?.stats.pages ?? 0
     const prevRows = overview.value?.stats.rows ?? 0
     const prevRecognizedIds = new Set(pages.value.filter((p) => p.runCount > 0).map((p) => p.pageId))
+    const prevBatchRecMap = new Map(batches.value.map((b) => [b.batchId, b.recognizedPageCount]))
     const [wStatus, ov] = await Promise.all([
       window.salaryApi.payrollArchive.getWatcherStatus(),
       window.salaryApi.payrollArchive.getOverview()
@@ -603,11 +722,24 @@ async function refreshWatcherOnly(): Promise<void> {
     if (ov.stats.pages !== prevCount || ov.stats.rows !== prevRows) {
       await refreshAll()
       if (autoUploadAfterOcr.value && !publishBusy.value && !autoUploading.value) {
-        const newlyRecognizedIds = pages.value
-          .filter((p) => p.runCount > 0 && !prevRecognizedIds.has(p.pageId))
-          .map((p) => p.pageId)
-        if (newlyRecognizedIds.length > 0) {
-          void autoUploadRecognizedPages(newlyRecognizedIds)
+        if (selectedBatchId.value) {
+          const newlyRecognizedIds = pages.value
+            .filter((p) => p.runCount > 0 && !prevRecognizedIds.has(p.pageId))
+            .map((p) => p.pageId)
+          if (newlyRecognizedIds.length > 0) {
+            void autoUploadRecognizedPages(newlyRecognizedIds, selectedBatchId.value)
+          }
+        } else {
+          for (const b of batches.value) {
+            const prevRec = prevBatchRecMap.get(b.batchId) ?? 0
+            if (b.recognizedPageCount > prevRec) {
+              const batchPages = await window.salaryApi.payrollArchive.listPages(b.batchId)
+              const readyIds = batchPages.filter((p) => p.runCount > 0).map((p) => p.pageId)
+              if (readyIds.length > 0) {
+                void autoUploadRecognizedPages(readyIds, b.batchId)
+              }
+            }
+          }
         }
       }
     }
@@ -1086,7 +1218,11 @@ async function connectHubByLicenseAction(): Promise<void> {
   }
 }
 
-async function syncCurrentBatchToHub(onlyPageIds?: string[], silentIfUnavailable = false): Promise<{
+async function syncCurrentBatchToHub(
+  onlyPageIds?: string[],
+  silentIfUnavailable = false,
+  explicitBatchId?: string
+): Promise<{
   synced: boolean
   created: number
   updated: number
@@ -1095,6 +1231,10 @@ async function syncCurrentBatchToHub(onlyPageIds?: string[], silentIfUnavailable
   unmappedNames: string[]
   errors: string[]
 }> {
+  const batchId = explicitBatchId || selectedBatchId.value
+  if (!batchId) {
+    return { synced: false, created: 0, updated: 0, skipped: 0, failed: 0, unmappedNames: [], errors: [] }
+  }
   const st = await window.salaryApi.payrollArchive.getHubStatus(true).catch(() => hubStatus.value)
   if (st) hubStatus.value = st
   if (!st || !st.loggedIn) {
@@ -1107,8 +1247,12 @@ async function syncCurrentBatchToHub(onlyPageIds?: string[], silentIfUnavailable
     return { synced: false, created: 0, updated: 0, skipped: 0, failed: 0, unmappedNames: [], errors: [] }
   }
 
+  const batchPages =
+    batchId === selectedBatchId.value
+      ? pages.value
+      : await window.salaryApi.payrollArchive.listPages(batchId)
   const filterSet = onlyPageIds && onlyPageIds.length > 0 ? new Set(onlyPageIds) : null
-  const targetPages = [...pages.value]
+  const targetPages = [...batchPages]
     .filter((p) => p.runCount > 0 && (!filterSet || filterSet.has(p.pageId)))
     .sort((a, b) => a.pageNo - b.pageNo)
   let created = 0
@@ -1135,7 +1279,7 @@ async function syncCurrentBatchToHub(onlyPageIds?: string[], silentIfUnavailable
           st.maxBytes || 1_048_576
         )
         const res = await window.salaryApi.payrollArchive.publishPageToHub({
-          batchId: selectedBatchId.value,
+          batchId,
           pageId: p.pageId,
           jpegBase64: compressed.jpegBase64,
           width: compressed.width,
@@ -1166,23 +1310,35 @@ async function syncCurrentBatchToHub(onlyPageIds?: string[], silentIfUnavailable
 }
 
 /** 新识别完成后自动静默上传就绪页到服务中台（仅含已就绪行，后续修改由用户点「更新发布」手动上传）。 */
-async function autoUploadRecognizedPages(pageIds: string[]): Promise<void> {
-  if (!selectedBatchId.value || pageIds.length === 0 || autoUploading.value || publishBusy.value) return
+async function autoUploadRecognizedPages(pageIds: string[], explicitBatchId?: string): Promise<void> {
+  const targetBatchId = explicitBatchId || selectedBatchId.value
+  if (!targetBatchId || pageIds.length === 0 || autoUploading.value || publishBusy.value) return
   autoUploading.value = true
   try {
-    const res = await syncCurrentBatchToHub(pageIds, true)
+    const res = await syncCurrentBatchToHub(pageIds, true, targetBatchId)
     if (!res.synced) return
     if (res.created > 0 || res.updated > 0) {
-      batchPublishState.value = await window.salaryApi.payrollArchive.publishBatch(selectedBatchId.value)
-      batchDirtySincePublish.value = false
+      const pubState = await window.salaryApi.payrollArchive.publishBatch(targetBatchId)
+      if (targetBatchId === selectedBatchId.value) {
+        batchPublishState.value = pubState
+        batchDirtySincePublish.value = false
+      }
+      clearArchiveRuntimeWarning('工资档案 · 中台上传')
       ElMessage.success(
         `已自动上传 ${res.created + res.updated} 页到服务中台（后续修改完成后请点「更新发布」手动同步）`
       )
     } else if (res.failed > 0) {
+      pushArchiveRuntimeWarning(
+        '工资档案 · 中台上传',
+        `自动上传中台有 ${res.failed} 页失败：${res.errors[0] || '请检查网络连接'}，可点「更新发布」重试`
+      )
       ElMessage.warning(`自动上传中台有 ${res.failed} 页失败：${res.errors[0] || ''}，稍后可点「更新发布」重试`)
     }
-  } catch {
-    // 自动上传失败不打断正常本地识别流程
+  } catch (err) {
+    pushArchiveRuntimeWarning(
+      '工资档案 · 中台上传',
+      `自动上传服务中台失败：${err instanceof Error ? err.message : String(err)}`
+    )
   } finally {
     autoUploading.value = false
   }
@@ -1233,11 +1389,16 @@ async function confirmPublishBatch(): Promise<void> {
           : `本地批次已确认发布（就绪 ${batchPublishState.value.readyRowCount} 条；确认已激活授权并配置 6 位财政编码后点「更新发布」即可同步云端）`
       )
     } else if (hubRes.failed > 0) {
+      pushArchiveRuntimeWarning(
+        '工资档案 · 中台上传',
+        `中台同步部分失败：失败 ${hubRes.failed} 页（${hubRes.errors[0] || ''}）`
+      )
       ElMessage.warning(
         `中台同步部分失败：新增 ${hubRes.created} 页、更新 ${hubRes.updated} 页、失败 ${hubRes.failed} 页（${hubRes.errors[0] || ''}）`
       )
     } else {
       batchDirtySincePublish.value = false
+      clearArchiveRuntimeWarning('工资档案 · 中台上传')
       const unmappedNote = hubRes.unmappedNames.length
         ? `；另有 ${hubRes.unmappedNames.length} 人未在中台花名册匹配到（如 ${hubRes.unmappedNames.slice(0, 3).join('、')}）`
         : ''
@@ -1574,72 +1735,12 @@ onBeforeUnmount(() => {
         <span v-if="watcherStatus && watcherStatus.processingCount > 0" class="watcher-busy">
           正在识别 {{ watcherStatus.processingCount }} 项…
         </span>
+        <span v-else-if="hubSyncProgress" class="watcher-busy">
+          同步中台 {{ hubSyncProgress }}…
+        </span>
         <el-button v-if="canCollect" size="small" type="primary" @click="pickAndImportFiles">
           导入图片
         </el-button>
-
-        <button
-          v-if="canReview"
-          type="button"
-          class="watch-trigger"
-          :class="{ running: hubStatus?.loggedIn && hubStatus?.schoolEnabled }"
-          @click="openHubDialog"
-        >
-          <span class="watch-dot" />
-          <span>
-            {{
-              hubStatus?.loggedIn && hubStatus?.schoolEnabled
-                ? `中台已连 · ${hubStatus.schoolName || hubStatus.financeCode}`
-                : hubStatus?.loggedIn
-                  ? '中台开关未开'
-                  : '中台状态'
-            }}
-          </span>
-        </button>
-
-        <el-popover placement="bottom-end" :width="340" trigger="click">
-          <template #reference>
-            <button type="button" class="watch-trigger" :class="{ running: watcherStatus?.running }">
-              <span class="watch-dot" />
-              <span>{{ watcherStatus?.running ? '自动监听中' : '监听已暂停' }}</span>
-            </button>
-          </template>
-          <div class="watch-popover">
-            <div class="watch-pop-row">
-              <span>自动监听目录</span>
-              <el-switch
-                v-if="canCollect && watcherStatus"
-                :model-value="watcherStatus.enabled"
-                :loading="watcherBusy"
-                size="small"
-                @change="onWatcherSwitchChange"
-              />
-            </div>
-            <div class="watch-pop-path" :title="watcherStatus?.folderPath">
-              {{ watcherStatus?.folderPath || '初始化中…' }}
-            </div>
-            <div class="watch-pop-row" v-if="canCollect">
-              <span>导入批次名</span>
-              <el-input v-model="importBatchId" size="small" style="width: 190px" placeholder="默认按日期命名" />
-            </div>
-            <div class="watch-pop-row">
-              <span>识别后自动上传中台</span>
-              <el-switch v-model="autoUploadAfterOcr" size="small" />
-            </div>
-            <div class="watch-pop-row">
-              <span>离线 OCR 引擎</span>
-              <el-tag v-if="ocrStatus" :type="ocrStatus.available ? 'success' : 'warning'" size="small">
-                {{ ocrStatus.available ? '已就绪' : '未就绪' }}
-              </el-tag>
-            </div>
-            <div class="watch-pop-actions">
-              <el-button v-if="canCollect" size="small" :loading="watcherBusy" @click="scanWatchFolder">立即扫描</el-button>
-              <el-button v-if="canCollect" size="small" @click="openWatchFolder">打开目录</el-button>
-              <el-button size="small" text @click="emit('disable-entry')">隐藏入口</el-button>
-            </div>
-          </div>
-        </el-popover>
-
         <el-button size="small" :loading="loading" @click="refreshAll">刷新</el-button>
       </div>
     </header>
@@ -1748,63 +1849,120 @@ onBeforeUnmount(() => {
               </el-dropdown-menu>
             </template>
           </el-dropdown>
+          <el-button
+            v-if="currentBatchIsCompleted"
+            size="small"
+            text
+            @click="clearSelectedBatch"
+          >
+            收起
+          </el-button>
         </div>
       </section>
 
       <!-- 主体三栏：占满剩余高度 -->
-      <div class="workspace-grid">
+      <div class="workspace-grid" :class="{ 'is-empty-stage': !selectedBatchId }">
         <aside class="sidebar-pane">
-          <template v-if="batches.length > 1 || availableBatchYears.length > 1">
-            <div class="pane-title-row">
-              <span class="pane-title">批次（{{ filteredBatches.length }}）</span>
+          <div class="sidebar-main">
+            <template v-if="pendingBatches.length > 0">
+              <div class="pane-title">待处理（{{ pendingBatches.length }}）</div>
+              <div class="batch-list">
+                <div
+                  v-for="b in pendingBatches"
+                  :key="b.batchId"
+                  class="list-item"
+                  :class="{ active: b.batchId === selectedBatchId }"
+                  @click="loadBatch(b.batchId)"
+                >
+                  <div class="item-main">
+                    <span class="batch-year-badge">{{ b.archiveYear }}</span>
+                    <span class="batch-name-ellipsis">{{ b.title || b.batchId }}</span>
+                  </div>
+                  <div class="item-sub">
+                    {{ b.recognizedPageCount }}/{{ b.pageCount }} 页
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <template v-if="selectedBatchId && pages.length > 0">
+              <div class="pane-title" :style="pendingBatches.length > 0 ? 'margin-top: 10px' : ''">
+                页码（{{ pages.length }}）
+              </div>
+              <div class="page-list">
+                <div
+                  v-for="p in pages"
+                  :key="p.pageId"
+                  class="list-item page-item"
+                  :class="{ active: p.pageId === selectedPageId }"
+                  @click="loadPageDetail(p.pageId)"
+                >
+                  <span class="item-main">第 {{ p.pageNo }} 页</span>
+                  <span class="item-sub">{{ p.runCount > 0 ? `${p.boundRowCount}/${p.rowCount}` : '待识' }}</span>
+                </div>
+              </div>
+            </template>
+
+            <div v-else-if="pendingBatches.length === 0" class="sidebar-empty-hint">
+              暂无待处理批次
+            </div>
+          </div>
+
+          <div v-if="completedBatches.length > 0" class="completed-drawer">
+            <button
+              type="button"
+              class="completed-toggle"
+              @click="completedExpanded = !completedExpanded"
+            >
+              <span class="completed-arrow">{{ completedExpanded ? '▾' : '▸' }}</span>
+              <span class="completed-label">已完成</span>
+              <span class="completed-count">{{ completedBatches.length }}</span>
+            </button>
+            <div v-if="completedExpanded" class="completed-body">
               <el-select
-                v-if="availableBatchYears.length > 1"
+                v-if="availableCompletedYears.length > 1"
                 v-model="selectedYearFilter"
                 size="small"
-                class="year-filter-select"
+                class="completed-year-select"
               >
                 <el-option label="全部年份" value="all" />
-                <el-option v-for="y in availableBatchYears" :key="y" :label="`${y}年`" :value="y" />
+                <el-option v-for="y in availableCompletedYears" :key="y" :label="`${y}年`" :value="y" />
               </el-select>
-            </div>
-            <div class="batch-list">
-              <div
-                v-for="b in filteredBatches"
-                :key="b.batchId"
-                class="list-item"
-                :class="{ active: b.batchId === selectedBatchId }"
-                @click="loadBatch(b.batchId)"
-              >
-                <div class="item-main">
-                  <span class="batch-year-badge">{{ b.archiveYear }}</span>
-                  <span class="batch-name-ellipsis">{{ b.title || b.batchId }}</span>
-                </div>
-                <div class="item-sub">
-                  {{ b.pageCount }} 页{{ b.changeType ? ` · ${batchChangeTypeLabel(b.changeType, true)}` : '' }}
+              <div class="completed-list">
+                <div
+                  v-for="b in filteredCompletedBatches"
+                  :key="b.batchId"
+                  class="list-item"
+                  :class="{ active: b.batchId === selectedBatchId }"
+                  @click="loadBatch(b.batchId)"
+                >
+                  <div class="item-main">
+                    <span class="batch-year-badge">{{ b.archiveYear }}</span>
+                    <span class="batch-name-ellipsis">{{ b.title || b.batchId }}</span>
+                  </div>
+                  <div class="item-sub">
+                    {{ b.pageCount }} 页{{ b.changeType ? ` · ${batchChangeTypeLabel(b.changeType, true)}` : '' }}
+                  </div>
                 </div>
               </div>
             </div>
-          </template>
-          <div v-if="batches.length === 0" class="empty-hint">拖入图片或点右上角「导入图片」</div>
-
-          <template v-if="pages.length > 0">
-            <div class="pane-title" :style="batches.length > 1 ? 'margin-top: 10px' : ''">
-              页码（{{ pages.length }}）
-            </div>
-            <div class="page-list">
-              <div
-                v-for="p in pages"
-                :key="p.pageId"
-                class="list-item page-item"
-                :class="{ active: p.pageId === selectedPageId }"
-                @click="loadPageDetail(p.pageId)"
-              >
-                <span class="item-main">第 {{ p.pageNo }} 页</span>
-                <span class="item-sub">{{ p.runCount > 0 ? `${p.boundRowCount}/${p.rowCount}` : '待识' }}</span>
-              </div>
-            </div>
-          </template>
+          </div>
         </aside>
+
+        <section v-if="!selectedBatchId" class="empty-stage-pane">
+          <div class="empty-stage-card">
+            <strong>拖入工资档案扫描件，或点击「导入图片」</strong>
+            <p>导入后将自动离线识别、匹配本校教师并上传服务中台。</p>
+            <el-button v-if="canCollect" type="primary" @click="pickAndImportFiles">
+              导入图片
+            </el-button>
+            <span v-if="completedBatches.length > 0" class="empty-stage-foot">
+              已识别的 {{ completedBatches.length }} 个批次已收拢在左下角「已完成」中，点击即可展开查看或修改。
+            </span>
+          </div>
+        </section>
+
+        <template v-else>
 
         <!-- 中间精简人员表 -->
         <section class="rows-pane">
@@ -2028,6 +2186,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
         </section>
+        </template>
       </div>
     </template>
 
@@ -2036,9 +2195,10 @@ onBeforeUnmount(() => {
       <div class="issues-toolbar">
         <div class="issues-toolbar-left">
           <el-select
-            v-if="batches.length > 1"
+            v-if="batches.length > 0 && (!selectedBatchId || batches.length > 1)"
             :model-value="selectedBatchId"
             size="small"
+            placeholder="请选择要查看问题的批次"
             style="width: 240px"
             @change="(val: string) => loadBatch(val)"
           >
@@ -2049,10 +2209,11 @@ onBeforeUnmount(() => {
               :value="b.batchId"
             />
           </el-select>
-          <strong v-else>
+          <strong v-else-if="selectedBatchId">
             [{{ batchPublishState?.archiveYear ?? currentBatchSummary?.archiveYear }}年]
             {{ batchPublishState?.title || selectedBatchId }}
           </strong>
+          <span v-else class="issues-tip">暂无档案批次</span>
           <el-tag v-if="batchPublishState" :type="publishStatusMeta.type" size="small">{{ publishStatusMeta.label }}</el-tag>
           <el-tag v-if="batchDirtySincePublish" type="warning" size="small">已修改 · 待更新</el-tag>
         </div>
@@ -2191,6 +2352,64 @@ onBeforeUnmount(() => {
         style="margin-top: 16px"
         :title="`核验完成（${auditSummary.checkedAt}）：总原件 ${auditSummary.totalDbFiles}，完整 ${auditSummary.verifiedCount}，缺失 ${auditSummary.missingCount}，损坏 ${auditSummary.corruptedCount}，孤立 ${auditSummary.orphanCount}`"
       />
+
+      <div class="backup-settings-box">
+        <div class="backup-settings-title">采集监听与服务中台设置</div>
+        <div class="backup-settings-grid">
+          <div class="backup-setting-row">
+            <span>自动监听待导入目录</span>
+            <div class="backup-setting-ctrl">
+              <el-switch
+                v-if="canCollect && watcherStatus"
+                :model-value="watcherStatus.enabled"
+                :loading="watcherBusy"
+                size="small"
+                @change="onWatcherSwitchChange"
+              />
+              <el-button v-if="canCollect" size="small" :loading="watcherBusy" @click="scanWatchFolder">立即扫描</el-button>
+              <el-button v-if="canCollect" size="small" @click="openWatchFolder">打开目录</el-button>
+            </div>
+          </div>
+          <div class="watch-pop-path" :title="watcherStatus?.folderPath">
+            {{ watcherStatus?.folderPath || '初始化中…' }}
+          </div>
+          <div class="backup-setting-row" v-if="canCollect">
+            <span>默认导入批次名</span>
+            <el-input v-model="importBatchId" size="small" style="width: 240px" placeholder="默认按日期命名" />
+          </div>
+          <div class="backup-setting-row">
+            <span>首次识别后自动上传服务中台</span>
+            <el-switch v-model="autoUploadAfterOcr" size="small" />
+          </div>
+          <div class="backup-setting-row" v-if="canReview">
+            <span>服务中台连接</span>
+            <div class="backup-setting-ctrl">
+              <el-tag
+                size="small"
+                :type="hubStatus?.loggedIn && hubStatus?.schoolEnabled ? 'success' : 'warning'"
+              >
+                {{
+                  hubStatus?.loggedIn && hubStatus?.schoolEnabled
+                    ? `已连接 · ${hubStatus.schoolName || hubStatus.financeCode}`
+                    : hubStatus?.loggedIn
+                      ? '本校档案查验开关未开'
+                      : '未连接'
+                }}
+              </el-tag>
+              <el-button size="small" @click="openHubDialog">检查 / 重连</el-button>
+            </div>
+          </div>
+          <div class="backup-setting-row">
+            <span>离线 OCR 识别引擎</span>
+            <div class="backup-setting-ctrl">
+              <el-tag v-if="ocrStatus" :type="ocrStatus.available ? 'success' : 'warning'" size="small">
+                {{ ocrStatus.available ? '已就绪' : '未就绪' }}
+              </el-tag>
+              <el-button size="small" text @click="emit('disable-entry')">隐藏工资档案入口</el-button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- 拖入图片全屏提示层 -->
@@ -2546,12 +2765,16 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 152px minmax(380px, 1fr) minmax(420px, 1.25fr);
+  grid-template-columns: 168px minmax(380px, 1fr) minmax(420px, 1.25fr);
   gap: 10px;
+}
+.workspace-grid.is-empty-stage {
+  grid-template-columns: 168px minmax(0, 1fr);
 }
 .sidebar-pane,
 .rows-pane,
-.preview-pane {
+.preview-pane,
+.empty-stage-pane {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2559,6 +2782,103 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 8px 10px;
+}
+.sidebar-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sidebar-empty-hint {
+  color: var(--text-3);
+  font-size: 12px;
+  padding: 12px 4px;
+}
+.completed-drawer {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.completed-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.completed-toggle:hover {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+.completed-arrow {
+  font-size: 11px;
+  width: 12px;
+  text-align: center;
+}
+.completed-count {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--gray-soft, #f1f5f9);
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 500;
+}
+.completed-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.completed-year-select {
+  width: 100%;
+}
+.completed-list {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.empty-stage-pane {
+  align-items: center;
+  justify-content: center;
+}
+.empty-stage-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 440px;
+  padding: 36px 28px;
+  border: 1.5px dashed var(--border);
+  border-radius: 10px;
+  text-align: center;
+}
+.empty-stage-card strong {
+  font-size: 15px;
+  color: var(--text-1);
+}
+.empty-stage-card p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.empty-stage-foot {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-3);
 }
 .pane-title {
   font-weight: 600;
@@ -2603,6 +2923,9 @@ onBeforeUnmount(() => {
   border-color: var(--primary);
 }
 .item-main {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   font-weight: 600;
   font-size: 12px;
 }
@@ -2764,6 +3087,36 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
+  overflow-y: auto;
+}
+.backup-settings-box {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  max-width: 680px;
+}
+.backup-settings-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+  margin-bottom: 10px;
+}
+.backup-settings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.backup-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.backup-setting-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .backup-actions {
   display: flex;

@@ -137,6 +137,7 @@ const workflowRunningKey = ref('')
 const importWatcher = ref<ImportWatcherStatus | null>(null)
 const importWatcherLoading = ref(false)
 const workflowNoticeLogs = ref<ExcelImportLog[]>([])
+const archiveNoticeLogs = ref<ExcelImportLog[]>([])
 const seenImportLogKeys = new Set<string>()
 let importWatcherTimer: ReturnType<typeof setInterval> | undefined
 let townshipSyncPrompting = false
@@ -311,7 +312,20 @@ const payrollWorksheet = computed(() =>
   summary.value?.worksheets.find((item) => item.name === payrollWorksheetName.value)
 )
 
-const importLogs = computed(() => [...workflowNoticeLogs.value, ...(importWatcher.value?.logs ?? [])])
+const importLogs = computed(() => [
+  ...archiveNoticeLogs.value,
+  ...workflowNoticeLogs.value,
+  ...(importWatcher.value?.logs ?? [])
+])
+
+function updateArchiveNotices(notices: ExcelImportLog[]): void {
+  archiveNoticeLogs.value = notices
+}
+
+async function handleClearImportNotifications(): Promise<void> {
+  archiveNoticeLogs.value = []
+  await clearImportNotifications()
+}
 
 const importNotifications = computed(() => {
   const failed = importLogs.value.filter((log) => !log.ok)
@@ -664,6 +678,7 @@ function clearSignedOutState() {
   worksheetRecords.value = null
   workflows.value = []
   workflowNoticeLogs.value = []
+  archiveNoticeLogs.value = []
   importWatcher.value = null
   temporaryStaffLoadSequence += 1
   hasTemporaryStaff.value = false
@@ -968,7 +983,7 @@ onUnmounted(() => {
               <button
                 class="md-import-clear"
                 :disabled="importNotifications.length === 0"
-                @click="clearImportNotifications"
+                @click="handleClearImportNotifications"
               >
                 清空
               </button>
@@ -1045,6 +1060,7 @@ onUnmounted(() => {
         :active="activeModuleKey === 'archive'"
         :permissions="authSession.permissions"
         @disable-entry="setArchiveEntryEnabled(false)"
+        @archive-notices="updateArchiveNotices"
       />
 
       <template v-if="hasVisitedPayrollModule">

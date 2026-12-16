@@ -856,9 +856,9 @@ describe('阶段 2：工资档案极简自动化流水线（监听入库 / 划�
     })
 
     const initialList = listArchiveBatches(db, unit.unitId)
-    expect(initialList.map((b) => [b.batchId, b.archiveYear, b.yearInferred])).toEqual([
-      ['2025年正常晋升薪级', 2025, true],
-      ['2026-12-15 自动采集', 2024, true]
+    expect(initialList.map((b) => [b.batchId, b.archiveYear, b.yearInferred, b.recognizedPageCount, b.pageCount, b.publishStatus])).toEqual([
+      ['2025年正常晋升薪级', 2025, true, 0, 1, 'draft'],
+      ['2026-12-15 自动采集', 2024, true, 1, 1, 'draft']
     ])
 
     // 财务手动修改批次 A 的年度、类别与展示标题

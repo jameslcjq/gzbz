@@ -8,6 +8,7 @@ import type {
   ArchiveBatchImportFileResult,
   ArchiveBatchImportResult,
   ArchiveBatchMetadata,
+  ArchiveBatchPublishStatus,
   ArchiveBatchSummary,
   ArchiveConfirmBindingInput,
   ArchiveCreatePersonInput,
@@ -338,6 +339,16 @@ export function listArchiveBatches(db: Database, unitId: string): ArchiveBatchSu
     grouped.set(row.batch_id, bucket)
   }
 
+  const recognizedPageCountStmt = db.prepare<[string, string], { n: number }>(
+    `SELECT COUNT(DISTINCT r.page_id) AS n FROM archive_runs r
+     JOIN archive_pages p USING(unit_id, page_id)
+     WHERE p.unit_id = ? AND p.batch_id = ?`
+  )
+  const publishMetaStmt = db.prepare<[string, string], { payload_json: string }>(
+    `SELECT payload_json FROM archive_jobs
+     WHERE unit_id = ? AND job_kind = 'hub_sync' AND target_ref = ?
+     ORDER BY rowid DESC LIMIT 1`
+  )
   const rowCountStmt = db.prepare<[string, string], { n: number }>(
     `SELECT COUNT(*) AS n FROM archive_rows r
      JOIN archive_pages p USING(unit_id, page_id)
@@ -358,6 +369,18 @@ export function listArchiveBatches(db: Database, unitId: string): ArchiveBatchSu
   for (const [batchId, info] of grouped.entries()) {
     const sorted = [...info.pageNos].sort((a, b) => a - b)
     const meta = getArchiveBatchMetadata(db, unitId, batchId)
+    let publishStatus: ArchiveBatchPublishStatus = 'draft'
+    const pubRow = publishMetaStmt.get(unitId, `batch-publish:${batchId}`)
+    if (pubRow?.payload_json) {
+      try {
+        const parsed = JSON.parse(pubRow.payload_json) as { status?: string }
+        if (parsed.status === 'published' || parsed.status === 'recalled' || parsed.status === 'draft') {
+          publishStatus = parsed.status
+        }
+      } catch {
+        // ignore malformed publish payload
+      }
+    }
     results.push({
       batchId,
       archiveYear: meta.archiveYear,
@@ -365,6 +388,8 @@ export function listArchiveBatches(db: Database, unitId: string): ArchiveBatchSu
       title: meta.title,
       yearInferred: meta.yearInferred,
       pageCount: sorted.length,
+      recognizedPageCount: Number(recognizedPageCountStmt.get(unitId, batchId)?.n ?? 0),
+      publishStatus,
       minPageNo: sorted[0] ?? 0,
       maxPageNo: sorted[sorted.length - 1] ?? 0,
       missingPageNos: findMissingPageNos(sorted),

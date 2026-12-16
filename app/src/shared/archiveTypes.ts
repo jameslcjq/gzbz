@@ -53,6 +53,8 @@ export type ArchiveBatchSummary = {
   title: string
   yearInferred: boolean
   pageCount: number
+  recognizedPageCount: number
+  publishStatus: ArchiveBatchPublishStatus
   minPageNo: number
   maxPageNo: number
   missingPageNos: number[]
