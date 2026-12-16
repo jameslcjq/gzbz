@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync, truncateSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, truncateSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import JSZip from 'jszip'
 import * as XLSX from 'xlsx'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -38,5 +38,23 @@ describe('工作簿解析前的限制', () => {
     const file = join(root, 'entries.xlsx'); writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }))
     await expect(async () => await readExternalWorkbook(file)).rejects.toThrow('条目过多')
 
+  })
+  it('加密工作簿在解析前拒绝', async () => {
+    const zip = new JSZip(); zip.file('sheet1.xml', 'secret')
+    const data = await zip.generateAsync({ type: 'nodebuffer' })
+    const central = data.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
+    data.writeUInt16LE(data.readUInt16LE(central + 8) | 1, central + 8)
+    const file = join(root, 'encrypted.xlsx'); writeFileSync(file, data)
+    await expect(async () => await readExternalWorkbook(file)).rejects.toThrow('加密')
+  })
+  it('workbook.cjs 运行时 require 仅依赖生产 dependencies（防止打包漏包）', () => {
+    const workerSrc = readFileSync(resolve('workers/workbook.cjs'), 'utf8')
+    const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as { dependencies?: Record<string, string> }
+    const prodDeps = new Set(Object.keys(pkg.dependencies ?? {}))
+    const requiredModules = Array.from(workerSrc.matchAll(/\breq\(\s*['"]([^'"]+)['"]\s*\)/g)).map((m) => m[1])
+    expect(requiredModules.length).toBeGreaterThan(0)
+    for (const mod of requiredModules) {
+      expect(prodDeps.has(mod), `workers/workbook.cjs 运行时依赖 "${mod}" 缺失于 package.json dependencies`).toBe(true)
+    }
   })
 })
