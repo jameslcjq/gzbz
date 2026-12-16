@@ -48,4 +48,47 @@ describe('绩效工资人员范围', () => {
       })
     ).toBe(false)
   })
+
+  it('兼容一体化历史同步写入的 batchId="1"（[001]工资），同时仍排除非 001 批次', () => {
+    const integrated001 = {
+      salaryCategory: '事业',
+      batchId: '1',
+      batchName: '[001]工资',
+      values: {},
+      rawValues: { salbatch_id: '1', salbatch_code: null, salbatch_name: null, saltype_name: '事业' }
+    }
+    expect(isEligiblePerformanceSalaryRecord(integrated001)).toBe(true)
+    expect(
+      isEligiblePerformanceSalaryRecord({
+        ...integrated001,
+        batchId: '2',
+        batchName: '[002]数币',
+        rawValues: { salbatch_id: '2', saltype_name: '事业' }
+      })
+    ).toBe(false)
+    expect(
+      isEligiblePerformanceSalaryRecord({
+        ...integrated001,
+        values: { 工资批次编码: '002' }
+      })
+    ).toBe(false)
+    expect(
+      isEligiblePerformanceSalaryRecord({
+        salaryCategory: '事业',
+        batchId: 'schoolhire-close:2026-12:v1',
+        batchName: '[001]工资',
+        values: {},
+        rawValues: {}
+      })
+    ).toBe(false)
+    expect(
+      isEligiblePerformanceSalaryRecord({
+        salaryCategory: '事业',
+        batchId: '',
+        batchName: '',
+        values: {},
+        rawValues: {}
+      })
+    ).toBe(false)
+  })
 })

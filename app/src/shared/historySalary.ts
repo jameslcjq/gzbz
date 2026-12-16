@@ -46,6 +46,95 @@ export function resolveHistorySalaryCategoryLabel(
   return pick('saltype_name') || pick('saltype_codename') || String(salaryCategory ?? '').trim()
 }
 
+function extractBracketBatchCode(value: unknown): string {
+  const match = String(value ?? '').trim().match(/^\[(\d{1,3})\]/)
+  return match ? match[1].padStart(3, '0') : ''
+}
+
+/**
+ * 规范化历史工资批次编码。
+ *
+ * 一体化历史同步接口固定按内部 salbatch_id（如 `'1'`，配名称 `'[001]工资'`）落库，
+ * 而本地三张表月结快照写入的是 3 位批次编码（如 `'001'` / `'002'`）。
+ * 为避免两类来源在按 `'001'` 基本工资批次筛选时失配，将 1~3 位数字编码及 `[001]工资`
+ * 前缀统一归一化为 3 位数字字符串（`'1'` / `'01'` / `'001'` / `'[001]工资'` -> `'001'`）；
+ * 校聘独立月结（`schoolhire-close:...`）等非数字批次原样保留。
+ */
+export function normalizeHistorySalaryBatchCode(value: unknown, batchName?: unknown): string {
+  const raw = String(value ?? '').trim()
+  if (raw) {
+    const bracket = extractBracketBatchCode(raw)
+    if (bracket) return bracket
+    if (/^\d{1,3}$/.test(raw)) return raw.padStart(3, '0')
+    if (!raw.startsWith(SCHOOL_HIRE_HISTORY_BATCH_PREFIX)) {
+      const fromName = extractBracketBatchCode(batchName)
+      if (fromName) return fromName
+    }
+    return raw
+  }
+  return extractBracketBatchCode(batchName)
+}
+
+/**
+ * 解析历史工资记录的规范化批次编码。
+ * 显式 `工资批次编码` 优先于 `salbatch_id` 与行级 `batchId`，确保多批次场景下非 001 批次不会被误判为 001。
+ */
+export function resolveHistorySalaryBatchCode(record: {
+  batchId?: unknown
+  batchName?: unknown
+  values?: Record<string, unknown> | null
+  rawValues?: Record<string, unknown> | null
+}): string {
+  const sources = [record.values ?? {}, record.rawValues ?? {}]
+  let rawCode = ''
+  for (const values of sources) {
+    for (const key of ['工资批次编码', 'salbatch_code', 'salbatch_id', 'salbatchid']) {
+      const value = String(values[key] ?? '').trim()
+      if (value) {
+        rawCode = value
+        break
+      }
+    }
+    if (rawCode) break
+  }
+  if (!rawCode) rawCode = String(record.batchId ?? '').trim()
+
+  let rawName = ''
+  for (const values of sources) {
+    for (const key of ['工资批次名称', 'salbatch_name', 'salary_batch_name']) {
+      const value = String(values[key] ?? '').trim()
+      if (value) {
+        rawName = value
+        break
+      }
+    }
+    if (rawName) break
+  }
+  if (!rawName) rawName = String(record.batchName ?? '').trim()
+
+  return normalizeHistorySalaryBatchCode(rawCode, rawName)
+}
+
+/**
+ * 为按批次编码查询 `history_salary_records.batch_id` 生成兼容候选值列表
+ * （例如 `'001'` -> `['001', '01', '1']`，同时覆盖本地快照与一体化同步数据）。
+ */
+export function historySalaryBatchFilterCandidates(batchCode: string): string[] {
+  const raw = String(batchCode ?? '').trim()
+  if (!raw) return []
+  const normalized = normalizeHistorySalaryBatchCode(raw)
+  const candidates = new Set<string>([raw])
+  if (/^\d{3}$/.test(normalized)) {
+    const numeric = Number(normalized)
+    candidates.add(normalized)
+    if (numeric > 0) {
+      candidates.add(String(numeric))
+      if (numeric < 100) candidates.add(String(numeric).padStart(2, '0'))
+    }
+  }
+  return Array.from(candidates)
+}
+
 export type HistorySalaryPeriodSummary = HistorySalaryPeriod & {
   /** 独立校聘月结可能归集在此报账月份，不能据此封存正式工资。 */
   schoolHireClosed?: boolean

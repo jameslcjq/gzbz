@@ -7,7 +7,10 @@ import {
   selectHistorySalaryFieldConfigs
 } from '../../src/main/services/historySalarySnapshot'
 import {
+  historySalaryBatchFilterCandidates,
   historySalaryFieldDisplayValue,
+  normalizeHistorySalaryBatchCode,
+  resolveHistorySalaryBatchCode,
   visibleHistorySalaryFieldColumns,
   type HistorySalaryFieldColumn,
   type HistorySalaryRecord
@@ -142,5 +145,37 @@ describe('历史工资原始快照', () => {
       order: 1,
       raw: { field_disptype: '002' }
     })).toBe('1,961.00')
+  })
+
+  it('统一归一化一体化与本地历史工资批次编码并生成 SQL 查询候选值', () => {
+    expect(normalizeHistorySalaryBatchCode('1', '[001]工资')).toBe('001')
+    expect(normalizeHistorySalaryBatchCode('01')).toBe('001')
+    expect(normalizeHistorySalaryBatchCode('001', '工资')).toBe('001')
+    expect(normalizeHistorySalaryBatchCode('2', '[002]数币')).toBe('002')
+    expect(normalizeHistorySalaryBatchCode('', '[001]工资')).toBe('001')
+    expect(normalizeHistorySalaryBatchCode('987654321', '[001]工资')).toBe('001')
+    expect(normalizeHistorySalaryBatchCode('schoolhire-close:2026-12:v1', '[001]工资')).toBe(
+      'schoolhire-close:2026-12:v1'
+    )
+    expect(
+      resolveHistorySalaryBatchCode({
+        batchId: '1',
+        batchName: '[001]工资',
+        values: {},
+        rawValues: { salbatch_id: '1' }
+      })
+    ).toBe('001')
+    expect(
+      resolveHistorySalaryBatchCode({
+        batchId: '1',
+        batchName: '[001]工资',
+        values: { 工资批次编码: '002' },
+        rawValues: { salbatch_id: '1' }
+      })
+    ).toBe('002')
+    expect(historySalaryBatchFilterCandidates('001')).toEqual(['001', '1', '01'])
+    expect(historySalaryBatchFilterCandidates('1')).toEqual(['1', '001', '01'])
+    expect(historySalaryBatchFilterCandidates('002')).toEqual(['002', '2', '02'])
+    expect(historySalaryBatchFilterCandidates('')).toEqual([])
   })
 })

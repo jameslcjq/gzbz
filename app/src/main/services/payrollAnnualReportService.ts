@@ -8,6 +8,7 @@ import { all, get, getDatabase, run, type DatabaseConnection } from '../db/conne
 import { ensurePayrollAnnualReportSchema } from '../db/payrollAnnualReportSchema'
 import { readExternalWorkbook } from './readExternalWorkbook'
 import { listHistorySalaryPeriods, listHistorySalaryRecords } from './historySalary'
+import { resolveHistorySalaryBatchCode } from '../../shared/historySalary'
 import { readUnitSettings } from './unitSettings'
 import { parseSalaryBrief } from '../../shared/salaryBrief'
 import {
@@ -415,11 +416,11 @@ async function loadBasePeopleFromHistory(year: number, month: number): Promise<A
   })
   if (!activeRecords.length) return []
 
-  // 同人多批次时优先取 001 基本工资批次
-  const hasBatch001 = activeRecords.some((rec) => String(rec.batchId ?? '').trim() === '001')
+  // 同人多批次时优先取 001 基本工资批次（兼容一体化同步写入的 batchId='1'）
+  const hasBatch001 = activeRecords.some((rec) => resolveHistorySalaryBatchCode(rec) === '001')
   const chosen = hasBatch001
     ? activeRecords.filter((rec) => {
-        const b = String(rec.batchId ?? '').trim()
+        const b = resolveHistorySalaryBatchCode(rec)
         return b === '001' || b === ''
       })
     : activeRecords

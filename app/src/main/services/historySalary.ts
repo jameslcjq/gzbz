@@ -13,7 +13,14 @@ import type {
   HistorySalaryRecordQuery,
   HistorySalarySnapshotSource
 } from '../../shared/historySalary'
-import { historyPeriodWriteRejection, resolveHistorySalaryCategoryLabel, schoolHireCloseReceipts } from '../../shared/historySalary'
+import {
+  historyPeriodWriteRejection,
+  historySalaryBatchFilterCandidates,
+  normalizeHistorySalaryBatchCode,
+  resolveHistorySalaryBatchCode,
+  resolveHistorySalaryCategoryLabel,
+  schoolHireCloseReceipts
+} from '../../shared/historySalary'
 import { isRetireeSalaryCategory } from '../../shared/retireeHousing'
 import {
   enumerateMonthsInclusive,
@@ -117,6 +124,7 @@ type StoredHistoryRangeRow = {
   salary_type_id: string
   salary_category: string
   batch_id: string
+  batch_name: string
   name: string
   id_card: string
   values_json: string
@@ -124,7 +132,7 @@ type StoredHistoryRangeRow = {
 
 /**
  * 按期间区间只读批量拉取历史在职工资记录（严格 SELECT，绝不写入历史表）。
- * 过滤掉退休、校聘（local-temporary）与其他工资（local-other），按指定 batchId（默认 '001'）返回逐月实发五项。
+ * 过滤掉退休、校聘（local-temporary）与其他工资（local-other），按指定 batchId（默认 '001'，兼容一体化 '1'）返回逐月实发五项。
  */
 export async function queryHistorySalaryByPeriodRange(
   unitKey: string,
@@ -142,18 +150,24 @@ export async function queryHistorySalaryByPeriodRange(
 
   const startNum = ymToNumber(startYm)
   const endNum = ymToNumber(endYm)
+  const normalizedBatch = normalizeHistorySalaryBatchCode(batchId)
+  const batchCandidates = historySalaryBatchFilterCandidates(batchId)
+  const batchCondition = batchCandidates.length
+    ? `(TRIM(r.batch_id) IN (${batchCandidates.map(() => '?').join(', ')}) OR (TRIM(r.batch_id) = '' AND ? = '001'))`
+    : `TRIM(r.batch_id) = ''`
+  const batchParams = batchCandidates.length ? [...batchCandidates, normalizedBatch] : []
   const rows = await all<StoredHistoryRangeRow>(
     database,
-    `SELECT p.year, p.month, r.salary_type_id, r.salary_category, r.batch_id, r.name, r.id_card, r.values_json
+    `SELECT p.year, p.month, r.salary_type_id, r.salary_category, r.batch_id, r.batch_name, r.name, r.id_card, r.values_json
      FROM history_salary_records r
      JOIN history_salary_periods p ON p.id = r.period_id
      WHERE p.unit_key = ?
        AND (p.year * 100 + p.month) BETWEEN ? AND ?
-       AND (TRIM(r.batch_id) = ? OR (TRIM(r.batch_id) = '' AND ? = '001'))
+       AND ${batchCondition}
        AND r.salary_type_id NOT IN ('local-temporary', 'local-other')
        AND TRIM(r.name) <> ''
      ORDER BY p.year ASC, p.month ASC, r.id ASC`,
-    [unitKey, startNum, endNum, batchId, batchId]
+    [unitKey, startNum, endNum, ...batchParams]
   )
 
   const recordsByMonth: Record<string, HistoryPersonMonthRecord[]> = {}
@@ -161,9 +175,15 @@ export async function queryHistorySalaryByPeriodRange(
 
   for (const row of rows) {
     if (isRetireeSalaryCategory(row.salary_category)) continue
+    const values = parseObject(row.values_json)
+    const resolvedBatch = resolveHistorySalaryBatchCode({
+      batchId: row.batch_id,
+      batchName: row.batch_name,
+      values
+    })
+    if (normalizedBatch && resolvedBatch && resolvedBatch !== normalizedBatch) continue
     const ym = `${row.year}-${String(row.month).padStart(2, '0')}`
     availableSet.add(ym)
-    const values = parseObject(row.values_json)
     const amounts = extractHistoryPayAmounts(values)
     const list = recordsByMonth[ym] ?? []
     list.push({
