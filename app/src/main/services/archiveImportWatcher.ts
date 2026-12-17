@@ -1,6 +1,6 @@
 import chokidar, { type FSWatcher } from 'chokidar'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join, normalize } from 'node:path'
 import type { Database } from 'better-sqlite3'
 import type {
@@ -19,6 +19,7 @@ import {
   dataOutputRoot,
   dataRoot,
   desktopInstallRoot,
+  legacyArchiveImportFolder,
   salaryOutputRoot
 } from '../config/paths'
 import { getDatabase } from '../db/connection'
@@ -339,22 +340,172 @@ async function writeWatcherEnabledSetting(enabled: boolean): Promise<void> {
   ).run(WATCHER_SETTING_KEY, enabled ? '1' : '0')
 }
 
+function isIgnoredSubpath(filePath: string): boolean {
+  const norm = normalize(filePath).toLowerCase()
+  const root = normalize(archiveImportFolder).toLowerCase()
+  if (norm === root) return false
+  for (const sub of [archiveImportSucceededFolder, archiveImportFailedFolder]) {
+    const subNorm = normalize(sub).toLowerCase()
+    if (norm === subNorm || norm.startsWith(`${subNorm}\\`) || norm.startsWith(`${subNorm}/`)) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * 兼容旧版独立「工资档案待导入」目录：
+ * - 若旧目录根下仍有未处理的 JPG/PNG，自动迁入统一「数据导入」目录排队识别；
+ * - 若旧目录及其空子目录（已归档 / 导入失败）已无任何文件，自动清理空目录不留尾巴。
+ */
+export function sweepLegacyArchiveImportFolder(
+  legacyDir: string | undefined = legacyArchiveImportFolder,
+  targetDir: string = archiveImportFolder
+): number {
+  if (!legacyDir || !existsSync(legacyDir)) return 0
+  if (normalize(legacyDir).toLowerCase() === normalize(targetDir).toLowerCase()) return 0
+  let migrated = 0
+  try {
+    mkdirSync(targetDir, { recursive: true })
+    for (const entry of readdirSync(legacyDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const ext = extname(entry.name).toLowerCase()
+      if (!ALLOWED_IMAGE_EXTS.has(ext)) continue
+      const src = join(legacyDir, entry.name)
+      const dest = uniqueTargetPath(targetDir, entry.name)
+      try {
+        renameSync(src, dest)
+        migrated += 1
+      } catch {
+        // 被占用文件留原处
+      }
+    }
+    for (const subName of ['已归档', '已导入', '导入失败']) {
+      const subDir = join(legacyDir, subName)
+      if (existsSync(subDir) && readdirSync(subDir).length === 0) {
+        try { rmdirSync(subDir) } catch { /* ignore */ }
+      }
+    }
+    if (readdirSync(legacyDir).length === 0) {
+      try { rmdirSync(legacyDir) } catch { /* ignore */ }
+    }
+  } catch {
+    // 清理异常不阻塞主启动
+  }
+  return migrated
+}
+
+/**
+ * 将用户在界面选择（或拖入）的 Excel / 照片文件统一投递进「数据导入」文件夹，
+ * 与用户手动把文件丢入「数据导入」走完全一致的后台自动识别与检测流水线。
+ */
+export function stageFilesIntoImportFolder(
+  sourceFilePaths: readonly string[],
+  targetDir: string = archiveImportFolder
+): {
+  stagedExcelPaths: string[]
+  stagedImagePaths: string[]
+} {
+  mkdirSync(targetDir, { recursive: true })
+  const targetNorm = normalize(targetDir).toLowerCase()
+  const stagedExcelPaths: string[] = []
+  const stagedImagePaths: string[] = []
+
+  for (const rawPath of sourceFilePaths) {
+    const src = String(rawPath ?? '').trim()
+    if (!src || !existsSync(src)) continue
+    const ext = extname(src).toLowerCase()
+    const isImage = ALLOWED_IMAGE_EXTS.has(ext)
+    const isExcel = ext === '.xls' || ext === '.xlsx'
+    if (!isImage && !isExcel) continue
+
+    const srcNorm = normalize(src).toLowerCase()
+    const alreadyInRoot =
+      srcNorm.startsWith(`${targetNorm}\\`) &&
+      !srcNorm.slice(targetNorm.length + 1).includes('\\') &&
+      !srcNorm.slice(targetNorm.length + 1).includes('/')
+
+    let finalPath = src
+    if (!alreadyInRoot) {
+      finalPath = uniqueTargetPath(targetDir, basename(src))
+      copyFileSync(src, finalPath)
+    }
+
+    if (isImage) {
+      stagedImagePaths.push(finalPath)
+      if (targetDir === archiveImportFolder) {
+        handleDetectedFile(finalPath)
+      }
+    } else {
+      stagedExcelPaths.push(finalPath)
+    }
+  }
+
+  return { stagedExcelPaths, stagedImagePaths }
+}
+
+/**
+ * 将用户在界面拖入的 Excel / 照片文件（DataURL 或 Base64）写入统一「数据导入」目录并立即触发后台流水线。
+ */
+export function writeDroppedFilesIntoImportFolder(
+  items: ReadonlyArray<{ fileName: string; base64: string }>,
+  targetDir: string = archiveImportFolder
+): {
+  stagedExcelPaths: string[]
+  stagedImagePaths: string[]
+} {
+  mkdirSync(targetDir, { recursive: true })
+  const stagedExcelPaths: string[] = []
+  const stagedImagePaths: string[] = []
+
+  for (const item of items) {
+    const safeName = basename(String(item?.fileName ?? '').trim())
+    if (!safeName) continue
+    const ext = extname(safeName).toLowerCase()
+    const isImage = ALLOWED_IMAGE_EXTS.has(ext)
+    const isExcel = ext === '.xls' || ext === '.xlsx'
+    if (!isImage && !isExcel) continue
+
+    const rawB64 = String(item?.base64 ?? '').trim()
+    const cleanB64 = rawB64.replace(/^data:[^;]+;base64,/, '')
+    if (!cleanB64) continue
+    const buf = Buffer.from(cleanB64, 'base64')
+    if (buf.length === 0) continue
+
+    const dest = uniqueTargetPath(targetDir, safeName)
+    writeFileSync(dest, buf)
+    if (isImage) {
+      stagedImagePaths.push(dest)
+      if (targetDir === archiveImportFolder) {
+        handleDetectedFile(dest)
+      }
+    } else {
+      stagedExcelPaths.push(dest)
+    }
+  }
+
+  return { stagedExcelPaths, stagedImagePaths }
+}
+
 export async function startArchiveImportWatcher(): Promise<ArchiveImportWatcherStatus> {
   if (isIsolatedDevelopment()) {
     watcherEnabled = false
     return getArchiveWatcherStatus()
   }
+  mkdirSync(archiveImportFolder, { recursive: true })
+  mkdirSync(archiveImportSucceededFolder, { recursive: true })
+  mkdirSync(archiveImportFailedFolder, { recursive: true })
+  sweepLegacyArchiveImportFolder()
+
   watcherEnabled = await readWatcherEnabledSetting()
   if (!watcherEnabled) {
     return getArchiveWatcherStatus()
   }
-  mkdirSync(archiveImportFolder, { recursive: true })
-  mkdirSync(archiveImportSucceededFolder, { recursive: true })
-  mkdirSync(archiveImportFailedFolder, { recursive: true })
 
   if (!watcher) {
     watcher = chokidar.watch(archiveImportFolder, {
       depth: 0,
+      ignored: isIgnoredSubpath,
       ignoreInitial: false,
       awaitWriteFinish: {
         stabilityThreshold: 600,

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
@@ -37,8 +37,14 @@ import { autoMatchArchivePageRows, fixArchiveRowAndRematch } from '../../src/mai
 import {
   extractArchiveBatchForPayroll,
   extractBriefRecordsFromArchiveBatches,
+  getArchivePayrollYearReadiness,
   synthesizeBriefFromRostersAndActive
 } from '../../src/main/services/archivePayrollBridgeService'
+import {
+  stageFilesIntoImportFolder,
+  sweepLegacyArchiveImportFolder,
+  writeDroppedFilesIntoImportFolder
+} from '../../src/main/services/archiveImportWatcher'
 import type { BackpayActivePerson } from '../../src/shared/salaryAdjustmentBackpay'
 
 const VALID_PNG = Buffer.from(
@@ -189,6 +195,11 @@ describe('工资档案 → 年度调资 / 绩效工资桥接与标准表自动�
     expect(firstExtract.roster.approvalCheck.passed).toBe(false)
     expect(firstExtract.roster.filePath).toBe('archive-batch:2024-adjust-batch')
 
+    // 验证年度就绪度：修正前 1 条待校准（橙点），修正后 0 条待校准（绿点）
+    const readinessBefore = getArchivePayrollYearReadiness(db as never, unitId, unitKey, 2024)
+    expect(readinessBefore.totalEntryCount).toBe(2)
+    expect(readinessBefore.totalIssueCount).toBe(1)
+
     // 人工采纳标准值 2118 修正李雷这一行后，再次提取应全部自动通过
     const fixedCells = [...firstExtract.summary.issues[0].cells]
     fixedCells[15] = '2118'
@@ -204,6 +215,10 @@ describe('工资档案 → 年度调资 / 绩效工资桥接与标准表自动�
       },
       '测试经办'
     )
+
+    const readinessAfter = getArchivePayrollYearReadiness(db as never, unitId, unitKey, 2024)
+    expect(readinessAfter.totalEntryCount).toBe(2)
+    expect(readinessAfter.totalIssueCount).toBe(0)
 
     const secondExtract = extractArchiveBatchForPayroll(db as never, unitId, unitKey, '2024-adjust-batch')
     expect(secondExtract.summary.autoVerifiedCount).toBe(2)
@@ -244,5 +259,44 @@ describe('工资档案 → 年度调资 / 绩效工资桥接与标准表自动�
     expect(perfBrief.records).toHaveLength(2)
     expect(perfBrief.records.find((r) => r.name === '李雷')?.appointmentYm).toBe('2024-07')
     expect(perfBrief.records.find((r) => r.name === '李雷')?.amounts['岗位工资']).toBe(2118)
+  })
+
+  it('旧「工资档案待导入」目录残留原图自动迁入统一「数据导入」并清理空目录，页面上传/拖入同源落盘', () => {
+    const legacyDir = join(root, '工资档案待导入')
+    const unifiedImportDir = join(root, '数据导入')
+    mkdirSync(join(legacyDir, '已归档'), { recursive: true })
+    mkdirSync(join(legacyDir, '导入失败'), { recursive: true })
+    writeFileSync(join(legacyDir, 'pending_01.png'), VALID_PNG)
+
+    const migrated = sweepLegacyArchiveImportFolder(legacyDir, unifiedImportDir)
+    expect(migrated).toBe(1)
+    expect(existsSync(join(unifiedImportDir, 'pending_01.png'))).toBe(true)
+    expect(existsSync(legacyDir)).toBe(false)
+
+    // 页面「上传 Excel / 照片」及拖拽投递统一落入「数据导入」
+    const externalDir = join(root, 'external')
+    mkdirSync(externalDir, { recursive: true })
+    const extExcel = join(externalDir, '简表.xlsx')
+    const extPhoto = join(externalDir, '花名册_02.png')
+    writeFileSync(extExcel, Buffer.from('mock-xlsx'))
+    writeFileSync(extPhoto, VALID_PNG)
+
+    const staged = stageFilesIntoImportFolder([extExcel, extPhoto], unifiedImportDir)
+    expect(staged.stagedExcelPaths).toHaveLength(1)
+    expect(staged.stagedImagePaths).toHaveLength(1)
+    expect(existsSync(join(unifiedImportDir, '简表.xlsx'))).toBe(true)
+    expect(existsSync(join(unifiedImportDir, '花名册_02.png'))).toBe(true)
+
+    const dropped = writeDroppedFilesIntoImportFolder(
+      [
+        { fileName: '拖入花名册.xls', base64: Buffer.from('mock-xls').toString('base64') },
+        { fileName: '拖入照片.jpg', base64: `data:image/jpeg;base64,${VALID_PNG.toString('base64')}` }
+      ],
+      unifiedImportDir
+    )
+    expect(dropped.stagedExcelPaths).toHaveLength(1)
+    expect(dropped.stagedImagePaths).toHaveLength(1)
+    expect(existsSync(join(unifiedImportDir, '拖入花名册.xls'))).toBe(true)
+    expect(existsSync(join(unifiedImportDir, '拖入照片.jpg'))).toBe(true)
   })
 })

@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { FolderOpened, Upload } from '@element-plus/icons-vue'
 import BackpayMonthlyDrawer from './BackpayMonthlyDrawer.vue'
 import ArchivePayrollSourceDialog from './ArchivePayrollSourceDialog.vue'
-import type { ArchiveBatchPayrollSummary } from '@shared/archiveTypes'
+import type {
+  ArchiveBatchPayrollSummary,
+  ArchivePayrollYearReadiness
+} from '@shared/archiveTypes'
 import {
   compareYm,
   enumerateMonthsInclusive,
@@ -15,6 +19,7 @@ import {
 } from '@shared/salaryAdjustmentBackpay'
 import type { ParsedRosterFile } from '@shared/salaryRosterParser'
 import type {
+  ImportWatcherStatus,
   SalaryBriefBackpayApplyMode,
   SalaryBriefBackpayApplyResult,
   SalaryBriefBackpayPreview,
@@ -30,25 +35,38 @@ import type {
 const props = withDefaults(
   defineProps<{
     filePath?: string
+    importWatcher?: ImportWatcherStatus | null
+    yearReadiness?: ArchivePayrollYearReadiness | null
   }>(),
   { filePath: '' }
 )
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{
+  changed: []
+  refreshSources: []
+  openImportFolder: []
+}>()
 
 const now = new Date()
 const activeStep = ref<0 | 1 | 2>(0)
+const stagingBusy = ref(false)
+const isDraggingFiles = ref(false)
+let watcherPollTimer: number | null = null
 
 // 步骤 1 全局参数
 const currentBriefPath = ref('')
+const briefClearedManually = ref(false)
 const adjustmentYear = ref<number>(now.getFullYear())
 const cashOutYm = ref<string>(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)
 const defaultPromotionEffectiveYm = ref<string>(`${now.getFullYear()}-01`)
 const enginePreference = ref<EnginePreference>('auto')
 const rosterPaths = ref<string[]>([])
+const dismissedRosterPaths = ref<Set<string>>(new Set())
 const rosterCards = ref<ParsedRosterFile[]>([])
 const archiveSourceRef = ref<InstanceType<typeof ArchivePayrollSourceDialog> | null>(null)
 const archiveBatchIds = ref<string[]>([])
 const archiveBatchSummaries = ref<Record<string, ArchiveBatchPayrollSummary>>({})
+const dismissedBatchIds = ref<Set<string>>(new Set())
+const localReadiness = ref<ArchivePayrollYearReadiness | null>(null)
 const rosterAnomalyAcknowledged = ref(false)
 const assignments = ref<Record<string, string>>({})
 
@@ -79,13 +97,16 @@ watch(
   () => props.filePath,
   async (nextPath) => {
     currentBriefPath.value = nextPath
+    briefClearedManually.value = false
     preview.value = null
     assignments.value = {}
     overridesMap.value = {}
     rosterPaths.value = []
+    dismissedRosterPaths.value = new Set()
     rosterCards.value = []
     archiveBatchIds.value = []
     archiveBatchSummaries.value = {}
+    dismissedBatchIds.value = new Set()
     rosterAnomalyAcknowledged.value = false
     exportResults.value = []
     applyResult.value = null
@@ -97,9 +118,167 @@ watch(
   { immediate: true }
 )
 
+const effectiveReadiness = computed<ArchivePayrollYearReadiness | null>(() => {
+  if (localReadiness.value && localReadiness.value.year === adjustmentYear.value) {
+    return localReadiness.value
+  }
+  if (props.yearReadiness && props.yearReadiness.year === adjustmentYear.value) {
+    return props.yearReadiness
+  }
+  return localReadiness.value
+})
+
+const watcherBusyCount = computed(() => {
+  const r = effectiveReadiness.value ?? props.yearReadiness
+  if (!r) return 0
+  return (r.watcherProcessingCount ?? 0) + (r.watcherQueueLength ?? 0)
+})
+
+const totalArchiveIssueCount = computed(() =>
+  archiveBatchIds.value.reduce((acc, id) => acc + (archiveBatchSummaries.value[id]?.issueCount ?? 0), 0)
+)
+
+const firstIssueBatchId = computed(
+  () => archiveBatchIds.value.find((id) => (archiveBatchSummaries.value[id]?.issueCount ?? 0) > 0) ?? ''
+)
+
+const mountedSourceSummary = computed(() => {
+  const parts: string[] = []
+  if (currentBriefPath.value) {
+    const name = preview.value?.fileName || currentBriefPath.value.split(/[\\/]/).pop() || '工资简表'
+    parts.push(`简表《${name}》`)
+  }
+  if (rosterPaths.value.length > 0) {
+    parts.push(`花名册 Excel ${rosterPaths.value.length} 份`)
+  }
+  if (archiveBatchIds.value.length > 0) {
+    const totalEntries = archiveBatchIds.value.reduce(
+      (acc, id) => acc + (archiveBatchSummaries.value[id]?.entryCount ?? 0),
+      0
+    )
+    parts.push(`工资档案 ${archiveBatchIds.value.length} 批 / ${totalEntries} 条`)
+  }
+  return parts.join(' + ')
+})
+
+function applyAutoMountedSourcesFromEnv(readiness: ArchivePayrollYearReadiness | null): boolean {
+  let changed = false
+  const aa = props.importWatcher?.annualAdjustment
+
+  if (aa?.salaryBriefWorkbookPath && !currentBriefPath.value && !briefClearedManually.value) {
+    currentBriefPath.value = aa.salaryBriefWorkbookPath
+    changed = true
+  }
+
+  if (aa?.salaryRosterWorkbookPaths?.length) {
+    const currentSet = new Set(rosterPaths.value)
+    for (const p of aa.salaryRosterWorkbookPaths) {
+      if (!dismissedRosterPaths.value.has(p) && !currentSet.has(p)) {
+        currentSet.add(p)
+        changed = true
+      }
+    }
+    if (changed) {
+      rosterPaths.value = Array.from(currentSet)
+    }
+  }
+
+  if (readiness && readiness.year === adjustmentYear.value) {
+    const nextIds = new Set(archiveBatchIds.value)
+    const nextMap = { ...archiveBatchSummaries.value }
+    for (const batch of readiness.batches) {
+      const prev = nextMap[batch.batchId]
+      nextMap[batch.batchId] = batch
+      if (!dismissedBatchIds.value.has(batch.batchId) && !nextIds.has(batch.batchId)) {
+        nextIds.add(batch.batchId)
+        changed = true
+      } else if (prev && (prev.entryCount !== batch.entryCount || prev.issueCount !== batch.issueCount)) {
+        changed = true
+      }
+    }
+    archiveBatchIds.value = Array.from(nextIds)
+    archiveBatchSummaries.value = nextMap
+  }
+
+  return changed
+}
+
+function ensureWatcherPollingState(): void {
+  if (watcherBusyCount.value > 0) {
+    if (!watcherPollTimer) {
+      watcherPollTimer = window.setInterval(() => {
+        void fetchYearReadinessAndAutoMount(adjustmentYear.value)
+        emit('refreshSources')
+      }, 2500)
+    }
+  } else if (watcherPollTimer) {
+    window.clearInterval(watcherPollTimer)
+    watcherPollTimer = null
+  }
+}
+
+async function fetchYearReadinessAndAutoMount(targetYear = adjustmentYear.value): Promise<void> {
+  try {
+    const res = await window.salaryApi.payrollArchive.getYearReadiness(targetYear)
+    localReadiness.value = res
+    const changed = applyAutoMountedSourcesFromEnv(res)
+    ensureWatcherPollingState()
+    if ((changed || !preview.value) && hasAnySource.value && !previewLoading.value) {
+      await runPreview()
+    }
+  } catch {
+    const changed = applyAutoMountedSourcesFromEnv(null)
+    if ((changed || !preview.value) && hasAnySource.value && !previewLoading.value) {
+      await runPreview()
+    }
+  }
+}
+
+watch(
+  () => [
+    props.importWatcher?.annualAdjustment?.salaryBriefWorkbookPath,
+    (props.importWatcher?.annualAdjustment?.salaryRosterWorkbookPaths ?? []).join('|')
+  ],
+  async () => {
+    const changed = applyAutoMountedSourcesFromEnv(effectiveReadiness.value)
+    if ((changed || !preview.value) && hasAnySource.value && !previewLoading.value) {
+      await runPreview()
+    }
+  }
+)
+
+watch(
+  () => props.yearReadiness,
+  async (next) => {
+    if (next && next.year === adjustmentYear.value) {
+      localReadiness.value = next
+      const changed = applyAutoMountedSourcesFromEnv(next)
+      ensureWatcherPollingState()
+      if ((changed || !preview.value) && hasAnySource.value && !previewLoading.value) {
+        await runPreview()
+      }
+    }
+  }
+)
+
 watch(adjustmentYear, (nextYear) => {
   if (Number.isInteger(nextYear) && nextYear >= 1900) {
     defaultPromotionEffectiveYm.value = `${nextYear}-01`
+    dismissedBatchIds.value = new Set()
+    archiveBatchIds.value = []
+    archiveBatchSummaries.value = {}
+    void fetchYearReadinessAndAutoMount(nextYear)
+  }
+})
+
+onMounted(() => {
+  void fetchYearReadinessAndAutoMount(adjustmentYear.value)
+})
+
+onBeforeUnmount(() => {
+  if (watcherPollTimer) {
+    window.clearInterval(watcherPollTimer)
+    watcherPollTimer = null
   }
 })
 
@@ -211,6 +390,7 @@ async function pickBriefFile(): Promise<void> {
     multi: false
   })
   if (!picked?.length) return
+  briefClearedManually.value = false
   currentBriefPath.value = picked[0].filePath
   overridesMap.value = {}
   assignments.value = {}
@@ -218,6 +398,7 @@ async function pickBriefFile(): Promise<void> {
 }
 
 async function clearBriefFile(): Promise<void> {
+  briefClearedManually.value = true
   currentBriefPath.value = ''
   overridesMap.value = {}
   assignments.value = {}
@@ -229,12 +410,79 @@ async function clearBriefFile(): Promise<void> {
   }
 }
 
-function openArchivePicker(): void {
-  archiveSourceRef.value?.openArchivePicker(archiveBatchIds.value)
+async function uploadToUnifiedImportFolder(): Promise<void> {
+  stagingBusy.value = true
+  try {
+    const res = await window.salaryApi.payrollArchive.pickAndStageToImportFolder({
+      mode: 'all',
+      title: '选择调资 Excel（简表/花名册）或审批表照片（统一放入「数据导入」目录自动识别）'
+    })
+    if (res.cancelled) return
+    briefClearedManually.value = false
+    dismissedBatchIds.value = new Set()
+    dismissedRosterPaths.value = new Set()
+    emit('refreshSources')
+    await fetchYearReadinessAndAutoMount(adjustmentYear.value)
+    if (res.stagedImagePaths.length > 0 && res.stagedExcelPaths.length > 0) {
+      ElMessage.success(
+        `已放入「数据导入」：${res.stagedExcelPaths.length} 份 Excel + ${res.stagedImagePaths.length} 张照片（后台正在自动识别）`
+      )
+    } else if (res.stagedImagePaths.length > 0) {
+      ElMessage.success(
+        `已将 ${res.stagedImagePaths.length} 张照片放入「数据导入」目录，后台识别完成后将自动载入测算`
+      )
+    } else if (res.stagedExcelPaths.length > 0) {
+      ElMessage.success(`已将 ${res.stagedExcelPaths.length} 份 Excel 放入「数据导入」目录并自动检测载入`)
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    stagingBusy.value = false
+  }
 }
 
-function importPhotosForAdjustment(): void {
-  void archiveSourceRef.value?.runPhotoOcrImport('年度调资')
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function handleFileDrop(event: DragEvent): Promise<void> {
+  isDraggingFiles.value = false
+  const files = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
+    /\.(xlsx?|jpe?g|png)$/i.test(f.name)
+  )
+  if (!files.length) {
+    ElMessage.warning('请拖入 Excel（.xls / .xlsx）或审批表照片（.jpg / .png）')
+    return
+  }
+  stagingBusy.value = true
+  try {
+    const items: Array<{ fileName: string; base64: string }> = []
+    for (const f of files) {
+      items.push({ fileName: f.name, base64: await readFileAsDataUrl(f) })
+    }
+    const res = await window.salaryApi.payrollArchive.dropStageToImportFolder(items)
+    briefClearedManually.value = false
+    dismissedBatchIds.value = new Set()
+    dismissedRosterPaths.value = new Set()
+    emit('refreshSources')
+    await fetchYearReadinessAndAutoMount(adjustmentYear.value)
+    ElMessage.success(
+      `已放入「数据导入」：${res.stagedExcelPaths.length} 份 Excel、${res.stagedImagePaths.length} 张照片`
+    )
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    stagingBusy.value = false
+  }
+}
+
+function openArchivePicker(): void {
+  archiveSourceRef.value?.openArchivePicker(archiveBatchIds.value)
 }
 
 function extractArchiveBatchId(filePath?: string): string {
@@ -251,12 +499,14 @@ async function onArchiveBatchesConfirmed(summaries: ArchiveBatchPayrollSummary[]
   const nextIds = new Set(archiveBatchIds.value)
   const nextMap = { ...archiveBatchSummaries.value }
   for (const sum of summaries) {
+    dismissedBatchIds.value.delete(sum.batchId)
     nextIds.add(sum.batchId)
     nextMap[sum.batchId] = sum
   }
   archiveBatchIds.value = Array.from(nextIds)
   archiveBatchSummaries.value = nextMap
   rosterAnomalyAcknowledged.value = false
+  emit('refreshSources')
   await runPreview()
 }
 
@@ -293,11 +543,13 @@ async function removeRoster(filePath?: string): Promise<void> {
   if (!filePath) return
   const batchId = extractArchiveBatchId(filePath)
   if (batchId) {
+    dismissedBatchIds.value.add(batchId)
     archiveBatchIds.value = archiveBatchIds.value.filter((id) => id !== batchId)
     const nextMap = { ...archiveBatchSummaries.value }
     delete nextMap[batchId]
     archiveBatchSummaries.value = nextMap
   } else {
+    dismissedRosterPaths.value.add(filePath)
     rosterPaths.value = rosterPaths.value.filter((p) => p !== filePath)
   }
   rosterCards.value = rosterCards.value.filter((r) => r.filePath !== filePath)
@@ -491,7 +743,13 @@ function round2(value: number): number {
 </script>
 
 <template>
-  <section class="annual-wizard">
+  <section
+    class="annual-wizard"
+    :class="{ 'is-dragging': isDraggingFiles }"
+    @dragover.prevent="isDraggingFiles = true"
+    @dragleave.prevent="isDraggingFiles = false"
+    @drop.prevent="handleFileDrop"
+  >
     <!-- 顶栏标题与步骤条 -->
     <header class="wizard-header">
       <div>
@@ -515,6 +773,72 @@ function round2(value: number): number {
 
     <!-- ==================== 步骤 1：参数设置与文件导入 ==================== -->
     <div v-show="activeStep === 0" class="step-body">
+      <!-- 调资档案 / 数据导入自动就绪提示条 -->
+      <div
+        class="source-status-banner"
+        :class="
+          watcherBusyCount > 0 || totalArchiveIssueCount > 0
+            ? 'is-orange'
+            : hasAnySource
+              ? 'is-green'
+              : 'is-empty'
+        "
+      >
+        <div class="banner-main">
+          <template v-if="watcherBusyCount > 0">
+            <span class="status-dot is-orange" />
+            <div class="banner-text">
+              <strong>正在后台识别「数据导入」中的审批表照片（剩余 {{ watcherBusyCount }} 项）…</strong>
+              <span>识别并按官方工资标准表校准完成后，将自动载入并计算补发金额。</span>
+            </div>
+          </template>
+          <template v-else-if="hasAnySource && totalArchiveIssueCount > 0">
+            <span class="status-dot is-orange" />
+            <div class="banner-text">
+              <strong>已自动载入 {{ adjustmentYear }} 年调资数据（{{ mountedSourceSummary }}），其中 {{ totalArchiveIssueCount }} 条待校准</strong>
+              <span>个别识别数字与官方标准表不一致，建议先点「立即校准」核对后再落账或导出。</span>
+            </div>
+          </template>
+          <template v-else-if="hasAnySource">
+            <span class="status-dot is-green" />
+            <div class="banner-text">
+              <strong>已自动载入 {{ adjustmentYear }} 年调资数据（{{ mountedSourceSummary }}）并自动完成测算</strong>
+              <span>若当年所有调资审批表均已扫描入库，可直接进入下一步核对生成/落账；如有漏扫可继续上传或放入「数据导入」文件夹。</span>
+            </div>
+          </template>
+          <template v-else>
+            <div class="banner-text">
+              <strong>尚未检测到 {{ adjustmentYear }} 年调资档案或 Excel</strong>
+              <span>请直接在此上传 Excel（简表/花名册）或审批表照片，也可直接将文件放入「数据导入」文件夹（后台将自动识别入库并参与测算）。</span>
+            </div>
+          </template>
+        </div>
+
+        <div class="banner-actions">
+          <el-button
+            v-if="totalArchiveIssueCount > 0 && firstIssueBatchId"
+            size="small"
+            type="warning"
+            @click="calibrateArchiveBatch(firstIssueBatchId)"
+          >
+            立即校准 ({{ totalArchiveIssueCount }})
+          </el-button>
+          <el-button
+            size="small"
+            type="primary"
+            :plain="hasAnySource"
+            :icon="Upload"
+            :loading="stagingBusy"
+            @click="uploadToUnifiedImportFolder"
+          >
+            上传 Excel / 照片
+          </el-button>
+          <el-button size="small" :icon="FolderOpened" @click="emit('openImportFolder')">
+            打开数据导入
+          </el-button>
+        </div>
+      </div>
+
       <div class="param-card">
         <div class="param-grid">
           <label class="param-item">
@@ -622,21 +946,18 @@ function round2(value: number): number {
 
         <div class="upload-box">
           <div class="upload-head">
-            <strong>人社审批《花名册》 / 工资档案 / 拍照识别（可混传）</strong>
+            <strong>人社审批《花名册》 / 已关联工资档案（可混用）</strong>
             <div class="upload-head-btns">
               <el-button size="small" type="primary" plain :loading="rosterLoading" @click="pickRosterFiles">
-                添加花名册
+                单独选花名册
               </el-button>
-              <el-button size="small" type="primary" plain @click="openArchivePicker">
-                从工资档案引入
-              </el-button>
-              <el-button size="small" type="success" plain @click="importPhotosForAdjustment">
-                选照片自动识别
+              <el-button size="small" plain @click="openArchivePicker">
+                从历史档案补选
               </el-button>
             </div>
           </div>
           <div v-if="!rosterCards.length" class="muted">
-            支持无 Excel 直接引入「工资档案」已识别批次或选择审批表照片自动识别（自动对照官方标准表校准，不一致时人工介入）。
+            将花名册 Excel 或审批表照片放入「数据导入」（或点上方「上传 Excel / 照片」）即可自动识别载入，无需手工逐份添加。
           </div>
           <div v-else class="roster-list">
             <div
@@ -980,6 +1301,10 @@ function round2(value: number): number {
       </template>
     </div>
 
+    <div v-if="isDraggingFiles" class="drop-overlay">
+      <span>松开鼠标即可放入「数据导入」文件夹并自动识别测算</span>
+    </div>
+
     <!-- 逐月实发对照与拆段抽屉 -->
     <BackpayMonthlyDrawer
       v-model="drawerVisible"
@@ -993,8 +1318,99 @@ function round2(value: number): number {
 
 <style scoped>
 .annual-wizard {
+  position: relative;
   display: grid;
   gap: 14px;
+}
+
+.source-status-banner {
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--el-border-color);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.source-status-banner.is-green {
+  background: #f0fdf4;
+  border-color: #86efac;
+}
+
+.source-status-banner.is-orange {
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+.source-status-banner.is-empty {
+  background: #f8fafc;
+  border-style: dashed;
+}
+
+.banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.status-dot {
+  margin-top: 5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-dot.is-green {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18);
+}
+
+.status-dot.is-orange {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+}
+
+.banner-text {
+  display: grid;
+  gap: 3px;
+}
+
+.banner-text strong {
+  font-size: 13.5px;
+  color: var(--el-text-color-primary);
+}
+
+.banner-text span {
+  font-size: 12.5px;
+  color: var(--el-text-color-regular);
+}
+
+.banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 6px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--el-color-primary);
+  border-radius: 10px;
+  background: rgba(239, 246, 255, 0.92);
+  color: var(--el-color-primary);
+  font-size: 15px;
+  font-weight: 600;
+  pointer-events: none;
 }
 
 .wizard-header {

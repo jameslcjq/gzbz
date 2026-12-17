@@ -665,6 +665,19 @@ const salaryApi = {
       batchId: string
     ): Promise<import('@shared/archiveTypes').ArchiveBatchPayrollSummary> =>
       ipcRenderer.invoke('payroll-archive:extract-payroll-batch', batchId),
+    getYearReadiness: (
+      year?: number
+    ): Promise<import('@shared/archiveTypes').ArchivePayrollYearReadiness> =>
+      ipcRenderer.invoke('payroll-archive:year-readiness', year),
+    pickAndStageToImportFolder: (options?: {
+      mode?: 'all' | 'image' | 'excel'
+      title?: string
+    }): Promise<import('@shared/archiveTypes').ArchiveStageImportFolderResult> =>
+      ipcRenderer.invoke('payroll-archive:pick-stage-import-folder', options),
+    dropStageToImportFolder: (
+      items: Array<{ fileName: string; base64: string }>
+    ): Promise<import('@shared/archiveTypes').ArchiveStageImportFolderResult> =>
+      ipcRenderer.invoke('payroll-archive:drop-stage-import-folder', items),
     listPages: (batchId: string): Promise<import('@shared/archiveTypes').ArchivePageSummary[]> =>
       ipcRenderer.invoke('payroll-archive:list-pages', batchId),
     getPageDetail: (pageId: string): Promise<import('@shared/archiveTypes').ArchivePageDetail> =>

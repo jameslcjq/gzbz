@@ -26,7 +26,8 @@ describe('实例1 的固定目录', () => {
     expect(summary.salaryOutputRoot).toBe('D:\\laojiu\\gzbz\\工资数据')
     expect(summary.dataOutputRoot).toBe('D:\\laojiu\\gzbz\\数据输出')
     expect(summary.archiveOriginalsRoot).toBe('D:\\laojiu\\gzbz\\工资档案原件')
-    expect(summary.archiveImportFolder).toBe('D:\\laojiu\\gzbz\\工资档案待导入')
+    expect(summary.archiveImportFolder).toBe('D:\\laojiu\\gzbz\\数据导入')
+    expect(summary.legacyArchiveImportFolder).toBe('D:\\laojiu\\gzbz\\工资档案待导入')
   })
 
   it('旧输出位置留作只读回退，仍在 gzbzdata 下', () => {
@@ -44,7 +45,8 @@ describe('实例2 的固定目录', () => {
     expect(summary.salaryOutputRoot).toBe('D:\\laojiu\\gzbz2\\工资数据2')
     expect(summary.dataOutputRoot).toBe('D:\\laojiu\\gzbz2\\数据输出2')
     expect(summary.archiveOriginalsRoot).toBe('D:\\laojiu\\gzbz2\\工资档案原件2')
-    expect(summary.archiveImportFolder).toBe('D:\\laojiu\\gzbz2\\工资档案待导入2')
+    expect(summary.archiveImportFolder).toBe('D:\\laojiu\\gzbz2\\数据导入2')
+    expect(summary.legacyArchiveImportFolder).toBe('D:\\laojiu\\gzbz2\\工资档案待导入2')
   })
 
   it('程序装在业务根的子目录，不是业务根本身', () => {

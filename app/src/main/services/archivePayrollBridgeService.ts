@@ -2,7 +2,8 @@ import type { Database } from 'better-sqlite3'
 import type {
   ArchiveBatchCalibrationRowIssue,
   ArchiveBatchChangeType,
-  ArchiveBatchPayrollSummary
+  ArchiveBatchPayrollSummary,
+  ArchivePayrollYearReadiness
 } from '../../shared/archiveTypes'
 import type { SalaryBriefRecord } from '../../shared/salaryBrief'
 import type {
@@ -14,8 +15,9 @@ import type {
 import { ROSTER_TYPE_LABELS } from '../../shared/salaryRosterParser'
 import type { BackpayActivePerson } from '../../shared/salaryAdjustmentBackpay'
 import { compareYm, isValidYm } from '../../shared/salaryAdjustmentBackpay'
-import { getArchiveBatchMetadata, listArchiveBatchPages } from './archiveService'
+import { getArchiveBatchMetadata, listArchiveBatches, listArchiveBatchPages } from './archiveService'
 import { getEnrichedArchivePageDetail } from './archiveAutoMatchService'
+import { getArchiveWatcherStatus } from './archiveImportWatcher'
 
 function mapChangeTypeToRosterType(changeType: ArchiveBatchChangeType | '', title: string): RosterType {
   if (changeType === 'probation_regular' || /定级|见习|转正/.test(title)) return 'new_hire_grade'
@@ -370,5 +372,79 @@ export function extractBriefRecordsFromArchiveBatches(
     records: Array.from(byName.values()),
     summaries,
     warnings
+  }
+}
+
+let readinessCache: {
+  key: string
+  batches: ArchiveBatchPayrollSummary[]
+  totalEntryCount: number
+  totalIssueCount: number
+} | null = null
+
+function computeArchiveStateSignature(db: Database, unitId: string): string {
+  const row = db
+    .prepare<
+      [string, string, string, string],
+      { p: number; r: number; v: number; j: string | null }
+    >(
+      `SELECT
+        (SELECT COUNT(*) FROM archive_pages WHERE unit_id = ?) AS p,
+        (SELECT COUNT(*) FROM archive_runs WHERE unit_id = ?) AS r,
+        (SELECT COUNT(*) FROM archive_revisions WHERE unit_id = ?) AS v,
+        (SELECT MAX(updated_at) || ':' || COUNT(*) FROM archive_jobs WHERE unit_id = ?) AS j`
+    )
+    .get(unitId, unitId, unitId, unitId)
+  return `${row?.p ?? 0}:${row?.r ?? 0}:${row?.v ?? 0}:${row?.j ?? ''}`
+}
+
+/**
+ * 查询指定年度（默认当年）在「工资档案」中的识别就绪度与标准表校准汇总，
+ * 用于驱动左侧菜单圆点（绿点 / 橙点 / 无点）与进入页面后的自动挂载。
+ */
+export function getArchivePayrollYearReadiness(
+  db: Database,
+  unitId: string,
+  unitKey: string,
+  targetYear: number = new Date().getFullYear()
+): ArchivePayrollYearReadiness {
+  const watcher = getArchiveWatcherStatus()
+  const sigKey = `${unitId}:${unitKey}:${targetYear}:${computeArchiveStateSignature(db, unitId)}`
+  if (readinessCache && readinessCache.key === sigKey) {
+    return {
+      year: targetYear,
+      watcherProcessingCount: watcher.processingCount,
+      watcherQueueLength: watcher.queueLength,
+      batches: readinessCache.batches,
+      totalEntryCount: readinessCache.totalEntryCount,
+      totalIssueCount: readinessCache.totalIssueCount
+    }
+  }
+
+  const batches = listArchiveBatches(db, unitId).filter(
+    (b) => b.archiveYear === targetYear && b.recognizedPageCount > 0 && b.publishStatus !== 'recalled'
+  )
+  const summaries: ArchiveBatchPayrollSummary[] = []
+  for (const b of batches) {
+    const { summary } = extractArchiveBatchForPayroll(db, unitId, unitKey, b.batchId)
+    if (summary.entryCount > 0 || summary.issueCount > 0) {
+      summaries.push(summary)
+    }
+  }
+  const totalEntryCount = summaries.reduce((acc, s) => acc + s.entryCount, 0)
+  const totalIssueCount = summaries.reduce((acc, s) => acc + s.issueCount, 0)
+  readinessCache = {
+    key: sigKey,
+    batches: summaries,
+    totalEntryCount,
+    totalIssueCount
+  }
+  return {
+    year: targetYear,
+    watcherProcessingCount: watcher.processingCount,
+    watcherQueueLength: watcher.queueLength,
+    batches: summaries,
+    totalEntryCount,
+    totalIssueCount
   }
 }

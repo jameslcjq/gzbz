@@ -1,15 +1,31 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Calendar, FolderOpened } from '@element-plus/icons-vue'
+import { Calendar, FolderOpened, Upload } from '@element-plus/icons-vue'
 import ArchivePayrollSourceDialog from './ArchivePayrollSourceDialog.vue'
-import type { ArchiveBatchPayrollSummary } from '@shared/archiveTypes'
 import type {
+  ArchiveBatchPayrollSummary,
+  ArchivePayrollYearReadiness
+} from '@shared/archiveTypes'
+import type {
+  ImportWatcherStatus,
   IntegratedHistorySalaryPeriod,
   PerformancePayrollGenerateResult
 } from '@shared/types'
 
+const props = defineProps<{
+  importWatcher?: ImportWatcherStatus | null
+  yearReadiness?: ArchivePayrollYearReadiness | null
+}>()
+
+const emit = defineEmits<{
+  refreshSources: []
+  openImportFolder: []
+}>()
+
 const running = ref(false)
+const stagingBusy = ref(false)
+const isDraggingFiles = ref(false)
 const now = new Date()
 const firstYear = ref(now.getFullYear() - 1)
 const firstMonth = ref(12)
@@ -17,14 +33,145 @@ const secondYear = ref(now.getFullYear())
 const secondMonth = ref(now.getMonth() + 1)
 const briefPath = ref('')
 const briefName = ref('')
+const briefClearedManually = ref(false)
 const archiveSourceRef = ref<InstanceType<typeof ArchivePayrollSourceDialog> | null>(null)
 const archiveBatches = ref<ArchiveBatchPayrollSummary[]>([])
+const dismissedBatchIds = ref<Set<string>>(new Set())
+const localReadiness = ref<ArchivePayrollYearReadiness | null>(null)
 const templatePath = ref('')
 const templateName = ref('')
 const result = ref<PerformancePayrollGenerateResult | null>(null)
 
+let watcherPollTimer: number | null = null
+
 const yearOptions = Array.from({ length: 8 }, (_, index) => new Date().getFullYear() - 5 + index)
 const monthOptions = Array.from({ length: 12 }, (_, index) => index + 1)
+
+const effectiveReadiness = computed<ArchivePayrollYearReadiness | null>(() => {
+  if (localReadiness.value && localReadiness.value.year === secondYear.value) {
+    return localReadiness.value
+  }
+  if (props.yearReadiness && props.yearReadiness.year === secondYear.value) {
+    return props.yearReadiness
+  }
+  return localReadiness.value
+})
+
+const watcherBusyCount = computed(() => {
+  const r = effectiveReadiness.value ?? props.yearReadiness
+  if (!r) return 0
+  return (r.watcherProcessingCount ?? 0) + (r.watcherQueueLength ?? 0)
+})
+
+const totalArchiveEntries = computed(() =>
+  archiveBatches.value.reduce((acc, item) => acc + item.entryCount, 0)
+)
+
+const totalPendingIssues = computed(() =>
+  archiveBatches.value.reduce((acc, item) => acc + item.issueCount, 0)
+)
+
+const hasMountedSources = computed(() => Boolean(briefPath.value || archiveBatches.value.length > 0))
+
+const mountedSourceSummary = computed(() => {
+  const parts: string[] = []
+  if (briefName.value) parts.push(`简表《${briefName.value}》`)
+  if (archiveBatches.value.length > 0) {
+    parts.push(`工资档案 ${archiveBatches.value.length} 批 / ${totalArchiveEntries.value} 条`)
+  }
+  return parts.join(' + ')
+})
+
+const firstIssueBatchId = computed(
+  () => archiveBatches.value.find((b) => b.issueCount > 0)?.batchId ?? ''
+)
+
+function syncDetectedBriefFromWatcher(): void {
+  const detectedPath = props.importWatcher?.annualAdjustment?.salaryBriefWorkbookPath
+  const detectedName = props.importWatcher?.annualAdjustment?.salaryBriefWorkbookName
+  if (detectedPath && !briefPath.value && !briefClearedManually.value) {
+    briefPath.value = detectedPath
+    briefName.value = detectedName || detectedPath.split(/[\\/]/).pop() || ''
+  }
+}
+
+function syncAutoMountedArchiveBatches(readiness: ArchivePayrollYearReadiness | null): void {
+  if (!readiness || readiness.year !== secondYear.value) return
+  const map = new Map<string, ArchiveBatchPayrollSummary>(
+    archiveBatches.value
+      .filter((b) => b.archiveYear === secondYear.value || !dismissedBatchIds.value.has(b.batchId))
+      .map((item) => [item.batchId, item])
+  )
+  for (const batch of readiness.batches) {
+    if (dismissedBatchIds.value.has(batch.batchId)) continue
+    map.set(batch.batchId, batch)
+  }
+  archiveBatches.value = Array.from(map.values())
+}
+
+async function fetchYearReadiness(targetYear = secondYear.value): Promise<void> {
+  try {
+    const res = await window.salaryApi.payrollArchive.getYearReadiness(targetYear)
+    localReadiness.value = res
+    syncAutoMountedArchiveBatches(res)
+    ensureWatcherPollingState()
+  } catch {
+    // 无权限或未配置单位设置时静默忽略
+  }
+}
+
+function ensureWatcherPollingState(): void {
+  if (watcherBusyCount.value > 0) {
+    if (!watcherPollTimer) {
+      watcherPollTimer = window.setInterval(() => {
+        void fetchYearReadiness(secondYear.value)
+        emit('refreshSources')
+      }, 2500)
+    }
+  } else if (watcherPollTimer) {
+    window.clearInterval(watcherPollTimer)
+    watcherPollTimer = null
+  }
+}
+
+watch(
+  () => props.importWatcher?.annualAdjustment?.salaryBriefWorkbookPath,
+  () => {
+    syncDetectedBriefFromWatcher()
+  },
+  { immediate: true }
+)
+
+watch(
+  () => props.yearReadiness,
+  (next) => {
+    if (next && next.year === secondYear.value) {
+      localReadiness.value = next
+      syncAutoMountedArchiveBatches(next)
+      ensureWatcherPollingState()
+    }
+  },
+  { immediate: true }
+)
+
+watch(secondYear, (nextYear) => {
+  // 切换目标年份时，移除旧年份自动挂入的档案批次并自动加载新目标年份的档案批次
+  dismissedBatchIds.value = new Set()
+  archiveBatches.value = []
+  void fetchYearReadiness(nextYear)
+})
+
+onMounted(() => {
+  syncDetectedBriefFromWatcher()
+  void fetchYearReadiness(secondYear.value)
+})
+
+onBeforeUnmount(() => {
+  if (watcherPollTimer) {
+    window.clearInterval(watcherPollTimer)
+    watcherPollTimer = null
+  }
+})
 
 function firstPeriod(): IntegratedHistorySalaryPeriod {
   return { year: firstYear.value, month: firstMonth.value }
@@ -48,17 +195,88 @@ function validatePeriods(): { first: IntegratedHistorySalaryPeriod; second: Inte
   return { first, second }
 }
 
+async function uploadToUnifiedImportFolder(): Promise<void> {
+  stagingBusy.value = true
+  try {
+    const res = await window.salaryApi.payrollArchive.pickAndStageToImportFolder({
+      mode: 'all',
+      title: '选择调资 Excel（工资简表）或审批表照片（将统一放入「数据导入」目录自动识别）'
+    })
+    if (res.cancelled) return
+    briefClearedManually.value = false
+    dismissedBatchIds.value = new Set()
+    emit('refreshSources')
+    await fetchYearReadiness(secondYear.value)
+    if (res.stagedImagePaths.length > 0 && res.stagedExcelPaths.length > 0) {
+      ElMessage.success(
+        `已放入「数据导入」：${res.stagedExcelPaths.length} 份 Excel + ${res.stagedImagePaths.length} 张照片（后台正在自动识别）`
+      )
+    } else if (res.stagedImagePaths.length > 0) {
+      ElMessage.success(
+        `已将 ${res.stagedImagePaths.length} 张照片放入「数据导入」目录，后台自动识别完成后将自动载入`
+      )
+    } else if (res.stagedExcelPaths.length > 0) {
+      ElMessage.success(`已将 ${res.stagedExcelPaths.length} 份 Excel 放入「数据导入」目录并自动检测`)
+    }
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    stagingBusy.value = false
+  }
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function handleFileDrop(event: DragEvent): Promise<void> {
+  isDraggingFiles.value = false
+  const files = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
+    /\.(xlsx?|jpe?g|png)$/i.test(f.name)
+  )
+  if (!files.length) {
+    ElMessage.warning('请拖入 Excel（.xls / .xlsx）或审批表照片（.jpg / .png）')
+    return
+  }
+  stagingBusy.value = true
+  try {
+    const items: Array<{ fileName: string; base64: string }> = []
+    for (const f of files) {
+      items.push({ fileName: f.name, base64: await readFileAsDataUrl(f) })
+    }
+    const res = await window.salaryApi.payrollArchive.dropStageToImportFolder(items)
+    briefClearedManually.value = false
+    dismissedBatchIds.value = new Set()
+    emit('refreshSources')
+    await fetchYearReadiness(secondYear.value)
+    ElMessage.success(
+      `已放入「数据导入」：${res.stagedExcelPaths.length} 份 Excel、${res.stagedImagePaths.length} 张照片`
+    )
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    stagingBusy.value = false
+  }
+}
+
 async function pickBriefFile(): Promise<void> {
   const picked = await window.salaryApi.chooseAnnualAdjustmentFiles({
     title: '选择《工资相关数据简表》（可选，用于自动计算晋级分段月数）',
     multi: false
   })
   if (!picked?.length) return
+  briefClearedManually.value = false
   briefPath.value = picked[0].filePath
   briefName.value = picked[0].fileName
 }
 
 function clearBriefFile(): void {
+  briefClearedManually.value = true
   briefPath.value = ''
   briefName.value = ''
 }
@@ -67,15 +285,13 @@ function openArchivePicker(): void {
   archiveSourceRef.value?.openArchivePicker(archiveBatches.value.map((b) => b.batchId))
 }
 
-function importPhotosForPerformance(): void {
-  void archiveSourceRef.value?.runPhotoOcrImport('绩效工资')
-}
-
 function calibrateArchiveBatch(batchId: string): void {
+  if (!batchId) return
   void archiveSourceRef.value?.openCalibrationForBatch(batchId)
 }
 
 function removeArchiveBatch(batchId: string): void {
+  dismissedBatchIds.value.add(batchId)
   archiveBatches.value = archiveBatches.value.filter((b) => b.batchId !== batchId)
 }
 
@@ -84,9 +300,11 @@ function onArchiveBatchesConfirmed(summaries: ArchiveBatchPayrollSummary[]): voi
     archiveBatches.value.map((item) => [item.batchId, item])
   )
   for (const sum of summaries) {
+    dismissedBatchIds.value.delete(sum.batchId)
     map.set(sum.batchId, sum)
   }
   archiveBatches.value = Array.from(map.values())
+  emit('refreshSources')
 }
 
 async function pickTemplateFile(): Promise<void> {
@@ -140,7 +358,13 @@ async function openResult(): Promise<void> {
 </script>
 
 <template>
-  <section class="performance-page">
+  <section
+    class="performance-page"
+    :class="{ 'is-dragging': isDraggingFiles }"
+    @dragover.prevent="isDraggingFiles = true"
+    @dragleave.prevent="isDraggingFiles = false"
+    @drop.prevent="handleFileDrop"
+  >
     <header class="performance-header">
       <div>
         <h1>绩效工资</h1>
@@ -149,6 +373,72 @@ async function openResult(): Promise<void> {
         </p>
       </div>
     </header>
+
+    <!-- 调资档案 / 数据导入自动就绪提示条 -->
+    <section
+      class="source-status-banner"
+      :class="
+        watcherBusyCount > 0 || totalPendingIssues > 0
+          ? 'is-orange'
+          : hasMountedSources
+            ? 'is-green'
+            : 'is-empty'
+      "
+    >
+      <div class="banner-main">
+        <template v-if="watcherBusyCount > 0">
+          <span class="status-dot is-orange" />
+          <div class="banner-text">
+            <strong>正在后台识别「数据导入」中的审批表照片（剩余 {{ watcherBusyCount }} 项）…</strong>
+            <span>识别并对照官方工资标准表校准完成后，将自动挂入下方列表。</span>
+          </div>
+        </template>
+        <template v-else-if="hasMountedSources && totalPendingIssues > 0">
+          <span class="status-dot is-orange" />
+          <div class="banner-text">
+            <strong>已自动载入 {{ secondYear }} 年调资数据（{{ mountedSourceSummary }}），其中 {{ totalPendingIssues }} 条待校准</strong>
+            <span>个别数字与官方标准表不一致，建议先点「立即校准」核对后再生成绩效工资。</span>
+          </div>
+        </template>
+        <template v-else-if="hasMountedSources">
+          <span class="status-dot is-green" />
+          <div class="banner-text">
+            <strong>已自动载入 {{ secondYear }} 年调资数据（{{ mountedSourceSummary }}）</strong>
+            <span>若当年所有调资审批表均已扫描入库，无需再传 Excel，可直接点击下方「生成绩效工资」；如有漏扫可继续上传或放入「数据导入」文件夹。</span>
+          </div>
+        </template>
+        <template v-else>
+          <div class="banner-text">
+            <strong>尚未检测到 {{ secondYear }} 年调资档案或简表 Excel</strong>
+            <span>可直接在此上传 Excel（工资简表）或审批表照片，也可直接将文件放入「数据导入」文件夹自动识别（未传时年中晋级将留空月数供手填）。</span>
+          </div>
+        </template>
+      </div>
+
+      <div class="banner-actions">
+        <el-button
+          v-if="totalPendingIssues > 0 && firstIssueBatchId"
+          size="small"
+          type="warning"
+          @click="calibrateArchiveBatch(firstIssueBatchId)"
+        >
+          立即校准 ({{ totalPendingIssues }})
+        </el-button>
+        <el-button
+          size="small"
+          type="primary"
+          :plain="hasMountedSources"
+          :icon="Upload"
+          :loading="stagingBusy"
+          @click="uploadToUnifiedImportFolder"
+        >
+          上传 Excel / 照片
+        </el-button>
+        <el-button size="small" :icon="FolderOpened" @click="emit('openImportFolder')">
+          打开数据导入
+        </el-button>
+      </div>
+    </section>
 
     <section class="performance-panel">
       <div class="period-grid">
@@ -187,25 +477,24 @@ async function openResult(): Promise<void> {
       <div class="optional-files">
         <div class="optional-row">
           <div class="optional-info">
-            <strong>可选：工资相关数据简表</strong>
-            <span class="optional-file-name">{{ briefName || '未选择（未选时可从下方引入工资档案或照片，否则年中晋级留空月数供手填）' }}</span>
+            <strong>工资相关数据简表（可选）</strong>
+            <span class="optional-file-name">{{ briefName || '未选择（放入「数据导入」目录后将自动载入）' }}</span>
           </div>
           <div class="optional-actions">
-            <el-button size="small" @click="pickBriefFile">{{ briefPath ? '更换简表' : '选择简表' }}</el-button>
+            <el-button size="small" @click="pickBriefFile">{{ briefPath ? '更换简表' : '单独选简表' }}</el-button>
             <el-button v-if="briefPath" size="small" link type="danger" @click="clearBriefFile">清除</el-button>
           </div>
         </div>
 
         <div class="optional-row">
           <div class="optional-info">
-            <strong>可选：工资档案 / 审批表照片（无 Excel 时直接调用或识别）</strong>
+            <strong>已关联工资档案批次（可选）</strong>
             <span class="optional-file-name">
-              {{ archiveBatches.length ? `已引入 ${archiveBatches.length} 个批次` : '未选择（自动按官方工资标准表校准，不一致时弹窗人工核对）' }}
+              {{ archiveBatches.length ? `已关联 ${archiveBatches.length} 个批次（共 ${totalArchiveEntries} 条）` : `暂无 ${secondYear} 年已识别档案批次` }}
             </span>
           </div>
           <div class="optional-actions">
-            <el-button size="small" type="primary" plain @click="openArchivePicker">从工资档案引入</el-button>
-            <el-button size="small" type="success" plain @click="importPhotosForPerformance">选照片自动识别</el-button>
+            <el-button size="small" plain @click="openArchivePicker">从历史档案补选</el-button>
           </div>
         </div>
 
@@ -238,7 +527,7 @@ async function openResult(): Promise<void> {
 
         <div class="optional-row">
           <div class="optional-info">
-            <strong>可选：过渡表官方模板（.xlsx）</strong>
+            <strong>过渡表官方模板（.xlsx，可选）</strong>
             <span class="optional-file-name">{{ templateName || '未选择（默认输出 13 列原生公式版 + 核对差异与提醒页）' }}</span>
           </div>
           <div class="optional-actions">
@@ -249,9 +538,13 @@ async function openResult(): Promise<void> {
       </div>
 
       <p class="note">
-        缺月份时先到历史工资信息表同步；上传简表或引入工资档案/照片后自动按起薪年月拆分年中晋级分段月数并处理次年执行。
+        缺月份时先到历史工资信息表同步；调资档案或简表载入后自动按起薪年月拆分年中晋级分段月数并处理次年执行。
       </p>
     </section>
+
+    <div v-if="isDraggingFiles" class="drop-overlay">
+      <span>松开鼠标即可放入「数据导入」文件夹并自动识别</span>
+    </div>
 
     <ArchivePayrollSourceDialog
       ref="archiveSourceRef"
@@ -265,7 +558,7 @@ async function openResult(): Promise<void> {
         <strong>
           已生成绩效工资表
           <el-tag v-if="result.usedTemplate" size="small" type="success" effect="plain" style="margin-left: 6px">已套用官方过渡表模板</el-tag>
-          <el-tag v-if="result.usedBrief" size="small" type="primary" effect="plain" style="margin-left: 6px">已联动简表自动分段</el-tag>
+          <el-tag v-if="result.usedBrief" size="small" type="primary" effect="plain" style="margin-left: 6px">已联动调资数据自动分段</el-tag>
         </strong>
         <p>
           输出 {{ result.rowCount }} 行（正常 {{ result.normalCount ?? (result.matchedCount - result.changedCount) }} 人，
@@ -285,6 +578,7 @@ async function openResult(): Promise<void> {
 
 <style scoped>
 .performance-page {
+  position: relative;
   flex: 1;
   min-width: 0;
   padding: 18px;
@@ -314,9 +608,100 @@ async function openResult(): Promise<void> {
   font-weight: 600;
 }
 
+.source-status-banner {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.source-status-banner.is-green {
+  background: #f0fdf4;
+  border-color: #86efac;
+}
+
+.source-status-banner.is-orange {
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+.source-status-banner.is-empty {
+  background: #f8fafc;
+  border-style: dashed;
+}
+
+.banner-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.status-dot {
+  margin-top: 5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-dot.is-green {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18);
+}
+
+.status-dot.is-orange {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+}
+
+.banner-text {
+  display: grid;
+  gap: 3px;
+}
+
+.banner-text strong {
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.banner-text span {
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 10px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--primary);
+  border-radius: 10px;
+  background: rgba(239, 246, 255, 0.92);
+  color: var(--primary);
+  font-size: 15px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
 .performance-panel,
 .result-panel {
-  margin-top: 16px;
+  margin-top: 14px;
   padding: 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);

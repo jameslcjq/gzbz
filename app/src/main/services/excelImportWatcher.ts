@@ -13,6 +13,7 @@ import type {
   MonthlyPayrollDetectedFiles
 } from '../../shared/types'
 import { looksLikeSalaryBrief } from '../../shared/salaryBrief'
+import { looksLikeSalaryRoster } from '../../shared/salaryRosterParser'
 import { markSyncBusy } from './sync/syncBusy'
 import { commitExcelImport } from './excelImport'
 import { assertBackgroundImportLicense, BackgroundImportPausedError } from './backgroundImportLicense'
@@ -596,6 +597,18 @@ async function detectAnnualAdjustmentFiles(path: string): Promise<AnnualAdjustme
     .map((item) => item.filePath)
   const taxTemplate = pickLatestFile(files.filter((filePath) => isPersonalTaxTemplateWorkbook(filePath)))
   const socialBaseTemplate = pickLatestFile(files.filter((filePath) => isSocialBaseTemplateWorkbook(filePath)))
+  const briefCandidates = await Promise.all(
+    files.map(async (filePath) => ({ filePath, matches: await isSalaryBriefWorkbook(filePath) }))
+  )
+  const salaryBrief = pickLatestFile(briefCandidates.filter((item) => item.matches).map((item) => item.filePath))
+  const rosterCandidates = await Promise.all(
+    files.map(async (filePath) => ({ filePath, matches: await isSalaryRosterWorkbook(filePath) }))
+  )
+  const salaryRosters = rosterCandidates
+    .filter((item) => item.matches)
+    .map((item) => ({ filePath: item.filePath, mtimeMs: safeMtimeMs(item.filePath) }))
+    .sort((left, right) => right.mtimeMs - left.mtimeMs)
+    .map((item) => item.filePath)
 
   return {
     salaryWorkbookPath: salary,
@@ -607,7 +620,11 @@ async function detectAnnualAdjustmentFiles(path: string): Promise<AnnualAdjustme
     taxTemplateWorkbookPath: taxTemplate,
     taxTemplateWorkbookName: taxTemplate ? basename(taxTemplate) : undefined,
     socialBaseTemplateWorkbookPath: socialBaseTemplate,
-    socialBaseTemplateWorkbookName: socialBaseTemplate ? basename(socialBaseTemplate) : undefined
+    socialBaseTemplateWorkbookName: socialBaseTemplate ? basename(socialBaseTemplate) : undefined,
+    salaryBriefWorkbookPath: salaryBrief,
+    salaryBriefWorkbookName: salaryBrief ? basename(salaryBrief) : undefined,
+    salaryRosterWorkbookPaths: salaryRosters,
+    salaryRosterWorkbookNames: salaryRosters.map((filePath) => basename(filePath))
   }
 }
 
@@ -658,7 +675,8 @@ async function isAnnualAdjustmentFile(filePath: string): Promise<boolean> {
     isPersonalTaxTemplateWorkbook(filePath) ||
     isSocialBaseTemplateWorkbook(filePath) ||
     (await isHousingBaseAdjustmentWorkbook(filePath)) ||
-    (await isSalaryBriefWorkbook(filePath))
+    (await isSalaryBriefWorkbook(filePath)) ||
+    (await isSalaryRosterWorkbook(filePath))
   )
 }
 
@@ -692,6 +710,7 @@ type WorkbookFacts = {
   looksLikeIntegrated: boolean
   looksLikeTemporaryPayroll: boolean
   looksLikeSalaryBrief: boolean
+  looksLikeSalaryRoster: boolean
   looksLikePersonnelDetail: boolean
 }
 
@@ -704,6 +723,7 @@ const emptyWorkbookFacts: WorkbookFacts = {
   looksLikeIntegrated: false,
   looksLikeTemporaryPayroll: false,
   looksLikeSalaryBrief: false,
+  looksLikeSalaryRoster: false,
   looksLikePersonnelDetail: false
 }
 
@@ -746,6 +766,9 @@ async function computeWorkbookFacts(filePath: string): Promise<WorkbookFacts | u
     looksLikeSalaryBrief: workbook.SheetNames.some((sheetName) =>
       looksLikeSalaryBrief(sheetToRows(workbook.Sheets[sheetName]).slice(0, 10))
     ),
+    looksLikeSalaryRoster: workbook.SheetNames.some((sheetName) =>
+      looksLikeSalaryRoster(sheetToRows(workbook.Sheets[sheetName]).slice(0, 22))
+    ),
     looksLikePersonnelDetail: looksLikePersonnelDetailWorkbook(workbook)
   }
 }
@@ -770,6 +793,14 @@ function looksLikePersonnelDetailWorkbook(workbook: XLSX.WorkBook): boolean {
  */
 async function isSalaryBriefWorkbook(filePath: string): Promise<boolean> {
   return (await getWorkbookFacts(filePath)).looksLikeSalaryBrief
+}
+
+/**
+ * 人社审批调资花名册（职称变动 / 年度晋级 / 新进定级）：按标题或表头变动前/变动后分区识别，
+ * 放入「数据导入」目录时保留供「年度调资」自动检出，不当成导入失败移走。
+ */
+async function isSalaryRosterWorkbook(filePath: string): Promise<boolean> {
+  return (await getWorkbookFacts(filePath)).looksLikeSalaryRoster
 }
 
 /**

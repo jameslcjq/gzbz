@@ -691,3 +691,19 @@ export type ArchiveBatchPayrollSummary = {
   issues: ArchiveBatchCalibrationRowIssue[]
   warnings: string[]
 }
+
+export type ArchivePayrollYearReadiness = {
+  year: number
+  watcherProcessingCount: number
+  watcherQueueLength: number
+  batches: ArchiveBatchPayrollSummary[]
+  totalEntryCount: number
+  totalIssueCount: number
+}
+
+export type ArchiveStageImportFolderResult = {
+  cancelled?: boolean
+  folderPath: string
+  stagedExcelPaths: string[]
+  stagedImagePaths: string[]
+}

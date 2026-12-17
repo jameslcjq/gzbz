@@ -411,6 +411,10 @@ export type AnnualAdjustmentDetectedFiles = {
   taxTemplateWorkbookName?: string
   socialBaseTemplateWorkbookPath?: string
   socialBaseTemplateWorkbookName?: string
+  salaryBriefWorkbookPath?: string
+  salaryBriefWorkbookName?: string
+  salaryRosterWorkbookPaths?: string[]
+  salaryRosterWorkbookNames?: string[]
 }
 
 export type PersonnelExpensePlanPrefillRow = {

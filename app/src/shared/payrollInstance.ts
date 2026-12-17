@@ -16,8 +16,10 @@ export type PayrollInstanceSummary = {
   dataOutputRoot: string
   /** 顶层「工资档案原件」：按学校与哈希受控存储，避开常规工资备份与清理目录。 */
   archiveOriginalsRoot: string
-  /** 顶层「工资档案待导入」：扫描/拍照原图自动监听入口，与工资表导入目录严格分离。 */
+  /** 扫描/拍照原图自动监听入口：已与「数据导入」合并共用同一目录（Excel 与 JPG/PNG 按扩展名自动分流）。 */
   archiveImportFolder: string
+  /** 旧独立监听目录「工资档案待导入」：仅用于启动时迁移残留待识图片并清理空目录，不再新建。 */
+  legacyArchiveImportFolder: string
   /** 旧输出位置 gzbzdata\工资数据：只读回退，不再写入。 */
   legacySalaryOutputRoot: string
   tempRoot: string
@@ -108,7 +110,8 @@ export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceS
     businessRoot,
     isCopy2 ? copy2ArchiveOriginalsRootName : archiveOriginalsRootName
   )
-  const archiveImportFolder = joinWin(
+  const archiveImportFolder = businessImportRoot
+  const legacyArchiveImportFolder = joinWin(
     businessRoot,
     isCopy2 ? copy2ArchiveImportFolderName : archiveImportFolderName
   )
@@ -130,6 +133,7 @@ export function buildPayrollInstanceSummary(input: BuildInput): PayrollInstanceS
     dataOutputRoot,
     archiveOriginalsRoot,
     archiveImportFolder,
+    legacyArchiveImportFolder,
     legacySalaryOutputRoot,
     tempRoot,
     userDataRoot,

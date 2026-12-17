@@ -182,7 +182,7 @@ const archiveStatusNotices = computed<ExcelImportLog[]>(() => {
         ok: false,
         importedRows: 0,
         message: watcher.enabled
-          ? '工资档案自动监听服务未运行，请检查待导入目录'
+          ? '工资档案自动监听服务未运行，请检查数据导入目录'
           : '工资档案自动监听已暂停（可在「工资档案 → 原件备份」重新开启）',
         createdAt: now
       })
@@ -855,7 +855,7 @@ async function scanWatchFolder(): Promise<void> {
   try {
     const res = await window.salaryApi.payrollArchive.scanWatchFolderNow()
     watcherStatus.value = res.status
-    ElMessage.success(res.queuedCount > 0 ? `发现 ${res.queuedCount} 张原图，已进入自动识别匹配队列` : '待导入目录暂无新图片')
+    ElMessage.success(res.queuedCount > 0 ? `发现 ${res.queuedCount} 张原图，已进入自动识别匹配队列` : '数据导入目录暂无新图片')
     await refreshAll()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
@@ -2381,7 +2381,7 @@ onBeforeUnmount(() => {
         <div class="backup-settings-title">采集监听与服务中台设置</div>
         <div class="backup-settings-grid">
           <div class="backup-setting-row">
-            <span>自动监听待导入目录</span>
+            <span>自动监听「数据导入」目录中的照片</span>
             <div class="backup-setting-ctrl">
               <el-switch
                 v-if="canCollect && watcherStatus"

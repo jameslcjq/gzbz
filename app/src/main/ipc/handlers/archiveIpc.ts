@@ -70,7 +70,9 @@ import {
   getArchiveWatcherStatus,
   importDroppedArchiveImages,
   scanArchiveWatchFolderNow,
-  setArchiveWatcherEnabled
+  setArchiveWatcherEnabled,
+  stageFilesIntoImportFolder,
+  writeDroppedFilesIntoImportFolder
 } from '../../services/archiveImportWatcher'
 import {
   computePageWhitelistMaskLayout,
@@ -88,7 +90,10 @@ import {
   recallArchiveBatchFromHub,
   saveArchiveHubConfig
 } from '../../services/archiveHubSyncService'
-import { extractArchiveBatchForPayroll } from '../../services/archivePayrollBridgeService'
+import {
+  extractArchiveBatchForPayroll,
+  getArchivePayrollYearReadiness
+} from '../../services/archivePayrollBridgeService'
 import type {
   ArchiveAuditSummary,
   ArchiveAutoMatchSummary,
@@ -120,6 +125,7 @@ import type {
   ArchivePageOcrResult,
   ArchivePageSummary,
   ArchivePageWhitelistMaskLayout,
+  ArchivePayrollYearReadiness,
   ArchivePersonHistoryMatchReport,
   ArchivePersonSummary,
   ArchivePersonTimeline,
@@ -132,6 +138,7 @@ import type {
   ArchiveSalaryPersonLookupInput,
   ArchiveSalaryPersonLookupResult,
   ArchiveSaveRevisionInput,
+  ArchiveStageImportFolderResult,
   ArchiveTeacherCandidate,
   ArchiveUpdateBatchMetaInput
 } from '../../../shared/archiveTypes'
@@ -186,6 +193,87 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
       if (!cleanId) throw new Error('请选择有效的工资档案批次')
       const { database, unit } = await resolveCurrentArchiveUnit()
       return extractArchiveBatchForPayroll(database, unit.unitId, unit.unitKey, cleanId).summary
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:year-readiness',
+    async (_event, year?: number): Promise<ArchivePayrollYearReadiness> => {
+      const targetYear =
+        Number.isInteger(Number(year)) && Number(year) >= 1990 && Number(year) <= 2099
+          ? Number(year)
+          : new Date().getFullYear()
+      const [database, unitSettings] = await Promise.all([getDatabase(), readUnitSettings()])
+      const unitKey = String(unitSettings.unitImportCode || unitSettings.unitFullName || '').trim()
+      if (!unitKey) {
+        const watcher = getArchiveWatcherStatus()
+        return {
+          year: targetYear,
+          watcherProcessingCount: watcher.processingCount,
+          watcherQueueLength: watcher.queueLength,
+          batches: [],
+          totalEntryCount: 0,
+          totalIssueCount: 0
+        }
+      }
+      const unit = ensureArchiveUnit(database, unitKey)
+      return getArchivePayrollYearReadiness(database, unit.unitId, unit.unitKey, targetYear)
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:pick-stage-import-folder',
+    async (
+      _event,
+      options?: { mode?: 'all' | 'image' | 'excel'; title?: string }
+    ): Promise<ArchiveStageImportFolderResult> => {
+      resolveSessionActor()
+      const mode = options?.mode ?? 'all'
+      const filters =
+        mode === 'image'
+          ? [{ name: '扫描照片 (JPEG / PNG)', extensions: ['jpg', 'jpeg', 'png'] }]
+          : mode === 'excel'
+            ? [{ name: 'Excel 表格 (.xls / .xlsx)', extensions: ['xls', 'xlsx'] }]
+            : [
+                { name: 'Excel 表格或审批表照片 (.xls/.xlsx/.jpg/.png)', extensions: ['xls', 'xlsx', 'jpg', 'jpeg', 'png'] },
+                { name: 'Excel 表格', extensions: ['xls', 'xlsx'] },
+                { name: '扫描照片', extensions: ['jpg', 'jpeg', 'png'] }
+              ]
+      const picked = await dialog.showOpenDialog({
+        title: options?.title || '选择调资 Excel（简表/花名册）或审批表照片（自动放入「数据导入」目录）',
+        properties: ['openFile', 'multiSelections'],
+        filters
+      })
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return {
+          cancelled: true,
+          folderPath: archiveImportFolder,
+          stagedExcelPaths: [],
+          stagedImagePaths: []
+        }
+      }
+      const staged = stageFilesIntoImportFolder(picked.filePaths, archiveImportFolder)
+      return {
+        cancelled: false,
+        folderPath: archiveImportFolder,
+        ...staged
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'payroll-archive:drop-stage-import-folder',
+    async (
+      _event,
+      items: Array<{ fileName: string; base64: string }>
+    ): Promise<ArchiveStageImportFolderResult> => {
+      resolveSessionActor()
+      const staged = writeDroppedFilesIntoImportFolder(Array.isArray(items) ? items : [], archiveImportFolder)
+      return {
+        cancelled: false,
+        folderPath: archiveImportFolder,
+        ...staged
+      }
     }
   )
 

@@ -75,6 +75,7 @@ import type {
   WorksheetRecordsResult
 } from '@shared/types'
 import type { HistorySalaryPeriodSummary } from '@shared/historySalary'
+import type { ArchivePayrollYearReadiness } from '@shared/archiveTypes'
 
 const showInternalTools = internalToolsEnabled
 
@@ -112,6 +113,7 @@ const hasVisitedIntegrationModule = ref(activeModuleKey.value === 'integration')
 const hasVisitedArchiveModule = ref(activeModuleKey.value === 'archive')
 const archiveEntryStorageKey = 'salary-system:archive-entry-enabled'
 const archiveEntryEnabled = ref(localStorage.getItem(archiveEntryStorageKey) !== '0')
+const archiveYearReadiness = ref<ArchivePayrollYearReadiness | null>(null)
 // 工资表格大块（工资数据/乡镇/房补）共用一个 WorksheetView；
 // 一体化、工资业务、工资档案这三个模块没有自己的工作表侧栏。
 const showWorksheetGroup = computed(() => !nonWorksheetModuleKeys.has(activeModuleKey.value))
@@ -317,6 +319,83 @@ const importLogs = computed(() => [
   ...workflowNoticeLogs.value,
   ...(importWatcher.value?.logs ?? [])
 ])
+
+async function refreshArchiveYearReadiness(): Promise<void> {
+  if (!isLoggedIn.value || !canUsePermission('archive.view')) {
+    archiveYearReadiness.value = null
+    return
+  }
+  try {
+    archiveYearReadiness.value = await window.salaryApi.payrollArchive.getYearReadiness(
+      new Date().getFullYear()
+    )
+  } catch {
+    // 静默忽略，不影响主界面
+  }
+}
+
+async function refreshAllPayrollReadiness(): Promise<void> {
+  await Promise.all([refreshImportWatcher(), refreshArchiveYearReadiness()])
+}
+
+const archiveWatcherBusyCount = computed(() => {
+  const r = archiveYearReadiness.value
+  if (!r) return 0
+  return (r.watcherProcessingCount ?? 0) + (r.watcherQueueLength ?? 0)
+})
+
+const performanceDotStatus = computed<'green' | 'orange' | 'none'>(() => {
+  if (archiveWatcherBusyCount.value > 0) return 'orange'
+  const r = archiveYearReadiness.value
+  if (r && r.totalIssueCount > 0) return 'orange'
+  const hasArchive = Boolean(r && r.batches.length > 0)
+  const hasBrief = Boolean(importWatcher.value?.annualAdjustment?.salaryBriefWorkbookPath)
+  return hasArchive || hasBrief ? 'green' : 'none'
+})
+
+const performanceDotTooltip = computed(() => {
+  const yr = new Date().getFullYear()
+  if (archiveWatcherBusyCount.value > 0) {
+    return `正在后台识别「数据导入」中的照片（剩余 ${archiveWatcherBusyCount.value} 项）`
+  }
+  const r = archiveYearReadiness.value
+  if (r && r.totalIssueCount > 0) {
+    return `${yr}年已有已识别档案，其中 ${r.totalIssueCount} 条待校准`
+  }
+  const parts: string[] = []
+  if (r && r.batches.length > 0) parts.push(`${r.batches.length} 批已识别档案（${r.totalEntryCount} 条）`)
+  if (importWatcher.value?.annualAdjustment?.salaryBriefWorkbookName) {
+    parts.push(`简表 ${importWatcher.value.annualAdjustment.salaryBriefWorkbookName}`)
+  }
+  return parts.length ? `已检测到${yr}年调资数据：${parts.join(' + ')}，若已扫齐可直接生成` : ''
+})
+
+const salaryBriefDotStatus = computed<'green' | 'orange' | 'none'>(() => {
+  if (archiveWatcherBusyCount.value > 0) return 'orange'
+  const r = archiveYearReadiness.value
+  if (r && r.totalIssueCount > 0) return 'orange'
+  const hasArchive = Boolean(r && r.batches.length > 0)
+  const aa = importWatcher.value?.annualAdjustment
+  const hasExcel = Boolean(aa?.salaryBriefWorkbookPath || (aa?.salaryRosterWorkbookPaths?.length ?? 0) > 0)
+  return hasArchive || hasExcel ? 'green' : 'none'
+})
+
+const salaryBriefDotTooltip = computed(() => {
+  const yr = new Date().getFullYear()
+  if (archiveWatcherBusyCount.value > 0) {
+    return `正在后台识别「数据导入」中的照片（剩余 ${archiveWatcherBusyCount.value} 项）`
+  }
+  const r = archiveYearReadiness.value
+  if (r && r.totalIssueCount > 0) {
+    return `${yr}年已有已识别档案，其中 ${r.totalIssueCount} 条待校准`
+  }
+  const parts: string[] = []
+  if (r && r.batches.length > 0) parts.push(`${r.batches.length} 批已识别档案（${r.totalEntryCount} 条）`)
+  const aa = importWatcher.value?.annualAdjustment
+  if (aa?.salaryBriefWorkbookName) parts.push(`简表 ${aa.salaryBriefWorkbookName}`)
+  if (aa?.salaryRosterWorkbookNames?.length) parts.push(`花名册 ${aa.salaryRosterWorkbookNames.length} 份`)
+  return parts.length ? `已检测到${yr}年调资数据：${parts.join(' + ')}，若已扫齐可直接测算生成` : ''
+})
 
 function updateArchiveNotices(notices: ExcelImportLog[]): void {
   archiveNoticeLogs.value = notices
@@ -679,6 +758,7 @@ function clearSignedOutState() {
   workflows.value = []
   workflowNoticeLogs.value = []
   archiveNoticeLogs.value = []
+  archiveYearReadiness.value = null
   importWatcher.value = null
   temporaryStaffLoadSequence += 1
   hasTemporaryStaff.value = false
@@ -691,6 +771,7 @@ function startBackgroundTimers() {
     importWatcherTimer = setInterval(() => {
       if (!isLoggedIn.value || document.visibilityState === 'hidden') return
       if (!importWatcherLoading.value) void refreshImportWatcher()
+      void refreshArchiveYearReadiness()
     }, 5000)
   }
 }
@@ -710,7 +791,7 @@ async function bootstrapSignedInApp() {
   await loadTemporaryStaffOption()
   await loadSummary()
   await loadWorkflows()
-  await refreshImportWatcher()
+  await refreshAllPayrollReadiness()
 }
 
 async function bootstrapAuth() {
@@ -1077,10 +1158,16 @@ onUnmounted(() => {
             <div
               class="md-sidebar-item"
               :class="{ active: payrollSubTab === 'performance' }"
+              :title="performanceDotTooltip || undefined"
               @click="selectPayrollSubTab('performance')"
             >
               <el-icon><Tickets /></el-icon>
               <span>绩效工资</span>
+              <span
+                v-if="performanceDotStatus !== 'none'"
+                class="md-ready-dot"
+                :class="`is-${performanceDotStatus}`"
+              />
             </div>
             <div
               class="md-sidebar-item"
@@ -1101,10 +1188,16 @@ onUnmounted(() => {
             <div
               class="md-sidebar-item"
               :class="{ active: payrollSubTab === 'salaryBrief' }"
+              :title="salaryBriefDotTooltip || undefined"
               @click="selectPayrollSubTab('salaryBrief')"
             >
               <el-icon><Tickets /></el-icon>
               <span>年度调资</span>
+              <span
+                v-if="salaryBriefDotStatus !== 'none'"
+                class="md-ready-dot"
+                :class="`is-${salaryBriefDotStatus}`"
+              />
             </div>
             <div
               class="md-sidebar-item"
@@ -1134,9 +1227,21 @@ onUnmounted(() => {
             @refresh="refreshImportWatcher"
             @workflow-notice="pushWorkflowNotice"
           />
-          <PerformancePayrollPage v-if="payrollSubTab === 'performance'" />
+          <PerformancePayrollPage
+            v-if="payrollSubTab === 'performance'"
+            :import-watcher="importWatcher"
+            :year-readiness="archiveYearReadiness"
+            @refresh-sources="refreshAllPayrollReadiness"
+            @open-import-folder="openImportWatcherFolder"
+          />
           <section v-if="payrollSubTab === 'salaryBrief'" class="md-salary-brief-page">
-            <SalaryBriefPanel @changed="onWorksheetRefresh" />
+            <SalaryBriefPanel
+              :import-watcher="importWatcher"
+              :year-readiness="archiveYearReadiness"
+              @changed="onWorksheetRefresh"
+              @refresh-sources="refreshAllPayrollReadiness"
+              @open-import-folder="openImportWatcherFolder"
+            />
           </section>
           <PayrollAnnualReportPage v-if="payrollSubTab === 'annualReport'" />
           <HistorySalaryPage
@@ -1908,6 +2013,24 @@ onUnmounted(() => {
   color: var(--primary-text);
   font-weight: 500;
   border-left-color: var(--primary);
+}
+
+.md-ready-dot {
+  margin-left: auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.md-ready-dot.is-green {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.16);
+}
+
+.md-ready-dot.is-orange {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
 }
 
 .md-sidebar-empty {
