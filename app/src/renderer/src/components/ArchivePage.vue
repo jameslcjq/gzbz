@@ -57,6 +57,11 @@ const watcherStatus = ref<ArchiveImportWatcherStatus | null>(null)
 const watcherBusy = ref(false)
 const ocrStatus = ref<ArchiveOcrEngineStatus | null>(null)
 const hubStatus = ref<ArchiveHubConnectionConfig | null>(null)
+const ARCHIVE_AUTO_UPLOAD_STORAGE_KEY = 'archive.autoUploadAfterOcr'
+const ARCHIVE_AUTO_UPLOAD_EVENT = 'archive-auto-upload-changed'
+const autoUploadAfterOcr = ref(
+  typeof window !== 'undefined' ? window.localStorage.getItem(ARCHIVE_AUTO_UPLOAD_STORAGE_KEY) !== '0' : true
+)
 
 const batches = ref<ArchiveBatchSummary[]>([])
 const selectedYearFilter = ref<'all' | number>('all')
@@ -287,20 +292,25 @@ const ocrRunning = ref(false)
 const publishBusy = ref(false)
 const hubSyncProgress = ref('')
 const autoUploading = ref(false)
-const autoUploadAfterOcr = ref(
-  typeof window !== 'undefined' ? window.localStorage.getItem('archive.autoUploadAfterOcr') !== '0' : true
-)
 const hubDialogVisible = ref(false)
 const hubConnecting = ref(false)
 const hubFinanceCodeInput = ref('')
 
 watch(autoUploadAfterOcr, (val) => {
   try {
-    window.localStorage.setItem('archive.autoUploadAfterOcr', val ? '1' : '0')
+    window.localStorage.setItem(ARCHIVE_AUTO_UPLOAD_STORAGE_KEY, val ? '1' : '0')
+    window.dispatchEvent(new CustomEvent(ARCHIVE_AUTO_UPLOAD_EVENT, { detail: val }))
   } catch {
     // ignore storage errors
   }
 })
+
+function onExternalAutoUploadSettingChanged(event: Event): void {
+  const custom = event as CustomEvent<boolean>
+  if (typeof custom.detail === 'boolean' && autoUploadAfterOcr.value !== custom.detail) {
+    autoUploadAfterOcr.value = custom.detail
+  }
+}
 
 const originalPreview = ref<ArchiveOriginalPreview | null>(null)
 const orientedOriginalUrl = ref('')
@@ -937,7 +947,7 @@ async function runPageOcrNow(explicitTurn?: 0 | 1 | 2 | 3): Promise<void> {
       `识别完成：${res.rowCount} 行（${res.template}），已自动完成本校人员匹配`
     )
     await loadBatch(selectedBatchId.value)
-    // 首次识别完成后自动上传中台；已识别页的手动旋转/重识修改则留待人工点「更新发布」手动上传
+    // 首次识别完成后按开关决定是否自动上传中台；已识别页的手动旋转/重识修改则留待人工点「更新发布」手动上传
     if (wasUnprocessed && autoUploadAfterOcr.value && forcedTurn === undefined) {
       await autoUploadRecognizedPages([targetPageId])
     }
@@ -1687,10 +1697,16 @@ watch(
 )
 
 onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(ARCHIVE_AUTO_UPLOAD_EVENT, onExternalAutoUploadSettingChanged)
+  }
   if (props.active) void refreshAll()
 })
 
 onBeforeUnmount(() => {
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener(ARCHIVE_AUTO_UPLOAD_EVENT, onExternalAutoUploadSettingChanged)
+  }
   if (pollTimer) {
     window.clearInterval(pollTimer)
     pollTimer = null
@@ -1960,7 +1976,7 @@ onBeforeUnmount(() => {
         <section v-if="!selectedBatchId" class="empty-stage-pane">
           <div class="empty-stage-card">
             <strong>拖入工资档案扫描件，或点击「导入图片」</strong>
-            <p>导入后将自动离线识别、匹配本校教师并上传服务中台。</p>
+            <p>导入后将自动离线识别并匹配本校教师。</p>
             <el-button v-if="canCollect" type="primary" @click="pickAndImportFiles">
               导入图片
             </el-button>

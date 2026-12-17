@@ -10,6 +10,34 @@
  * 纯函数与静态只读标准表，不碰数据库、文件系统或 Electron。
  */
 
+import {
+  getExtendedAllowedGradeSalaries,
+  getExtendedAllowedPostAllowances,
+  getExtendedAllowedPostSalaries,
+  normalizeExtendedPostLevel,
+  OFFICIAL_EXTENDED_GRADE_MATRICES,
+  OFFICIAL_EXTENDED_POST_SALARIES,
+  parseExtendedLevelAndStep,
+  SHUYANG_EXTENDED_LIVING_SUBSIDIES,
+  SHUYANG_EXTENDED_POST_ALLOWANCES,
+  type ExtendedSalaryTrackKey,
+  type ExtendedStandardVersion
+} from './officialSalaryStandardsExtended'
+
+export {
+  getExtendedAllowedGradeSalaries,
+  getExtendedAllowedPostAllowances,
+  getExtendedAllowedPostSalaries,
+  normalizeExtendedPostLevel,
+  OFFICIAL_EXTENDED_GRADE_MATRICES,
+  OFFICIAL_EXTENDED_POST_SALARIES,
+  parseExtendedLevelAndStep,
+  SHUYANG_EXTENDED_LIVING_SUBSIDIES,
+  SHUYANG_EXTENDED_POST_ALLOWANCES,
+  type ExtendedSalaryTrackKey,
+  type ExtendedStandardVersion
+}
+
 export type SalaryStandardVersion = '2018' | '2021' | '2024'
 export type SalaryTrackKey = 'tech' | 'compulsory' | 'mgmt' | 'staff' | 'worker'
 
@@ -1511,7 +1539,7 @@ export function getAllowedPostSalaries(
   versions: readonly SalaryStandardVersion[] = ['2024', '2021', '2018']
 ): number[] {
   const norm = normalizeOfficialPostLevel(postLevel)
-  if (!norm) return []
+  if (!norm) return getExtendedAllowedPostSalaries(postLevel, versions)
   const set = new Set<number>()
   for (const ver of versions) {
     const std = OFFICIAL_BASIC_SALARY_STANDARDS[ver]
@@ -1547,6 +1575,11 @@ export function getAllowedPostSalaries(
         set.add(base)
         set.add(applyRaiseTenPercent(base))
       }
+    }
+  }
+  if (set.size === 0) {
+    for (const v of getExtendedAllowedPostSalaries(postLevel, versions)) {
+      set.add(v)
     }
   }
   return Array.from(set).sort((a, b) => a - b)
@@ -1590,7 +1623,7 @@ export function getAllowedGradeSalaries(
 /** 返回指定岗位等级在沭阳现行标准下的合法岗位津贴/义教津贴金额集合（若提供工龄则可精确匹配档位）。 */
 export function getAllowedPostAllowances(postLevel: string, workingYears?: number | null): number[] {
   const norm = normalizeOfficialPostLevel(postLevel)
-  if (!norm) return []
+  if (!norm) return getExtendedAllowedPostAllowances(postLevel)
   const compRow = SHUYANG_COMPULSORY_POST_ALLOWANCE[norm]
   const genRow = SHUYANG_GENERAL_POST_ALLOWANCE[norm]
   const set = new Set<number>()
@@ -1615,6 +1648,11 @@ export function getAllowedPostAllowances(postLevel: string, workingYears?: numbe
   if (set.size === 0) {
     for (const v of compRow ?? []) if (v > 0) set.add(v)
     for (const v of genRow ?? []) if (v > 0) set.add(v)
+  }
+  if (set.size === 0) {
+    for (const v of getExtendedAllowedPostAllowances(postLevel)) {
+      set.add(v)
+    }
   }
   return Array.from(set).sort((a, b) => a - b)
 }

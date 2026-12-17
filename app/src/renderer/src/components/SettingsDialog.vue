@@ -88,6 +88,22 @@ const activeTab = ref('unit')
 // 各自都带一张大表，堆在一起要滚很久。数据在打开设置时已一次性全刷，切换不再请求。
 const dataMaintenanceView = ref<'backup' | 'recycle'>('backup')
 const appVersion = ref('dev')
+const ARCHIVE_AUTO_UPLOAD_STORAGE_KEY = 'archive.autoUploadAfterOcr'
+const ARCHIVE_AUTO_UPLOAD_EVENT = 'archive-auto-upload-changed'
+const archiveAutoUploadEnabled = ref(
+  typeof window !== 'undefined' ? window.localStorage.getItem(ARCHIVE_AUTO_UPLOAD_STORAGE_KEY) !== '0' : true
+)
+
+function onArchiveAutoUploadSwitchChange(value: string | number | boolean): void {
+  const enabled = Boolean(value)
+  archiveAutoUploadEnabled.value = enabled
+  try {
+    window.localStorage.setItem(ARCHIVE_AUTO_UPLOAD_STORAGE_KEY, enabled ? '1' : '0')
+    window.dispatchEvent(new CustomEvent(ARCHIVE_AUTO_UPLOAD_EVENT, { detail: enabled }))
+  } catch {
+    // ignore storage errors
+  }
+}
 const voucherRules = ref<VoucherCheckRule[]>([])
 const voucherRuleLibraryVersion = ref(VOUCHER_CHECK_RULE_LIBRARY_VERSION)
 const voucherRulesLoading = ref(false)
@@ -153,6 +169,8 @@ watch(
   (visible) => {
     if (visible) {
       activeTab.value = normalizeSettingsTab(props.initialTab)
+      archiveAutoUploadEnabled.value =
+        typeof window !== 'undefined' ? window.localStorage.getItem(ARCHIVE_AUTO_UPLOAD_STORAGE_KEY) !== '0' : true
       void refreshBackupLists()
       void loadUnitSettings()
       void loadAppVersion()
@@ -970,6 +988,17 @@ function formatSize(bytes: number): string {
               <span>补扣工资</span>
               <div class="unit-option-hint">
                 个税统一写入补扣工资并参与实发扣减；写入时清零当月个人所得税，避免重复扣税。
+              </div>
+            </el-form-item>
+
+            <el-divider content-position="left">工资档案</el-divider>
+            <el-form-item label="自动上传服务中台">
+              <el-switch
+                :model-value="archiveAutoUploadEnabled"
+                @change="onArchiveAutoUploadSwitchChange"
+              />
+              <div class="unit-option-hint">
+                默认开启：扫描识别完成后自动上传就绪页到服务中台；关闭后仅在本机保存，不再自动上传（仍可随时手动点「确认发布」上传）。
               </div>
             </el-form-item>
 
