@@ -56,6 +56,7 @@ const overview = ref<ArchiveOverview | null>(null)
 const watcherStatus = ref<ArchiveImportWatcherStatus | null>(null)
 const watcherBusy = ref(false)
 const ocrStatus = ref<ArchiveOcrEngineStatus | null>(null)
+const hubStatus = ref<ArchiveHubConnectionConfig | null>(null)
 
 const batches = ref<ArchiveBatchSummary[]>([])
 const selectedYearFilter = ref<'all' | number>('all')
@@ -201,14 +202,6 @@ const archiveStatusNotices = computed<ExcelImportLog[]>(() => {
   return [...archiveRuntimeNotices.value, ...list]
 })
 
-watch(
-  archiveStatusNotices,
-  (notices) => {
-    emit('archive-notices', notices)
-  },
-  { immediate: true, deep: true }
-)
-
 function pushArchiveRuntimeWarning(fileName: string, message: string): void {
   const entry: ExcelImportLog = {
     fileName,
@@ -297,7 +290,6 @@ const autoUploading = ref(false)
 const autoUploadAfterOcr = ref(
   typeof window !== 'undefined' ? window.localStorage.getItem('archive.autoUploadAfterOcr') !== '0' : true
 )
-const hubStatus = ref<ArchiveHubConnectionConfig | null>(null)
 const hubDialogVisible = ref(false)
 const hubConnecting = ref(false)
 const hubFinanceCodeInput = ref('')
@@ -1684,6 +1676,14 @@ watch(
     }
   },
   { immediate: true }
+)
+
+watch(
+  archiveStatusNotices,
+  (notices) => {
+    emit('archive-notices', notices)
+  },
+  { immediate: true, deep: true }
 )
 
 onMounted(() => {

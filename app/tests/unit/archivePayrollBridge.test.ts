@@ -186,18 +186,26 @@ describe('工资档案 → 年度调资 / 绩效工资桥接与标准表自动�
 
     autoMatchArchivePageRows(db as never, unitId, pageId, unitKey, '测试经办')
 
-    // 首次提取：张明自动通过，李雷被标为 calibration issue
+    // 首次提取：张明自动通过，李雷被标为 calibration issue 且默认不入算（不出现在 entries 中）
     const firstExtract = extractArchiveBatchForPayroll(db as never, unitId, unitKey, '2024-adjust-batch')
-    expect(firstExtract.summary.entryCount).toBe(2)
+    expect(firstExtract.summary.entryCount).toBe(1)
+    expect(firstExtract.roster.entries.map((e) => e.name)).toEqual(['张明'])
     expect(firstExtract.summary.autoVerifiedCount).toBe(1)
     expect(firstExtract.summary.issueCount).toBe(1)
     expect(firstExtract.summary.issues[0].name).toBe('李雷')
     expect(firstExtract.roster.approvalCheck.passed).toBe(false)
     expect(firstExtract.roster.filePath).toBe('archive-batch:2024-adjust-batch')
 
-    // 验证年度就绪度：修正前 1 条待校准（橙点），修正后 0 条待校准（绿点）
+    // 显式选择「忽略剩余差异」时，才允许异常行放行参与计算
+    const ignoredExtract = extractArchiveBatchForPayroll(db as never, unitId, unitKey, '2024-adjust-batch', {
+      includeMismatch: true
+    })
+    expect(ignoredExtract.summary.entryCount).toBe(2)
+    expect(ignoredExtract.roster.entries.map((e) => e.name)).toEqual(['张明', '李雷'])
+
+    // 验证年度就绪度：修正前 1 条已通过 + 1 条待校准（橙点），修正后 2 条通过 + 0 条待校准（绿点）
     const readinessBefore = getArchivePayrollYearReadiness(db as never, unitId, unitKey, 2024)
-    expect(readinessBefore.totalEntryCount).toBe(2)
+    expect(readinessBefore.totalEntryCount).toBe(1)
     expect(readinessBefore.totalIssueCount).toBe(1)
 
     // 人工采纳标准值 2118 修正李雷这一行后，再次提取应全部自动通过
@@ -298,5 +306,121 @@ describe('工资档案 → 年度调资 / 绩效工资桥接与标准表自动�
     expect(dropped.stagedImagePaths).toHaveLength(1)
     expect(existsSync(join(unifiedImportDir, '拖入花名册.xls'))).toBe(true)
     expect(existsSync(join(unifiedImportDir, '拖入照片.jpg'))).toBe(true)
+
+    // 超过 12 MiB 的拖入图片在落盘前即被拦截
+    const oversizedB64 = 'A'.repeat(17 * 1024 * 1024)
+    expect(() =>
+      writeDroppedFilesIntoImportFolder([{ fileName: '超大照片.jpg', base64: oversizedB64 }], unifiedImportDir)
+    ).toThrow(/超过 12 MiB/)
+    expect(existsSync(join(unifiedImportDir, '超大照片.jpg'))).toBe(false)
+  })
+
+  it('同名老师按唯一身份精准区分不互相覆盖，未绑定身份的同名记录暂缓自动合并并给出提醒', async () => {
+    const { createHash } = await import('node:crypto')
+    const hashA = createHash('sha256').update('320101199001010001').digest('hex')
+    const hashB = createHash('sha256').update('320101199202020002').digest('hex')
+
+    const activePeople: BackpayActivePerson[] = [
+      {
+        name: '王强',
+        idCard: '320101199001010001',
+        deptOrder: 1,
+        salaryType: '事业',
+        basicBackpay: 0,
+        workStartYm: '2015-09',
+        amounts: { 岗位工资: 1892, 薪级工资: 728, 岗位津贴: 705, 生活补贴: 985 }
+      },
+      {
+        name: '王强',
+        idCard: '320101199202020002',
+        deptOrder: 2,
+        salaryType: '事业',
+        basicBackpay: 0,
+        workStartYm: '2019-09',
+        amounts: { 岗位工资: 1892, 薪级工资: 624, 岗位津贴: 705, 生活补贴: 985 }
+      }
+    ]
+
+    // 1. 已绑定唯一 identityHash 的两位同名老师分别精准计算，互不覆盖
+    const boundSynth = synthesizeBriefFromRostersAndActive(
+      [
+        {
+          sourceFileName: '档案测试',
+          rosterType: 'title_change',
+          rosterTypeLabel: '职称等级变动花名册',
+          title: '2024调资',
+          warnings: [],
+          approvalCheck: { declaredCount: null, declaredMonthlyTotal: null, parsedCount: 2, parsedMonthlyTotal: 0, passed: true, warnings: [] },
+          entries: [
+            {
+              sourceFileName: '档案测试',
+              rosterType: 'title_change',
+              rowNumber: 1,
+              personCode: 'P01',
+              name: '王强',
+              identityHash: hashA,
+              effectiveYm: '2024-07',
+              before: {},
+              after: { 岗位工资: 2118, 薪级工资: 820 },
+              beforeSubtotal: 0,
+              afterSubtotal: 2938,
+              monthlyDelta: 0
+            },
+            {
+              sourceFileName: '档案测试',
+              rosterType: 'title_change',
+              rowNumber: 2,
+              personCode: 'P02',
+              name: '王强',
+              identityHash: hashB,
+              effectiveYm: '2024-08',
+              before: {},
+              after: { 岗位工资: 2050, 薪级工资: 700 },
+              beforeSubtotal: 0,
+              afterSubtotal: 2750,
+              monthlyDelta: 0
+            }
+          ]
+        }
+      ],
+      activePeople
+    )
+    expect(boundSynth.warnings).toHaveLength(0)
+    expect(boundSynth.records).toHaveLength(2)
+    expect(boundSynth.records.find((r) => r.personCode === 'P01')?.amounts['岗位工资']).toBe(2118)
+    expect(boundSynth.records.find((r) => r.personCode === 'P02')?.amounts['岗位工资']).toBe(2050)
+
+    // 2. 未绑定身份的同名记录不自动套用到任何同名在职人员身上，并输出人工确认提醒
+    const unboundSynth = synthesizeBriefFromRostersAndActive(
+      [
+        {
+          sourceFileName: '未绑定档案',
+          rosterType: 'title_change',
+          rosterTypeLabel: '职称等级变动花名册',
+          title: '2024未绑定',
+          warnings: [],
+          approvalCheck: { declaredCount: null, declaredMonthlyTotal: null, parsedCount: 1, parsedMonthlyTotal: 0, passed: true, warnings: [] },
+          entries: [
+            {
+              sourceFileName: '未绑定档案',
+              rosterType: 'title_change',
+              rowNumber: 1,
+              personCode: '',
+              name: '王强',
+              effectiveYm: '2024-07',
+              before: {},
+              after: { 岗位工资: 2300 },
+              beforeSubtotal: 0,
+              afterSubtotal: 2300,
+              monthlyDelta: 0
+            }
+          ]
+        }
+      ],
+      activePeople
+    )
+    expect(unboundSynth.warnings.some((w) => w.includes('同名人员') && w.includes('王强'))).toBe(true)
+    expect(unboundSynth.records).toHaveLength(1)
+    expect(unboundSynth.records[0].remark).toContain('同名人员待人工确认')
   })
 })

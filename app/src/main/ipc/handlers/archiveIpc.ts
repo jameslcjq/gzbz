@@ -69,9 +69,11 @@ import {
 import {
   getArchiveWatcherStatus,
   importDroppedArchiveImages,
+  resumeArchiveImportWatcherAfterRestore,
   scanArchiveWatchFolderNow,
   setArchiveWatcherEnabled,
   stageFilesIntoImportFolder,
+  suspendArchiveImportWatcherForRestore,
   writeDroppedFilesIntoImportFolder
 } from '../../services/archiveImportWatcher'
 import {
@@ -92,7 +94,8 @@ import {
 } from '../../services/archiveHubSyncService'
 import {
   extractArchiveBatchForPayroll,
-  getArchivePayrollYearReadiness
+  getArchivePayrollYearReadiness,
+  invalidateArchiveBridgeReadinessCache
 } from '../../services/archivePayrollBridgeService'
 import type {
   ArchiveAuditSummary,
@@ -407,7 +410,9 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     async (_event, input: ArchiveConfirmBindingInput): Promise<{ bindingId: string }> => {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
-      return confirmArchiveBinding(database, unit.unitId, input, actor)
+      const res = confirmArchiveBinding(database, unit.unitId, input, actor)
+      invalidateArchiveBridgeReadinessCache()
+      return res
     }
   )
 
@@ -417,6 +422,7 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
       revokeArchiveBinding(database, unit.unitId, input, actor)
+      invalidateArchiveBridgeReadinessCache()
       return { ok: true }
     }
   )
@@ -484,22 +490,29 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
         mode === 'replace-archive-only' ? 'replace-archive-only' : 'fresh-directory'
 
       return withExclusiveBusinessOperation('恢复离线工资档案包', async () => {
-        await closeDatabase()
-        const restored = await restoreArchiveOfflineBackup({
-          backupFilePath,
-          targetDbPath,
-          targetOriginalsRoot: archiveOriginalsRoot,
-          mode: restoreMode,
-          expectedInstanceId: payrollInstance.id,
-          expectedUnitKeys: [unit.unitKey],
-          preRestoreSnapshotDir: getBackupFolder(),
-          forbiddenRoots: getForbiddenRoots()
-        })
-        return {
-          backupFilePath,
-          restoredOriginals: restored.restoredOriginals,
-          deduplicatedOriginals: restored.deduplicatedOriginals,
-          totalRows: restored.manifest.indexDatabase.totalRows
+        const watcherWasRunning = await suspendArchiveImportWatcherForRestore()
+        try {
+          await closeDatabase()
+          const restored = await restoreArchiveOfflineBackup({
+            backupFilePath,
+            targetDbPath,
+            targetOriginalsRoot: archiveOriginalsRoot,
+            mode: restoreMode,
+            expectedInstanceId: payrollInstance.id,
+            expectedUnitKeys: [unit.unitKey],
+            preRestoreSnapshotDir: getBackupFolder(),
+            forbiddenRoots: getForbiddenRoots()
+          })
+          invalidateArchiveBridgeReadinessCache()
+          return {
+            backupFilePath,
+            restoredOriginals: restored.restoredOriginals,
+            deduplicatedOriginals: restored.deduplicatedOriginals,
+            totalRows: restored.manifest.indexDatabase.totalRows
+          }
+        } finally {
+          await getDatabase()
+          await resumeArchiveImportWatcherAfterRestore(watcherWasRunning)
         }
       })
     }
@@ -680,7 +693,7 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     ): Promise<ArchivePageDetail> => {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
-      return assignArchiveRowTeacher(
+      const detail = assignArchiveRowTeacher(
         database,
         unit.unitId,
         {
@@ -692,6 +705,8 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
         },
         actor
       )
+      invalidateArchiveBridgeReadinessCache()
+      return detail
     }
   )
 
@@ -703,7 +718,7 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     ): Promise<ArchivePageDetail> => {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
-      return fixArchiveRowAndRematch(
+      const detail = fixArchiveRowAndRematch(
         database,
         unit.unitId,
         {
@@ -715,6 +730,8 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
         },
         actor
       )
+      invalidateArchiveBridgeReadinessCache()
+      return detail
     }
   )
 
@@ -723,7 +740,7 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     async (_event, input: { pageId: string; rowId: string; localOnly: boolean }): Promise<ArchivePageDetail> => {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
-      return setArchiveRowLocalOnly(
+      const detail = setArchiveRowLocalOnly(
         database,
         unit.unitId,
         {
@@ -734,6 +751,8 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
         },
         actor
       )
+      invalidateArchiveBridgeReadinessCache()
+      return detail
     }
   )
 
@@ -742,7 +761,7 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
     async (_event, input: { pageId: string; rowId: string }): Promise<ArchivePageDetail> => {
       const actor = resolveSessionActor()
       const { database, unit } = await resolveCurrentArchiveUnit()
-      return dismissSuspectedVoidAndRematch(
+      const detail = dismissSuspectedVoidAndRematch(
         database,
         unit.unitId,
         {
@@ -752,6 +771,8 @@ export function registerArchiveIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
         },
         actor
       )
+      invalidateArchiveBridgeReadinessCache()
+      return detail
     }
   )
 

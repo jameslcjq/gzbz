@@ -12,6 +12,7 @@ import { resolveCurrentSalaryPeriod } from '../localSalaryCycle'
 import { queryCurrentUnitHistorySalaryByPeriodRange } from '../historySalary'
 import { readUnitSettings } from '../unitSettings'
 import { ensureArchiveUnit } from '../archiveService'
+import { normalizeHistorySalaryBatchCode } from '../../../shared/historySalary'
 import {
   extractArchiveBatchForPayroll,
   synthesizeBriefFromRostersAndActive
@@ -84,7 +85,7 @@ async function buildContext(input: SalaryBriefPreviewInput) {
   // 简表只对应 001 工资批次；002 数币只有交通费，不在比对范围。
   const rowsByIdCard = new Map<string, ActiveRow[]>()
   for (const row of activeRows) {
-    if (String(row[col.batch] ?? '').trim() !== '001') continue
+    if (normalizeHistorySalaryBatchCode(row[col.batch]) !== '001') continue
     const idCard = normalizeIdCard(row[col.idCard])
     if (!idCard) continue
     const list = rowsByIdCard.get(idCard) ?? []
@@ -282,7 +283,9 @@ export async function buildBackpayContext(input: SalaryBriefBackpayPreviewInput)
     }
     const unit = ensureArchiveUnit(database, unitKey)
     for (const batchId of archiveBatchIds) {
-      const extracted = extractArchiveBatchForPayroll(database, unit.unitId, unit.unitKey, batchId)
+      const extracted = extractArchiveBatchForPayroll(database, unit.unitId, unit.unitKey, batchId, {
+        includeMismatch: Boolean(input.ignoreArchiveCalibrationIssues)
+      })
       rosters.push(extracted.roster)
       archiveWarnings.push(...extracted.summary.warnings)
     }
@@ -308,7 +311,7 @@ export async function buildBackpayContext(input: SalaryBriefBackpayPreviewInput)
   const activeRows = await all<ActiveRow>(database, `SELECT * FROM ${tableNameOf(active)} ORDER BY id`)
   const rowsByIdCard = new Map<string, ActiveRow[]>()
   for (const row of activeRows) {
-    if (String(row[batchCol] ?? '').trim() !== '001') continue
+    if (normalizeHistorySalaryBatchCode(row[batchCol]) !== '001') continue
     const idCard = normalizeIdCard(row[idCardCol])
     if (!idCard) continue
     const list = rowsByIdCard.get(idCard) ?? []

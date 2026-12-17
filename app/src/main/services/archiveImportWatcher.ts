@@ -35,13 +35,33 @@ import { autoMatchArchivePageRows } from './archiveAutoMatchService'
 const WATCHER_SETTING_KEY = 'local.archive-watcher-enabled'
 const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png'])
 const MAX_RECENT_LOGS = 80
+const RECENT_DEDUP_WINDOW_MS = 5000
+const MAX_DROPPED_EXCEL_BYTES = 32 * 1024 * 1024
 
 let watcher: FSWatcher | null = null
 let watcherEnabled = true
+let watcherSuspended = false
 const processingPaths = new Set<string>()
+const recentlyHandledPaths = new Map<string, number>()
 const pipelineQueue: Array<() => Promise<void>> = []
 let pipelineRunning = false
+const pipelineIdleResolvers: Array<() => void> = []
 const recentLogs: ArchiveImportWatcherLog[] = []
+
+function estimateBase64DecodedBytes(cleanBase64: string): number {
+  const len = cleanBase64.length
+  if (len === 0) return 0
+  const padding = cleanBase64.endsWith('==') ? 2 : cleanBase64.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor((len * 3) / 4) - padding)
+}
+
+function pruneRecentlyHandledPaths(now: number): void {
+  for (const [k, ts] of recentlyHandledPaths.entries()) {
+    if (now - ts >= RECENT_DEDUP_WINDOW_MS) {
+      recentlyHandledPaths.delete(k)
+    }
+  }
+}
 
 function getForbiddenOriginalRoots(): string[] {
   return [
@@ -142,6 +162,11 @@ async function drainPipelineQueue(): Promise<void> {
     }
   } finally {
     pipelineRunning = false
+    if (pipelineQueue.length === 0) {
+      while (pipelineIdleResolvers.length > 0) {
+        pipelineIdleResolvers.shift()?.()
+      }
+    }
   }
 }
 
@@ -301,14 +326,22 @@ export async function processWatchedArchiveImageFile(
   }
 }
 
-function handleDetectedFile(filePath: string): void {
+function handleDetectedFile(filePath: string, options?: { fromWatcher?: boolean }): void {
+  if (watcherSuspended) return
+  if (options?.fromWatcher && !watcherEnabled) return
   const key = normalize(filePath).toLowerCase()
   const base = basename(filePath)
   if (base.startsWith('.') || base.startsWith('~$')) return
   const ext = extname(base).toLowerCase()
   if (!ALLOWED_IMAGE_EXTS.has(ext)) return
-  if (processingPaths.has(key)) return
+  const now = Date.now()
+  pruneRecentlyHandledPaths(now)
+  const lastHandledAt = recentlyHandledPaths.get(key)
+  if (processingPaths.has(key) || (lastHandledAt !== undefined && now - lastHandledAt < RECENT_DEDUP_WINDOW_MS)) {
+    return
+  }
   processingPaths.add(key)
+  recentlyHandledPaths.set(key, now)
 
   enqueuePipelineTask(async () => {
     try {
@@ -433,7 +466,7 @@ export function stageFilesIntoImportFolder(
 
     if (isImage) {
       stagedImagePaths.push(finalPath)
-      if (targetDir === archiveImportFolder) {
+      if (targetDir === archiveImportFolder && watcherEnabled && !watcherSuspended) {
         handleDetectedFile(finalPath)
       }
     } else {
@@ -467,16 +500,26 @@ export function writeDroppedFilesIntoImportFolder(
     if (!isImage && !isExcel) continue
 
     const rawB64 = String(item?.base64 ?? '').trim()
-    const cleanB64 = rawB64.replace(/^data:[^;]+;base64,/, '')
+    const cleanB64 = rawB64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '')
     if (!cleanB64) continue
+    const maxBytes = isImage ? ARCHIVE_MAX_ORIGINAL_BYTES : MAX_DROPPED_EXCEL_BYTES
+    const estimatedBytes = estimateBase64DecodedBytes(cleanB64)
+    if (estimatedBytes > maxBytes) {
+      const limitMiB = Math.round(maxBytes / (1024 * 1024))
+      throw new Error(`文件「${safeName}」体积超过 ${limitMiB} MiB 上限，已拦截未落盘`)
+    }
     const buf = Buffer.from(cleanB64, 'base64')
     if (buf.length === 0) continue
+    if (buf.length > maxBytes) {
+      const limitMiB = Math.round(maxBytes / (1024 * 1024))
+      throw new Error(`文件「${safeName}」体积超过 ${limitMiB} MiB 上限，已拦截未落盘`)
+    }
 
     const dest = uniqueTargetPath(targetDir, safeName)
     writeFileSync(dest, buf)
     if (isImage) {
       stagedImagePaths.push(dest)
-      if (targetDir === archiveImportFolder) {
+      if (targetDir === archiveImportFolder && watcherEnabled && !watcherSuspended) {
         handleDetectedFile(dest)
       }
     } else {
@@ -512,7 +555,7 @@ export async function startArchiveImportWatcher(): Promise<ArchiveImportWatcherS
         pollInterval: 150
       }
     })
-    watcher.on('add', (filePath: string) => handleDetectedFile(filePath))
+    watcher.on('add', (filePath: string) => handleDetectedFile(filePath, { fromWatcher: true }))
     watcher.on('error', (error: unknown) => {
       console.warn('[archive-watcher] 目录监听异常', error)
     })
@@ -525,6 +568,31 @@ export async function stopArchiveImportWatcher(): Promise<void> {
   const current = watcher
   watcher = null
   await current.close().catch(() => undefined)
+}
+
+/**
+ * 离线档案备份恢复前调用：停止目录监听、清空未开始任务并等待当前正在执行的入库任务完成，
+ * 避免恢复关闭数据库连接期间后台任务重新唤起 getDatabase() 造成文件锁冲突。
+ */
+export async function suspendArchiveImportWatcherForRestore(): Promise<boolean> {
+  const wasRunning = Boolean(watcher)
+  watcherSuspended = true
+  await stopArchiveImportWatcher()
+  pipelineQueue.length = 0
+  if (pipelineRunning) {
+    await new Promise<void>((resolve) => {
+      pipelineIdleResolvers.push(resolve)
+    })
+  }
+  return wasRunning
+}
+
+/** 离线档案备份恢复结束后调用（置于 finally）：解除暂停并按需恢复目录监听。 */
+export async function resumeArchiveImportWatcherAfterRestore(wasRunning: boolean): Promise<void> {
+  watcherSuspended = false
+  if (wasRunning && watcherEnabled && !isIsolatedDevelopment()) {
+    await startArchiveImportWatcher()
+  }
 }
 
 export async function setArchiveWatcherEnabled(enabled: boolean): Promise<ArchiveImportWatcherStatus> {
@@ -600,8 +668,16 @@ export async function importDroppedArchiveImages(
   let nextPage = usedPages.size ? Math.max(...usedPages) + 1 : 1
 
   const files = input.items.map((item) => {
-    const cleanB64 = String(item.base64 ?? '').replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '')
+    const cleanB64 = String(item.base64 ?? '').replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '').replace(/\s+/g, '')
+    if (estimateBase64DecodedBytes(cleanB64) > ARCHIVE_MAX_ORIGINAL_BYTES) {
+      const limitMiB = Math.round(ARCHIVE_MAX_ORIGINAL_BYTES / (1024 * 1024))
+      throw new Error(`图片「${item.fileName}」体积超过 ${limitMiB} MiB 上限，已拦截`)
+    }
     const bytes = Buffer.from(cleanB64, 'base64')
+    if (bytes.length > ARCHIVE_MAX_ORIGINAL_BYTES) {
+      const limitMiB = Math.round(ARCHIVE_MAX_ORIGINAL_BYTES / (1024 * 1024))
+      throw new Error(`图片「${item.fileName}」体积超过 ${limitMiB} MiB 上限，已拦截`)
+    }
     const preferred = parseTrailingPageNo(item.fileName)
     let pageNo: number
     if (preferred && !usedPages.has(preferred)) {

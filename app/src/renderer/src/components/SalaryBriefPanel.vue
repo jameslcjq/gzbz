@@ -64,6 +64,7 @@ const dismissedRosterPaths = ref<Set<string>>(new Set())
 const rosterCards = ref<ParsedRosterFile[]>([])
 const archiveSourceRef = ref<InstanceType<typeof ArchivePayrollSourceDialog> | null>(null)
 const archiveBatchIds = ref<string[]>([])
+const ignoreArchiveCalibrationIssues = ref(false)
 const archiveBatchSummaries = ref<Record<string, ArchiveBatchPayrollSummary>>({})
 const dismissedBatchIds = ref<Set<string>>(new Set())
 const localReadiness = ref<ArchivePayrollYearReadiness | null>(null)
@@ -344,6 +345,7 @@ function buildPreviewPayload() {
     filePath: currentBriefPath.value,
     rosterPaths: [...rosterPaths.value],
     archiveBatchIds: [...archiveBatchIds.value],
+    ...(ignoreArchiveCalibrationIssues.value ? { ignoreArchiveCalibrationIssues: true } : {}),
     adjustmentYear: adjustmentYear.value,
     cashOutYm: cashOutYm.value,
     defaultPromotionEffectiveYm: defaultPromotionEffectiveYm.value,
@@ -495,7 +497,10 @@ function calibrateArchiveBatch(batchId: string): void {
   void archiveSourceRef.value?.openCalibrationForBatch(batchId)
 }
 
-async function onArchiveBatchesConfirmed(summaries: ArchiveBatchPayrollSummary[]): Promise<void> {
+async function onArchiveBatchesConfirmed(
+  summaries: ArchiveBatchPayrollSummary[],
+  ignoreCalibrationIssues = false
+): Promise<void> {
   const nextIds = new Set(archiveBatchIds.value)
   const nextMap = { ...archiveBatchSummaries.value }
   for (const sum of summaries) {
@@ -505,6 +510,7 @@ async function onArchiveBatchesConfirmed(summaries: ArchiveBatchPayrollSummary[]
   }
   archiveBatchIds.value = Array.from(nextIds)
   archiveBatchSummaries.value = nextMap
+  ignoreArchiveCalibrationIssues.value = ignoreCalibrationIssues
   rosterAnomalyAcknowledged.value = false
   emit('refreshSources')
   await runPreview()

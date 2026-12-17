@@ -13,6 +13,7 @@ import type {
   ArchivePageDetail,
   ArchiveTeacherCandidate
 } from '../../shared/archiveTypes'
+import { assertDevelopmentExternalAction, isIsolatedDevelopment } from '../config/developmentIsolation'
 import { dataRoot } from '../config/paths'
 import { buildSchoolTeacherIndex, getEnrichedArchivePageDetail } from './archiveAutoMatchService'
 import { getArchiveBatchMetadata } from './archiveService'
@@ -215,6 +216,9 @@ async function callHubApi<T>(
   },
   options: ArchiveHubRuntimeOptions = {}
 ): Promise<T> {
+  if (!options.fetchImpl) {
+    assertDevelopmentExternalAction('档案服务中台网络请求')
+  }
   const fetchFn = options.fetchImpl ?? fetch
   const url = `${params.baseUrl}/api/client/v1${params.path}`
   const headers: Record<string, string> = {
@@ -329,6 +333,9 @@ export async function connectArchiveHubByLicense(
     throw new Error('当前客户端尚未激活软件授权码，授权激活后自动开通中台发布')
   }
 
+  if (!options.fetchImpl) {
+    assertDevelopmentExternalAction('档案服务中台授权会话连接')
+  }
   const fetchFn = options.fetchImpl ?? fetch
   const url = `${baseUrl}/api/client/v1/auth/license-session`
   let res: Response
@@ -435,7 +442,7 @@ export async function getArchiveHubStatus(
   const rawUserToken = decodeSecret(stored?.userTokenEnc)
   const userValid = Boolean(rawUserToken && (!stored?.userTokenExpiresAt || stored.userTokenExpiresAt > nowMs + 30_000))
 
-  if ((!stored || !userValid) && options.probeRemote !== false) {
+  if ((!stored || !userValid) && options.probeRemote !== false && !isIsolatedDevelopment()) {
     try {
       return await connectArchiveHubByLicense(undefined, options)
     } catch {
@@ -1084,6 +1091,9 @@ export async function publishArchivePageToHub(
   options: ArchiveHubRuntimeOptions = {}
 ): Promise<ArchiveHubPublishPageResult> {
   const ctx = await requireLoggedInHubContext(options)
+  if (!options.fetchImpl) {
+    assertDevelopmentExternalAction('档案服务中台发布上传')
+  }
   const fetchFn = options.fetchImpl ?? fetch
   const teachers = buildSchoolTeacherIndex(db, unitKey)
   const detail = getEnrichedArchivePageDetail(db, unitId, input.pageId, unitKey, teachers)

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Database } from 'better-sqlite3'
 import type {
   ArchiveBatchCalibrationRowIssue,
@@ -29,6 +30,17 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100
 }
 
+function hashIdCard(raw: unknown): string {
+  const normalized = String(raw ?? '').replace(/\s+/g, '').toUpperCase()
+  if (normalized.length < 6) return ''
+  return createHash('sha256').update(normalized).digest('hex')
+}
+
+export interface ExtractArchiveBatchOptions {
+  /** 仅当经办人在核对弹窗明确选择「忽略剩余差异」时传 true；默认 false 拦截错位/异常行不入算。 */
+  includeMismatch?: boolean
+}
+
 export type ExtractedArchiveBatchRoster = {
   summary: ArchiveBatchPayrollSummary
   roster: ParsedRosterFile
@@ -43,8 +55,10 @@ export function extractArchiveBatchForPayroll(
   db: Database,
   unitId: string,
   unitKey: string,
-  batchId: string
+  batchId: string,
+  options?: ExtractArchiveBatchOptions
 ): ExtractedArchiveBatchRoster {
+  const includeMismatch = Boolean(options?.includeMismatch)
   const meta = getArchiveBatchMetadata(db, unitId, batchId)
   const pages = listArchiveBatchPages(db, unitId, batchId)
   const recognizedPages = pages.filter((p) => p.runCount > 0)
@@ -55,6 +69,8 @@ export function extractArchiveBatchForPayroll(
   const issues: ArchiveBatchCalibrationRowIssue[] = []
   const warnings: string[] = []
   let autoVerifiedCount = 0
+  let skippedMismatchCount = 0
+  let skippedDuplicateCount = 0
   let rowSeq = 0
 
   if (pages.length === 0) {
@@ -76,6 +92,7 @@ export function extractArchiveBatchForPayroll(
       const cells = row.latestRevision?.reviewedCells ?? row.rawCells
       const name = String(row.matchedTeacher?.name || row.structured?.name || '').trim()
       const personCode = String(row.matchedTeacher?.personnelNo || row.structured?.personnelNo || '').trim()
+      const identityHash = row.matchedTeacher?.identityHash || ''
       const cal = row.calibration
 
       if (cal && cal.status === 'mismatch' && cal.issues.length > 0) {
@@ -93,8 +110,20 @@ export function extractArchiveBatchForPayroll(
           cells,
           issues: cal.issues
         })
+        if (!includeMismatch) {
+          skippedMismatchCount += 1
+          continue
+        }
       } else if (cal && cal.status === 'ok') {
         autoVerifiedCount += 1
+      }
+
+      if (row.matchStatus === 'duplicate_name' && !identityHash) {
+        skippedDuplicateCount += 1
+        warnings.push(
+          `档案批次「${meta.title || batchId}」第 ${page.pageNo} 页「${name || `第${row.rowIndex + 1}行`}」存在同名人员且尚未绑定唯一身份，已暂缓带入，请先在工资档案确认归属`
+        )
+        continue
       }
 
       if (!name || !cal) continue
@@ -130,6 +159,7 @@ export function extractArchiveBatchForPayroll(
         rowNumber: rowSeq,
         personCode,
         name,
+        ...(identityHash ? { identityHash } : {}),
         ...(s.workStartYm || row.structured?.workStartMonth
           ? { workStartYm: s.workStartYm || row.structured?.workStartMonth }
           : {}),
@@ -141,6 +171,15 @@ export function extractArchiveBatchForPayroll(
         monthlyDelta
       })
     }
+  }
+
+  if (skippedMismatchCount > 0) {
+    warnings.push(
+      `档案批次「${meta.title || batchId}」有 ${skippedMismatchCount} 条识别/标准表差异记录，已暂缓计入；请先在核对弹窗修正后再带入`
+    )
+  }
+  if (skippedDuplicateCount > 0 && warnings.length === 0) {
+    warnings.push(`档案批次「${meta.title || batchId}」有 ${skippedDuplicateCount} 条同名待确认记录，已暂缓计入`)
   }
 
   const parsedMonthlyTotal = round2(entries.reduce((acc, item) => acc + item.monthlyDelta, 0))
@@ -198,26 +237,62 @@ export function synthesizeBriefFromRostersAndActive(
   hasTeachingAllowanceColumn: boolean
   hasRaiseTenPercentColumn: boolean
 } {
+  const activeNameCounts = new Map<string, number>()
+  for (const person of activePeople) {
+    const cleanName = person.name.replace(/\s+/g, '')
+    if (!cleanName) continue
+    activeNameCounts.set(cleanName, (activeNameCounts.get(cleanName) ?? 0) + 1)
+  }
+
+  const entriesByIdentityHash = new Map<string, ParsedRosterEntry[]>()
   const entriesByName = new Map<string, ParsedRosterEntry[]>()
   for (const roster of rosters) {
     for (const entry of roster.entries) {
       const cleanName = entry.name.replace(/\s+/g, '')
       if (!cleanName) continue
-      const list = entriesByName.get(cleanName) ?? []
-      list.push(entry)
-      entriesByName.set(cleanName, list)
+      if (entry.identityHash) {
+        const list = entriesByIdentityHash.get(entry.identityHash) ?? []
+        list.push(entry)
+        entriesByIdentityHash.set(entry.identityHash, list)
+      } else {
+        const list = entriesByName.get(cleanName) ?? []
+        list.push(entry)
+        entriesByName.set(cleanName, list)
+      }
     }
   }
 
   const records: SalaryBriefRecord[] = []
+  const warnings: string[] = []
+  const matchedIdentityHashes = new Set<string>()
   const matchedNames = new Set<string>()
+  const ambiguousWarnedNames = new Set<string>()
   let rowNumber = 1
 
   for (const person of activePeople) {
     const cleanName = person.name.replace(/\s+/g, '')
-    const matchedEntries = entriesByName.get(cleanName)
-    if (!matchedEntries?.length) continue
-    matchedNames.add(cleanName)
+    const personHash = hashIdCard(person.idCard)
+    const isDuplicateActiveName = (activeNameCounts.get(cleanName) ?? 0) > 1
+
+    const matchedEntries: ParsedRosterEntry[] = []
+    if (personHash && entriesByIdentityHash.has(personHash)) {
+      matchedIdentityHashes.add(personHash)
+      matchedEntries.push(...(entriesByIdentityHash.get(personHash) ?? []))
+    }
+    if (entriesByName.has(cleanName)) {
+      if (isDuplicateActiveName) {
+        if (!ambiguousWarnedNames.has(cleanName)) {
+          ambiguousWarnedNames.add(cleanName)
+          warnings.push(
+            `在职工资中存在多位同名人员「${person.name}」，花名册/档案中未绑定唯一身份的记录已暂缓自动归属，请人工确认后再带入`
+          )
+        }
+      } else {
+        matchedNames.add(cleanName)
+        matchedEntries.push(...(entriesByName.get(cleanName) ?? []))
+      }
+    }
+    if (!matchedEntries.length) continue
 
     const sorted = [...matchedEntries].sort((a, b) => compareYm(a.effectiveYm || '0000-00', b.effectiveYm || '0000-00'))
     const targetAmounts: Record<string, number> = {
@@ -267,8 +342,8 @@ export function synthesizeBriefFromRostersAndActive(
   }
 
   // 未在在职台账匹配到的花名册人员仍保留（由核算引擎归入非在职/未匹配隔离列表）
-  for (const [cleanName, list] of entriesByName.entries()) {
-    if (matchedNames.has(cleanName)) continue
+  for (const [idHash, list] of entriesByIdentityHash.entries()) {
+    if (matchedIdentityHashes.has(idHash)) continue
     const last = list[list.length - 1]
     const amounts: Record<string, number> = {
       岗位工资: Number(last.after['岗位工资'] ?? 0),
@@ -291,12 +366,39 @@ export function synthesizeBriefFromRostersAndActive(
       remark: '由照片识别/工资档案提取（在职台账未匹配）'
     })
   }
+  for (const [cleanName, list] of entriesByName.entries()) {
+    if (matchedNames.has(cleanName)) continue
+    const last = list[list.length - 1]
+    const amounts: Record<string, number> = {
+      岗位工资: Number(last.after['岗位工资'] ?? 0),
+      薪级工资: Number(last.after['薪级工资'] ?? 0),
+      岗位津贴: Number(last.after['岗位津贴'] ?? 0),
+      生活补贴: Number(last.after['生活补贴'] ?? 0)
+    }
+    records.push({
+      rowNumber: rowNumber++,
+      personCode: last.personCode || `ARC-${rowNumber}`,
+      name: last.name,
+      rank: '',
+      total: round2(amounts['岗位工资'] + amounts['薪级工资'] + amounts['岗位津贴'] + amounts['生活补贴']),
+      amounts,
+      workStartYm: last.workStartYm || '',
+      appointmentYm: last.effectiveYm || '',
+      levelGrade: '',
+      raiseTenPercent: 0,
+      teachingAllowance: 0,
+      remark:
+        (activeNameCounts.get(cleanName) ?? 0) > 1
+          ? '同名人员待人工确认归属（暂不自动合并）'
+          : '由照片识别/工资档案提取（在职台账未匹配）'
+    })
+  }
 
   return {
     title: rosters.map((r) => r.title || r.sourceFileName).join(' + ') || '照片/工资档案调资测算',
     cutoff: '',
     records,
-    warnings: [],
+    warnings,
     hasTeachingAllowanceColumn: false,
     hasRaiseTenPercentColumn: false
   }
@@ -307,7 +409,8 @@ export function extractBriefRecordsFromArchiveBatches(
   db: Database,
   unitId: string,
   unitKey: string,
-  batchIds: readonly string[]
+  batchIds: readonly string[],
+  options?: ExtractArchiveBatchOptions
 ): {
   records: Array<{
     rowNumber: number
@@ -322,7 +425,7 @@ export function extractBriefRecordsFromArchiveBatches(
 } {
   const summaries: ArchiveBatchPayrollSummary[] = []
   const warnings: string[] = []
-  const byName = new Map<
+  const byIdentity = new Map<
     string,
     {
       rowNumber: number
@@ -338,13 +441,18 @@ export function extractBriefRecordsFromArchiveBatches(
   for (const batchId of batchIds) {
     const cleanId = String(batchId ?? '').trim()
     if (!cleanId) continue
-    const { summary, roster } = extractArchiveBatchForPayroll(db, unitId, unitKey, cleanId)
+    const { summary, roster } = extractArchiveBatchForPayroll(db, unitId, unitKey, cleanId, options)
     summaries.push(summary)
     warnings.push(...summary.warnings)
     for (const entry of roster.entries) {
-      const key = entry.name.replace(/\s+/g, '')
-      if (!key) continue
-      const existing = byName.get(key)
+      const cleanName = entry.name.replace(/\s+/g, '')
+      if (!cleanName) continue
+      const key = entry.identityHash
+        ? `id:${entry.identityHash}`
+        : entry.personCode
+          ? `code:${entry.personCode}`
+          : `name:${cleanName}`
+      const existing = byIdentity.get(key)
       const nextAmounts: Record<string, number> = { ...(existing?.amounts ?? {}) }
       for (const field of ['岗位工资', '薪级工资', '岗位津贴', '生活补贴'] as const) {
         const val = entry.after[field]
@@ -357,7 +465,7 @@ export function extractBriefRecordsFromArchiveBatches(
         (!existing?.appointmentYm || compareYm(entry.effectiveYm, existing.appointmentYm) >= 0)
           ? entry.effectiveYm
           : existing?.appointmentYm || ''
-      byName.set(key, {
+      byIdentity.set(key, {
         rowNumber: existing?.rowNumber ?? seq++,
         personCode: entry.personCode || existing?.personCode || '',
         name: entry.name,
@@ -369,7 +477,7 @@ export function extractBriefRecordsFromArchiveBatches(
   }
 
   return {
-    records: Array.from(byName.values()),
+    records: Array.from(byIdentity.values()),
     summaries,
     warnings
   }
@@ -382,20 +490,26 @@ let readinessCache: {
   totalIssueCount: number
 } | null = null
 
+/** 在手工改绑/解绑等变更后主动清除左侧菜单就绪度缓存。 */
+export function invalidateArchiveBridgeReadinessCache(): void {
+  readinessCache = null
+}
+
 function computeArchiveStateSignature(db: Database, unitId: string): string {
   const row = db
     .prepare<
-      [string, string, string, string],
-      { p: number; r: number; v: number; j: string | null }
+      [string, string, string, string, string],
+      { p: number; r: number; v: number; b: string | null; j: string | null }
     >(
       `SELECT
         (SELECT COUNT(*) FROM archive_pages WHERE unit_id = ?) AS p,
         (SELECT COUNT(*) FROM archive_runs WHERE unit_id = ?) AS r,
         (SELECT COUNT(*) FROM archive_revisions WHERE unit_id = ?) AS v,
+        (SELECT COUNT(*) || ':' || COALESCE(MAX(confirmed_at), '') || ':' || COALESCE(MAX(revoked_at), '') FROM archive_bindings WHERE unit_id = ?) AS b,
         (SELECT MAX(updated_at) || ':' || COUNT(*) FROM archive_jobs WHERE unit_id = ?) AS j`
     )
-    .get(unitId, unitId, unitId, unitId)
-  return `${row?.p ?? 0}:${row?.r ?? 0}:${row?.v ?? 0}:${row?.j ?? ''}`
+    .get(unitId, unitId, unitId, unitId, unitId)
+  return `${row?.p ?? 0}:${row?.r ?? 0}:${row?.v ?? 0}:${row?.b ?? ''}:${row?.j ?? ''}`
 }
 
 /**

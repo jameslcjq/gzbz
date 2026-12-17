@@ -36,6 +36,7 @@ const briefName = ref('')
 const briefClearedManually = ref(false)
 const archiveSourceRef = ref<InstanceType<typeof ArchivePayrollSourceDialog> | null>(null)
 const archiveBatches = ref<ArchiveBatchPayrollSummary[]>([])
+const ignoreArchiveCalibrationIssues = ref(false)
 const dismissedBatchIds = ref<Set<string>>(new Set())
 const localReadiness = ref<ArchivePayrollYearReadiness | null>(null)
 const templatePath = ref('')
@@ -295,7 +296,10 @@ function removeArchiveBatch(batchId: string): void {
   archiveBatches.value = archiveBatches.value.filter((b) => b.batchId !== batchId)
 }
 
-function onArchiveBatchesConfirmed(summaries: ArchiveBatchPayrollSummary[]): void {
+function onArchiveBatchesConfirmed(
+  summaries: ArchiveBatchPayrollSummary[],
+  ignoreCalibrationIssues = false
+): void {
   const map = new Map<string, ArchiveBatchPayrollSummary>(
     archiveBatches.value.map((item) => [item.batchId, item])
   )
@@ -304,6 +308,7 @@ function onArchiveBatchesConfirmed(summaries: ArchiveBatchPayrollSummary[]): voi
     map.set(sum.batchId, sum)
   }
   archiveBatches.value = Array.from(map.values())
+  ignoreArchiveCalibrationIssues.value = ignoreCalibrationIssues
   emit('refreshSources')
 }
 
@@ -337,7 +342,10 @@ async function generateFromIntegrated(): Promise<void> {
       secondPeriod: periods.second,
       ...(briefPath.value ? { briefPath: briefPath.value } : {}),
       ...(archiveBatches.value.length
-        ? { archiveBatchIds: archiveBatches.value.map((b) => b.batchId) }
+        ? {
+            archiveBatchIds: archiveBatches.value.map((b) => b.batchId),
+            ...(ignoreArchiveCalibrationIssues.value ? { ignoreArchiveCalibrationIssues: true } : {})
+          }
         : {}),
       ...(templatePath.value ? { templatePath: templatePath.value } : {})
     })

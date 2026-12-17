@@ -19,7 +19,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  confirmed: [summaries: ArchiveBatchPayrollSummary[]]
+  confirmed: [summaries: ArchiveBatchPayrollSummary[], ignoreCalibrationIssues: boolean]
 }>()
 
 const visible = ref(false)
@@ -142,8 +142,9 @@ async function saveCurrentIssueFix(): Promise<void> {
 }
 
 function finishCalibration(): void {
+  const ignoreIssues = allCalibrationIssues.value.length > 0
   visible.value = false
-  emit('confirmed', [...activeSummaries.value])
+  emit('confirmed', [...activeSummaries.value], ignoreIssues)
 }
 
 async function openArchivePicker(existingBatchIds: string[] = []): Promise<void> {
@@ -180,7 +181,7 @@ async function confirmPickedBatches(): Promise<void> {
       visible.value = false
       const total = summaries.reduce((acc, s) => acc + s.entryCount, 0)
       ElMessage.success(`已引入 ${summaries.length} 个档案批次（${total} 条全部通过标准表自动校准）`)
-      emit('confirmed', summaries)
+      emit('confirmed', summaries, false)
     } else {
       mode.value = 'calibrate'
       selectedIssueKey.value = issues[0].key
@@ -224,7 +225,7 @@ async function runPhotoOcrImport(batchPrefix: string): Promise<void> {
       ElMessage.success(
         `照片识别并自动校准完成：共提取 ${summary.entryCount} 条记录（标准表校验全部通过，已同步留档并加入${props.sceneLabel}）`
       )
-      emit('confirmed', [summary])
+      emit('confirmed', [summary], false)
     } else {
       selectedIssueKey.value = issues[0].key
       await loadIssuePreview(issues[0])

@@ -535,6 +535,8 @@ export type PerformancePayrollHistoryGenerateInput = {
   briefPath?: string
   /** 可选：工资档案已识别批次 ID 列表（无 Excel 简表时可直接调用档案批次或照片识别结果参与计算）。 */
   archiveBatchIds?: string[]
+  /** 可选：经办人在校准弹窗明确点击「忽略剩余差异」后放行带差异的档案行（默认 false，严禁脏数据入算）。 */
+  ignoreArchiveCalibrationIssues?: boolean
   /** 可选：官方《奖励性绩效工资计算过渡表》.xlsx 模板路径。 */
   templatePath?: string
 }
@@ -1335,6 +1337,8 @@ export type SalaryBriefBackpayPreviewInput = {
   rosterPaths?: string[]
   /** 可选：引入「工资档案」中已识别的批次 ID 列表（支持与简表/花名册组合，也支持无 Excel 单独测算）。 */
   archiveBatchIds?: string[]
+  /** 可选：经办人在校准弹窗明确点击「忽略剩余差异」后放行带差异的档案行（默认 false，严禁脏数据入算）。 */
+  ignoreArchiveCalibrationIssues?: boolean
   adjustmentYear: number
   cashOutYm: string
   defaultPromotionEffectiveYm?: string

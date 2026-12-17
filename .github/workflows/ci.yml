@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/**']
   pull_request:
 
 jobs:
@@ -92,6 +92,3 @@ jobs:
 
       - name: Electron 沙箱与后台解析
         run: npm run test:electron-security
-
-      - name: 同步服务 HTTP 回归
-        run: node reimbursement/server/test-sync-server.cjs

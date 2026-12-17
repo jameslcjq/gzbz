@@ -131,7 +131,8 @@ export async function generatePerformancePayrollFromHistory(
       db,
       archiveUnit.unitId,
       archiveUnit.unitKey,
-      archiveBatchIds
+      archiveBatchIds,
+      { includeMismatch: Boolean(input.ignoreArchiveCalibrationIssues) }
     ).records
   }
   let briefRecords: BriefLiteRecord[] | undefined

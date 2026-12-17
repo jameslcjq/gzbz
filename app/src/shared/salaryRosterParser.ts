@@ -25,6 +25,8 @@ export interface ParsedRosterEntry {
   rowNumber: number
   personCode: string
   name: string
+  /** 可选：来自工资档案已绑定人员的身份证 SHA-256 哈希，用于同名教职工精准消歧。 */
+  identityHash?: string
   workStartYm?: string
   effectiveYm: string
   before: Partial<Record<PayFieldKey, number>>
